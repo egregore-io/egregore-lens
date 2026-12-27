@@ -100,6 +100,7 @@
       &[data-source=page] { --thread-art: url("../../design/projectDeco.svg#page"); }
       &[data-source=file] { --thread-art: url("../../design/projectDeco.svg#horizon"); }
       &[data-source=file_mark] { --thread-art: url("../../design/projectDeco.svg#backlog"); }
+      &[data-source=element] { --thread-art: url("../../design/projectDeco.svg#watcher"); }
       &[data-source=file_range] { --thread-art: url("../../design/projectDeco.svg#nerve"); }
       &::before {
         content: "";

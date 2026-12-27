@@ -26,7 +26,6 @@ import {
 } from "@/ui/extensions/host";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import "./action-board.css";
-import "../projects-dashboard/projects-dashboard.css";
 import type {
   ExtensionHost,
   PersistedActionItem,
@@ -37,6 +36,7 @@ import { actionDisplayTitle, statusLabel } from "./actionBoardModel";
 import { updateActionBoardItem, writeSelectedActionId } from "./actionBoardStore";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { humanActionOwnerLabel } from "@/lib/humanLabels";
+import { said } from "@/lib/boardWord";
 
 /** A refusal in words: the store's own message. */
 const refusalWords = (error: unknown) => (error instanceof Error && error.message ? error.message : "The Action Board refused this.");
@@ -210,7 +210,7 @@ function ActionRow({
       >
         {statusLabel(status, item)}
       </span>
-      <PeekFor openOnClick person={agent && agent !== "Unassigned" ? { name: agent, role: "Owner of this task", projectId: item.egregoreProjectId || null } : undefined}>
+      <PeekFor openOnClick person={agent && agent !== "Unassigned" ? { name: agent, role: said(item.egregoreProjectId, "Owner of this ticket"), projectId: item.egregoreProjectId || null } : undefined}>
         <span className="lens-projects-action-col" title={agentTitle}>{agent || "—"}</span>
       </PeekFor>
       <span className="lens-projects-act-when">

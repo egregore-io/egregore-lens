@@ -24,7 +24,7 @@
   .pc-collections button:hover svg { filter: brightness(1.12); }
   .pc-collections strong { font-size: clamp(1.42em,2.1cqi,2.25em); font-weight: 650; letter-spacing: -.045em; }
   .pc-collections button > span { font-size: .94em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .pc-sources,.pc-thread-filters,.pc-thread-authors,.pc-thread-status,.pc-sources header {
+  .pc-sources,.pc-thread-filters,.pc-thread-authors,.pc-thread-status {
     display: flex; align-items: center; gap: .7em; min-width: 0;
   }
   .pc-sources { border-block-end: 1px solid var(--thread-line); padding-block: .5em; gap: .2em; }
@@ -35,19 +35,10 @@
   .pc-sources > button { font-size: .95em; font-weight: 540; }
   .pc-sources small { padding: .15em .5em; background: var(--pc-tile); border-radius: var(--lens-radius-md); }
   .pc-sources svg { width: 1.13em; height: 1.13em; flex: none; }
-  .pc-sources dialog {
-    padding: 0; color: var(--lens-text-primary); background: var(--lens-bg-secondary); border: 1px solid var(--lens-border-default);
-    border-radius: calc(var(--lens-radius-xl) * 1.55); width: min(30em,94vw); margin: auto; font: inherit;
-  }
-  .pc-sources dialog::backdrop { background: color-mix(in srgb,var(--lens-bg-primary) 65%,transparent); backdrop-filter: blur(5px); }
-  .pc-sources dialog > div { padding: 1em; }
-  .pc-sources header { justify-content: space-between; font-size: 1.25em; }
-  .pc-sources label { display: flex; gap: .6em; align-items: center; padding: .7em; background: var(--pc-tile); border-radius: var(--lens-radius-lg); }
-  .pc-sources input { font: inherit; border: 0; color: inherit; background: none; min-width: 0; width: 100%; }
-  .pc-source-options { margin-top: .55em; overflow-y: auto; max-height: 52dvh; overscroll-behavior: contain; }
-  .pc-source-options button { width: 100%; min-height: 3.2em; gap: .85em; }
-  .pc-source-options button span { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-  .pc-source-options button[aria-pressed=true] { color: var(--lens-project-blue); background: var(--pc-tile); }
+  .pc-source-options { margin-block-start: 0.75rem; }
+  .pc-source-options svg { inline-size: 1.0625rem; block-size: 1.0625rem; }
+  .pc-source-options button > :is(span, svg:last-child:not(:first-child)) { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  .pc-source-options button > span + svg:last-child:not(:first-child) { margin-inline-start: 0; }
   .pc-thread-filters { margin: 1.15em 0; flex-wrap: wrap; }
   .pc-thread-status { background: var(--thread-paper); padding: .24em; border-radius: var(--lens-radius-xl); gap: .2em; }
   .pc-thread-status button { color: var(--lens-text-secondary); padding-inline: .95em; font-size: .95em; }
@@ -133,7 +124,6 @@
     .pc-discussions .lens-threads-head { gap: .5em; }
     .pc-discussions .lens-threads-head > button { font-size: .9em; padding: .7em .78em; }
     .pc-discussions .lens-threads-head p { font-size: .9em; }
-    .pc-sources dialog { width: 100%; max-width: 100%; margin: auto 0 0; border-radius: var(--lens-radius-xl) var(--lens-radius-xl) 0 0; }
     .pc-collections:has(> :nth-child(3)) button { padding: .55em; }
     .pc-collections:has(> :nth-child(3)) strong { font-size: .99em; }
     .pc-collections:has(> :nth-child(3)) button > span > span { display: none; }

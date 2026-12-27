@@ -113,10 +113,10 @@ it("scans qualified @mentions whole without changing other host grammars", () =>
     }));
   }
   const message = "m_a0123456789abcde";
-  const input = `(@box@agent-box), @box@agent-box.local. @triage #work &older ${message}`;
+  const input = `(@box@other-computer), @box@other-computer.local. @triage #work &older ${message}`;
   expect(references.scanReferences(input).map(({ ref, start, end }) => [ref.value, input.slice(start, end)])).toEqual([
-    ["box@agent-box", "@box@agent-box"],
-    ["box@agent-box.local", "@box@agent-box.local"],
+    ["box@other-computer", "@box@other-computer"],
+    ["box@other-computer.local", "@box@other-computer.local"],
     ["triage", "@triage"], ["work", "#work"], ["older", "&older"], [message.slice(2), message],
   ]);
   for (const token of ["@box@9", "@Box@box2.home-1", "@box@a._b", "@box@node.", `@box@${"a".repeat(64)}`]) {
@@ -124,19 +124,19 @@ it("scans qualified @mentions whole without changing other host grammars", () =>
     expect(ref?.value).toBe(token.slice(1));
     expect(references.referenceFromHref(references.hrefForReference(ref!))).toEqual(ref);
   }
-  expect(references.bareCodeAgent("box@agent-box.local")?.value).toBe("box@agent-box.local");
-  expect(references.bareCodeAgent("ask box@agent-box.local")?.value).toBeUndefined();
+  expect(references.bareCodeAgent("box@other-computer.local")?.value).toBe("box@other-computer.local");
+  expect(references.bareCodeAgent("ask box@other-computer.local")?.value).toBeUndefined();
 });
 
 it("does not turn parts of a malformed mention, ordinary address, path or URL into agent chips", () => {
   bind(coordinator);
   for (const written of [
-    "@@box@agent-box", "@box@", "@box@.local", "@box@agent-box@extra", "@box@UPPER",
+    "@@box@other-computer", "@box@", "@box@.local", "@box@other-computer@extra", "@box@UPPER",
     `@box@${"a".repeat(65)}`, `@box@${"a".repeat(63)}..local`,
-    "box@agent-box", "box@agent-box.local", "prefix@box@agent-box.local", "mailto:@box@agent-box.local",
-    "relative/@box@agent-box", "/tmp/@box@agent-box.local", "@box@agent-box.local/notes",
-    "https://example.test/@box@agent-box.local", "www.example.test/@box@agent-box",
-    "[@box@agent-box.local][missing]",
+    "box@other-computer", "box@other-computer.local", "prefix@box@other-computer.local", "mailto:@box@other-computer.local",
+    "relative/@box@other-computer", "/tmp/@box@other-computer.local", "@box@other-computer.local/notes",
+    "https://example.test/@box@other-computer.local", "www.example.test/@box@other-computer",
+    "[@box@other-computer.local][missing]",
   ]) {
     expect(references.scanReferences(written).filter(({ ref }) => ref.kind === "test.r1/agent"), written).toEqual([]);
   }
@@ -144,31 +144,31 @@ it("does not turn parts of a malformed mention, ordinary address, path or URL in
 
 it("makes one scoped chip per qualified Markdown mention, including the GFM dotted spelling and bare whole code", async () => {
   const { open } = bind(() => new Map([
-    ["box@agent-box", { id: "a_box@agent-box", label: "box@agent-box" }],
-    ["box@agent-box.local", { id: "a_box@agent-box.local", label: "box@agent-box.local" }],
+    ["box@other-computer", { id: "a_box@other-computer", label: "box@other-computer" }],
+    ["box@other-computer.local", { id: "a_box@other-computer.local", label: "box@other-computer.local" }],
     ["box@b._c", { id: "a_box@b._c", label: "box@b._c" }],
   ]));
   const { container } = render(<Scoped value={{ gateway: "http://g" }}>
     <StreamdownMarkdown mode="static" content={[
-      "Ask @box@agent-box, **@box@agent-box.local**. Unknown @other@agent-box.local stays literal.",
-      "The short @box is ambiguous here. The whole code span `box@agent-box.local` is an exact agent.",
+      "Ask @box@other-computer, **@box@other-computer.local**. Unknown @other@other-computer.local stays literal.",
+      "The short @box is ambiguous here. The whole code span `box@other-computer.local` is an exact agent.",
       "Use @box@b._c now.",
-      "Email ops@agent-box.local, or [our agent label](mailto:box@agent-box.local).",
-      "Leave @<box@agent-box.local> and @[box@agent-box.local](mailto:box@agent-box.local) as written.",
-      "Leave [@box@agent-box.local](https://example.test/) and https://example.test/@box@agent-box.local there.",
-      "Do not link \\@box@agent-box.local, &#64;box@agent-box.local, /tmp/@box@agent-box.local or [@box@agent-box.local][missing].",
+      "Email ops@other-computer.local, or [our agent label](mailto:box@other-computer.local).",
+      "Leave @<box@other-computer.local> and @[box@other-computer.local](mailto:box@other-computer.local) as written.",
+      "Leave [@box@other-computer.local](https://example.test/) and https://example.test/@box@other-computer.local there.",
+      "Do not link \\@box@other-computer.local, &#64;box@other-computer.local, /tmp/@box@other-computer.local or [@box@other-computer.local][missing].",
     ].join("\n\n")} />
   </Scoped>);
 
   const chips = () => [...container.querySelectorAll<HTMLButtonElement>('button[data-kind="test.r1/agent"]')];
   await waitFor(() => expect(chips()).toHaveLength(4));
   expect(chips().map((button) => button.textContent)).toEqual([
-    "@box@agent-box", "@box@agent-box.local", "box@agent-box.local", "@box@b._c",
+    "@box@other-computer", "@box@other-computer.local", "box@other-computer.local", "@box@b._c",
   ]);
   const expectedPeerQualifiers = [
-    { qualified: "box@agent-box", node: "agent-box" },
-    { qualified: "box@agent-box.local", node: "agent-box.local" },
-    { qualified: "box@agent-box.local", node: "agent-box.local" },
+    { qualified: "box@other-computer", node: "other-computer" },
+    { qualified: "box@other-computer.local", node: "other-computer.local" },
+    { qualified: "box@other-computer.local", node: "other-computer.local" },
     { qualified: "box@b._c", node: "b._c" },
   ];
   for (const [index, chip] of chips().entries()) {
@@ -180,20 +180,20 @@ it("makes one scoped chip per qualified Markdown mention, including the GFM dott
     expect(chip.getAttribute("title")).toContain(node);
     expect(chip.getAttribute("data-peer-colour")).toBe(peerColour(node));
   }
-  expect(container.querySelector('a[href="mailto:other@agent-box.local"]')).toBeNull();
-  expect(container.querySelector('a[href="mailto:ops@agent-box.local"]')?.textContent).toBe("ops@agent-box.local");
-  expect(container.querySelector('a[href="https://example.test/"]')?.textContent).toBe("@box@agent-box.local");
-  expect(container.textContent).toContain("Unknown @other@agent-box.local stays literal.");
+  expect(container.querySelector('a[href="mailto:other@other-computer.local"]')).toBeNull();
+  expect(container.querySelector('a[href="mailto:ops@other-computer.local"]')?.textContent).toBe("ops@other-computer.local");
+  expect(container.querySelector('a[href="https://example.test/"]')?.textContent).toBe("@box@other-computer.local");
+  expect(container.textContent).toContain("Unknown @other@other-computer.local stays literal.");
   expect(container.textContent).toContain("The short @box is ambiguous here.");
   fireEvent.click(chips()[1]);
-  expect(open).toHaveBeenCalledWith({ target: "box@agent-box.local" }, expect.objectContaining({ id: "a_box@agent-box.local" }));
+  expect(open).toHaveBeenCalledWith({ target: "box@other-computer.local" }, expect.objectContaining({ id: "a_box@other-computer.local" }));
 });
 
 it("distinguishes a local agent from a remote peer namesake visually, on hover/peek, and on click", async () => {
   const { open } = bind(
     () => new Map([
       ["box", { id: "a_box_local", label: "box" }],
-      ["box@agent-box", { id: "a_box@agent-box", label: "box@agent-box" }],
+      ["box@other-computer", { id: "a_box@other-computer", label: "box@other-computer" }],
     ]),
     {
       peek: (_token, entry) => ({
@@ -207,7 +207,7 @@ it("distinguishes a local agent from a remote peer namesake visually, on hover/p
   );
   const { container } = render(
     <Scoped value={{ gateway: "http://g" }}>
-      <StreamdownMarkdown mode="static" content="Compare local @box with remote @box@agent-box." />
+      <StreamdownMarkdown mode="static" content="Compare local @box with remote @box@other-computer." />
     </Scoped>,
   );
 
@@ -225,22 +225,22 @@ it("distinguishes a local agent from a remote peer namesake visually, on hover/p
   expect(remoteChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
   expect(remoteChip.getAttribute("data-peer-agent")).toBe("true");
   expect(remoteChip.querySelector(".lens-refchip-peer")).not.toBeNull();
-  expect(remoteChip.getAttribute("data-peer-colour")).toBe(peerColour("agent-box"));
-  expect(remoteChip.getAttribute("aria-label")).toBe("@box@agent-box");
-  expect(remoteChip.getAttribute("title")).toBe("box@agent-box");
+  expect(remoteChip.getAttribute("data-peer-colour")).toBe(peerColour("other-computer"));
+  expect(remoteChip.getAttribute("aria-label")).toBe("@box@other-computer");
+  expect(remoteChip.getAttribute("title")).toBe("box@other-computer");
 
   fireEvent.pointerEnter(remoteChip, { pointerType: "mouse" });
   fireEvent.pointerMove(remoteChip, { pointerType: "mouse" });
-  const remotePeek = await screen.findByRole("dialog", { name: "@box@agent-box preview" }, { timeout: 3000 });
+  const remotePeek = await screen.findByRole("dialog", { name: "@box@other-computer preview" }, { timeout: 3000 });
   await waitFor(() => expect(remotePeek.querySelector(".lens-peek-loading")).toBeNull());
   expect(remotePeek.querySelector(".lens-peek-who")?.textContent).toBe("box");
-  expect(remotePeek.querySelector(".lens-agent-peek-node")?.getAttribute("data-peer-colour")).toBe(peerColour("agent-box"));
-  expect(remotePeek.querySelector(".lens-peek-who")?.getAttribute("title")).toBe("box@agent-box");
+  expect(remotePeek.querySelector(".lens-agent-peek-node")?.getAttribute("data-peer-colour")).toBe(peerColour("other-computer"));
+  expect(remotePeek.querySelector(".lens-peek-who")?.getAttribute("title")).toBe("box@other-computer");
   const nodeBadge = remotePeek.querySelector(".lens-agent-peek-node");
-  expect(nodeBadge?.textContent).toBe("@agent-box");
-  expect(nodeBadge?.getAttribute("title")).toBe("Remote node: agent-box");
+  expect(nodeBadge?.textContent).toBe("@other-computer");
+  expect(nodeBadge?.getAttribute("title")).toBe("Remote node: other-computer");
   fireEvent.pointerLeave(remoteChip, { pointerType: "mouse" });
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "@box@agent-box preview" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "@box@other-computer preview" })).toBeNull());
 
   fireEvent.pointerEnter(localChip, { pointerType: "mouse" });
   fireEvent.pointerMove(localChip, { pointerType: "mouse" });
@@ -255,18 +255,18 @@ it("distinguishes a local agent from a remote peer namesake visually, on hover/p
   fireEvent.click(remoteChip);
   expect(open.mock.calls).toEqual([
     [{ target: "box" }, expect.objectContaining({ id: "a_box_local", label: "box" })],
-    [{ target: "box@agent-box" }, expect.objectContaining({ id: "a_box@agent-box", label: "box@agent-box" })],
+    [{ target: "box@other-computer" }, expect.objectContaining({ id: "a_box@other-computer", label: "box@other-computer" })],
   ]);
 });
 
 it("keeps peer chip short name and peer glyph inside a longer inline code span", async () => {
   bind(() => new Map([
     ["box", { id: "a_box_local", label: "box" }],
-    ["box@agent-box", { id: "a_box@agent-box", label: "box@agent-box" }],
+    ["box@other-computer", { id: "a_box@other-computer", label: "box@other-computer" }],
   ]));
   const { container } = render(
     <Scoped value={{ gateway: "http://g" }}>
-      <StreamdownMarkdown mode="static" content="Run `ask @box@agent-box now` and `ask @box now`." />
+      <StreamdownMarkdown mode="static" content="Run `ask @box@other-computer now` and `ask @box now`." />
     </Scoped>,
   );
 
@@ -275,12 +275,12 @@ it("keeps peer chip short name and peer glyph inside a longer inline code span",
   const [peerInCode, localInCode] = buttons();
 
   expect(peerInCode.closest("code")).not.toBeNull();
-  expect(peerInCode.textContent).toBe("@box@agent-box");
+  expect(peerInCode.textContent).toBe("@box@other-computer");
   expect(peerInCode.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
   expect(peerInCode.getAttribute("data-peer-agent")).toBe("true");
   expect(peerInCode.querySelector(".lens-refchip-peer")).not.toBeNull();
-  expect(peerInCode.getAttribute("aria-label")).toBe("@box@agent-box");
-  expect(peerInCode.getAttribute("title")).toBe("box@agent-box");
+  expect(peerInCode.getAttribute("aria-label")).toBe("@box@other-computer");
+  expect(peerInCode.getAttribute("title")).toBe("box@other-computer");
 
   expect(localInCode.closest("code")).not.toBeNull();
   expect(localInCode.getAttribute("data-peer-agent")).toBeNull();
@@ -289,12 +289,12 @@ it("keeps peer chip short name and peer glyph inside a longer inline code span",
 
 it("gives each peer connection one stable palette colour", () => {
   // Same node, any spelling: the same colour, every time.
-  expect(peerColour("agent-box")).toBe(peerColour("agent-box"));
-  expect(peerColour("Agent-Box")).toBe(peerColour("agent-box"));
-  expect(peerColour("agent-box.local")).toBe(peerColour("agent-box"));
-  expect(peerColour("agent-box.")).toBe(peerColour("agent-box"));
+  expect(peerColour("other-computer")).toBe(peerColour("other-computer"));
+  expect(peerColour("Other-Computer")).toBe(peerColour("other-computer"));
+  expect(peerColour("other-computer.local")).toBe(peerColour("other-computer"));
+  expect(peerColour("other-computer.")).toBe(peerColour("other-computer"));
   // Always a palette colour, and different nodes spread across the palette.
-  const nodes = ["workstation", "agent-box", "studio-mac", "ci-runner", "cloud-1", "cloud-2", "laptop", "b._c"];
+  const nodes = ["workstation", "other-computer", "studio-mac", "ci-runner", "cloud-1", "cloud-2", "laptop", "b._c"];
   for (const node of nodes) expect(PEER_COLOURS).toContain(peerColour(node));
   expect(new Set(nodes.map(peerColour)).size).toBeGreaterThan(3);
 });

@@ -1,5 +1,8 @@
-import { BookOpen, Check, ChevronDown, CodeXml, LayoutGrid, Layers, GitFork, Quote, Search, Ticket, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { Blocks, BookOpen, Check, ChevronDown, CodeXml, LayoutGrid, Layers, GitFork, Quote, Ticket, X } from "lucide-react";
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import { DialogFrame } from "@/ui/design/patterns/frames";
+import { Input } from "@/ui/design/primitives";
 import { ThreadSourceArt } from "./ThreadSourceArt";
 
 export const sources = {
@@ -9,6 +12,7 @@ export const sources = {
   file: { name: "Files", Icon: CodeXml },
   file_range: { name: "Quotes", Icon: Quote },
   file_mark: { name: "Reviews", Icon: LayoutGrid },
+  element: { name: "Plugins", Icon: Blocks },
 };
 export type Source = keyof typeof sources;
 type Collection = { kind: Source; activityAt: number; total: number; open: number };
@@ -32,12 +36,12 @@ export function ThreadCollections({ groups, source, onSource, moreDecisions, com
   onSource(value: Source | null): void;
   moreDecisions?: boolean;
 }) {
-  const picker = useRef<HTMLDialogElement>(null);
+  const [picking, setPicking] = useState(false);
   const [query, setQuery] = useState("");
   const shown = groups.filter(item => sources[item.kind].name.toLowerCase().includes(query.trim().toLowerCase()));
   const total = (item: Collection) => item.total.toLocaleString() + (item.kind === "decision" && moreDecisions ? "+" : "");
   function pick(kind: Source | null) {
-    picker.current?.close();
+    setPicking(false);
     onSource(kind);
   }
   if (!groups.length && !source) return null;
@@ -64,8 +68,7 @@ export function ThreadCollections({ groups, source, onSource, moreDecisions, com
       {(!compact || groups.length > 3 || extra) && <>
       <button type="button" aria-label={compact ? "More sources" : source ? sources[source].name : "All sources"} aria-haspopup="dialog" onClick={() => {
         setQuery("");
-        picker.current?.showModal();
-        picker.current?.querySelector("input")?.focus();
+        setPicking(true);
       }}>
         {compact ? (source && extra ? sources[source].name : "More")
           : <><Layers />{source ? sources[source].name : "All sources"}{!source && <small>{groups.length}</small>}</>}
@@ -73,25 +76,19 @@ export function ThreadCollections({ groups, source, onSource, moreDecisions, com
       </button>
       {!compact && source && <button type="button" aria-label="Clear source" onClick={() => onSource(null)}><X /></button>}
       </>}
-      <dialog ref={picker} aria-label="Thread sources" onClick={event => {
-        if (event.target === event.currentTarget) picker.current?.close();
-      }}>
-        <div>
-          <header><strong>Sources</strong><button type="button" aria-label="Close sources" onClick={() => picker.current?.close()}><X /></button></header>
-          <label><Search /><input aria-label="Find a source" placeholder="Find a source" type="search" value={query}
-            onChange={event => setQuery(event.target.value)} /></label>
-          <div className="pc-source-options">
-            {!query.trim() && <button type="button" onClick={() => pick(null)} aria-pressed={!source}><Layers />All sources{!source && <Check />}</button>}
-            {shown.map(item => {
-              const { Icon, name } = sources[item.kind];
-              return <button type="button" key={item.kind} aria-pressed={source === item.kind} onClick={() => pick(item.kind)}>
-                <Icon />{name}<span>{total(item)}</span>{source === item.kind && <Check />}
-              </button>;
-            })}
-            {!shown.length && <p role="status">No matching sources.</p>}
-          </div>
+      {picking && createPortal(<DialogFrame title="Sources" closeLabel="Close sources" closeOnOverlayMouseDown onClose={() => setPicking(false)}>
+        <Input autoFocus aria-label="Find a source" placeholder="Find a source" type="search" value={query} onChange={event => setQuery(event.target.value)} />
+        <div className="lens-dialog-rows pc-source-options">
+          {!query.trim() && <button type="button" className="lens-dialog-row" onClick={() => pick(null)} aria-pressed={!source}><Layers />All sources{!source && <Check />}</button>}
+          {shown.map(item => {
+            const { Icon, name } = sources[item.kind];
+            return <button type="button" className="lens-dialog-row" key={item.kind} aria-pressed={source === item.kind} onClick={() => pick(item.kind)}>
+              <Icon />{name}<span>{total(item)}</span>{source === item.kind && <Check />}
+            </button>;
+          })}
+          {!shown.length && <p role="status">No matching sources.</p>}
         </div>
-      </dialog>
+      </DialogFrame>, document.body)}
     </div>
   </>;
 }

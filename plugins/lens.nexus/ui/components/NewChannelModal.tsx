@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModalDialog } from "@/ui/design/patterns/frames";
+import { Button } from "@/ui/design/primitives/controls";
 import type { NexusUi } from "../runtime";
 import {
   isLivePresence,
@@ -374,27 +375,15 @@ export function NewChannelModal({
       onClose={close}
       returnFocusTo={returnFocusTo}
       closeOnOverlayMouseDown
-      overlayClassName="nx-modal-overlay"
-      panelClassName="nx-modal-panel"
-      titlebarClassName="nx-modal-titlebar"
-      formProps={{ onSubmit: onFormSubmit, onKeyDown: (event) => {
-        if (threadMemberMode && event.key === "Escape" && !event.defaultPrevented) {
-          event.preventDefault();
-          close();
-        }
-      } }}
+      bodyClassName="nx-dialog-form"
+      formProps={{ onSubmit: onFormSubmit }}
       footer={
-        <div className="nx-modal-actions">
-          <button type="button" className="nx-btn nx-btn-ghost" onClick={close}>
+        <>
+          <Button variant="ghost" onClick={close}>
             Cancel
-          </button>
-          {/* type="button" (not submit) so projects.css's layered-!important
-              `.lens-modal-panel button[type=submit]` rule never matches it —
-              our DS white primary wins cleanly. Enter still submits via the
-              form's onSubmit. */}
-          <button
-            type="button"
-            className="nx-btn nx-btn-primary"
+          </Button>
+          <Button
+            variant="primary"
             disabled={
               threadMemberMode
                 ? rosterPending || selected.size === 0 || creating
@@ -413,8 +402,8 @@ export function NewChannelModal({
                 : removeMembersMode
                   ? "Remove members"
                   : "Create channel"}
-          </button>
-        </div>
+          </Button>
+        </>
       }
     >
       {!threadMemberMode ? (
@@ -441,7 +430,7 @@ export function NewChannelModal({
           {activeFieldError ? (
             <div
               id="nx-new-channel-name-error"
-              className="nx-modal-error nx-field-error"
+              className="lens-dialog-error nx-field-error"
               role="alert"
             >
               {activeFieldError}
@@ -514,7 +503,7 @@ export function NewChannelModal({
               Not a pill blob; the toggle just changes color, no text morph. */}
           <div className="nx-people-list" role="listbox" aria-label="People">
             {candidates.length === 0 ? (
-              <span className="nx-modal-empty">No people match “{query}”.</span>
+              <span className="nx-people-empty">No people match “{query}”.</span>
             ) : null}
             {candidates.map((member) => {
               const on = selected.has(member.name);
@@ -587,7 +576,7 @@ export function NewChannelModal({
       ) : null}
 
       {error ? (
-        <div className="nx-modal-error" role="alert">
+        <div className="lens-dialog-error" role="alert">
           {error}
         </div>
       ) : null}

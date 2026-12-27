@@ -11,6 +11,7 @@ import {
   isSignInRequiredPresence,
   isUnreachablePresence,
   memberShortName,
+  remoteMachineUnreachableLabel,
   SIGN_IN_REQUIRED_LABEL,
   remoteNodeOf,
   agentMembers,
@@ -35,6 +36,7 @@ import { AgentActivity } from "./AgentActivityBars";
 import { SearchField, StatePanel, StatusPill, agentStatus } from "./kit";
 import { SignInRequiredMark } from "./SignInRequiredMark";
 import { openAgentHealthLane } from "../agentHealth";
+import { openMachineInSettingsCommand } from "../nexusSettingsCommands";
 import { signInHostFromUi } from "../accountSignIn";
 import { AccountSignInDialog, type SignInTarget } from "./AccountSignIn";
 
@@ -133,11 +135,16 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
         // a sign-in-required card opens the agent's lane, where its
         // sign-in alert and terminal are (the Needs-you action), not the profile.
         const signIn = !offline && isSignInRequiredPresence(member.presence);
+        const remoteUnreachable = Boolean(
+          !offline && remoteNode && isUnreachablePresence(member.presence),
+        );
         const canOpen = Boolean(member.agentId && snapshot.status?.gatewayUrl && !offline);
         const work = offline
           ? null
           : signIn
             ? "Open its terminal to sign in"
+          : remoteUnreachable
+            ? null
           : !isLivePresence(member.presence)
             ? member.currentWork?.trim() || "Offline"
             : member.currentWork?.trim() || (member.presence === "busy" ? "Working" : "Available");
@@ -145,7 +152,8 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
         // A local signed-out agent also offers Sign in (its harness's own
         // login). The card can't nest a button, so it acts as one instead.
         const offerSignIn = Boolean(signInHost) && signIn && canOpen && !remoteNode && Boolean(member.agentId);
-        const Card = canOpen && !offerSignIn ? "button" : "div";
+        const hasNestedButton = offerSignIn || remoteUnreachable;
+        const Card = canOpen && !hasNestedButton ? "button" : "div";
         const open = () => {
           if (signIn && openAgentHealthLane(ui, member)) return;
           openProfile(ui, member);
@@ -154,7 +162,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
           <Card
             {...(canOpen
               ? {
-                  ...(offerSignIn
+                  ...(hasNestedButton
                     ? {
                         role: "button",
                         tabIndex: 0,
@@ -218,6 +226,19 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                     </span>
                   ) : null}
                 </StatusPill>
+              ) : remoteUnreachable && remoteNode ? (
+                <button
+                  type="button"
+                  className="nx-machine-link"
+                  data-testid={`nexus-agent-card-unreachable-${member.name}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openMachineInSettingsCommand(ui, remoteNode);
+                  }}
+                  onKeyDown={(event) => event.stopPropagation()}
+                >
+                  {remoteMachineUnreachableLabel(remoteNode)}
+                </button>
               ) : (
                 <StatusPill
                   tone={status.tone}

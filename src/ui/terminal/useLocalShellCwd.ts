@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isAbsoluteLocalPath } from "@/files/paths";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
@@ -103,8 +104,7 @@ export function useOperatorShellCwd(
 }
 
 function provedLocalFolder(path: unknown): string | null {
-  return typeof path === "string" && path.startsWith("/") && !path.startsWith("//") &&
-    !/[\u0000-\u001f\u007f]/.test(path) ? path : null;
+  return typeof path === "string" && isAbsoluteLocalPath(path) ? path : null;
 }
 
 function useShellCwdFor(

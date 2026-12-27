@@ -1,0 +1,8 @@
+@layer lens-features {
+  .lens-subject-thread { margin-block-start: 16px; padding: 11px 14px; border-radius: var(--lens-radius-xl); background: color-mix(in srgb, var(--lens-surface-inset) 62%, transparent); max-width: 900px; }
+  .lens-subject-thread-last { display: grid; grid-template-columns: 19px minmax(0, 1fr) auto; align-items: center; gap: 11px; width: 100%; min-height: 52px; text-align: start; color: var(--lens-text-secondary); font-size: .90625rem; cursor: pointer; }
+  .lens-subject-thread-last:hover { background: var(--lens-surface-inset); }
+  .lens-subject-thread-last > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lens-subject-thread-last b { margin-inline-end: 7px; color: var(--lens-text-primary); font-weight: 540; }
+  .lens-subject-thread-last time { color: var(--lens-text-faint); font-size: .78125rem; }
+}

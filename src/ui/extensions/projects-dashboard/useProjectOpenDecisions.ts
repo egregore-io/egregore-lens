@@ -9,13 +9,17 @@ import type {
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { reportRendererFailure } from "@/lib/rendererLog";
 import {
+  applyOptimisticDecision,
   listRegisteredProjectIntegrations,
   registeredExtensionsRevision,
   subscribeRegisteredExtensions,
   surfaceUserActionError,
+  upsertDecisionEntities,
+  upsertDecisionEntity,
   useDecisionWriter,
   useOpenDecisionsReader,
 } from "@/ui/extensions/host";
+import type { ActionDecision } from "@/runtime/types/projects";
 import { officialProjectIntegration } from "./projectDependencyState";
 import {
   admitDecidedDecisions,
@@ -312,7 +316,9 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
             mine.again = false;
             let next: DecidedView;
             try {
-              next = admitDecidedDecisions(await writer.listDecided({ projectId }, DECIDED_PAGE_SIZE), projectId);
+              const rawDecided = await writer.listDecided({ projectId }, DECIDED_PAGE_SIZE);
+              if (Array.isArray(rawDecided?.decisions)) upsertDecisionEntities(rawDecided.decisions);
+              next = admitDecidedDecisions(rawDecided, projectId);
             } catch (error) {
               reportRendererFailure(
                 "action_board.decisions.read_failed",
@@ -397,8 +403,10 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
   const write = useCallback(
     async (
       forKey: object | null,
+      decisionId: string,
       ref: string,
-      send: () => Promise<{ status: "ok" | "conflict"; decision?: { revision?: unknown } }>,
+      optimisticPatch: Partial<ActionDecision> | null,
+      send: () => Promise<{ status: "ok" | "conflict"; decision?: ActionDecision | { revision?: unknown } }>,
       onceRecorded?: () => Promise<void>,
       release?: () => void,
     ): Promise<DecisionWriteOutcome> => {
@@ -406,16 +414,27 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
         release?.();
         return { ok: false, message: "Decisions changed in this window. Nothing was recorded." };
       }
+      const optimistic = optimisticPatch ? applyOptimisticDecision(decisionId, optimisticPatch) : null;
       let outcome: DecisionWriteOutcome;
       try {
         const result = await send();
-        outcome =
-          result.status === "ok"
-            ? typeof result.decision?.revision === "number"
+        const confirmedDecision =
+          result.decision && typeof result.decision === "object" && "id" in result.decision && "ref" in result.decision
+            ? (result.decision as ActionDecision)
+            : null;
+        if (result.status === "ok") {
+          optimistic?.commit(confirmedDecision);
+          outcome =
+            typeof result.decision?.revision === "number"
               ? { ok: true, revision: result.decision.revision }
-              : { ok: true }
-            : { ok: false, message: `${ref} changed while you were looking at it. It was read again; nothing was recorded.` };
+              : { ok: true };
+        } else {
+          optimistic?.rollback();
+          if (confirmedDecision) upsertDecisionEntity(confirmedDecision);
+          outcome = { ok: false, message: `${ref} changed while you were looking at it. It was read again; nothing was recorded.` };
+        }
       } catch (error) {
+        optimistic?.rollback();
         outcome = { ok: false, message: refusalWords(error) };
       }
       if (outcome.ok && onceRecorded) {
@@ -449,7 +468,9 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
       const release = onceRecorded ? holdCard(decision) : undefined;
       return write(
         key,
+        decision.id,
         decision.ref,
+        { state: "decided" },
         () =>
         writer!.answer(
           decision.id,
@@ -467,11 +488,13 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
     [holdCard, key, write, writer],
   );
   const reopen = useCallback(
-    (decision: DecisionAtRevision) => write(key, decision.ref, () => writer!.reopen(decision.id, decision.revision)),
+    (decision: DecisionAtRevision) =>
+      write(key, decision.id, decision.ref, { state: "open" }, () => writer!.reopen(decision.id, decision.revision)),
     [key, write, writer],
   );
   const remove = useCallback(
-    (decision: AdmittedDecision) => write(key, decision.ref, () => writer!.withdraw(decision.id, decision.revision)),
+    (decision: AdmittedDecision) =>
+      write(key, decision.id, decision.ref, { state: "withdrawn" }, () => writer!.withdraw(decision.id, decision.revision)),
     [key, write, writer],
   );
   const retryDecided = useCallback(() => readDecided(key), [key, readDecided]);

@@ -218,6 +218,135 @@ def _recv_exact(sock: socket.socket, count: int) -> bytes:
     return bytes(buf)
 
 
+def _read_exact_stream(stream: Any, count: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = stream.read(count - len(buf))
+        if not chunk:
+            raise EOFError("unexpected EOF reading Nexus daemon IPC pipe frame")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+_WIN32_PIPE_PREFIX = "\\\\.\\pipe\\"
+
+
+def _is_windows_pipe_path(path: str) -> bool:
+    return path.startswith(_WIN32_PIPE_PREFIX)
+
+
+def _validate_windows_pipe_path(path: str) -> str:
+    """Require strictly a local single-segment Windows named pipe: ``\\\\.\\pipe\\<name>``."""
+    if not isinstance(path, str) or not path.startswith(_WIN32_PIPE_PREFIX):
+        raise ValueError("Windows IPC path must be a local \\\\.\\pipe\\<name> endpoint")
+    suffix = path[len(_WIN32_PIPE_PREFIX) :]
+    if (
+        not suffix
+        or "\\" in suffix
+        or "/" in suffix
+        or "\x00" in suffix
+        or ":" in suffix
+        or suffix in (".", "..")
+        or ".." in suffix
+    ):
+        raise ValueError("Windows IPC pipe name must be a single local segment")
+    return path
+
+
+def _open_windows_named_pipe(path: str, timeout_s: float) -> Any:
+    """Open a local Windows named pipe with SECURITY_IDENTIFICATION and ERROR_PIPE_BUSY retry."""
+    _validate_windows_pipe_path(path)
+    deadline = time.monotonic() + max(0.2, float(timeout_s))
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        GENERIC_READ = 0x80000000
+        GENERIC_WRITE = 0x40000000
+        OPEN_EXISTING = 3
+        SECURITY_SQOS_PRESENT = 0x00100000
+        SECURITY_IDENTIFICATION = 0x00010000
+        ERROR_PIPE_BUSY = 231
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        kernel32.WaitNamedPipeW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        while True:
+            handle = kernel32.CreateFileW(
+                path,
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                None,
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                None,
+            )
+            if handle != INVALID_HANDLE_VALUE and handle is not None:
+                try:
+                    fd = msvcrt.open_osfhandle(handle, os.O_RDWR | getattr(os, "O_BINARY", 0))
+                except BaseException:
+                    kernel32.CloseHandle(handle)
+                    raise
+                try:
+                    return os.fdopen(fd, "r+b", buffering=0)
+                except BaseException:
+                    os.close(fd)
+                    raise
+            err = ctypes.get_last_error()
+            if err == ERROR_PIPE_BUSY and time.monotonic() < deadline:
+                remaining_ms = max(10, min(200, int((deadline - time.monotonic()) * 1000)))
+                kernel32.WaitNamedPipeW(path, remaining_ms)
+                continue
+            raise ctypes.WinError(err)
+
+    while True:
+        try:
+            return open(path, "r+b", buffering=0)
+        except OSError as exc:
+            winerr = getattr(exc, "winerror", None)
+            if winerr == 231 and time.monotonic() < deadline:  # ERROR_PIPE_BUSY
+                time.sleep(0.02)
+                continue
+            raise
+
+
+def _ipc_roundtrip(path: str, encoded: bytes, timeout_s: float) -> bytes:
+    frame = struct.pack(">I", len(encoded)) + encoded
+    if _is_windows_pipe_path(path) or not hasattr(socket, "AF_UNIX"):
+        with _open_windows_named_pipe(path, timeout_s) as pipe:
+            pipe.write(frame)
+            pipe.flush()
+            header = _read_exact_stream(pipe, 4)
+            (length,) = struct.unpack(">I", header)
+            if length <= 0 or length > MAX_IPC_FRAME_BYTES:
+                raise NexusTransportUnavailable("IPC response frame size out of range")
+            return _read_exact_stream(pipe, length)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout_s)
+        sock.connect(path)
+        sock.sendall(frame)
+        header = _recv_exact(sock, 4)
+        (length,) = struct.unpack(">I", header)
+        if length <= 0 or length > MAX_IPC_FRAME_BYTES:
+            raise NexusTransportUnavailable("IPC response frame size out of range")
+        return _recv_exact(sock, length)
+
+
 class NexusDaemonIpcTransport:
     """Direct local Nexus daemon Unix-socket IPC client for ``bus.*`` RPCs."""
 
@@ -314,15 +443,7 @@ class NexusDaemonIpcTransport:
             if len(encoded) > MAX_IPC_FRAME_BYTES:
                 raise NexusTransportError(f"bus.{op} frame exceeds IPC limit")
             try:
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                    sock.settimeout(self._timeout_s)
-                    sock.connect(ep.path)
-                    sock.sendall(struct.pack(">I", len(encoded)) + encoded)
-                    header = _recv_exact(sock, 4)
-                    (length,) = struct.unpack(">I", header)
-                    if length <= 0 or length > MAX_IPC_FRAME_BYTES:
-                        raise NexusTransportUnavailable("IPC response frame size out of range")
-                    raw = _recv_exact(sock, length)
+                raw = _ipc_roundtrip(ep.path, encoded, self._timeout_s)
                 response = json.loads(raw.decode("utf-8"))
             except (OSError, EOFError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
                 self._invalidate_endpoint()

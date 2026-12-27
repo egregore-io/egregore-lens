@@ -17,6 +17,37 @@ The Action Board keeps its product records in the Lens store, the SQLite file
 The same file holds `projects` and `action_items`, so a write that spans them
 is one transaction.
 
+## Ticket and general item commands
+
+The [release commands](../lens-cmd.md) share the running Lens store. A
+`T-<n>` alias identifies a row in either group. The stored
+`metadata.workShape` determines which group accepts it. General items carry
+`general`. Unmarked rows remain tickets. Updates preserve the discriminator
+and refuse changes to it. Lists filter by shape and a mismatched target
+returns a pointer to the appropriate command. Resolve stored endpoints before
+deleting, grouping or changing associations, including when the caller
+supplies only a document or link ID. Parent and child must share a shape
+and project. General items may both be unassigned to a project.
+
+* `lens-cmd projects ticket` owns ticket operations, including done-check and
+  review. Explicit `list --status done` includes completed tickets without
+  requiring `--all`. Ticket creation through CLI, MCP or the Projects
+  service requires a nonblank title, a supported `metadata.ticketType`
+  and an existing named project. Resolve names and IDs to the canonical
+  project. Reject ambiguous or unknown names without creating a project.
+  A subtask inherits the parent project and cannot have children. The
+  `project` setter can repair legacy records. `link-work` adds an
+  `implemented_in` branch or worktree link with the observed project and
+  update timestamp as preconditions.
+* `lens-cmd task-board` projects the bundled Action Board MCP schemas. The
+  private socket operation `task_board.invoke` maps an allowlisted verb to
+  the same `action_board__*` tool registry and permission checks. It forces
+  `workShape: "general"` for item operations. Existing MCP item tools
+  default to tickets and accept that selector for general work. Attention
+  requests and resolutions have their own schemas. The socket peer supplies
+  identity. An unmatched same-user caller gets the `local-cli` agent role.
+  Deprecated `--who` cannot authorize an action.
+
 ## Board item projection
 
 For v4, the renderer reads board.items_list with projection "lens". Board
@@ -38,6 +69,47 @@ board.item_close checks the caller server-side: the operator can close from any
 status; an agent refusal disables repeat Done submissions in the panel. Missing
 capabilities never authorize a status patch. board.nudge_pause_get/set are
 per agent, not per ticket. Inbox queuing is shown only on confirmed enqueue.
+
+## Shared ticket deletion
+
+Before switching to shared discussions the trusted host calls
+`enable_shared_discussions` inside the Board cutover transaction. This durable
+choice covers every writer even if no desktop is running. Both ticket tables
+refuse reuse of a deleted ID. Only Undo can release the reservation.
+Legacy deletion is unchanged before cutover.
+
+Read the marker with `actionItems.sharedDiscussionsEnabled()` through
+`board.shared_discussions_enabled`. The first committed switch publishes
+`board.changed` for settings with `sharedDiscussions: true`. Reread on
+refresh, resync and runtime changes. No client command sets this flag.
+
+Use `actionItems.deleteWithUndo(id, options)` only with the shared host.
+It requests `requireUndo` on `board.item_delete`. The host must retain the
+original ticket or refuse. The returned `{id, deletion}` identifies one
+deletion. Pass it to `actionItems.undoDelete` (`board.item_undo_delete`).
+Undo returns `{restored: true, skippedLinks: string[]}`. A missing or changed
+link does not prevent restoration. Each affected ticket appears once in
+`skippedLinks` by its saved reference, falling back to its ID or the link ID
+when no ticket is known. A link to another deleted ticket stays hidden
+until both tickets have returned. The last ticket restored carries the pending
+link in its own deletion record. Pending links do not count as skipped.
+A retry returns the same result without replaying the snapshot over newer
+edits. A later deletion returns `DELETED_AGAIN`. A conflicting ticket, parent
+or track returns `CHANGED`, and an unknown deletion returns `NOT_FOUND`.
+A missing parent includes `parentRef` when available. Undo never creates
+a replacement ticket or renumbers the old one.
+
+On the screen, the ticket detail asks `sharedDiscussionsEnabled()` at each Delete:
+
+- True: it always asks "Delete T-n?", says how many comments are hidden, and
+  then shows a notice with Undo for ten seconds, longer under the pointer or
+  the focus. Undo shows the ticket again, and names links that did not return.
+- False, or no such method: today's flow and words, without Undo.
+- An error: `requireUndo` decides. Where the host refuses it, nothing was
+  deleted and today's flow follows.
+
+A switch announced by the refresh event (`sharedDiscussions: true`) takes down
+an open question of the old flow.
 
 ## Storage class: non-rebuildable product data
 
@@ -611,7 +683,9 @@ bus_message_id IS NOT NULL`.
   `ui | cli | bus | auto`. At most 500 updates per ticket
   (`MAX_UPDATES_PER_ITEM = 500`; manual/bus inserts fail closed at the cap,
   while automatic status/assignee transitions still commit without appending
-  past the cap). `projects.action_item_updates_list` is explicitly bounded by
+  past the cap). The two notes the build queue writes for a run
+  (`uncounted_notes.py`) neither count nor are refused by a full ticket: a build
+  waits for the first of them. `projects.action_item_updates_list` is explicitly bounded by
   `LIMIT` to at most 200 newest rows (`MAX_LIST_UPDATES = 200`).
 - **Atomic auto-entries**: inside `projects.action_item_update`'s `BEGIN
   IMMEDIATE` transaction, whenever the served `status` changes or
@@ -635,7 +709,7 @@ bus_message_id IS NOT NULL`.
   [--kind ...] [--finding ...]...` and `list T-n`).
 - **Nexus bus receiver (`ticket-update` envelope)**:
   ```json
-  {"type":"ticket-update","source":"action-board","v":1,"ticket":"T-278","kind":"sent_to_review","body":"...","findings":["..."]}
+  {"type":"ticket-update","source":"action-board","v":1,"ticket":"","kind":"sent_to_review","body":"...","findings":["..."]}
   ```
   - **Dedicated quiet channel (`ticket-updates`)**: ticket updates MUST be
     posted to the dedicated Nexus channel/thread `ticket-updates`
@@ -1011,7 +1085,7 @@ project contains the revision of that write. Archive Undo supplies that
 receipt and restores the displayed prior status. Other project edits keep
 the revision so, for example, renaming a project preserves the receipt.
 
-### T-1104 writing checks
+###  writing checks
 
 Ticket title changes and status updates use the shared
 `lens.project_document_rules` checks before saving. A title keeps IDs and
@@ -1036,3 +1110,37 @@ current assignment. Count every explicit review verdict in the interval.
 Count a linked build run once by ID using its latest link in the interval.
 The pass denominator includes only passed and failed results. Interrupted
 and unknown outcomes remain separate. No links means no measured run count.
+
+### Done-check requests
+
+A local service opens one expiring request for an in-progress ticket and its
+current assignee with `projects.ticket_nudge`. The request has an ID, audience,
+reason, the actions yes and no, and a 15-minute deadline. The service records
+delivery receipts, expiry and PM escalations through the same operation.
+The server allows at most six requests per agent per hour, at least 20 seconds
+apart. Agent pauses, blocked items, archival and stale versions prevent asks.
+A local datagram after Board commit only invalidates a cached ticket ID.
+Consumers must reread the ticket. Ticket JSON exposes the latest 100 structured
+events in `doneCheck` and the most recent successful attributed commit time.
+Ordinary notes cannot supply these facts.
+
+`lens-cmd projects ticket done-check REF yes|no [--request ID] [--note TEXT]`
+and the Action Board MCP tool `done_check` share `projects.ticket_done_check`.
+The assignee alone may answer the outstanding unexpired request. First answer
+wins inside the Board write transaction. No leaves work active. Yes starts an
+independent review round. A reviewer can be specified with `--reviewer` or
+provided by the request. An unscoped ticket requires a reviewer.
+
+`lens-cmd projects ticket review REF pass|reject|merge --round ROUND` and the MCP
+tool `review` share `projects.ticket_review`. Only the assigned reviewer or
+project PM may decide, and the builder cannot self-review. Reject records HOLD
+and resumes work. PASS leaves the ticket in review. Merge requires PASS and
+`--merge-commit` with a full SHA matching an automatically attributed merge
+during that round. The normal Close policy still applies. Tickets outside this
+workflow retain their existing close path.
+
+CLI writes use the local socket with a kernel peer PID corroborated against
+live Nexus ancestry. Service writes require a shared LENS_DONE_CHECK_KEY of
+at least 32 characters. MCP uses the bound caller and existing project fence.
+No command takes a free-text author. Accepted attempts create an update and an
+append-only Board event in the same transaction as any review or status change.

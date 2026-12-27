@@ -1,0 +1,147 @@
+/* The Action Board of Obsidian Deco: one line of controls, and under it one page that scrolls. */
+@layer lens-features {
+  .board-deco {
+    /* What a theme can set, by part and state. */
+    --board-find-face: var(--lens-board-find-face, var(--lens-surface-inset));
+    --board-find-edge-focus: var(--lens-board-find-edge-focus, var(--lens-text-secondary));
+    --board-find-ink: var(--lens-board-find-ink, var(--lens-text-primary));
+    --board-find-ink-empty: var(--lens-board-find-ink-empty, var(--lens-text-faint));
+    --board-chip-ink: var(--lens-board-chip-ink, var(--lens-text-secondary));
+    --board-chip-ink-hover: var(--lens-board-chip-ink-hover, var(--lens-text-primary));
+    --board-chip-edge: var(--lens-board-chip-edge, var(--lens-border-default));
+    --board-topic-ink: var(--lens-board-topic-ink, var(--lens-text-muted));
+    --board-topic-ink-chosen: var(--lens-board-topic-ink-chosen, var(--lens-text-primary));
+    --board-stage-ink: var(--lens-board-stage-ink, var(--lens-text-primary));
+    --board-stage-ink-closed: var(--lens-board-stage-ink-closed, var(--lens-text-secondary));
+    --board-stage-rule: var(--lens-board-stage-rule, var(--lens-border-subtle));
+    --board-stage-tool-ink: var(--lens-board-stage-tool-ink, var(--lens-text-faint));
+    --board-stage-tool-ink-hover: var(--lens-board-stage-tool-ink-hover, var(--lens-text-primary));
+    --board-ticket-ink: var(--lens-board-ticket-ink, var(--lens-text-primary));
+    --board-ticket-ink-done: var(--lens-board-ticket-ink-done, var(--lens-text-secondary));
+    --board-ticket-say-ink: var(--lens-board-ticket-say-ink, var(--lens-text-muted));
+    --board-ticket-ref-ink: var(--lens-board-ticket-ref-ink, var(--lens-text-faint));
+    --board-ticket-rule: var(--lens-board-ticket-rule, var(--lens-border-subtle));
+    --board-ticket-face-selected: var(--lens-board-ticket-face-selected, var(--lens-surface-selected));
+    --board-ticket-edge-focus: var(--lens-board-ticket-edge-focus, var(--lens-text-secondary));
+    --board-ticket-urgent-ink: var(--lens-board-ticket-urgent-ink, var(--lens-danger));
+    --board-ticket-late-ink: var(--lens-board-ticket-late-ink, var(--lens-danger));
+    --board-ticket-blocked-ink: var(--lens-board-ticket-blocked-ink, var(--lens-danger));
+    --board-ticket-refused-ink: var(--lens-board-ticket-refused-ink, var(--lens-danger));
+    --board-more-ink: var(--lens-board-more-ink, var(--lens-text-faint));
+    --board-more-ink-hover: var(--lens-board-more-ink-hover, var(--lens-text-primary));
+    --board-card-face: var(--lens-board-card-face, var(--lens-surface-raised));
+    --board-card-face-hover: var(--lens-board-card-face-hover, var(--lens-surface-selected));
+    --board-card-face-selected: var(--lens-board-card-face-selected, var(--lens-surface-selected));
+    --board-card-edge: var(--lens-board-card-edge, var(--lens-border-subtle));
+    --board-card-edge-hover: var(--lens-board-card-edge-hover, var(--lens-border-default));
+    --board-stage-face-drop: var(--lens-board-stage-face-drop, var(--lens-bg-hover));
+    --board-ticket-face-hover: var(--lens-board-ticket-face-hover, var(--set-wash));
+    background: none;
+    & > main, & .lens-board-scroll { min-inline-size: 0; min-block-size: 0; }
+    & > main > div > section { block-size: 100%; }
+    & .lens-board-scroll { flex: 1; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+    & .board-deco-page { flex: 1; min-block-size: 0; overflow: hidden auto; container: board-page / size; scrollbar-gutter: stable; }
+    /* Pages of the board that have no drawing of their own yet stand in the same column. */
+    & .board-deco-page > :not(.lens-abl) { padding-inline: 1.5rem; }
+
+    & .board-bar {
+      position: relative;
+      z-index: 3;
+      flex: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.75rem var(--lens-corner-room, 0.875rem) 0.625rem 0.875rem;
+    }
+    & .board-bar .lens-row-tabs > button { display: inline-flex; align-items: center; gap: 0.5rem; block-size: 2.25rem; font-size: var(--set-text); & svg { inline-size: 0.9375rem; block-size: 0.9375rem; } }
+    & .board-bar-find {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      inline-size: 15.625rem;
+      block-size: 2.375rem;
+      margin-inline-start: auto;
+      padding-inline: 0.875rem;
+      border-radius: var(--lens-radius-xl);
+      background: var(--board-find-face);
+      box-shadow: var(--set-well);
+      &:focus-within { box-shadow: 0 0 0 1.5px var(--board-find-edge-focus); }
+      & svg { flex: none; inline-size: 0.9375rem; block-size: 0.9375rem; }
+      & input { flex: 1; min-inline-size: 0; padding: 0; border: 0; background: none; color: var(--board-find-ink); font: inherit; &:focus-visible { outline: 0; } &::placeholder { color: var(--board-find-ink-empty); } }
+    }
+    & .board-bar-tools { display: flex; align-items: center; gap: 0.25rem; & > .board-bar-view { padding-inline: 0.625rem; } }
+    & .board-bar-new {
+      display: flex;
+      margin-inline-start: 0.375rem;
+      & > .lens-row-button:first-child { padding-inline-end: 0.625rem; border-start-end-radius: 0; border-end-end-radius: 0; }
+      & > .lens-row-button:last-child { padding-inline: 0.375rem 0.625rem; border-start-start-radius: 0; border-end-start-radius: 0; }
+    }
+    & .board-bar .lens-abl-flwrap {
+      display: block;
+      position: relative;
+      & > button { gap: 0.5rem; & svg { inline-size: 0.9375rem; block-size: 0.9375rem; } & b { font-weight: 500; } }
+      & > button:is([data-set], [aria-expanded="true"]) { color: var(--set-ink); background: var(--lens-surface-current, var(--lens-surface-raised)); }
+    }
+    & .board-bar .lens-abl-menu {
+      inset-block-start: calc(100% + 0.5rem);
+      inset-inline: auto 0;
+      inline-size: 17rem;
+      max-block-size: min(32rem, 70vh);
+      padding: 0.4375rem;
+      border: 0;
+      border-radius: var(--lens-radius-xl);
+      box-shadow: var(--lens-rim), var(--lens-part-drop);
+      font-size: var(--set-small);
+    }
+    & .board-bar .lens-abl-menu-h { padding: 0.75rem 0.75rem 0.25rem; font-size: 0.8125rem; text-transform: none; letter-spacing: 0; }
+    & .board-bar .lens-abl-menu-item { display: flex; justify-content: flex-start; gap: 0.5rem; inline-size: 100%; min-block-size: 2.125rem; padding: 0.25rem 0.75rem; border-radius: var(--lens-radius-lg); font-size: inherit; text-align: start; white-space: normal; }
+    & .board-bar-chips {
+      display: flex;
+      flex: 1 1 100%;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+      & .board-filter-chips { display: contents; }
+      & button { display: inline-flex; align-items: center; gap: 0.375rem; block-size: 1.875rem; padding: 0 0.75rem; border: 0; border-radius: var(--lens-radius-pill); background: none; box-shadow: inset 0 0 0 1px var(--board-chip-edge); color: var(--board-chip-ink); font: inherit; font-size: var(--set-small); cursor: pointer;
+        &:hover { color: var(--board-chip-ink-hover); background: var(--set-wash); }
+        & svg { inline-size: 0.8125rem; block-size: 0.8125rem; }
+      }
+    }
+    & .lens-board-tracks { flex: none; padding: 0 0.875rem; border: 0; background: none; }
+    & .lens-board-tracks .lens-button {
+      min-block-size: 1.875rem;
+      padding-inline: 0.75rem;
+      border: 0;
+      background: none;
+      box-shadow: none;
+      color: var(--board-topic-ink);
+      font-size: var(--set-small);
+      font-weight: 400;
+      &:hover { color: var(--board-topic-ink-chosen); background: none; }
+      &[aria-selected="true"] { color: var(--board-topic-ink-chosen); background: var(--set-wash); }
+    }
+
+    /* What a ticket shows in the list and on a card. */
+    & .lens-board-story-chip { min-block-size: 0; block-size: auto; padding: 0; border: 0; border-radius: var(--lens-radius-sm); background: none; box-shadow: none; color: var(--board-ticket-ink-done); font: 400 0.8125rem/1.3 var(--lens-font-mono); &:hover { color: var(--board-ticket-ink); text-decoration: underline; text-underline-offset: 3px; } }
+    & .board-answer { display: flex; gap: 2px; & .lens-row-button { min-block-size: 1.9375rem; padding: 0 0.75rem 0 0.625rem; font-size: var(--set-small); } }
+    & .board-answer-note { flex: 1 1 100%; display: flex; gap: 0.375rem; padding-block: 0.5rem 0.25rem; & .lens-input { flex: 1; inline-size: auto; } }
+    & .board-line-blocked { display: grid; color: var(--board-ticket-blocked-ink); }
+    & .board-line-you { color: var(--board-ticket-ink); font-weight: 500; }
+    & .board-line-faces { display: flex; justify-content: flex-end; gap: 0.25rem; min-inline-size: 1.375rem; & .lens-abl-av { inline-size: 1.375rem; block-size: 1.375rem; } }
+    & .board-line-ref { inline-size: 3.625rem; color: var(--board-ticket-ref-ink); font: 400 0.8125rem/1.3 var(--lens-font-mono); }
+    & .board-line-due[data-late] { color: var(--board-ticket-late-ink); }
+
+    @container (max-width: 56rem) {
+      & .board-bar-find { order: 5; flex: 1 1 100%; margin: 0; }
+      & .board-bar-tools { margin-inline-start: auto; }
+    }
+  }
+  .board-deco > main { container-type: inline-size; }
+  /* A project's own board fills its page and scrolls in itself, as the board of all projects does. */
+  .lens-projects-board-tab:has(.board-deco) { block-size: 100%; min-block-size: 0; margin: 0; }
+  .lens-board-project-view:has(.board-deco) { block-size: 100%; max-inline-size: none; padding: 0; & .board-deco { block-size: 100%; } & .lens-board-scroll { block-size: 100%; } }
+  .board-menu {
+    min-inline-size: 13rem;
+    & .lens-menu-item > small { margin-inline-start: auto; padding-inline-start: 1.5rem; color: var(--lens-text-faint); font-variant-numeric: tabular-nums; }
+  }
+}

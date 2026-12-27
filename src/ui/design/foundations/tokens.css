@@ -1,278 +1,496 @@
+/* Written from tokenRegistry.ts by `npm run tokens`. Change it there. */
 @layer base {
   :root {
-    --lens-bg-primary: #000000;
-    --lens-bg-secondary: #0a0a0a;
-    --lens-bg-tertiary: #121212;
-    --lens-bg-hover: #1c1c1c;
-    --lens-bg-active: rgba(255, 255, 255, 0.06);
-    --lens-chrome-bg: var(--lens-bg-primary);
-    --lens-surface-raised: #161616;
-    --lens-surface-inset: #040404;
-    /* Surface extensions stay on parallax's neutral ladder
-       (#040404 / #0a0a0a / #121212 / #161616 / #1c1c1c / #2c2c2c) —
-       no rungs lighter than the reference palette. */
-    --lens-surface-panel: #0a0a0a;
-    --lens-surface-panel-alt: #121212;
-    --lens-surface-control: #0a0a0a;
-    --lens-surface-control-hover: #1c1c1c;
-    --lens-surface-subtle: #0a0a0a;
-    --lens-surface-muted: #1c1c1c;
-    --lens-surface-selected: #2c2c2c;
-    --lens-surface-hover-strong: #2c2c2c;
-    --lens-text-primary: #ffffff;
-    /* Wire ink levels (dcMarkdownSpec): NORMAL = strong ink for headings and
-       strong marks; READABLE = body copy, one notch softer so structure
-       reads above prose. */
-    --lens-text-normal: var(--lens-text-primary);
-    --lens-text-readable: color-mix(in srgb, var(--lens-text-primary) 88%, transparent);
-    --lens-text-secondary: #eaeaea;
-    --lens-text-muted: #8f8f8f;
-    --lens-text-faint: rgba(255, 255, 255, 0.45);
-    --lens-text-on-accent: #ffffff;
-    --lens-border-subtle: rgba(255, 255, 255, 0.04);
-    --lens-border-default: rgba(255, 255, 255, 0.08);
-    --lens-border-strong: #2c2c2c;
-    --lens-border-focus: rgba(255, 255, 255, 0.16);
-    --lens-accent: #2563eb;
-    --lens-accent-hover: #3b82f6;
-    --lens-accent-faint: rgba(37, 99, 235, 0.13);
-    /* Semantic component-look variables (Operator, theme-unification P2): the
-       looks that historically drifted off the ladder get their OWN names
-       instead of squatting ladder tokens. Defaults ride the palette vars,
-       so modes and themes flow through; a theme can also target each look
-       directly. */
-    --lens-row-selected: var(--lens-bg-active);
-    --lens-control-hover: var(--lens-bg-hover);
-    --lens-panel-quiet: var(--lens-surface-panel-alt);
-    /* Glass surfaces (rail running card et al) split two channels:
-       - glass-tint: the wash/border/glow. Void = BLACK (Operator: the card is
-         just black glass; no whitening, no glow).
-       - glass-ink: label/count/bars chrome. Void = muted monochrome.
-       The bundled Prism/Nocturne themes override both with their lane
-       color. */
-    --lens-glass-tint: #000000;
-    --lens-glass-ink: var(--lens-text-muted);
-    /* Rail primary action (New chat): monochrome always; Void = black
-       slab, the colorful bundled themes flip it to a white slab (Operator). */
-    --lens-rail-primary-bg: var(--lens-bg-primary);
-    --lens-rail-primary-ink: var(--lens-text-primary);
-    /* Idle session-dot ring on the rail — theme-owned (Operator: per theme the
-       inactive dots recolor; running dots keep the --lens-good glow). Void
-       stays the quiet border ring; bundled themes tint it with their lane
-       color. */
-    --lens-rail-dot: var(--lens-border-strong);
-    /* Identity header. The SIGIL stays Operator's mark in MONOCHROME BY MODE —
-       white on dark, black on light — bundled themes must NOT recolor it.
-       The tokens exist so USERS can swap in their own logo (mask url) or
-       wordmark ink, not to tint ours. */
-    --lens-rail-sigil-ink: #ffffff;
-    --lens-rail-sigil-mask: url("/white-sigil.svg");
-    --lens-rail-wordmark-ink: var(--lens-text-primary);
-    /* Rail edge divider (the "rail handle") — the WHOLE background is the
-       token, so a theme can paint a flat hairline or any gradient. Default
-       is NONE (Operator: no visible handle; the rail and main backgrounds meet
-       directly). Dracula opts back into a hairline. */
-    --lens-rail-handle: none;
-    /* Idle fill of the tile split-handle (the draggable 1px divider between
-       regions). Default INVISIBLE (Operator: no handle lines) — the ±4px hit
-       target, resize cursor, and hover glow keep the drag affordance;
-       themes may paint a hairline back in. */
-    --lens-split-handle: transparent;
-    /* Workspace rail (Tide): the mock's values, named. */
-    --lens-ws-ink: #f4f3ef;
-    --lens-ws-sub: #a5aaaf;
-    --lens-ws-heading: #e9e9e7;
-    --lens-ws-entry: #e2e3e4;
-    --lens-ws-entry-icon: #b3b7bc;
-    --lens-ws-glyph: #959b9f;
-    --lens-ws-settings-ink: #dedfe1;
-    --lens-ws-line: #ffffff19;
-    --lens-ws-rule-start: #ffffff30;
-    --lens-ws-rule-end: #ffffff0e;
-    --lens-ws-hover: #ffffff0c;
-    --lens-ws-selected-from: #33373a;
-    --lens-ws-selected-to: #1b1d20;
-    --lens-ws-selected-ring: #ffffff24;
-    --lens-ws-tile-from: #222427d9;
-    --lens-ws-tile-to: #101113ad;
-    --lens-ws-tile-ring: #ffffff17;
-    --lens-ws-tile-active: #303437;
-    --lens-ws-field-bg: #090a0c8c;
-    --lens-ws-field-border: #ffffff1c;
-    --lens-ws-field-focus: #8e969c;
-    --lens-ws-field-ink: #999fa5;
-    --lens-ws-dock-bg: #181a1ced;
-    --lens-ws-dock-border: #ffffff1f;
-    --lens-ws-dock-on-rim: #ffffff12;
-    --lens-ws-footer-fade: #0d0e10d6;
-    --lens-ws-band-from: #191a1d;
-    --lens-ws-band-rule: #ffffff1e;
-    --lens-ws-band-hairline: #ffffff08;
-    --lens-ws-dot-active: #91bea8;
-    --lens-ws-dot-review: #d2b588;
-    --lens-ws-dot-idle: #888e96;
-    --lens-ws-dot-ring: #ffffff20;
-    --lens-ws-dot-gap: #0c0d0e;
-    --lens-ws-pressed: #c2d4d1;
-    --lens-ws-pressed-bg: #ffffff10;
-    --lens-ws-unread-bg: #beddd623;
-    --lens-ws-badge-bg: #101113;
-    /* Hover glow OFF by default too (Operator): no paint on the divider at all —
-       the col/row-resize cursor is the drag affordance. Themes may glow. */
-    --lens-split-handle-hover: transparent;
-    /* Side (right) panel slot backdrop — defaults to chrome. */
-    --lens-side-panel-bg: var(--lens-chrome-bg);
-    /* Side panel's left edge — keeps the soft fade separator (decoupled
-       from the now-none rail handle); themes that darken the side panel
-       give it a clear hairline instead. */
-    --lens-side-panel-border: linear-gradient(
-      to bottom,
-      transparent,
-      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
-      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
-      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
-      transparent
-    );
-    /* Active-tile focus ring (tiling frames). Default OFF (Operator: its 1px
-       ring reads as a rail/divider line); themes may re-enable. */
-    --lens-tile-active-border: transparent;
-    /* Tool-chip kind lanes — fully themeable (Operator); defaults are the
-       shipped hues. */
-    --lens-tool-shell: oklch(76.5% 0.177 163.223);
-    --lens-tool-edit: oklch(79.5% 0.184 86.047);
-    --lens-tool-read: oklch(70.7% 0.165 254.624);
-    --lens-tool-search: oklch(70.9% 0.191 293.541);
-    --lens-tool-web: oklch(78.9% 0.154 211.53);
-    --lens-tool-notes: oklch(74.6% 0.16 232.661);
-    /* Nexus identity hue (D5 ruling) — themeable like the rest. */
-    --lens-tool-nexus: #7c6df2;
-    --lens-good: #23c483;
-    --lens-danger: #ff5c66;
-    /* Status alias: error text and borders read the palette danger,
-       so light and dark follow --lens-danger instead of inheriting body ink. */
-    --lens-status-danger: var(--lens-danger);
-    --lens-warning: #f59e0b;
-    --lens-warning-faint: rgba(245, 158, 11, 0.15);
-    /* Muted presentation mark (C36/C35 mark emphasis): grayscale at this
-       opacity, shared by every theme. */
-    --lens-mark-muted-opacity: 0.55;
-    --lens-project-red: #ef4444;
-    --lens-project-orange: #f97316;
-    --lens-project-amber: #f59e0b;
-    --lens-project-green: #22c55e;
-    --lens-project-blue: #3b82f6;
-    --lens-project-indigo: #6366f1;
-    --lens-project-purple: #a855f7;
-    --lens-project-pink: #ec4899;
-    /* Chart series (analytics): fixed order, never cycled. Built from
-       existing colours so every theme carries them; in Obsidian Prism they
-       land on the kit lanes (accent, doc, tool, screenshot, skill). */
-    --lens-chart-1: var(--lens-accent);
-    --lens-chart-2: var(--lens-syntax-function);
-    --lens-chart-3: color-mix(in srgb, var(--lens-syntax-property) 66%, var(--lens-surface-panel));
-    --lens-chart-4: var(--lens-syntax-number);
-    --lens-chart-5: var(--lens-syntax-escape);
-    --lens-font-weight-regular: 400;
-    /* Syntax roles — the wire's 12-token map (dcCode "Token map", Prism
-       finalist as the base look: warm spectrum composed on pure black).
-       Themes swap the set wholesale (Dracula/One Dark/Nocturne). */
-    --lens-syntax-keyword: #c792ea;
-    --lens-syntax-function: #e6b662;
-    --lens-syntax-type: #e6b662;
-    --lens-syntax-string: #7ed492;
-    --lens-syntax-number: #6cb0ff;
-    --lens-syntax-const: #e59866;
-    --lens-syntax-property: #4cc6dc;
-    --lens-syntax-comment: #8c8c8c;
-    --lens-syntax-punct: #9a9a9a;
-    --lens-syntax-tag: var(--lens-syntax-keyword);
-    --lens-syntax-attr: var(--lens-syntax-function);
-    --lens-syntax-plain: #dcdcdc;
-    --lens-syntax-escape: #ff9f9f;
-    /* Markdown lane (dcMarkdownSpec): body stays monochrome; only
-       accent-bearing marks (heading bars, list markers, quote bars, task
-       checks, note callouts, table rules) take the lane hue. Links and
-       inline code get their own inks. */
-    --lens-md-accent: var(--lens-accent);
-    --lens-md-accent-bg: color-mix(in srgb, var(--lens-md-accent) 13%, transparent);
-    --lens-md-accent-line: color-mix(in srgb, var(--lens-md-accent) 40%, transparent);
-    --lens-md-link: #4cc6dc;
-    --lens-md-code: #e6b662;
-    /* Composer affordance lanes (wire dcComposer): chrome stays MONOCHROME;
-       these accents mark TOKENS AND ROUTES only — $skills, /commands,
-       @mentions, session refs, attachments, and the caret/armed sigil.
-       Defaults are the Prism column; themes swap the set. */
-    --lens-acc-sig: #c792ea;
-    --lens-acc-sig-soft: rgba(199, 146, 234, 0.18);
-    --lens-acc-mention: #c792ea;
-    --lens-acc-mention-bg: rgba(199, 146, 234, 0.16);
-    --lens-acc-session: #4cc6dc;
-    --lens-acc-session-bg: rgba(76, 198, 220, 0.15);
-    --lens-acc-command: #e6b662;
-    --lens-acc-command-bg: rgba(230, 182, 98, 0.15);
-    --lens-acc-skill: #e589b8;
-    --lens-acc-skill-bg: rgba(229, 137, 184, 0.16);
-    --lens-acc-attach: #e6b662;
-    --lens-acc-attach-bg: rgba(230, 182, 98, 0.15);
-    --lens-file-tree-indent: 16px;
-    --lens-scrollbar-thumb: rgb(72 72 72 / 0.62);
-    --lens-scrollbar-thumb-border: rgb(14 14 14 / 0.7);
-    --lens-scrollbar-thumb-hover: rgb(92 92 92 / 0.84);
-    --lens-scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54);
-    --lens-scrollbar-thumb-active: rgb(116 116 116 / 0.9);
-    --lens-scrollbar-thumb-active-border: rgb(168 168 168 / 0.62);
-    /* Stacking ladder: tooltip < toast < floating < (all modals/overlays).
-       Workspace FLOATING WINDOWS (detached surfaces/panes) sit above the
-       header (z:50) and notifications (tooltip 60, toast 70) but BELOW EVERY
-       modal/overlay — every modal, dialog, status toast, header control, and
-       portaled overlay in the app is z >= 100 (.lens-header-session-overlay,
-       CreateProject dialog, settings/prompt overlays z:100-120, command palette
-       z:130, control-request overlay z:modal=190, modal/popover tokens 190/200).
-       90 keeps floating strictly under all of them, so an overlay always covers
-       a floating window, never the reverse. */
-    --lens-z-tooltip: 60;
-    --lens-z-toast: 70;
-    --lens-z-floating: 90;
-    --lens-z-modal: 190;
-    --lens-z-popover: 200;
-
-    /* plates (redesign Iteration 1). The workbench is a lit STAGE with
-       three separate PLATES on it (left rail, centre, right rail), 6px apart,
-       told apart by tone and a top rim light instead of hairlines. Glass
-       (default) = translucent plates over a soft bloom; Matte (below) = the
-       same plates, flat and solid. Neutral grey: no tint in the blacks. */
-    --lens-plate-gap: 6px;
-    --lens-plate-radius: 12px;
-    --lens-stage-bg:
-      radial-gradient(ellipse 62% 46% at 46% -6%, rgb(255 255 255 / 0.115) 0%, rgb(255 255 255 / 0.034) 40%, transparent 62%),
-      radial-gradient(ellipse 44% 58% at 2% 34%, rgb(225 225 225 / 0.07) 0%, rgb(225 225 225 / 0.018) 46%, transparent 66%),
-      radial-gradient(ellipse 52% 46% at 96% 92%, rgb(200 200 200 / 0.06) 0%, transparent 60%),
-      var(--lens-bg-primary);
-    /* Plates are SOLID tones mixed from the stage base, so a pane that paints
-       "the background" inside a plate (plates.css re-points --lens-bg-primary
-       there) paints the plate's tone, and sticky rows still cover what scrolls
-       under them. --lens-stage-base captures the root background once. */
-    --lens-stage-base: var(--lens-bg-primary);
-    /* Glass: plates clearly lifted off the darker lit stage (gate 1 fix 4,
-       matched to stage ~5/255, plates ~14/255). */
-    --lens-plate-rail: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
-    --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
-    --lens-plate-side: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary));
-    --lens-plate-rim: inset 0 1px 0 rgb(255 255 255 / 0.085), inset 0 0 0 1px rgb(255 255 255 / 0.05);
-    --lens-plate-lift: 0 14px 34px -18px rgb(0 0 0 / 0.95);
-    --lens-plate-top-light: linear-gradient(180deg, rgb(255 255 255 / 0.04) 0%, rgb(255 255 255 / 0.01) 120px, transparent 260px);
-    /* "Where you are" accent: the only places the accent appears are the
-       active row bar, the focus ring, unread, drafts and resize handles. */
-    --lens-accent-wash: color-mix(in srgb, var(--lens-accent) 10%, transparent);
-    /* Focus ring colour: the accent ring's colour as its own token,
-       for outlines and custom ring widths. --lens-accent-ring draws it. */
-    --lens-focus-ring: color-mix(in srgb, var(--lens-accent) 55%, transparent);
-    --lens-accent-ring: 0 0 0 2px var(--lens-focus-ring);
+    --lens-bg-primary: #000000; /* The ground right here. A plate and a page each set it to their own colour. */
+    --lens-bg-secondary: #0a0a0a; /* A panel on the ground. */
+    --lens-bg-tertiary: #121212; /* A panel on a panel. */
+    --lens-bg-hover: #1c1c1c; /* What the pointer is on. */
+    --lens-bg-active: rgba(255, 255, 255, 0.06); /* A quiet wash over any ground. */
+    --lens-chrome-bg: var(--lens-bg-primary); /* Bars around the content. */
+    --lens-surface-raised: #161616; /* A raised part: card, menu, key. */
+    --lens-surface-inset: #040404; /* A well: where something is typed or lies in. */
+    --lens-surface-panel: #0a0a0a; /* A panel. */
+    --lens-surface-panel-alt: #121212; /* A panel on a panel. */
+    --lens-surface-control: #0a0a0a; /* A control at rest. */
+    --lens-surface-control-hover: #1c1c1c; /* A control under the pointer. */
+    --lens-surface-subtle: #0a0a0a; /* A quiet area. */
+    --lens-surface-muted: #1c1c1c; /* A muted area. */
+    --lens-surface-selected: #2c2c2c; /* What is chosen. */
+    --lens-surface-hover-strong: #2c2c2c; /* A strong hover. */
+    --lens-text-primary: #ffffff; /* Headings, names and what matters most. */
+    --lens-text-normal: var(--lens-text-primary); /* Headings and strong words in a text. */
+    --lens-text-readable: color-mix(in srgb, var(--lens-text-primary) 88%, transparent); /* The body of a text. */
+    --lens-text-secondary: #eaeaea; /* Text to read. */
+    --lens-text-muted: #8f8f8f; /* Text beside it: labels, times. */
+    --lens-text-faint: rgba(255, 255, 255, 0.45); /* Text that may be overlooked: placeholders, hints. */
+    --lens-text-on-accent: #ffffff; /* Text on the accent. */
+    --lens-border-subtle: rgba(255, 255, 255, 0.04); /* A line between things that belong together. */
+    --lens-border-default: rgba(255, 255, 255, 0.08); /* The edge of a part. */
+    --lens-border-strong: #2c2c2c; /* An edge that has to be seen. */
+    --lens-border-focus: rgba(255, 255, 255, 0.16); /* The edge of the field in use. */
+    --lens-accent: #2563eb; /* The one accent: links, focus, what is switched on. */
+    --lens-accent-hover: #3b82f6; /* The accent under the pointer. */
+    --lens-accent-faint: rgba(37, 99, 235, 0.13); /* A wash of the accent. */
+    --lens-row-selected: var(--lens-bg-active); /* A chosen row. */
+    --lens-control-hover: var(--lens-bg-hover); /* A control under the pointer. */
+    --lens-panel-quiet: var(--lens-surface-panel-alt); /* A panel that stands back. */
+    --lens-glass-tint: #000000; /* The wash of the running card in the rail. */
+    --lens-glass-ink: var(--lens-text-muted); /* Words on the running card. */
+    --lens-rail-primary-bg: var(--lens-bg-primary); /* New chat in the rail. */
+    --lens-rail-primary-ink: var(--lens-text-primary); /* Its words. */
+    --lens-rail-dot: var(--lens-border-strong); /* The dot of a chat at rest. */
+    --lens-rail-sigil-ink: #ffffff; /* The mark of Lens. Black or white, never a theme's colour. */
+    --lens-rail-sigil-mask: url("/white-sigil.svg"); /* The drawing of the mark, so that a person can put in their own. */
+    --lens-rail-wordmark-ink: var(--lens-text-primary); /* The name beside it. */
+    --lens-rail-handle: none; /* The line between rail and content. None. */
+    --lens-split-handle: transparent; /* The line between panes. None, the pointer tells. */
+    --lens-ws-ink: var(--lens-text-primary); /* Names in the rail. */
+    --lens-ws-sub: var(--lens-text-muted); /* The second line in the rail. */
+    --lens-ws-entry: var(--lens-text-secondary); /* An entry of the rail. */
+    --lens-ws-entry-icon: var(--lens-text-muted); /* The mark of an entry. */
+    --lens-ws-glyph: var(--lens-text-faint); /* A mark in the rail. */
+    --lens-ws-settings-ink: var(--lens-text-secondary); /* Settings at the foot of the rail. */
+    --lens-ws-line: color-mix(in srgb, var(--lens-text-primary) 10%, transparent); /* A line in the rail. */
+    --lens-ws-hover: color-mix(in srgb, var(--lens-text-primary) 5%, transparent); /* A row of the rail under the pointer. */
+    --lens-ws-selected-from: color-mix(in srgb, var(--lens-text-primary) 14%, transparent); /* The open row, left. */
+    --lens-ws-selected-to: color-mix(in srgb, var(--lens-text-primary) 6%, transparent); /* The open row, right. */
+    --lens-ws-selected-ring: color-mix(in srgb, var(--lens-text-primary) 9%, transparent); /* The edge of the open row. */
+    --lens-ws-tile-active: var(--lens-surface-selected); /* The chosen place. */
+    --lens-ws-field-bg: var(--lens-surface-inset); /* The search field of the rail. */
+    --lens-ws-field-border: var(--lens-border-default); /* Its edge. */
+    --lens-ws-field-focus: var(--lens-border-focus); /* Its edge in use. */
+    --lens-ws-field-ink: var(--lens-text-muted); /* Its words. */
+    --lens-ws-dock-bg: var(--lens-surface-inset); /* The dock of places. */
+    --lens-ws-dock-border: var(--lens-border-subtle); /* Its edge. */
+    --lens-ws-dock-on-rim: var(--lens-border-strong); /* The edge of the chosen place. */
+    --lens-ws-dot-active: var(--lens-good); /* An agent at work. */
+    --lens-ws-dot-review: var(--lens-warning); /* A chat that needs a look. */
+    --lens-ws-dot-idle: var(--lens-text-faint); /* A chat at rest. */
+    --lens-ws-pressed: var(--lens-accent); /* The ring of the keyboard in the rail. */
+    --lens-ws-pressed-bg: color-mix(in srgb, var(--lens-text-primary) 7%, transparent); /* A row while it is pressed. */
+    --lens-ws-unread-bg: color-mix(in srgb, var(--lens-accent) 15%, transparent); /* Something unread. */
+    --lens-rail-dock-depth: inset 0 0 transparent; /* How deep the dock of places lies in the rail. */
+    --lens-rail-lift: 0 1px 2px rgb(0 0 0 / 0.3); /* The shadow under a key of the rail. */
+    --lens-rail-press: inset 0 1px 3px rgb(0 0 0 / 0.4); /* A key of the rail while it is pressed. */
+    --lens-agent-vivid: saturate(1.25) brightness(1.06); /* An agent's face while it works. */
+    --lens-agent-rest: saturate(0.4) brightness(0.72); /* An agent's face while it waits. */
+    --lens-agent-off: grayscale(1) brightness(0.3); /* An agent's face when it is not there. */
+    --lens-split-handle-hover: transparent; /* The same under the pointer. None. */
+    --lens-side-panel-bg: var(--lens-chrome-bg); /* The right side. */
+    --lens-side-panel-border: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%, color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%, color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%, transparent); /* The left edge of the right side. */
+    --lens-tile-active-border: transparent; /* A ring around the pane in use. None. */
+    --lens-tool-shell: oklch(76.5% 0.177 163.223); /* A step in the shell. */
+    --lens-tool-edit: oklch(79.5% 0.184 86.047); /* A step that writes. */
+    --lens-tool-read: oklch(70.7% 0.165 254.624); /* A step that reads. */
+    --lens-tool-search: oklch(70.9% 0.191 293.541); /* A step that searches. */
+    --lens-tool-web: oklch(78.9% 0.154 211.53); /* A step on the web. */
+    --lens-tool-notes: oklch(74.6% 0.16 232.661); /* A note. */
+    --lens-tool-nexus: #7c6df2; /* Nexus. */
+    --lens-good: #23c483; /* It went well, it runs, it is there. */
+    --lens-diff-removed: #ef6b73; /* A removed line in a code diff. */
+    --lens-danger: #ff5c66; /* It failed, or it cannot be undone. */
+    --lens-status-danger: var(--lens-danger); /* Error text and its edge. */
+    --lens-success: var(--lens-good); /* It went well. */
+    --lens-warning: #f59e0b; /* Look at this. */
+    --lens-warning-ink: var(--lens-warning); /* Words that say: look at this. */
+    --lens-danger-ink: var(--lens-danger); /* Words that say: it failed. */
+    --lens-warning-faint: rgba(245, 158, 11, 0.15); /* A wash of the warning. */
+    --lens-mark-muted-opacity: 0.55; /* How strong a mark is that stands back. */
+    --lens-project-red: #ef4444; /* A project, person or label of its own colour: red. */
+    --lens-project-orange: #f97316; /* A project, person or label of its own colour: orange. */
+    --lens-project-amber: #f59e0b; /* A project, person or label of its own colour: amber. */
+    --lens-project-green: #22c55e; /* A project, person or label of its own colour: green. */
+    --lens-project-blue: #3b82f6; /* A project, person or label of its own colour: blue. */
+    --lens-project-indigo: #6366f1; /* A project, person or label of its own colour: indigo. */
+    --lens-project-purple: #a855f7; /* A project, person or label of its own colour: purple. */
+    --lens-project-pink: #ec4899; /* A project, person or label of its own colour: pink. */
+    --lens-section-plans: hsl(215 33% 62%); /* Muted section colour for Plans drawings, icons and covers. */
+    --lens-section-specs: hsl(271 34% 62%); /* Muted section colour for Specs drawings, icons and covers. */
+    --lens-section-briefs: hsl(25 46% 62%); /* Muted section colour for Briefs drawings, icons and covers. */
+    --lens-section-reports: hsl(142 30% 62%); /* Muted section colour for Reports drawings, icons and covers. */
+    --lens-section-documents: hsl(239 38% 62%); /* Muted section colour for Documents drawings, icons and covers. */
+    --lens-section-rcas: hsl(40 44% 62%); /* Muted section colour for RCAs drawings, icons and covers. */
+    --lens-section-decisions: hsl(348 36% 62%); /* Muted section colour for Decisions drawings, icons and covers. */
+    --lens-chart-1: var(--lens-accent); /* First line of a chart. The order never changes. */
+    --lens-chart-2: var(--lens-syntax-function); /* Second. */
+    --lens-chart-3: color-mix(in srgb, var(--lens-syntax-property) 66%, var(--lens-surface-panel)); /* Third. */
+    --lens-chart-4: var(--lens-syntax-number); /* Fourth. */
+    --lens-chart-5: var(--lens-syntax-escape); /* Fifth. */
+    --lens-font-weight-regular: 400; /* The weight of text to read. */
+    --lens-syntax-keyword: #c792ea; /* Code: a word of the language. */
+    --lens-syntax-function: #e6b662; /* Code: a function. */
+    --lens-syntax-type: #e6b662; /* Code: a type. */
+    --lens-syntax-string: #7ed492; /* Code: text in quotes. */
+    --lens-syntax-number: #6cb0ff; /* Code: a number. */
+    --lens-syntax-const: #e59866; /* Code: a constant. */
+    --lens-syntax-property: #4cc6dc; /* Code: a property. */
+    --lens-syntax-comment: #8c8c8c; /* Code: a comment. */
+    --lens-syntax-punct: #9a9a9a; /* Code: a bracket. */
+    --lens-syntax-tag: var(--lens-syntax-keyword); /* Code: a tag. */
+    --lens-syntax-attr: var(--lens-syntax-function); /* Code: an attribute. */
+    --lens-syntax-plain: #dcdcdc; /* Code: the rest. */
+    --lens-syntax-escape: #ff9f9f; /* Code: an escape or a pattern. */
+    --lens-md-accent: var(--lens-accent); /* Marks in a text: bars, bullets, checks. */
+    --lens-md-accent-line: color-mix(in srgb, var(--lens-md-accent) 40%, transparent); /* Lines of a table and a quote. */
+    --lens-md-link: #4cc6dc; /* A link in a text. */
+    --lens-md-code: #e6b662; /* Code inside a sentence. */
+    --lens-acc-sig: #c792ea; /* The caret and mark of the message box. */
+    --lens-acc-session: #4cc6dc; /* A chat named in a message. */
+    --lens-acc-attach: #e6b662; /* A file on a message. */
+    --lens-acc-attach-bg: rgba(230, 182, 98, 0.15); /* A wash of it. */
+    --lens-file-tree-indent: 16px; /* One step into a folder. */
+    --lens-scrollbar-thumb: rgb(72 72 72 / 0.62); /* The handle of a scroll bar. */
+    --lens-scrollbar-thumb-border: rgb(14 14 14 / 0.7); /* Its edge. */
+    --lens-scrollbar-thumb-hover: rgb(92 92 92 / 0.84); /* The handle under the pointer. */
+    --lens-scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54); /* Its edge. */
+    --lens-scrollbar-thumb-active: rgb(116 116 116 / 0.9); /* The handle while it is held. */
+    --lens-scrollbar-thumb-active-border: rgb(168 168 168 / 0.62); /* Its edge. */
+    --lens-z-tooltip: 60; /* A tip. */
+    --lens-z-toast: 70; /* A notice. */
+    --lens-z-floating: 90; /* A floating window. It stays under every dialog and menu. */
+    --lens-z-modal: 190; /* A dialog. */
+    --lens-z-popover: 200; /* A menu, also one inside a dialog. */
+    --lens-plate-gap: 6px; /* The gap between plates. */
+    --lens-plate-radius: 12px; /* The corner of a plate. */
+    --lens-stage-bg: radial-gradient(ellipse 62% 46% at 46% -6%, rgb(255 255 255 / 0.115) 0%, rgb(255 255 255 / 0.034) 40%, transparent 62%), radial-gradient(ellipse 44% 58% at 2% 34%, rgb(225 225 225 / 0.07) 0%, rgb(225 225 225 / 0.018) 46%, transparent 66%), radial-gradient(ellipse 52% 46% at 96% 92%, rgb(200 200 200 / 0.06) 0%, transparent 60%), var(--lens-bg-primary); /* The page: what lies behind the plates. */
+    --lens-stage-base: var(--lens-bg-primary); /* The ground of the whole window, before a plate sets its own. */
+    --lens-plate-rail: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary)); /* The plate of the left rail. */
+    --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary)); /* A plate: the large area a pane stands on. */
+    --lens-plate-side: color-mix(in srgb, var(--lens-stage-base) 94.5%, var(--lens-text-primary)); /* The plate of the right side. */
+    --lens-plate-rim: inset 0 1px 0 rgb(255 255 255 / 0.085), inset 0 0 0 1px rgb(255 255 255 / 0.05); /* The edge of a plate. */
+    --lens-plate-lift: 0 14px 34px -18px rgb(0 0 0 / 0.95); /* The shadow under a plate. */
+    --lens-plate-top-light: linear-gradient(180deg, rgb(255 255 255 / 0.04) 0%, rgb(255 255 255 / 0.01) 120px, transparent 260px); /* The light that falls on a plate or a raised part. */
+    --lens-accent-wash: color-mix(in srgb, var(--lens-accent) 10%, transparent); /* Where you are, in the rail. */
+    --lens-focus-ring: color-mix(in srgb, var(--lens-accent) 55%, transparent); /* The colour of the ring around what has the keyboard. */
+    --lens-accent-ring: 0 0 0 2px var(--lens-focus-ring); /* The ring itself. */
+    --lens-shade: #000000; /* Black as shadow, in every mode. */
+    --lens-sink-ink: #000000; /* The shadow inside a well. */
+    --lens-gleam: #ffffff; /* White as light. */
+    --lens-key-face: linear-gradient(#fbfaf6, #d9d9d4); /* The key that sends or starts. */
+    --lens-key-ink: #101517; /* Its words and mark. */
+    --lens-key-rest-face: linear-gradient(#292929, #1d1d1d); /* The key beside it: Stop, Choose one. */
+    --lens-key-rest-ink: #f4f3ef; /* Its words and mark. */
+    --lens-paper-light: linear-gradient(112deg in srgb, color-mix(in srgb, var(--lens-gleam) 72.16%, transparent), transparent 42%); /* The light on paper. */
+    --lens-paper-face: linear-gradient(#ffffff, #f6f5f1); /* A key on paper. */
+    --lens-live: #7fc29b; /* It works at something now. */
+    --lens-ask: #e3b25a; /* It waits for a person. */
+    --lens-surface-current: initial; /* What is chosen, where a part has a value of its own. Unset: the part keeps it. */
+    --lens-plate-light: initial; /* The light on a plate alone. Unset: as on every part. */
+    --lens-page-tone: initial; /* The same without light. */
+    --lens-page: initial; /* The ground of a page with a colour of its own. Unset: the page keeps it. */
+    --lens-cover: initial; /* The head of a page, a card or a peek. Unset: the part keeps its own. */
+    --lens-row-face: initial; /* The open row of the rail. Unset: the row keeps its own. */
+    --lens-pill: initial; /* A count in a bar. Unset: it keeps its own. */
+    --lens-key-light: initial; /* Other bright keys. Unset: they keep their own. */
+    --lens-key-dark: initial; /* Other dark keys. Unset: they keep their own. */
+    --lens-rim: initial; /* The edge of a raised part. Unset: the part keeps its own. */
+    --lens-top-edge: initial; /* The light on an upper edge beside a ring. Unset: the part keeps its own. */
+    --lens-ring: initial; /* The edge of what pops up. Unset: the part keeps its own. */
+    --lens-sink: initial; /* How deep a well is cut in. Unset: the part keeps its own. */
+    --lens-part-drop: initial; /* The shadow of a part that lies in the page. Unset: the part keeps its own. */
+    --lens-status-active: initial; /* A ticket somebody works on. A theme may set it. */
+    --lens-status-review: initial; /* A ticket that waits for its review. A theme may set it. */
+    --lens-status-blocked: initial; /* A ticket that cannot go on. A theme may set it. */
+    --lens-edge: initial; /* The colour a theme mixes its lines from. A theme may set it. */
+    --lens-cat-tool: initial; /* A theme's own colour for tools. A theme may set it. */
+    --lens-board-find-face: initial; /* The field that finds a ticket. Unset: the board keeps its own. */
+    --lens-board-find-ink: initial; /* What is typed there. Unset: the board keeps its own. */
+    --lens-board-find-ink-empty: initial; /* Its hint while it is empty. Unset: the board keeps its own. */
+    --lens-board-find-edge-focus: initial; /* The field in use. Unset: the board keeps its own. */
+    --lens-board-chip-ink: initial; /* What the board is narrowed to. Unset: the board keeps its own. */
+    --lens-board-chip-ink-hover: initial; /* The same under the pointer. Unset: the board keeps its own. */
+    --lens-board-chip-edge: initial; /* Its edge. Unset: the board keeps its own. */
+    --lens-board-topic-ink: initial; /* A topic of a project. Unset: the board keeps its own. */
+    --lens-board-topic-ink-chosen: initial; /* The topic that is shown. Unset: the board keeps its own. */
+    --lens-board-stage-ink: initial; /* How many tickets a stage has, and its name. Unset: the board keeps its own. */
+    --lens-board-stage-ink-closed: initial; /* The same while it is closed. Unset: the board keeps its own. */
+    --lens-board-stage-rule: initial; /* The line under a stage. Unset: the board keeps its own. */
+    --lens-board-stage-tool-ink: initial; /* A button beside its name. Unset: the board keeps its own. */
+    --lens-board-stage-tool-ink-hover: initial; /* The same under the pointer. Unset: the board keeps its own. */
+    --lens-board-ticket-ink: initial; /* The title of a ticket. Unset: the board keeps its own. */
+    --lens-board-ticket-ink-done: initial; /* The title of a finished one. Unset: the board keeps its own. */
+    --lens-board-ticket-say-ink: initial; /* What was last said about it. Unset: the board keeps its own. */
+    --lens-board-ticket-ref-ink: initial; /* Its number. Unset: the board keeps its own. */
+    --lens-board-ticket-rule: initial; /* The line under it. Unset: the board keeps its own. */
+    --lens-board-ticket-face-hover: initial; /* A ticket under the pointer. Unset: the board keeps its own. */
+    --lens-board-ticket-face-selected: initial; /* The ticket that is open. Unset: the board keeps its own. */
+    --lens-board-ticket-edge-focus: initial; /* The ticket the keyboard is on. Unset: the board keeps its own. */
+    --lens-board-ticket-urgent-ink: initial; /* The word Urgent. Unset: the board keeps its own. */
+    --lens-board-ticket-late-ink: initial; /* A day that has passed. Unset: the board keeps its own. */
+    --lens-board-ticket-blocked-ink: initial; /* The mark of a ticket that cannot go on. Unset: the board keeps its own. */
+    --lens-board-ticket-refused-ink: initial; /* Why an answer was refused. Unset: the board keeps its own. */
+    --lens-board-more-ink: initial; /* How many more a stage has. Unset: the board keeps its own. */
+    --lens-board-more-ink-hover: initial; /* The same under the pointer. Unset: the board keeps its own. */
+    --lens-board-card-face: initial; /* A ticket as a card. Unset: the board keeps its own. */
+    --lens-board-card-face-hover: initial; /* The same under the pointer. Unset: the board keeps its own. */
+    --lens-board-card-face-selected: initial; /* The card whose ticket is open. Unset: the board keeps its own. */
+    --lens-board-card-edge: initial; /* The edge of a card. Unset: the board keeps its own. */
+    --lens-board-card-edge-hover: initial; /* The same under the pointer. Unset: the board keeps its own. */
+    --lens-board-stage-face-drop: initial; /* A stage a card is held over. Unset: the board keeps its own. */
+    --lens-ribbon-ink-rest: initial; /* The ribbon where nothing is going on yet. Unset: it keeps its own. */
+    --lens-dialog-ground: var(--lens-bg-primary); /* The ground of every dialog window. */
+    --lens-dialog-edge: var(--lens-border-strong); /* The one line around it. */
+    --lens-dialog-behind: color-mix(in srgb, var(--lens-surface-inset) 62%, transparent); /* What lies on the page while a dialog is open. The page stays readable. */
+    --lens-dialog-key-face: var(--lens-text-primary); /* The one bright key of a dialog. */
+    --lens-dialog-key-ink: var(--lens-key-ink); /* Its words. */
+    --lens-card-ground: color-mix(in srgb, var(--lens-surface-raised) 68%, var(--lens-bg-primary)); /* The ground of a floating card. */
+    --lens-card-tint: initial; /* The wash at the upper corner of a card. Unset: uses the agent's own colour. */
+    --lens-card-edge: var(--lens-border-default); /* The outer edge of a card. */
+    --lens-card-title: var(--lens-text-primary); /* Headings and names in a card. */
+    --lens-card-text: var(--lens-text-secondary); /* Primary copy in a card. */
+    --lens-card-muted: var(--lens-text-muted); /* Labels, counts and secondary lines in a card. */
+    --lens-card-faint: var(--lens-text-faint); /* Chevrons and hints in a card. */
+    --lens-card-header-ground: transparent; /* The top band of a card. */
+    --lens-card-row-line: var(--lens-border-subtle); /* The hairline between rows in a card. */
+    --lens-card-row-hover: var(--lens-bg-active); /* A card row under the pointer. */
+    --lens-card-control-chosen: var(--lens-surface-selected); /* A pinned or chosen control in a card. */
+    --lens-card-control-chosen-edge: var(--lens-card-edge); /* The edge of a pinned or chosen control in a card. */
+    --lens-card-badge-ground: var(--lens-accent); /* The count badge on the header card button. */
+    --lens-card-badge-text: var(--lens-text-on-accent); /* The number inside the count badge. */
+    --lens-card-meter-fill: initial; /* The used wave of the fullness meter. Unset: uses the agent's own colour. */
+    --lens-card-meter-warning: var(--lens-warning); /* The fullness meter when nearly full. */
+    --lens-card-meter-track: var(--lens-border-strong); /* The remaining room line and threshold mark of the meter. */
+    --lens-card-notice-ground: var(--lens-warning-faint); /* A notice banner inside a card. */
+    --lens-card-notice-edge: var(--lens-card-edge); /* The edge of a notice banner inside a card. */
+    --lens-card-well-ground: var(--lens-surface-inset); /* A search field or filter rail inside a card. */
+    --lens-card-footer-line: var(--lens-border-subtle); /* The line above the card footer. */
+    --lens-switch-off: var(--lens-bg-hover); /* The track of a switch when off. */
+    --lens-switch-on: var(--lens-accent); /* The track of a switch when on. */
+    --lens-switch-knob: var(--lens-text-muted); /* The handle of a switch when off. */
+    --lens-switch-knob-on: var(--lens-text-on-accent); /* The handle of a switch when on. */
+    --lens-brief-ground: color-mix(in srgb, var(--lens-surface-raised) 18%, var(--lens-surface-panel)); /* The ground of the agent brief rail. */
+    --lens-brief-ground-top: var(--lens-brief-ground); /* The top surface behind the brief wash. */
+    --lens-brief-bubble-ground: var(--lens-surface-raised); /* The open part of the brief and the tab of its button. */
+    --lens-brief-bubble-edge: color-mix(in srgb, var(--lens-text-muted) 24%, var(--lens-brief-bubble-ground)); /* The edge around the open part of the brief and its tab. */
+    --lens-brief-tint: initial; /* The colour wash at the top of the brief. Unset: uses the agent's own colour. */
+    --lens-brief-edge: var(--lens-border-default); /* The edge of controls and notices in the brief. */
+    --lens-brief-line: var(--lens-border-subtle); /* The hairline between rows in the brief. */
+    --lens-brief-title: var(--lens-text-primary); /* Names, headlines and primary values in the brief. */
+    --lens-brief-text: var(--lens-text-secondary); /* Readable copy in the brief. */
+    --lens-brief-muted: var(--lens-text-muted); /* Labels, counts and secondary lines in the brief. */
+    --lens-brief-faint: var(--lens-text-faint); /* Chevrons, timestamps and hints in the brief. */
+    --lens-brief-row-hover: var(--lens-bg-active); /* A brief row under the pointer. */
+    --lens-brief-tile-ground: color-mix(in srgb, var(--lens-text-primary) 4%, transparent); /* A small summary tile in the brief. */
+    --lens-brief-tile-hover: color-mix(in srgb, var(--lens-text-primary) 9%, transparent); /* A brief summary tile under the pointer. */
+    --lens-brief-action-ground: var(--lens-surface-raised); /* An action button in the brief header strip. */
+    --lens-brief-action-hover: var(--lens-bg-hover); /* An action button under the pointer. */
+    --lens-brief-control-chosen: color-mix(in srgb, var(--lens-text-primary) 9%, var(--lens-brief-bubble-ground)); /* A chosen filter or control in the brief. */
+    --lens-brief-well-ground: var(--lens-surface-inset); /* A search field or filter rail in the brief. */
+    --lens-brief-meter-fill: initial; /* The fullness wave in the brief. Unset: uses the agent's own colour. */
+    --lens-brief-meter-warning: var(--lens-warning); /* The fullness meter when nearly full. */
+    --lens-brief-meter-track: var(--lens-border-strong); /* The remaining room line and threshold mark of the brief meter. */
+    --lens-brief-notice-ground: color-mix(in srgb, var(--lens-surface-raised) 86%, var(--lens-text-primary)); /* A notice banner inside the brief. */
+    --lens-brief-notice-edge: var(--lens-brief-edge); /* The edge of a notice banner inside the brief. */
+    --lens-brief-badge-ground: var(--lens-surface-raised); /* The edit badge on the agent picture in the brief. */
+    --lens-brief-bar-fill: var(--lens-accent); /* An allowance or activity bar in the brief. */
+    --lens-brief-bar-track: var(--lens-border-strong); /* The track behind an allowance bar in the brief. */
+    --lens-brief-danger-text: var(--lens-danger-ink); /* A destructive action label in the brief. */
+    --lens-brief-danger-ground: color-mix(in srgb, var(--lens-danger) 12%, transparent); /* The wash behind a destructive action in the brief. */
+    --lens-agents-ground: var(--lens-surface-panel); /* The ground of the Agents page. */
+    --lens-agents-sheen: color-mix(in srgb, var(--lens-text-primary) 5%, transparent); /* The top-left light wash on the Agents page. */
+    --lens-agents-title: var(--lens-text-primary); /* Headings and agent names on the Agents page. */
+    --lens-agents-text: var(--lens-text-secondary); /* Body text and task lines on the Agents page. */
+    --lens-agents-muted: var(--lens-text-muted); /* Secondary labels and subtitles on the Agents page. */
+    --lens-agents-faint: var(--lens-text-faint); /* Counts and quiet notes on the Agents page. */
+    --lens-agents-line: var(--lens-border-subtle); /* Quiet hairlines on the Agents page. */
+    --lens-agents-edge: var(--lens-border-default); /* Control and sheet edges on the Agents page. */
+    --lens-agents-well: var(--lens-surface-inset); /* The inset well of the view toggle and search field on the Agents page. */
+    --lens-agents-raised: var(--lens-surface-raised); /* A button or control surface on the Agents page. */
+    --lens-agents-chosen: var(--lens-surface-selected); /* A selected view pill or program filter on the Agents page. */
+    --lens-agents-hover: var(--lens-bg-hover); /* An agent row under the pointer. */
+    --lens-agents-key-ground: var(--lens-accent); /* The primary action button on the Agents page. */
+    --lens-agents-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on the Agents page. */
+    --lens-agents-sheet-ground: color-mix(in srgb, var(--lens-surface-raised) 30%, var(--lens-surface-panel)); /* The ground of the Harness and RAM slide-over sheets. */
+    --lens-agents-popover-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* Tooltips and overflow popovers on the Agents page. */
+    --lens-agents-label-ground: color-mix(in srgb, var(--lens-agents-ground) 85%, transparent); /* The pill behind an agent or program name on the Places canvas. */
+    --lens-agents-ring: color-mix(in srgb, var(--lens-text-primary) 92%, var(--lens-agents-ground)); /* The hexagonal place rings and hover wires on the Agents page. */
+    --lens-agents-cluster: color-mix(in srgb, var(--lens-text-faint) 70%, var(--lens-agents-ground)); /* A folded project cluster dot on the Places canvas. */
+    --lens-agents-orb-top: color-mix(in srgb, var(--lens-text-primary) 12%, var(--lens-surface-raised)); /* The lit top of a floating program medallion. */
+    --lens-agents-orb-bottom: color-mix(in srgb, var(--lens-surface-raised) 55%, var(--lens-surface-panel)); /* The shaded base of a floating program medallion. */
+    --lens-agents-bar-fill: var(--lens-text-primary); /* The 42-hour activity sparkline and RAM bars on the Agents page. */
+    --lens-agents-bar-track: var(--lens-border-default); /* The track behind a RAM bar on the Agents page. */
+    --lens-agents-ask-top: color-mix(in srgb, var(--lens-text-primary) 24%, var(--lens-surface-raised)); /* The top highlight of a permission request card in the Agents drawer. */
+    --lens-agents-ask-bottom: color-mix(in srgb, var(--lens-text-primary) 14%, var(--lens-surface-raised)); /* The base ground of a permission request card in the Agents drawer. */
+    --lens-agents-ask-edge: var(--lens-border-strong); /* The edge of a permission request card in the Agents drawer. */
+    --lens-agent-ground: var(--lens-surface-panel); /* The ground of the Agent page. */
+    --lens-agent-sheen: color-mix(in srgb, var(--lens-text-primary) 5%, transparent); /* The light wash inside the Agent page detail panel. */
+    --lens-agent-portrait-base: var(--lens-surface-panel); /* The base surface behind the tinted portrait on the Agent page. */
+    --lens-agent-portrait-title: var(--lens-text-primary); /* The agent name over the portrait on the Agent page. */
+    --lens-agent-portrait-text: var(--lens-text-secondary); /* Status and subtitle lines over the portrait on the Agent page. */
+    --lens-agent-title: var(--lens-text-primary); /* Headlines and headings on the Agent page. */
+    --lens-agent-text: var(--lens-text-secondary); /* Readable body lines on the Agent page. */
+    --lens-agent-muted: var(--lens-text-muted); /* Secondary summaries and notes on the Agent page. */
+    --lens-agent-faint: var(--lens-text-faint); /* Group headings and timestamps on the Agent page. */
+    --lens-agent-line: var(--lens-border-subtle); /* Quiet row dividers on the Agent page. */
+    --lens-agent-edge: var(--lens-border-default); /* Control and detail-panel edges on the Agent page. */
+    --lens-agent-well: var(--lens-surface-inset); /* Inset textareas and editor ground on the Agent page. */
+    --lens-agent-raised: var(--lens-surface-raised); /* Buttons and section icon badges on the Agent page. */
+    --lens-agent-chosen: var(--lens-surface-selected); /* Selected controls and toggles on the Agent page. */
+    --lens-agent-hover: var(--lens-bg-hover); /* A section or setting row under the pointer on the Agent page. */
+    --lens-agent-key-ground: var(--lens-accent); /* Primary action button on the Agent page. */
+    --lens-agent-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on the Agent page. */
+    --lens-agent-pill-ground: var(--lens-surface-selected); /* The gliding highlight pill behind the opened section heading. */
+    --lens-agent-detail-ground: color-mix(in srgb, var(--lens-surface-raised) 30%, var(--lens-surface-panel)); /* The right-hand display panel that opens beside section headings. */
+    --lens-agent-icon-active: var(--lens-accent); /* The icon tile of the currently open section on the Agent page. */
+    --lens-agent-icon-active-text: var(--lens-text-on-accent); /* Icon stroke inside the currently open section tile on the Agent page. */
+    --lens-agent-bar-fill: var(--lens-text-primary); /* RAM gauge and mini-bar fill on the Agent page. */
+    --lens-agent-bar-track: var(--lens-border-default); /* Track behind RAM gauges on the Agent page. */
+    --lens-agent-notice-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* Offline and status callout banners on the Agent page. */
+    --lens-agent-wave: var(--lens-text-primary); /* Concentric portrait waves and 42-hour activity graph on the Agent page. */
+    --lens-agent-ram-line: var(--lens-text-primary); /* The 24-hour RAM wave and limit lines on the Agent page. */
+    --lens-attach-ground: var(--lens-surface-panel); /* The main ground of the Attach Skills, Tools, and Projects pages. */
+    --lens-attach-sticky-ground: var(--lens-attach-ground); /* Sticky group headers inside the Attach list column. */
+    --lens-attach-title: var(--lens-text-primary); /* Headings and active item names on the Attach pages. */
+    --lens-attach-text: var(--lens-text-secondary); /* Body descriptions and reading text on the Attach pages. */
+    --lens-attach-muted: var(--lens-text-muted); /* Secondary summaries and off-state item names on the Attach pages. */
+    --lens-attach-faint: var(--lens-text-faint); /* Subheadings and quiet counters on the Attach pages. */
+    --lens-attach-line: var(--lens-border-subtle); /* Column dividers and subtle row borders on the Attach pages. */
+    --lens-attach-edge: var(--lens-border-default); /* Selected item and control borders on the Attach pages. */
+    --lens-attach-well: var(--lens-surface-inset); /* Search field and SKILL.md reading well on the Attach pages. */
+    --lens-attach-raised: var(--lens-surface-raised); /* Buttons, icon badges, and role cards on the Attach pages. */
+    --lens-attach-chosen: var(--lens-surface-selected); /* Selected group, item, and segmented filter state on the Attach pages. */
+    --lens-attach-hover: var(--lens-bg-hover); /* Hover wash over rows and groups on the Attach pages. */
+    --lens-attach-key-ground: var(--lens-accent); /* Primary action and active switch track on the Attach pages. */
+    --lens-attach-key-text: var(--lens-text-on-accent); /* Text and switch thumb inside primary controls on the Attach pages. */
+    --lens-attach-tick-off: color-mix(in srgb, var(--lens-text-primary) 18%, transparent); /* Unattached tick bars in the top Attach overview strip. */
+    --lens-attach-card-ground: color-mix(in srgb, var(--lens-surface-raised) 70%, var(--lens-surface-panel)); /* Large toggle cards and project role cards on the Attach pages. */
+    --lens-attach-notice-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* Warning and next-start callouts on the Attach pages. */
+    --lens-attach-warn: var(--lens-warning); /* Destructive tool warnings and server sign-in notices on the Attach pages. */
+    --lens-attach-rosette: var(--lens-text-primary); /* The rotating geometric rosette in the Attach empty detail pane. */
+    --lens-jobs-ground: var(--lens-surface-panel); /* The ground of the Jobs page. */
+    --lens-jobs-sheen: color-mix(in srgb, var(--lens-text-primary) 5%, transparent); /* The top-left light wash on the Jobs page. */
+    --lens-jobs-detail-ground: color-mix(in srgb, var(--lens-surface-raised) 32%, var(--lens-surface-panel)); /* The ground of the job detail and editor card. */
+    --lens-jobs-title: var(--lens-text-primary); /* Headings and job names on the Jobs page. */
+    --lens-jobs-text: var(--lens-text-secondary); /* Primary copy and conditions on the Jobs page. */
+    --lens-jobs-muted: var(--lens-text-muted); /* Secondary labels and schedules on the Jobs page. */
+    --lens-jobs-faint: var(--lens-text-faint); /* Counts, timestamps and quiet notes on the Jobs page. */
+    --lens-jobs-line: var(--lens-border-subtle); /* Quiet hairlines on the Jobs page. */
+    --lens-jobs-edge: var(--lens-border-default); /* Control and card edges on the Jobs page. */
+    --lens-jobs-well: var(--lens-surface-inset); /* The inset well of filter bars and fields on the Jobs page. */
+    --lens-jobs-raised: var(--lens-surface-raised); /* A button, badge or sentence picker on the Jobs page. */
+    --lens-jobs-chosen: var(--lens-surface-selected); /* A chosen job row or active view tab on the Jobs page. */
+    --lens-jobs-hover: var(--lens-bg-hover); /* A job row or recipient under the pointer. */
+    --lens-jobs-key-ground: var(--lens-accent); /* The primary action button on the Jobs page. */
+    --lens-jobs-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on the Jobs page. */
+    --lens-jobs-popover-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* The project menu and confirmation popovers on the Jobs page. */
+    --lens-jobs-wire: color-mix(in srgb, var(--lens-text-primary) 92%, var(--lens-jobs-ground)); /* The clock rings, ticks, wires and flow lanes on the Jobs page. */
+    --lens-jobs-gate-stroke: var(--lens-text-primary); /* The diamond condition gate outline on the Jobs page. */
+    --lens-jobs-now-hand: var(--lens-success); /* The live current-time hand and pulse on the Scheduled clock. */
+    --lens-jobs-warn: var(--lens-warning); /* Attention marks on failing or warning jobs. */
+    --lens-jobs-danger: var(--lens-danger-ink); /* Destructive actions and error messages on the Jobs page. */
+    --lens-harness-ground: var(--lens-surface-panel); /* The ground of the Harness detail column. */
+    --lens-harness-detail-ground: color-mix(in srgb, var(--lens-surface-raised) 30%, var(--lens-surface-panel)); /* The raised plate behind an opened section on the Harness page. */
+    --lens-harness-portrait-base: var(--lens-surface-panel); /* The base ground behind the Harness portrait wash. */
+    --lens-harness-tint: initial; /* The colour wash of the Harness portrait. Unset: uses the harness's own colour. */
+    --lens-harness-accent-claude: #d97757; /* The portrait wash colour of Claude Code. */
+    --lens-harness-accent-codex: #c3cbd2; /* The portrait wash colour of Codex. */
+    --lens-harness-accent-agy: #6f9cf5; /* The portrait wash colour of Antigravity. */
+    --lens-harness-accent-opencode: #bdb6b6; /* The portrait wash colour of OpenCode. */
+    --lens-harness-accent-hermes: #d8b24c; /* The portrait wash colour of Hermes. */
+    --lens-harness-title: var(--lens-text-primary); /* Headings and primary labels on the Harness page. */
+    --lens-harness-text: var(--lens-text-secondary); /* Readable copy on the Harness page. */
+    --lens-harness-muted: var(--lens-text-muted); /* Secondary descriptions and summaries on the Harness page. */
+    --lens-harness-faint: var(--lens-text-faint); /* Group headings and quiet metadata on the Harness page. */
+    --lens-harness-line: var(--lens-border-subtle); /* Row dividers on the Harness page. */
+    --lens-harness-edge: var(--lens-border-default); /* Control and badge borders on the Harness page. */
+    --lens-harness-well: var(--lens-surface-inset); /* Segmented controls and inset fields on the Harness page. */
+    --lens-harness-raised: var(--lens-surface-raised); /* Buttons and icon badges on the Harness page. */
+    --lens-harness-chosen: var(--lens-surface-selected); /* Selected section row or switcher pill on the Harness page. */
+    --lens-harness-hover: var(--lens-bg-hover); /* A Harness row under the pointer. */
+    --lens-harness-key-ground: var(--lens-accent); /* The primary action button on the Harness page. */
+    --lens-harness-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on the Harness page. */
+    --lens-harness-orb-top: color-mix(in srgb, var(--lens-text-primary) 14%, var(--lens-surface-raised)); /* The lit top of the Harness portrait medallion. */
+    --lens-harness-orb-bottom: color-mix(in srgb, var(--lens-surface-raised) 58%, var(--lens-surface-panel)); /* The shaded base of the Harness portrait medallion. */
+    --lens-harness-ring: color-mix(in srgb, var(--lens-text-primary) 92%, var(--lens-harness-ground)); /* The animated rosette and wave lines on the Harness page. */
+    --lens-harness-bar-fill: var(--lens-text-primary); /* The RAM and allowance progress fill on the Harness page. */
+    --lens-harness-bar-track: var(--lens-border-default); /* The track behind RAM and allowance bars on the Harness page. */
+    --lens-harness-warn: var(--lens-warning); /* Warning indicators on the Harness page. */
+    --lens-harness-good: var(--lens-success); /* Active and supported indicators on the Harness page. */
+    --lens-harness-danger: var(--lens-danger-ink); /* Error messages on the Harness page. */
+    --lens-providers-ground: var(--lens-surface-panel); /* The ground of the Provider Management page. */
+    --lens-providers-tile-ground: color-mix(in srgb, var(--lens-surface-raised) 42%, var(--lens-surface-panel)); /* The ground of a provider card tile. */
+    --lens-providers-tile-sheen: color-mix(in srgb, var(--lens-text-primary) 5%, transparent); /* The quiet top-left sheen across a provider card tile. */
+    --lens-providers-hero-top: color-mix(in srgb, var(--lens-text-primary) 26%, var(--lens-surface-raised)); /* The lit upper edge of the allowance summary hero card. */
+    --lens-providers-hero-bottom: color-mix(in srgb, var(--lens-text-primary) 12%, var(--lens-surface-raised)); /* The base ground of the allowance summary hero card. */
+    --lens-providers-hero-edge: var(--lens-border-strong); /* The outer edge of the allowance summary hero card. */
+    --lens-providers-hero-ink: var(--lens-text-primary); /* Headlines and numbers inside the allowance summary hero card. */
+    --lens-providers-hero-sub: var(--lens-text-secondary); /* Supporting lines inside the allowance summary hero card. */
+    --lens-providers-title: var(--lens-text-primary); /* Headings and account names on Provider Management. */
+    --lens-providers-text: var(--lens-text-secondary); /* Body lines on Provider Management. */
+    --lens-providers-muted: var(--lens-text-muted); /* Subtitles and helper copy on Provider Management. */
+    --lens-providers-faint: var(--lens-text-faint); /* Week day labels and timestamps on Provider Management. */
+    --lens-providers-line: var(--lens-border-subtle); /* Hairlines separating sections and rows on Provider Management. */
+    --lens-providers-edge: var(--lens-border-default); /* Edges of fields, controls, and sheets on Provider Management. */
+    --lens-providers-well: var(--lens-surface-inset); /* The inset well behind the Cards/List switch and search field. */
+    --lens-providers-raised: var(--lens-surface-raised); /* Buttons and interactive controls on Provider Management. */
+    --lens-providers-chosen: var(--lens-surface-selected); /* The chosen view tab or selected account row. */
+    --lens-providers-hover: var(--lens-bg-hover); /* An account row or menu option under the pointer. */
+    --lens-providers-key-ground: var(--lens-accent); /* The primary action button on Provider Management. */
+    --lens-providers-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on Provider Management. */
+    --lens-providers-warn: var(--lens-warning); /* Low allowance readings and warnings on Provider Management. */
+    --lens-providers-bad: var(--lens-danger); /* Urgent allowance readings, expired sign-ins, and destructive actions. */
+    --lens-providers-wave: var(--lens-text-primary); /* The quiet week-ahead allowance wave on Provider Management. */
+    --lens-providers-tick-track: color-mix(in srgb, var(--lens-text-primary) 18%, transparent); /* The unfilled teeth of an allowance bar. */
+    --lens-providers-tick-fill: var(--lens-text-primary); /* The filled teeth of an allowance bar. */
+    --lens-providers-bar-top: var(--lens-text-primary); /* The bright cap of a traffic bar. */
+    --lens-providers-bar-bottom: var(--lens-text-muted); /* The base of a traffic bar. */
+    --lens-providers-sheet-ground: color-mix(in srgb, var(--lens-surface-raised) 30%, var(--lens-surface-panel)); /* The ground of the account, traffic, and side-rail sheets. */
+    --lens-providers-popover-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* Popovers and action menus on Provider Management. */
+    --lens-providers-notice-top: color-mix(in srgb, var(--lens-text-primary) 20%, var(--lens-surface-raised)); /* The top highlight of an account status notice banner. */
+    --lens-providers-notice-bottom: color-mix(in srgb, var(--lens-text-primary) 10%, var(--lens-surface-raised)); /* The base ground of an account status notice banner. */
+    --lens-reach-ground: var(--lens-surface-panel); /* The ground of the Machines and Devices page. */
+    --lens-reach-title: var(--lens-text-primary); /* Headings and primary labels on Machines and Devices. */
+    --lens-reach-text: var(--lens-text-secondary); /* Readable copy on Machines and Devices. */
+    --lens-reach-muted: var(--lens-text-muted); /* Secondary summaries and hints on Machines and Devices. */
+    --lens-reach-faint: var(--lens-text-faint); /* Group headings and quiet timestamps on Machines and Devices. */
+    --lens-reach-line: var(--lens-border-subtle); /* Row and card dividers on Machines and Devices. */
+    --lens-reach-edge: var(--lens-border-default); /* Control and icon tile borders on Machines and Devices. */
+    --lens-reach-well: var(--lens-surface-inset); /* Search field, view toggle, and inset inputs on Machines and Devices. */
+    --lens-reach-raised: var(--lens-surface-raised); /* Buttons and icon badges on Machines and Devices. */
+    --lens-reach-chosen: var(--lens-surface-selected); /* Selected items and active segmented tabs on Machines and Devices. */
+    --lens-reach-hover: var(--lens-bg-hover); /* Row hover wash on Machines and Devices. */
+    --lens-reach-key-ground: var(--lens-accent); /* Primary action buttons on Machines and Devices. */
+    --lens-reach-key-text: var(--lens-text-on-accent); /* Text inside primary action buttons on Machines and Devices. */
+    --lens-reach-tile-ground: color-mix(in srgb, var(--lens-surface-raised) 58%, var(--lens-surface-panel)); /* Card tiles (Devices, Machines, Way in, You) on Machines and Devices. */
+    --lens-reach-hero-top: color-mix(in srgb, var(--lens-text-primary) 16%, var(--lens-surface-raised)); /* Top gradient stop of the Machines and Devices hero card. */
+    --lens-reach-hero-bottom: color-mix(in srgb, var(--lens-text-primary) 8%, var(--lens-surface-panel)); /* Bottom gradient stop of the Machines and Devices hero card. */
+    --lens-reach-hero-edge: var(--lens-border-strong); /* Edge of the Machines and Devices hero card. */
+    --lens-reach-sheet-ground: color-mix(in srgb, var(--lens-surface-raised) 30%, var(--lens-surface-panel)); /* Background of the Machines and Devices detail and add sheets. */
+    --lens-reach-wire: color-mix(in srgb, var(--lens-text-primary) 92%, var(--lens-reach-ground)); /* Orbital rings, polygon geometry, and animated connection waves on Machines and Devices. */
+    --lens-reach-good: var(--lens-success); /* Connected device and machine status dots. */
+    --lens-reach-warn: var(--lens-warning); /* Pending request, queued messages, and warning highlights on Machines and Devices. */
+    --lens-reach-danger: var(--lens-danger); /* Error banners and destructive removal actions on Machines and Devices. */
+    --lens-nexus-settings-ground: var(--lens-surface-panel); /* The ground of the Nexus settings page. */
+    --lens-nexus-settings-hero-top: color-mix(in srgb, var(--lens-text-primary) 26%, var(--lens-surface-raised)); /* The lit upper edge of the Nexus status hero card. */
+    --lens-nexus-settings-hero-bottom: color-mix(in srgb, var(--lens-text-primary) 12%, var(--lens-surface-raised)); /* The base ground of the Nexus status hero card. */
+    --lens-nexus-settings-hero-off: var(--lens-surface-raised); /* The ground of the Nexus status card when Nexus is stopped. */
+    --lens-nexus-settings-hero-edge: var(--lens-border-strong); /* The outer edge of the Nexus status hero card. */
+    --lens-nexus-settings-hero-ink: var(--lens-text-primary); /* Headlines inside the Nexus status hero card. */
+    --lens-nexus-settings-hero-sub: var(--lens-text-secondary); /* Supporting lines inside the Nexus status hero card. */
+    --lens-nexus-settings-title: var(--lens-text-primary); /* Headings and setting labels on the Nexus settings page. */
+    --lens-nexus-settings-text: var(--lens-text-secondary); /* Body lines on the Nexus settings page. */
+    --lens-nexus-settings-muted: var(--lens-text-muted); /* Subtitles and helper copy on the Nexus settings page. */
+    --lens-nexus-settings-faint: var(--lens-text-faint); /* Quiet notes and timestamps on the Nexus settings page. */
+    --lens-nexus-settings-line: var(--lens-border-subtle); /* Row dividers on the Nexus settings page. */
+    --lens-nexus-settings-edge: var(--lens-border-default); /* Edges of fields and controls on the Nexus settings page. */
+    --lens-nexus-settings-well: var(--lens-surface-inset); /* The inset well behind segmented controls and address fields. */
+    --lens-nexus-settings-raised: var(--lens-surface-raised); /* Buttons, icons, and steppers on the Nexus settings page. */
+    --lens-nexus-settings-chosen: var(--lens-surface-selected); /* The chosen tab or segmented option on the Nexus settings page. */
+    --lens-nexus-settings-hover: var(--lens-bg-hover); /* An interactive row under the pointer on the Nexus settings page. */
+    --lens-nexus-settings-key-ground: var(--lens-accent); /* The primary Save or action button on the Nexus settings page. */
+    --lens-nexus-settings-key-text: var(--lens-text-on-accent); /* Text inside the primary button on the Nexus settings page. */
+    --lens-nexus-settings-save-top: color-mix(in srgb, var(--lens-text-primary) 20%, var(--lens-surface-raised)); /* The top highlight of the inline save bar on the Nexus settings page. */
+    --lens-nexus-settings-save-bottom: color-mix(in srgb, var(--lens-text-primary) 10%, var(--lens-surface-raised)); /* The base ground of the inline save bar on the Nexus settings page. */
+    --lens-nexus-settings-good: var(--lens-good); /* Healthy status dots and positive test feedback. */
+    --lens-nexus-settings-warn: var(--lens-warning); /* Attention dots and degraded connection notices. */
+    --lens-nexus-settings-bad: var(--lens-danger); /* Error notices on the Nexus settings page. */
+    --lens-nexus-settings-wave: var(--lens-text-primary); /* The live wave on the Nexus status and RAM sections. */
+    --lens-nexus-settings-bar-track: color-mix(in srgb, var(--lens-text-primary) 12%, transparent); /* The track behind a RAM consumer bar. */
+    --lens-nexus-settings-bar-fill: var(--lens-text-primary); /* The filled bar for top RAM consumers. */
+    --lens-nexus-settings-sheet-ground: color-mix(in srgb, var(--lens-surface-raised) 30%, var(--lens-surface-panel)); /* The ground of slide-over detail sheets on the Nexus settings page. */
   }
 
-  /* Matte finish: same plate geometry, flat solid fills, no bloom or lift. */
   :root[data-surface="matte"] {
-    /* Matte: flat, solid, near-black (stage ~2/255, plates 5-7/255). */
     --lens-stage-bg: color-mix(in srgb, var(--lens-stage-base) 99.2%, var(--lens-text-primary));
     --lens-plate-rail: color-mix(in srgb, var(--lens-stage-base) 97.2%, var(--lens-text-primary));
     --lens-plate-center: color-mix(in srgb, var(--lens-stage-base) 98%, var(--lens-text-primary));
@@ -282,53 +500,7 @@
     --lens-plate-top-light: none;
   }
 
-  /* Light-mode defaults — the derived palette at the light appearance
-     defaults (LIGHT_APPEARANCE = the shipped "Paper" look: bg #f6f3ec,
-     fg #1a1916, contrast 48, accent #2463eb), expressed with the same
-     color-mix formulas the appearance compiler emits for custom palettes.
-     Keep in lockstep with appearance.ts. Before theme unification, light
-     mode existed ONLY as JS-written inline styles; themes could never see
-     or override it. */
   :root[data-theme="light"] {
-    /* Workspace rail on the light palette. */
-    --lens-ws-ink: var(--lens-text-primary);
-    --lens-ws-sub: var(--lens-text-muted);
-    --lens-ws-heading: var(--lens-text-primary);
-    --lens-ws-entry: var(--lens-text-secondary);
-    --lens-ws-entry-icon: var(--lens-text-muted);
-    --lens-ws-glyph: var(--lens-text-muted);
-    --lens-ws-settings-ink: var(--lens-text-secondary);
-    --lens-ws-line: color-mix(in srgb, #1a1916 10%, transparent);
-    --lens-ws-rule-start: color-mix(in srgb, #1a1916 19%, transparent);
-    --lens-ws-rule-end: color-mix(in srgb, #1a1916 5%, transparent);
-    --lens-ws-hover: color-mix(in srgb, #1a1916 5%, transparent);
-    --lens-ws-selected-from: color-mix(in srgb, #f6f3ec 82%, #1a1916);
-    --lens-ws-selected-to: color-mix(in srgb, #f6f3ec 90%, #1a1916);
-    --lens-ws-selected-ring: color-mix(in srgb, #1a1916 14%, transparent);
-    --lens-ws-tile-from: color-mix(in srgb, #1a1916 7%, transparent);
-    --lens-ws-tile-to: color-mix(in srgb, #1a1916 2%, transparent);
-    --lens-ws-tile-ring: color-mix(in srgb, #1a1916 9%, transparent);
-    --lens-ws-tile-active: color-mix(in srgb, #f6f3ec 84%, #1a1916);
-    --lens-ws-field-bg: color-mix(in srgb, #ffffff 55%, transparent);
-    --lens-ws-field-border: color-mix(in srgb, #1a1916 11%, transparent);
-    --lens-ws-field-focus: color-mix(in srgb, #1a1916 45%, transparent);
-    --lens-ws-field-ink: var(--lens-text-muted);
-    --lens-ws-dock-bg: color-mix(in srgb, #f6f3ec 93%, #1a1916);
-    --lens-ws-dock-border: color-mix(in srgb, #1a1916 12%, transparent);
-    --lens-ws-dock-on-rim: color-mix(in srgb, #ffffff 60%, transparent);
-    --lens-ws-footer-fade: color-mix(in srgb, #f6f3ec 84%, transparent);
-    --lens-ws-band-from: color-mix(in srgb, #f6f3ec 92%, #1a1916);
-    --lens-ws-band-rule: color-mix(in srgb, #1a1916 12%, transparent);
-    --lens-ws-band-hairline: color-mix(in srgb, #1a1916 3%, transparent);
-    --lens-ws-dot-active: #4f8f72;
-    --lens-ws-dot-review: #a8823f;
-    --lens-ws-dot-idle: #8b8f95;
-    --lens-ws-dot-ring: color-mix(in srgb, #1a1916 13%, transparent);
-    --lens-ws-dot-gap: #f6f3ec;
-    --lens-ws-pressed: #2f5f58;
-    --lens-ws-pressed-bg: color-mix(in srgb, #1a1916 7%, transparent);
-    --lens-ws-unread-bg: color-mix(in srgb, #2f5f58 16%, transparent);
-    --lens-ws-badge-bg: #f6f3ec;
     --lens-bg-primary: #f6f3ec;
     --lens-bg-secondary: color-mix(in srgb, #f6f3ec 97%, #1a1916);
     --lens-bg-tertiary: color-mix(in srgb, #f6f3ec 94%, #1a1916);
@@ -349,7 +521,6 @@
     --lens-text-muted: color-mix(in srgb, #f6f3ec 44%, #1a1916);
     --lens-text-faint: color-mix(in srgb, #1a1916 45%, transparent);
     --lens-text-on-accent: #ffffff;
-    --lens-rail-sigil-ink: #1a1916;
     --lens-border-subtle: color-mix(in srgb, #1a1916 4%, transparent);
     --lens-border-default: color-mix(in srgb, #1a1916 8%, transparent);
     --lens-border-strong: color-mix(in srgb, #f6f3ec 84%, #1a1916);
@@ -357,9 +528,21 @@
     --lens-accent: #2463eb;
     --lens-accent-hover: color-mix(in srgb, #2463eb 82%, #1a1916);
     --lens-accent-faint: color-mix(in srgb, #2463eb 13%, transparent);
-    /* Syntax colors are hue-matched to the dark set but darkened for
-       light-surface contrast — the dark values are pastel and unreadable
-       on paper. */
+    --lens-rail-sigil-ink: #1a1916;
+    --lens-agent-vivid: saturate(1.3) brightness(0.94);
+    --lens-agent-rest: saturate(0.42) brightness(0.86) opacity(0.74);
+    --lens-agent-off: grayscale(1) opacity(0.26);
+    --lens-good: #0f6b45;
+    --lens-diff-removed: #c83745;
+    --lens-warning-ink: color-mix(in srgb, var(--lens-warning) 45%, var(--lens-text-primary));
+    --lens-danger-ink: color-mix(in srgb, var(--lens-danger) 60%, var(--lens-text-primary));
+    --lens-section-plans: hsl(215 35% 42%);
+    --lens-section-specs: hsl(271 34% 44%);
+    --lens-section-briefs: hsl(25 44% 43%);
+    --lens-section-reports: hsl(142 32% 38%);
+    --lens-section-documents: hsl(239 36% 46%);
+    --lens-section-rcas: hsl(40 46% 41%);
+    --lens-section-decisions: hsl(348 36% 44%);
     --lens-syntax-keyword: #8250df;
     --lens-syntax-function: #9a6700;
     --lens-syntax-type: #9a6700;
@@ -389,6 +572,13 @@
     --lens-accent-wash: color-mix(in srgb, var(--lens-accent) 8%, transparent);
     --lens-focus-ring: color-mix(in srgb, var(--lens-accent) 50%, transparent);
     --lens-accent-ring: 0 0 0 2px var(--lens-focus-ring);
+    --lens-sink-ink: #191b1d;
+    --lens-key-face: linear-gradient(#3b4043, #191b1d);
+    --lens-key-ink: #ffffff;
+    --lens-key-rest-face: linear-gradient(#fffefa, #e8e6e1);
+    --lens-key-rest-ink: var(--lens-text-primary);
+    --lens-live: #2c7a4b;
+    --lens-ask: #8a5b12;
   }
 
   :root[data-theme="light"][data-surface="matte"] {
@@ -400,3 +590,4 @@
     --lens-plate-lift: none;
   }
 }
+/* End of what is written. */

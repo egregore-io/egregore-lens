@@ -228,12 +228,12 @@ describe("unified PDF components", () => {
     const stageRef = createRef<HTMLDivElement>();
     const scrollRef = createRef<HTMLDivElement>();
     const onCreateMark = vi.fn();
-    const onSelectLinkId = vi.fn();
     const anchor = { page: 1, x: 0.2, y: 0.3, width: 0.25, height: 0.08 };
     render(
       <div ref={stageRef}>
         <div ref={scrollRef}><div data-pdf-page-number="1" /></div>
         <PdfMarkFloatingCard
+          path="/tmp/doc.pdf"
           stageRef={stageRef}
           scrollRef={scrollRef}
           positionKey="/tmp/doc.pdf"
@@ -248,8 +248,6 @@ describe("unified PDF components", () => {
           onClose={vi.fn()}
           targets={TARGETS}
           selectedLinkId=""
-          onSelectLinkId={onSelectLinkId}
-          fileOwnerMode
           onCreateMark={onCreateMark}
           onReplyMark={vi.fn()}
           onResolveMark={vi.fn()}
@@ -263,14 +261,14 @@ describe("unified PDF components", () => {
     expect(screen.queryByText("Mention @agent to route this note; Send sends all waiting notes")).toBeNull();
 
     const editor = screen.getByRole("textbox", { name: "What should change, and how?" });
-    expect(editor.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
+    expect(screen.getByRole("button", { name: "Save" }).getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
 
     // Plain note without @mention saves locally without sending.
     fireEvent.change(editor, { target: { value: "Local note only" } });
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
     // the comment box has no camera; Save hands over the text only.
-    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "Local note only");
+    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "Local note only", []);
     expect(screen.queryByRole("button", { name: /Include screenshot/ })).toBeNull();
 
     // Explicit @mention sends directly to that agent without any owner setup.
@@ -280,7 +278,7 @@ describe("unified PDF components", () => {
     expect(screen.queryByText(/Will send to/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Save & Send" })).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
-    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "@triage review this section");
+    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "@triage review this section", []);
   });
 
   it("renders PdfHistoryDrawer with Unified Undo Stack, merged quick saves, pending AI count, and Restore", () => {
@@ -447,6 +445,7 @@ describe("unified PDF components", () => {
           </div>
         </div>
         <PdfMarkFloatingCard
+          path="/tmp/doc.pdf"
           stageRef={stageRef}
           scrollRef={scrollRef}
           positionKey="/tmp/doc.pdf"
@@ -461,8 +460,6 @@ describe("unified PDF components", () => {
           onClose={vi.fn()}
           targets={TARGETS}
           selectedLinkId="link-triage"
-          onSelectLinkId={vi.fn()}
-          dirty={true}
           onCreateMark={vi.fn()}
           onReplyMark={onReplyMark}
           onResolveMark={vi.fn()}
@@ -474,20 +471,21 @@ describe("unified PDF components", () => {
     fireEvent.click(screen.getByRole("button", { name: "Comment thread 1" }));
     expect(onSelectMark).toHaveBeenCalledWith("th-1");
 
-    const replyInput = screen.getByLabelText("Reply to comment thread") as HTMLInputElement;
+    const replyInput = screen.getByRole("textbox", { name: "Reply" });
     fireEvent.change(replyInput, { target: { value: "@triage please verify" } });
     // Save never sends, so there is no "Will send to" or "Saves first" on the card.
     expect(screen.queryByText(/Will send to/)).toBeNull();
     expect(screen.queryByText("Saves first")).toBeNull();
 
-    fireEvent.submit(replyInput.closest("form")!);
-    expect(onReplyMark).toHaveBeenCalledWith(mark, "@triage please verify");
+    fireEvent.keyDown(replyInput, { key: "Enter", ctrlKey: true });
+    expect(onReplyMark).toHaveBeenCalledWith(mark, "@triage please verify", []);
 
     // Minimized state renders pin badge
     rerender(
       <div ref={stageRef}>
         <div ref={scrollRef} />
         <PdfMarkFloatingCard
+          path="/tmp/doc.pdf"
           stageRef={stageRef}
           scrollRef={scrollRef}
           positionKey="/tmp/doc.pdf"
@@ -502,7 +500,6 @@ describe("unified PDF components", () => {
           onClose={vi.fn()}
           targets={TARGETS}
           selectedLinkId="link-triage"
-          onSelectLinkId={vi.fn()}
           onCreateMark={vi.fn()}
           onReplyMark={onReplyMark}
           onResolveMark={vi.fn()}

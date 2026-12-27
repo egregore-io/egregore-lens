@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PluginContext } from "./plugin-api";
 import { acquireRuntimeWatch, runtimeStreamKnown } from "./runtimeWatchHub";
+import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import type { RuntimeReportBinding } from "./runtimeReportState";
 import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotState, restartRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 import { nextCompactionEpoch } from "./sessionStreamStore";
@@ -19,7 +20,8 @@ export function useRuntimeSnapshot(
   sourceEpoch?: number,
   viewerKey?: string,
 ): RuntimeSnapshotState | undefined {
-  const gatewayUrl = binding ? normalizeGatewayUrl(binding.gatewayUrl) : "";
+  const rawGatewayUrl = binding ? normalizeGatewayUrl(binding.gatewayUrl) : "";
+  const gatewayUrl = isBridgeOnlyAuthority(rawGatewayUrl) ? "" : rawGatewayUrl;
   const owner = useMemo(
     () => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined, sourceEpoch, viewerKey }),
     [ctx, gatewayUrl, binding?.agentId, binding?.runtimeId, sourceEpoch, viewerKey],

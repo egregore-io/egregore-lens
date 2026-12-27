@@ -1,6 +1,6 @@
 @layer lens-features {
   :is(.nerve-document-identity, .nerve-document-steps, .nerve-document-reference) {
-    --document-example-accent: color-mix(in srgb, var(--lens-project-blue) 64%, var(--lens-text-normal));
+    --document-example-accent: var(--lens-text-primary);
     font-family: var(--lens-font-ui);
     font-size: clamp(15px, 1.07vw, 19px);
     color: var(--lens-text-readable);

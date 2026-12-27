@@ -22,7 +22,7 @@ import { TILING_LAYOUT_STORAGE_KEY } from "@/stores/workbench/layout/persistence
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { useExplorerSurfaceState } from "@/stores/workbench/explorer/useExplorerSurfaceState";
 import { browserTabFromSource } from "@/ui/features/explorer/browserTabs";
-import { BrowserSurface, PHONE_MAX_MOUNTED_IFRAMES } from "@/ui/features/browser/BrowserSurface";
+import { BrowserSurface, PHONE_MAX_MOUNTED_IFRAMES } from "@/ui/features/browser/BrowserSurfaceView";
 import {
   browserSurfaceState,
   readBrowserSurfaceState,

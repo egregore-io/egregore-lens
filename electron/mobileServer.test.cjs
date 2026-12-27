@@ -713,14 +713,19 @@ test("clears a dead-PID recovery lockfile, rejects a symlinked lockfile, and cle
     shell: { openExternal() {} },
   };
   const inert = {
+    "./mainWindowPlacement.cjs": { mainWindowPlacement: () => ({ options: {}, attach() {} }) },
     "./mobileServer.cjs": { startMobileServer: async () => { markStarted(); return { publish() {}, close() { closedCalls += 1; } }; } },
     "./artifactServer.cjs": { createArtifactServerRegistry: () => ({ stopAll() {} }) },
     "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
+    "./sharedDiscussions.cjs": require("./__tests__/quietDiscussions.cjs"),
+    "./sharedProjects.cjs": require("./__tests__/quietProjects.cjs"),
+    "./coreSettings.cjs": require("./__tests__/quietSettings.cjs"),
     "./terminalPtyHost.cjs": { createTerminalPtyHost: () => ({}) },
     "./exportSlidesPdf.cjs": { exportSlidesPdf: () => ({}) },
     "./mockupHost.cjs": { installMockupHost: () => ({}) },
     "./mockupPicker.cjs": { createMockupPicking: () => ({}) },
+    "./dataHome.cjs": { ...require("./dataHome.cjs"), prepareDataHome() {} },
     "./nexusSupervisor.cjs": {
       createNexusSupervisor: () => ({
         start: async () => ({ state: "disabled", ownership: "none" }),

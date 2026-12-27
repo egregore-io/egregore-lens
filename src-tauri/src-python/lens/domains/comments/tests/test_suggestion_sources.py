@@ -34,7 +34,7 @@ def _script_reply(thread_id: str, name: str) -> None:
     from lens.domains.comments.threads import _comment_write
     from lens.stores.comment_replies import SCRIPT_PROVIDER_ID, append_agent_reply
 
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         assert append_agent_reply(conn, thread_id, name, name, "Noted.", provider_id=SCRIPT_PROVIDER_ID)
 
 

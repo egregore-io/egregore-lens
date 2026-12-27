@@ -621,6 +621,11 @@ function isQueueEarlierThan(
   return false;
 }
 
+function isLaterThan(candidate: NexusConversationRow, ts: number | null): boolean {
+  const candTs = effectiveTimestampOf(candidate);
+  return ts !== null && candTs !== null && candTs > ts;
+}
+
 function findArrivalSlot(
   base: readonly NexusConversationRow[],
   arrival: Extract<NexusRowOrder, { kind: "arrival" }>,
@@ -696,6 +701,7 @@ function findArrivalSlot(
   while (
     position < base.length &&
     placedMovingKeys.has(base[position]!.key) &&
+    !isLaterThan(base[position]!, myTs) &&
     (!arrival.beforeAnchor ||
       (base[position]!.key !== arrival.beforeAnchor &&
         !rowMarkersOf(base[position]!).includes(arrival.beforeAnchor)))
@@ -749,6 +755,30 @@ export function orderConversationRows<T extends NexusConversationRow>(
   rows: readonly T[],
 ): T[] {
   if (rows.length <= 1) return [...rows];
+
+  // Step 0: Authoritative Nexus core step numbers (bridge-sourced headless chats).
+  // Sort step-ordered slots strictly by `step` ascending (tie-breaking on liveSeq/bridgeSeq/index),
+  // never comparing step numbers with wall-clock timestamps or WAL byte offsets.
+  const stepSlots: number[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rows[i]!.order?.kind === "step") stepSlots.push(i);
+  }
+  if (stepSlots.length > 0 && stepSlots.length === rows.length) {
+    return rows
+      .map((row, index) => ({
+        row,
+        order: row.order as Extract<NexusRowOrder, { kind: "step" }>,
+        index,
+      }))
+      .sort(
+        (a, b) =>
+          a.order.step - b.order.step ||
+          (a.order.liveSeq ?? 0) - (b.order.liveSeq ?? 0) ||
+          (a.order.bridgeSeq ?? 0) - (b.order.bridgeSeq ?? 0) ||
+          a.index - b.index,
+      )
+      .map((entry) => entry.row);
+  }
 
   // When a batch's `transcript` indices were reset (e.g. older daemon relative offsets on
   // large transcripts), demote those rows to PACT (if recorded) and arrival (if live-only) so

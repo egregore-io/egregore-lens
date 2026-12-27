@@ -56,3 +56,17 @@ it("repairs bad deltas once; does not negotiate or replay sends", async () => {
   await expect(replicate("nexus.prompt", {}, send)).rejects.toThrow("disconnected");
   expect(send.mock.calls).toEqual([[]]);
 });
+
+it("holds one live tail for each chat, whatever a mount asks with it", async () => {
+  const tail = { events: ["a", "b"], live: true };
+  const base = await revision(tail);
+  await replicate("nexus.observe_tail", { name: "River", sessionId: "s", observerEpoch: 1 }, async () => ({ ...ok(tail), replica: { v: 1, revision: base } }));
+  expect(await replicate("nexus.observe_tail", { sessionId: "s", name: "River", observerEpoch: 2, withSubmissions: true }, async r => {
+    expect(r).toEqual({ v: 1, base });
+    return { ...ok(null), replica: { v: 1, base, revision: base, ops: [] } };
+  })).toEqual(ok(tail));
+  await replicate("nexus.observe_tail", { name: "River", sessionId: "other" }, async r => {
+    expect(r?.base).toBeNull();
+    return ok(tail);
+  });
+});

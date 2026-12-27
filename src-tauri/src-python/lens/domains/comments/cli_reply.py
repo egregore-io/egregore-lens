@@ -60,12 +60,12 @@ def execute_thread_reply(
         base_version=base_version,
         for_entry=for_entry,
     )
-    lens_thread._prepare(args, lens_thread._Parser(prog="lens"))
+    lens_thread._prepare(args, lens_thread._Parser(prog="lens-cmd"))
     suggestions = list(parsed_suggestions or [])
     data_home = (home or Path(authority._data_home())).expanduser()
 
     export_path: str | None = None
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="refused") as conn:
         found = lens_thread.lookup_thread(conn, ref)
         if found is None:
             if lens_thread._SUBJECT_REF.fullmatch(ref):
@@ -175,7 +175,7 @@ def execute_thread_reply(
 
     warning = ""
     if export_path is not None:
-        with threads._comment_write() as conn:
+        with threads._comment_write(after_move="refused") as conn:
             pending = file_reviews.export_sidecar(conn, export_path)
             if pending:
                 warning = str(pending)

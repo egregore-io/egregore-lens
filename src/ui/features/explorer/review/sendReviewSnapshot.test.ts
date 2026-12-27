@@ -32,9 +32,32 @@ describe("the notes waiting for Send", () => {
     expect(reviewSnapshotItems([accepted, refused]).map(({ entry }) => entry.id)).toEqual(["entry2"]);
   });
 
-  it("waits on the newest saved user note or ask of a thread", () => {
+  it("waits on every saved user note and ask of a thread", () => {
     const thread = mark(1);
     thread.entries.push({ ...thread.entries[0]!, id: "reply", kind: "ask", body: "and this" });
-    expect(reviewSnapshotItems([thread])[0]!.entry.id).toBe("reply");
+    expect(reviewSnapshotItems([thread]).map(({ entry }) => entry.id)).toEqual(["entry1", "reply"]);
+  });
+});
+
+it("takes the newest message by its number, wherever its address places it in the list", () => {
+  const entry = (number: number, body: string, state: string | null) => ({ id: "e" + number, number, body, kind: "note", author: { type: "user" },
+    recipients: state ? [{ delivery: { state } }] : [] });
+  const mark = { number: 1, thread: { id: "t", state: "open" },
+    entries: [entry(1, "First", "accepted_by_bus"), entry(3, "Below the first", null), entry(2, "Second", "accepted_by_bus")] } as unknown as ReviewMark;
+  expect(reviewSnapshotItems([mark]).map((item) => item.entry.body)).toEqual(["Below the first"]);
+});
+
+describe("several comments saved in one discussion", () => {
+  const saved = (number: number, state: string | null = null, more: object = {}) => ({ id: "e" + number, number, body: "Comment " + number, kind: "note",
+    author: { type: "user" }, recipients: state ? [{ delivery: { state } }] : [], ...more });
+  const thread = (...entries: object[]) => ({ number: 1, thread: { id: "t", state: "open" }, entries }) as unknown as ReviewMark;
+  const waiting = (mark: ReviewMark) => reviewSnapshotItems([mark]).map(({ entry }) => entry.id);
+
+  it("all go out, in the order in which they were written", () => {
+    expect(waiting(thread(saved(1, "accepted_by_bus"), saved(3), saved(2)))).toEqual(["e2", "e3"]);
+  });
+
+  it("one that was passed over still waits after a later one was accepted", () => {
+    expect(waiting(thread(saved(1, "accepted_by_bus"), saved(2), saved(3, "accepted_by_bus")))).toEqual(["e2"]);
   });
 });

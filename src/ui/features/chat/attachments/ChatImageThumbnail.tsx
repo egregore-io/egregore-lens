@@ -1,3 +1,4 @@
+import "./attachments.css";
 import { useEffect, useState } from "react";
 
 export type ChatImageThumbnailRef = {
@@ -83,6 +84,11 @@ export function isRenderableImageUrl(value: string): boolean {
     value.startsWith("http://") ||
     value.startsWith("https://")
   );
+}
+
+/** A picture's pixels and nothing else: never SVG, a page or an address to fetch. */
+export function isPictureData(value: unknown): value is string {
+  return typeof value === "string" && /^data:image\/(?:png|jpeg|webp|gif|avif|apng);base64,/.test(value);
 }
 
 function localImageUrl(path: string): string {

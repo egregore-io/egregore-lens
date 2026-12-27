@@ -7,17 +7,20 @@ import { inspectGestureDetail, mainInspectLane } from "./inspectGesture";
 import "./nexus.css";
 import "./nexusOverview.css";
 import "./compactionStrip.css";
+import { describeCompaction, describeHarnessNotice, describeSlashCommand, describeSystemNotice, makeDescribeSignal } from "./chatRowEvents";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
+import { registerFirstChat } from "@/ui/workbench/surfaces/firstChat";
+import { FirstChat } from "./components/FirstChat";
 import { registerCommentVoice } from "@/ui/features/comments/commentVoice";
 import { PhoneDraftActionFallback } from "@/ui/features/chat/composer/ComposerInput";
-import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhoneLayout } from "@lens/plugin";
 import { VoiceInput } from "./components/VoiceInput";
 import { ASK_USER_ELEMENT_TYPE, askUserElementType } from "@/ui/features/chat/askUser/AskUserElement";
 import { InteractiveElementTurn, InteractiveElementReferenceTurn } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import { registerInteractiveElementType } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND } from "./interactiveElements";
 import {
-  HistoryGapDivider,
+  HistoryGap,
   NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
   NEXUS_RECORDING_EVIDENCE_RUN_KIND,
@@ -69,7 +72,25 @@ import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences"
 import { channelPeekRuntime } from "./nexusChannelPeek";
 import { createWaitingRequestSource } from "./waitingRequests";
 import { createAgentHealthSource } from "./agentHealth";
+import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
+import {
+  reportWorkspaceAgentsCount,
+  reportWorkspaceJobsCount,
+} from "@/plugin/workspaceSectionDoor";
+import { getJobsStore } from "./jobsStore";
+import { agentMembers } from "./model";
+import {
+  registerSettingsContribution,
+  unregisterSettingsContribution,
+} from "@/ui/features/app-pages/settings/settingsContribution";
+import {
+  NEXUS_MACHINES_SETTINGS_PAGE_ID,
+  NEXUS_PROVIDERS_SETTINGS_PAGE_ID,
+  NEXUS_SETTINGS_PAGE_ID,
+} from "./nexusSettingsCommands";
 import { createPaletteItemSource } from "./paletteItems";
+import { registerAgentReach } from "@/stores/workbench/agentReach";
+import { createAgentReach } from "./agentReach";
 
 // Create one lazy component per binding, never per render. Chat, rail and
 // subscriptions should not fetch the dashboard or unopened auxiliary panes.
@@ -77,7 +98,7 @@ function deferredSurface(load: () => Promise<ComponentType<SurfaceRenderProps>>)
   const Surface = lazy(async () => ({ default: await load() }));
   return function DeferredSurface(props: SurfaceRenderProps) {
     return (
-      <Suspense fallback={<div role="status" className="nx-banner">Loading…</div>}>
+      <Suspense fallback={<SurfacePending label="Loading…" />}>
         <Surface {...props} />
       </Suspense>
     );
@@ -101,11 +122,15 @@ let unregisterConversationResolver: (() => void) | null = null;
 let disposeWaitingRequests: (() => void) | null = null;
 let disposePaletteItems: (() => void) | null = null;
 let disconnectBannerSilence: (() => void) | null = null;
+let disposeAgentReach: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
 let unregisterRoleDriver: (() => void) | null = null;
+let unregisterFirstChat: (() => void) | null = null;
 let unregisterCommentVoice: (() => void) | null = null;
 let unregisterDraftCarrier: (() => void) | null = null;
 let unregisterQueueTextCarrier: (() => void) | null = null;
+let unsubscribeAgentsRailCount: (() => void) | null = null;
+let unsubscribeJobsRailCount: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -122,9 +147,9 @@ const plugin: LensPlugin = {
     ];
     unregisterChannelMessage?.();
     unregisterRecordingEvidence?.();
-    const unregisterEvidenceTurn = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn);
-    const unregisterEvidenceRun = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_RUN_KIND, RecordingEvidenceRun);
-    const unregisterHistoryGap = registerChatRowRenderer(NEXUS_HISTORY_GAP_KIND, HistoryGapDivider);
+    const unregisterEvidenceTurn = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn, "silent");
+    const unregisterEvidenceRun = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_RUN_KIND, RecordingEvidenceRun, "silent");
+    const unregisterHistoryGap = registerChatRowRenderer(NEXUS_HISTORY_GAP_KIND, HistoryGap);
     unregisterRecordingEvidence = () => {
       unregisterEvidenceTurn();
       unregisterEvidenceRun();
@@ -138,9 +163,41 @@ const plugin: LensPlugin = {
     disposeWaitingRequests = null;
     disposePaletteItems?.();
     disposePaletteItems = null;
+    disposeAgentReach?.();
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
+    const reach = createAgentReach(ui);
+    const unregisterAgentReach = registerAgentReach(reach);
+    disposeAgentReach = () => {
+      unregisterAgentReach();
+      reach.dispose();
+    };
+    unsubscribeAgentsRailCount?.();
+    const publishAgentsCount = () => {
+      const snap = ui.store.getSnapshot();
+      const awaiting = snap.loading && snap.members.length === 0 && !snap.gatewayOffline;
+      reportWorkspaceAgentsCount(
+        awaiting ? null : agentMembers(snap.members, snap.runtimes).length,
+      );
+    };
+    publishAgentsCount();
+    unsubscribeAgentsRailCount = ui.store.subscribe(publishAgentsCount);
+    unsubscribeJobsRailCount?.();
+    const jobsStore = getJobsStore(ctx.backend, ui);
+    const publishJobsCount = () => {
+      const jobsSnap = jobsStore.getSnapshot({});
+      reportWorkspaceJobsCount(
+        jobsSnap.status === "ready"
+          ? jobsSnap.loops.length + jobsSnap.candidates.length
+          : null,
+      );
+    };
+    publishJobsCount();
+    unsubscribeJobsRailCount = jobsStore.subscribe({}, publishJobsCount);
+    jobsStore.ensureLoaded({});
+    unregisterFirstChat?.();
+    unregisterFirstChat = registerFirstChat(() => <FirstChat ui={ui} landing />);
     // banner silences are shared through this backend (all devices).
     disconnectBannerSilence?.();
     disconnectBannerSilence = connectBannerSilenceBackend(ctx.backend);
@@ -230,49 +287,58 @@ const plugin: LensPlugin = {
     unregisterHarnessNotice = registerChatRowRenderer(
       NEXUS_HARNESS_NOTICE_KIND,
       HarnessNoticeTurn,
+      "noted",
+      describeHarnessNotice,
     );
     unregisterSystemNotice?.();
     unregisterSystemNotice = registerChatRowRenderer(
       NEXUS_SYSTEM_NOTICE_KIND,
       SystemNoticeTurn,
+      "noted",
+      describeSystemNotice,
     );
     unregisterCompactionMarker?.();
     unregisterCompactionMarker = registerChatRowRenderer(
       NEXUS_COMPACTION_KIND,
       CompactionTranscriptMarker,
+      "noted",
+      describeCompaction,
     );
     unregisterSlashCommandMarker?.();
     unregisterSlashCommandMarker = registerChatRowRenderer(
       NEXUS_SLASH_COMMAND_KIND,
       SlashCommandMarker,
+      "noted",
+      describeSlashCommand,
     );
     unregisterSignalTile?.();
+    const openChat = (mode: "thread" | "session" | "dm", target: string, me?: string) => ui.openSideChat(mode, target, me);
+    const openTask = (taskRef: string, threadRef: string) => {
+      try {
+        ctx.nav.openSurface("lens.action-board:action-board-task", { taskRef, threadRef });
+      } catch (error) {
+        ctx.fail("Open task", error);
+      }
+    };
+    const openDecision = (decisionRef: string, threadRef: string) => {
+      try {
+        ctx.nav.openSurface("lens.action-board:action-board-decision", { decisionRef, threadRef });
+      } catch (error) {
+        ctx.fail("Open decision", error);
+      }
+    };
+    const openFile = (filePath: string, threadRef: string) => {
+      try {
+        openChatFileInRail(filePath, { commentThreadRef: threadRef });
+      } catch (error) {
+        ctx.fail("Open file comment", error);
+      }
+    };
     unregisterSignalTile = registerChatRowRenderer(
       NEXUS_SIGNAL_KIND,
-      makeNexusSignalTurn(
-        (mode, target, me) => ui.openSideChat(mode, target, me),
-        (taskRef, threadRef) => {
-          try {
-            ctx.nav.openSurface("lens.action-board:action-board-task", { taskRef, threadRef });
-          } catch (error) {
-            ctx.fail("Open task", error);
-          }
-        },
-        (decisionRef, threadRef) => {
-          try {
-            ctx.nav.openSurface("lens.action-board:action-board-decision", { decisionRef, threadRef });
-          } catch (error) {
-            ctx.fail("Open decision", error);
-          }
-        },
-        (filePath, threadRef) => {
-          try {
-            openChatFileInRail(filePath, { commentThreadRef: threadRef });
-          } catch (error) {
-            ctx.fail("Open file comment", error);
-          }
-        },
-      ),
+      makeNexusSignalTurn(openChat, openTask, openDecision, openFile),
+      "noted",
+      makeDescribeSignal({ chat: openChat, task: openTask, decision: openDecision, file: openFile }),
     );
     // The core tool-chip envelope (send side) has no plugin access — it
     // dispatches this event when its lane chip is clicked.
@@ -349,6 +415,7 @@ const plugin: LensPlugin = {
         createNexusTerminalProvider({
           backend: ctx.backend,
           events: ctx.events,
+          bridgeLive: ui.bridgeLive,
         }),
       );
       // Account sign-in in a terminal tab: a fresh local shell that types
@@ -384,9 +451,70 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus", deferredSurface(
       async () => (await import("./components/Dashboard")).makeDashboard(ui),
     ));
+    ctx.surfaces.bind("nexus-agents", deferredSurface(async () => {
+      const { AgentsView } = await import("./components/AgentDirectory");
+      return () => <AgentsView ui={ui} />;
+    }));
+    ctx.surfaces.bind("nexus-jobs", deferredSurface(async () => {
+      const { JobsSurfaceView } = await import("./JobsPageDeco");
+      return ({ params }) => (
+        <JobsSurfaceView
+          ui={ui}
+          initialQuery={typeof params.job === "string" ? params.job : undefined}
+        />
+      );
+    }));
     ctx.surfaces.bind("nexus-settings", deferredSurface(
       async () => (await import("./components/Dashboard")).makeNexusSettings(ui),
     ));
+    // Register Provider Management and Machines and Devices as indented children
+    // under Nexus in the Settings rail so navigation stays grouped cleanly.
+    unregisterSettingsContribution(NEXUS_PROVIDERS_SETTINGS_PAGE_ID);
+    registerSettingsContribution({
+      id: NEXUS_PROVIDERS_SETTINGS_PAGE_ID,
+      owner: "plugin:lens.nexus",
+      title: "Provider Management",
+      description: "Accounts, allowances, and which agent runs on each.",
+      category: "Plugins",
+      keywords: ["accounts", "allowance", "quota", "claude", "codex", "google", "providers"],
+      route: { pageId: NEXUS_PROVIDERS_SETTINGS_PAGE_ID },
+      rail: {
+        label: "Provider Management",
+        icon: "KeyRound",
+        group: "Plugins",
+        parentId: NEXUS_SETTINGS_PAGE_ID,
+        order: 1,
+      },
+      dataBoundary: { kind: "plugin" },
+      render: { surfaceId: "extension:lens.nexus:nexus-settings" },
+    });
+    unregisterSettingsContribution(NEXUS_MACHINES_SETTINGS_PAGE_ID);
+    registerSettingsContribution({
+      id: NEXUS_MACHINES_SETTINGS_PAGE_ID,
+      owner: "plugin:lens.nexus",
+      title: "Machines and Devices",
+      description: "Phones, browsers, remote access, and linked computers.",
+      category: "Plugins",
+      keywords: ["devices", "phones", "browsers", "remote access", "relay", "tunnel", "linked machines", "passkeys"],
+      route: { pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID },
+      rail: {
+        label: "Machines and Devices",
+        icon: "Network",
+        group: "Plugins",
+        parentId: NEXUS_SETTINGS_PAGE_ID,
+        order: 2,
+      },
+      dataBoundary: { kind: "plugin" },
+      render: { surfaceId: "extension:lens.nexus:nexus-settings" },
+    });
+    ctx.surfaces.bind("nexus-mcps", deferredSurface(async () => {
+      const { McpPage } = await import("./toolShelf/McpPage");
+      return () => <McpPage ui={ui} />;
+    }));
+    ctx.surfaces.bind("nexus-skills", deferredSurface(async () => {
+      const { SkillPage } = await import("./toolShelf/SkillPage");
+      return () => <SkillPage ui={ui} />;
+    }));
     ctx.surfaces.bind("nexus-archived-threads", deferredSurface(
       async () => (await import("./components/ArchivedThreadsPage")).makeArchivedThreadsPage(ui),
     ));
@@ -423,13 +551,9 @@ const plugin: LensPlugin = {
       const owners = createNexusReferenceOwners({
         store: ui.store,
         messages: loadedMessagesOf(ui),
-        // A full message id written anywhere is read by id (the existing read_message verb).
+        // A full message id written anywhere is read by id (bridge messages.read when local bridge is active).
         readMessage: (id, expectedGatewayUrl, expectedSourceGeneration) =>
-          ctx.backend.invoke("read_message", {
-            id,
-            ...(expectedGatewayUrl ? { expectedGatewayUrl } : {}),
-            ...(expectedSourceGeneration ? { expectedSourceGeneration } : {}),
-          }),
+          ui.readMessageById(id, expectedGatewayUrl, expectedSourceGeneration),
         agentPeek: ui,
         channelPeek: channelPeekRuntime(ui),
       });
@@ -458,6 +582,8 @@ const plugin: LensPlugin = {
     return bindNexusChat(ctx);
   },
   deactivate() {
+    unregisterFirstChat?.();
+    unregisterFirstChat = null;
     unregisterCommentVoice?.();
     unregisterCommentVoice = null;
     for (const dispose of interactiveDisposers.splice(0)) dispose();
@@ -473,8 +599,16 @@ const plugin: LensPlugin = {
     unregisterDraftCarrier = null;
     unregisterQueueTextCarrier?.();
     unregisterQueueTextCarrier = null;
+    disposeAgentReach?.();
+    disposeAgentReach = null;
     activeUi?.dispose();
     activeUi = null;
+    unsubscribeAgentsRailCount?.();
+    unsubscribeAgentsRailCount = null;
+    reportWorkspaceAgentsCount(null);
+    unsubscribeJobsRailCount?.();
+    unsubscribeJobsRailCount = null;
+    reportWorkspaceJobsCount(null);
     disconnectBannerSilence?.();
     disconnectBannerSilence = null;
     unregisterChannelMessage?.();
@@ -499,6 +633,8 @@ const plugin: LensPlugin = {
     unregisterTerminalProvider = null;
     unregisterBriefLane?.();
     unregisterBriefLane = null;
+    unregisterSettingsContribution(NEXUS_PROVIDERS_SETTINGS_PAGE_ID);
+    unregisterSettingsContribution(NEXUS_MACHINES_SETTINGS_PAGE_ID);
   },
 };
 

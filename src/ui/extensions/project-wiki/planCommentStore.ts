@@ -185,7 +185,7 @@ export async function syncPlanCommentActionItem({
     const done = existing ? actionItemKind(existing) === "done" : false;
     if (openCount > 0) {
       const next = buildPlanCommentActionItem({ doc, openCount, projectId, status: fallback });
-      if (!existing) return { write: "create", item: next };
+      if (!existing) return { write: "create", item: { ...next, metadata: { ...next.metadata, ticketType: "issue" } } };
       return {
         write: "update",
         result: done ? "reopened" : "updated",
@@ -194,7 +194,7 @@ export async function syncPlanCommentActionItem({
           description: next.description,
           ...(done ? { status: fallback, completedAt: null } : {}),
           linkedFile: next.linkedFile,
-          metadata: next.metadata,
+          metadata: { ...existing.metadata, ...next.metadata },
           updatedAt: Date.now(),
         },
       };

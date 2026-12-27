@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Folder, GitBranch, Hash, Layers } from "lucide-react";
+import { partsOf, separatorOf, trimFolder } from "@/files/paths";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import { useComposerHost } from "./composerHost";
 
@@ -94,8 +95,9 @@ export function ChannelScopeFooter({ channel }: { channel: ChannelFooter }) {
   );
 }
 
+/** The end of a path is what tells folders apart: a short one is shown whole, of a long one the last two parts. */
 function abbreviatedFolder(path: string): string {
-  if (/^[\\/]+$/.test(path) || /^[A-Za-z]:[\\/]+$/.test(path)) return path;
-  const folder = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-  return `../../${folder}`;
+  const folder = trimFolder(path);
+  const parts = partsOf(folder);
+  return parts.length <= 3 ? folder : ["\u2026", ...parts.slice(-2)].join(separatorOf(folder));
 }

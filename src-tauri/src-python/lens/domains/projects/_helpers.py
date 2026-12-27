@@ -228,6 +228,61 @@ _PROJECT_FIELDS = (
 )
 
 
+_CORE_PROJECTION_LOCK = threading.Lock()
+_CORE_PROJECTION_CACHE: tuple[tuple[int, int] | None, dict[str, dict[str, Any]]] = (None, {})
+
+
+def _read_core_projects_projection() -> dict[str, dict[str, Any]]:
+    """Read authoritative basic-unit fields published by Electron's core projects host."""
+    global _CORE_PROJECTION_CACHE
+    path = LENS_DATA_HOME / "core-projects.json"
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    key = (st.st_mtime_ns, st.st_size)
+    with _CORE_PROJECTION_LOCK:
+        if _CORE_PROJECTION_CACHE[0] == key:
+            return _CORE_PROJECTION_CACHE[1]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        expected_token = os.environ.get("LENS_CORE_BOOT_TOKEN", "").strip()
+        if expected_token and (not isinstance(raw, dict) or raw.get("bootToken") != expected_token):
+            return {}
+        items = raw.get("projects") if isinstance(raw, dict) else None
+        by_id: dict[str, dict[str, Any]] = {}
+        if isinstance(items, list):
+            for entry in items:
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    by_id[entry["id"]] = entry
+    except Exception:
+        return {}
+    with _CORE_PROJECTION_LOCK:
+        _CORE_PROJECTION_CACHE = (key, by_id)
+    return by_id
+
+
+def _apply_core_overlay(project: Project) -> Project:
+    core = _read_core_projects_projection().get(project.id)
+    if not core:
+        return project
+    meta = dict(project.metadata or {})
+    if core.get("folder"):
+        meta["folder"] = str(core["folder"])
+    if isinstance(core.get("enabledPlugins"), list):
+        meta["enabledPlugins"] = [str(p) for p in core["enabledPlugins"]]
+    if isinstance(core.get("members"), list):
+        meta["members"] = list(core["members"])
+    return project.model_copy(
+        update={
+            "name": str(core.get("name") or project.name),
+            "icon": str(core["picture"]) if core.get("picture") else project.icon,
+            "updated_at": max(project.updated_at, int(core.get("updatedAt") or 0)),
+            "metadata": meta,
+        }
+    )
+
+
 def _project_from_row(row: Any) -> Project:
     (
         project_id,
@@ -246,7 +301,7 @@ def _project_from_row(row: Any) -> Project:
         trust_policy_json,
         metadata_json,
     ) = row
-    return Project(
+    project = Project(
         id=str(project_id),
         name=str(name),
         description=str(description or ""),
@@ -267,6 +322,7 @@ def _project_from_row(row: Any) -> Project:
         trust_policy=ProjectTrustPolicy(**_json_object(trust_policy_json)),
         metadata=_json_object(metadata_json),
     )
+    return _apply_core_overlay(project)
 
 
 def _read_project(project_id: str) -> Project | None:
@@ -280,4 +336,32 @@ def _read_project(project_id: str) -> Project | None:
     except Exception:
         logger.exception("[projects] failed to read project %s", project_id)
         raise
-    return _project_from_row(row) if row is not None else None
+    if row is not None:
+        return _project_from_row(row)
+    core = _read_core_projects_projection().get(project_id)
+    if not core:
+        return None
+    meta: dict[str, Any] = {}
+    if core.get("folder"):
+        meta["folder"] = str(core["folder"])
+    if isinstance(core.get("enabledPlugins"), list):
+        meta["enabledPlugins"] = [str(p) for p in core["enabledPlugins"]]
+    if isinstance(core.get("members"), list):
+        meta["members"] = list(core["members"])
+    return Project(
+        id=project_id,
+        name=str(core.get("name") or "Project"),
+        description="",
+        status="active",
+        status_revision=0,
+        color=None,
+        icon=str(core["picture"]) if core.get("picture") else None,
+        created_at=int(core.get("createdAt") or 0),
+        updated_at=int(core.get("updatedAt") or 0),
+        purpose="",
+        instructions="",
+        default_profile_id=None,
+        default_scaffold_profile_id=None,
+        trust_policy=ProjectTrustPolicy(),
+        metadata=meta,
+    )

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
+import { boardEventMayAffectItem } from "./actionBoardStore";
 import type { BoardLink, BoardEvent, BoardReviewRound, BoardActivityEvent } from "@/runtime/types/projects";
 
 // Hook activity can arrive without a board-lane change. Only that feed needs
@@ -131,20 +132,23 @@ function useBoardRows<Row, Field extends string>(
       if (paused()) window.clearTimeout(timer);
       else refresh();
     };
+    const changed = (event: Event) => { if (boardEventMayAffectItem(event, itemId)) refresh(); };
+    // What is being read just now needs no second look.
+    const back = () => { if (!reading) refresh(); };
     requestRefresh.current = refresh;
     nextPage.current = () => void load(true);
     refresh();
     if (liveKey) document.addEventListener("visibilitychange", visibility);
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, refresh);
-    window.addEventListener("focus", refresh);
+    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, changed);
+    window.addEventListener("focus", back);
     return () => {
       stopped = true;
       window.clearTimeout(timer);
       requestRefresh.current = null;
       nextPage.current = null;
       if (liveKey) document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, refresh);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, changed);
+      window.removeEventListener("focus", back);
     };
   }, [itemId, read, field, label, liveKey, cacheOwner]);
   const liveCurrent = result?.itemId === itemId && read && read === result.read ? result : undefined;

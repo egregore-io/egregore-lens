@@ -94,7 +94,7 @@
 }
 @layer lens-features {
   .lens-projects-dashboard:has(.pc-dock, .project-statistics, .lens-projects-home) {
-    --lens-bg-primary: var(--lens-stage-base);
+    --lens-bg-primary: var(--lens-page-tone, var(--lens-stage-base));
     background-color: var(--lens-stage-base);
     scrollbar-gutter: auto;
   }

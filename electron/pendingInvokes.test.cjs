@@ -48,3 +48,17 @@ test("pending capacity rejects without retaining another invoke", async () => {
   await assert.rejects(first, /done/);
   assert.equal(registry.size, 0);
 });
+
+test("only agent launch outlasts the Python cold-start deadline", (t) => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const registry = new PendingInvokeRegistry();
+  const expired = [];
+  for (const command of ["nexus.members", "nexus.agent_launch"]) {
+    registry.register(command, command, assert.fail, error => expired.push([error.label, error.timeoutMs]));
+  }
+  t.mock.timers.tick(105_000);
+  assert.deepEqual(expired, [["nexus.members", 35_000]]);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(expired[1], ["nexus.agent_launch", 110_000]);
+  assert.equal(registry.size, 0);
+});

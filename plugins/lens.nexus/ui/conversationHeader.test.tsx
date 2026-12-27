@@ -121,6 +121,7 @@ describe("Nexus conversation header descriptor", () => {
       // Amendment 1: the mark replaces the harness text and carries presence,
       // so the separate status word is omitted.
       subtitleMark: { id: "claude-code", label: "Claude, online", tooltip: "Online", emphasis: "normal" },
+      tabStatus: { label: "idle", tone: "neutral" },
     });
     expect(handle.getSnapshot()).not.toHaveProperty("status");
     expect((handle.getSnapshot()?.leading as { seed: string }).seed).toBe("identity-one");

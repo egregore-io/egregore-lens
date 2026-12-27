@@ -7,6 +7,7 @@ import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives/overlays
 import { Button } from "@/ui/design/primitives/controls";
 import type { NexusUi } from "../runtime";
 import { isRemoteMember, remoteNodeOf, type NexusMember, type NexusRuntime } from "../model";
+import { openMachineInSettingsCommand } from "../nexusSettingsCommands";
 import {
   agentLifecycleTargetKey,
   resolveAgentLifecycleAvailability,
@@ -69,6 +70,7 @@ export function AgentActionsMenu({
   const run = (action: "stop" | "resume") =>
     void ui.runAgentLifecycleAction(member, action).catch(() => undefined);
   const remote = isRemoteMember(member);
+  const remoteNode = remoteNodeOf(member);
   const restartConfirm = useRestartConfirm(
     async (target) => {
       await ui.runAgentLifecycleAction(target, "restart");
@@ -105,6 +107,8 @@ export function AgentActionsMenu({
         {!offline && (
           <AgentContextMenuContent
             remote={remote}
+            remoteMachineNode={remoteNode}
+            onOpenMachineInSettings={(node) => openMachineInSettingsCommand(ui, node)}
             onOpenInMain={() => ui.openAgentSession(member.name, binding)}
             onOpenAsTabInMain={() =>
               ui.openAgentSession(member.name, binding, { asTab: true })

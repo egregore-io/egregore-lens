@@ -1,7 +1,11 @@
 // Agents directory, Harnesses and Harness status (agents, harnesses,
 // harness-status). Real roster, runtimes and per-harness control support.
 import { ArrowLeft, ArrowUpRight, Plus } from "lucide-react";
+import { useDecoTheme } from "@/lib/lensTheme";
 import { Button } from "@/ui/design/primitives/controls";
+import { AgentsPageDeco } from "../AgentsPageDeco";
+import { HarnessPageDeco } from "../HarnessPageDeco";
+import type { HarnessSectionId } from "../harnessPageModel";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import {
@@ -70,6 +74,14 @@ function NewAgentButton({ ui, disabled }: { ui: NexusUi; disabled: boolean }) {
 }
 
 export function AgentsView({ ui }: { ui: NexusUi }) {
+  const deco = useDecoTheme();
+  if (deco) {
+    return <AgentsPageDeco ui={ui} />;
+  }
+  return <ClassicAgentsView ui={ui} />;
+}
+
+function ClassicAgentsView({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
   const offline = Boolean(snapshot.gatewayOffline);
   const members = agentMembers(snapshot.members, snapshot.runtimes);
@@ -207,15 +219,37 @@ const MODES = [
 export function HarnessStatusView({
   ui,
   harness,
+  initialSection,
 }: {
   ui: NexusUi;
   harness: string;
+  initialSection?: HarnessSectionId;
 }) {
-  const snapshot = useNexusSnapshot(ui.store);
-  const offline = Boolean(snapshot.gatewayOffline);
+  const deco = useDecoTheme();
   const descriptor =
     HARNESS_DESCRIPTORS.find((item) => item.id === harnessKind(harness)) ??
     (HARNESS_DESCRIPTORS[0] as HarnessDescriptor);
+  if (deco) {
+    return (
+      <HarnessPageDeco
+        ui={ui}
+        harness={descriptor.id}
+        initialSection={initialSection}
+      />
+    );
+  }
+  return <ClassicHarnessStatusView ui={ui} descriptor={descriptor} />;
+}
+
+function ClassicHarnessStatusView({
+  ui,
+  descriptor,
+}: {
+  ui: NexusUi;
+  descriptor: HarnessDescriptor;
+}) {
+  const snapshot = useNexusSnapshot(ui.store);
+  const offline = Boolean(snapshot.gatewayOffline);
   const controls = harnessControlSupport(descriptor.id);
   const running = agentMembers(snapshot.members, snapshot.runtimes).filter(
     (member) =>

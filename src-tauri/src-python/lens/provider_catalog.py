@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from lens.platform_support import private_file_mode
+
 logger = logging.getLogger(__name__)
 
 PROVIDER_CATALOG_CACHE_FILENAME = "provider-catalog-cache.json"
@@ -106,7 +108,10 @@ def context_window_for_provider(provider: str | None) -> int | None:
     model_id = model_segment or runtime_prefix
     if not model_id:
         return None
-    model = _get_catalog().get_model(model_id)
+    try:
+        model = _get_catalog().get_model(model_id)
+    except (ImportError, RuntimeError):
+        return None
     offerings = list(getattr(model, "offerings", None) or []) if model else []
     if not offerings:
         return None
@@ -140,7 +145,10 @@ def _capability_flags(model_id: str) -> dict[str, bool]:
     the vendor provider. Premium OAuth models are multimodal/reasoning/tool-capable, so
     default to True when the catalog has no row for the id.
     """
-    model = _get_catalog().get_model(model_id)
+    try:
+        model = _get_catalog().get_model(model_id)
+    except (ImportError, RuntimeError):
+        return {"attachment": True, "reasoning": True, "tool_call": True}
     if model is None:
         return {"attachment": True, "reasoning": True, "tool_call": True}
     return {
@@ -152,7 +160,10 @@ def _capability_flags(model_id: str) -> dict[str, bool]:
 
 def _build_catalog_entries() -> list[dict[str, Any]]:
     """Build provider catalog entries including auth metadata for disk caching."""
-    catalog = _get_catalog()
+    try:
+        catalog = _get_catalog()
+    except (ImportError, RuntimeError):
+        return []
     _ensure_extensions_loaded()
     _cc = _cc_mod
     _codex = _codex_mod
@@ -299,7 +310,7 @@ def _write_catalog_cache(path: Path, entries: list[dict[str, Any]], *, updated_a
         fd = os.open(str(tmp_path), flags, 0o600)
         try:
             try:
-                os.fchmod(fd, 0o600)
+                private_file_mode(fd)
             except OSError:
                 pass
             view = memoryview(payload)

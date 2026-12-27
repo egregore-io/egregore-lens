@@ -2,7 +2,7 @@
 .lens-rail-merged:has(.lens-ws-body) {
   --rail-ink: var(--lens-text-primary);
   --rail-caption: color-mix(in srgb, var(--rail-ink) 70%, transparent);
-  --rail-selection: color-mix(in srgb, var(--rail-ink) 7%, transparent);
+  --rail-selection: var(--lens-surface-current, color-mix(in srgb, var(--rail-ink) 7%, transparent));
   --rail-line: color-mix(in srgb, var(--rail-ink) 9%, transparent);
   --rail-row: var(--lens-space-8);
   --rail-caption-font: 500 .8125rem/1.4 var(--lens-font-ui);
@@ -12,7 +12,7 @@
   --rail-radius-entry: 8px;
   --rail-radius-control: 8px;
   --rail-radius-tile: 9px;
-  --rail-radius-avatar: 7px;
+  --rail-radius-avatar: 8px;
   --rail-radius-dock: 24px;
   --rail-radius-dock-tab: 22px;
   --rail-radius-pill: 18px;
@@ -88,3 +88,69 @@
 }
 .lens-rail-merged .lens-ws-body .lens-ws-tab { min-height: var(--rail-row); font: var(--rail-row-font); }
 .lens-rail-merged .lens-ws-body .lens-ws-tab[aria-current] { background: var(--rail-selection); }
+
+/* Every place shares the strip of the Workspace: icons below the Lens mark,
+   words below its name, one row height, quiet headings. */
+.lens-rail-merged:not([data-folded]) .lens-ws-body:not([data-view]) {
+  --rail-row: 2.25rem;
+  --rail-inset: 0.5rem;
+  --rail-words: calc(var(--rail-strip) + 0.5rem);
+  padding-inline: 0;
+
+  & :is(.lens-board-rail-wrap, .lens-board-rail-items, .lens-rail-nav, .lens-projects-home-rail-index) { padding-inline: 0; margin-inline: 0; }
+  /* The scroll area sizes its content to the longest name; the rail cuts names instead. */
+  & .lens-scroll-area-viewport > div { display: block !important; }
+
+  & :is(.lens-rail-nav-item, .lens-projects-home-rail-row, .lens-board-rail-item, .lens-board-rail-project-row) {
+    width: calc(100% - 2 * var(--rail-inset));
+    min-height: var(--rail-row);
+    margin-inline: var(--rail-inset);
+    padding: 0 0.625rem 0 calc(var(--rail-strip) / 2 - 0.5rem - var(--rail-inset));
+    gap: calc(var(--rail-strip) / 2);
+    border-radius: var(--rail-radius);
+    font-size: 0.875rem;
+    font-weight: 450;
+  }
+  & .lens-board-rail-project-open { padding: 0; gap: calc(var(--rail-strip) / 2); font: inherit; }
+  & :is(.lens-rail-nav-item, .lens-projects-home-rail-row, .lens-board-rail-item) > svg,
+  & .lens-board-rail-project-open > svg { flex: none; width: 1rem; height: 1rem; margin: 0; }
+  & .lens-rail-nav-item-row { position: relative; padding: 0; }
+  & .lens-rail-nav-item-row .lens-rail-item-trail { position: absolute; inset: 0 1rem 0 auto; }
+
+  & :is(.lens-rail-panel-section, .lens-home-rail-caption, .lens-board-rail-section-header, .nx-rail-glabel) {
+    min-height: 1.875rem;
+    margin-block-start: 0.875rem;
+    padding: 0 1rem 0 var(--rail-words);
+  }
+  & .nx-rail-sublabel { margin-block-start: 0; }
+  & .lens-board-rail-section { margin-block-start: 0; }
+  & .lens-board-rail-section-label { padding: 0; }
+  & .lens-styled-row[data-selected]::before { content: none; }
+  & :is(.lens-rail-panel-section, .lens-home-rail-caption, .lens-board-rail-section-label, .nx-rail-glabel) {
+    color: var(--lens-ws-glyph);
+    font: 400 0.78125rem/1.4 var(--lens-font-ui);
+  }
+  & .lens-rail-divider { margin: 0.5rem 1rem; width: auto; }
+
+  /* Projects: the monogram has the strip, the fold mark waits at the end. */
+  & .lens-home-rail-search-head { padding: 0.25rem 0.875rem 0.625rem; }
+  & .lens-home-rail-project { padding: 0; }
+  & .lens-home-rail-project > .lens-projects-home-rail-row {
+    padding-inline-start: calc(var(--rail-strip) / 2 - 0.8125rem - var(--rail-inset));
+    gap: calc(var(--rail-strip) / 2 - 0.3125rem);
+  }
+  & .lens-home-rail-project > .lens-projects-home-rail-row > svg:first-child {
+    order: 1;
+    width: 0.8125rem;
+    margin-inline-start: auto;
+    opacity: 0.6;
+  }
+
+  /* Nexus: the full roster has the Workspace's faces, with its second line. */
+  & .nx-rail-block { padding: 0; }
+  & .nx-rail-scroll { padding: 0; }
+  & .nx-sess-open { min-height: 3rem; padding: 0; gap: 0; }
+  & .nx-chan-row { min-height: 2.125rem; padding: 0; gap: 0.5rem; font-size: 0.875rem; }
+  & .nx-chan-row .nx-hash { flex: none; width: var(--rail-strip); text-align: center; }
+  & :is(.nx-sess-row, .nx-chan-item) { padding-inline-end: 1rem; }
+}

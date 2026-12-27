@@ -34,7 +34,7 @@ import { registerCommentVoice } from "./commentVoice";
 const backend = createFakeActionItemsBackend();
 const task: CommentSubjectInput = { kind: "task", taskId: "a1", alias: "T-1", title: "Plan release" };
 const SOURCE = "http://127.0.0.1:4100";
-const PATH = "/home/operator/Downloads/temp/mock.html";
+const PATH = "/home/user/Downloads/temp/mock.html";
 const PLACE = { startLine: 1, endLine: 1, block: "paragraph" as const, anchor: "line 1" };
 
 function agent(name: string): CommentDeliveryTarget {
@@ -90,7 +90,7 @@ let unregister = () => {};
 const AGENT_LINK = "nexus-agent";
 const ALL_AGENTS = ["triage", "ray", "zed"];
 const openMention = vi.fn(() => true);
-const PEER_ENTRY = { id: "agent-box/a_box", label: "box@agent-box" };
+const PEER_ENTRY = { id: "other-computer/a_box", label: "box@other-computer" };
 function registerKinds() {
   const offs = [
     registerScopedReferenceKind({
@@ -108,12 +108,12 @@ function registerKinds() {
           const targets = new Map(names.map((name) => [name, { id: `a_${name}`, label: name }]));
           if (scope.allowPeerAgentLookup && scope.projectId === "p1" && links?.some((link) => link.source === SOURCE)) {
             if (!targets.has("box")) targets.set("box", PEER_ENTRY);
-            targets.set("box@agent-box", PEER_ENTRY);
+            targets.set("box@other-computer", PEER_ENTRY);
           }
           return targets;
         },
         confirm: (_token, entry) => entry.id === PEER_ENTRY.id
-          ? { target: "box@agent-box", agentId: "a_box", node: "agent-box" }
+          ? { target: "box@other-computer", agentId: "a_box", node: "other-computer" }
           : { target: entry.label },
       },
       open: openMention,
@@ -274,20 +274,20 @@ describe("a mention in a comment renders the chat's agent chip", () => {
 
   it("shows the node and opens the exact peer chat from either form, without changing the audience", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
-    await appendComment(thread.id, { kind: "note", body: "@box and @box@agent-box can see this reference." });
+    await appendComment(thread.id, { kind: "note", body: "@box and @box@other-computer can see this reference." });
     const host = delivery();
     render(<Bridge><CommentThreads subject={task} delivery={host} presentation="card" /></Bridge>);
-    const chips = await screen.findAllByRole("button", { name: "@box@agent-box" });
+    const chips = await screen.findAllByRole("button", { name: "@box@other-computer" });
     expect(chips).toHaveLength(2);
     for (const chip of chips) {
       expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
       expect(chip.getAttribute("data-peer-agent")).toBe("true");
       expect(chip.querySelector(".lens-refchip-peer")).not.toBeNull();
-      expect(chip.getAttribute("title")).toContain("agent-box");
+      expect(chip.getAttribute("title")).toContain("other-computer");
       fireEvent.click(chip);
     }
     expect(openMention.mock.calls).toEqual(Array.from({ length: 2 }, () => [
-      { target: "box@agent-box", agentId: "a_box", node: "agent-box" }, PEER_ENTRY,
+      { target: "box@other-computer", agentId: "a_box", node: "other-computer" }, PEER_ENTRY,
     ]));
     expect(await recipientTargets(thread.id)).toEqual([]);
     expect(host.send).not.toHaveBeenCalled();
@@ -327,10 +327,10 @@ describe("a mention in a comment renders the chat's agent chip", () => {
       workspace: { readFile },
     } as never));
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
-    await appendComment(thread.id, { kind: "note", body: "local @box vs peer @box@agent-box." });
+    await appendComment(thread.id, { kind: "note", body: "local @box vs peer @box@other-computer." });
     render(<Bridge><CommentThreads subject={task} delivery={delivery()} presentation="card" /></Bridge>);
 
-    const peerChip = await screen.findByRole("button", { name: "@box@agent-box" });
+    const peerChip = await screen.findByRole("button", { name: "@box@other-computer" });
     const localChip = await screen.findByRole("button", { name: "@box" });
     expect(localChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
     expect(localChip.getAttribute("data-peer-agent")).toBeNull();
@@ -340,25 +340,25 @@ describe("a mention in a comment renders the chat's agent chip", () => {
     expect(peerChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
     expect(peerChip.getAttribute("data-peer-agent")).toBe("true");
     expect(peerChip.querySelector(".lens-refchip-peer")).not.toBeNull();
-    expect(peerChip.getAttribute("title")).toContain("agent-box");
+    expect(peerChip.getAttribute("title")).toContain("other-computer");
 
     fireEvent.click(localChip);
     fireEvent.click(peerChip);
     expect(openMention.mock.calls).toEqual([
       [{ target: "box" }, { id: "a_box", label: "box" }],
-      [{ target: "box@agent-box", agentId: "a_box", node: "agent-box" }, PEER_ENTRY],
+      [{ target: "box@other-computer", agentId: "a_box", node: "other-computer" }, PEER_ENTRY],
     ]);
   });
 
   it("in a file thread outside every project: a linked agent resolves; an unlinked agent, a channel and a message id stay text, with no reads", async () => {
     const thread = await openCommentThread({ kind: "file", v: 1, path: PATH, ...PLACE });
-    await appendComment(thread.id, { kind: "note", body: "@ray can you fix this, with @zed in #ops about m_0123456789abcdef and @box@agent-box" });
+    await appendComment(thread.id, { kind: "note", body: "@ray can you fix this, with @zed in #ops about m_0123456789abcdef and @box@other-computer" });
     render(<Bridge><CommentThreads subject={{ kind: "file", path: PATH, placement: PLACE }} delivery={delivery()} presentation="card" /></Bridge>);
     const chip = await agentChip("ray");
     expect(chip.getAttribute("data-chip")).toBe("agent");
     const body = chip.closest(".lens-comments-markdown")!;
     expect(body.textContent).toContain("with @zed in #ops about m_0123456789abcdef");
-    expect(body.textContent).toContain("@box@agent-box");
+    expect(body.textContent).toContain("@box@other-computer");
     expect(body.querySelectorAll(".lens-refchip")).toHaveLength(1);
     // Never a Gateway scope: only the delivery targets' exact agent links.
     const expectedLinks = ["a_ray", "a_triage"];
@@ -383,8 +383,8 @@ describe("a mention in a comment renders the chat's agent chip", () => {
 });
 
 describe("a projectless thread's agent lookup is never file-preview authority (Worker's hold on 13f1aa61)", () => {
-  const NOTES = "/home/operator/Projects/app/notes.md";
-  const PLAN = "/home/operator/Projects/app/plan.md";
+  const NOTES = "/home/user/Projects/app/notes.md";
+  const PLAN = "/home/user/Projects/app/plan.md";
 
   async function hoverFileChip(path: string) {
     const chip = await waitFor(() => {

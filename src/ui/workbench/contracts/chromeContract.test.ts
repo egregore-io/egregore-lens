@@ -24,7 +24,7 @@ describe("chrome contract builder", () => {
 
     expect(chrome.header.mode).toBe("overlay");
     expect(chrome.regions.left?.inlineSize).toBe(
-      "var(--rail-panel-width-px, var(--lens-workbench-left-width, 18vw))",
+      "var(--rail-panel-width-px, 18vw)",
     );
     expect(chrome.regions.left?.safeAreaClassName).toBe(
       LENS_HEADER_OFFSET_CLASS,

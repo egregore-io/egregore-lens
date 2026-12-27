@@ -697,7 +697,7 @@ async def comment_file_owner_set_impl(
     owner = _validate_owner_input(body.owner) if body.owner is not None else None
     now = time.time()
 
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         project_id = project_for_path(conn, path)
         if owner is not None and owner.direct is not None and project_id is not None:
             raise ValueError("A file in a project must use a project file owner.")

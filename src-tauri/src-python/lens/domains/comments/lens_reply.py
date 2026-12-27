@@ -118,6 +118,8 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if not _REQUEST_ID.fullmatch(args.request_id):
         _fail(2, "that is not a Lens request id")
+    if not hasattr(os, "geteuid") or not hasattr(os, "O_NOFOLLOW") or not hasattr(socket, "AF_UNIX"):
+        _fail(2, "Local replies require Linux peer credentials.")
     raw = sys.stdin.buffer.read(_BODY_MAX_BYTES + 1)
     if len(raw) > _BODY_MAX_BYTES:
         _fail(2, "the reply is too long")

@@ -12,11 +12,40 @@ import httpx
 import pytest
 
 from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin.tests import require_history_sdk
 from lens_nexus_plugin.bridge_models import NexusSessionTranscriptArgs, NexusSessionArtifactsArgs
 
 
 BINDING = {"gateway": "http://localhost:19999", "agentId": "a_exact", "sessionId": "s_exact"}
 REAL_HTTP_CLIENT = httpx.AsyncClient
+
+
+@pytest.mark.parametrize("modern", [True, False])
+def test_history_sdk_prefers_current_package_and_supports_legacy(monkeypatch, modern):
+    from lens_nexus_plugin.gateway_recording import _history_sdk
+
+    def sdk():
+        return SimpleNamespace(BufferLimitError=BufferError, Client=object(), GatewayError=ValueError)
+
+    current, legacy = sdk(), sdk()
+    monkeypatch.setitem(sys.modules, "egregore.nexus", current if modern else None)
+    monkeypatch.setitem(sys.modules, "egregore_nexus", legacy)
+    assert _history_sdk()[1] is (current if modern else legacy).Client
+
+
+def test_legacy_history_does_not_initialize_the_framework(tmp_path, monkeypatch):
+    from lens_nexus_plugin.gateway_recording import _history_sdk
+
+    parent = tmp_path / "egregore"
+    parent.mkdir()
+    (parent / "__init__.py").write_text("raise AssertionError('framework initialized')")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "egregore", raising=False)
+    monkeypatch.delitem(sys.modules, "egregore.nexus", raising=False)
+    legacy = SimpleNamespace(BufferLimitError=BufferError, Client=object(), GatewayError=ValueError)
+    monkeypatch.setitem(sys.modules, "egregore_nexus", legacy)
+    assert _history_sdk()[1] is legacy.Client
+    assert "egregore" not in sys.modules
 
 
 @pytest.fixture(autouse=True)
@@ -268,7 +297,7 @@ def test_legacy_schema_cannot_be_relabelled_as_direct_processing():
 @pytest.mark.parametrize("event", ["agent.input", "agent.output"])
 @pytest.mark.parametrize("chunked", [False, True])
 def test_sdk_reads_direct_processing_only_through_bound_gateway(monkeypatch, event, chunked):
-    pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
+    require_history_sdk()
     instance = backend(monkeypatch)
     raw = processing_page(event=event, chunked=chunked)
     calls = []
@@ -424,7 +453,7 @@ def test_gap_and_absent_output_are_preserved_without_invented_success():
 
 
 def test_recording_status_failure_does_not_hide_committed_history(monkeypatch):
-    egregore_nexus = pytest.importorskip("egregore_nexus")
+    require_history_sdk()
     instance = backend(monkeypatch)
     def request(request):
         if request.url.path.endswith("/recording"):
@@ -444,7 +473,7 @@ def test_recording_status_failure_does_not_hide_committed_history(monkeypatch):
     ("stopped", None, "Gateway recording stopped"),
 ])
 def test_direct_hook_health_is_not_a_subscriber_pause(monkeypatch, state, error, warning):
-    pytest.importorskip("egregore_nexus")
+    require_history_sdk()
     instance = backend(monkeypatch)
     raw = processing_page()
     status = {"version": 1, "mode": "direct", "binding": BINDING,
@@ -461,7 +490,7 @@ def test_direct_hook_health_is_not_a_subscriber_pause(monkeypatch, state, error,
 
 @pytest.mark.parametrize("mutation", ["version_bool", "foreign", "missing_destination", "bad_error", "false_healthy", "unknown_state"])
 def test_invalid_direct_health_cannot_hide_saved_history_or_claim_healthy(monkeypatch, mutation):
-    pytest.importorskip("egregore_nexus")
+    require_history_sdk()
     instance = backend(monkeypatch)
     status = {"version": 1, "mode": "direct", "binding": dict(BINDING),
               "destination": {"identity": "pact", "generation": "v1"}, "state": "active", "error": None}
@@ -486,7 +515,7 @@ def test_invalid_direct_health_cannot_hide_saved_history_or_claim_healthy(monkey
 
 def test_real_generic_sdk_reads_exact_history_and_status_with_bound_bearer(monkeypatch):
     # The optional SDK is supplied via PYTHONPATH by this test invocation, not installed.
-    egregore_nexus = pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
+    require_history_sdk()
     instance = backend(monkeypatch)
     calls = []
     def request(request):
@@ -508,7 +537,7 @@ def test_real_generic_sdk_reads_exact_history_and_status_with_bound_bearer(monke
 
 
 def test_scope_change_during_read_discards_old_result(monkeypatch):
-    egregore_nexus = pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
+    require_history_sdk()
     instance = backend(monkeypatch)
     def request(request):
         monkeypatch.setattr(instance, "_configured_bearer", lambda _url: "replacement-token")
@@ -524,6 +553,7 @@ def test_unavailable_never_falls_back_to_local_reader(monkeypatch, failure):
     body = args()
     if failure == "missing_sdk":
         import sys
+        monkeypatch.setitem(sys.modules, "egregore.nexus", None)
         monkeypatch.setitem(sys.modules, "egregore_nexus", None)
     if failure == "auth_unavailable":
         from lens_nexus_plugin.recording_auth import RecordingAuthError
@@ -536,7 +566,7 @@ def test_unavailable_never_falls_back_to_local_reader(monkeypatch, failure):
 
 
 def test_gateway_503_recording_unavailable_preserves_status_and_code(monkeypatch):
-    pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
+    require_history_sdk()
     instance = backend(monkeypatch)
 
     def request_503(_request):
@@ -565,7 +595,7 @@ def test_gateway_503_recording_unavailable_preserves_status_and_code(monkeypatch
 
 
 def test_remote_node_binding_strips_node_for_wire_validation(monkeypatch):
-    pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
+    require_history_sdk()
     from lens_nexus_plugin.gateway_recording import read_history
 
     seen_nodes: list[str | None] = []
@@ -591,9 +621,9 @@ def test_remote_node_binding_strips_node_for_wire_validation(monkeypatch):
         )
 
     mock_http(monkeypatch, request_remote)
-    remote_binding = {**BINDING, "node": "agent-box"}
+    remote_binding = {**BINDING, "node": "other-computer"}
     res = asyncio.run(read_history(remote_binding, "tok", cursor=None, direction="before", limit=50))
-    assert seen_nodes == ["agent-box", "agent-box"]
+    assert seen_nodes == ["other-computer", "other-computer"]
     assert res["recording_mode"] == "gateway"
     assert res["recording_warning"] is None
 

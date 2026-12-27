@@ -289,7 +289,7 @@ def test_rfc8291_encryption_and_rfc8292_vapid_round_trip(push_env: Path) -> None
             "reason": "Approve   deploy\nwith   newlines",
             "detail": "SECRET_TOKEN=sk-live-12345",
             "command": "rm -rf /secret/path",
-            "cwd": "/home/operator/private",
+            "cwd": "/home/user/private",
             "agentId": "validator",
         }
     )

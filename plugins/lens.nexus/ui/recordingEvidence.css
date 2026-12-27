@@ -1,9 +1,11 @@
-.nx-history-gap {
-  display: flex; align-items: center; gap: var(--lens-space-2);
-  margin: var(--lens-space-3) 0;
+/* Quiet while it reads: it takes no room, so nothing moves when it goes. */
+.nx-history-gap { block-size: 1px; margin-block-end: -1px; }
+.nx-history-gap--failed {
+  display: flex; align-items: center; justify-content: center; gap: var(--lens-space-2);
+  block-size: auto; margin: var(--lens-space-3) 0;
   color: var(--lens-text-muted);
   font: var(--lens-text-tiny, 12px) / 1.4 var(--lens-font-ui);
 }
-.nx-history-gap::before, .nx-history-gap::after {
-  content: ""; flex: 1; height: 1px; background: var(--lens-border-strong);
+.nx-history-gap__again {
+  padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer;
 }

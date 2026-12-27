@@ -10,7 +10,7 @@ built"), passed by Reviewer at d14372fc. Third pin in build: the writer
 (`save_base`, `capture_save`, `capture_pending`; section 5.5a).
 Owner: Projects (manager). Reviewer: Reviewer. Date: 2026-11-24.
 Registry: [00-index.md](./00-index.md) (row C45, reserved by this proposal).
-Plan: `/home/operator/.local/state/lens-projects-dev/projects/a1e99d5f62ff425297dff6ae99a220c3/plans/nerve-center-build-plan.md`
+Plan: `/home/user/.local/state/lens-projects-dev/projects/00000000000000000000000000000002/plans/nerve-center-build-plan.md`
 (Story 1, and the section "Reviewer boundaries (Reviewer, 2026-11-24)").
 
 This contract covers Story 1 only: git as the local history of one
@@ -998,7 +998,7 @@ and adds section 9's for the home's own `.git` only.
 - Model and presentation are in `src/ui/extensions/project-wiki/nerveHistoryModel.ts`
   and `PageHistory.tsx`.
 
-### 13.1 T-1138 page presentation
+### 13.1  page presentation
 
 The Nerve Center tab holds the project’s pages. The Control Center handles
 active work and the Board. Frame review and closing work stay outside the
@@ -1214,7 +1214,7 @@ saying so, records an older save over a newer version, takes a copied
 trailer as proof, records another branch's tree as an edit, reports "saved"
 as "recorded", or turns a git author into a person who receives messages.
 
-## T-1138 page commands and templates
+##  page commands and templates
 
 Lens keeps editable Markdown in the project's own `plans`, `docs` and
 `reports` folders. A section is a label on a page. Sections and templates
@@ -1275,18 +1275,18 @@ Use the same parser for writing and checking. All of these checks can
 run from the command line.
 
 ```sh
-lens projects page check --starter plan
-lens projects page check --source ../app --source ../api plans/design.md
-lens projects page check --message update < update.txt
-lens projects page save PROJECT_ID plans design --create-only --who Writer < design.md
-lens projects page save PROJECT_ID plans design --expected-sha256 SHA < design.md
+lens-cmd projects page check --starter plan
+lens-cmd projects page check --source ../app --source ../api plans/design.md
+lens-cmd projects page check --message update < update.txt
+lens-cmd projects page save PROJECT_ID plans design --create-only --who Writer < design.md
+lens-cmd projects page save PROJECT_ID plans design --expected-sha256 SHA < design.md
 ```
 
-A harness can invoke `lens projects page check --post-write` with a JSON
+A harness can invoke `lens-cmd projects page check --post-write` with a JSON
 event on stdin containing `tool_input.file_path`, or pass the changed
 path explicitly. Diagnostics identify the rule, line and correction.
 This check cannot undo a completed write. A repository pre-commit hook
-can invoke `lens projects page check --staged` from the repository root
+can invoke `lens-cmd projects page check --staged` from the repository root
 to reject invalid staged Markdown, even if the working copy is already
 corrected. Pass `--source` once per source root. Both commands work
 offline and check reference syntax. The Lens write command additionally
@@ -1295,7 +1295,7 @@ requires configuration in the owning repository or harness.
 
 ### Checking changes without tool events
 
-Run `lens projects page check --watch-home PROJECT_HOME` to check a
+Run `lens-cmd projects page check --watch-home PROJECT_HOME` to check a
 single explicitly selected project home until interrupted. A harness can
 start the command once while editing. This independent, read-only check
 uses the same parser and optional `--source` roots as the one-file check.
@@ -1389,7 +1389,7 @@ ruling, resolves discussion or publishes a document.
 
 ### Reading existing Markdown in the Nerve Center
 
-T-1138 uses the same document pane in the project and in a separate tab.
+ uses the same document pane in the project and in a separate tab.
 The cover groups status, linked records, ownership and the revision date.
 The owner declared in a page can label the byline when the file has no
 assignment. An explicit clearing wins. The label never assigns a recipient

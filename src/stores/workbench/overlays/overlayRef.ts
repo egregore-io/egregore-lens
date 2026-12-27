@@ -23,6 +23,8 @@ export type ChatGalleryImage = {
   mimeType?: string | null;
   thumbPath?: string;
   sourceAgent?: string | null;
+  /** Fetches the full picture when it is shown, for one that has no path here. */
+  load?: () => Promise<string | null>;
 };
 
 // Floating pop-outs live in LayoutStore (FloatingSurfaceLayer); OverlayHost is

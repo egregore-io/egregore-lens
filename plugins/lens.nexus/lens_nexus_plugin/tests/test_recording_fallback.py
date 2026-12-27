@@ -284,3 +284,29 @@ def test_command_is_registered_and_phone_readable():
     assert "host.command(backend.session_transcript_recording)" in source
     admission = json.loads((Path(backend_module.__file__).parents[3] / "electron" / "mobileAdmission.json").read_text())
     assert "nexus.session_transcript_recording" in admission["extraReads"]
+
+
+def test_windows_recording_requires_matching_manifest_and_hides_console(hook_root, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    env = {**os.environ, "SystemRoot": "Windows", "NEXUS_CLIENT_KEY": "private"}
+    monkeypatch.setattr(fallback, "os", SimpleNamespace(name="nt", environ=env))
+    assert fallback.discover_hook_root(GATEWAY) == hook_root
+    assert fallback.discover_hook_root("http://127.0.0.1:2") is None
+    monkeypatch.setattr(fallback.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    launch = AsyncMock(side_effect=OSError("probe"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    with pytest.raises(OSError, match="probe"):
+        asyncio.run(fallback._request_page(Path("recorder.exe"), hook_root, BINDING, {}))
+    assert launch.call_args.kwargs["creationflags"] == 0x08000000
+    assert launch.call_args.kwargs["env"]["SystemRoot"] == "Windows"
+    assert "NEXUS_CLIENT_KEY" not in launch.call_args.kwargs["env"]
+    assert "--read-only" in launch.call_args.args
+
+
+def test_windows_recording_rejects_redirected_directory(monkeypatch):
+    import stat
+
+    monkeypatch.setattr(fallback, "os", SimpleNamespace(name="nt"))
+    info = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    assert not fallback._private_dir(SimpleNamespace(lstat=lambda: info))

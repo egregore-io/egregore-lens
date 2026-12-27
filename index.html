@@ -20,6 +20,12 @@
       </section>
     </div>
     <script>
+      // React replaces this black cover with the workbench and its opening together.
+      if (window.lensElectron && !new URLSearchParams(location.search).has("lensWindow")) {
+        const cover = document.createElement("div");
+        cover.style.cssText = "position:fixed;inset:0;background:#000";
+        document.getElementById("root").append(cover);
+      }
       // Independent of the module graph: a lost entry, stylesheet or chunk
       // must still leave the phone with a way back to the workbench.
       if (/^https?:$/.test(location.protocol) && location.pathname.startsWith("/lens/") && !window.lensElectron) {

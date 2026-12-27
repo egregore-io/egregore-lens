@@ -16,6 +16,7 @@ import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import * as domain from "../implementations/tauriDomains";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
+import { commentsOverNexus } from "./__tests__/fakeCommentsStore";
 import {
   createFakeActionItemsBackend,
   domainActionItemsRuntime,
@@ -180,7 +181,8 @@ it("witness: a dashboard completion from A1 cannot cache into A2 after reinstall
   expect(readActionBoardItems().some(i=>i.title === "private A1 reply")).toBe(false);
   expect((screen.getByRole("checkbox",{name:'Mark "Wire it" done'}) as HTMLInputElement).checked).toBe(false);
 });
-it("witness: the delete fence does not suppress new writes after legitimate same-id recreation", async () => {
+// With shared discussions a deleted ID stays reserved, and only Undo gives it back.
+it.skipIf(commentsOverNexus.use)("witness: the delete fence does not suppress new writes after legitimate same-id recreation", async () => {
   const {deleteActionBoardItem, createActionBoardItem, updateActionBoardItem, readActionBoardItems} = await import("@/ui/extensions/action-board/actionBoardStore");
   await deleteActionBoardItem("a1");
   const result = await createActionBoardItem(item("a1",{title:"New task with distinct alias"}));

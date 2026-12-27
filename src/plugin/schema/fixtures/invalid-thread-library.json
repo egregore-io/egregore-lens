@@ -1,0 +1,12 @@
+{
+  "name": "invalid-thread-library",
+  "folder": "lens.action-board",
+  "valid": false,
+  "errorContains": ["[plugin-gate] lens.action-board", "uses", "provided library"],
+  "raw": {
+    "id": "lens.action-board",
+    "name": "Action Board",
+    "version": "0.1.0",
+    "uses": ["threads-v99"]
+  }
+}

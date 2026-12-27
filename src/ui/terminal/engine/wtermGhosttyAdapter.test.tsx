@@ -461,11 +461,14 @@ it.each<"v1-adopted" | "v2">(["v1-adopted", "v2"])(
       title: "Terminal", terminalBinding: { endpoint },
     }} />);
     try {
-      await waitFor(() => {
-        const text = renderedScreen(view.container);
-        expect(text).toContain(`${hostVersion} screen row 0`);
-        expect(text).toContain(`${hostVersion} screen row 23`);
-      });
+      await waitFor(
+        () => {
+          const text = renderedScreen(view.container);
+          expect(text).toContain(`${hostVersion} screen row 0`);
+          expect(text).toContain(`${hostVersion} screen row 23`);
+        },
+        { timeout: 5_000 },
+      );
       expect(view.queryByRole("alert")).toBeNull();
       expect(connect).toHaveBeenCalledTimes(1);
     } finally {

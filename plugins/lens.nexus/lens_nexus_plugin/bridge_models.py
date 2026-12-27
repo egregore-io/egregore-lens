@@ -9,13 +9,15 @@ declare aliases so the bridge passes gateway payloads through unchanged.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     RootModel,
+    SecretStr,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -85,6 +87,8 @@ from lens_nexus.models.sessions import (
 )
 from lens_nexus.models.runtime_telemetry import RuntimeModelReport
 
+from .terminal import terminal
+
 
 class NexusPromptOutcome(PromptOutcome):
     """Existing prompt command outcome; handled is not native delivery."""
@@ -114,6 +118,20 @@ class NexusStatusResult(_Camel):
     agent_avatar_available: bool = Field(
         default=False, alias="agentAvatarAvailable", exclude_if=lambda value: not value
     )
+    #: Lists a program's models before an agent exists, and takes one at launch.
+    launch_model_available: bool = Field(
+        default=False, alias="launchModelAvailable", exclude_if=lambda value: not value
+    )
+    return_when_starting_available: bool = Field(
+        default=False,
+        alias="returnWhenStartingAvailable",
+        exclude_if=lambda value: not value,
+    )
+    #: False where Lens cannot open the terminal of an agent on this computer: then no way to one is shown.
+    local_agent_terminals: bool = Field(
+        default_factory=lambda: terminal.local_agent_terminals_supported(),
+        alias="localAgentTerminals", exclude_if=lambda value: value,
+    )
     capabilities_version: int | None = Field(
         default=None, alias="capabilitiesVersion"
     )
@@ -129,7 +147,9 @@ class NexusStatusResult(_Camel):
         alias="agentLifecycleAuthorized",
         exclude_if=lambda value: not value,
     )
-    recording_mode: Literal["gateway"] = Field(default="gateway", alias="recordingMode")
+    recording_mode: Literal["gateway", "bridge"] = Field(
+        default="gateway", alias="recordingMode"
+    )
     local_operator_name: str | None = Field(default=None, alias="localOperatorName")
     local_operator_project: str | None = Field(default=None, alias="localOperatorProject")
     source_generation: str | None = Field(
@@ -151,12 +171,212 @@ class NexusEmptyArgs(_Camel):
     pass
 
 
+class NexusLocalBridgeModeArgs(_Camel):
+    enabled: StrictBool
+
+
+class NexusHarnessLaunchable(_Camel):
+    headed: StrictBool
+    headless: StrictBool
+
+
+HarnessKind = Literal["claude", "codex", "agy", "opencode", "hermes"]
+
+
+def _known_harnesses(rows: Any) -> Any:
+    # A newer Gateway may include programs this Lens cannot launch yet.
+    if not isinstance(rows, list):
+        return rows
+    return [row for row in rows if not (
+        isinstance(row, dict) and isinstance(row.get("kind"), str)
+        and row["kind"] and row["kind"] not in get_args(HarnessKind)
+    )]
+
+
+class NexusHarnessAvailability(_Camel):
+    kind: HarnessKind
+    installed: StrictBool
+    version: StrictStr | None
+    launchable: NexusHarnessLaunchable
+    signed_in_state: Literal["signed_in", "signed_out", "unknown"] = Field(alias="signedInState")
+
+
+class NexusHarnessAvailabilityResult(_Camel):
+    checked_at_ms: StrictInt = Field(alias="checkedAtMs")
+    harnesses: Annotated[list[NexusHarnessAvailability], BeforeValidator(_known_harnesses)]
+
+
+class NexusHarnessModelsArgs(_Camel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: HarnessKind
+    refresh: StrictBool = False
+
+
+class NexusHarnessModel(_Camel):
+    """One model a program offers before any agent runs. `id` is what a launch takes."""
+
+    id: StrictStr = Field(min_length=1)
+    name: StrictStr = Field(min_length=1)
+    provider: StrictStr | None = None
+    free: StrictBool = False
+    #: Needs a sign-in now; false once its provider is signed in.
+    requires_sign_in: StrictBool = Field(default=False, alias="requiresSignIn")
+    #: Low to high; empty when the model takes no effort.
+    efforts: list[StrictStr] = Field(default_factory=list)
+    default_effort: StrictStr | None = Field(default=None, alias="defaultEffort")
+
+
+class NexusHarnessModelsResult(_Camel):
+    kind: HarnessKind
+    status: Literal["ok", "not_installed", "sign_in_required", "unsupported", "unavailable"]
+    refreshing: StrictBool = False
+    default_model: StrictStr | None = Field(default=None, alias="defaultModel")
+    default_effort: StrictStr | None = Field(default=None, alias="defaultEffort")
+    #: What to start on when the program has no configured default; always in `models`.
+    suggested_model: StrictStr | None = Field(default=None, alias="suggestedModel")
+    #: What to start on right after a provider was connected; left out by an older Gateway.
+    suggested_by_provider: dict[StrictStr, StrictStr] = Field(
+        default_factory=dict, alias="suggestedByProvider", exclude_if=lambda value: not value
+    )
+    models: list[NexusHarnessModel] = Field(default_factory=list)
+
+
+OpenCodeKeyProvider = Literal["opencode", "openai", "anthropic", "google", "openrouter"]
+OpenCodeKeyVerdict = Literal["works", "refused", "expired", "no_credit", "not_reached"]
+
+
+def _known_key_providers(rows: Any) -> Any:
+    # A newer Gateway may take keys from makers this Lens cannot name yet.
+    if not isinstance(rows, list):
+        return rows
+    return [row for row in rows if not (
+        isinstance(row, dict) and isinstance(row.get("providerId"), str)
+        and row["providerId"] and row["providerId"] not in get_args(OpenCodeKeyProvider)
+    )]
+
+
+class _OpenCodeKeyWriteArgs(_Camel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    provider_id: OpenCodeKeyProvider = Field(alias="providerId")
+    #: From the list the person is looking at: a key never goes to another Gateway.
+    expected_source_generation: StrictStr = Field(alias="expectedSourceGeneration", min_length=1)
+
+
+class NexusOpenCodeKeyArgs(_OpenCodeKeyWriteArgs):
+    api_key: SecretStr = Field(alias="apiKey", min_length=1, max_length=4096)
+
+
+class NexusOpenCodeKeyRemoveArgs(_OpenCodeKeyWriteArgs):
+    #: The one key the person pressed Remove on.
+    credential_id: StrictStr = Field(alias="credentialId", min_length=1, max_length=128)
+
+
+class NexusOpenCodeCredential(_Camel):
+    id: StrictStr = Field(min_length=1)
+    kind: Literal["api_key", "oauth", "other"]
+
+
+class NexusOpenCodeKeyProvider(_Camel):
+    provider_id: OpenCodeKeyProvider = Field(alias="providerId")
+    configured: StrictBool
+    credentials: list[NexusOpenCodeCredential] = Field(default_factory=list)
+
+
+class NexusOpenCodeKeysResult(_Camel):
+    """Which makers OpenCode has a key from. Never a key."""
+
+    source_generation: StrictStr = Field(alias="sourceGeneration")
+    #: False: this Nexus takes keys, but OpenCode is not on its computer yet.
+    installed: StrictBool
+    providers: Annotated[list[NexusOpenCodeKeyProvider], BeforeValidator(_known_key_providers)]
+
+
+class NexusOpenCodeKeyCheckResult(_Camel):
+    provider_id: OpenCodeKeyProvider = Field(alias="providerId")
+    verdict: OpenCodeKeyVerdict
+
+
+class NexusOpenCodeKeySaveResult(_Camel):
+    saved: StrictBool
+    verdict: OpenCodeKeyVerdict
+
+
+class NexusHarnessInstallationsArgs(_Camel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", min_length=1)
+    expected_source_generation: StrictStr = Field(alias="expectedSourceGeneration", min_length=1)
+
+
+class NexusHarnessInstallActionArgs(NexusHarnessInstallationsArgs):
+    kind: HarnessKind
+    action: Literal["start", "cancel", "retry", "code"]
+    job_id: StrictStr | None = Field(default=None, alias="jobId", min_length=1, max_length=256)
+    code: StrictStr | None = Field(default=None, min_length=1, max_length=8192, repr=False)
+
+    @model_validator(mode="after")
+    def validate_action(self):
+        if (self.action != "start") != (self.job_id is not None):
+            raise ValueError("Only start may omit the installation job ID.")
+        if (self.action == "code") != (self.code is not None):
+            raise ValueError("A sign-in code belongs only to the code step.")
+        return self
+
+
+class NexusHarnessInstallDetails(_Camel):
+    url: StrictStr | None = None
+    command: StrictStr | None = None
+    folder: StrictStr | None = None
+    log: StrictStr | None = Field(default=None, max_length=65536)
+
+
+class NexusHarnessInstallSignIn(_Camel):
+    url: StrictStr = Field(min_length=1, max_length=8192, repr=False)
+    code: StrictStr | None = Field(default=None, max_length=8192, repr=False)
+
+
+class NexusHarnessInstallJob(_Camel):
+    job_id: StrictStr = Field(alias="jobId", min_length=1, max_length=256)
+    kind: HarnessKind
+    revision: StrictInt = Field(ge=0)
+    state: Literal["downloading", "checking", "signing_in", "ready", "failed", "cancelled"]
+    done_bytes: StrictInt = Field(alias="doneBytes", ge=0)
+    total_bytes: StrictInt | None = Field(alias="totalBytes", ge=0)
+    reason: StrictStr | None = None
+    phase: Literal["preparing", "downloading", "checking", "installing", "finding"] | None = None
+    version: StrictStr | None = None
+    output: StrictStr | None = Field(default=None, max_length=4096)
+    percent: StrictInt | None = Field(default=None, ge=0, le=100)
+    details: NexusHarnessInstallDetails | None = None
+    sign_in: NexusHarnessInstallSignIn | None = Field(default=None, alias="signIn", repr=False)
+
+
+class NexusHarnessInstallSupport(_Camel):
+    kind: HarnessKind
+    supported: StrictBool
+    reason: StrictStr | None = None
+
+
+class NexusHarnessInstallationsResult(_Camel):
+    harnesses: Annotated[list[NexusHarnessInstallSupport], BeforeValidator(_known_harnesses)]
+    jobs: Annotated[list[NexusHarnessInstallJob], BeforeValidator(_known_harnesses)]
+
+
 class NexusPromptRejection(_Camel):
     """Local preparation failed before any enqueue; not a transport inference."""
     disposition: Literal["rejected_before_submission"] = "rejected_before_submission"
     session_id: StrictStr = Field(alias="sessionId")
     client_message_id: StrictStr = Field(alias="clientMessageId")
     error: StrictStr
+
+
+class NexusSteerRefused(_Camel):
+    """Nexus refused the redirect by code: no turn was running and nothing was written."""
+    disposition: Literal["refused_no_turn"] = "refused_no_turn"
+    session_id: StrictStr = Field(alias="sessionId")
+    client_message_id: StrictStr = Field(alias="clientMessageId")
 
 
 class NexusSubmissionInspection(_Camel):
@@ -422,6 +642,12 @@ class NexusRuntime(_Camel):
     # Reported model, straight from the gateway row. Optional: absent rows
     # render as "not reported" — nothing downstream may fabricate one.
     model: str | None = None
+    account_login_handle: StrictStr | None = Field(
+        default=None, alias="accountLoginHandle", exclude_if=lambda value: value is None
+    )
+    account_login_name: StrictStr | None = Field(
+        default=None, alias="accountLoginName", exclude_if=lambda value: value is None
+    )
     model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
     remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     node: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -437,6 +663,17 @@ class NexusRuntime(_Camel):
     background_tasks: int | None = Field(
         default=None, alias="backgroundTasks", exclude_if=lambda value: value is None
     )
+
+    @model_serializer(mode="wrap")
+    def _preserve_explicit_null_account_login_name(self, handler):
+        data = handler(self)
+        if (
+            isinstance(data, dict)
+            and "account_login_name" in self.model_fields_set
+            and self.account_login_name is None
+        ):
+            data["accountLoginName"] = None
+        return data
 
     @field_validator("subagents", mode="before")
     @classmethod
@@ -815,7 +1052,12 @@ class NexusThreadsArgs(_RosterReadArgs):
 
 class NexusRuntimesArgs(_RosterReadArgs):
     """`runtimes`: the fleet runtime rows. With `expectedGatewayUrl`, only that
-    Gateway's, read under the same source binding as members and threads."""
+    Gateway's, read under the same source binding as members and threads.
+    With `endedForAgent`, one agent's sessions, the ended ones included."""
+
+    ended_for_agent: StrictStr | None = Field(
+        default=None, alias="endedForAgent", min_length=1, max_length=256
+    )
 
 
 class NexusChannelRosterArgs(_GatewaySelectorArgs):
@@ -1562,6 +1804,33 @@ class NexusAgentLifecycleArgs(_GatewaySelectorArgs):
         return self
 
 
+class NexusAgentLaunchSetup(BaseModel):
+    """What a person chose for the new agent itself: used by its start, then kept as its own settings."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    skills: dict[StrictStr, StrictBool] = Field(default_factory=dict)
+    mcp_servers: dict[StrictStr, StrictBool] = Field(
+        default_factory=dict, alias="mcpServers"
+    )
+    instructions: StrictStr | None = None
+
+    def scope_patch(self) -> dict[str, Any]:
+        """The same, in the words of one scope of the agent settings. Empty when nothing was chosen."""
+        rules = (self.instructions or "").strip()
+        return {
+            **({"skills": {n: {"enabled": on} for n, on in self.skills.items()}} if self.skills else {}),
+            **(
+                {"mcp_servers": {n: {"enabled": on} for n, on in self.mcp_servers.items()}}
+                if self.mcp_servers
+                else {}
+            ),
+            **({"instructions": rules} if rules else {}),
+        }
+
+
 class NexusAgentLaunchArgs(_GatewaySelectorArgs):
     model_config = ConfigDict(
         populate_by_name=True, serialize_by_alias=True, extra="forbid"
@@ -1570,11 +1839,13 @@ class NexusAgentLaunchArgs(_GatewaySelectorArgs):
     # The launchable harnesses. pi is NOT offered — unsupported for now
     # (daemon enum exists but headed → "no TUI binary",
     # headless → "not found: Pi").
-    kind: Literal["claude", "codex", "opencode", "hermes"]
+    kind: Literal["claude", "codex", "agy", "opencode", "hermes"]
     name: str | None = None
     agent_id: str | None = Field(default=None, alias="agentId")
     #: Lens presentation label stored under agent metadata.lens.role.
     role: str | None = None
+    #: First chat labels belong only to the greeting and metadata.lens.
+    display_role_only: StrictBool = Field(default=False, alias="displayRoleOnly")
     initial_prompt: str | None = Field(default=None, alias="initialPrompt")
     cwd: str | None = None
     #: LENS project tag — nexus has no first-class projects;
@@ -1586,16 +1857,26 @@ class NexusAgentLaunchArgs(_GatewaySelectorArgs):
     )
 
     @model_validator(mode="after")
-    def _require_reviewed_gateway(self):
+    def _validate_launch_context(self):
+        if self.display_role_only and not (self.role or "").strip():
+            raise ValueError("displayRoleOnly requires a role.")
         if self.expected_source_generation and not self.expected_gateway_url:
             raise ValueError("A launch source generation requires a Gateway.")
         return self
 
     #: Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY).
     headless: bool = False
+    #: Ask Nexus to return immediately once the starting session exists.
+    return_when_starting: StrictBool | None = Field(
+        default=None, alias="returnWhenStarting"
+    )
+    #: The program's own choice when absent; Nexus adds nothing by itself.
+    model: StrictStr | None = Field(default=None, min_length=1)
+    effort: StrictStr | None = Field(default=None, min_length=1)
     node: StrictStr | None = None
     #: Optional ordered Nexus plugin config group ids (``) applied at launch.
     group_ids: list[str] | None = Field(default=None, alias="groupIds")
+    setup: NexusAgentLaunchSetup | None = None
 
     @field_validator("node")
     @classmethod
@@ -1631,6 +1912,8 @@ class NexusAgentConfigLibraryArgs(_Camel):
     expected_gateway_url: StrictStr | None = Field(
         default=None, alias="expectedGatewayUrl", max_length=4096
     )
+    #: The custom MCP a person wants asked now, whatever it said a moment ago.
+    ask_again: StrictStr | None = Field(default=None, alias="askAgain", max_length=256)
 
 
 class NexusLibrarySkillEntry(_Camel):
@@ -1704,6 +1987,141 @@ class NexusAgentConfigLibraryResult(_Camel):
     custom_mcp_servers: list[NexusLibraryCustomMcpEntry] = Field(
         default_factory=list, alias="customMcpServers"
     )
+
+
+class NexusSkillShelfArgs(_Camel):
+    """The folders agents work in are looked into as well."""
+
+    folders: list[StrictStr] = Field(default_factory=list, max_length=1024)
+
+
+class NexusSkillShelfEntry(_Camel):
+    id: StrictStr
+    name: StrictStr
+    description: StrictStr = ""
+    origin: Literal["lens", "own", "web", "project", "program"]
+    programs: list[StrictStr]
+    folders: list[StrictStr] = Field(default_factory=list)
+    url: StrictStr | None = None
+    needs: list[StrictStr] = Field(default_factory=list)
+    more_files: bool = Field(alias="moreFiles")
+    in_pack: bool = Field(alias="inPack")
+
+
+class NexusSkillShelfResult(_Camel):
+    skills: list[NexusSkillShelfEntry]
+
+
+class NexusSkillReadArgs(NexusSkillShelfArgs):
+    id: StrictStr = Field(max_length=4096)
+
+
+class NexusSkillSaveArgs(NexusSkillReadArgs):
+    text: StrictStr
+    sha256: StrictStr
+
+
+class NexusSkillText(_Camel):
+    """No text when the page is too long to show."""
+
+    text: StrictStr | None = None
+    sha256: StrictStr
+
+
+class NexusSkillPackPart(_Camel):
+    name: StrictStr
+    says: StrictStr
+    path: StrictStr
+    id: StrictStr
+
+
+class NexusSkillPackHook(_Camel):
+    event: StrictStr
+    ways: list[StrictStr]
+    path: StrictStr
+
+
+class NexusSkillPackServer(_Camel):
+    name: StrictStr
+    starts: StrictStr
+    host: StrictStr
+    mcp: bool
+
+
+class NexusSkillPackInside(_Camel):
+    """What a pack brings along. `also` and `unread`: what Lens does not know or could not read."""
+
+    skills: list[NexusSkillPackPart]
+    agents: list[NexusSkillPackPart]
+    commands: list[NexusSkillPackPart]
+    hooks: list[NexusSkillPackHook]
+    servers: list[NexusSkillPackServer]
+    scripts: bool
+    also: list[StrictStr]
+    unread: list[StrictStr]
+
+
+class NexusSkillPack(_Camel):
+    id: StrictStr
+    program: StrictStr
+    name: StrictStr
+    title: StrictStr
+    says: StrictStr
+    kind: StrictStr
+    url: StrictStr | None
+    home: StrictStr | None
+    have: bool
+    on: bool
+    version: StrictStr
+    commit: StrictStr
+    added: StrictStr
+    updated: StrictStr
+    #: It lies on this computer, so it can be looked into.
+    here: bool
+    #: A catalog on this computer has it.
+    listed: bool
+    #: It is not here, and its public source can be looked at.
+    can_fetch: bool = Field(alias="canFetch")
+    inside: NexusSkillPackInside | None
+
+
+class NexusSkillPacksArgs(_Camel):
+    pass
+
+
+class NexusSkillPacksResult(_Camel):
+    packs: list[NexusSkillPack]
+
+
+class NexusSkillPackArgs(_Camel):
+    id: StrictStr = Field(max_length=1024)
+
+
+class NexusSkillPackFetched(_Camel):
+    inside: NexusSkillPackInside | None
+    problem: Literal["offline", "not found", "busy", "too large", "too slow", "failed"] | None
+
+
+class NexusSkillPackPathArgs(NexusSkillPackArgs):
+    path: StrictStr = Field(default="", max_length=4096)
+
+
+class NexusSkillPackEntry(_Camel):
+    name: StrictStr
+    path: StrictStr
+    folder: bool
+
+
+class NexusSkillPackFolder(_Camel):
+    entries: list[NexusSkillPackEntry]
+    more: int
+
+
+class NexusSkillPackFile(_Camel):
+    """No text when the file has none or too much of it."""
+
+    text: StrictStr | None
+    why: Literal["no words", "too long"] | None
 
 
 class NexusAgentAccessSummaryArgs(_Camel):
@@ -1894,6 +2312,12 @@ class NexusAgentLaunchResult(_Camel):
 
     name: str
     session_id: str = Field(alias="sessionId")
+    agent_id: str | None = Field(
+        default=None, alias="agentId", exclude_if=lambda value: value is None
+    )
+    state: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class NexusTerminalAttachArgs(_GatewaySelectorArgs):
@@ -1963,6 +2387,8 @@ class NexusObserveArgs(_GatewaySelectorArgs):
     observer_client_id: StrictStr | None = Field(
         default=None, alias="observerClientId", max_length=128
     )
+    #: observe_tail only: also say what Lens kept of this chat (`submissions`).
+    with_submissions: StrictBool = Field(default=False, alias="withSubmissions")
     # Optional original submission selector for queue_snapshot only, never a resend.
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
     # Optional delivery-status cursor: return only delivery events after this sequence
@@ -1984,8 +2410,18 @@ class NexusReconciledSubmission(_Camel):
     command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
 
 
+class NexusKeptSubmissions(_Camel):
+    """What Lens itself kept of a chat: messages without a known arrival, and dismissed rows."""
+
+    open: int
+    dismissed: list[NexusQueueDismissed]
+
+
 class NexusSubmissionRecoveryArgs(NexusObserveArgs):
     reconciled: list[NexusReconciledSubmission] = Field(default_factory=list, max_length=128)
+    #: Client ids the chat itself is unsure of. They are looked up even if Lens has kept that they arrived: the
+    #: answer to the chat may have been lost after that, or no event can tell their end now.
+    named: list[Annotated[StrictStr, Field(min_length=1, max_length=256)]] = Field(default_factory=list, max_length=128)
     queue_entries: list[NexusQueueDismissal] = Field(default_factory=list, max_length=128, alias="queueEntries")
 
 
@@ -2108,6 +2544,7 @@ class NexusObserveEvent(_Camel):
     occurrence_id: str | None = Field(default=None, alias="occurrenceId",
                                      exclude_if=lambda value: value is None)
     message_id: str | None = Field(default=None, alias="messageId")
+    aliases: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     stream_event_id: str | int | None = Field(default=None, alias="streamEventId")
     source_seq: str | int | None = Field(default=None, alias="sourceSeq")
     role: str                     # "operator" | "agent" | "tool"
@@ -2118,6 +2555,10 @@ class NexusObserveEvent(_Camel):
     settled: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     turn_ended: bool | None = Field(
         default=None, alias="turnEnded", exclude_if=lambda value: value is None
+    )
+    #: The line that says why a turn failed. It is no answer.
+    turn_failed: bool | None = Field(
+        default=None, alias="turnFailed", exclude_if=lambda value: value is None
     )
     tool_args_mode: Literal["none", "append", "replace"] | None = Field(
         default=None, alias="toolArgsMode", exclude_if=lambda value: value is None
@@ -2164,6 +2605,14 @@ class NexusObserveTailResult(_Camel):
         alias="deliveryEvents",
         exclude_if=lambda value: not value,
     )
+    #: The last turn failed, and nothing has started since. Empty text: no reason was given.
+    turn_error: str | None = Field(
+        default=None, alias="turnError", exclude_if=lambda value: value is None,
+    )
+    turn_error_at: int | None = Field(
+        default=None, alias="turnErrorAt", exclude_if=lambda value: value is None,
+    )
+    submissions: NexusKeptSubmissions | None = Field(default=None, exclude_if=lambda value: value is None)
     #: Set while the reader is parked on a repeating observe stream error.
     stream_error: dict[str, Any] | None = Field(
         default=None,
@@ -2256,6 +2705,8 @@ class NexusSessionTranscriptArgs(_Camel):
     anchor_root_id: StrictStr | None = Field(default=None, alias="anchorRootId", min_length=1, max_length=256)
     direction: Literal["before", "after"] = "before"
     limit: int = 80
+    #: How many rows an answer to "what is new since" may have. With more, the newest page comes in their place.
+    max_catchup: int | None = Field(default=None, alias="maxCatchup", ge=1, le=2000)
 
 
 # -- two-node Gateway peer links (`/api/v1/links`) ----------------------------

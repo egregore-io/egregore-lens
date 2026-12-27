@@ -1,5 +1,5 @@
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
-import { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowUpDown, Plus, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { openOverlay, requestProjectsHomeRefresh, SubagentListPopover, useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
@@ -11,13 +11,15 @@ import { ProjectWelcome } from "./ProjectWelcome";
 import { ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
 import { restoreProjectsHomeProject, useHomePins } from "./ProjectsHomeCardsModel";
 import { machineSubagentsFromFleets } from "./ProjectsHomeFleet";
+import { buildRequestNeeds, usePendingProjectsHomeKeys } from "./ProjectsHomeNeedsModel";
+import { useNeedsYouQueue } from "./useNeedsYouQueue";
 import {
   ProjectsHomeNeedDetail, ProjectsHomeNeeds, ProjectsHomeNeedsProvider,
 } from "./ProjectsHomeNeeds";
 import { ProjectsHomeItemPortal } from "./ProjectsHomeItem";
 import { portfolioCovers } from "@/ui/design/ProjectLandscape";
 import { ProjectsHomePreview } from "./ProjectsHomePreview";
-import { usePublishProjectsHomeCounts } from "./projectsHomeCounts";
+import { healthMatters, usePublishProjectsHomeCounts } from "./projectsHomeCounts";
 import { useProjectsHomeNow, useProjectsHomeProjection } from "./ProjectsHomeProjection";
 import {
   presentWaitingRequests,
@@ -25,12 +27,19 @@ import {
   type InventoryWitness,
   type WaitingRequestCatalogSnapshot,
 } from "./projectWaitingRequests";
+import { useLensDesign } from "./projectDesign";
+import { ProjectsRoom } from "./ProjectsRoom";
 import "./ProjectsHome.css";
 
 const filters = { all: "All", blocked: "Blocked", review: "In review", progress: "In progress", done: "Done · 7d" };
-type Sort = "attention" | "recent" | "name" | "team";
+const sorts = { attention: "Needs attention", recent: "Recent first", name: "Name", team: "Team size" };
+type Sort = keyof typeof sorts;
 type Filter = keyof typeof filters;
-export type ProjectReturn = { query: string; filter: Filter; sort?: Sort; top: number; project: string };
+export type ProjectReturn = {
+  query: string; filter: Filter; sort?: Sort; top: number; project: string;
+  /** The project whose page stood beside the list; null or absent is Today. */
+  page?: string | null;
+};
 
 function buildHomeCardRow(
   card: ProjectsHomeCardRow,
@@ -51,7 +60,7 @@ function buildHomeCardRow(
 }
 
 function projectScrollArea(home: HTMLElement | null) {
-  const cards = home?.querySelector(".ph-cards-section");
+  const cards = home?.querySelector(".ph-cards-section, [data-list-scroll]");
   return cards && getComputedStyle(cards).overflowY === "auto"
     ? cards : home?.closest(".lens-projects-dashboard");
 }
@@ -70,7 +79,8 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
   onOpenProject(id: string, covers: ReadonlyMap<string, string>): void;
   onOpenItem(key: string, title: string): void;
 }) {
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const design = useLensDesign();
+  const [expandedId, setExpandedId] = useState<string | null>(returnTo?.current?.page ?? null);
   const home = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(returnTo?.current?.query ?? "");
   const [filter, setFilter] = useState<Filter>(returnTo?.current?.filter ?? "all");
@@ -83,6 +93,12 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
   filterRef.current = filter;
   const sortRef = useRef(sort);
   sortRef.current = sort;
+  const pageRef = useRef<string | null>(null);
+  pageRef.current = design === "deco" ? expandedId : null;
+  // Obsidian Deco lists the projects in the rail.
+  const listOf = useCallback(() => design === "deco"
+    ? Array.from(document.querySelectorAll<HTMLElement>("[data-projects-rail]")).find(list => list.dataset.projectsRail === homePaneId) ?? null
+    : home.current, [design, homePaneId]);
   const enter = useCallback((project: string) => {
     if (returnTo) {
       returnTo.current = {
@@ -90,11 +106,12 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
         filter: filterRef.current,
         sort: sortRef.current,
         project,
-        top: projectScrollArea(home.current)?.scrollTop ?? 0,
+        page: pageRef.current,
+        top: projectScrollArea(listOf())?.scrollTop ?? 0,
       };
     }
     onOpenProject(project, coversRef.current);
-  }, [onOpenProject, returnTo]);
+  }, [listOf, onOpenProject, returnTo]);
   const [refreshing, setRefreshing] = useState(false);
   const now = useProjectsHomeNow();
   const runtime = useLensRuntime();
@@ -158,7 +175,7 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
   const [active, archived] = useMemo(() => [
     projects.filter(p => p.status !== "archived"), projects.filter(p => p.status === "archived"),
   ], [projects]);
-  const { readers, projections, results, rows, counts, fleets } = useProjectsHomeProjection({
+  const { readers, projections, results, rows: boardRows, counts, fleets } = useProjectsHomeProjection({
     projects: active, actions, actionsUnavailable, now, sessions,
   });
   const machineSubagents = useMemo(() => machineSubagentsFromFleets(fleets.values()), [fleets]);
@@ -185,13 +202,18 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
     ),
     [fleets, inventoryWitness, projects, waiting],
   );
+  const queue = useNeedsYouQueue();
+  const requestRows = useMemo(() => buildRequestNeeds(queue, projects), [projects, queue]);
+  const rows = useMemo(() => [...boardRows, ...requestRows], [boardRows, requestRows]);
+  const answered = usePendingProjectsHomeKeys();
+  const asked = useMemo(() => requestRows.filter(row => !answered.has(row.key)), [answered, requestRows]);
   const allCounts = useMemo(() => Object.fromEntries(active.map(({ id }) => [
-    id, (counts[id] ?? 0) + (byProject.get(id)?.length ?? 0),
-  ])), [active, byProject, counts]);
+    id, (counts[id] ?? 0) + (byProject.get(id)?.length ?? 0) + asked.filter(row => row.project.id === id).length,
+  ])), [active, asked, byProject, counts]);
   const boardCount = Object.values(counts).reduce((total, count) => total + count, 0);
   const pending = !projectsLoaded || projections.length < active.length;
   const partial = pending || actionsUnavailable || projections.some(p => p.partial);
-  usePublishProjectsHomeCounts(homePaneId, allCounts, fleets, boardCount + requests.length + alerts.length, boardCount, !partial, actionItemsSource);
+  usePublishProjectsHomeCounts(homePaneId, allCounts, fleets, boardCount + asked.length + requests.length + healthMatters(alerts, design), boardCount, !partial, actionItemsSource);
   const { pins, togglePin } = useHomePins();
   const covers = useMemo(() => portfolioCovers(active.map(project => ({
     id: project.id, cover: results.get(project.id)?.card.cover,
@@ -264,17 +286,22 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
     return out;
   }, [matching, pending]);
   const total = (key: Filter) => filterTotals[key];
-  useLayoutEffect(() => {
+  /** Back from a project: its line in the list has the focus again, where it stood. */
+  const comeBack = (list: HTMLElement | null) => {
     const place = returnTo?.current;
-    if (!place || !returnTo || !homeActive || pending || !home.current) return;
-    const opener = Array.from(home.current.querySelectorAll<HTMLButtonElement>("[data-project-open]"))
+    if (!place || !returnTo || !homeActive || pending || !list) return;
+    const opener = Array.from(list.querySelectorAll<HTMLButtonElement>("[data-project-open]"))
       .find(el => el.dataset.projectOpen === place.project);
     if (!opener && cards.some(card => card.project.id === place.project && !card.terms)) return;
-    const parent = projectScrollArea(home.current);
+    const parent = projectScrollArea(list);
     if (parent) parent.scrollTop = place.top;
     opener?.focus({ preventScroll: true });
     returnTo.current = null;
-  }, [cards, homeActive, pending, returnTo]);
+  };
+  useLayoutEffect(() => {
+    if (design !== "deco") comeBack(home.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards, design, homeActive, pending, returnTo]);
   const activeCard = shownCards.some(card => card.project.id === expandedId) ? expandedId : null;
   // C-125/C-131 / Refresh re-reads what the home shows (projects,
   // sessions, and tickets) via the owning host invalidation seam and source.
@@ -287,12 +314,32 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
       .finally(() => setRefreshing(false));
   };
 
+  const searchKeys = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && !event.nativeEvent.isComposing && shownCards.length) enter(shownCards[0].project.id);
+    if (event.key === "Escape" && query) { event.preventDefault(); setQuery(""); }
+  };
+
   const empty = projectsLoaded && projects.length === 0;
+  const itemPortal = <ProjectsHomeItemPortal homePaneId={homePaneId} renderItem={key => <ProjectsHomeNeedDetail itemKey={key} />} />;
+  const openItem = (key: string) => { const row = rows.find(r => r.key === key); if (row) onOpenItem(key, row.title); };
+  if (design === "deco") return <div className="lens-projects-home" ref={home}>
+    {readers}
+    <ProjectsHomeNeedsProvider rows={rows} onOpenItem={openItem}>
+      <ProjectsRoom paneId={homePaneId} drawn={comeBack} first={empty && homeActive !== false && <ProjectWelcome quiet projects={projects} onOpenProject={enter} />} cards={cards} shown={shownCards} archived={shownArchived} loading={projectsLoading} partial={partial}
+        search={{ query, set: setQuery, keys: searchKeys, refresh, refreshing }}
+        filter={{ value: filter, choose: key => setFilter(key as Filter), labels: filters, all: "all", totals: filterTotals, clear }}
+        sort={{ value: sort, choose: key => setSort(key as Sort), labels: sorts }}
+        page={expandedId} choose={setExpandedId} enter={enter} restore={restoreProjectsHomeProject}
+        requests={requests} requestsByProject={byProject} alerts={alerts}
+        fleets={fleets} tickets={actions} subagents={machineSubagents} now={now} />
+      {itemPortal}
+    </ProjectsHomeNeedsProvider>
+  </div>;
   return <div className="lens-projects-home" ref={home}>
     {readers}
     <ProjectsHomeNeedsProvider rows={rows} resetKey={activeCard}
       onExpand={scope => { if (scope === "queue") setExpandedId(null); }}
-      onOpenItem={key => { const row = rows.find(r => r.key === key); if (row) onOpenItem(key, row.title); }}>
+      onOpenItem={openItem}>
       {!empty && <header className="ph-header">
         <div className="ph-heading">
           <h1 aria-label={PROJECTS_CENTER_TITLE}>Projects</h1>
@@ -309,7 +356,7 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
         <div className="ph-search">
           <input type="search" value={query} placeholder="Find a project, repo or agent" aria-label="Filter projects"
             onChange={event => setQuery(event.target.value)}
-            onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && shownCards.length) enter(shownCards[0].project.id); if (event.key === "Escape" && query) { event.preventDefault(); setQuery(""); } }} />
+            onKeyDown={searchKeys} />
           <button type="button" onClick={refresh} disabled={refreshing} aria-busy={refreshing || undefined}
             title="Read projects, sessions and tickets again" aria-label="Refresh">
             {refreshing ? <RefreshCw size={18} aria-hidden="true" data-spinning /> : <Search size={18} aria-hidden="true" />}
@@ -326,10 +373,7 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
           {filters[key]} <strong>{total(key)}</strong></button>)}
         <label className="ph-sort"><ArrowUpDown aria-hidden="true" size={15} />
           <select value={sort} aria-label="Sort projects" onChange={event => setSort(event.target.value as Sort)}>
-            <option value="attention">Needs attention</option>
-            <option value="recent">Recent first</option>
-            <option value="name">Name</option>
-            <option value="team">Team size</option>
+            {Object.entries(sorts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
         </label>
       </div>}
@@ -338,7 +382,7 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
         filter={needle || filter !== "all" ? { query: query.trim() || filters[filter], clear } : undefined}
         renderPreview={project => <ProjectsHomePreview project={project} items={actions} unavailable={actionsUnavailable} />}
         renderNeeds={id => <ProjectsHomeNeeds scope="card" projectId={id} unknown={results.get(id)?.partial} requests={byProject.get(id)} />} />
-      <ProjectsHomeItemPortal homePaneId={homePaneId} renderItem={key => <ProjectsHomeNeedDetail itemKey={key} />} />
+      {itemPortal}
     </ProjectsHomeNeedsProvider>
   </div>;
 }

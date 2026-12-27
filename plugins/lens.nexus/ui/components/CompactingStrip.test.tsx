@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { reportedLogin } from "../composerAccount";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -584,6 +585,25 @@ describe("isRuntimeCompactionLive & findExactRuntimeForMember", () => {
         node: "box2",
       }),
     ).toBe(peerRuntime);
+  });
+
+  it("never gives a peer session the login of a local one with the same ids", () => {
+    const ids = { agentId: "a1", runtimeId: "s1", active: true, presence: "online", harness: "claude" } as const;
+    const local: NexusRuntime = { ...ids, accountLoginHandle: "local@example.org" };
+    const peer: NexusRuntime = { ...ids, remote: true, node: "box2", accountLoginHandle: "peer@example.org" };
+    const session = { remote: true, node: "box2" };
+    const login = (runtimes: NexusRuntime[]) =>
+      // The watch knows only the ids, so it can answer with the local session.
+      reportedLogin(session, local, findExactRuntimeForMember(runtimes, { agentId: "a1", sessionId: "s1", name: "sender@box2", ...session }));
+    expect(login([local, peer])).toBe("peer@example.org");
+    expect(login([local])).toBeNull();
+    expect(login([local, { ...peer, accountLoginHandle: null }])).toBeNull();
+    expect(login([local, { ...peer, node: "box3" }])).toBeNull();
+    expect(login([local, { ...peer, active: false }])).toBeNull();
+    expect(login([local, { ...peer, presence: "offline" }])).toBeNull();
+    // Remote, but which machine is not known.
+    expect(reportedLogin({ remote: true }, local, peer)).toBeNull();
+    expect(reportedLogin({ remote: false }, local, null)).toBe("local@example.org");
   });
 });
 

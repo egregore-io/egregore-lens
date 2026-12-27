@@ -1,3 +1,6 @@
+import { createPortal } from "react-dom";
+import { Button } from "@/ui/design/primitives/controls";
+import { ModalDialog } from "@/ui/design/patterns/frames";
 import { ArchiveRestore, ExternalLink, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNexusSnapshot } from "../hooks";
@@ -142,63 +145,26 @@ export function makeArchivedThreadsPage(ui: NexusUi) {
             );
           })}
         </section>
-        {deleteName ? (
-          <div
-            className="nx-modal-overlay"
-            role="presentation"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget && !deletingName) {
-                setDeleteName(null);
-              }
-            }}
+        {deleteName ? createPortal(
+          <ModalDialog
+            title={<>Delete #{deleteName}?</>}
+            note="This removes the channel through the Nexus gateway and drops it from the local archive."
+            closeLabel="Close delete dialog"
+            closeDisabled={Boolean(deletingName)}
+            closeOnOverlayMouseDown
+            onClose={() => setDeleteName(null)}
+            footer={<>
+              <Button variant="ghost" disabled={Boolean(deletingName)} onClick={() => setDeleteName(null)}>
+                Cancel
+              </Button>
+              <Button variant="destructive" disabled={Boolean(deletingName)} onClick={() => void confirmDelete()}>
+                {deletingName ? "Deleting" : "Delete"}
+              </Button>
+            </>}
           >
-            <div
-              className="nx-modal-panel lens-modal-panel"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="nx-archived-delete-title"
-            >
-              <div className="nx-modal-titlebar">
-                <h2 id="nx-archived-delete-title">
-                  Delete #{deleteName}?
-                </h2>
-                <button
-                  type="button"
-                  className="nx-modal-x"
-                  aria-label="Close delete dialog"
-                  disabled={Boolean(deletingName)}
-                  onClick={() => setDeleteName(null)}
-                >
-                  x
-                </button>
-              </div>
-              <p className="nx-delete-copy">
-                This removes the channel through the Nexus gateway and drops it
-                from the local archive.
-              </p>
-              {deleteError ? (
-                <div className="nx-modal-error">{deleteError}</div>
-              ) : null}
-              <div className="nx-modal-actions">
-                <button
-                  type="button"
-                  className="nx-btn nx-btn-ghost"
-                  disabled={Boolean(deletingName)}
-                  onClick={() => setDeleteName(null)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="nx-btn nx-btn-danger"
-                  disabled={Boolean(deletingName)}
-                  onClick={() => void confirmDelete()}
-                >
-                  {deletingName ? "Deleting" : "Delete"}
-                </button>
-              </div>
-            </div>
-          </div>
+            {deleteError ? <div className="lens-dialog-error" role="alert">{deleteError}</div> : null}
+          </ModalDialog>,
+          document.body,
         ) : null}
       </div>
     );

@@ -11,6 +11,7 @@ import { hasSeenTaskEntry, subscribeTaskSeen } from "./taskDiscussionSeen";
 import { replyDoorAuthorText, UNKNOWN_AUTHOR_NAME } from "./commentFormat";
 import "./comment-threads.css";
 
+const NO_DECISIONS: readonly { id: string }[] = [];
 const EMPTY: ReadonlyMap<string, TaskDiscussionSummary> = new Map();
 const Summaries = createContext(EMPTY);
 type CommentThreadTarget = { taskId: string; threadId: string };
@@ -21,16 +22,24 @@ export function useInitialCommentThread(taskId: string | null) {
   return target && target.taskId === taskId ? target.threadId : undefined;
 }
 
-/** One summary read and one change subscription for a collection of task rows. */
-export function TaskDiscussionSummaries({ tasks, children, initialCommentThread }: {
+/**
+ * One summary read and one change subscription for a collection of task rows,
+ * and one for the decisions shown among them. Both are found by their id.
+ */
+export function TaskDiscussionSummaries({ tasks, decisions = NO_DECISIONS, children, initialCommentThread }: {
   tasks: readonly { id: string }[];
+  decisions?: readonly { id: string }[];
   children: ReactNode;
   initialCommentThread?: CommentThreadTarget;
 }) {
   const inheritedTarget = useContext(InitialCommentThread);
   const port = useRuntimeCommentsPort();
   const { rows } = useTaskDiscussionRows(tasks, "board", port, port?.listTaskSummaries);
-  const current = useMemo(() => rows ? new Map(rows.map((row) => [row.taskId, row])) : EMPTY, [rows]);
+  const readDecisions = useMemo(() => port?.listDecisionSummaries && (async (ids: readonly string[]) =>
+    (await port.listDecisionSummaries!(ids)).map((row): TaskDiscussionSummary => ({ ...row, taskId: row.decisionId }))), [port]);
+  const { rows: decided } = useTaskDiscussionRows(decisions, "board", port, readDecisions, 0, "decision");
+  const current = useMemo(() => rows?.length || decided?.length
+    ? new Map([...rows ?? [], ...decided ?? []].map((row) => [row.taskId, row])) : EMPTY, [rows, decided]);
   return (
     <InitialCommentThread.Provider value={initialCommentThread ?? inheritedTarget}>
       <Summaries.Provider value={current}>{children}</Summaries.Provider>

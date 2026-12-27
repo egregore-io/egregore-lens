@@ -106,6 +106,7 @@ _NEEDS_YOU_RESOLVE_OPTIONAL_KEYS = {
 }
 _NEEDS_YOU_LIST_KEYS = {"v", "kind"}
 _NEEDS_YOU_LIST_OPTIONAL_KEYS = {"projectId", "types", "includeResolved", "limit"}
+_THREAD_COMMANDS = {"comments.threads_list", "comments.thread_resolve", "comments.entries_list", "comments.agent_reply"}
 _CLI_INVOKE_KEYS = {"v", "kind", "method"}
 _CLI_INVOKE_OPTIONAL_KEYS = {"args"}
 _CLI_INVOKE_ALLOWED_METHODS = frozenset({
@@ -123,6 +124,12 @@ _CLI_INVOKE_ALLOWED_METHODS = frozenset({
     "projects.action_item_archive",
     "projects.action_item_restore",
     "projects.action_item_link_add",
+    "projects.ticket_done_check",
+    "projects.ticket_review",
+    "projects.ticket_work_link",
+    "task_board.invoke",
+    "plugins.tool_invoke",
+    "projects.ticket_nudge",
     "projects.action_item_check_duplicates",
     "projects.action_dedupe_sweep",
     "projects.action_dedupe_sweep_schedule_get",
@@ -132,8 +139,10 @@ _CLI_INVOKE_ALLOWED_METHODS = frozenset({
     "projects.project_mockups_path",
     "projects.project_mockups_new",
     "comments.threads_list",
+    "comments.thread_resolve",
     "comments.entries_list",
     "comments.agent_reply",
+    "board.links_list",
     "board.link_reattribute",
     "board.backfill_git_work",
     "board.jira_connections",
@@ -246,6 +255,155 @@ def _peer_credentials(sock: Any) -> tuple[int, int]:
     return pid, uid
 
 
+_AGENT_ENV_MARKERS = (
+    b"NEXUS_AGENT_ID=",
+    b"NEXUS_SESSION_ID=",
+    b"NEXUS_AGENT_TOKEN=",
+    b"NEXUS_CALLER_TOKEN=",
+    b"NEXUS_MCP_TOKEN=",
+)
+
+
+def _nexus_home() -> Path:
+    raw = (os.environ.get("NEXUS_HOME") or "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".nexus"
+
+
+def _read_proc_stat_ppid_start(pid: int) -> tuple[int, str] | None:
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace").rsplit(")", 1)[1].split()
+        return int(fields[1]), fields[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _proc_has_agent_marker(pid: int, *, fail_closed_on_perm: bool) -> bool:
+    try:
+        cgroup = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8", errors="replace")
+    except PermissionError:
+        return fail_closed_on_perm
+    except OSError:
+        return True
+    if "nexus-agent-" in cgroup.lower():
+        return True
+
+    try:
+        raw_env = Path(f"/proc/{pid}/environ").read_bytes()
+    except PermissionError:
+        return fail_closed_on_perm
+    except OSError:
+        return True
+    for entry in raw_env.split(b"\0"):
+        for prefix in _AGENT_ENV_MARKERS:
+            if entry.startswith(prefix) and len(entry) > len(prefix):
+                return True
+    return False
+
+
+def _is_nexus_daemon_exe(pid: int) -> bool:
+    try:
+        target = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return False
+    name = os.path.basename(target)
+    if name.endswith(" (deleted)"):
+        name = name[: -len(" (deleted)")]
+    return name == "nexus" or name.startswith("nexus-")
+
+
+def _daemon_lock_is_held(lock_path: Path) -> bool:
+    import errno
+    import fcntl
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(lock_path, flags)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != _this_uid():
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as exc:
+            return exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+    finally:
+        os.close(fd)
+
+
+def _live_nexus_daemon_pid() -> int | None:
+    home = _nexus_home()
+    pid_path = home / "daemon.pid"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(pid_path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != _this_uid():
+            return None
+        raw = os.read(fd, 64)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        daemon_pid = int(raw.decode("ascii").strip())
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if daemon_pid <= 1:
+        return None
+    before = _read_proc_stat_ppid_start(daemon_pid)
+    if before is None:
+        return None
+    if not _daemon_lock_is_held(home / "daemon.lock"):
+        return None
+    if not _is_nexus_daemon_exe(daemon_pid):
+        return None
+    after = _read_proc_stat_ppid_start(daemon_pid)
+    if after is None or after[1] != before[1]:
+        return None
+    return daemon_pid
+
+
+def _is_live_nexus_daemon_peer(pid: int) -> bool:
+    """True only when ``pid`` is the live ``nexus-daemon`` (or its direct helper) outside any agent tree."""
+    if os.name == "nt":
+        # Windows daemon-peer verification is not implemented in v1; fail closed explicitly.
+        logger.debug("[comments] Windows daemon-peer verification is not supported yet (pid=%s)", pid)
+        return False
+    if sys.platform != "linux" or pid <= 1:
+        return False
+    daemon_pid = _live_nexus_daemon_pid()
+    if daemon_pid is None:
+        return False
+
+    lineage: list[int] = []
+    cur = pid
+    seen: set[int] = set()
+    while cur > 1 and cur not in seen and len(lineage) < 64:
+        seen.add(cur)
+        lineage.append(cur)
+        info = _read_proc_stat_ppid_start(cur)
+        if info is None:
+            return False
+        cur = info[0]
+
+    if pid != daemon_pid and (len(lineage) < 2 or lineage[1] != daemon_pid):
+        return False
+
+    for proc_pid in lineage:
+        strict = proc_pid in (pid, daemon_pid)
+        if _proc_has_agent_marker(proc_pid, fail_closed_on_perm=strict):
+            return False
+    return True
+
+
 def _token(value: Any) -> bytes | None:
     if not isinstance(value, str) or not value or len(value) > 64:
         return None
@@ -262,18 +420,28 @@ class ReplyIngress:
         self._app_handle = app_handle
         self.home = _data_home()
         self._server: asyncio.base_events.Server | None = None
+        self._pipe_server: Any = None
         self._lock_fd: int | None = None
         self._dir_fd: int | None = None
         self._inode: tuple[int, int] | None = None
         self._binding: str | None = None
         self._path: Path | None = None
+        self._pipe_name: str | None = None
         self._active = 0
         self.status = IngressStatus("stopped")
 
     def listening(self) -> bool:
-        """True while this door serves the CURRENT profile at its own socket."""
+        """True while this door serves the CURRENT profile at its own socket or pipe."""
         from lens.domains.comments.authority import profile_binding_or_unavailable
 
+        if self._pipe_server is not None and self._pipe_name is not None:
+            from lens.domains.comments.win32_peer_pipe import pipe_name_for_home
+
+            return (
+                bool(self._pipe_server.alive)
+                and self._binding == profile_binding_or_unavailable()
+                and self._pipe_name == pipe_name_for_home(self.home)
+            )
         if self._server is None or self._path is None or self._inode is None:
             return False
         if self._binding != profile_binding_or_unavailable() or self._path != socket_path():
@@ -299,12 +467,64 @@ class ReplyIngress:
             self.status = IngressStatus("unavailable", reason)
         return self.status
 
+    _WIN32_ALLOWED_KINDS = frozenset({
+        "thread_reply",
+        "board_inbox_list",
+        "board_inbox_read",
+        "board_msg_send",
+        "needs_you_request",
+        "needs_you_resolve",
+        "needs_you_list",
+        "cli_invoke",
+    })
+
+    async def _handle_win32_request(self, request: Any, pid: int) -> dict[str, Any]:
+        if isinstance(request, dict) and request.get("kind") is None and "token" in request:
+            return {
+                "v": PROTOCOL_VERSION,
+                "ok": False,
+                "code": "unsupported_platform",
+                "message": "Capability-key comment replies are not supported on Windows yet.",
+            }
+        if not isinstance(request, dict) or request.get("kind") not in self._WIN32_ALLOWED_KINDS:
+            return _refusal("invalid")
+        return await self._admit(request, pid, 0)
+
     async def _start(self) -> IngressStatus:
         from lens.domains.comments.authority import profile_binding
 
-        if not hasattr(socket, "SO_PEERCRED") or not sys.platform.startswith("linux"):
-            return IngressStatus("unavailable", "the reply door needs Linux peer credentials")
-        import fcntl
+        if os.name == "nt":
+            from lens.domains.comments.win32_peer_pipe import Win32PeerPipeServer, pipe_name_for_home
+
+            binding = profile_binding()
+            pipe_name = pipe_name_for_home(self.home)
+            pipe_server = Win32PeerPipeServer(
+                pipe_name,
+                asyncio.get_running_loop(),
+                self._handle_win32_request,
+                max_connections=MAX_CONNECTIONS,
+                read_deadline_s=READ_DEADLINE_S,
+            )
+            pipe_server.start()
+            self._pipe_server = pipe_server
+            self._pipe_name = pipe_name
+            self._binding = binding
+            logger.info("[comments] Windows reply pipe listening for this profile")
+            return IngressStatus("listening", "", pipe_name)
+
+        if (
+            not sys.platform.startswith("linux")
+            or not hasattr(socket, "SO_PEERCRED")
+            or not hasattr(os, "geteuid")
+        ):
+            return IngressStatus("unavailable", "Local replies require Linux peer credentials.")
+        af_unix = getattr(socket, "AF_UNIX", None)
+        if af_unix is None or not hasattr(asyncio, "start_unix_server"):
+            return IngressStatus("unavailable", "Unix domain sockets are not supported on this platform")
+        try:
+            import fcntl
+        except ImportError:
+            return IngressStatus("unavailable", "Local replies require file locking.")
 
         path = socket_path()
         if len(os.fsencode(path)) > SUN_PATH_MAX:
@@ -330,7 +550,7 @@ class ReplyIngress:
                 self._release()
                 return IngressStatus("unavailable", "something else is at the reply door's path")
             os.unlink(SOCKET_NAME, dir_fd=self._dir_fd)
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock = socket.socket(af_unix, socket.SOCK_STREAM)
         try:
             sock.bind(str(path))
             os.chmod(path, 0o600)
@@ -349,6 +569,13 @@ class ReplyIngress:
         return IngressStatus("listening", "", str(path))
 
     async def stop(self) -> None:
+        pipe_server, self._pipe_server = self._pipe_server, None
+        if pipe_server is not None:
+            await asyncio.to_thread(pipe_server.stop)
+            self._pipe_name = None
+            self._binding = None
+            self.status = IngressStatus("stopped")
+            return
         server, self._server = self._server, None
         if server is not None:
             server.close()
@@ -430,13 +657,13 @@ class ReplyIngress:
         if not isinstance(request, dict) or request.get("v") != PROTOCOL_VERSION:
             return _refusal("invalid")
         if request.get("kind") == "thread_reply":
-            return await self._admit_thread_reply(request)
+            return await self._admit_thread_reply(request, pid)
         if request.get("kind") in ("board_inbox_list", "board_inbox_read", "board_msg_send"):
             return await self._admit_board_inbox(request)
         if request.get("kind") in ("needs_you_request", "needs_you_resolve", "needs_you_list"):
-            return await self._admit_needs_you(request)
+            return await self._admit_needs_you(request, pid)
         if request.get("kind") == "cli_invoke":
-            return await self._admit_cli_invoke(request)
+            return await self._admit_cli_invoke(request, pid)
         keys = set(request)
         if not _REQUEST_KEYS <= keys or keys - _REQUEST_KEYS - _OPTIONAL_KEYS:
             return _refusal("invalid")
@@ -474,11 +701,12 @@ class ReplyIngress:
             "accepted_at_ms": receipt.accepted_at_ms,
         }
 
-    async def _admit_thread_reply(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def _admit_thread_reply(self, request: dict[str, Any], pid: int) -> dict[str, Any]:
         from lens.domains.comments import cli_reply
         from lens.domains.comments.availability import CommentStoreUnavailable
         from lens.stores import comment_lifecycle as lifecycle
         from lens.stores import file_reviews
+        from lens.stores.comments_moved import DiscussionsMoved
 
         keys = set(request)
         if not _THREAD_REPLY_KEYS <= keys or keys - _THREAD_REPLY_KEYS - _THREAD_REPLY_OPTIONAL_KEYS:
@@ -491,6 +719,7 @@ class ReplyIngress:
         review_file_raw = request.get("review_file")
         if review_file_raw is not None and not isinstance(review_file_raw, str):
             return _refusal("invalid")
+        review_file = Path(review_file_raw) if review_file_raw is not None else None
         base_version = request.get("base_version")
         if base_version is not None and (isinstance(base_version, bool) or not isinstance(base_version, int)):
             return _refusal("invalid")
@@ -514,11 +743,13 @@ class ReplyIngress:
                 body=body,
                 app_handle=self._app_handle,
                 home=_data_home(),
-                review_file=Path(review_file_raw) if review_file_raw is not None else None,
+                review_file=review_file,
                 base_version=base_version,
                 for_entry=for_entry,
                 parsed_suggestions=parsed_suggestions,
             )
+        except DiscussionsMoved:
+            return await self._reply_in_nexus(ref, body, pid, plain=review_file is None and not parsed_suggestions)
         except (ValueError, lifecycle.SubjectClosed) as exc:
             return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc)}
         except CommentStoreUnavailable:
@@ -534,6 +765,19 @@ class ReplyIngress:
             "entry_id": result.entry.id,
             "warning": result.warning,
         }
+
+    async def _reply_in_nexus(self, ref: str, body: str, pid: int, *, plain: bool) -> dict[str, Any]:
+        """A reply command from before the move goes on to where the discussion is now."""
+        try:
+            if not plain:
+                raise ValueError("This discussion is in Nexus now, which takes no file with a reply. "
+                                 "Nothing was sent: reply without the file and name where it is.")
+            entry = await self._shared_thread_command("comments.agent_reply", {
+                "ref": ref, "body": body, "expected_profile_binding": self._binding}, pid)
+        except (ValueError, RuntimeError) as exc:
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc)}
+        return {"v": PROTOCOL_VERSION, "ok": True, "ref": ref, "thread_id": entry["thread_id"],
+                "entry_id": entry["id"], "warning": None}
 
     async def _admit_board_inbox(self, request: dict[str, Any]) -> dict[str, Any]:
         from lens.domains.board import delivery as board_delivery
@@ -597,7 +841,7 @@ class ReplyIngress:
             return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "Board inbox operation failed."}
         return _refusal("invalid")
 
-    async def _admit_needs_you(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def _admit_needs_you(self, request: dict[str, Any], pid: int = 0) -> dict[str, Any]:
         from lens.domains.projects.needs_you import (
             NeedsYouRateLimitError,
             needs_you_item_to_camel,
@@ -645,6 +889,9 @@ class ReplyIngress:
                 ask_user = request.get("askUser")
                 if ask_user is not None and not isinstance(ask_user, dict):
                     return _refusal("invalid")
+                is_system = await asyncio.to_thread(_is_live_nexus_daemon_peer, pid)
+                stamped_metadata: dict[str, Any] = dict(metadata) if metadata is not None else {}
+                stamped_metadata["requesterKind"] = "system" if is_system else "agent"
                 args = NeedsYouRequestArgs(
                     type=item_type,  # type: ignore[arg-type]
                     reason=reason,
@@ -664,7 +911,7 @@ class ReplyIngress:
                     gateway_url=request.get("gatewayUrl"),
                     ask_user=ask_user,
                     ask_user_set_id=request.get("askUserSetId"),
-                    metadata=metadata,
+                    metadata=stamped_metadata,
                 )
                 result = await asyncio.to_thread(needs_you_request_sync, args, self._app_handle)
                 return {
@@ -770,7 +1017,29 @@ class ReplyIngress:
             return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "Needs-you operation failed."}
         return _refusal("invalid")
 
-    async def _admit_cli_invoke(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def _shared_thread_command(self, method: str, args: dict[str, Any], pid: int) -> Any:
+        from lens.domains.projects.ticket_caller import identify
+
+        # This is a private host request. A renderer or a local attribution
+        # label must never supply the sender identity.
+        sender = None
+        if method == "comments.agent_reply":
+            if args.pop("expected_profile_binding", None) != self._binding:
+                raise ValueError("Lens profile does not match the requested data home")
+            args.pop("who", None)
+            if set(args) != {"ref", "body"}:
+                raise ValueError("Invalid discussion reply")
+            sender, kind = await asyncio.to_thread(identify, pid, False)
+            if kind != "agent" or not sender:
+                raise ValueError("A verified local agent is required")
+        if not self.listening():
+            raise RuntimeError("Lens profile changed")
+        host = getattr(self._app_handle, "thread_cli", None)
+        if host is None:
+            raise RuntimeError("Shared discussions are unavailable on this host")
+        return await host(method, args, sender)
+
+    async def _admit_cli_invoke(self, request: dict[str, Any], pid: int = 0) -> dict[str, Any]:
         """Fast stdlib Unix-socket CLI dispatch for allowlisted Lens commands."""
         from pydantic import BaseModel
 
@@ -792,8 +1061,37 @@ class ReplyIngress:
         if method == "comments.agent_reply" and not args_dict.get("expected_profile_binding"):
             if self._binding:
                 args_dict["expected_profile_binding"] = self._binding
+        mode: dict[str, bool] = {}
         try:
-            raw = await dispatch(method, args_dict, self._app_handle)
+            if method in _THREAD_COMMANDS:
+                shared = await dispatch("board.shared_discussions_enabled", {}, self._app_handle)
+                if type(shared) is not bool:
+                    raise RuntimeError("Discussion store is unavailable")
+                mode["shared_discussions"] = shared
+                if method == "comments.entries_list" and args_dict.pop("expected_shared_discussions", shared) is not shared:
+                    raise RuntimeError("Discussion store changed while reading history")
+                if shared:
+                    raw = await self._shared_thread_command(method, args_dict, pid)
+                else:
+                    if ":" in str(args_dict.get("ref", "")):
+                        raise ValueError("A discussion entry address requires shared discussions")
+                    raw = await dispatch(method, args_dict, self._app_handle)
+            elif method == "task_board.invoke":
+                from lens.cli_task_board import invoke
+                raw = await invoke(args_dict, self._app_handle, pid)
+            elif method == "plugins.tool_invoke":
+                from lens.plugin.local_tools import invoke as invoke_tool
+                raw = await invoke_tool(args_dict, self._app_handle, pid)
+            elif method in {"projects.ticket_done_check", "projects.ticket_review", "projects.ticket_nudge"}:
+                from lens.domains.projects.ticket_caller import caller, identify
+                identity = await asyncio.to_thread(identify, pid, method == "projects.ticket_nudge")
+                token = caller.set(identity)
+                try:
+                    raw = await dispatch(method, args_dict, self._app_handle)
+                finally:
+                    caller.reset(token)
+            else:
+                raw = await dispatch(method, args_dict, self._app_handle)
             if isinstance(raw, BaseModel):
                 result = raw.model_dump(mode="json", by_alias=True)
             else:
@@ -812,9 +1110,9 @@ class ReplyIngress:
                     "code": "response_too_large",
                     "message": "CLI response exceeded local socket frame limit.",
                 }
-            return {"v": PROTOCOL_VERSION, "ok": True, "result": result}
+            return {"v": PROTOCOL_VERSION, "ok": True, "result": result, **mode}
         except (ValueError, RuntimeError, KeyError) as exc:
-            return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc)}
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc), **mode}
         except Exception as exc:  # noqa: BLE001 - one connection never takes the door down
             logger.warning("[cli] %s could not be admitted (%s)", method, type(exc).__name__)
             return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "CLI command failed."}
@@ -845,6 +1143,8 @@ def listening_door() -> Path | None:
     """This profile's socket path while this process's door serves it, else None."""
     if _DOOR is None or not _DOOR.listening():
         return None
+    if _DOOR._pipe_name is not None:
+        return Path(_DOOR._pipe_name)
     return socket_path()
 
 

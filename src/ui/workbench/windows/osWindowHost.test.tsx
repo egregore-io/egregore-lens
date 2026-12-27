@@ -33,6 +33,7 @@ function electronStub(inbox: { deliveries: LensWindowDelivery[]; awaitingTabs?: 
     publishWindow: vi.fn(async () => []),
     focusWindow: vi.fn(async () => true),
     closeWindowSelf: vi.fn(async () => true),
+    ackWindowClose: vi.fn(),
     onWindowInbox: vi.fn((handler) => { handlers.inbox = handler; return () => {}; }),
     onFocusWindowTab: vi.fn((handler) => { handlers.focus = handler; return () => {}; }),
     onWindowsChanged: vi.fn(() => () => {}),
@@ -173,33 +174,21 @@ describe("an OS window's part in the window model", () => {
     expect(screen.queryByRole("navigation", { name: "This window" })).toBeNull();
   });
 
-  it("Esc in a pop-out (nothing else taking it) closes the window the way its × and the OS close do", async () => {
+  it.each([POPOUT, "main"])("Escape that nobody takes never closes a window (%s)", async (windowId) => {
     const delivery: LensWindowDelivery = {
       requestId: "tabs-1",
       tabs: [{ surfaceId: "surface-tech", input: { ...architect, surfaceId: "surface-tech" }, state: {} }],
     };
-    const { api } = electronStub({ deliveries: [delivery], awaitingTabs: true });
+    const { api } = electronStub(windowId === POPOUT ? { deliveries: [delivery], awaitingTabs: true } : { deliveries: [] });
     api.windowCommand = vi.fn(async () => undefined);
+    api.closeWindowSelf = vi.fn(async () => true);
     const dispose = buildEscapeCoordinator();
     try {
-      mountWindow(POPOUT);
-      await flush();
-      act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-      expect(api.windowCommand).toHaveBeenCalledWith("close");
-    } finally {
-      dispose();
-    }
-  });
-
-  it("Esc in the main window never closes it", async () => {
-    const { api } = electronStub({ deliveries: [] });
-    api.windowCommand = vi.fn(async () => undefined);
-    const dispose = buildEscapeCoordinator();
-    try {
-      mountWindow("main");
+      mountWindow(windowId);
       await flush();
       act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
       expect(api.windowCommand).not.toHaveBeenCalled();
+      expect(api.closeWindowSelf).not.toHaveBeenCalled();
     } finally {
       dispose();
     }
@@ -255,6 +244,80 @@ describe("an OS window's part in the window model", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
     expect(api.closeWindowSelf).toHaveBeenCalledTimes(1);
     expect(Object.keys(window.localStorage).filter((key) => key.includes(POPOUT))).toEqual([]);
+  });
+
+  it("a restored pop-out prefers a fresher mirrored layout over stale localStorage after a quota failure", async () => {
+    const { writeWindowLayout, resetOsWindowsForTests } = await import("@/stores/workbench/windows/osWindows");
+    const ids = createIdFactory();
+    const older = adoptTab(createPopoutLayout(ids), { ...architect, sessionId: "s-old", title: "Old", surfaceId: "surface-old" }, ids, { replaceFiller: true }).state;
+    const newer = adoptTab(older, { ...architect, sessionId: "s-new", title: "New", surfaceId: "surface-new" }, ids, { replaceFiller: false }).state;
+    let mirrored = "";
+    const { api } = electronStub({ deliveries: [] });
+    api.saveWindowLayout = vi.fn(async (raw: string) => { mirrored = raw; return true; });
+    writeWindowLayout(POPOUT, serializeLayout(older));
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    writeWindowLayout(POPOUT, serializeLayout(newer));
+    vi.restoreAllMocks();
+
+    resetOsWindowsForTests();
+    api.takeWindowInbox = vi.fn(async () => ({ windowId: POPOUT, deliveries: [], savedLayout: mirrored }));
+    const port = mountWindow(POPOUT);
+    await flush();
+    expect(windowTabIds(port().state)).toEqual(["surface-old", "surface-new"]);
+  });
+
+  it("closing a pop-out acknowledges close immediately, rejects inbound deliveries while closing, and snapshots live tabs after in-flight outbound move settles", async () => {
+    const initial: LensWindowDelivery = {
+      requestId: "tabs-init",
+      tabs: [
+        { surfaceId: "surface-moving", input: { ...architect, sessionId: "s-moving", title: "Moving", surfaceId: "surface-moving" }, state: {} },
+        { surfaceId: "surface-staying", input: { ...architect, sessionId: "s-staying", title: "Staying", surfaceId: "surface-staying" }, state: {} },
+      ],
+    };
+    const { api, handlers } = electronStub({ deliveries: [initial], awaitingTabs: true });
+    let resolvePeer!: (val: { ok: true; windowId: string; surfaceIds: string[] }) => void;
+    const closePayloads: Array<{ tabs: Array<{ surfaceId: string }>; closeSource?: boolean }> = [];
+    api.moveTabsToWindow = vi.fn((payload: { tabs: Array<{ surfaceId: string }>; closeSource?: boolean }) => {
+      if (!payload.closeSource) {
+        return new Promise((resolve) => { resolvePeer = resolve; });
+      }
+      closePayloads.push(payload);
+      return Promise.resolve({ ok: true, windowId: "main", surfaceIds: payload.tabs.map((t) => t.surfaceId) });
+    });
+
+    const port = mountWindow(POPOUT);
+    await flush();
+    const { moveTabsToWindow } = await import("./tabTransfer");
+
+    // Start dragging surface-moving to a peer window (still awaiting peer ACK).
+    const peerMove = moveTabsToWindow(port(), ["surface-moving"], { kind: "window", windowId: "popout-peer" });
+
+    // Close requested while peerMove is in flight: renderer acknowledges immediately and refuses late inbound tabs.
+    act(() => { handlers.close?.({ windowId: POPOUT }); });
+    expect(api.ackWindowClose).toHaveBeenCalledTimes(1);
+    expect(closePayloads).toHaveLength(0);
+
+    act(() => {
+      handlers.inbox?.({
+        requestId: "tabs-late-inbound",
+        tabs: [{ surfaceId: "surface-late", input: { ...architect, sessionId: "s-late", title: "Late", surfaceId: "surface-late" }, state: {} }],
+      });
+    });
+    expect(api.ackWindowInbox).toHaveBeenCalledWith({
+      requestId: "tabs-late-inbound",
+      ok: false,
+      error: "That window is closing.",
+    });
+    expect(port().state.surfaces["surface-late"]).toBeUndefined();
+
+    // Peer ACKs surface-moving; pop-out releases it and snapshots only surface-staying for Main.
+    await act(async () => {
+      resolvePeer({ ok: true, windowId: "popout-peer", surfaceIds: ["surface-moving"] });
+      await peerMove;
+    });
+    await flush();
+    expect(closePayloads).toHaveLength(1);
+    expect(closePayloads[0]!.tabs.map((t) => t.surfaceId)).toEqual(["surface-staying"]);
   });
 });
 

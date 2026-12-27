@@ -248,16 +248,16 @@ def test_review_round_links_preserve_history_and_project_reviewer(tmp_path: Path
         turn_over_when=["Unit tests pass"],
         actor="pm_1",
     )
-    r1 = board_store.start_review_round(
+    first_round = board_store.start_review_round(
         item_id=item["id"],
         reviewer_id="reviewer_1",
         pin="sha_r1",
         actor="builder_a",
     )
-    assert r1["round"] == 1
+    assert first_round["round"] == 1
     board_store.record_review_verdict(
         item_id=item["id"],
-        round_ref=r1["roundRef"],
+        round_ref=first_round["roundRef"],
         verdict="HOLD",
         body="Fails on empty input",
         receipt="records/r1-hold.md",
@@ -265,16 +265,16 @@ def test_review_round_links_preserve_history_and_project_reviewer(tmp_path: Path
         actor="reviewer_1",
     )
 
-    r2 = board_store.start_review_round(
+    second_round = board_store.start_review_round(
         item_id=item["id"],
         reviewer_id="reviewer_2",
         pin="sha_r2",
         actor="builder_a",
     )
-    assert r2["round"] == 2
+    assert second_round["round"] == 2
     board_store.record_review_verdict(
         item_id=item["id"],
-        round_ref=r2["roundRef"],
+        round_ref=second_round["roundRef"],
         verdict="PASS",
         body="All green",
         receipt="records/r2-pass.md",
@@ -415,8 +415,8 @@ def test_hooks_rules_pass_auto_assign_and_verified_idle_reminders(tmp_path: Path
     assert sent == []
 
     # Start review round -> reviewer_1 notified (non-urgent goes into reviewer_1's inbox).
-    r1 = board_store.start_review_round(item_id=work["id"], reviewer_id="reviewer_1", pin="sha1", actor="builder_a")
-    board_hooks.process_event(r1["event"], now_ms=now_ms)
+    first_round = board_store.start_review_round(item_id=work["id"], reviewer_id="reviewer_1", pin="sha1", actor="builder_a")
+    board_hooks.process_event(first_round["event"], now_ms=now_ms)
     board_hooks.flush_due_intents(sender=fake_send, now_ms=now_ms + 6_000, route_non_urgent_to_inbox=False)
     assert len(sent) == 1 and sent[0]["to"] == "reviewer_1" and sent[0]["priority"] == "normal"
 
@@ -424,7 +424,7 @@ def test_hooks_rules_pass_auto_assign_and_verified_idle_reminders(tmp_path: Path
     sent.clear()
     ev_hold = board_store.record_review_verdict(
         item_id=work["id"],
-        round_ref=r1["roundRef"],
+        round_ref=first_round["roundRef"],
         verdict="HOLD",
         body="Found bug",
         repro="repro/bug.patch",
@@ -437,13 +437,13 @@ def test_hooks_rules_pass_auto_assign_and_verified_idle_reminders(tmp_path: Path
     assert sent[0]["priority"] == "urgent"
     assert "repro/bug.patch" in sent[0]["body"]
 
-    # PASS -> PM only gets PASS (no PASS notice to builder_a), AND builder_a is auto-assigned
-    # oldest_eligible (skips inbox and delivers immediately because PASS released builder_a)!
+    # PASS -> merger/PM AND builder receive PASS, AND builder_a is auto-assigned
+    # oldest_eligible (skips inbox and delivers immediately because PASS released builder_a).
     sent.clear()
-    r2 = board_store.start_review_round(item_id=work["id"], reviewer_id="reviewer_1", pin="sha2", actor="builder_a")
+    second_round = board_store.start_review_round(item_id=work["id"], reviewer_id="reviewer_1", pin="sha2", actor="builder_a")
     ev_pass = board_store.record_review_verdict(
         item_id=work["id"],
-        round_ref=r2["roundRef"],
+        round_ref=second_round["roundRef"],
         verdict="PASS",
         body="Looks good",
         receipt="records/pass.md",
@@ -457,9 +457,9 @@ def test_hooks_rules_pass_auto_assign_and_verified_idle_reminders(tmp_path: Path
     to_pm = [m for m in sent if m["to"] == "pm_1"]
     to_builder = [m for m in sent if m["to"] == "builder_a"]
     assert len(to_pm) == 1 and "PASS" in to_pm[0]["body"]
-    assert len(to_builder) == 1 and to_builder[0]["priority"] == "normal"
-    assert "Oldest eligible backend task" in to_builder[0]["body"]
-    assert "PASS" not in to_builder[0]["body"]
+    assert len(to_builder) == 2
+    assert any("Oldest eligible backend task" in m["body"] and m["priority"] == "normal" for m in to_builder)
+    assert any("PASS" in m["body"] and m["priority"] == "normal" for m in to_builder)
     assert board_store.get_item(oldest_eligible["id"])["owner"] == "builder_a"
     assert board_store.get_item(newer_eligible["id"])["owner"] == ""
 
@@ -536,10 +536,10 @@ def test_unlinked_idea_isolation_missing_links_coalescing_mention_and_retry(tmp_
     assert len(rev_intents) == 1 and rev_intents[0]["rule"] == "enters_review"
 
     # 3. 5s coalescing (D5): urgent priority + HOLD within 5s coalesce into 1 urgent message with repro.
-    r1 = board_store.start_review_round(item_id=t["id"], reviewer_id="reviewer_1", pin="sha_a", actor="builder_1")
+    first_round = board_store.start_review_round(item_id=t["id"], reviewer_id="reviewer_1", pin="sha_a", actor="builder_1")
     ev_urg = board_store.update_item(t["id"], priority="urgent", actor="pm_open")
     ev_hold = board_store.record_review_verdict(
-        item_id=t["id"], round_ref=r1["roundRef"], verdict="HOLD", body="Fix edge", repro="repro/edge.patch", actor="reviewer_1"
+        item_id=t["id"], round_ref=first_round["roundRef"], verdict="HOLD", body="Fix edge", repro="repro/edge.patch", actor="reviewer_1"
     )
     board_hooks.process_event(ev_urg["event"], now_ms=now_ms)
     board_hooks.process_event(ev_hold["event"], now_ms=now_ms + 1_000)
@@ -570,12 +570,12 @@ def test_unlinked_idea_isolation_missing_links_coalescing_mention_and_retry(tmp_
     assert "repro/edge.patch" in to_builder[0]["body"]
     assert "URGENT" in to_builder[0]["body"]
 
-    # 4. Reviewer @mentions builder on PASS -> PM gets PASS, builder gets ONLY @mention (NO PASS notice).
+    # 4. Reviewer @mentions builder on PASS -> PM gets PASS, builder gets PASS + @mention coalesced in one message.
     delivered.clear()
-    r2 = board_store.start_review_round(item_id=t["id"], reviewer_id="reviewer_1", pin="sha_b", actor="builder_1")
+    second_round = board_store.start_review_round(item_id=t["id"], reviewer_id="reviewer_1", pin="sha_b", actor="builder_1")
     ev_pass = board_store.record_review_verdict(
         item_id=t["id"],
-        round_ref=r2["roundRef"],
+        round_ref=second_round["roundRef"],
         verdict="PASS",
         body="Great work @builder_1",
         receipt="records/r2.md",
@@ -586,7 +586,7 @@ def test_unlinked_idea_isolation_missing_links_coalescing_mention_and_retry(tmp_
     pm_msgs = [m for m in delivered if m["to"] == "pm_open"]
     builder_msgs = [m for m in delivered if m["to"] == "builder_1"]
     assert len(pm_msgs) == 1 and "PASS" in pm_msgs[0]["body"]
-    assert len(builder_msgs) == 1 and "Mentioned" in builder_msgs[0]["body"] and "PASS" not in builder_msgs[0]["body"]
+    assert len(builder_msgs) == 1 and "Mentioned" in builder_msgs[0]["body"] and "PASS" in builder_msgs[0]["body"]
 
 
 def test_d5_inbox_rules_lens_msg_turn_end_15m_digest_and_overflow(tmp_path: Path):
@@ -673,7 +673,7 @@ def test_d5_inbox_rules_lens_msg_turn_end_15m_digest_and_overflow(tmp_path: Path
     assert len(inbox_free) == 1
     assert "Second ticket" in inbox_free[0]["body"]
 
-    # --- lens msg --priority urgent|normal --topic "..." -m "..." ---
+    # --- lens-cmd msg --priority urgent|normal --topic "..." -m "..." ---
     sent.clear()
     res_urg = board_inbox.send_message(
         to="builder_busy",
@@ -878,7 +878,7 @@ def test_d5_inbox_rules_lens_msg_turn_end_15m_digest_and_overflow(tmp_path: Path
     assert "Topic 0" in overflow_text and "Topic 5" in overflow_text
     assert str(overflow_path) in sent[0]["body"]
 
-    # --- CLI parser check for `lens msg` and `lens inbox` ---
+    # --- CLI parser check for `lens-cmd msg` and `lens-cmd inbox` ---
     parser = lens_cli.parser()
     ns_msg = parser.parse_args(["msg", "builder_busy", "--priority", "normal", "--topic", "Sync", "-m", "Ping"])
     assert ns_msg.plugin == "msg" and ns_msg.to == "builder_busy" and ns_msg.priority == "normal" and ns_msg.topic == "Sync"
@@ -1047,7 +1047,7 @@ def test_migration_and_repair_handle_iso8601_and_numeric_timestamps(tmp_path: Pa
                 json.dumps(
                     {
                         "id": "item_iso_1",
-                        "ref": "T-901",
+                        "ref": "T-91",
                         "title": "Legacy row with ISO updated_at",
                         "status": "todo",
                         "priority": "medium",
@@ -1146,7 +1146,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
             "engineer",
             "Reminder (active build): T-1248",
             priority="normal",
-            idempotency_key="t1297-rem-1",
+            idempotency_key="reminder-key-1",
             gateway_url="http://127.0.0.1:14791",
         )
     )
@@ -1155,7 +1155,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
     assert len(notify_calls) == 1
     assert notify_calls[0]["agentId"] == "a_engineer_1"
     assert "source" not in notify_calls[0]
-    assert notify_calls[0]["idempotencyKey"] == "t1297-rem-1"
+    assert notify_calls[0]["idempotencyKey"] == "reminder-key-1"
     assert all(c not in ("nexus.dm", "nexus.dm_agent", "nexus.notify_agent") for c, _ in calls)
 
     # 2. Unresolvable recipient refuses instead of falling back to operator nexus.dm!
@@ -1167,7 +1167,7 @@ def test_board_delivery_uses_automation_notification_identity_never_operator_dm(
                 "ghost_agent",
                 "Reminder: T-9999",
                 priority="normal",
-                idempotency_key="t1297-rem-2",
+                idempotency_key="reminder-key-2",
             )
         )
     assert all(c not in ("nexus.dm", "nexus.dm_agent", "nexus.notify_agent") for c, _ in calls)
@@ -1424,6 +1424,295 @@ def test_inbox_digest_only_notifies_new_unread_items_not_every_15m(tmp_path: Pat
         runtime_facts=idle_lead, sender=fake_send, now_ms=t0 + 80 * 60_000
     )
     assert res3 == [] and sent == []
+
+
+def test_review_verdict_delivery_recipients_coalescing_and_withdraw(tmp_path: Path):
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import role_policies
+    from lens.stores import scaffold_cache as sc
+    from lens.stores.board_schema import ensure_board_schema
+
+    db_path = tmp_path / "ui-cache.sqlite3"
+    sc.UI_CACHE_DB_PATH = db_path
+    conn = sc._connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        now = time.time()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            ("proj_verdict", "Verdict Project", now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    role_policies.set_policy(
+        "proj_verdict",
+        {
+            "pm": "lead_pm",
+            "members": {
+                "lead_pm": {"roles": ["pm"]},
+                "ticket_owner": {"roles": ["builder"]},
+                "change_builder": {"roles": ["builder"]},
+                "reviewer_a": {"roles": ["reviewer"]},
+                "merger_a": {"roles": ["integrator"]},
+            },
+            "coalesceWindowSec": 5,
+        },
+    )
+
+    ticket = board_store.create_item(
+        title="Verify verdict routing",
+        item_type="ticket",
+        project_id="proj_verdict",
+        owner="ticket_owner",
+        actor="lead_pm",
+    )
+    rnd = board_store.start_review_round(
+        item_id=ticket["id"], reviewer_id="reviewer_a", pin="abc1234", actor="change_builder"
+    )
+    change_link = "lens://project/proj_verdict/change/repo1/branch/feat/example"
+
+    sent: list[dict[str, Any]] = []
+
+    def fake_send(recipient_id: str, body: str, *, priority: str, idempotency_key: str) -> str:
+        sent.append({"to": recipient_id, "body": body, "priority": priority, "key": idempotency_key})
+        return f"m_{len(sent)}"
+
+    t0 = 1_700_000_000_000
+    ev_hold_1 = board_store.record_review_verdict(
+        item_id=ticket["id"],
+        round_ref=rnd["roundRef"],
+        verdict="HOLD",
+        body="First missing guard",
+        actor="reviewer_a",
+        actor_name="Reviewer",
+        change_link=change_link,
+        change_builder_id="change_builder",
+        change_key="repo1:branch:feat/example",
+    )
+    ev_hold_2 = board_store.record_review_verdict(
+        item_id=ticket["id"],
+        round_ref=rnd["roundRef"],
+        verdict="HOLD",
+        body="Second missing guard",
+        actor="reviewer_a",
+        actor_name="Reviewer",
+        change_link=change_link,
+        change_builder_id="change_builder",
+        change_key="repo1:branch:feat/example",
+    )
+    # Two verdicts within one second coalesce into a single message per recipient even if
+    # flushed partway through the window.
+    board_hooks.process_event(ev_hold_1["event"], now_ms=t0)
+    board_hooks.process_event(ev_hold_2["event"], now_ms=t0 + 400)
+    board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 5_100)
+    assert sent == []
+    board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 5_500)
+
+    by_to = {m["to"]: m for m in sent}
+    assert set(by_to.keys()) == {"change_builder", "ticket_owner"}
+    assert len(sent) == 2
+    for msg in by_to.values():
+        assert msg["priority"] == "urgent"
+        assert "First missing guard" in msg["body"]
+        assert "Second missing guard" in msg["body"]
+        assert change_link in msg["body"]
+
+    # Withdrawing removes the verdict from activeReview and lastVerdict.
+    ev_wd = board_store.withdraw_review_verdict(
+        item_id=ticket["id"],
+        round_ref=rnd["roundRef"],
+        actor="reviewer_a",
+        change_key="repo1:branch:feat/example",
+    )
+    assert ev_wd["withdrawnCount"] == 1
+    loaded_after_wd = board_store.get_item(ticket["id"])
+    assert loaded_after_wd["activeReview"]["verdict"] is None
+    assert loaded_after_wd["activeReview"]["lastVerdict"] is None
+
+    # PASS goes to the builder and the PM until a merger is configured, then to the merger.
+    sent.clear()
+    ev_pass_pm = board_store.record_review_verdict(
+        item_id=ticket["id"],
+        round_ref=rnd["roundRef"],
+        verdict="PASS",
+        body="Verified clean",
+        actor="reviewer_a",
+        actor_name="Reviewer",
+        change_link=change_link,
+        change_builder_id="change_builder",
+        change_key="repo1:branch:feat/example",
+    )
+    board_hooks.process_event(ev_pass_pm["event"], now_ms=t0 + 20_000)
+    board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 26_000, route_non_urgent_to_inbox=False)
+    pm_targets = {m["to"] for m in sent}
+    assert pm_targets == {"change_builder", "ticket_owner", "lead_pm"}
+    assert all(change_link in m["body"] and "PASS" in m["body"] for m in sent)
+
+    # Configuring merger on the project routes PASS to merger instead of PM.
+    role_policies.set_policy(
+        "proj_verdict",
+        {
+            "pm": "lead_pm",
+            "merger": "merger_a",
+            "members": {
+                "lead_pm": {"roles": ["pm"]},
+                "ticket_owner": {"roles": ["builder"]},
+                "change_builder": {"roles": ["builder"]},
+                "reviewer_a": {"roles": ["reviewer"]},
+                "merger_a": {"roles": ["integrator"]},
+            },
+            "coalesceWindowSec": 5,
+        },
+    )
+    sent.clear()
+    ev_pass_merger = board_store.record_review_verdict(
+        item_id=ticket["id"],
+        round_ref=rnd["roundRef"],
+        verdict="PASS",
+        body="Ready to merge",
+        actor="reviewer_a",
+        actor_name="Reviewer",
+        change_link=change_link,
+        change_builder_id="change_builder",
+        change_key="repo1:branch:feat/example",
+    )
+    board_hooks.process_event(ev_pass_merger["event"], now_ms=t0 + 40_000)
+    board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 46_000, route_non_urgent_to_inbox=False)
+    merger_targets = {m["to"] for m in sent}
+    assert merger_targets == {"change_builder", "ticket_owner", "merger_a"}
+    assert "lead_pm" not in merger_targets
+
+    # Regression: withdrawing an unrelated change key must NEVER erase a ticket-only PASS
+    # (no changeKey) or another change's PASS by the same reviewer.
+    r_only = board_store.start_review_round(
+        item_id=ticket["id"], reviewer_id="reviewer_a", pin="def5678", actor="change_builder"
+    )
+    board_store.record_review_verdict(
+        item_id=ticket["id"],
+        round_ref=r_only["roundRef"],
+        verdict="PASS",
+        body="Ticket-only approval",
+        actor="reviewer_a",
+    )
+    wd_other = board_store.withdraw_review_verdict(
+        item_id=ticket["id"],
+        round_ref=r_only["roundRef"],
+        actor="reviewer_a",
+        change_key="repo1:branch:feat/unrelated",
+    )
+    assert wd_other["withdrawnCount"] == 0
+    still_passed = board_store.get_item(ticket["id"])
+    assert still_passed["activeReview"]["verdict"] == "PASS"
+
+    # Regression: two distinct durable agent IDs sharing the same display name MUST both get notices.
+    same_name_a = "a_s_" + "1" * 32
+    same_name_b = "a_s_" + "2" * 32
+    conn = sc._connect_ui_cache_db()
+    try:
+        now = time.time()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO project_runtime_links
+            (id, project_id, kind, target_id, role, metadata_json, created_at, updated_at)
+            VALUES (?, ?, 'nexus-agent', ?, 'builder', '{"name":"SharedName"}', ?, ?)
+            """,
+            ("lnk_same_a", "proj_verdict", same_name_a, now, now),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO project_runtime_links
+            (id, project_id, kind, target_id, role, metadata_json, created_at, updated_at)
+            VALUES (?, ?, 'nexus-agent', ?, 'builder', '{"name":"SharedName"}', ?, ?)
+            """,
+            ("lnk_same_b", "proj_verdict", same_name_b, now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    t_same = board_store.create_item(
+        title="Same display name recipients",
+        item_type="ticket",
+        project_id="proj_verdict",
+        owner=same_name_a,
+        actor="lead_pm",
+    )
+    r_same = board_store.start_review_round(
+        item_id=t_same["id"], reviewer_id="reviewer_a", pin="999aaaa", actor=same_name_b
+    )
+    ev_same = board_store.record_review_verdict(
+        item_id=t_same["id"],
+        round_ref=r_same["roundRef"],
+        verdict="HOLD",
+        body="Both distinct agents must hear this",
+        actor="reviewer_a",
+        change_builder_id=same_name_b,
+        change_link=change_link,
+        change_key="repo1:branch:feat/same-name",
+    )
+    sent.clear()
+    board_hooks.process_event(ev_same["event"], now_ms=t0 + 60_000)
+    board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 66_000)
+    assert {m["to"] for m in sent} == {same_name_a, same_name_b}
+
+    # Regression: an owner sharing the reviewer's display name (different durable ID)
+    # MUST still receive HOLD notices (self-exclusion compares durable IDs, not names).
+    ev_same_reviewer = board_store.record_review_verdict(
+        item_id=t_same["id"],
+        round_ref=r_same["roundRef"],
+        verdict="HOLD",
+        body="Distinct reviewer with same display name",
+        actor=same_name_b,
+        change_builder_id=same_name_a,
+        change_link=change_link,
+        change_key="repo1:branch:feat/same-name",
+    )
+    sent.clear()
+    board_hooks.process_event(ev_same_reviewer["event"], now_ms=t0 + 80_000)
+    board_hooks.flush_due_intents(sender=fake_send, now_ms=t0 + 86_000)
+    assert {m["to"] for m in sent} == {same_name_a}
+
+    # Regression: opening a review round while the ticket stays in_progress must NOT
+    # close the builder's active work slot.
+    t_slot = board_store.create_item(
+        title="Active slot ticket",
+        item_type="ticket",
+        project_id="proj_verdict",
+        owner="change_builder",
+        status="in_progress",
+        actor="lead_pm",
+    )
+    conn = sc._connect_ui_cache_db()
+    try:
+        now = time.time()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO board_active_windows
+            (id, agent_id, item_id, started_at_ms, ended_at_ms, end_reason, started_by, ended_by)
+            VALUES (?, ?, ?, ?, NULL, NULL, ?, NULL)
+            """,
+            ("win_slot_1", "change_builder", t_slot["id"], int(now * 1000), "lead_pm"),
+        )
+        board_store.start_review_round_conn(
+            conn,
+            item_id=t_slot["id"],
+            reviewer_id="reviewer_a",
+            actor="lead_pm",
+            status="in_progress",
+        )
+        ended = conn.execute(
+            "SELECT ended_at_ms FROM board_active_windows WHERE id = 'win_slot_1'"
+        ).fetchone()[0]
+        conn.commit()
+    finally:
+        conn.close()
+    assert ended is None
 
 
 

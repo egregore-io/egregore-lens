@@ -9,7 +9,7 @@ Layout::
 
     <run>/design-run.json                 current generation
     <run>/.design-run/generation-<n>.json every generation ever published
-    <run>/.design-run/lock                publish lock (fcntl)
+    <run>/.design-run/lock                publish lock
     <run>/revisions/<revision id>/...     immutable content of one revision
 
 Nothing here infers ancestry from file names. Publishing validates against
@@ -20,7 +20,6 @@ generation usable.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -31,6 +30,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from lens.platform_support import lock_file, unlock_file
 
 SCHEMA = "lens.design-run"
 VERSION = 1
@@ -331,13 +332,16 @@ def _locked(root: Path):
     state.mkdir(exist_ok=True)
     with (state / "lock").open("a+") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            lock_file(handle.fileno())
+        except (BlockingIOError, OSError):
             raise RunConflict("concurrent_write", "Another publish to this run is in progress. Reload the run and try again.") from None
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            try:
+                unlock_file(handle.fileno())
+            except OSError:
+                pass
 
 
 def _atomic_json(dest: Path, data: dict) -> None:
@@ -348,11 +352,12 @@ def _atomic_json(dest: Path, data: dict) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, dest)
-    fd = os.open(dest.parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    if os.name != "nt":
+        fd = os.open(dest.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def _stage_revision(root: Path, rid: str, source: Path) -> dict[str, str]:
@@ -646,11 +651,11 @@ def _broken_boards(root: Path, manifest: dict) -> dict[str, str]:
 
 
 def main(argv: list[str]) -> int:
-    """``lens mockups publish <run folder> <request.json> [--source-root DIR]`` and ``lens mockups check <run folder>``."""
+    """``lens-cmd mockups publish <run folder> <request.json> [--source-root DIR]`` and ``lens-cmd mockups check <run folder>``."""
     import argparse
     import sys
 
-    parser = argparse.ArgumentParser(prog="lens mockups", description="Publish and check design runs (C47 R).")
+    parser = argparse.ArgumentParser(prog="lens-cmd mockups", description="Publish and check design runs (C47 R).")
     verbs = parser.add_subparsers(dest="verb", required=True)
     pub = verbs.add_parser("publish", help="Create a run or append revisions atomically")
     pub.add_argument("run", type=Path)

@@ -28,6 +28,7 @@ export {
   registeredExtensionIsDisabled,
   setRegisteredExtensionDisabled,
   subscribeRegisteredExtensions,
+  syncDisabledExtensions,
   unregisterExtension,
 } from "./extensionHost";
 export {

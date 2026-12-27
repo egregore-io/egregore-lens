@@ -24,6 +24,15 @@ class Status(WireModel):
     agent_avatar_available: bool = Field(
         default=False, alias="agentAvatarAvailable", exclude_if=lambda value: not value
     )
+    #: Lists a program's models before an agent exists, and takes one at launch.
+    launch_model_available: bool = Field(
+        default=False, alias="launchModelAvailable", exclude_if=lambda value: not value
+    )
+    return_when_starting_available: bool = Field(
+        default=False,
+        alias="returnWhenStartingAvailable",
+        exclude_if=lambda value: not value,
+    )
     capabilities_version: int | None = Field(
         default=None, alias="capabilitiesVersion"
     )

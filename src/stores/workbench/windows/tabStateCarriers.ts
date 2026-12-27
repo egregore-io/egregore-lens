@@ -14,13 +14,18 @@
  */
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 
+export type TabStateImportOptions = {
+  /** True when the transferred tab landed on an already-existing surface in the destination window. */
+  merge?: boolean;
+};
+
 export type TabStateCarrier = {
   /** Stable id; the key of this carrier's part in a transfer. */
   readonly id: string;
   /** This tab's state as plain JSON, or undefined when there is none. */
   export(surface: SurfaceInstance): unknown;
   /** Take a part exported by the same carrier in another window. */
-  import(surface: SurfaceInstance, value: unknown): void;
+  import(surface: SurfaceInstance, value: unknown, options?: TabStateImportOptions): void;
   /** The tab has left this window: drop this window's copy. */
   release(surface: SurfaceInstance): void;
 };
@@ -32,7 +37,12 @@ const carriers = new Map<string, TabStateCarrier>();
 // here, bounded in time and size, and go to the carrier when it registers.
 const PENDING_TTL_MS = 60_000;
 const MAX_PENDING = 64;
-type PendingPart = { surface: SurfaceInstance; value: unknown; at: number };
+type PendingPart = {
+  surface: SurfaceInstance;
+  value: unknown;
+  options?: TabStateImportOptions;
+  at: number;
+};
 const pending = new Map<string, PendingPart[]>();
 
 function takePending(id: string): PendingPart[] {
@@ -47,7 +57,8 @@ export function registerTabStateCarrier(carrier: TabStateCarrier): () => void {
   carriers.set(carrier.id, carrier);
   for (const part of takePending(carrier.id)) {
     try {
-      carrier.import(part.surface, part.value);
+      if (part.options) carrier.import(part.surface, part.value, part.options);
+      else carrier.import(part.surface, part.value);
     } catch {
       // An unreadable part is dropped; the tab itself has arrived.
     }
@@ -82,17 +93,24 @@ export function exportTabState(surface: SurfaceInstance): Record<string, unknown
 }
 
 /** Give each carrier its own part of an arriving tab's state. */
-export function importTabState(surface: SurfaceInstance, state: Record<string, unknown> | undefined): void {
+export function importTabState(
+  surface: SurfaceInstance,
+  state: Record<string, unknown> | undefined,
+  options?: TabStateImportOptions,
+): void {
   if (!state) return;
   for (const [id, value] of Object.entries(state)) {
     const carrier = carriers.get(id);
     if (!carrier) {
       const parts = pending.get(id) ?? [];
-      if (parts.length < MAX_PENDING) pending.set(id, [...parts, { surface, value, at: Date.now() }]);
+      if (parts.length < MAX_PENDING) {
+        pending.set(id, [...parts, { surface, value, options, at: Date.now() }]);
+      }
       continue;
     }
     try {
-      carrier.import(surface, value);
+      if (options) carrier.import(surface, value, options);
+      else carrier.import(surface, value);
     } catch {
       // An unreadable part is dropped; the tab itself has arrived.
     }

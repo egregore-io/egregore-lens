@@ -39,7 +39,7 @@ const decision = { kind: "decision", decisionId: "real-decision", alias: "D-9", 
 let pages: CommentThreadPageView[];
 const listeners = new Set<(change: CommentsChange) => void>();
 const api = {
-  subjectKey: (s: CommentSubjectInput) => s.kind === "task" ? s.taskId : s.kind === "decision" ? s.decisionId : s.path,
+  subjectKey: (s: CommentSubjectInput) => s.kind === "task" ? s.taskId : s.kind === "decision" ? s.decisionId : s.kind === "element" ? s.elementId : s.path,
   listTaskSummaries: vi.fn(), listDecisionSummaries: vi.fn(), listThreads: vi.fn(), openThread: vi.fn(),
   appendComment: vi.fn(), listRecipients: vi.fn(), subscribe: (listener: (change: CommentsChange) => void) => {
     listeners.add(listener);
@@ -60,7 +60,15 @@ beforeEach(() => {
   ports.current = api as unknown as CommentsPort;
 });
 afterEach(cleanup);
-it.each([subject, decision])("sends a compact $kind discussion to its owner and current mentions", async s => {
+it.each([
+  [subject, { kind: "task", taskId: "real-task" }], [decision, { kind: "decision", decisionId: "real-decision" }],
+])("watches its own subject for the count: %o", (s, watched) => {
+  const subscribe = vi.spyOn(api, "subscribe");
+  peek(s);
+  expect(subscribe).toHaveBeenCalledWith(expect.any(Function), watched);
+  subscribe.mockRestore();
+});
+it.each([subject, decision])("uses the $kind recipient rule for a leading mention", async s => {
   const owner = linkedAgent("owner", "ray", "a_ray", "p-5");
   const { send } = nexusSend({ bot: "Busy" });
   const receipts = addressingPort();
@@ -91,18 +99,19 @@ it.each([subject, decision])("sends a compact $kind discussion to its owner and 
   fireEvent.keyDown(input, { key: "Enter" });
   expect((input as HTMLInputElement).value).toBe("@bot ");
   fireEvent.change(input, { target: { value: "@bot check" } });
-  expect(input.parentElement!.querySelectorAll(".lens-comments-mention-chip")).toHaveLength(2);
+  const includesOwner = s.kind === "decision";
+  expect(input.parentElement!.querySelectorAll(".lens-comments-mention-chip")).toHaveLength(includesOwner ? 2 : 1);
   vi.mocked(useProjectCommentDelivery).mockReturnValue(kitDelivery([owner], {
     owner, send, rosterTargets: [rosterAgent("a_new_bot", "bot")],
   }));
   view.rerender(panel());
-  fireEvent.click(screen.getByRole("button", { name: "Send to ray, bot" }));
+  fireEvent.click(screen.getByRole("button", { name: includesOwner ? "Send to ray, bot" : "Send to bot" }));
   expect(await screen.findByText(/Not sent to @bot: Busy/)).toBeTruthy();
-  expect(screen.getByText(/Sent to @ray/)).toBeTruthy();
-  expect(api.appendComment).toHaveBeenCalledWith(s.kind === "task" ? "t-a" : "new", "@ray @bot check");
-  expect(send.mock.calls.map(([target]) => target.label)).toEqual(["ray", "bot"]);
-  expect(send.mock.calls[1]![0].direct?.agentId).toBe("a_new_bot");
-  expect(receipts.recordReceipt).toHaveBeenCalledTimes(2);
+  expect(Boolean(screen.queryByText(/Sent to @ray/))).toBe(includesOwner);
+  expect(api.appendComment).toHaveBeenCalledWith(s.kind === "task" ? "t-a" : "new", includesOwner ? "@ray @bot check" : "@bot check");
+  expect(send.mock.calls.map(([target]) => target.label)).toEqual(includesOwner ? ["ray", "bot"] : ["bot"]);
+  expect(send.mock.calls.at(-1)![0].direct?.agentId).toBe("a_new_bot");
+  expect(receipts.recordReceipt).toHaveBeenCalledTimes(includesOwner ? 2 : 1);
 });
 it("lazily reads the two newest entries and posts once to the displayed thread", async () => {
   let finish!: (value: CommentEntryView) => void;
@@ -116,8 +125,8 @@ it("lazily reads the two newest entries and posts once to the displayed thread",
   expect(screen.queryByText("Line 1")).toBeNull();
   expect(screen.getByText("Line 2")).toBeTruthy();
   fireEvent.change(input, { target: { value: "Check this?" } });
-  const form = input.closest("form")!;
-  fireEvent.submit(form); fireEvent.submit(form);
+  const press = () => fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  press(); press();
   expect(api.appendComment).toHaveBeenCalledTimes(1);
   expect(api.appendComment).toHaveBeenCalledWith("t-a", "Check this?");
   const saved = { ...entry(4), body: "Check this?" };
@@ -138,7 +147,7 @@ it("queries the exact decision and creates its first thread only on Post", async
   const input = await screen.findByRole("textbox", { name: "Reply or ask on D-9" });
   expect(api.openThread).not.toHaveBeenCalled();
   fireEvent.change(input, { target: { value: "My note" } });
-  fireEvent.submit(input.closest("form")!);
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(api.appendComment).toHaveBeenCalledWith("new", "My note"));
   expect(api.openThread.mock.calls[0][0]).toEqual(decision);
 });
@@ -155,7 +164,7 @@ it("requires a thread choice for multiple discussions and cannot post on a close
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "Preserve me" } });
   api.appendComment.mockRejectedValueOnce(new Error("offline"));
-  fireEvent.submit(input.closest("form")!);
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect((input as HTMLInputElement).value).toBe("Preserve me");
   expect(api.appendComment).toHaveBeenCalledWith("open", "Preserve me");
@@ -172,11 +181,11 @@ it("keeps a failed first post on the thread that already opened", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Discussion, 0 comments" }));
   const input = await screen.findByRole("textbox") as HTMLInputElement;
   fireEvent.change(input, { target: { value: "Try again" } });
-  fireEvent.submit(input.closest("form")!);
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
   await screen.findByRole("alert");
   expect(input.value).toBe("Try again");
   api.appendComment.mockResolvedValueOnce({ ...entry(1, "created"), body: "Try again" });
-  fireEvent.submit(input.closest("form")!);
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(api.appendComment).toHaveBeenCalledTimes(2));
   expect(api.openThread).toHaveBeenCalledTimes(1);
   expect(api.appendComment.mock.calls[1]).toEqual(["created", "Try again"]);
@@ -244,7 +253,7 @@ it("preserves an unaddressed draft until the writer chooses the newly opened thr
   fireEvent.change(screen.getByRole("combobox"), {target: {value: "new-from-peer"}});
   const editor = screen.getByRole("textbox") as HTMLInputElement;
   expect(editor.value).toBe("Ready for review?");
-  fireEvent.submit(editor.closest("form")!);
+  fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(api.appendComment).toHaveBeenCalledWith("new-from-peer", "Ready for review?"));
 });
 
@@ -289,10 +298,11 @@ it("keeps the retry draft when Escape collapses a reply still awaiting its recei
   fireEvent.click(discuss);
   const field = await screen.findByRole("textbox");
   fireEvent.change(field, {target:{value:"Already submitted"}});
-  fireEvent.submit(field.closest("form")!);
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
   fireEvent.keyDown(field, {key:"Escape"});
   fireEvent.click(discuss);
-  expect((await screen.findByRole<HTMLInputElement>("textbox")).readOnly).toBe(true);
+  fireEvent.change(await screen.findByRole("textbox"), {target:{value:"Something else"}});
+  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Already submitted");
   await act(async () => reject(new Error("offline")));
   expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Already submitted");
   expect(api.appendComment).toHaveBeenCalledTimes(1);

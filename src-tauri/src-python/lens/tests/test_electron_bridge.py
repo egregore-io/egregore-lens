@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,6 +13,12 @@ from lens import electron_bridge
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def test_launch_deadline_outlasts_http_without_extending_other_commands():
+    scheduler = electron_bridge.InvokeScheduler(electron_bridge.ElectronAppHandle(), timeout_seconds=30)
+    assert scheduler._deadline_seconds({"command": "nexus.agent_launch"}) == 105
+    assert scheduler._deadline_seconds({"command": "nexus.members"}) == 30
 
 
 def test_cancel_read_reclaims_queued_and_running_slots_without_cancelling_writes(monkeypatch) -> None:
@@ -483,3 +492,36 @@ def test_invoke_error_carries_a_code_only_from_the_exception_type(monkeypatch) -
     assert ordinary["id"] == 8
     assert ordinary["ok"] is False
     assert "code" not in ordinary
+
+
+def test_a_line_that_is_not_json_is_logged_by_length_only(monkeypatch) -> None:
+    lines = iter(['{"apiKey": "sk-not-a-real-key"', ""])
+    logged: list[str] = []
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(readline=lambda *_: next(lines)))
+    monkeypatch.setattr(electron_bridge.logger, "error", lambda text, *args, **_: logged.append(text % args))
+    monkeypatch.setattr(electron_bridge.logger, "exception", lambda text, *args, **_: logged.append(text % args))
+    _run(electron_bridge.read_stdin(electron_bridge.ElectronAppHandle()))
+    assert logged == ["Bad bridge message (30 characters)"]
+
+
+def test_closing_saves_before_it_waits_for_the_board() -> None:
+    """The real process, asked by the end of its input. The board may take longer than Electron waits."""
+    code = """
+import runpy, sys, time
+from types import SimpleNamespace
+from lens.domains.board import scheduler
+from lens.plugin import host
+
+def slow():
+    print("board began", file=sys.stderr, flush=True); time.sleep(2); print("board ended", file=sys.stderr, flush=True)
+async def save():
+    import asyncio
+    await asyncio.sleep(0.2); print("saved", file=sys.stderr, flush=True)
+scheduler.stop_board_scheduler = slow
+host._SHUTDOWNS.append((SimpleNamespace(plugin_id="one"), save))
+runpy.run_module("lens.electron_bridge", run_name="__main__")
+"""
+    ended = subprocess.run([sys.executable, "-c", code], input="", capture_output=True, text=True, timeout=60)
+    assert ended.returncode == 0, ended.stderr[-2000:]
+    steps = [line for line in ended.stderr.splitlines() if line in ("board began", "board ended", "saved")]
+    assert steps == ["board began", "saved", "board ended"]

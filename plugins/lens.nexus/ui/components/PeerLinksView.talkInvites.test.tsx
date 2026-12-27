@@ -207,12 +207,12 @@ describe("Talk invites from Lens", () => {
     expect(document.body.textContent).not.toContain("Use a pairing token");
 
     fireEvent.change(screen.getByLabelText("Reachable Gateway URL (optional)"), {
-      target: { value: "http://100.64.0.10:4100" },
+      target: { value: "http://192.0.2.10:4100" },
     });
     fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code").textContent).toBe("nxinvite_with_url"));
     expect(invoke.mock.calls.filter(([verb]) => verb === "link_invite_create").at(-1)?.[1])
-      .toMatchObject({ mode: "talk", publicUrl: "http://100.64.0.10:4100" });
+      .toMatchObject({ mode: "talk", publicUrl: "http://192.0.2.10:4100" });
   });
 
   it("keeps honest manual instructions for a token-only My machine invite", async () => {

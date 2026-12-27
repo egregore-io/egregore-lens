@@ -21,6 +21,7 @@ import { useSessionStore } from "@/stores/session/sessions";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { localShellsAvailable } from "@/ui/terminal/localShell";
 import { isShellTabOpen, openMainShellTab } from "@/ui/terminal/shellTabs";
 import { openChatOperatorShell, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
@@ -55,7 +56,7 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
     <div className="lens-header-pill-group lens-header-builtins-group">
       {!sideOpen && <HeaderNotesPopover />}
 
-      <IconButton
+      {localShellsAvailable() && <IconButton
         type="button"
         title={shellWaiting
           ? LOCAL_SHELL_CWD_PENDING_REASON
@@ -70,7 +71,7 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
         className="lens-header-button"
       >
         <SquareTerminal className="lens-shell-glyph-sm" />
-      </IconButton>
+      </IconButton>}
 
       <HeaderTasksPopover />
     </div>

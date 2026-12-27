@@ -1,0 +1,205 @@
+name: release-electron
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_linux:
+        description: Build Linux x64 AppImage
+        required: false
+        default: true
+        type: boolean
+      build_windows:
+        description: Build Windows x64 portable zip
+        required: false
+        default: true
+        type: boolean
+      nexus_runtime_url_linux:
+        description: URL to a pre-staged Linux Nexus runtime tar.gz archive (required when build_linux=true and no local runtime is present)
+        required: false
+        default: ""
+        type: string
+      nexus_runtime_sha256_linux:
+        description: Expected lowercase hex SHA-256 checksum for nexus_runtime_url_linux
+        required: false
+        default: ""
+        type: string
+      nexus_runtime_url_win32:
+        description: URL to a pre-staged Windows Nexus runtime zip archive (required when build_windows=true and no local runtime is present)
+        required: false
+        default: ""
+        type: string
+      nexus_runtime_sha256_win32:
+        description: Expected lowercase hex SHA-256 checksum for nexus_runtime_url_win32
+        required: false
+        default: ""
+        type: string
+      lens_subdir:
+        description: Optional subdirectory containing the Lens checkout when running from a combined workspace repo (leave empty for repo root)
+        required: false
+        default: "."
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Linux x64 AppImage
+    if: ${{ inputs.build_linux }}
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.lens_subdir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ inputs.lens_subdir }}/package-lock.json
+      - name: Verify sibling Python workspace dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dep in ../pactree-py; do
+            if [ ! -d "$dep" ]; then
+              echo "ERROR: Missing required sibling Python workspace dependency '$dep' (referenced by src-tauri/pyproject.toml)." >&2
+              echo "Stage pactree-py alongside the Lens directory (or dispatch from the combined release-build workspace)." >&2
+              exit 1
+            fi
+          done
+      - name: Install system build tools (squashfs-tools, uv)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Check chat paging, stalled reads, bursts and tab handoff
+        run: npm run test:history-gate
+      - name: Stage and verify pinned Linux Nexus runtime
+        shell: bash
+        env:
+          NEXUS_URL: ${{ inputs.nexus_runtime_url_linux }}
+          NEXUS_SHA256: ${{ inputs.nexus_runtime_sha256_linux }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NEXUS_URL" ]; then
+            if [[ ! "$NEXUS_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "ERROR: nexus_runtime_sha256_linux (64-hex SHA-256) is required whenever nexus_runtime_url_linux is set." >&2
+              exit 1
+            fi
+            mkdir -p "$RUNNER_TEMP/nexus-runtime"
+            curl -fsSL "$NEXUS_URL" -o "$RUNNER_TEMP/nexus.tar.gz"
+            echo "${NEXUS_SHA256,,}  $RUNNER_TEMP/nexus.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/nexus.tar.gz" -C "$RUNNER_TEMP/nexus-runtime"
+            echo "LENS_BUNDLE_NEXUS_DIR=$RUNNER_TEMP/nexus-runtime" >> "$GITHUB_ENV"
+          elif [ ! -x "../egregore-nexus/dist-runtime/bin/nexus" ]; then
+            echo "ERROR: Clean runner requires nexus_runtime_url_linux + nexus_runtime_sha256_linux (no local ../egregore-nexus/dist-runtime/bin/nexus found)." >&2
+            exit 1
+          fi
+      - name: Build Electron AppImage
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          npm run electron:appimage
+          cd dist-electron
+          sha256sum Egregore_Lens-*.AppImage > SHA256SUMS-linux-x64.txt
+          cat SHA256SUMS-linux-x64.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: egregore-lens-linux-x64
+          path: |
+            ${{ inputs.lens_subdir }}/dist-electron/Egregore_Lens-*.AppImage
+            ${{ inputs.lens_subdir }}/dist-electron/SHA256SUMS-linux-x64.txt
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows x64 Portable Zip
+    if: ${{ inputs.build_windows }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.lens_subdir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ inputs.lens_subdir }}/package-lock.json
+      - name: Verify sibling Python workspace dependencies
+        shell: pwsh
+        run: |
+          foreach ($dep in @("..\pactree-py")) {
+            if (-not (Test-Path -Path $dep -PathType Container)) {
+              Write-Error "Missing required sibling Python workspace dependency '$dep' (referenced by src-tauri/pyproject.toml). Stage pactree-py alongside the Lens directory."
+              exit 1
+            }
+          }
+      - name: Install uv
+        shell: pwsh
+        run: |
+          irm https://astral.sh/uv/install.ps1 | iex
+          "$env:USERPROFILE\.local\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Check chat paging, stalled reads, bursts and tab handoff
+        run: npm run test:history-gate
+      - name: Stage and verify pinned Windows Nexus runtime
+        shell: pwsh
+        env:
+          NEXUS_URL: ${{ inputs.nexus_runtime_url_win32 }}
+          NEXUS_SHA256: ${{ inputs.nexus_runtime_sha256_win32 }}
+        run: |
+          if ($env:NEXUS_URL) {
+            if ($env:NEXUS_SHA256 -notmatch '^[0-9a-fA-F]{64}$') {
+              Write-Error "nexus_runtime_sha256_win32 (64-hex SHA-256) is required whenever nexus_runtime_url_win32 is set."
+              exit 1
+            }
+            $stage = Join-Path $env:RUNNER_TEMP "nexus-runtime"
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            $archive = Join-Path $env:RUNNER_TEMP "nexus-win32.zip"
+            Invoke-WebRequest -Uri $env:NEXUS_URL -OutFile $archive
+            $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $env:NEXUS_SHA256.ToLowerInvariant()) {
+              Write-Error "SHA-256 mismatch for Windows Nexus runtime archive: expected $($env:NEXUS_SHA256.ToLowerInvariant()), got $actual"
+              exit 1
+            }
+            Expand-Archive -Path $archive -DestinationPath $stage -Force
+            "LENS_BUNDLE_NEXUS_DIR=$stage" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } elseif (-not (Test-Path -Path "..\egregore-nexus\dist-runtime\bin\nexus.exe" -PathType Leaf)) {
+            Write-Error "Clean runner requires nexus_runtime_url_win32 + nexus_runtime_sha256_win32 (no local ..\egregore-nexus\dist-runtime\bin\nexus.exe found)."
+            exit 1
+          }
+      - name: Build Electron Windows portable zip
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npm run electron:win32
+      - name: Smoke-test bundled Windows Python bridge imports
+        shell: pwsh
+        run: |
+          $bundleRoot = Resolve-Path "dist-electron\egregore-lens-electron-prealpha-win32-x64"
+          $py = Join-Path $bundleRoot "resources\python\python.exe"
+          $srcPy = Join-Path $bundleRoot "resources\app\src-tauri\src-python"
+          $nexusPlugin = Join-Path $bundleRoot "resources\app\plugins\lens.nexus"
+          $env:PYTHONNOUSERSITE = "1"
+          $env:PYTHONPATH = "$srcPy;$nexusPlugin"
+          $env:EXPECTED_BUNDLE_ROOT = $bundleRoot.Path
+          & $py -c "import os, pathlib, lens.electron_bridge as eb, lens.plugin.data.engine, lens.runtime.app; root = pathlib.Path(os.environ['EXPECTED_BUNDLE_ROOT']).resolve(); f = pathlib.Path(eb.__file__).resolve(); assert root in f.parents, f'not in bundle: {f}'; print('windows-bridge-imports-ok', f)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nodeExe = Join-Path $bundleRoot "resources\nexus\node-runtime\node.exe"
+          if (-not (Test-Path -Path $nodeExe -PathType Leaf)) {
+            Write-Error "Missing bundled native node.exe at $nodeExe"
+            exit 1
+          }
+          & $nodeExe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: egregore-lens-win32-x64
+          path: |
+            ${{ inputs.lens_subdir }}/dist-electron/Egregore_Lens-*.zip
+            ${{ inputs.lens_subdir }}/dist-electron/Egregore_Lens-*.zip.sha256
+          if-no-files-found: error

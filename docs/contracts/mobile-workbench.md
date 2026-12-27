@@ -1,5 +1,4 @@
-# Mobile workbench (T-1300)
-
+# Mobile workbench
 Block replies use the existing bound chat quote draft. Only source-proved agent
 paragraphs, headings and list items offer replies. Phone editing sits in flow below the
 block. Done and Back collapse it without sending. First nonblank edits determine
@@ -39,8 +38,7 @@ The entry document owns the opening status and explicit reload link until
 React mounts and the main stylesheet loads. HTTP caching is private and limited to fingerprinted assets.
 Never cache the entry, errors or raw socket traffic.
 
-### Phone read projections (T-1304)
-
+### Phone read projections
 The desktop owns the model registry. Phones hydrate `nexus.model_registry`
 from the authenticated replica and refresh on `lens.nexus/models` invalidations
 and lane recovery. This is silent: no sync control, prompt or toast. Replicas
@@ -180,10 +178,24 @@ expiring question, then the oldest remaining request. The border sweeps once
 on appearance unless reduced motion is enabled.
 Desktop retains the corner pill.
 
+System requests show a shield and System in both layouts. An explicit
+`metadata.requesterKind` wins. Only when absent, the legacy producers
+`nexus-daemon`, `nexus-accounts` and the `nexus-accounts-probe` source count
+as system. The sign-in subject names the account label and harness. Never
+substitute a system requester for the session owner.
+
+The only internal sign-in destination is
+`lens://settings/accounts?action=sign_in&harness=<harness>&accountId=<id>`
+in that exact order. Accept agy, claude, codex, opencode or hermes and an
+`acc_` prefixed uppercase ULID. Open Accounts inside Lens and match the
+current account and harness before presenting sign-in. A remote phone
+shows the existing desktop-only guidance. Opening the card never starts
+login. HTTP(S) destinations keep their browser path.
+
 The phone header shows the active chat identity once. Transcript, banners
 and composer occupy separate rows so typing and resizing never cover the
 last message. The single phone composer pill shows +, text, an optional
-[draft edit action](chat-pane-binding.md#draft-edit-actions-t-1311) and round Send.
+[draft edit action](chat-pane-binding.md#draft-edit-actions) and round Send.
 The visible agent title opens a single Agent sheet, also reachable by
 holding the exact live roster row. Auto-accept reflects broker policy;
 the conversation supplies model, effort and terminal via its own title slot.
@@ -217,7 +229,7 @@ appears as a page in its own right, except for file and web redirects. Returning
 to chat hides that page without closing it or retiring its drafts. Opening
 an agent shows only the conversation; its Brief opens on explicit request.
 
-Phone Files buttons reveal the [T-1019 Files pane](surface-frame.md) full
+Phone Files buttons reveal the [ Files pane](surface-frame.md) full
 screen, preserving the selected sub-tab and draft. A file link or chip in
 chat opens the same Files pane on that file in a drawer from the right.
 Browser links use the same right drawer with an isolated HTTPS preview and
@@ -233,7 +245,7 @@ Close or a tap outside returns to the undisturbed chat.
 Dismissal never closes the pane or its drafts. On the full page the row is Up, All files,
 then one tab per open file. All files owns the tree on phones (no side
 split); Read | Edit stays inside the selected file, never a separate screen.
-T-1271: tapping a tree row opens its file at full width in that same pane.
+tapping a tree row opens its file at full width in that same pane.
 C47 mock-ups instead open their own Mock-ups drawer.
 The tree and the editor occupy consecutive visits, even when Files first
 appears with a file selected. Switching file tabs updates the editor visit.
@@ -284,8 +296,7 @@ draft and Save stay within the visible phone pane above the keyboard.
 In Edit, opening the keyboard reveals the focused caret without changing
 the editor selection. A touch on a preview action survives focus changes.
 
-### Android client (T-1302)
-
+### Android client
 Phone dictation defaults to the phone service. Voice settings may opt this origin
 into High quality (Whisper). The APK offers a top-frame-only `lensSpeech` message
 port at the selected node's Lens page. Match start/stop/cancel and partial/final
@@ -321,8 +332,7 @@ offers a cancelable `lens:android-back` event to the phone trail; outside
 the workbench Android may background the task. It never walks login history.
 Android consumes the system, cutout and IME insets outside the WebView.
 
-### Phone agent switcher (T-1817)
-
+### Phone agent switcher
 Order the human operator’s conversations by the latest DM in either direction
 on the selected Gateway. The first five contacted peers lead. Uncontacted
 agents follow contacted agents alphabetically. Service identities are omitted.
@@ -379,3 +389,24 @@ Activating the Nexus chat and rail must not require downloading the dashboard,
 settings, thread archive or auxiliary panes. Register their surface bindings
 during activation and load their components on first render. Keep the loading
 status local to the requested surface so other panes remain usable.
+
+### Phone discussions
+
+The Gateway forwards each frame only while the same owner passkey session,
+device and key epoch remain valid. Only that private socket receives the
+phone discussion binding. An invited device has no binding. No role,
+author or operator credential from a frame grants access.
+
+After the initial pong, before importing the runtime, ask
+`comments.capabilities` once per connection. With the marker off the
+former runtime stays in use. With it on, `comments.discussion` dispatches
+the same named commands as desktop. No Python fallback on failure.
+On Nexus 0.3.1 the host resolves the one active owner through
+`discussionAuthor` and checks the same owner on every call. An admin
+without the owner role is insufficient.  replaces that lookup.
+
+The phone shares one `lens:phone-discussions` subscription on its existing
+socket. Notices carry no text. Invalidate readers on reconnect, release the
+subscription on disconnect and never replay a write on socket recovery.
+A changed owner or storage mode requires a new runtime. For failed sends,
+keep the draft in memory and follow the [comment retry contract](comment-threads.md#manual-comment-retry).

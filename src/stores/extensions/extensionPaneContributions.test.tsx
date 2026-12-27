@@ -124,6 +124,7 @@ describe("extension pane contributions", () => {
         "cardinality",
         "companionOf",
         "description",
+        "headerInPage",
         "headerInset",
         "id",
         "instanceState",

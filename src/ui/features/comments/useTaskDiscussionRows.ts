@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { rereads } from "@/lib/rereads";
 import type {
   CommentsPort,
   DecisionDiscussionSummary,
@@ -20,6 +21,8 @@ export function useTaskDiscussionRows<Row extends { taskId: string }>(
   read: ((ids: readonly string[]) => Promise<Row[]>) | undefined,
   /** Bumped by a Retry: a new owner, so everything is read again. */
   attempt = 0,
+  /** What the ids name. */
+  kind: "task" | "decision" = "task",
 ): DiscussionRows<Row> {
   // Reordering or renaming tasks leaves the read valid.
   const idsKey = useMemo(() => JSON.stringify([...new Set(tasks.map(({ id }) => id))].sort()), [tasks]);
@@ -64,7 +67,7 @@ export function useTaskDiscussionRows<Row extends { taskId: string }>(
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = port.subscribe(({ subjectKind, subjectKey, change }) => {
-        if (!active || (subjectKind && subjectKind !== "task") || (subjectKey && !keys.has(subjectKey))) return;
+        if (!active || (subjectKind && subjectKind !== kind) || (subjectKey && !keys.has(subjectKey))) return;
         // Delivery receipts and recipient changes do not alter the last speaker or the count.
         if (change === "receipt" || change === "addressed" || change === "recipient_added" || change === "recipient_removed") return;
         void refresh(subjectKey ? [subjectKey] : ids);
@@ -81,7 +84,7 @@ export function useTaskDiscussionRows<Row extends { taskId: string }>(
         // A disconnected subscription must not interrupt navigation.
       }
     };
-  }, [owner]);
+  }, [owner, kind]);
 
   if (!scope || !read || !port) return unavailable;
   if (!owner.ids.length) return empty;
@@ -144,19 +147,21 @@ export function useProjectDecisionDiscussions(projectId: string | null): Project
         if (active && sequence === latest) setPage({ owner, rows: null, more: false, failed: true });
       }
     };
+    const reading = rereads(refresh);
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = current.subscribe(({ subjectKind, change }) => {
         if (!active || (subjectKind && subjectKind !== "decision")) return;
         if (change === "receipt" || change === "addressed" || change === "recipient_added" || change === "recipient_removed") return;
-        void refresh();
+        reading.again();
       });
     } catch {
       // A disconnected event stream can still have a readable snapshot.
     }
-    void refresh();
+    reading.again();
     return () => {
       active = false;
+      reading.end();
       try {
         unsubscribe?.();
       } catch {
@@ -205,7 +210,7 @@ export function useProjectSurfaceThreads(projectId: string | null) {
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = current.subscribe(({ subjectKind, change }) => {
-        if (!live || (subjectKind && !["file", "file_range", "file_mark"].includes(subjectKind))) return;
+        if (!live || (subjectKind && !["file", "file_range", "file_mark", "element"].includes(subjectKind))) return;
         if (change && ["receipt", "addressed", "recipient_added", "recipient_removed"].includes(change)) return;
         void refresh();
       });

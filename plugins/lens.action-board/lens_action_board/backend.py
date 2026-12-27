@@ -1,6 +1,6 @@
 """Action Board MCP plugin backend.
 
-Binds the 9 manifest-declared Action Board tools to Lens's real Action Board
+Binds the manifest-declared Action Board tools to Lens's real Action Board
 SQLite stores (``action_items``, ``action_item_updates``,
 ``action_item_associations``, ``comment_threads`` / ``comment_entries``),
 resolving exact per-project resource scopes and execution fences for resource
@@ -19,7 +19,7 @@ from typing import Any
 
 from lens.domains.comments.availability import require_available as require_comments_available
 from lens.domains.comments.threads import comment_threads_list_impl
-from lens.domains.projects import board_lane
+from lens.domains.projects import board_lane, ticket_rules
 from lens.domains.projects.action_board_rules import multiline_text, single_line_text
 from lens.domains.projects.action_column_rules import ColumnsCache, item_scope, read_scope_columns
 from lens.domains.projects.action_item_associations import (
@@ -70,6 +70,7 @@ from lens.schemas import (
 )
 from lens.stores import comment_lifecycle as lifecycle
 from lens.stores.comment_replies import append_agent_reply
+from lens.stores.comments_moved import discussions_moved, read_in_nexus, refuse_moved
 
 MCP_COMMENT_PROVIDER_ID = "lens.plugin-mcp"
 _TICKET_REF_RE = re.compile(r"^T-([1-9][0-9]*)$")
@@ -111,21 +112,41 @@ def _scope_seg(project_id: str | None) -> str:
     return val if val else "_"
 
 
-def _effective_create_project_id(arguments: dict[str, Any], caller: PluginToolCaller) -> str:
-    """Resolve the single effective project id for create_item.
+def _ticket(arguments: dict[str, Any]) -> bool:
+    return arguments.get("workShape") != "general"
 
-    Defaults to the authenticated caller's bound project when ``projectId`` is
-    omitted; refuses unscoped creation when neither supplies a project.
-    """
-    raw = arguments.get("projectId")
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    caller_proj = (caller.project_id or "").strip()
-    if caller_proj:
-        return caller_proj
-    raise ToolInvalidInputError(
-        "create_item requires projectId when the caller has no bound project"
-    )
+
+def _check_shape(arguments: dict[str, Any], *keys: str) -> None:
+    for key in keys:
+        if not arguments.get(key):
+            continue
+        item_id, _, _ = _require_ticket_row(arguments[key])
+        with _read_connection() as conn:
+            row = conn.execute("SELECT item_json FROM action_items WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            raise PluginToolError(-32001, "not_found", "action item no longer exists")
+        try:
+            ticket_rules.require_shape(json.loads(row[0]), ticket=_ticket(arguments))
+        except ValueError as exc:
+            raise ToolInvalidInputError(str(exc)) from exc
+
+
+def _effective_create_project_id(arguments: dict[str, Any], caller: PluginToolCaller) -> str:
+    """Resolve parent and canonical project before authorization and fence them on write."""
+    parent = arguments.get("parentId")
+    _check_shape(arguments, "parentId")
+    inherited = _require_ticket_row(parent)[1] if parent else None
+    requested = arguments.get("projectId", inherited if parent else caller.project_id) or ""
+    if not _ticket(arguments) and not requested and not inherited:
+        return ""
+    try:
+        with _read_connection() as conn:
+            project_id, _ = ticket_rules.named_project(conn, requested)
+    except ValueError as exc:
+        raise ToolInvalidInputError(f"projectId: {exc}") from exc
+    if inherited is not None and project_id != inherited:
+        raise ToolInvalidInputError("Subtasks inherit the parent project")
+    return project_id
 
 
 def _create_scope_resolver(
@@ -241,6 +262,7 @@ def _bind_existing_ticket_fence(
     Refuses if the caller's optional ``expectedProjectId`` disagrees with the
     server-captured project, or if the ticket no longer exists.
     """
+    _check_shape(arguments, "itemId", "parentId", "targetItemId")
     fence = current_authorization_fence()
     fence_item_id = fence.get("itemId")
     if isinstance(fence_item_id, str) and fence_item_id:
@@ -272,6 +294,7 @@ async def _list_items(
     _caller: PluginToolCaller,
     app_handle: Any,
 ) -> dict[str, Any]:
+    _check_shape(arguments, "parentId")
     listed = await action_items_list_impl(app_handle)
     project_id = arguments.get("projectId")
     status = arguments.get("status")
@@ -289,6 +312,8 @@ async def _list_items(
         resolved_parent = parent_row[0] if parent_row is not None else parent_id.strip()
 
     def _passes_filters(item: ActionItem, columns: ColumnsCache) -> bool:
+        if (item.metadata.get("workShape") == "general") == _ticket(arguments):
+            return False
         if project_id is not None and item.egregoreProjectId != project_id:
             return False
         if status is not None and item.status != status:
@@ -369,6 +394,7 @@ async def _get_item(
     _caller: PluginToolCaller,
     app_handle: Any,
 ) -> dict[str, Any]:
+    _check_shape(arguments, "itemId")
     item_id, _project_id, _ref_number = _require_ticket_row(arguments["itemId"])
     listed = await action_items_list_impl(app_handle)
     found = next((i for i in listed.items if i.id == item_id), None)
@@ -381,20 +407,24 @@ async def _get_item(
     assoc_res = await action_item_associations_list_impl(
         ActionItemAssociationsListArgs(item_id=item_id),
         app_handle,
+        ticket=_ticket(arguments),
     )
-    threads: list[dict[str, Any]] = []
+    # The ticket is worth reading without its discussions, but never as if it had none.
+    threads: dict[str, Any] = {"threads": []}
+    wanted = {"subject": {"kind": "task", "v": 1, "taskId": item_id}, "entry_limit": 50, "thread_limit": 50}
     try:
-        threads_res = await comment_threads_list_impl(
-            CommentThreadsListArgs(
-                subject={"kind": "task", "v": 1, "taskId": item_id},
-                entry_limit=50,
-                thread_limit=50,
-            ),
-            app_handle,
-        )
-        threads = to_jsonable(threads_res.threads)
+        with _read_connection() as conn:
+            moved = discussions_moved(conn)
+        if moved:
+            threads["threads"] = (await read_in_nexus(app_handle, "comments.threads_list", wanted))["threads"]
+        else:
+            threads_res = await comment_threads_list_impl(CommentThreadsListArgs(**wanted), app_handle)
+            threads["threads"] = to_jsonable(threads_res.threads)
+    except RuntimeError as error:
+        threads["threadsError"] = f"The discussions cannot be read now. {error}"
     except Exception:
-        threads = []
+        logging.getLogger(__name__).warning("discussions of a ticket could not be read", exc_info=True)
+        threads["threadsError"] = "The discussions cannot be read now."
     return {
         "item": to_jsonable(found),
         "updates": to_jsonable(updates_res.updates),
@@ -404,7 +434,7 @@ async def _get_item(
             "blocked": assoc_res.blocked,
             "blockedByRefs": list(assoc_res.blocked_by_refs),
         },
-        "threads": threads,
+        **threads,
     }
 
 
@@ -413,6 +443,10 @@ async def _create_item(
     caller: PluginToolCaller,
     app_handle: Any,
 ) -> dict[str, Any]:
+    if not arguments["title"].strip():
+        raise ToolInvalidInputError("A non-empty title is required")
+    if not _ticket(arguments) and "type" in arguments:
+        raise ToolInvalidInputError("Use lens-cmd projects ticket to create a ticket")
     now_ms = int(time.time() * 1000)
     fence = current_authorization_fence()
     project_id = str(fence.get("effectiveProjectId") or "").strip() or _effective_create_project_id(
@@ -448,9 +482,12 @@ async def _create_item(
         parent_id=parent_id,
         labels=list(arguments.get("labels") or []),
         dueDate=str(arguments.get("dueDate") or ""),
+        scheduledStart=str(arguments.get("scheduledStart") or ""),
+        scheduledEnd=str(arguments.get("scheduledEnd") or ""),
         createdAt=now_ms,
         updatedAt=now_ms,
         metadata={
+            **({"ticketType": arguments.get("type")} if _ticket(arguments) else {"workShape": "general"}),
             "createdByAgentId": caller.agent_id,
             "createdByAgentName": caller.name,
             **({"createdBySessionId": caller.session_id} if caller.session_id else {}),
@@ -463,6 +500,7 @@ async def _create_item(
                 expected_parent_project_id=expected_parent_project_id,
             ),
             app_handle,
+            ticket=_ticket(arguments),
         )
     except ValueError as err:
         raise ToolInvalidInputError(str(err)) from err
@@ -487,11 +525,15 @@ async def _update_item(
     item_id, expected_project_id, _ref = _bind_existing_ticket_fence(arguments, effect="write")
     patch: dict[str, Any] = {}
     if "title" in arguments:
+        if not arguments["title"].strip():
+            raise ToolInvalidInputError("A non-empty title is required")
         patch["title"] = arguments["title"].strip()
     if "description" in arguments:
         patch["description"] = arguments["description"]
     if "status" in arguments:
         patch["status"] = arguments["status"]
+    if "reviewerId" in arguments:
+        patch["reviewerId"] = arguments["reviewerId"].strip()
     if "priority" in arguments:
         patch["priority"] = arguments["priority"]
     if "projectId" in arguments:
@@ -520,8 +562,9 @@ async def _update_item(
         patch["labels"] = list(arguments["labels"])
     if "acceptanceCriteria" in arguments:
         patch["acceptance_criteria"] = arguments["acceptanceCriteria"]
-    if "dueDate" in arguments:
-        patch["dueDate"] = arguments["dueDate"]
+    for field in ("dueDate", "scheduledStart", "scheduledEnd"):
+        if field in arguments:
+            patch[field] = arguments[field]
 
     update_note = arguments.get("updateNote")
     if not patch and update_note is None:
@@ -553,6 +596,7 @@ async def _update_item(
                 update_source="cli",
             ),
             app_handle,
+            ticket=_ticket(arguments),
         )
     except ValueError as err:
         raise ToolInvalidInputError(str(err)) from err
@@ -648,6 +692,7 @@ async def _close_item(
                 update_source="cli",
             ),
             app_handle,
+            ticket=_ticket(arguments),
         )
     except ActionItemProjectMismatchError as err:
         raise ToolConflictError(
@@ -661,6 +706,33 @@ async def _close_item(
         "closedByAgentId": caller.agent_id,
         "closedByAgentName": caller.name,
     }
+
+
+def _moved_thread_ref(conn: Any, item_id: str, ref_number: int | None, wanted: Any) -> str:
+    """The discussion as the host in Nexus knows it. IDs and numbers stayed the same."""
+    raw = str(wanted or "").strip()
+    match = _THREAD_REF_RE.fullmatch(raw)
+    number = match.group(1) if match else None
+    if raw and number is None:
+        row = conn.execute(
+            "SELECT ref_number FROM comment_threads WHERE id = ? AND subject_kind = 'task' AND subject_key = ?",
+            (raw, item_id),
+        ).fetchone()
+        number = row and row[0]
+    if ref_number is None or number is None:
+        raise ToolInvalidInputError(
+            "The discussions are in Nexus now, nothing was written. Check the thread reference."
+        )
+    return f"T-{ref_number}/TH-{int(number)}"
+
+
+async def _reply_in_nexus(ref: str, body: str, item_id: str, caller: PluginToolCaller, app_handle: Any) -> dict[str, Any]:
+    host = getattr(app_handle, "thread_cli", None)
+    if host is None:
+        raise RuntimeError("Shared discussions are unavailable on this host")
+    entry = await host("comments.agent_reply", {"ref": ref, "body": body}, caller.agent_id)
+    return {"itemId": item_id, "threadId": entry["thread_id"], "threadRef": ref, "entryId": entry["id"],
+            "action": "replied", "authorId": caller.agent_id, "authorName": caller.name}
 
 
 async def _comment_item(
@@ -678,7 +750,26 @@ async def _comment_item(
         else None
     )
 
+    moved_ref: str | None = None
+    with _read_connection() as conn:
+        moved = discussions_moved(conn)
+        if moved and thread_ref_arg is not None:
+            moved_ref = _moved_thread_ref(conn, item_id, ref_number, thread_ref_arg)
+    if moved and thread_ref_arg is None:
+        host = getattr(app_handle, "thread_cli", None)
+        if host is None:
+            raise RuntimeError("Shared discussions are unavailable on this host")
+        opened = await host("comments.ticket_comment", {
+            "itemId": item_id, "projectId": project_id or None, "title": title,
+            "body": body_text, "label": caller.name,
+        }, caller.agent_id)
+        return {"itemId": item_id, "threadId": opened["thread_id"], "threadRef": opened["ref"],
+                "entryId": opened["id"], "action": "opened", "authorId": caller.agent_id, "authorName": caller.name}
+    if moved_ref is not None:
+        return await _reply_in_nexus(moved_ref, body_text, item_id, caller, app_handle)
+
     with _write_transaction() as conn:
+        refuse_moved(conn)
         ticket_row = conn.execute(
             "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
             (item_id,),
@@ -789,6 +880,33 @@ async def _comment_item(
     }
 
 
+async def _ticket_completion(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    from lens.domains.projects.done_check import ticket_command_impl
+    from lens.schemas.projects import TicketDoneCheckArgs, TicketReviewArgs
+
+    item_id, project_id, _ = _bind_existing_ticket_fence(arguments, effect="write")
+    common = dict(item_id=item_id, expected_project_id=project_id,
+                  expected_updated_at=arguments["expectedUpdatedAt"], note=arguments.get("note", ""))
+    try:
+        if "answer" in arguments:
+            body = TicketDoneCheckArgs(**common, answer=arguments["answer"],
+                                       reviewer_id=arguments.get("reviewerId"),
+                                       request_id=arguments.get("requestId"))
+        else:
+            body = TicketReviewArgs(**common, verdict=arguments["verdict"],
+                                    round_ref=arguments["roundRef"],
+                                    merge_commit=arguments.get("mergeCommit"))
+        return await ticket_command_impl(
+            body, app_handle, actor=caller.agent_id, name=caller.name, role=caller.role or "agent",
+        )
+    except ValueError as exc:
+        raise ToolInvalidInputError(str(exc)) from exc
+
+
 async def _add_update(
     arguments: dict[str, Any],
     caller: PluginToolCaller,
@@ -853,6 +971,7 @@ async def _link_item(
                     expected_target_project_id=target_project_id,
                 ),
                 app_handle,
+                ticket=_ticket(arguments),
             )
         except ActionItemProjectMismatchError as err:
             raise ToolConflictError(
@@ -882,6 +1001,7 @@ async def _link_item(
                 expected_project_id=source_project_id,
             ),
             app_handle,
+            ticket=_ticket(arguments),
         )
     except ActionItemProjectMismatchError as err:
         raise ToolConflictError(
@@ -911,6 +1031,7 @@ async def _delete_item(
                 expected_project_id=project_id,
             ),
             app_handle,
+            ticket=_ticket(arguments),
         )
     except ActionItemProjectMismatchError as err:
         raise ToolConflictError(
@@ -959,6 +1080,17 @@ async def _request_attention(
         else (caller.gateway_url or None)
     )
 
+    raw_metadata = arguments.get("metadata")
+    if raw_metadata is None:
+        metadata: Any = {"requesterKind": "agent"}
+    elif isinstance(raw_metadata, dict):
+        metadata = {**raw_metadata, "requesterKind": "agent"}
+    else:
+        metadata = raw_metadata
+
+    agent_id = (caller.agent_id or "").strip() or (caller.name or "").strip()
+    agent_name = (caller.name or "").strip() or agent_id
+
     try:
         res = await needs_you_request_impl(
             NeedsYouRequestArgs(
@@ -967,8 +1099,8 @@ async def _request_attention(
                 link=str(arguments.get("link") or ""),
                 detail=str(arguments.get("detail") or ""),
                 project_id=project_id,
-                agent_id=caller.agent_id,
-                agent_name=caller.name,
+                agent_id=agent_id,
+                agent_name=agent_name,
                 dedupe_key=arguments.get("dedupeKey"),
                 version_key=str(arguments.get("versionKey") or ""),
                 action_kind=arguments.get("actionKind"),
@@ -980,7 +1112,7 @@ async def _request_attention(
                 gateway_url=gateway_url,
                 ask_user=arguments.get("askUser"),
                 ask_user_set_id=arguments.get("askUserSetId"),
-                metadata=arguments.get("metadata"),
+                metadata=metadata,
             ),
             app_handle,
         )
@@ -1081,6 +1213,8 @@ def register(host: BackendHost) -> None:
     host.tool("close_item", _close_item, scope_resolver=_ticket_write_scope_resolver)
     host.tool("comment_item", _comment_item, scope_resolver=_ticket_write_scope_resolver)
     host.tool("add_update", _add_update, scope_resolver=_ticket_write_scope_resolver)
+    host.tool("done_check", _ticket_completion, scope_resolver=_ticket_write_scope_resolver)
+    host.tool("review", _ticket_completion, scope_resolver=_ticket_write_scope_resolver)
     host.tool("link_item", _link_item, scope_resolver=_link_write_scope_resolver)
     host.tool("delete_item", _delete_item, scope_resolver=_ticket_delete_scope_resolver)
     host.tool("request_attention", _request_attention)

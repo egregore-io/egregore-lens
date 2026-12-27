@@ -97,12 +97,15 @@ export function createTestRuntime(
   };
 }
 
+/** A runtime without these says so by not having them. */
+const OPTIONAL = new Set(["subscribeSubject", "subscribeChanges", "lookup"]);
+
 function unsupportedDomain<T extends object>(domain: string): T {
   return new Proxy(
     {},
     {
       get(_target, property) {
-        if (typeof property !== "string") return undefined;
+        if (typeof property !== "string" || OPTIONAL.has(property)) return undefined;
         return async () => {
           throw new Error(
             `Test Lens runtime does not implement ${domain}.${property}.`,

@@ -25,6 +25,7 @@ export function LoadingPlaceholder({
 
   return (
     <Component
+      data-lens-opening-pending=""
       role="status"
       aria-busy="true"
       aria-label={ariaLabel}

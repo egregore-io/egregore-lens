@@ -369,8 +369,8 @@ describe("Roles tab", () => {
     // The Agents page stays rendered behind it.
     expect(screen.getByRole("list", { name: "Agents" })).toBeTruthy();
     // Skills, Jobs and the note scroll in the body; Cancel and Switch sit in the footer that never scrolls.
-    const body = dialog.querySelector(".lens-roles-dialog-body") as HTMLElement;
-    const foot = dialog.querySelector(".lens-roles-dialog-foot") as HTMLElement;
+    const body = dialog.querySelector(".lens-dialog-frame-body") as HTMLElement;
+    const foot = dialog.querySelector(".lens-dialog-frame-foot") as HTMLElement;
     expect(within(body).getByRole("list", { name: "Skills" })).toBeTruthy();
     expect(within(foot).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(within(foot).getByRole("button", { name: "Switch role" })).toBeTruthy();

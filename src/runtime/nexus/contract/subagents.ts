@@ -54,6 +54,10 @@ export function normalizeNexusSubagents(raw: unknown): NexusSubagent[] | undefin
   return parsed;
 }
 
+/** Nexus lists an agent's background commands among its subagents. They are none, and it does not tell when they end. */
+const BACKGROUND_COMMAND = "background_process";
+
+/** The subagents that run now. */
 export function liveSubagentsOf(
   items: readonly (NexusSubagent | null | undefined)[] | null | undefined,
 ): NexusSubagent[] {
@@ -61,7 +65,7 @@ export function liveSubagentsOf(
   const byId = new Map<string, NexusSubagent>();
   for (const raw of items) {
     const normalized = normalizeNexusSubagent(raw);
-    if (!normalized || !normalized.live) continue;
+    if (!normalized || !normalized.live || normalized.kind === BACKGROUND_COMMAND) continue;
     if (!byId.has(normalized.id)) {
       byId.set(normalized.id, normalized);
     }

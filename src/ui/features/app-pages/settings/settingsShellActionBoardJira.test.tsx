@@ -173,7 +173,7 @@ describe("Action Board settings and Jira routing in the Settings shell", () => {
     fireEvent.change(view, { target: { value: "kanban" } });
     expect(view.value).toBe("kanban");
     expect(JSON.parse(localStorage.getItem("lens:extension:action-board:ticket-view-prefs.v1") ?? "{}")).toMatchObject({ defaultView: "kanban" });
-    fireEvent.click(screen.getByRole("switch", { name: "Show archived tickets" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Show archived tasks" }));
     expect(JSON.parse(localStorage.getItem("lens:extension:action-board:ticket-view-prefs.v1") ?? "{}")).toMatchObject({ showArchived: false });
   });
 });

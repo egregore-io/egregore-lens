@@ -5,8 +5,10 @@
 // - Status + optional closing note write atomically through the caller's
 //   sanctioned `performUpdate` seam (`updateActionBoardItem`) with
 //   `expectedProjectId` + `expectedUpdatedAt` (stale/moved tickets fail closed).
-// - Owner agent notification runs ONLY after the ticket write succeeds, targets
-//   strictly the ticket's own linked agent on this project (exact `targetId`
+// - That a ticket was closed or reopened is told to its owner by the Action Board
+//   itself (`board/hooks.py`), as a notification. Nothing here writes in the person's name.
+// - Only a closing note the person typed is sent as their message. It runs ONLY after the
+//   ticket write succeeds, targets strictly the ticket's own linked agent on this project (exact `targetId`
 //   first, then unique linked label; never guesses among namesakes and never
 //   falls back to PM/other agents), and uses a deterministic C35-valid
 //   idempotency key (`^[A-Za-z0-9._:-]{1,128}$`) reused on retry.
@@ -31,13 +33,18 @@ import {
 import { isPersonAssignee } from "@/stores/actionables/actionables";
 import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { useProjectCommentDelivery } from "./commentDelivery";
+import { said, wordOf } from "@/lib/boardWord";
 
 export type TicketCloseOutcome = "done" | "abandoned";
+/** What the person can answer: close it, one way or the other, or send it back to work. */
+export type TicketAnswer = TicketCloseOutcome | "back";
 
 export const MAX_TICKET_CLOSE_NOTE_CHARS = 500;
 
 export const NO_DROPPED_COLUMN =
   "This board has no cancelled/abandoned column (or its columns are not read yet): nothing was changed.";
+export const NO_ACTIVE_COLUMN =
+  "This board has no column for work in progress to send this ticket back to: nothing was changed.";
 export const COLUMNS_UNAVAILABLE =
   "This board's columns could not be read: nothing was changed.";
 export const NO_OPEN_COLUMN =
@@ -104,15 +111,14 @@ export function sanitizeTicketCloseNote(raw: string): string | undefined {
 
 /** Deterministic C35/Nexus-valid idempotency key (`^[A-Za-z0-9._:-]{1,128}$`). */
 export function ticketLifecycleIdempotencyKey(
-  action: "close" | "reopen",
   ticketId: string,
   updatedAt: number,
-  outcome?: TicketCloseOutcome,
+  outcome?: TicketAnswer,
 ): string {
   const safeId = ticketId.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 64) || "ticket";
   const suffix = outcome ? `:${outcome}` : "";
   const stamp = Number.isFinite(updatedAt) ? Math.trunc(updatedAt) : 0;
-  return `lens-ticket-${action}:${safeId}${suffix}:${stamp}`.slice(0, 128);
+  return `lens-ticket-close:${safeId}${suffix}:${stamp}`.slice(0, 128);
 }
 
 function ownerLabelForDisplay(owner: string, delivery: CommentDelivery | null): string {
@@ -166,32 +172,22 @@ export function resolveTicketOwnerTarget(
   };
 }
 
-export function formatTicketCloseMessage(
-  ticket: Pick<TicketCloseSubject, "ref" | "title">,
-  outcome: TicketCloseOutcome,
-  note?: string,
-): string {
-  const label = ticket.ref ? `${ticket.ref} (${ticket.title || "Untitled action"})` : ticket.title || "Untitled action";
-  const head =
-    outcome === "done"
-      ? `Operator closed ${label} as Done.`
-      : `Operator abandoned ${label} (status: cancelled).`;
-  return note ? `${head}\nNote: ${note}` : head;
+/** The person's own closing words, under the ticket they are about. */
+export function formatTicketCloseNote(ticket: Pick<TicketCloseSubject, "ref" | "title">, note: string): string {
+  return `${ticket.ref || ticket.title || "Untitled action"}: ${note}`;
 }
 
-export function formatTicketReopenMessage(
-  ticket: Pick<TicketCloseSubject, "ref" | "title">,
-  statusName: string,
-): string {
-  const label = ticket.ref ? `${ticket.ref} (${ticket.title || "Untitled action"})` : ticket.title || "Untitled action";
-  return `Operator reopened ${label} (status: ${statusName}).`;
-}
+const ANSWERS = {
+  done: { kind: "done", missing: NO_DONE_COLUMN, verb: "closed as Done", failed: "Could not close this ticket." },
+  abandoned: { kind: "dropped", missing: NO_DROPPED_COLUMN, verb: "abandoned", failed: "Could not close this ticket." },
+  back: { kind: "active", missing: NO_ACTIVE_COLUMN, verb: "sent back", failed: "Could not send this ticket back." },
+} as const;
 
 export function resolveTicketCloseDestination(
   columns: ActionColumnsResult,
-  outcome: TicketCloseOutcome,
+  outcome: TicketAnswer,
 ): string | null {
-  const wantKind = outcome === "done" ? "done" : "dropped";
+  const wantKind = ANSWERS[outcome].kind;
   return columns.columns.find((column) => column.kind === wantKind)?.id ?? null;
 }
 
@@ -285,14 +281,14 @@ export function useTicketCloseAction({
       if (!currentDelivery || !stillLinked) {
         return {
           tone: "warning",
-          message: `Ticket ${actionVerb}, but ${target.label} is no longer linked to this project.`,
+          message: `${said(liveRef.current.ticket?.egregoreProjectId, "Ticket")} ${actionVerb}, but ${target.label} is no longer linked to this project.`,
         };
       }
       const outcome = await currentDelivery.send(target, { text, key });
       if (outcome.status === "accepted") return null;
       return {
         tone: "warning",
-        message: `Ticket ${actionVerb}, but ${target.label} could not be notified: ${cleanErrorText(outcome.reason, "delivery failed")}`,
+        message: `${said(liveRef.current.ticket?.egregoreProjectId, "Ticket")} ${actionVerb}, but ${target.label} could not be notified: ${cleanErrorText(outcome.reason, "delivery failed")}`,
         retry: { target, text, key },
       };
     },
@@ -317,12 +313,12 @@ export function useTicketCloseAction({
   );
 
   const closeTicket = useCallback(
-    async (outcome: TicketCloseOutcome, rawNote = ""): Promise<TicketLifecycleResult> => {
+    async (outcome: TicketAnswer, rawNote = ""): Promise<TicketLifecycleResult> => {
       const current = liveRef.current.ticket;
       if (!current || inFlight.current) return { ok: false };
       const note = sanitizeTicketCloseNote(rawNote);
       if (note && note.length > MAX_TICKET_CLOSE_NOTE_CHARS) {
-        setError(`Closing note must be ${MAX_TICKET_CLOSE_NOTE_CHARS} characters or fewer.`);
+        setError(`The note must be ${MAX_TICKET_CLOSE_NOTE_CHARS} characters or fewer.`);
         return { ok: false };
       }
 
@@ -343,7 +339,7 @@ export function useTicketCloseAction({
         }
         const destination = resolveTicketCloseDestination(columns, outcome);
         if (!destination) {
-          throw new BoardGestureRefused(outcome === "done" ? NO_DONE_COLUMN : NO_DROPPED_COLUMN, false);
+          throw new BoardGestureRefused(ANSWERS[outcome].missing, false);
         }
         const now = Date.now();
         const saved = await runUpdate(
@@ -363,26 +359,28 @@ export function useTicketCloseAction({
         if (!boardIntentCurrent(startIntent)) return { ok: true, notice: null };
         liveRef.current.onCommitted?.(saved);
 
-        const actionVerb = outcome === "done" ? "closed as Done" : "abandoned";
+        const actionVerb = ANSWERS[outcome].verb;
         const resolvedOwner =
           capturedOwner.status === "loading" && liveRef.current.ticket?.id === current.id
             ? liveRef.current.owner
             : capturedOwner;
         let resultNotice: TicketNotificationNotice | null = null;
-        if (resolvedOwner.status === "ready") {
-          const text = formatTicketCloseMessage(saved, outcome, note);
-          const key = ticketLifecycleIdempotencyKey("close", saved.id, saved.updatedAt, outcome);
+        if (!note) {
+          resultNotice = null;
+        } else if (resolvedOwner.status === "ready") {
+          const text = formatTicketCloseNote(saved, note);
+          const key = ticketLifecycleIdempotencyKey(saved.id, saved.updatedAt, outcome);
           resultNotice = await notifyTarget(resolvedOwner.target, text, key, actionVerb);
         } else if (resolvedOwner.status === "loading") {
           const who = resolvedOwner.displayName ?? (isOpaqueAgentId(resolvedOwner.owner) ? "the assigned agent" : resolvedOwner.owner);
           resultNotice = {
             tone: "info",
-            message: `Ticket ${actionVerb}. Owner link for ${who} was still loading; notification was skipped.`,
+            message: `${said(targetScope, "Ticket")} ${actionVerb}. Owner link for ${who} was still loading; your note was not sent, it is in the ${wordOf(targetScope)}.`,
           };
         } else if (resolvedOwner.status === "ambiguous" || resolvedOwner.status === "unavailable") {
           resultNotice = {
             tone: "info",
-            message: `Ticket ${actionVerb}. ${resolvedOwner.reason}`,
+            message: `${said(targetScope, "Ticket")} ${actionVerb}. ${resolvedOwner.reason}`,
           };
         }
         if (resultNotice && stillShowing()) setNotice(resultNotice);
@@ -393,7 +391,7 @@ export function useTicketCloseAction({
               (err.code === "NOT_READY" || err.code === "CLOSE_POLICY_REFUSED" || err.code === "PM_ONLY")) {
             setDenial({id: current.id, updatedAt: current.updatedAt});
           }
-          setError(cleanErrorText(err, "Could not close this ticket."));
+          setError(said(targetScope, cleanErrorText(err, ANSWERS[outcome].failed)));
         }
         return { ok: false };
       } finally {
@@ -409,7 +407,6 @@ export function useTicketCloseAction({
     if (!current || inFlight.current) return { ok: false };
     const targetScope = current.egregoreProjectId || "";
     const startIntent = captureBoardIntent(targetScope, current.id);
-    const capturedOwner = liveRef.current.owner;
     const stillShowing = () =>
       boardIntentCurrent(startIntent) && liveRef.current.ticket?.id === current.id;
     inFlight.current = true;
@@ -443,39 +440,17 @@ export function useTicketCloseAction({
       if (!boardIntentCurrent(startIntent)) return { ok: true, notice: null };
       liveRef.current.onCommitted?.(saved);
 
-      const resolvedOwner =
-        capturedOwner.status === "loading" && liveRef.current.ticket?.id === current.id
-          ? liveRef.current.owner
-          : capturedOwner;
-      let resultNotice: TicketNotificationNotice | null = null;
-      if (resolvedOwner.status === "ready") {
-        const text = formatTicketReopenMessage(saved, destination.name);
-        const key = ticketLifecycleIdempotencyKey("reopen", saved.id, saved.updatedAt);
-        resultNotice = await notifyTarget(resolvedOwner.target, text, key, "reopened");
-      } else if (resolvedOwner.status === "loading") {
-        const who = resolvedOwner.displayName ?? (isOpaqueAgentId(resolvedOwner.owner) ? "the assigned agent" : resolvedOwner.owner);
-        resultNotice = {
-          tone: "info",
-          message: `Ticket reopened. Owner link for ${who} was still loading; notification was skipped.`,
-        };
-      } else if (resolvedOwner.status === "ambiguous" || resolvedOwner.status === "unavailable") {
-        resultNotice = {
-          tone: "info",
-          message: `Ticket reopened. ${resolvedOwner.reason}`,
-        };
-      }
-      if (resultNotice && stillShowing()) setNotice(resultNotice);
-      return { ok: true, notice: resultNotice };
+      return { ok: true, notice: null };
     } catch (err) {
       if (!(err instanceof BoardGestureRefused && err.silent) && stillShowing()) {
-        setError(cleanErrorText(err, "Could not reopen this ticket."));
+        setError(said(targetScope, cleanErrorText(err, "Could not reopen this ticket.")));
       }
       return { ok: false };
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
-  }, [loadScopeColumns, notifyTarget, runUpdate]);
+  }, [loadScopeColumns, runUpdate]);
 
   const retryNotify = useCallback(async (): Promise<boolean> => {
     const retry = notice?.retry;

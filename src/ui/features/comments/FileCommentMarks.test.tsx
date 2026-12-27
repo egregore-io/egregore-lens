@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommentThreadView } from "@/ports/comments/CommentsPort";
 import { FileCommentMarks } from "./FileCommentMarks";
+import type { FileCommentFocus } from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
 
 const PATH = "/repo/docs/plan.md";
@@ -123,6 +124,21 @@ describe("file comment margin", () => {
     expect(onFocus).toHaveBeenLastCalledWith(expect.objectContaining({
       block: { start: 1, end: 1, kind: "heading" },
       placement: { startLine: 1, endLine: 3, block: "heading", anchor: "# Plan\n\nWhy we ship.", quote: "lanWhy" },
+    }));
+  });
+
+  it("opens a comment asked for from the list at once, without waiting for the text to change", () => {
+    const onFocus = vi.fn();
+    const marks: FileCommentMark[] = [{ thread: thread("TH-4", 5), latest: null }];
+    const doc = <Doc />;
+    const at = (focus: FileCommentFocus | null) => (
+      <FileCommentMarks path={PATH} contents={CONTENTS} marks={marks} focus={focus} onFocus={onFocus}>{doc}</FileCommentMarks>
+    );
+    const view = render(at(null));
+    expect(onFocus).not.toHaveBeenCalled();
+    view.rerender(at({ kind: "thread", path: PATH, threadAlias: "TH-4" }));
+    expect(onFocus).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: "place", block: { start: 5, end: 7, kind: "table" }, threadAlias: "TH-4",
     }));
   });
 

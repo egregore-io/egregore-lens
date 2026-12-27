@@ -50,7 +50,8 @@ function stopChildGracefully(child, options = {}) {
     }
 
     try {
-      child.kill("SIGTERM");
+      if (options.ask) options.ask(child);
+      else child.kill("SIGTERM");
     } catch {
       finish({ forced: false, alreadyExited: true });
       return;
@@ -68,7 +69,11 @@ function stopChildGracefully(child, options = {}) {
   });
 }
 
-function installGracefulBridgeQuit({ app, bridge, extraStoppers = [], timeoutMs = 1500 }) {
+/**
+ * On quit everything stops before the process ends. Each extra stopper knows
+ * its own time limit. `onQuitting` runs once, when that begins.
+ */
+function installGracefulBridgeQuit({ app, bridge, extraStoppers = [], timeoutMs = 1500, onQuitting }) {
   let quitting = false;
   let stopped = false;
 
@@ -102,10 +107,11 @@ function installGracefulBridgeQuit({ app, bridge, extraStoppers = [], timeoutMs 
       Promise.resolve(bridge.stopGracefully(timeoutMs)).catch(() => {}),
       ...extraStoppers.map((stopper) => {
         if (!stopper) return Promise.resolve();
-        const fn = typeof stopper === "function" ? stopper : () => stopper.stop(timeoutMs);
+        const fn = typeof stopper === "function" ? stopper : () => stopper.stop();
         return Promise.resolve().then(fn).catch(() => {});
       }),
     ];
+    onQuitting?.();
     Promise.all(stopTasks)
       .finally(() => {
         stopped = true;

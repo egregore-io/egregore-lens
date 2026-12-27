@@ -8,7 +8,7 @@ from lens import cli
 
 
 PROJECTS = [
-    {"id": "58838ccc278b435c9cb1a7142f505dad", "name": "Nexus", "status": "active"},
+    {"id": "00000000000000000000000000000001", "name": "Nexus", "status": "active"},
     {"id": "proj-archived", "name": "Legacy", "status": "archived"},
     {"id": "proj-active", "name": "Legacy", "status": "active"},
 ]
@@ -29,11 +29,11 @@ class CliTicketProjectTests(unittest.TestCase):
         pid, pname = asyncio.run(
             cli._resolve_ticket_project(
                 _FakeClient(PROJECTS),
-                "58838ccc278b435c9cb1a7142f505dad",
+                "00000000000000000000000000000001",
                 env={},
             )
         )
-        self.assertEqual(pid, "58838ccc278b435c9cb1a7142f505dad")
+        self.assertEqual(pid, "00000000000000000000000000000001")
         self.assertEqual(pname, "Nexus")
 
     def test_explicit_project_name_is_case_insensitive_and_prefers_active(self) -> None:
@@ -51,7 +51,7 @@ class CliTicketProjectTests(unittest.TestCase):
                 env={"NEXUS_PROJECT": "nexus"},
             )
         )
-        self.assertEqual(pid, "58838ccc278b435c9cb1a7142f505dad")
+        self.assertEqual(pid, "00000000000000000000000000000001")
         self.assertEqual(pname, "Nexus")
 
     def test_omitted_project_without_env_returns_empty_pair(self) -> None:

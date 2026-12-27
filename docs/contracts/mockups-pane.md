@@ -1,5 +1,4 @@
-# C47 — Mock-ups pane (T-332)
-
+# C47 — Mock-ups pane
 The shared review banner separates delivery from the next revision. Only
 an active send spins. Acknowledged delivery and waiting for the next version
 are static; a refusal is an error. This applies to mock-ups, HTML and PDF.
@@ -89,11 +88,11 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   Plain HTML stays in Files. Files offers
   "Open in Mock-ups" in its header for any HTML file.
   A link to a `<topic>-mockups` folder itself opens that folder's `index.html` in this pane
-  (`mockupEntryPath`, T-1172), never Files' "a folder, not a file" error. This includes the Nerve
+  (`mockupEntryPath`, ), never Files' "a folder, not a file" error. This includes the Nerve
   Center mock-ups in internal-docs (under `.git`): H2/H3 root the mock-up at its own folder, so
   the `.git` segment above that root is never checked and nothing else under `.git` is served.
 - **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?, sourceAgent?})` is a one-shot
-  request the mounted pane consumes, after `requestPaneActivation`. `sourceAgent` (T-1172) is the
+  request the mounted pane consumes, after `requestPaneActivation`. `sourceAgent` is the
   agent whose chat message held the link: `ChatTurn` provides it per agent row
   (`ChatFileSourceAgentContext`, `chatRowSourceAgent`: the row's agent byline, else its session
   lane's agent, never the operator), and the chat's file chips and attachment cards pass it through
@@ -117,10 +116,10 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   integration snapshot, groups `-vN`/`_vN` siblings, filters by `All` / `In review` /
   `Approved` / `Superseded`, and switches projects cleanly.
 
-## Design runs (R) — T-1561
+## Design runs (R)
 
 One design effort is one **run**: a mock-up folder with `design-run.json` and immutable revision
-folders. Operator approved the Design Runs V2 interface (T-1558). The pane reproduces it one to one with
+folders. Operator approved the Design Runs V2 interface. The pane reproduces it one to one with
 Lens tokens. Only fixture values and simulated actions change.
 
 - **R1. Manifest** (`lens.design-run`, version 1, `src-tauri/src-python/lens/domains/design_runs/manifest.py`).
@@ -131,6 +130,23 @@ Lens tokens. Only fixture values and simulated actions change.
   hashes, `boards` keyed by screen/state/viewport with an HTML `entry`). `order` is the deterministic
   display order. `default` names a revision and one of its boards. Labels and filenames can change
   independently of identity. Ancestry comes only from `parent`, never from file names.
+- **R1a. The canvas is a flow chart** (`designRunFlow.ts`). A direction is a frame around its versions, and
+  a round line joins every version to the one it grew from, also across directions. Versions run to the
+  right and the next row comes back to the left, and so do the frames. Rows are as long as shows the whole
+  flow largest in the pane. A line leaves and arrives on a side without a neighbour, or runs beside the row to
+  the edge of its frame, and never crosses the other versions there. The chosen version's
+  line stands out back to the first idea. Directions without a parent get their own place, and a loop or a
+  missing parent never hides a version. Zoom 100% of "Fit to pane" shows everything; the buttons zoom around
+  the chosen version, the wheel around the cursor.
+  A direction can be dragged by its name; its lines follow, Undo and Redo step through the moves, and a
+  double-click on the name puts it back. The place is kept in this window's profile only (`flowMoves.ts`).
+  Shift+click on a second version compares the two, the earlier one on the left.
+- **R1b. The rail** lists screens and directions on one strip. The chosen direction opens with its versions,
+  newest on top and a saved edit under its version. Choosing a direction chooses its newest version.
+- **R1c. Pictures.** A version on the canvas is a still picture. One hidden guest makes them one at a time, only
+  for versions in or near view, and keeps them as JPEG. Far from view neither the picture nor a page is
+  mounted. A page that is still empty after loading is pictured once more after its opening; one that breaks or
+  never finishes gives way to the next. Only the version being noted or edited is a live page.
 - **R2. Validation.** Lens refuses unsupported formats or versions, duplicate IDs (including across
   kinds and revision labels), unknown parents or references, lineage cycles, a missing default,
   non-HTML entries, paths that are absolute, hidden, `..` or outside `revisions/<id>/`, symlinks that
@@ -149,6 +165,9 @@ Lens tokens. Only fixture values and simulated actions change.
   leaks between branches through shared bytes.
 - **R5. Legacy.** A folder without `design-run.json` keeps index/menu pages, `.mockup-owner`,
   sibling versions and single-file review. Lens never writes a manifest into it.
+  A `versions.json` in the folder, written by whoever makes the mock-ups, may name its directions, say what
+  changed in a version and which page it grew from (`folder.py`, format in `docs/design-runs.md`). Without
+  it a version grew from the one before it, and directions that share a title are named by their files.
 - **R6. Rollback.** The `designRuns` experimental setting (on by default) is the run reader. Off,
   every path is legacy and each board file opens in ordinary file review; nothing on disk or in the
   review store is removed. The author guide is `docs/design-runs.md`.
@@ -178,10 +197,10 @@ Enforcement (R1–R3): `lens/domains/design_runs/tests/test_manifest.py`, with t
     `src/ui/features/comments/CommentMentions.tsx`, with `MENTION_START`/`MENTION_END`: an "@" at
     the start or after whitespace or an opening bracket or quote, so "(@ray)" counts;
     case-insensitive, "@RAY"; not followed by more name characters, so an email or a dotted name
-    like @reviewer.ops@agent-box is no mention and shows no chip). The owner's chip is always FIRST:
+    like @reviewer.ops@other-computer is no mention and shows no chip). The owner's chip is always FIRST:
     while writing it leads the field (the first line indented by its width so the mirror stays
     aligned). The guidance `"Mention @agent to route this note; Send sends all waiting notes"` is
-    the field's tooltip, not a line in the box. **Saving stores (T-1035 slices 1–2).** Saving a
+    the field's tooltip, not a line in the box. **Saving stores ( slices 1–2).** Saving a
     note or a reply never sends and never captures, whether or not it names an agent; the note
     waits for N2's Send island. The saved text leads with the owner's `@name` through the shared
     `withOwnerLead` ("@manager I need this to change"); text that already mentions the owner keeps
@@ -221,12 +240,14 @@ Enforcement (R1–R3): `lens/domains/design_runs/tests/test_manifest.py`, with t
   when comparing stored versions, allows independent left/right pane selection when 3+ versions
   exist, contains zoomed artboard overflow within each pane, and exits cleanly via `Compare` or
   `Escape` (releasing compare tokens while retaining the primary token).
-- **N2. Sending** (T-981 simplified, Operator 2026-12-10: "check how many are mentioned, send them
+- **N2. Sending** ( simplified, Operator 2026-12-10: "check how many are mentioned, send them
   all in nexus") uses the one comment send path (`sendComment`, C40 "Sending to an agent") with
   the owner from the file-owner path (`useFileOwnership`, `useMockupOwner`). There is no custom
   message path, no owner store, no batch and no Retry. The one Send control is the **Send island**
   (`ReviewSendIsland` with `useReviewSendIsland`, shared with Files HTML and PDF) at the bottom
-  right of the page; the Notes rail footer has no Send or picker. It shows only while notes wait
+  right of the page. A design run shows one page at a time, so its Notes panel carries the same
+  control for every other page with waiting notes (`WaitingNotes`), one line per version. A page
+  whose own island is on screen has no line there. Both show only while notes wait
   (or to confirm a send) and holds `"Send N"`, the recipients and a hover list.
   - **Each waiting note is sent on its own (Operator's routing rule, 2026-12-10).** Send sends every
     waiting open note on the latest version (a mock-up in no project, only its own project-less
@@ -243,8 +264,8 @@ Enforcement (R1–R3): `lens/domains/design_runs/tests/test_manifest.py`, with t
   - **Notes on an old version cannot be sent.** The island is disabled and says
     `"Switch to the latest version to send."`. Other disabled reasons (no owner and no mention,
     delivery unavailable) replace the recipients the same way.
-  - **No screenshot.** Screenshots are a separate ticket (T-1035): the send carries no picture or
-    attachment, and the island and comment-box cameras are not part of the send. T-1035 is to be
+  - **No screenshot.** Screenshots are a separate ticket: the send carries no picture or
+    attachment, and the island and comment-box cameras are not part of the send.  is to be
     rebuilt on top of this simple send.
   - **Sending and Sent.** `"Sending N…"` keeps its count until the send ends; then
     `"✓ Sent N to <chips>"` shows once nothing waits, or the per-recipient failures stay shown.
@@ -258,7 +279,7 @@ Enforcement (R1–R3): `lens/domains/design_runs/tests/test_manifest.py`, with t
     (`MockupReviewVisit key={path}`, `FileReviewVisit key={path}`); the reused `PdfFileViewer`
     resets its island on a path change and gates completion with a send ticket
     (`useReviewSendIsland`).
-  - **N2a. Owner (T-1172).** The owner chip (`FileOwnerChip`) sits in the pane header (or above the
+  - **N2a. Owner.** The owner chip (`FileOwnerChip`) sits in the pane header (or above the
     canvas without a frame) and changes the owner in Lens's store. The owner is, in order: the one
     stored in Lens (a cleared owner stays cleared); else the agent whose chat message opened the
     mock-up (P3 `sourceAgent`); else the nearest folder's legacy `.mockup-owner`, inside or outside a
@@ -284,7 +305,7 @@ per region, not in New pane, not in the default layout), `mockupOpenRequests.tes
 `MockupsSurface.test.tsx` (no address in the pane's text, header controls, All mock-ups list toggle,
 and Switch mock-up menu). Enforcement (N1): `MockupReviewHost.test.tsx`
 (the shown version served from memory on the partition, a pick saved as a review note with key,
-quote and rect, Send off and saying why, released on close; T-1172: default owner from the chat
+quote and rect, Send off and saying why, released on close; default owner from the chat
 agent, from `.mockup-owner` outside projects, a stored owner kept, the owner chip in the header,
 saving only stores, the Send island sending each waiting note to its owner plus its own mentions
 resolved live at Send (one Nexus send each, text only, Nexus's error shown, no Retry), older-version
@@ -307,5 +328,5 @@ Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P4 (v23 pane header via `useSurfa
 Look/Note, All mock-ups list view, Switch mock-up menu, and Approve; floating bottom-left zoom/Fit +
 `Sandboxed`; and docked Notes panel), N1, N1b (Versions & Compare), and N3 (Approve
 recorded on ticket) are built and tested. N2 (the Send island, owner-plus-@mention sends resolved
-live at Send per the rule of 2026-12-10, owner defaults; T-1172, T-981 simplified) is built and
-unit-tested. Screenshots on send are out of scope here (T-1035, to be rebuilt).
+live at Send per the rule of 2026-12-10, owner defaults; ,  simplified) is built and
+unit-tested. Screenshots on send are out of scope here (, to be rebuilt).

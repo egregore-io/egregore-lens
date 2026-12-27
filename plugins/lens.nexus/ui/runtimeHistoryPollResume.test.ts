@@ -202,6 +202,7 @@ it("one hung saved-history read does not stop push-driven catch-up for the other
     for (let i = 0; i < 3; i += 1) {
       await pushTranscript("planner", primaryAgent);
       await pushTranscript("auditor", peerAgent);
+      await vi.advanceTimersByTimeAsync(1_050);
     }
     // Auditor's lane keeps catching up on push; planner's lane is not read again while its own read is pending.
     expect(reads(peerAgent.sessionId)).toBeGreaterThan(peerAgentReadsBefore + 2);

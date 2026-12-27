@@ -9,6 +9,7 @@
 // gives exactly what was written, and it is the chip's accessible name. What
 // the chip SHOWS is drawn from an attribute (never parsed as markup), so a
 // title, path or name can never inject anything.
+import { partsOf } from "@/files/paths";
 import {
   forwardRef,
   type AnchorHTMLAttributes,
@@ -168,7 +169,7 @@ export function AgentMark({ name }: { name: string }) {
   return <Identicon seed={name} className="lens-refchip-avatar" />;
 }
 
-/** Splits a qualified peer agent name (`box@agent-box`) into short name and node. */
+/** Splits a qualified peer agent name (`box@other-computer`) into short name and node. */
 export function splitPeerAgentName(name: string): { displayName: string; peerNode: string | null } {
   const at = name.indexOf("@");
   if (at <= 0 || at >= name.length - 1) return { displayName: name, peerNode: null };
@@ -178,7 +179,7 @@ export function splitPeerAgentName(name: string): { displayName: string; peerNod
 /**
  * each peer connection (node) gets one stable colour from the project
  * palette, so every agent on the same node shares it and it never changes
- * between sessions or windows. `box@agent-box` and `box@agent-box.local` name
+ * between sessions or windows. `box@other-computer` and `box@other-computer.local` name
  * the same node. Local agents get none and keep the neutral chip.
  */
 export const PEER_COLOURS = ["blue", "amber", "pink", "green", "purple", "orange", "indigo", "red"] as const;
@@ -222,7 +223,7 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
 
 /** A file chip's text: its name, with its folder when that folder says something (`nexus-pty/tmux.rs`, not `src/tmux.rs`). */
 export function fileChipLabel(path: string): string {
-  const parts = path.replace(/\/+$/, "").split("/").filter(Boolean);
+  const parts = partsOf(path);
   const name = parts[parts.length - 1] ?? path;
   const parent = parts[parts.length - 2] ?? "";
   if (parent && !GENERIC_FOLDERS.has(parent) && parent.length + name.length <= 24) return `${parent}/${name}`;

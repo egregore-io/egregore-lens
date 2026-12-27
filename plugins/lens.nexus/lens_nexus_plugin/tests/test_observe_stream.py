@@ -6698,3 +6698,44 @@ def test_observe_reader_ws_401_invokes_auth_refresh_and_403_does_not(
     # 403 did not trigger refresh; 401 did, and the 3rd attempt connected with tok-2.
     assert refreshed_tokens == ["tok-1"]
     assert seen_auth_headers == ["Bearer tok-1", "Bearer tok-1", "Bearer tok-2"]
+
+
+def _owned_turn_reader(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    emitted = []
+    reader = ObserveReader("http://localhost:19999", {}, "organizer", expected_agent_id="a_organizer",
+                           expected_session_id="s_organizer", on_mutation=emitted.append)
+    reader.live = True
+    reader._live_source_bound = observe._occurrence_source_tuple(
+        reader._base_url, reader.expected_agent_id, reader.expected_session_id, None)
+
+    def feed(*steps):
+        for rev, step in enumerate(steps, 1):
+            kind, _, name = step.partition(":")
+            if kind in ("start", "finish"):
+                _feed(reader, {"type": "RUN_STARTED" if kind == "start" else "RUN_FINISHED", "runId": name, "streamEventId": str(rev)})
+            else:
+                _feed(reader, {**_queue_snapshot_frame(rev), "turnActive": kind == "nativeOpen", "observation": {
+                    "sessionId": "s_organizer", "state": kind, "owner": name or "A", "revision": rev, "steerCapability": "native_steer"}})
+        return reader.turn_active, [event for event in emitted if event.get("turnOver")]
+
+    return feed
+
+
+@pytest.mark.parametrize("steps,running", [
+    (["nativeOpen", "start:one", "unknown", "finish:one"], False),
+    (["nativeOpen", "start:one", "finish:one", "unknown"], False),
+    (["nativeOpen", "start:one", "finish:one", "unknown:B"], False),        # the program came back
+    (["nativeOpen", "start:one", "finish:one"], True),                      # its owner still vouches for it
+    (["nativeOpen", "start:one", "unknown"], True),                         # "unknown" alone ends nothing
+    (["nativeOpen", "unknown", "finish:one"], True),                        # a finish without its start
+    (["nativeOpen", "start:one", "unknown", "finish:zero"], True),          # another run's finish
+    (["nativeOpen", "start:one", "nativeOpen", "unknown", "finish:one"], True),               # an older turn's finish
+    (["nativeOpen", "start:one", "finish:one", "nativeOpen", "unknown"], True),
+    (["nativeOpen", "start:one", "nativeOpen", "start:two", "unknown", "finish:one"], True),
+    (["nativeOpen", "start:one", "nativeOpen", "start:two", "unknown", "finish:one", "finish:two"], False),
+])
+def test_a_turn_its_owner_lost_ends_with_its_own_run_only(monkeypatch, steps, running):
+    active, over = _owned_turn_reader(monkeypatch)(*steps)
+    assert active is running
+    assert len(over) == (0 if running else 1)

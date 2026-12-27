@@ -145,7 +145,7 @@
     cursor: default;
   }
   .nx-mcp-tri button[aria-pressed="true"] {
-    background: var(--lens-surface-raised);
+    background: var(--lens-surface-current, var(--lens-surface-raised));
     color: var(--lens-text-primary);
     box-shadow: inset 0 0 0 1px var(--lens-border-strong);
   }

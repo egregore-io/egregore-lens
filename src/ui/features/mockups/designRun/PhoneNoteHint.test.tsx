@@ -8,6 +8,7 @@ import { DesignRunView, type DesignRunViewProps } from "./DesignRunView";
 import { sampleRun } from "./designRunTestRun";
 
 const card = vi.hoisted(() => ({ open: false }));
+vi.mock("../useMockupOwner", () => ({ useMockupRecipients: () => ({ project: null, standalone: false, delivery: null }) }));
 vi.mock("../MockupReviewHost", () => ({
   MockupReviewHost: (props: { path: string }) => (
     <div data-testid="live-board" data-path={props.path}>

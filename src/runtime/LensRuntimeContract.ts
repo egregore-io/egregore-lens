@@ -179,6 +179,7 @@ export interface LensProjectsRuntime {
   addScopedRuntimeLink: typeof Domain.addScopedProjectRuntimeLink;
   removeScopedRuntimeLink: typeof Domain.removeScopedProjectRuntimeLink;
   relinkRuntimeLink?: typeof Domain.relinkProjectRuntimeLink;
+  waitingDiscussions?: typeof Domain.waitingDiscussions;
   /** Project manager designation (C41): trusted Projects host only. */
   getManager: typeof Domain.getProjectManager;
   initialiseManager: typeof Domain.initialiseProjectManager;
@@ -198,6 +199,13 @@ export interface LensActionItemsRuntime {
     kind: "report" | "technical" | "post_mortem" | "review_failure" | "stale_test" | "24_hour";
   }): Promise<{ path: string; warnings: string[] }>;
   list: typeof Domain.listActionItems;
+  /** One ticket, archived ones included. Optional: an older runtime reads the whole board. */
+  get?: typeof Domain.getActionItem;
+  /** Hydrate multiple tickets by ID and/or T-<n> ref in one read. */
+  getBatch?: typeof Domain.getActionItemsBatch;
+  /** Active project-scoped board links filtered by kind (for phone Mock-ups / Coding). */
+  listProjectLinks?: typeof Domain.listProjectItemLinks;
+  listAssigned?: typeof Domain.listAssignedActionItems;
   changesSince?: typeof Domain.actionBoardChangesSince;
   create: typeof Domain.createActionItem;
   createWithLinks?: typeof Domain.createBoardItemWithLinks;
@@ -205,6 +213,11 @@ export interface LensActionItemsRuntime {
   reorderTodo?: typeof Domain.reorderBoardTodo;
   update: typeof Domain.updateActionItem;
   delete: typeof Domain.deleteActionItem;
+  /** The board's own answer: discussions are shared, and a deleted ticket can come back. A change is
+   * announced on the action items refresh event with `sharedDiscussions: true`. */
+  sharedDiscussionsEnabled?: typeof Domain.sharedDiscussionsEnabled;
+  deleteWithUndo?: typeof Domain.deleteActionItemWithUndo;
+  undoDelete?: typeof Domain.undoActionItemDelete;
   checkDuplicates?: typeof Domain.checkActionItemDuplicates;
   archive?: typeof Domain.archiveActionItem;
   restore?: typeof Domain.restoreActionItem;
@@ -268,6 +281,8 @@ export interface LensActionItemsRuntime {
   /** Group existing tickets into a new story in one write (optional: an older runtime has no door). */
   groupIntoStory?: typeof Domain.groupActionItemsIntoStory;
   /** Decisions (C43): insert-only create, revision-checked transitions, bounded pages. */
+  getDecision?: typeof Domain.getActionDecision;
+  getDecisionsBatch?: typeof Domain.getActionDecisionsBatch;
   listDecisions: typeof Domain.listActionDecisions;
   createDecision: typeof Domain.createActionDecision;
   updateDecisionMetadata: typeof Domain.updateActionDecisionMetadata;
@@ -290,6 +305,19 @@ export interface LensActionItemsRuntime {
 
 /** Core comment threads (wire domain `comments`). */
 export interface LensCommentsRuntime {
+  /** Optional capability flags advertised by the active comments bridge. */
+  capabilities?: {
+    readonly deliveryStates: boolean;
+  };
+  /** Where the files of comments are. Absent: comments take none here. */
+  files?: import("@/ports/attachments/AttachmentStore").AttachmentStore;
+  subscribeSubject?(subject: import("./types/comments").CommentSubjectFilter, invalidate: () => void): () => void;
+  /** One discussion by its reference (`TH-12`), and the message that a longer reference names. */
+  lookup?(ref: string): Promise<{ thread: import("./types/comments").CommentThread; entry: { id: string } | null }>;
+  /** Something changed in some discussion. It does not say what: read again. */
+  subscribeChanges?(invalidate: () => void): () => void;
+  /** Agents' answers that are not in their discussion, by the message's ID, and why. */
+  unplacedAnswers?(): Promise<Record<string, NonNullable<import("@/threads/storage/replies").ReplyPlacement["reason"]>>>;
   review: import("./types/reviews").FileReviewRuntime;
   getReplyStatus: typeof Domain.getCommentReplyStatus;
   latestEntryId: typeof Domain.latestCommentEntryId;
@@ -301,6 +329,8 @@ export interface LensCommentsRuntime {
   listThreads: typeof Domain.listCommentThreads;
   listEntries: typeof Domain.listCommentEntries;
   openThread: typeof Domain.openCommentThread;
+  openWithEntry?(subject: Domain.CommentSubject, options: Parameters<typeof Domain.openCommentThread>[1],
+    first: { body: string; requestId: string; deliver?: Domain.CommentSendInput; attachments?: Domain.CommentAttachment[] }): Promise<{ thread: Domain.CommentThread; entry: Domain.CommentEntry }>;
   append: typeof Domain.appendComment;
   closeThread: typeof Domain.closeCommentThread;
   reopenThread: typeof Domain.reopenCommentThread;
@@ -309,6 +339,11 @@ export interface LensCommentsRuntime {
   removeRecipient: typeof Domain.removeCommentRecipient;
   /** The user's Send: record who a saved comment goes to and get each one's message. */
   address: typeof Domain.addressComment;
+  /** The user's Send of a saved comment, all of it: each recipient once, however often this is asked. */
+  deliver?(entryId: string, send: Domain.CommentSendInput): Promise<Domain.CommentSendResult>;
+  /** The same for several comments of one file, ticket or decision: an agent gets those for it as one message. In the order of `sends`. */
+  addressTogether?(sends: { entry_id: string; recipients: Domain.CommentAddressRecipient[] }[]): Promise<Domain.CommentEntryAddressResult[]>;
+  deliverTogether?(sends: { entry_id: string; recipients: Domain.CommentAddressRecipient[] }[]): Promise<Domain.CommentSendResult[]>;
   /** Record Nexus's answer for one addressed recipient. */
   recordReceipt: typeof Domain.recordCommentReceipt;
   /** File reader: compare a commented file with its baseline (relocate, log the change). */
@@ -367,6 +402,10 @@ export interface LensWorkspaceRuntime {
   readImageThumbnail: typeof Ipc.readWorkspaceImageThumbnail;
   beginFileEdit: typeof Ipc.beginWorkspaceFileEdit;
   saveFileEdit: typeof Ipc.saveWorkspaceFileEdit;
+  /** Names typed in the Files list. Absent where Lens runs away from the files (a phone). */
+  createFile?: typeof Ipc.createWorkspaceFile;
+  renameFile?: typeof Ipc.renameWorkspaceFile;
+  readFileRecords?: typeof Ipc.readFileRecords;
   beginBinaryFileEdit: typeof Ipc.beginWorkspaceBinaryFileEdit;
   readBinaryFile: typeof Ipc.readWorkspaceBinaryFile;
   saveBinaryFileEdit: typeof Ipc.saveWorkspaceBinaryFileEdit;
@@ -436,6 +475,7 @@ export interface LensArtifactsRuntime {
   registerLocalhost: typeof ArtifactServer.registerLocalhost;
   unregisterLocalhost: typeof ArtifactServer.unregisterLocalhost;
   listLocalhost: typeof ArtifactServer.listLocalhost;
+  onLocalhostChange?: typeof ArtifactServer.onLocalhostChange;
 }
 
 export type PluginInteropWireCommandId = `plugins.interop_${string}`;

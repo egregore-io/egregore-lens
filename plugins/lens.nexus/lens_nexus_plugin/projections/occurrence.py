@@ -16,6 +16,14 @@ def generated_message_identity(source, identity, channel, origin):
     return None
 
 
+def item_aliases(event):
+    """The other ids Nexus names for the item of this event: what another source calls it."""
+    aliases = event.get("aliases")
+    if not isinstance(aliases, list):
+        return []
+    return [alias for alias in aliases if isinstance(alias, str) and 0 < len(alias) <= 512][:16]
+
+
 def text_occurrence_id(source, native_id, identity, *, channel=None, origin=None, origin_channel=None):
     """No receive time, content, or mutable completion cursor enters this key.
 

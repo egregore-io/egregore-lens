@@ -47,6 +47,9 @@ async def read_permissions(client: httpx.AsyncClient) -> list[dict]:
                 raw.extend(chunk)
         value = json.loads(raw)
         rows = value["items"]
+        # An empty list next to such a word is not the answer that nothing is waiting.
+        if value.get("available") is False or value.get("unavailable") or value.get("error"):
+            raise ValueError
         if value.get("ok") is not True or not isinstance(rows, list) or len(rows) > 512:
             raise ValueError
         items, seen = [], set()

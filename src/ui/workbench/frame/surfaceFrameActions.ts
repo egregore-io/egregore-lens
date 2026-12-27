@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import type { SurfacePlacement } from "./surfaceHeader";
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 
 export type SurfaceFrameActionId =
   | "expand"
@@ -142,8 +143,14 @@ const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   window: { menu: [], row: [] },
 };
 
-export function surfaceFramePolicy(placement: SurfacePlacement) {
-  return POLICY[placement];
+/** The actions that make a second pane. Not offered where panes do not split. */
+const SPLITTING_ACTIONS: ReadonlySet<SurfaceFrameActionId> = new Set(["split-right", "split-down", "dock-left"]);
+
+export function surfaceFramePolicy(placement: SurfacePlacement, splitting = paneSplittingEnabled) {
+  const policy = POLICY[placement];
+  if (splitting) return policy;
+  const offered = (id: SurfaceFrameActionId) => !SPLITTING_ACTIONS.has(id);
+  return { menu: policy.menu.filter(offered), row: policy.row.filter(offered) };
 }
 
 const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>> = {
@@ -291,8 +298,11 @@ function describe(
 }
 
 /** Every general action for this surface in this placement, from one table. */
-export function surfaceFrameActions(input: SurfaceFramePolicyInput): SurfaceFrameAction[] {
-  const policy = POLICY[input.placement];
+export function surfaceFrameActions(
+  input: SurfaceFramePolicyInput,
+  splitting = paneSplittingEnabled,
+): SurfaceFrameAction[] {
+  const policy = surfaceFramePolicy(input.placement, splitting);
   const ids = [...new Set([...policy.menu, ...policy.row])];
   return ids.flatMap((id): SurfaceFrameAction[] => {
     if (id === "move-to-window") {
@@ -332,8 +342,11 @@ export function surfaceFrameActions(input: SurfaceFramePolicyInput): SurfaceFram
 }
 
 /** The rows of the "more" menu (the row icons are also listed there). */
-export function surfaceFrameMenuActions(input: SurfaceFramePolicyInput): SurfaceFrameAction[] {
-  const policy = POLICY[input.placement];
+export function surfaceFrameMenuActions(
+  input: SurfaceFramePolicyInput,
+  splitting = paneSplittingEnabled,
+): SurfaceFrameAction[] {
+  const policy = surfaceFramePolicy(input.placement, splitting);
   if (
     input.placement === "overlay" &&
     !input.handlers["dock-left"] &&
@@ -346,7 +359,7 @@ export function surfaceFrameMenuActions(input: SurfaceFramePolicyInput): Surface
     // must keep strictly `[X]` with no `⋯` menu or dock items.
     return [];
   }
-  return surfaceFrameActions(input).filter((action) => policy.menu.includes(action.id));
+  return surfaceFrameActions(input, splitting).filter((action) => policy.menu.includes(action.id));
 }
 
 export function placementLabel(placement: SurfacePlacement): string {

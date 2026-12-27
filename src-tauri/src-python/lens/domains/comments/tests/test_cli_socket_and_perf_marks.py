@@ -44,7 +44,7 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
         if name == "projects.ref_lookup":
             return {
                 "task": {
-                    "id": "board-t1692",
+                    "id": "board-socket-fast",
                     "ref": args["ref"],
                     "status": "in_progress",
                     "priority": "high",
@@ -72,6 +72,8 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
                     for i in range(1100)
                 ]
             }
+        if name == "board.shared_discussions_enabled":
+            return False
         if name == "comments.agent_reply":
             return {"ok": True, "binding": args.get("expected_profile_binding")}
         raise ValueError(f"unexpected {name}")
@@ -87,8 +89,8 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
         client = cli.UnixSocketBoardClient(isolated_reply_home)
 
         # 1. Ticket lookup over 0600 Unix socket
-        looked = await asyncio.to_thread(client._call, "projects.ref_lookup", {"ref": "T-1692"})
-        assert looked["task"]["ref"] == "T-1692"
+        looked = await asyncio.to_thread(client._call, "projects.ref_lookup", {"ref": "T-92"})
+        assert looked["task"]["ref"] == "T-92"
 
         # 2. Large (> 512 KiB) action_items_list payload succeeds cleanly
         listed = await asyncio.to_thread(client._call, "projects.action_items_list", {})
@@ -100,7 +102,7 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
         replied = await asyncio.to_thread(
             client._call,
             "comments.agent_reply",
-            {"ref": "T-1692/TH-1", "body": "Ready", "who": "validator"},
+            {"ref": "T-92/TH-1", "body": "Ready", "who": "validator"},
         )
         assert replied["binding"] == profile_binding_for_home(isolated_reply_home)
 
@@ -130,7 +132,7 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
                 "projects",
                 "ticket",
                 "show",
-                "T-1692",
+                "T-92",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
@@ -155,7 +157,7 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
         samples: list[float] = []
         for _ in range(5):
             dt_ms, out = await run_cli_once()
-            assert "T-1692" in out
+            assert "T-92" in out
             assert "Fast ticket CLI over reply.sock" in out
             samples.append(dt_ms)
         samples.sort()
@@ -171,7 +173,7 @@ async def test_reply_sock_cli_invoke_roundtrip_allowlist_and_large_payload(
             "projects",
             "ticket",
             "show",
-            "T-1692",
+            "T-92",
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
             env=env,
@@ -265,3 +267,100 @@ async def test_logs_service_append_perf_marks_writes_0600_jsonl_and_rejects_syml
             )
     finally:
         await service.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_thread_cli_private_frames_and_socket_authority(
+    isolated_reply_home: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    from lens import electron_bridge
+    from lens.domains.projects import ticket_caller
+    from lens.runtime import command
+
+    shared = True
+    frames = []
+    host = electron_bridge.ElectronAppHandle()
+    loop = asyncio.get_running_loop()
+
+    async def dispatch(name, args, app):
+        assert name == "board.shared_discussions_enabled"
+        return shared
+
+    def send(frame):
+        frames.append(frame)
+        assert frame["type"] == "threadCli"
+        result = {
+            "comments.agent_reply": {"id": "e"},
+            "comments.thread_resolve": {"thread": {"id": "t"}, "entry": {"address": "TH-1:0af"}},
+            "comments.entries_list": {"thread_id": "t", "entries": [{"id": "e"}]},
+            "comments.threads_list": {"threads": [{"thread": {"ref": "TH-1"}}], "threads_before": None},
+        }[frame["method"]]
+        loop.call_soon_threadsafe(host.thread_cli_result, {
+            "type": "threadCliResult", "id": frame["id"], "ok": True, "result": result,
+        })
+
+    def identify(pid, service):
+        assert pid == os.getpid() and service is False
+        return "agent-id", "agent"
+
+    monkeypatch.setattr(command, "dispatch", dispatch)
+    monkeypatch.setattr(ticket_caller, "identify", identify)
+    monkeypatch.setattr(electron_bridge, "write_line", send)
+    ingress = reply_ingress.ReplyIngress(host)
+    assert (await ingress.start()).state == "listening"
+    try:
+        client = cli.UnixSocketBoardClient(isolated_reply_home)
+        args = {"ref": "TH-1:0af", "body": "Hi", "who": "somebody else"}
+        monkeypatch.setenv("LENS_CDP_URL", "http://localhost:9999")
+        monkeypatch.setattr(cli, "_command_home", lambda home: isolated_reply_home)
+        assert await asyncio.to_thread(cli.main, ["thread", "reply", args["ref"], args["body"], "--who", args["who"]]) == 0
+        assert json.loads(capsys.readouterr().out) == {"id": "e"}
+        assert await asyncio.to_thread(cli.main, ["projects", "thread", "history", args["ref"]]) == 0
+        assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [
+            {"id": "t", "entry": {"address": "TH-1:0af"}}, {"id": "e"},
+        ]
+        assert frames[2]["args"] == {"thread_id": "t", "limit": 100}
+        assert frames[0]["args"] == {"ref": "TH-1:0af", "body": "Hi"}
+        assert frames[0]["agentId"] == "agent-id"
+        for extra in [{"expected_profile_binding": "wrong"}, {"agentId": "untrusted"}]:
+            with pytest.raises(cli.CliError):
+                await asyncio.to_thread(client._call, "comments.agent_reply", {**args, **extra})
+        await asyncio.to_thread(client._call, "comments.thread_resolve", {"ref": "TH-1:0af"})
+        assert frames[-1]["agentId"] is None
+        listed = {"subject": {"kind": "task", "taskId": "k"}, "entry_limit": 1, "thread_limit": 50}
+        page = await asyncio.to_thread(client._call, "comments.threads_list", listed)
+        assert page["threads"] == [{"thread": {"ref": "TH-1"}}]
+        assert (frames[-1]["args"], frames[-1]["agentId"]) == (listed, None)
+        shared = False
+        with pytest.raises(cli.CliError, match="store changed"):
+            await asyncio.to_thread(client._call, "comments.entries_list", {"thread_id": "t", "limit": 100})
+        assert len(frames) == 5
+        assert not host._thread_calls
+    finally:
+        await ingress.stop()
+
+
+@pytest.mark.asyncio
+async def test_thread_cli_reordered_answers_do_not_cross_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lens import electron_bridge
+
+    frames = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    host = electron_bridge.ElectronAppHandle()
+    monkeypatch.setattr(electron_bridge, "write_line", lambda msg: loop.call_soon_threadsafe(frames.put_nowait, msg))
+    pending = [asyncio.create_task(host.thread_cli("comments.thread_resolve", {"ref": ref}, None))
+               for ref in ("TH-1", "TH-2")]
+    sent = [await asyncio.wait_for(frames.get(), 2) for _ in pending]
+    for frame in reversed(sent):
+        host.thread_cli_result({"id": frame["id"], "ok": True, "result": frame["args"]})
+        host.thread_cli_result({"id": frame["id"], "ok": False, "error": "late duplicate"})
+    assert await asyncio.gather(*pending) == [{"ref": "TH-1"}, {"ref": "TH-2"}]
+    assert not host._thread_calls
+
+    refused = asyncio.create_task(host.thread_cli("comments.thread_resolve", {"ref": "TH-3"}, None))
+    frame = await asyncio.wait_for(frames.get(), 2)
+    host.thread_cli_result({"type": "threadCliResult", "id": frame["id"], "ok": False,
+                            "error": {"kind": "not_found", "message": "Discussion not found"}})
+    with pytest.raises(RuntimeError, match="Discussion not found"):
+        await refused
+    assert not host._thread_calls

@@ -61,11 +61,14 @@ import { usePhoneTicketRow } from "./PhoneTicketRow";
 import { countedActionItems } from "./actionBoardColumns";
 import "./action-board-mobile.css";
 import "./boardLibraryKanban.css";
+import { said, wordOf } from "@/lib/boardWord";
 
 export function EmptyActionBoard({
+  projectId,
   onCreate,
   onCreateLinear,
 }: {
+  projectId: string | null;
   onCreate: () => void;
   onCreateLinear: () => void;
 }) {
@@ -75,7 +78,7 @@ export function EmptyActionBoard({
         <div className="lens-board-empty-icon-wrap">
           <ClipboardList className="lens-board-rail-heading-glyph" style={{ width: 24, height: 24 }} />
         </div>
-        <h2 className="lens-board-empty-heading">No action items yet</h2>
+        <h2 className="lens-board-empty-heading">{said(projectId, "No tickets yet")}</h2>
         <p className="lens-board-empty-body">
           Start with a manual item or link a Linear issue. This board is local
           and persisted, so it is ready for dogfooding now.
@@ -83,7 +86,7 @@ export function EmptyActionBoard({
         <div className="lens-board-empty-actions">
           <Button size="sm" onClick={onCreate}>
             <Plus className="lens-board-rail-heading-glyph" />
-            New action
+            {said(projectId, "New ticket")}
           </Button>
           <Button variant="outline" size="sm" onClick={onCreateLinear}>
             <Link2 className="lens-board-rail-heading-glyph" />
@@ -141,8 +144,8 @@ export function semanticDestination(item: ActionItem, shownDone: boolean): Actio
   if (isDone(item) !== shownDone) {
     return new BoardGestureRefused(
       shownDone
-        ? "This task is no longer in a done column of its board: nothing was changed."
-        : "This task is already in a done column of its board: nothing was changed.",
+        ? said(scope, "This ticket is no longer in a done column of its board: nothing was changed.")
+        : said(scope, "This ticket is already in a done column of its board: nothing was changed."),
       false,
     );
   }
@@ -221,7 +224,7 @@ function writeFoldChoices(key: string, scope: string | null, choices: ReadonlyMa
  * The choices are held with the board they belong to: another board never
  * shows them, not even for the render in which the board changes.
  */
-function useFoldChoices(key: string, scope: string | null, foldedByDefault: (status: string) => boolean) {
+export function useFoldChoices(key: string, scope: string | null, foldedByDefault: (status: string) => boolean) {
   const [state, setState] = useState<{ scope: string | null; choices: ReadonlyMap<string, boolean> }>(() => ({
     scope,
     choices: readFoldChoices(key, scope),
@@ -420,13 +423,13 @@ export function TickTickActionList({
           if (subtask?.ref && openTask) openTask(subtask.ref);
           else onSelect(id);
         }}
-        onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
+        onCreate={onCreateSubtask && item.metadata?.workShape !== "general" ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
       />}
     </div>
   );
 
   const statuses = phone && !ungrouped && (
-      <div role="group" aria-label="Filter tickets by status" className="lens-board-mobile-filters">
+      <div role="group" aria-label={said(scope, "Filter tickets by status")} className="lens-board-mobile-filters">
         {!singleStatus && <button type="button" aria-pressed={!active} onClick={() => setPhoneFilter(null)}>
           All {countedActionItems(cards).length}
         </button>}
@@ -448,7 +451,7 @@ export function TickTickActionList({
   return (
     <>
     {phone && phoneToolbar ? phoneToolbar.render(statuses) : statuses}
-    {projectNames && !phone && <LibraryColumns />}
+    {projectNames && !phone && <LibraryColumns projectId={scope} />}
     <VirtualizedTriageRows
       virtualEntries={virtualEntries}
       visibleGroups={visibleGroups}
@@ -460,7 +463,7 @@ export function TickTickActionList({
       headerContent={
         <>
           {phone && phoneToolbar && !visibleGroups.length && (
-            <p role="status">{phoneToolbar.searching ? "No matching tickets" : "No tickets yet"}</p>
+            <p role="status">{said(scope, phoneToolbar.searching ? "No matching tickets" : "No tickets yet")}</p>
           )}
           <TicketOwnerNamesSource projectIds={scope === null ? items.map((item) => item.egregoreProjectId) : [scope]} />
           {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
@@ -502,7 +505,7 @@ const VirtualizedTriageRows = memo(function VirtualizedTriageRows<
   const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } =
     useActionBoardVirtualList(virtualEntries);
   return (
-    <div ref={containerRef} className="lens-board-triage" data-phone-list={phone || undefined}>
+    <div ref={containerRef} data-lens-opening-pending={pendingProbe ? "" : undefined} className="lens-board-triage" data-phone-list={phone || undefined}>
       {headerContent}
       {pendingProbe ? null : virtualize ? (
         <div
@@ -668,7 +671,7 @@ export const TriageRow = memo(function TriageRow({
         {statusButton}<span className="abl-stage">{libraryStageLabel(item)}</span>
       </span> : statusButton}
       <span className={cn("lens-board-ref-column", library && "lens-abl-ref")}>
-        {item.ref && <CopyAlias alias={item.ref} what="task" />}
+        {item.ref && <CopyAlias alias={item.ref} what={wordOf(item.egregoreProjectId)} />}
       </span>
       {library ? <span className="lens-abl-title">
         <span className="lens-board-triage-title lens-abl-tt" title={title}>{title}</span>
@@ -1093,7 +1096,7 @@ const KanbanCardSlot = memo(function KanbanCardSlot({
           else if (subtask?.ref && openTask) openTask(subtask.ref);
           else onOpenDetail(id);
         }}
-        onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
+        onCreate={onCreateSubtask && item.metadata?.workShape !== "general" ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
       />}
       {inline?.openId === item.id && inline.content}
     </article>
@@ -1174,13 +1177,14 @@ const KanbanColumnBody = memo(function KanbanColumnBody({
       })),
     [columnItems, onOpenTicket],
   );
-  const { containerRef, pendingProbe, virtualize, virtualizer } = useActionBoardVirtualList(
+  const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } = useActionBoardVirtualList(
     virtualEntries,
     {
       enabled: !isFolded && columnItems.length > 0,
       threshold: KANBAN_COLUMN_VIRTUAL_THRESHOLD,
       overscan: 6,
       includeSelf: true,
+      keep: [draggedId, inline?.openId],
     },
   );
 
@@ -1227,7 +1231,7 @@ const KanbanColumnBody = memo(function KanbanColumnBody({
   const remainingCount = columnItems.length - flatItems.length;
 
   return (
-    <div ref={containerRef} className="lens-board-kanban-col-body">
+    <div ref={containerRef} data-lens-opening-pending={pendingProbe ? "" : undefined} className="lens-board-kanban-col-body">
       {adding && onQuickCreate &&
         <QuickAddForm key={status} intent={adding} create={onQuickCreate} onClose={onCloseAdding} />}
       {isFolded && columnItems.length > KANBAN_COLUMN_PAGE_SIZE ? null : columnItems.length === 0 ? (
@@ -1248,7 +1252,7 @@ const KanbanColumnBody = memo(function KanbanColumnBody({
                 data-index={vRow.index}
                 ref={virtualizer.measureElement}
                 className="lens-board-kanban-vrow"
-                style={{ transform: `translateY(${vRow.start}px)` }}
+                style={{ transform: `translateY(${vRow.start - scrollMargin}px)` }}
               >
                 {renderCard(entry.item)}
               </div>

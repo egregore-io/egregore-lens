@@ -101,10 +101,12 @@ function streamEvent(id: string, text: string, when = 1) {
 function makeChatPlane() {
   return {
     buildConversation: (input: {
+      identity: { chatId: string };
       transcript?: { messages?: Array<{ id: string; content?: string; sender?: string }> };
       composer?: { readonly?: boolean; onSubmit?: (payload: unknown) => Promise<void> };
     }) => ({
       core: {
+        identity: input.identity,
         composer: {
           readonly: Boolean(input.composer?.readonly),
           onSubmit: input.composer?.onSubmit ?? (async () => {}),

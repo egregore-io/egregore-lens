@@ -19,8 +19,7 @@ contract adds the AUTHORITY GATE that is missing today: a feature may not
 overlay mounts through `openOverlay(OverlayRef)` → `OverlayHost`, or through the
 toast store → `ToastHost`.
 
-### Waiting agent requests (T-480)
-
+### Waiting agent requests
 The main workbench seats the waiting-request toast in its single
 `ToastHost` viewport. It reads the same volatile offer projection as
 Projects Center and has no expiry. Hiding the toast affects presentation
@@ -33,8 +32,7 @@ The toast may answer a command or file-edit offer through its guarded
 responder. Other elicitation actions are seated in Needs you. The toast
 has no write authority over the request lifetime.
 
-### Phone top banner (T-1322)
-
+### Phone top banner
 On phones the same viewport sits below the title on every screen. It scrolls
 within the space above the visible composer. Global offers start collapsed.
 Opening a banner pins its request through other arrivals. Settlement returns
@@ -99,6 +97,7 @@ the kind.
   via `bindModalEscapeDismissal`, such as the Nexus sign-in dialog, in LIFO
   order), then floating workbench windows
   (`registerFloatingEscapeDismissal` / `bindFloatingEscapeDismissal`, e.g. a floating surface, in LIFO order),
+  then a large side pane (back to its small size),
   then active takeover exit, then non-takeover exclusive exit
   (`OverlayHost.tsx:58-92`, `escapeCoordinator.ts`). A direct-mount modal cannot
   install its own Escape listener that pre-empts the coordinator.
@@ -162,8 +161,7 @@ with close only; closing or Esc puts it back where it came from. The ticket
 pop-up still portals its own dialog (the L7 boundary issue recorded in the
 surface architecture review is unchanged by this step).
 
-## Theme inheritance across placements (T-1740)
-
+## Theme inheritance across placements
 Presentation follows the verified target. A surface owner supplies its semantic
 theme attributes through `ThemeScope` and on the existing surface root. A
 portalled control applies `useThemeScopeProps()` on its own content root.

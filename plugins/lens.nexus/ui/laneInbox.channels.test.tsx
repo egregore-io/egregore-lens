@@ -8,7 +8,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NexusConversationRow } from "./chatContract";
 import { classifyBusBlock, inboxCounts, inboxItemsFromRows, inboxTabLabel, peekItems, type InboxReads } from "./laneInbox";
-import { LaneInbox, useLaneInboxState } from "./LaneInbox";
+import { LaneInbox, useLaneInboxState } from "./LaneInboxPanel";
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
 vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
@@ -94,6 +94,7 @@ describe("the panel and the tab", () => {
     fireEvent.mouseEnter(screen.getByRole("button", { name: /^Inbox/ }));
     const peek = screen.getByTestId("nexus-inbox-peek");
     expect(peek.querySelector("[data-item-id='m_ch2'] .nx-inbox-place")!.textContent).toBe("#Lens Team");
-    expect(peek.querySelector("[data-item-id='m_n1'] .nx-inbox-srcname")!.textContent).toBe("pr-watch");
+    expect(peek.querySelector("[data-item-id='m_n1'] .nx-inbox-who")!.textContent).toBe("pr-watch");
+    expect(peek.querySelector("[data-item-id='m_n1'] .nx-inbox-srcname")).toBeNull();
   });
 });

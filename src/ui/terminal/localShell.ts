@@ -23,6 +23,11 @@ export const LOCAL_SHELL_TITLE = "Shell";
 /** The one Shell not tied to a session (Operator: "a main one can carry everything"). */
 export const MAIN_SHELL_TITLE = "Main shell";
 
+/** Whether to offer the person's own shell at all: what Lens main says this computer can do. An agent's
+ * terminal is another thing and does not ask this. */
+export const localShellsAvailable = (): boolean =>
+  typeof window === "undefined" || window.lensElectron?.localShells !== false;
+
 type LocalShellOptions = { operatorDrawer?: true; sessionKey?: string };
 
 export function localShellTerminalBinding(

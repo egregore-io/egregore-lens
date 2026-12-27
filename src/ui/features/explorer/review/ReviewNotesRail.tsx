@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, MessageSquareReply, PanelRight, PanelsTopLeft, X } from "lucide-react";
 import { MentionText, type CommentMentionControl } from "@/ui/features/comments/CommentMentions";
+import { ResolvedFold, useAnswersSeen } from "@/ui/features/comments/ResolvedFold";
 import { ReviewAvatar } from "./ReviewControls";
 import type { ReviewNote } from "./reviewTypes";
 
-export type ReviewStatusFilter = "All" | "Open" | "Resolved";
+/** The open ones, with the resolved ones folded under them, or unfolded ("All"). */
+export type ReviewStatusFilter = "All" | "Open";
 
 export function isNoteVisibleInRail(
   note: ReviewNote,
@@ -13,7 +15,6 @@ export function isNoteVisibleInRail(
   knownAuthors?: readonly string[],
 ): boolean {
   if (statusFilter === "Open" && note.resolved) return false;
-  if (statusFilter === "Resolved" && !note.resolved) return false;
   if (
     authorFilter !== null &&
     (!knownAuthors || knownAuthors.includes(authorFilter)) &&
@@ -67,7 +68,7 @@ export function ReviewNotesRail({
   onClose,
   placement,
 }: RailProps) {
-  const [localStatus, setLocalStatus] = useState<ReviewStatusFilter>("All");
+  const [localStatus, setLocalStatus] = useState<ReviewStatusFilter>("Open");
   const [localAuthor, setLocalAuthor] = useState<string | null>(null);
   const status = statusFilter ?? localStatus;
   const setStatus = onStatusFilterChange ?? setLocalStatus;
@@ -99,18 +100,119 @@ export function ReviewNotesRail({
   const authors = [
     ...new Set(notes.map((n) => n.entries[0]?.author).filter(Boolean)),
   ];
-  const openCount = notes.filter((n) => !n.resolved).length;
-  const filtered = notes.filter((n) =>
-    isNoteVisibleInRail(n, status, author, authors),
-  );
-  const pageNumbers = [...new Set(filtered.map((n) => n.anchor.page))].sort(
-    (a, b) => a - b,
-  );
+  const filtered = notes.filter((n) => isNoteVisibleInRail(n, "All", author, authors));
+  const open = filtered.filter((n) => !n.resolved);
+  const resolved = filtered.filter((n) => n.resolved);
+  const unfolded = status === "All";
+  const opened = unfolded && inlineThread ? resolved.find((n) => n.id === activeId) : undefined;
+  const threadOf = (n: ReviewNote) => ({ id: n.id, closedAt: n.closedAt, entries: n.entries.map(({ comment }) => comment) });
+  useAnswersSeen(opened ? threadOf(opened) : null);
+
+  const byPage = (listed: readonly ReviewNote[]) =>
+    [...new Set(listed.map((n) => n.anchor.page))].sort((a, b) => a - b).map((page) => (
+      <section key={page}>
+        {(pages > 1 || (pages > 0 && page > pages)) && (
+          <h4>
+            {pages > 0 && page > pages
+              ? `Page ${page} · not in v${version}`
+              : `Page ${page}`}
+          </h4>
+        )}
+        {listed
+          .filter((n) => n.anchor.page === page)
+          .map((n) => {
+            const ready =
+              !n.resolved &&
+              n.state === "ready" &&
+              (n.addressedVersion ?? Infinity) <= version;
+            let statusLabel = "";
+            if (!n.resolved) {
+              if (n.state === "working")
+                statusLabel =
+                  "Waiting for " +
+                  (n.agent || recipientLabel || "the agent");
+              else if (ready)
+                statusLabel = "v" + n.addressedVersion + " ready";
+              else if (n.outdated) statusLabel = "outdated";
+            }
+            const expanded = Boolean(inlineThread && n.id === activeId);
+            return (
+              <div
+                key={n.id}
+                className="review-rail-item"
+                data-expanded={expanded ? "true" : undefined}
+              >
+                <button
+                  type="button"
+                  className="review-row"
+                  data-resolved={n.resolved}
+                  aria-pressed={activeId === n.id}
+                  aria-expanded={inlineThread ? expanded : undefined}
+                  onClick={() => {
+                    if (expanded && onToggleActive) onToggleActive(n.id);
+                    else onJump(n.id);
+                  }}
+                >
+                  <span className="review-number" data-outdated={n.outdated}>
+                    {n.number}
+                  </span>
+                  <span className="review-row-copy">
+                    <span className="review-summary">
+                      <MentionText text={n.entries[0]?.body ?? ""} candidates={mentions?.candidates ?? []} />
+                    </span>
+                    {missingIds?.has(n.id) && (
+                      <span className="review-row-meta">Not in this version</span>
+                    )}
+                    <span className="review-row-meta">
+                      <ReviewAvatar
+                        author={n.entries[0]?.author || ""}
+                        authorType={n.entries[0]?.authorType}
+                      />
+                      {n.entries.length > 1 && (
+                        <span
+                          className="review-reply-count"
+                          title={`${n.entries.length - 1} replies`}
+                        >
+                          <MessageSquareReply size={12} />
+                          {n.entries.length - 1}
+                        </span>
+                      )}
+                      {statusLabel && (
+                        <span
+                          className="review-state-tag"
+                          title={statusLabel}
+                        >
+                          {statusLabel}
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                  {n.resolved ? (
+                    <Check
+                      className="review-resolved"
+                      size={14}
+                      aria-label="Resolved"
+                    />
+                  ) : (
+                    (n.state === "unsent" || Boolean(n.unsent?.length)) && (
+                      <i className="review-unsent" title="Not sent yet" />
+                    )
+                  )}
+                </button>
+                {expanded && (
+                  <div className="review-rail-thread" ref={activeThreadRef}>
+                    {inlineThread}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+      </section>
+    ));
 
   return (
     <aside className="review-rail" aria-label="Notes">
-      <ReviewRailHeader total={notes.length} openCount={openCount} status={status} setStatus={setStatus}
-        placement={placement} onClose={onClose}>
+      <ReviewRailHeader total={notes.length} placement={placement} onClose={onClose}>
         <div className="review-authors">
           {authors.map((by) => (
             <button
@@ -131,106 +233,10 @@ export function ReviewNotesRail({
         {inlineDraft && (
           <div className="review-rail-draft">{inlineDraft}</div>
         )}
-        {pageNumbers.map((page) => (
-          <section key={page}>
-            {(pages > 1 || (pages > 0 && page > pages)) && (
-              <h4>
-                {pages > 0 && page > pages
-                  ? `Page ${page} · not in v${version}`
-                  : `Page ${page}`}
-              </h4>
-            )}
-            {filtered
-              .filter((n) => n.anchor.page === page)
-              .map((n) => {
-                const ready =
-                  !n.resolved &&
-                  n.state === "ready" &&
-                  (n.addressedVersion ?? Infinity) <= version;
-                let statusLabel = "";
-                if (!n.resolved) {
-                  if (n.state === "working")
-                    statusLabel =
-                      "Waiting for " +
-                      (n.agent || recipientLabel || "the agent");
-                  else if (ready)
-                    statusLabel = "v" + n.addressedVersion + " ready";
-                  else if (n.outdated) statusLabel = "outdated";
-                }
-                const expanded = Boolean(inlineThread && n.id === activeId);
-                return (
-                  <div
-                    key={n.id}
-                    className="review-rail-item"
-                    data-expanded={expanded ? "true" : undefined}
-                  >
-                    <button
-                      type="button"
-                      className="review-row"
-                      data-resolved={n.resolved}
-                      aria-pressed={activeId === n.id}
-                      aria-expanded={inlineThread ? expanded : undefined}
-                      onClick={() => {
-                        if (expanded && onToggleActive) onToggleActive(n.id);
-                        else onJump(n.id);
-                      }}
-                    >
-                      <span className="review-number" data-outdated={n.outdated}>
-                        {n.number}
-                      </span>
-                      <span className="review-row-copy">
-                        <span className="review-summary">
-                          <MentionText text={n.entries[0]?.body ?? ""} candidates={mentions?.candidates ?? []} />
-                        </span>
-                        {missingIds?.has(n.id) && (
-                          <span className="review-row-meta">Not in this version</span>
-                        )}
-                        <span className="review-row-meta">
-                          <ReviewAvatar
-                            author={n.entries[0]?.author || ""}
-                            authorType={n.entries[0]?.authorType}
-                          />
-                          {n.entries.length > 1 && (
-                            <span
-                              className="review-reply-count"
-                              title={`${n.entries.length - 1} replies`}
-                            >
-                              <MessageSquareReply size={12} />
-                              {n.entries.length - 1}
-                            </span>
-                          )}
-                          {statusLabel && (
-                            <span
-                              className="review-state-tag"
-                              title={statusLabel}
-                            >
-                              {statusLabel}
-                            </span>
-                          )}
-                        </span>
-                      </span>
-                      {n.resolved ? (
-                        <Check
-                          className="review-resolved"
-                          size={14}
-                          aria-label="Resolved"
-                        />
-                      ) : (
-                        n.state === "unsent" && (
-                          <i className="review-unsent" title="Not sent yet" />
-                        )
-                      )}
-                    </button>
-                    {expanded && (
-                      <div className="review-rail-thread" ref={activeThreadRef}>
-                        {inlineThread}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-          </section>
-        ))}
+        {byPage(open)}
+        <ResolvedFold threads={resolved.map(threadOf)} shown={unfolded} onToggle={() => setStatus(unfolded ? "Open" : "All")}>
+          {byPage(resolved)}
+        </ResolvedFold>
         {!filtered.length && !inlineDraft && (
           <p className="review-empty">
             {notes.length ? "No notes match." : "No notes yet."}
@@ -257,11 +263,8 @@ export function useNotesPlacement(desktop: boolean, operator?: string) {
   } : undefined };
 }
 
-export function ReviewRailHeader({ total, openCount, status, setStatus, placement, onClose, children, closeLabel = "Close notes" }: {
+export function ReviewRailHeader({ total, placement, onClose, children, closeLabel = "Close notes" }: {
   total: number;
-  openCount: number;
-  status: ReviewStatusFilter;
-  setStatus: (status: ReviewStatusFilter) => void;
   placement?: RailProps["placement"];
   onClose?: () => void;
   children?: ReactNode;
@@ -269,11 +272,6 @@ export function ReviewRailHeader({ total, openCount, status, setStatus, placemen
 }) {
   const action = placement?.floating ? "Dock notes" : "Float notes";
   const PlacementIcon = placement?.floating ? PanelRight : PanelsTopLeft;
-  const counts = {
-    All: total,
-    Open: openCount,
-    Resolved: total - openCount,
-  };
   return (
     <>
       <header className="review-rail-head">
@@ -296,22 +294,7 @@ export function ReviewRailHeader({ total, openCount, status, setStatus, placemen
           </button>
         )}
       </header>
-      <div className="review-filters">
-        <div className="review-segments" role="group" aria-label="Status">
-          {(["All", "Open", "Resolved"] as const).map((s) => (
-            <button
-              type="button"
-              key={s}
-              aria-pressed={s === status}
-              onClick={() => setStatus(s)}
-            >
-              {s}
-              {s !== "All" && " " + counts[s]}
-            </button>
-          ))}
-        </div>
-        {children}
-      </div>
+      {children ? <div className="review-filters">{children}</div> : null}
     </>
   );
 }

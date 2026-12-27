@@ -1,7 +1,7 @@
 import "./ask-user.css";
 import { QuestionReference } from "../../references/chips/QuestionReference";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronDown, Circle, CircleDot, MessageSquare, Square, SquareCheck } from "lucide-react";
+import { ChevronDown, Circle, CircleDot, MessageSquare, Shield, Square, SquareCheck } from "lucide-react";
 import { Button, Identicon, Input } from "@/ui/design/primitives";
 import { AuxActionCardPager } from "../composer/AuxActionCardFrame";
 import { AskUserThread } from "./AskUserThread";
@@ -64,7 +64,8 @@ function useAskUserDescription(instance: AskUserInstance): InteractiveElementDes
   const answered = Object.keys(answers).length;
   return {
     title: phase === "accept" ? `${answered} answer${answered === 1 ? "" : "s"} sent` : `${questionCount(total)} from ${agentName}`,
-    glyph: <Identicon seed={agentName} className="lens-ask-avatar" />,
+    glyph: instance.payload.system ? <Shield className="lens-ask-avatar" aria-hidden="true" />
+      : <Identicon seed={agentName} className="lens-ask-avatar" />,
     summary: <>
       <QuestionReference token={set.setId} ownerKey={instance.ownerKey}>{set.setId}</QuestionReference>
       {phase === "pending" ? (

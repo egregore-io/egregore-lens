@@ -100,6 +100,14 @@
       "violation": "listed must be a boolean",
       "fix": "Use true or false"
     },
+    "surfaceSeatInvalid": {
+      "violation": "seat is not one of the known places",
+      "fix": "Use \"ticket-tab\", \"ticket-mark\", \"ticket-card\" or \"commit-window\", with \"listed\": false"
+    },
+    "surfaceShowsNotesInvalid": {
+      "violation": "showsNotes must be an array of strings",
+      "fix": "Use a JSON array of note forms, with * for any text"
+    },
     "surfaceCompanionInvalid": {
       "violation": "companionOf must be a string",
       "fix": "Use the sibling surface id"
@@ -254,8 +262,8 @@
       "fix": "Add a label"
     },
     "railPlacementInvalid": {
-      "violation": "must be \"section\", \"takeover\", or \"footer\"",
-      "fix": "Use \"placement\": \"section\", \"takeover\", or \"footer\""
+      "violation": "must be \"section\", \"takeover\", \"footer\", or \"workspace\"",
+      "fix": "Use \"placement\": \"section\", \"takeover\", \"footer\", or \"workspace\""
     },
     "railDefaultCollapsedInvalid": {
       "violation": "defaultCollapsed must be a boolean",
@@ -279,7 +287,7 @@
     },
     "projectIntegrationIdInvalid": {
       "violation": "project integration id is invalid",
-      "fix": "Use \"action-board\" or \"nexus\""
+      "fix": "Use \"action-board\", \"nexus\", or \"changes\""
     },
     "projectIntegrationContractInvalid": {
       "violation": "project integration contract is invalid",
@@ -521,6 +529,10 @@
     "activationArray": {
       "violation": "activation must be an array of strings",
       "fix": "Use activation event strings"
+    },
+    "usesInvalid": {
+      "violation": "uses must be an array of provided library names",
+      "fix": "List only libraries supplied by Lens in uses"
     },
     "requiresArray": {
       "violation": "requires must be an array of plugin ids",

@@ -26,7 +26,7 @@ import {
 import type { ToolCallChip } from "@/lib/types";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import { DisclosureBody } from "./tool-call/DisclosureBody";
-import { toolOpenAction } from "./tool-call/openActions";
+import { toolOpenAction, touchedFile } from "./tool-call/openActions";
 import { RawView } from "./tool-call/RawView";
 import { isPassiveReadTool, toolChipKind } from "./tool-call/toolKinds";
 import type { ToolChipKind } from "./tool-call/toolKinds";
@@ -71,6 +71,7 @@ function ToolCallRowImpl({
   const xml = rawResponse ? tryParseXml(rawResponse) : null;
   const paramsSettled = useToolParamsSettled(chip);
   const openAction = toolOpenAction(chip, xml, rawResponse);
+  const file = touchedFile(chip);
   const canReveal =
     chip.status !== "running" || isPassiveReadTool(chip, xml) || paramsSettled;
   // The body opens for the raw payload — or, on nexus chips, the resolved
@@ -108,9 +109,15 @@ function ToolCallRowImpl({
         >
           <Status />
           <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
-            <span className="lens-tool-row-summary u-truncate">
-              {summary ?? chip.name}
-            </span>
+            {openAction && file && file === summary ? (
+              <button type="button" className="lens-tool-row-summary lens-tool-row-file u-truncate" title={`Open ${file}`} onClick={openAction.run}>
+                {file}
+              </button>
+            ) : (
+              <span className="lens-tool-row-summary u-truncate">
+                {summary ?? chip.name}
+              </span>
+            )}
             {/* Subtitle only when it adds information — a plain op call
                 (no salient arg) is a single line, not the name twice. */}
             {summary || xml || chip.durationMs != null ? (
@@ -200,7 +207,26 @@ function ToolCallRowImpl({
   );
 }
 
-export const ToolCallRow = memo(ToolCallRowImpl);
+/** A step that says what it did in words. Its command is not of interest. */
+function ToolWordsRow({ chip }: { chip: ToolCallChip }) {
+  const { title, text } = chip.words!;
+  const Status = statusGlyph(chip.status, "other");
+  return (
+    <div className="lens-tool-call-row u-min-w-0" data-kind="comment">
+      <div className="lens-tool-row-header u-row">
+        <Status />
+        <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
+          <span className="lens-tool-row-words">{title}{chip.status === "error" ? " · did not work" : ""}</span>
+        </span>
+      </div>
+      {text ? <div className="lens-tool-row-said"><AssistantMarkdown content={text} /></div> : null}
+    </div>
+  );
+}
+
+export const ToolCallRow = memo(function ToolCallRow(props: Props) {
+  return props.chip.words ? <ToolWordsRow chip={props.chip} /> : <ToolCallRowImpl {...props} />;
+});
 
 const TOOL_PARAM_SETTLE_MS = 350;
 
@@ -255,7 +281,7 @@ function statusGlyph(status: ToolCallChip["status"], kind: ToolChipKind) {
 
 // Thumbnail for an image a tool touched. Renders NOTHING until the data URL
 // resolves and nothing at all on failure — never a broken-image glyph.
-function ToolImageThumbnail({ path }: { path: string }) {
+export function ToolImageThumbnail({ path }: { path: string }) {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -288,7 +314,7 @@ function ToolImageThumbnail({ path }: { path: string }) {
 
 // The resolved bus message attached by the nexus plugin (params.nexusMessage)
 // — renders as the O1 "envelope rows" open state: FROM / VIA / MSG / SENT.
-type NexusEnvelope = {
+export type NexusEnvelope = {
   id: string;
   from: string | null;
   scope: string | null;
@@ -298,7 +324,7 @@ type NexusEnvelope = {
   fanout: number | null;
 };
 
-function nexusEnvelopeOf(chip: ToolCallChip): NexusEnvelope | null {
+export function nexusEnvelopeOf(chip: ToolCallChip): NexusEnvelope | null {
   const raw = chip.params.nexusMessage;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
@@ -316,7 +342,7 @@ function nexusEnvelopeOf(chip: ToolCallChip): NexusEnvelope | null {
   };
 }
 
-function NexusEnvelopeView({ envelope }: { envelope: NexusEnvelope }) {
+export function NexusEnvelopeView({ envelope }: { envelope: NexusEnvelope }) {
   const initials = (envelope.from ?? "?").slice(0, 2).toUpperCase();
   const via = envelope.thread
     ? `# ${envelope.thread}`
@@ -381,7 +407,7 @@ function NexusEnvelopeView({ envelope }: { envelope: NexusEnvelope }) {
 // merely mention a .png don't count) makes the chip render a thumbnail.
 const IMAGE_PATH_RE = /^\S+\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 
-function toolImagePath(chip: ToolCallChip): string | null {
+export function toolImagePath(chip: ToolCallChip): string | null {
   for (const value of Object.values(chip.params)) {
     if (typeof value === "string" && IMAGE_PATH_RE.test(value.trim())) {
       return value.trim();

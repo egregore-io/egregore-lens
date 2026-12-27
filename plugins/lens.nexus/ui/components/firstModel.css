@@ -1,0 +1,53 @@
+/* The model for the next chat, quiet under the message box. */
+.nx-first-model { display: flex; min-height: 30px; margin: 8px 0 0 8px; transition: opacity 160ms; }
+.nx-first-chat[data-chat] .nx-first-model { opacity: 0; pointer-events: none; }
+.nx-first-chat .nx-first-model .nx-first-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: var(--lens-radius-md);
+  color: var(--lens-text-secondary);
+  font-size: .84375rem;
+}
+.nx-first-chat .nx-first-model button.nx-first-model-chip:is(:hover,[aria-expanded=true]):enabled { color: var(--ink); background: color-mix(in srgb,var(--ink) 8%,transparent); }
+.nx-first-model-chip svg { flex: none; opacity: .6; }
+.nx-first-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nx-first-model-detail { flex: none; color: var(--lens-text-muted); font-size: .8125rem; }
+.lens-composer-model-row .nx-first-model-detail { margin-left: auto; }
+.nx-first-model-group { padding: 8px 8px 4px; color: var(--lens-text-muted); font-size: .8125rem; font-weight: 500; text-transform: none; letter-spacing: 0; }
+.nx-first-model-note { margin: 0; padding: 12px; color: var(--lens-text-secondary); font-size: .875rem; }
+.nx-first-model-note p { margin: 0 0 10px; }
+.nx-first-model-note button { height: 32px; padding: 0 13px; border-radius: var(--lens-radius-md); background: color-mix(in srgb,var(--lens-text-primary) 10%,transparent); color: var(--lens-text-primary); }
+.lens-menu-item.nx-first-model-key {
+  flex: none;
+  gap: 10px;
+  min-height: 38px;
+  padding: 0 14px;
+  border-top: 1px solid color-mix(in srgb,var(--lens-text-primary) 6%,transparent);
+  border-radius: 0;
+  font-size: .84375rem;
+  color: var(--lens-text-secondary);
+}
+.nx-first-model-key small { margin-left: auto; font-size: .8125rem; color: var(--lens-text-muted); }
+.lens-popover-content.nx-first-model-keys {
+  width: min(23rem, calc(100vw - var(--lens-space-4)));
+  max-height: var(--radix-popover-content-available-height);
+  padding: 4px 6px 8px;
+  overflow: auto;
+  border-color: var(--lens-border-strong);
+  border-radius: var(--lens-radius-xl);
+}
+.nx-first-model-keys header { display: flex; align-items: center; gap: 4px; min-height: 36px; font-size: .875rem; font-weight: 540; }
+.nx-first-model-keys header button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--lens-radius-md); background: transparent; color: var(--lens-text-secondary); cursor: pointer; }
+.nx-first-model-keys header button:hover { color: var(--lens-text-primary); background: color-mix(in srgb,var(--lens-text-primary) 7%,transparent); }
+.nx-first-model-keys header button:focus-visible { outline: 1px solid var(--lens-border-focus); outline-offset: 1px; }
+@media (pointer: coarse) {
+  .lens-menu-item.nx-first-model-key, .nx-first-model-keys header button { min-height: 44px; }
+  .nx-first-model-keys header button { width: 44px; }
+}
+@media (pointer: coarse) { .nx-first-chat .nx-first-model .nx-first-model-chip { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .nx-first-model { transition: none; } }

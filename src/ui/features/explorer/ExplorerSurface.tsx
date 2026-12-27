@@ -1,3 +1,4 @@
+import { useOnScreen } from "@/ui/design/utils/useOnScreen";
 import { CompanionContent } from "@/ui/workbench/RailCompanion";
 import { routeFileOpen } from "@/ui/workbench/routing/routeFileOpen";
 import { useFilesScroll } from "./useFilesScroll";
@@ -11,17 +12,18 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { PanelLeftClose, Upload } from "lucide-react";
+import { Upload } from "lucide-react";
 import {
   requestExplorerFileOpen,
   useExplorerSurfaceState,
   useFileVersionRecovery,
 } from "@/stores/workbench/explorer";
+import { toast } from "@/stores/toasts";
 import { usePreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
 import { useContextScopeSnapshot, useLayoutPortOptional } from "@/stores/workbench/layout";
 import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
-import { Button, IconButton } from "@/ui/design/primitives";
+import { Button } from "@/ui/design/primitives";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { usePhonePage } from "@/lib/phoneHistory";
 import { usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
@@ -36,6 +38,14 @@ import { isWorkspaceResource } from "@/ui/extensions/projects-dashboard/projectW
 import { ProjectFilesTree, type ProjectFilesTreeRequest } from "./ProjectFilesTree";
 import { FileViewer, type FileViewerLeaveGuard, type FilesRailControls } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
+import { FilesList, UploadButton } from "./list/FilesList";
+import { humanErrorMessage } from "@/lib/humanErrors";
+import { announceFolderChange } from "./list/folderChanges";
+import { folderOf, type FileRowActions, type Naming, type OpenFiles } from "./list/fileListContext";
+import { fileNameOf, folderOf as parentFolder, isAbsolutePath, isHomePath, isInside, placeKey, trimFolder } from "@/files/paths";
+import { forgetFile, rememberFile } from "./list/recentFiles";
+import { foldersOfProjects } from "./list/useFileSearch";
+import { useListPane, type PaneListHandle } from "@/ui/workbench/listPane/useListPane";
 import {
   useActiveProjectId,
   useFileReaderComments,
@@ -73,8 +83,7 @@ export function ExplorerSurface({
   const canChangeFace = Boolean(pane && updatePaneParams);
   const [editorBusy, setEditorBusy] = useState(false);
   const desktop = canChangeFace && !phone;
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const treeRef = useRef<HTMLElement>(null);
+  const listRef = useRef<PaneListHandle>(null);
   let browsing = phone && mode === "browse" && !editorBusy;
   const nextFaceFocus = useRef<WorkspaceFilesMode | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -134,6 +143,7 @@ export function ExplorerSurface({
   const contextScopeSnapshot = useContextScopeSnapshot();
   const previewPlacement = usePreviewPlacement(surfaceId);
   const leaveGuardRef = useRef<FileViewerLeaveGuard | null>(null);
+  const leaveList = useRef<() => void>(() => {});
   const [requestedThreadFocus, setRequestedThreadFocus] =
     useState<RequestedFileThreadFocus | null>(null);
   const [requestedLineFocus, setRequestedLineFocus] =
@@ -149,7 +159,7 @@ export function ExplorerSurface({
     contextScopeSnapshot,
     instanceState: contract?.instanceState,
     onExternalFileOpen: (path, run, options) => {
-      setDrawerOpen(false);
+      leaveList.current();
       changeFace("edit");
       const finish = () => {
         if (options?.commentThreadRef) {
@@ -169,7 +179,7 @@ export function ExplorerSurface({
         run();
       };
       if (leaveGuardRef.current && !options?.alreadyOpen) {
-        const name = path.split("/").filter(Boolean).pop() || path;
+        const name = fileNameOf(path);
         leaveGuardRef.current({ targetLabel: name, targetPath: path, run: finish });
         return;
       }
@@ -206,38 +216,41 @@ export function ExplorerSurface({
     closeDeletedFile: explorer.closeOpenFile,
   });
   useFilesScroll(bodyRef, contract?.instanceState, !versions.preview && !explorer.fileLoading ? explorer.activeFile?.path ?? null : null, browsing);
+  const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
+  // The comment panel sits in its own right-side seat alongside the left tree (B-179 / B-202).
+  const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
+  const { ref: seen, onScreen } = useOnScreen();
+  const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
+  const legacyTreeOpen = !canChangeFace && explorer.treeOpen;
+  // With nothing open and little room, the list is the page itself.
+  const listPane = useListPane({
+    name: "files",
+    root: bodyRef,
+    list: listRef,
+    enabled: desktop,
+    active: pane?.active !== false,
+    nothingOpen: !explorer.activePath,
+  });
   const comments = useFileReaderComments({
     file: explorer.activeFile,
     historical: Boolean(versions.preview),
     refreshFile: explorer.refreshFile,
+    onScreen,
     requestedThreadFocus,
+    column: desktop && canChangeFace ? {
+      keepOpen: listPane.wide,
+      openPaths,
+      onOpenFile: (path) => openFromBrowser(path, path, () => explorer.selectOpenFileTab(path)),
+    } : null,
   });
-  const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
-  // The comment panel sits in its own right-side seat alongside the left tree (B-179 / B-202).
-  const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
-  const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
-  const legacyTreeOpen = !canChangeFace && explorer.treeOpen;
-  const sideTreeOpen = desktop && !versions.panelPath && drawerOpen;
-  const dismissTree = () => {
-    setDrawerOpen(false);
-    bodyRef.current?.querySelector<HTMLElement>(".files-rail-all-files")?.focus();
-  };
-  useLayoutEffect(() => {
-    if (!desktop || versions.panelPath || pane?.active === false) setDrawerOpen(false);
-  }, [desktop, versions.panelPath, pane?.active]);
-  useLayoutEffect(() => {
-    if (sideTreeOpen) treeRef.current?.focus();
-  }, [sideTreeOpen]);
+  const listShown = listPane.shown;
+  leaveList.current = listPane.leave;
   const leftPaneOpen = legacyTreeOpen || Boolean(versions.panelPath);
-  const showTree = () => {
-    if (versions.panelPath) versions.closeVersions();
-    setDrawerOpen(true);
-    treeRef.current?.focus();
-  };
+  const showTree = () => listPane.show();
   const commentsPaneOpen = Boolean(comments.panel);
   const sidePaneOpen = leftPaneOpen || commentsPaneOpen;
   const openFromBrowser = (path: string, label: string, run: () => void) => {
-    setDrawerOpen(false);
+    listPane.leave();
     changeFace("edit", true);
     setTreeFolder(parentFolder(path));
     if (leaveGuardRef.current) {
@@ -264,7 +277,7 @@ export function ExplorerSurface({
     }
   });
   const openTreeFile = (node: FileTreeNode) => {
-    if ((browsing || sideTreeOpen) && isShowingFile(node.path)) {
+    if ((browsing || listShown) && isShowingFile(node.path)) {
       changeFace("edit", true);
       return;
     }
@@ -297,7 +310,7 @@ export function ExplorerSurface({
     });
   };
   const routeTreeSelection = (path: string, open: () => boolean | void) => {
-    if (sideTreeOpen) dismissTree();
+    listPane.leave();
     return routeFileOpen(path, open);
   };
   const openProjectFile = (path: string) => routeTreeSelection(path, () => {
@@ -325,6 +338,15 @@ export function ExplorerSurface({
       treeRoot: explorer.tree?.path,
     });
   const activeProjectId = useActiveProjectId();
+  const projectFolder = async () => {
+    if (!activeProjectId) return null;
+    const project = await runtime.projects.get(activeProjectId);
+    const folders = project.project.id === activeProjectId
+      ? project.resources.filter((resource) =>
+        resource.project_id === activeProjectId && isWorkspaceResource(resource) && Boolean(resource.path))
+      : [];
+    return folders.length === 1 ? folders[0]?.path ?? null : null;
+  };
   const createFileScope = useRef({ activeProjectId, runtime });
   createFileScope.current = { activeProjectId, runtime };
   const createLocalFile = runtime.windows?.createLocalFile;
@@ -336,16 +358,12 @@ export function ExplorerSurface({
     let directory = selected && lastSeparator >= 0 ? selected.slice(0, lastSeparator + 1) : undefined;
     if (!directory && activeProjectId) {
       try {
-        const project = await runtime.projects.get(activeProjectId);
+        const folder = await projectFolder();
         if (createFileScope.current.runtime !== runtime ||
             createFileScope.current.activeProjectId !== activeProjectId) {
           return { status: "cancelled" } as const;
         }
-        const folders = project.project.id === activeProjectId
-          ? project.resources.filter((resource) =>
-            resource.project_id === activeProjectId && isWorkspaceResource(resource) && Boolean(resource.path))
-          : [];
-        if (folders.length === 1) directory = folders[0]?.path ?? undefined;
+        directory = folder ?? undefined;
       } catch {
         if (createFileScope.current.runtime !== runtime ||
             createFileScope.current.activeProjectId !== activeProjectId) {
@@ -373,20 +391,20 @@ export function ExplorerSurface({
   }, [activeProjectRoot, explorer.activeFile?.path, runtime.artifacts]);
 
   useEffect(() => {
+    if (!onScreen) return;
     let cancelled = false;
-    let timer: number | undefined;
     const refresh = () => {
       void runtime.artifacts.listLocalhost().then((entries) => {
         if (!cancelled) setLocalhostEntries(entries);
       });
     };
     refresh();
-    timer = window.setInterval(refresh, 5000);
+    const stop = runtime.artifacts.onLocalhostChange?.(refresh);
     return () => {
       cancelled = true;
-      if (timer) window.clearInterval(timer);
+      stop?.();
     };
-  }, [runtime.artifacts]);
+  }, [onScreen, runtime.artifacts]);
 
   useEffect(() => {
     if (
@@ -427,20 +445,112 @@ export function ExplorerSurface({
     setTreeCollapse({ path: treeFolder, nonce: Date.now() });
     setTreeFolder(linkedRoots.current.has(treeFolder) ? null : parentFolder(treeFolder));
   };
-  const submitFolderPath = (path: string) => {
-    void runtime.workspace.readTree(path, { maxDepth: 0, maxItems: 1 }).then(
-      ({ root }) => {
-        if (root?.is_dir) {
-          setTreeFolder(path);
-          setTreeCollapse(null);
-          setTreeReveal({ path, nonce: Date.now(), openSelf: true });
-          return;
-        }
-        openProjectFile(path);
-      },
-      () => openProjectFile(path),
-    );
+  // The last asked path wins, however long an earlier one takes to answer.
+  const goingTo = useRef(0);
+  const [lookIn, setLookIn] = useState<{ path: string; nonce: number } | null>(null);
+  const standsInList = async (folder: string) => {
+    const linked = await foldersOfProjects(runtime).catch(() => []);
+    return [...linked, explorer.tree?.path ?? explorer.workingDir].some((root) =>
+      root && (placeKey(trimFolder(root)) === placeKey(trimFolder(folder)) || isInside(folder, root)));
   };
+  const submitFolderPath = async (path: string) => {
+    const mine = ++goingTo.current;
+    const root = await runtime.workspace.readTree(path, { maxDepth: 0, maxItems: 1 }).then((read) => read.root, () => null);
+    // Only the computer the files are on knows where its home folder is.
+    const place = isHomePath(path) && root?.path ? root.path : path;
+    const listed = !root?.is_dir || !desktop || await standsInList(place);
+    if (mine !== goingTo.current) return;
+    if (!root?.is_dir) return void openProjectFile(place);
+    if (listed) {
+      setTreeFolder(place);
+      setTreeCollapse(null);
+      setTreeReveal({ path: place, nonce: Date.now(), openSelf: true });
+    } else setLookIn({ path: place, nonce: mine });
+    if (desktop) showTree();
+  };
+  // Names typed in the list: a new file in a folder, or another name for one.
+  const [naming, setNaming] = useState<Naming | null>(null);
+  const createNamed = runtime.workspace?.createFile;
+  const renameNamed = runtime.workspace?.renameFile;
+  const startNew = async (elsewhere?: () => void, folder?: string) => {
+    if (!createNamed) return elsewhere?.();
+    const shownFolder = explorer.activePath ? folderOf(explorer.activePath) : null;
+    const target = folder ?? shownFolder ?? treeFolder ?? await projectFolder().catch(() => null) ?? explorer.workingDir ??
+      // Nothing says where: the desktop's own dialog asks, if there is one.
+      (elsewhere ? null : explorer.tree?.path);
+    if (!target) return elsewhere?.();
+    const stands = [...bodyRef.current?.querySelectorAll<HTMLElement>("[data-folder-path]") ?? []]
+      .some((row) => row.dataset.folderPath === target && row.getAttribute("aria-expanded") === "true" &&
+        // A search hides the folders, and a field in them with it.
+        !row.closest("[hidden]"));
+    if (folder && !stands) {
+      setTreeCollapse(null);
+      setTreeReveal({ path: folder, nonce: Date.now(), openSelf: true });
+    }
+    setNaming({ kind: "new", folder: target, place: stands || folder ? "folder" : "top" });
+    if (!listShown) showTree();
+  };
+  const rowActions = (files: OpenFiles): FileRowActions => ({
+    unsaved: files.unsaved,
+    inAgentFiles: syncedPaths,
+    beingRead: readingPaths,
+    naming,
+    cancelNaming: () => setNaming(null),
+    commitName: async (name) => {
+      if (!naming) return null;
+      try {
+        const result = naming.kind === "new"
+          ? await createNamed?.(naming.folder, name)
+          : await renameNamed?.(naming.path, name);
+        if (!result) return null;
+        if (result.status !== "created" && result.status !== "renamed") {
+          return result.message ?? "This name could not be used.";
+        }
+        setNaming(null);
+        // A linked folder can be an alias of the place the file is in.
+        for (const folder of new Set([folderOf(result.path), naming.kind === "new" ? naming.folder : folderOf(naming.path)])) {
+          announceFolderChange(folder);
+        }
+        if (naming.kind === "new") {
+          files.openCreated(result.path);
+        } else if (result.path !== naming.path) {
+          if (result.comments_stayed) {
+            toast({ kind: "error", message: `Renamed to ${name}. Its comments could not follow and stay with the old name.` });
+          }
+          forgetFile(naming.path, result.path);
+          await explorer.renameOpenFile(naming.path, result.path);
+        }
+        return null;
+      } catch (error) {
+        return humanErrorMessage(error, "This name could not be used.");
+      }
+    },
+    leftBehind: async (path) => {
+      const [records, page] = await Promise.all([
+        runtime.workspace?.readFileRecords?.(path).catch(() => undefined),
+        versions.loadVersions(path).catch(() => null),
+      ]);
+      if (!records) return "Its comments and earlier versions, if any, stay with the old name.";
+      const kept = records.earlier_versions || Boolean(page?.available && page.items.length);
+      if (records.earlier_versions === null && !kept && !records.comments) {
+        return "Its earlier versions, if any, stay with the old name.";
+      }
+      return leftBehindSentence(records.comments, kept);
+    },
+    rename: renameNamed
+      ? (path, place) => files.release(path, "rename", () => setNaming({ kind: "rename", path, place }))
+      : undefined,
+    createIn: createNamed ? (folder) => void startNew(undefined, folder) : undefined,
+    openElsewhere: openDefaultPath ? (path) => void openDefaultPath(path) : undefined,
+    leaveAgentFiles: (path) => void removeFileFromContext(path),
+    hasVersions: versions.hasVersions,
+    prepareVersions: (path) => void versions.loadVersions(path),
+    showVersions: (path) => openFromBrowser(path, path, () => void openFileVersions(path)),
+  });
+  const shownPath = !explorer.fileLoading && !explorer.fileError ? explorer.activeFile?.path ?? null : null;
+  useEffect(() => {
+    if (shownPath) rememberFile(shownPath);
+  }, [shownPath, explorer.fileVisit]);
   const treeNavigation = {
     reveal: treeReveal,
     collapse: treeCollapse,
@@ -450,7 +560,8 @@ export function ExplorerSurface({
     onFolderChange: onTreeFolderChange,
   };
 
-  const followVisit = (sideTreeOpen || browsing) ? explorer.fileVisit : undefined;
+  // On a computer the open files lead the list, so it stays where it was scrolled to.
+  const followVisit = browsing ? explorer.fileVisit : undefined;
   const workspaceTree = (
     <FileTreePane
       tree={explorer.tree}
@@ -483,14 +594,22 @@ export function ExplorerSurface({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paneId, paneTitle]);
 
-  const allFilesPane = canChangeFace && (desktop || browsing || browserVisited) ? (
+  const pickFilePath = runtime.info.kind === "remote" ? runtime.windows?.pickFilePath : undefined;
+  const upload = useFileUpload(
+    pickFilePath, openProjectFile, JSON.stringify([surfaceId, activeProjectId, explorer.fileVisit, browsing, listPane.place]),
+  );
+  const uploadButton = pickFilePath
+    ? <UploadButton pending={upload.pending} failed={upload.failed} onUpload={() => void upload.start()} /> : null;
+  const allFilesPane = canChangeFace && !desktop && (browsing || browserVisited) ? (
     <div className="explorer-browser-scroll">
-      {(browsing || sideTreeOpen) && runtime.info.kind === "remote" && runtime.windows.pickFilePath ? (
-        <FileUpload
-          key={JSON.stringify([surfaceId, activeProjectId, explorer.fileVisit])}
-          pick={runtime.windows.pickFilePath}
-          onOpen={openProjectFile}
-        />
+      {browsing && pickFilePath ? (
+        <div className="files-upload">
+          <Button type="button" variant="ghost" onClick={() => void upload.start()} disabled={upload.pending}>
+            <Upload size={16} aria-hidden="true" />
+            {upload.pending ? "Uploading…" : "Upload file"}
+          </Button>
+          {upload.failed ? <span role="alert">Upload failed. Choose a file up to 20 MiB and try again.</span> : null}
+        </div>
       ) : null}
       <ProjectFilesTree
         onOpenFile={openProjectFile}
@@ -507,27 +626,32 @@ export function ExplorerSurface({
       ) : null}
     </div>
   ) : null;
-  const sideTree = desktop ? (
-    <div className="files-tree-drawer">
-      <button type="button" className="files-tree-backdrop" tabIndex={-1}
-        aria-label="Dismiss file tree" onClick={dismissTree} />
-      <section ref={treeRef} tabIndex={-1} className="file-tree-pane files-side-tree" aria-label="File tree">
-        <header className="files-side-tree-head">
-          <span>Explorer</span>
-          <IconButton aria-label="Hide file tree" onClick={dismissTree}
-            title="Hide the tree" type="button" variant="ghost">
-            <PanelLeftClose size={14} />
-          </IconButton>
-        </header>
-        {allFilesPane}
-      </section>
-    </div>
-  ) : null;
+  const treeRoot = explorer.tree?.path ?? explorer.workingDir ?? null;
+  const filesList = (
+    <FilesList
+      handle={listRef}
+      actionsFor={rowActions}
+      workingFolder={treeRoot}
+      onOpenPath={openProjectFile}
+      onGoTo={submitFolderPath}
+      lookIn={lookIn}
+      onNew={createNamed || createFile ? (elsewhere) => void startNew(elsewhere) : undefined}
+      upload={uploadButton}
+      projects={
+        <ProjectFilesTree
+          onOpenFile={openProjectFile}
+          activePath={explorer.activePath}
+          navigation={treeNavigation}
+          workingFolder={{ path: treeRoot, home: !explorer.workingDir, error: explorer.treeError }}
+        />
+      }
+    />
+  );
   const filesRail: FilesRailControls | undefined = canChangeFace ? {
     browsing,
-    allFilesPane: desktop ? null : allFilesPane,
+    allFilesPane,
     onShowAllFiles: () => {
-      if (desktop) return sideTreeOpen ? dismissTree() : showTree();
+      if (desktop) return listPane.toggle();
       if (!browsing) changeFace("browse", true);
     },
     onUp: goUp,
@@ -535,11 +659,22 @@ export function ExplorerSurface({
     upLabel: browsing ? "Up one folder" : "Show this file in All files",
     folderPath: treeFolder,
     onSubmitFolderPath: submitFolderPath,
-    treeDrawerOpen: desktop ? sideTreeOpen : undefined,
+    bar: desktop ? {
+      pane: listPane,
+      list: filesList,
+      onFind: () => listPane.show("find"),
+      onNew: createNamed || createFile ? (elsewhere) => void startNew(elsewhere) : undefined,
+      onRename: renameNamed ? (path) => {
+        setNaming({ kind: "rename", path, place: "open" });
+        if (!listShown) showTree();
+      } : undefined,
+      onOpenPath: openProjectFile,
+      upload: uploadButton,
+    } : undefined,
   } : undefined;
 
   return (
-    <section className="explorer-surface" data-files-mode={browsing ? "browse" : "edit"}>
+    <section ref={seen} className="explorer-surface" data-files-mode={browsing ? "browse" : "edit"}>
       <CompanionContent kind="files">
         <div className="explorer-surface"><div className="explorer-browser-scroll">
           <ProjectFilesTree onOpenFile={openProjectFile} activePath={explorer.activePath}
@@ -549,11 +684,6 @@ export function ExplorerSurface({
       </CompanionContent>
       <div
         ref={bodyRef}
-        onKeyDown={event => {
-          if (!sideTreeOpen || event.key !== "Escape" || event.defaultPrevented) return;
-          event.stopPropagation();
-          dismissTree();
-        }}
         className="explorer-body"
         aria-label="Files"
         role="region"
@@ -576,12 +706,13 @@ export function ExplorerSurface({
           surfaceId={surfaceId}
           sessionId={explorer.sessionId}
           cwd={explorer.workingDir ?? activeProjectRoot}
-          renderReview={(file, kind) => (
-            <Suspense fallback={<div role="status" aria-label="Opening file review" />}>
+          renderReview={(file, kind, renderTools) => (
+            <Suspense fallback={<div data-lens-opening-pending="" role="status" aria-label="Opening file review" />}>
               <FileReviewHost
                 key={file.path}
                 path={file.path}
                 kind={kind}
+                renderTools={renderTools}
                 projectRoot={activeProjectRoot}
                 standaloneAgent={comments.standaloneAgent}
                 projectFileOwner={comments.projectFileOwner}
@@ -594,8 +725,9 @@ export function ExplorerSurface({
           loading={explorer.fileLoading || versions.previewLoading}
           error={explorer.fileError}
           newFileTabActive={explorer.newFileTabActive}
-          treeOpen={legacyTreeOpen || sideTreeOpen}
+          treeOpen={legacyTreeOpen || listShown}
           visible={!browsing}
+          onScreen={onScreen}
           filesRail={filesRail}
           onBrowsingBlockedChange={setEditorBusy}
           sidePaneOpen={sidePaneOpen}
@@ -627,6 +759,7 @@ export function ExplorerSurface({
           requestedThreadFocus={requestedThreadFocus}
           requestedLineFocus={requestedLineFocus}
           ownerControl={comments.ownerControl}
+          ownerPickerOpen={comments.ownerPickerOpen}
           standaloneAgent={comments.standaloneAgent}
           ownershipBar={comments.ownershipBar}
           treeResizeHandle={
@@ -664,7 +797,7 @@ export function ExplorerSurface({
                 onSelect={(item) => void versions.selectVersion(item)}
                 onLoadOlder={() => void versions.loadOlder()}
               />
-            ) : legacyTreeOpen ? workspaceTree : sideTreeOpen ? sideTree : null
+            ) : legacyTreeOpen ? workspaceTree : null
           }
           commentsResizeHandle={
             commentsPaneOpen ? (
@@ -695,6 +828,7 @@ export function ExplorerSurface({
             ) : null
           }
           commentsPane={comments.panel}
+          commentsFoot={comments.waitingElsewhere}
           commentsOpen={commentsPaneOpen}
           commentCount={comments.commentCount}
           onToggleComments={comments.canTogglePanel ? comments.togglePanel : undefined}
@@ -708,18 +842,19 @@ export function ExplorerSurface({
             }
           }}
           onSelectFile={(path) => {
-            setDrawerOpen(false);
+            listPane.leave();
             // A file sub-tab is highlighted: the body shows that file.
             changeFace("edit", true);
             explorer.selectOpenFileTab(path);
           }}
           onCloseFile={explorer.closeOpenFile}
           onNewTab={() => {
-            setDrawerOpen(false);
+            listPane.leave();
             changeFace("edit", true);
             explorer.startNewFileTab();
           }}
           onOpenPath={path => routeFileOpen(path, () => {
+            listPane.leave();
             changeFace("edit");
             openPath(path);
           })}
@@ -746,44 +881,39 @@ export function ExplorerSurface({
 
 export const FilesSurface = ExplorerSurface;
 
-/** Scoped to this All files visit. Leaving the tree retires the chooser. */
-function FileUpload({ pick, onOpen }: {
-  pick: () => Promise<string | null | undefined>;
-  onOpen: (path: string) => void;
-}) {
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const here = useRef(false);
+/** One chooser at a time. It belongs to the visit it was opened in: a file chosen
+ * after the pane went on to another one opens nothing. */
+function useFileUpload(
+  pick: (() => Promise<string | null | undefined>) | undefined,
+  onOpen: (path: string) => void,
+  visit: string,
+) {
+  const [state, setState] = useState<{ visit: string; pending: boolean; failed: boolean } | null>(null);
+  const here = useRef<string | null>(null);
   useLayoutEffect(() => {
-    here.current = true;
-    return () => { here.current = false; };
-  }, []);
-  const upload = async () => {
-    setPending(true);
-    setFailed(false);
+    here.current = visit;
+    return () => { here.current = null; };
+  }, [visit]);
+  const start = async () => {
+    if (!pick) return;
+    setState({ visit, pending: true, failed: false });
     const path = await pick().catch(() => undefined);
-    if (!here.current) return;
-    setPending(false);
-    if (path === null) return;
-    if (path?.startsWith("/")) onOpen(path);
-    else setFailed(true);
+    if (here.current !== visit) return;
+    const taken = isAbsolutePath(path);
+    setState({ visit, pending: false, failed: path !== null && !taken });
+    if (taken) onOpen(path!);
   };
-  return (
-    <div className="files-upload">
-      <Button type="button" variant="ghost" onClick={upload} disabled={pending}>
-        <Upload size={16} aria-hidden="true" />
-        {pending ? "Uploading…" : "Upload file"}
-      </Button>
-      {failed ? <span role="alert">Upload failed. Choose a file up to 20 MiB and try again.</span> : null}
-    </div>
-  );
+  const current = state?.visit === visit ? state : null;
+  return { start, pending: current?.pending ?? false, failed: current?.failed ?? false };
 }
 
-function parentFolder(path: string): string | null {
-  const trimmed = path.replace(/\/+$/, "");
-  const index = trimmed.lastIndexOf("/");
-  if (index < 0) return null;
-  return index === 0 ? "/" : trimmed.slice(0, index);
+function leftBehindSentence(comments: number, versions: boolean): string | null {
+  const parts = [
+    ...(comments ? [comments === 1 ? "comment" : `${comments} comments`] : []),
+    ...(versions ? ["earlier versions"] : []),
+  ];
+  if (!parts.length) return null;
+  return `Its ${parts.join(" and ")} ${comments === 1 && !versions ? "stays" : "stay"} with the old name.`;
 }
 
 async function openFileWithProjectRoot({

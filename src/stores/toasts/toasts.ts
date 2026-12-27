@@ -10,7 +10,9 @@ export type ToastEntry = {
   id: string;
   kind: ToastKind;
   message: string;
-  // Optional action button (e.g. "Undo"). Clicking it dismisses the toast.
+  /** Optional raw technical details shown only behind an expandable Details disclosure. */
+  details?: string;
+  // Optional action button (e.g. "Undo", "Start again"). Clicking it dismisses the toast.
   actionLabel?: string;
   onAction?: () => void;
   // Called when the toast expires or is dismissed WITHOUT the action having
@@ -25,12 +27,36 @@ let entries: ToastEntry[] = [];
 let nextId = 0;
 const listeners = new Set<() => void>();
 const expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Under the pointer or the focus: these do not expire until they are left. */
+const held = new Set<string>();
 
 function emit() {
   for (const listener of listeners) listener();
 }
 
+function expireLater(entry: ToastEntry) {
+  clearTimeout(expiryTimers.get(entry.id));
+  expiryTimers.set(entry.id, setTimeout(() => {
+    expiryTimers.delete(entry.id);
+    if (held.has(entry.id)) return;
+    removeEntry(entry.id);
+    entry.onExpire?.();
+  }, entry.durationMs));
+}
+
+/** The pointer or the focus is on a notice (or left it): its time starts again once it is left. */
+export function holdToast(id: string, on: boolean) {
+  const entry = entries.find((item) => item.id === id);
+  if (!entry || held.has(id) === on) return;
+  if (on) held.add(id);
+  else {
+    held.delete(id);
+    expireLater(entry);
+  }
+}
+
 function removeEntry(id: string) {
+  held.delete(id);
   const timer = expiryTimers.get(id);
   if (timer !== undefined) {
     clearTimeout(timer);
@@ -44,6 +70,7 @@ function removeEntry(id: string) {
 export function toast(input: {
   message: string;
   kind?: ToastKind;
+  details?: string;
   actionLabel?: string;
   onAction?: () => void;
   onExpire?: () => void;
@@ -64,14 +91,8 @@ export function toast(input: {
         !item.onExpire,
     );
     if (existing) {
-      const prevTimer = expiryTimers.get(existing.id);
-      if (prevTimer !== undefined) clearTimeout(prevTimer);
-      expiryTimers.set(
-        existing.id,
-        setTimeout(() => {
-          removeEntry(existing.id);
-        }, durationMs),
-      );
+      existing.durationMs = durationMs;
+      expireLater(existing);
       return existing.id;
     }
   }
@@ -80,6 +101,7 @@ export function toast(input: {
     id,
     kind,
     message: input.message,
+    ...(input.details ? { details: input.details } : {}),
     actionLabel: input.actionLabel,
     onAction: input.onAction,
     onExpire: input.onExpire,
@@ -87,13 +109,7 @@ export function toast(input: {
   };
   entries = [...entries, entry];
   emit();
-  expiryTimers.set(
-    id,
-    setTimeout(() => {
-      removeEntry(id);
-      entry.onExpire?.();
-    }, entry.durationMs),
-  );
+  expireLater(entry);
   return id;
 }
 
@@ -118,4 +134,18 @@ export function useToasts(): ToastEntry[] {
     () => entries,
     () => entries,
   );
+}
+
+// Surface one-time plain-words notices from core legacy takeovers (e.g. unreadable items).
+if (typeof window !== "undefined") {
+  const electron = (window as unknown as {
+    lensElectron?: { on?: (event: string, fn: (payload: unknown) => void) => () => void };
+  }).lensElectron;
+  electron?.on?.("core.takeover_notice", (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    const notice = (payload as { notice?: unknown }).notice;
+    if (typeof notice === "string" && notice.trim()) {
+      toast({ message: notice.trim(), kind: "info", durationMs: 8000 });
+    }
+  });
 }

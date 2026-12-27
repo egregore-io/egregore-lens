@@ -1,12 +1,15 @@
 """Tests for provider-agnostic Nexus Manager Gateway commands."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from lens_nexus_plugin.accounts_commands import (
     AccountIdArgs,
     AccountLoginIdArgs,
     AccountLoginStartArgs,
+    AccountRemoveArgs,
     AccountRenameArgs,
     AccountSetProxyArgs,
     AccountsManagerCommands,
@@ -413,3 +416,289 @@ async def test_login_and_proxy_commands_routing_and_registration():
         "identity_set_proxy",
     ]:
         assert expected in host.commands
+
+
+@pytest.mark.parametrize(("folder", "shown"), [
+    (r"C:\Users\user\AppData\Local\Programs\Egregore Lens\resources\nexus",
+     r'cmd /c "C:\Users\user\AppData\Local\Programs\Egregore Lens\resources\nexus\bin\nexus.exe" accounts signin acc_01'),
+    (r"D:\Apps (new)\O'Neil\nexus",
+     r"""powershell -NoProfile -Command "& 'D:\Apps (new)\O''Neil\nexus\bin\nexus.exe' accounts signin acc_01""" + '"'),
+])
+def test_on_windows_a_terminal_sign_in_names_the_nexus_that_came_with_lens(monkeypatch, folder, shown):
+    from lens_nexus_plugin import accounts_commands
+
+    login = {"argv": ["nexus", "accounts", "signin", "acc_01"], "commandDisplay": "nexus accounts signin acc_01"}
+    monkeypatch.setenv("LENS_BUNDLED_NEXUS_DIR", folder)
+    assert accounts_commands._runnable_here(login) == login
+    monkeypatch.setattr(accounts_commands, "os", SimpleNamespace(name="nt", environ={"LENS_BUNDLED_NEXUS_DIR": folder}))
+    assert accounts_commands._runnable_here(login) == {**login, "commandDisplay": shown}
+    # Nothing but Nexus's own plain words is put into a command.
+    odd = {**login, "argv": ["nexus", "accounts", 'x" & calc']}
+    assert accounts_commands._runnable_here(odd) == odd
+    assert accounts_commands._runnable_here({"ok": True}) == {"ok": True}
+
+
+class _RemovalTransport(_StubTransport):
+    def __init__(self, answer) -> None:
+        super().__init__()
+        self.answer = answer
+
+    async def get(self, path: str):
+        self.calls.append(("GET", path, None))
+        return self._said()
+
+    async def delete(self, path: str, *, payload: dict, timeout_s: float, accept_status: tuple[int, ...]):
+        self.calls.append(("DELETE", path, payload))
+        assert timeout_s < 30 and accept_status == (409,)
+        return self._said()
+
+    def _said(self):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def _removal_commands(answer, *, here: bool = True):
+    transport = _RemovalTransport(answer)
+    commands = AccountsManagerCommands(lambda: _async_return(_StubNexus(transport)), on_this_computer=lambda: here)
+    return commands, transport
+
+
+def _refused(status: int | None, code: str | None = None):
+    from lens_nexus.errors import NexusUpstreamError
+
+    return NexusUpstreamError("nexus gateway said /home/person/.nexus/accounts/homes/acc_1", status_code=status, error_code=code)
+
+
+@pytest.mark.asyncio
+async def test_removal_facts_are_only_what_nexus_says():
+    facts = {
+        "removable": True, "reason": None, "revision": "r1", "folderBytes": 12, "onlyCopyInFolder": True, "folder": "/home/person/secret",
+        "agents": [{"agentId": "a1", "name": "Reviewer", "running": True}, {"agentId": "a2"}],
+    }
+    commands, transport = _removal_commands(facts)
+    found = await commands.accounts_removal(AccountIdArgs(id="acc_1"))
+    assert found == {
+        "removable": True, "reason": None, "revision": "r1", "folderBytes": 12, "onlyCopyInFolder": True, "onThisComputer": True,
+        "agents": [{"agentId": "a1", "name": "Reviewer", "running": True}, {"agentId": "a2", "name": None, "running": None}],
+    }
+    assert transport.calls == [("GET", "/api/v1/accounts/acc_1/removal", None)]
+    commands, _ = _removal_commands({"revision": "r1", "agents": []})
+    found = await commands.accounts_removal(AccountIdArgs(id="acc_1"))
+    assert (found["removable"], found["folderBytes"], found["onlyCopyInFolder"]) == (False, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [{"removable": True, "revision": "r1"}, {"revision": "r1", "agents": [{"name": "Reviewer"}]}, {"agents": []}, None, _refused(503)])
+async def test_no_facts_without_the_list_of_agents(answer):
+    from lens.plugin import PluginCommandError
+
+    commands, _ = _removal_commands(answer)
+    with pytest.raises(PluginCommandError, match="which agents") as said:
+        await commands.accounts_removal(AccountIdArgs(id="acc_1"))
+    assert "/home" not in str(said.value)
+
+
+@pytest.mark.asyncio
+async def test_a_removed_account_leaves_no_path_in_the_answer(tmp_path, monkeypatch):
+    from lens.domains.workspace import files
+    from lens.plugin import PluginCommandError
+
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    opened = []
+    monkeypatch.setattr(files, "default_application_command", lambda target: ["open", str(target)])
+    monkeypatch.setattr(files, "launch_external_editor", lambda target, _command: opened.append(target))
+    commands, transport = _removal_commands({"removed": True, "folderRemoved": True, "keptAt": str(kept)})
+    found = await commands.accounts_remove(AccountRemoveArgs(id="acc_1", revision="r1"))
+    assert found == {"outcome": "removed", "folderRemoved": True, "kept": True, "canShow": True, "onThisComputer": True}
+    assert transport.calls == [("DELETE", "/api/v1/accounts/acc_1", {"revision": "r1"})]
+    await commands.accounts_show_kept(AccountIdArgs(id="acc_1"))
+    assert opened == [kept]
+    kept.rmdir()
+    for account in ("acc_1", "acc_2"):
+        with pytest.raises(PluginCommandError, match="not there"):
+            await commands.accounts_show_kept(AccountIdArgs(id=account))
+    assert opened == [kept]
+
+
+@pytest.mark.asyncio
+async def test_only_a_folder_of_this_computer_can_be_shown(tmp_path):
+    file = tmp_path / "run.sh"
+    file.write_text("")
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path)
+    for said, here in ((str(file), True), (str(link), True), ("kept", True), (str(tmp_path / "gone"), True), (str(tmp_path), False)):
+        commands, _ = _removal_commands({"removed": True, "folderRemoved": False, "keptAt": said}, here=here)
+        found = await commands.accounts_remove(AccountRemoveArgs(id="acc_1", revision="r1"))
+        assert (found["kept"], found["canShow"], found["folderRemoved"]) == (True, False, False), said
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_told_and_no_answer_is_not_taken_for_one():
+    from lens.plugin import PluginCommandError
+
+    def refusal(code):
+        return {"error": {"code": code, "message": "in /home/person/.nexus"}}
+
+    for answer, outcome in (
+        *((refusal(code), code) for code in ("agents_attached", "own_account", "only_copy_in_folder", "changed")),
+        (refusal("something new"), "changed"), ({"error": "no"}, "changed"),
+        (_refused(None), "unknown"), (_refused(504), "unknown"), ({"removed": False}, "unknown"), (None, "unknown"),
+    ):
+        commands, _ = _removal_commands(answer)
+        assert await commands.accounts_remove(AccountRemoveArgs(id="acc_1", revision="r1")) == {"outcome": outcome}
+    agents = [{"agentId": "a1", "name": "Reviewer", "cwd": "/home/person"}, {"agentId": "a2"}, "a3"]
+    for answer in ({"error": {"code": "agents_running", "agents": agents}}, {"error": {"code": "agents_running"}, "agents": agents}):
+        commands, _ = _removal_commands(answer)
+        assert await commands.accounts_remove(AccountRemoveArgs(id="acc_1", revision="r1")) == {
+            "outcome": "agents_running", "agents": [{"agentId": "a1", "name": "Reviewer"}, {"agentId": "a2", "name": None}],
+        }
+    commands, _ = _removal_commands({"error": {"code": "agents_running"}})
+    assert await commands.accounts_remove(AccountRemoveArgs(id="acc_1", revision="r1")) == {"outcome": "agents_running", "agents": []}
+    commands, _ = _removal_commands(_refused(403))
+    with pytest.raises(PluginCommandError, match="Nothing was removed") as said:
+        await commands.accounts_remove(AccountRemoveArgs(id="acc_1", revision="r1"))
+    assert "/home" not in str(said.value)
+
+
+@pytest.mark.asyncio
+async def test_the_list_says_whether_nexus_can_remove():
+    for said, can in ((True, True), (None, False), ("yes", False)):
+        commands, _ = _removal_commands({"accounts": [], "providerAvailable": True, "canRemove": said})
+        assert (await commands.accounts_list())["canRemove"] is can
+
+
+def test_only_an_account_itself_can_be_removed_over_the_operators_way():
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin.backend import _validate_link_admin_request
+
+    _validate_link_admin_request("DELETE", "/api/v1/accounts/acc_1")
+    for path in ("/api/v1/accounts", "/api/v1/accounts/login", "/api/v1/accounts/opencode", "/api/v1/accounts/acc_1/label"):
+        with pytest.raises(PluginCommandError):
+            _validate_link_admin_request("DELETE", path)
+
+
+@pytest.mark.asyncio
+async def test_local_bridge_accounts_reads_skip_gateway_and_scrub_secrets():
+    from lens_nexus_plugin.accounts_commands import scrub_account_secrets
+
+    transport = _StubTransport()
+    nexus = _StubNexus(transport)
+
+    async def get_nexus():
+        return nexus
+
+    bridge_calls: list[tuple[str, dict]] = []
+
+    async def fake_local_bridge(method: str, params: dict):
+        bridge_calls.append((method, params))
+        if method == "accounts.list":
+            return {
+                "providerAvailable": True,
+                "canRemove": True,
+                "accounts": [
+                    {
+                        "id": "acc_local_1",
+                        "harness": "claude",
+                        "label": "Local Claude",
+                        "signinHint": "diag sk-plainsecret99999999 http://user:pass@proxy.test:8080",
+                        "accessToken": "secret-access-token-must-never-leak",
+                        "envOverrides": {"API_KEY": "secret-override"},
+                    }
+                ],
+            }
+        if method == "accounts.login.harnesses":
+            return {"harnesses": [{"harness": "claude", "label": "Claude", "modes": ["browser"], "defaultMode": "browser"}]}
+        if method == "accounts.proxy.get":
+            return {"agentId": params["agentId"], "proxyUrl": None, "effectiveProxyUrl": None, "inheritedFromAccountId": None}
+        return None
+
+    cmds = AccountsManagerCommands(get_nexus, local_bridge_read=fake_local_bridge)
+    listed = await cmds.accounts_list()
+    assert listed["providerAvailable"] is True
+    assert listed["accounts"][0]["id"] == "acc_local_1"
+    assert "accessToken" not in listed["accounts"][0]
+    assert "envOverrides" not in listed["accounts"][0]
+    assert "sk-plainsecret99999999" not in listed["accounts"][0]["signinHint"]
+    assert "user:pass@proxy.test" not in listed["accounts"][0]["signinHint"]
+
+    harnesses = await cmds.accounts_login_harnesses()
+    assert harnesses["harnesses"][0]["harness"] == "claude"
+
+    proxy = await cmds.identity_get_proxy(IdentityProxyGetArgs(agentId="agt_1"))
+    assert proxy["agentId"] == "agt_1"
+
+    # Zero Gateway HTTP calls occurred while local bridge served accounts reads.
+    assert transport.calls == []
+    assert [m for m, _ in bridge_calls] == ["accounts.list", "accounts.login.harnesses", "accounts.proxy.get"]
+
+    scrubbed = scrub_account_secrets(
+        {
+            "ok": True,
+            "oauthSecret": "drop-me",
+            "note": "Bearer supersecrettoken12345 and https://example.test/cb?access_token=bad123",
+        }
+    )
+    assert "oauthSecret" not in scrubbed
+    assert "supersecrettoken12345" not in scrubbed["note"]
+    assert "bad123" not in scrubbed["note"]
+
+
+def test_bridge_advertises_capability_checks_manifest(tmp_path):
+    import json
+    import os
+    from lens_nexus_plugin.daemon_ipc import bridge_advertises_capability
+
+    assert bridge_advertises_capability("accounts", nexus_home=tmp_path) is False
+    manifest = tmp_path / "lens-bridge-endpoint.json"
+    manifest.write_text(
+        json.dumps({"version": 1, "capabilities": ["agents", "accounts"], "pid": os.getpid()}),
+        encoding="utf-8",
+    )
+    assert bridge_advertises_capability("accounts", nexus_home=tmp_path) is True
+    assert bridge_advertises_capability("unknown_cap", nexus_home=tmp_path) is False
+
+
+@pytest.mark.asyncio
+async def test_resolve_member_account_metadata_bridge_only_never_calls_gateway():
+    from lens_nexus_plugin.backend import NexusBackend
+
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._configured_gateway = lambda: None
+    called_source_client = False
+
+    async def fail_source_client(*_args, **_kwargs):
+        nonlocal called_source_client
+        called_source_client = True
+        raise AssertionError("bridge://local must never call _source_client")
+
+    backend._source_client = fail_source_client
+    backend._nexus = fail_source_client
+
+    async def fake_bridge(method: str, _params: dict):
+        assert method == "accounts.list"
+        return {
+            "providerAvailable": True,
+            "accounts": [
+                {
+                    "id": "acc_1",
+                    "harness": "claude",
+                    "label": "Work Claude",
+                    "expectedHandle": "operator@example.test",
+                    "status": "active",
+                    "profileMode": "isolated",
+                    "attachedIdentities": [{"agentId": "agt_worker"}],
+                }
+            ],
+        }
+
+    backend._accounts_mgr = AccountsManagerCommands(fail_source_client, local_bridge_read=fake_bridge)
+    meta = await backend._resolve_member_account_metadata(
+        agent_id="agt_worker",
+        harness="claude",
+        expected_gateway_url="bridge://local",
+    )
+    assert called_source_client is False
+    assert meta is not None
+    assert meta["label"] == "Work Claude"

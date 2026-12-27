@@ -23,7 +23,13 @@ _MODULES = {
 }
 
 
-def terminal_attach_command(kind: str | None, name: str, *, session_id: str | None = None) -> list[str] | None:
+def terminal_attach_command(
+    kind: str | None,
+    name: str,
+    *,
+    session_id: str | None = None,
+    nexus_home: object = None,
+) -> list[str] | None:
     """The local command hosting this harness's terminal, or None (daemon pty)."""
     module = _MODULES.get(kind or "")
     if module is None:
@@ -31,6 +37,8 @@ def terminal_attach_command(kind: str | None, name: str, *, session_id: str | No
     builder = getattr(module, "terminal_attach_command", None)
     if builder is None:
         return None
+    if nexus_home is not None:
+        return builder(name, session_id=session_id, nexus_home=nexus_home)
     return builder(name, session_id=session_id)
 
 

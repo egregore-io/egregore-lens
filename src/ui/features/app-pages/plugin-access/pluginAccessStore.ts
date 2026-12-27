@@ -7,6 +7,8 @@ import type { PluginAccessReviewPair } from "@/plugin/interop";
  * Settings > Plugins; this state only routes the view, it never decides access.
  */
 export type PluginsPageTab = "bundled" | "access";
+/** A page of the same frame that a plugin fills in. */
+export type PluginsPagePart = "mcps" | "skills";
 
 export type PluginAccessReviewRequest = Readonly<{
   pair: PluginAccessReviewPair;
@@ -19,9 +21,14 @@ export type PluginAccessReviewRequest = Readonly<{
 export type PluginAccessState = Readonly<{
   tab: PluginsPageTab;
   review: PluginAccessReviewRequest | null;
+  /** The plugin whose own page is open. */
+  plugin: string | null;
+  part: PluginsPagePart | null;
+  /** What that page shows first, by the name it knows it by. */
+  item: string | null;
 }>;
 
-const INITIAL: PluginAccessState = { tab: "bundled", review: null };
+const INITIAL: PluginAccessState = { tab: "bundled", review: null, plugin: null, part: null, item: null };
 let state: PluginAccessState = INITIAL;
 let seq = 0;
 const listeners = new Set<() => void>();
@@ -45,8 +52,17 @@ export function usePluginAccessState(): PluginAccessState {
 }
 
 export function setPluginsPageTab(tab: PluginsPageTab): void {
-  if (state.tab === tab && state.review === null) return;
-  set({ tab, review: null });
+  if (state.tab === tab && state.review === null && state.plugin === null && state.part === null) return;
+  set({ tab, review: null, plugin: null, part: null, item: null });
+}
+
+/** Open the page of one plugin, or the page with all of them. */
+export function openPluginPage(plugin: string | null): void {
+  set({ tab: "bundled", review: null, plugin, part: null, item: null });
+}
+
+export function openPluginsPagePart(part: PluginsPagePart, item: string | null = null): void {
+  set({ tab: "bundled", review: null, plugin: null, part, item });
 }
 
 /** Open the installed-plugins access catalogue (no specific pair). */
@@ -61,6 +77,9 @@ export function openPluginAccessReview(
 ): void {
   seq += 1;
   set({
+    plugin: null,
+    part: null,
+    item: null,
     tab: "access",
     review: { pair: { consumerId: pair.consumerId, providerId: pair.providerId }, returnOnBack: options.returnOnBack ?? false, seq },
   });
@@ -68,7 +87,7 @@ export function openPluginAccessReview(
 
 export function clearPluginAccessReview(): void {
   if (state.review === null) return;
-  set({ tab: state.tab, review: null });
+  set({ ...state, review: null });
 }
 
 export function resetPluginAccessStateForTests(): void {

@@ -47,6 +47,7 @@ type PersistedSurfaceStateEnvelope = {
 };
 
 export type SurfaceStateStoreState = {
+  layout: WorkbenchLayoutState | null;
   records: Record<string, SurfaceStateRecord>;
   /** Last-known snapshots for persisted singleton surfaces (keyed by surfaceKey). */
   retainedByKey: Record<string, JsonObject>;
@@ -226,6 +227,7 @@ function safeCloneJsonObject(value: unknown): JsonObject | null {
 
 export function createSurfaceStateStore(): SurfaceStateStore {
   return createStore<SurfaceStateStoreState>((set, get) => ({
+    layout: null,
     records: {},
     retainedByKey: {},
     hydratedById: {},
@@ -299,9 +301,10 @@ export function createSurfaceStateStore(): SurfaceStateStore {
         changed = true;
       }
 
-      if (changed) {
+      if (changed || state.layout !== layout) {
         set({
-          records: next,
+          layout,
+          records: changed ? next : current,
           retainedByKey: nextRetainedByKey,
           hydratedById: nextHydratedById,
         });

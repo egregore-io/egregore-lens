@@ -5,7 +5,7 @@ import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "./browserSurface";
 import { browserSurfaceState } from "./browserSurfaceState";
 
 const LazyBrowserSurface = lazy(() =>
-  import("./BrowserSurface").then((m) => ({ default: m.BrowserSurface })),
+  import("./BrowserSurfaceView").then((m) => ({ default: m.BrowserSurface })),
 );
 
 const lazyBrowserPaneContribution: PaneContribution = {

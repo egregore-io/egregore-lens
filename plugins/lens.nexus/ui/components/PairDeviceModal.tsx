@@ -38,7 +38,7 @@ export const DEVICE_SCOPE_CHOICES: ReadonlyArray<{
   { scope: "message", label: "Message", description: "Send messages as you." },
 ];
 
-function pairingUrlFor(
+export function pairingUrlFor(
   issued: IssuedEnrollment | null,
   publicUrl: string | null | undefined,
   supported: boolean,

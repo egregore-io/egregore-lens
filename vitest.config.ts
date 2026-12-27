@@ -8,13 +8,20 @@ import { vimUnavailableFallback } from "./vite/vimCoreGuard";
 export default defineConfig({
   // Tests run as a preview build; release behaviour is proven on the release
   // artifact and by passing previewBuild explicitly.
-  define: { __LENS_EDITOR_PREVIEW__: "true", __LENS_EGREGORE_CHAT__: "true" },
+  define: { __LENS_EDITOR_PREVIEW__: "true", __LENS_EGREGORE_CHAT__: "true", __LENS_PANE_SPLITTING__: "true" },
   // A tree without vim still loads the editor in tests (vim's import yields a refusal module).
-  plugins: [vimUnavailableFallback()],
+  plugins: [vimUnavailableFallback(), {
+    // Node 22 has node:sqlite but leaves it out of its list of built-in modules, so Vite refuses it in jsdom suites.
+    name: "sqlite-is-built-in",
+    enforce: "pre",
+    resolveId: id => id === "node:sqlite" ? { id, external: true } : null,
+  }],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
       "@lens/plugin": path.resolve(__dirname, "./src/plugin/index.ts"),
+      "lucide-react": path.resolve(__dirname, "./src/ui/design/icons/lensIcons.ts"),
+      "lucide-stock": path.resolve(__dirname, "./node_modules/lucide-react/dist/esm/lucide-react.mjs"),
     },
   },
   test: {

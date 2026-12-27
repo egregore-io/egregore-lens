@@ -11,6 +11,7 @@
 // sends it (CommentDeliveryPort.ts), and its answer is recorded as a receipt.
 
 /** CodeMirror convention: 1-based lines, 0-based UTF-16 columns, end exclusive. */
+import type { AttachmentRef, AttachmentStore } from "../attachments/AttachmentStore";
 export type CommentRange = {
   startLine: number;
   endLine: number;
@@ -33,7 +34,15 @@ export type CommentFileBlockKind =
   | "math"
   | "block"
   /** A component tag on a Nerve Center page (`<TicketClose …>`), anchored by its tag text. */
-  | "component";
+  | "component"
+  /** The file as a whole. */
+  | "file";
+
+/** Git revision a file comment was placed on, when written against a commit or branch. */
+export type CommentFileRevision = {
+  commit: string;
+  branch?: string;
+};
 
 /**
  * Where a new file comment is placed (crit's model): 1-based inclusive
@@ -48,6 +57,8 @@ export type CommentFilePlacement = {
   /** The saved file bytes from which this explicit list item was captured. */
   contentHash?: string;
   quote?: string;
+  /** Commit (and optional branch) the comment was written on. */
+  revision?: CommentFileRevision;
 };
 
 /**
@@ -196,6 +207,22 @@ export type CommentFileUnsentItemView = {
   entry: CommentEntryView;
 };
 
+/** Comments on a file that stayed with the project it was in before. */
+export type CommentEarlierFileView = Readonly<{ fileId: string; projectId: string; projectName: string }>;
+
+/** The file a list was read for, as the store knew it then. The ID is never shown or built here. */
+export type CommentFileView = Readonly<{
+  /** The project the file is in now. */
+  projectId: string | null;
+  /** Null until somebody comments on the file. */
+  fileId: string | null;
+  /** The place behind links, as the store found it. */
+  target?: string;
+  /** The store's own count for this place, handed back as it is. */
+  renames?: number;
+  earlier: CommentEarlierFileView | null;
+}>;
+
 /**
  * What a thread is about, as the host knows it. `alias` and `title` on a task
  * are display hints for the subject chip only; they are never stored.
@@ -209,6 +236,10 @@ export type CommentSubjectInput =
       path: string;
       projectId?: string;
       placement?: CommentFilePlacement;
+      /** The file the person looked at, from the last list: a new discussion goes to that one or is refused. */
+      seen?: CommentFileView;
+      /** Its comments that stayed with a project it has left, to read only. */
+      earlier?: CommentEarlierFileView;
     }
   | {
       kind: "task";
@@ -232,8 +263,24 @@ export type CommentSubjectInput =
       projectId?: string | null;
     }
   | {
+      /**
+       * Something that a plugin shows. `owner` is the plugin's id, `elementId` its own name for it. The title and the
+       * link (`lens://…`) are stored with a new discussion, for whoever reads it elsewhere.
+       */
+      kind: "element";
+      owner: string;
+      elementId: string;
+      projectId: string;
+      title: string;
+      link: string;
+    }
+  | {
       kind: "file_range";
       path: string;
+      /** The file it was captured from, as a stored discussion names it. */
+      fileId?: string;
+      /** As on a `file`. */
+      seen?: CommentFileView;
       range: CommentRange;
       quote: string;
       projectId?: string;
@@ -246,8 +293,8 @@ export type CommentSubjectInput =
       language?: string;
     };
 
-/** A recorded receipt state. There is deliberately no "delivered". */
-export type CommentReceiptStateView = "not_sent" | "accepted_by_bus" | "failed" | "unknown";
+/** A recorded receipt state. */
+export type CommentReceiptStateView = "not_sent" | "accepted_by_bus" | "delivered" | "failed" | "unknown";
 
 /** One recipient of one comment's frozen delivery snapshot, with its receipt. */
 export type CommentDeliveryView = {
@@ -275,6 +322,8 @@ export type CommentAddressedRecipientView = {
   label: string;
   /** The latest recorded receipt state (data only: nothing is decided on it). */
   deliveryState: CommentReceiptStateView | null;
+  /** Reuse this key when resuming an unresolved send. */
+  dispatchKey?: string;
   /** The complete, serialized discussion message. */
   message: string;
 };
@@ -295,10 +344,20 @@ export type CommentAddressInput = Readonly<{
   agentId?: string;
 }>;
 
+/** To whom a comment goes, said with the comment itself. The port sends it, and goes on with that whatever becomes of the window. */
+export type CommentSendView = Readonly<{
+  recipients: readonly CommentAddressInput[];
+  voiceContext?: import("@/ports/chat/ChatPort").ChatInput["voiceContext"];
+}>;
+/** `sent`: Nexus has it. `refused`: it certainly has not. `unknown`: Lens asks Nexus by itself. */
+export type CommentSentView = Readonly<{ recipient: CommentRecipientInput; state: "sent" | "refused" | "unknown"; detail: string }>;
+
 /** A provider's answer, recorded as evidence. Never "sent" without a message id. */
-export type CommentReceiptInputView =
+export type CommentReceiptInputView = { dispatchKey?: string } & (
   | { state: "accepted_by_bus"; providerId: string; messageId: string }
-  | { state: "failed" | "unknown"; detail: string };
+  | { state: "delivered"; providerId: string; messageId: string }
+  | { state: "failed" | "unknown"; detail: string }
+);
 
 /**
  * Who a comment is from, as its stored provenance shows (C40 mapping rule):
@@ -314,10 +373,15 @@ export type CommentAuthorKind = "user" | "agent" | "reply_door" | "unrecognised"
 
 export type CommentProvenance = "local" | "relay" | "script" | "reply_door" | "unrecognised";
 
+/** An agent of this computer that a comment names: who it is, and the name as written. */
+export type CommentMentionView = { id: string; label: string; projectId: string };
+
 export type CommentEntryView = {
   id: string;
   /** Display alias `TH-<n>#<m>`. */
   alias: string;
+  /** Where it stands among the answers. For Lens and agents only: never shown. Absent in a store without it. */
+  address?: string;
   number: number;
   threadId: string;
   /**
@@ -325,16 +389,20 @@ export type CommentEntryView = {
    * otherwise. Unrecognised authors have an empty label.
    *
    * `id` is the stored author id, present only on recognised agent rows
-   * (`agent`, `reply_door`) that have one. It is display seed material for an
-   * avatar, not authenticated caller proof, never a capability or request id,
+   * (`agent`, `reply_door`) that have one. It is display seed material for the
+   * avatar of an agent without a known name, not authenticated caller proof, never a capability or request id,
    * and not qualified by source, so two sources can share one.
    */
   author: { kind: CommentAuthorKind; label: string; id?: string };
   provenance: CommentProvenance;
   body: string;
+  /** Links to the files of this comment, in order. Its text may then be empty. */
+  attachments?: readonly AttachmentRef[];
   createdAt: number;
   /** Recorded display labels for project filtering only, never delivery targets. */
   agentMentions?: { projectId: string; label: string }[];
+  /** Stored mention identities (ID + written label) for live-name rendering on rename. */
+  mentions?: readonly { id: string; kind: string; label: string; projectId?: string }[];
   /** Empty until the comment is admitted for delivery. */
   delivery: CommentDeliveryView[];
 };
@@ -375,17 +443,20 @@ export type ProjectTaskCommentThread = TaskDiscussionSummary & {
   createdAt: number;
 };
 
-/** A project-owned file thread. A Nerve page is one file discussion, counted once. */
+/** A project's thread on a file, or on something that a plugin shows. A Nerve page is one file discussion, counted once. */
 export type ProjectSurfaceThread = Pick<ProjectTaskCommentThread, "threadId" | "createdAt" | "count" | "latest" | "state"> & {
   projectId: string;
   alias: string;
-  source: "file" | "page" | "file_range" | "file_mark";
+  source: "file" | "page" | "file_range" | "file_mark" | "element";
   title: string;
+  /** Empty for what is no file. */
   path: string;
   location: string;
+  /** Where something that a plugin shows is opened. */
+  link?: string;
   thread: CommentThreadView;
   /** Visual marks belong to the review host and have no writable generic subject. */
-  subject: Extract<CommentSubjectInput, {kind: "file" | "file_range"}> | null;
+  subject: Extract<CommentSubjectInput, {kind: "file" | "file_range" | "element"}> | null;
 };
 
 export type CommentThreadView = {
@@ -435,6 +506,8 @@ export type CommentThreadsPageView = {
    * start on it now ("T-12 is done: reopen it to start a discussion").
    */
   subjectClosed?: string | null;
+  /** For a file, from a store that names files by ID. */
+  file?: CommentFileView;
 };
 
 /** The agent of the newest accepted comment send: an exact identity, offered, never applied. */
@@ -523,6 +596,10 @@ export type CommentsPortErrorCode =
   | "membership_changed"
   /** A write whose chosen link is no longer the project's link for that identity (nothing written). */
   | "link_changed"
+  /** The file is not at its place any more, or another one is there now (nothing written). */
+  | "file_moved"
+  /** The part of the file that was selected reads differently now (nothing written). */
+  | "selection_changed"
   | "invalid"
   | "unavailable"
   | "failed";
@@ -538,7 +615,13 @@ export class CommentsPortError extends Error {
   }
 }
 
+export type CommentsCapabilities = Readonly<{
+  deliveryStates: boolean;
+}>;
+
 export interface CommentsPort {
+  /** Capabilities advertised by the active comments bridge (all opt-in flags default to false). */
+  readonly capabilities?: CommentsCapabilities;
   /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
   listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
   listTaskCommentThreads?(taskIds: readonly string[]): Promise<ProjectTaskCommentThread[]>;
@@ -567,8 +650,29 @@ export interface CommentsPort {
     subject: CommentSubjectInput,
     options?: { title?: string },
   ): Promise<CommentThreadView>;
+  /**
+   * Where the files of comments are. Absent: comments take no files here, and
+   * nothing offers it.
+   */
+  attachments?: AttachmentStore;
+  /** Store the new discussion and its first note together. Reuse the request ID after an uncertain save. */
+  openWithEntry?(
+    subject: CommentSubjectInput,
+    body: string,
+    requestId: string,
+    send?: CommentSendView,
+    attachments?: readonly AttachmentRef[],
+  ): Promise<{ thread: CommentThreadView; entry: CommentEntryView }>;
   /** Store one user comment. Storing is not sending. */
-  appendComment(threadId: string, body: string): Promise<CommentEntryView>;
+  appendComment(
+    threadId: string, body: string, answers?: { address: string }, requestId?: string, send?: CommentSendView,
+    attachments?: readonly AttachmentRef[],
+    mentions?: readonly CommentMentionView[],
+  ): Promise<CommentEntryView>;
+  /** Send a saved comment, all of it. Each recipient gets it once, however often this is asked. Absent: `addressEntry` and the provider's own send. */
+  deliverEntry?(entryId: string, send: CommentSendView): Promise<CommentSentView[]>;
+  /** The same for comments of one place that go out with one press: an agent gets those for it as one message, in this order. */
+  deliverEntries?(sends: readonly { entryId: string; send: CommentSendView }[]): Promise<CommentSentView[][]>;
   closeThread(threadId: string): Promise<CommentThreadView>;
   reopenThread(threadId: string): Promise<CommentThreadView>;
   listRecipients(threadId: string): Promise<CommentRecipientView[]>;
@@ -588,7 +692,7 @@ export interface CommentsPort {
   /**
    * The user's Send of a saved comment: record who it goes to (the owner
    * first, then its @mentions, resolved from live data at Send) and get each one's message.
-   * Sends, freezes and refuses nothing; Nexus owns delivery. Optional with `recordReceipt`: a
+   * Returns committed messages for Nexus delivery. Optional with `recordReceipt`: a
    * port without both cannot send (a read-only or legacy adapter), and the panel saves only.
    */
   addressEntry?(entryId: string, recipients: readonly CommentAddressInput[]): Promise<CommentAddressView>;
@@ -614,7 +718,7 @@ export interface CommentsPort {
   /** A file's open local user comments not sent yet (saved only). */
   listFileUnsent?(path: string, options?: { limit?: number }): Promise<CommentFileUnsentItemView[]>;
   /** Committed changes; the returned function is idempotent. */
-  subscribe(listener: (change: CommentsChange) => void): () => void;
+  subscribe(listener: (change: CommentsChange) => void, subject?: CommentSubjectInput): () => void;
 }
 
 /** A port that can deliver: the runtime adapter is one. */

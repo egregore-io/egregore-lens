@@ -377,3 +377,13 @@ test("unregisterRoot revokes capability token and stopAll closes all active serv
     await fsp.rm(rootA, { recursive: true, force: true });
   }
 });
+
+test("tells when a local server is added to the list or leaves it, and not when nothing changed", () => {
+  let told = 0;
+  const registry = createArtifactServerRegistry({ onLocalhostChange: () => { told += 1; } });
+  registry.registerLocalhost({ port: 5173, owner: "Robin", purpose: "preview" });
+  assert.equal(told, 1);
+  registry.unregisterLocalhost(5173);
+  registry.unregisterLocalhost(5173);
+  assert.equal(told, 2);
+});

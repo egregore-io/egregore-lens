@@ -1,3 +1,5 @@
+import { addressPathOf, pathOfAddress } from "@/files/paths";
+
 export type MarkdownImageDecision =
   | { kind: "https"; url: string }
   | { kind: "workspace"; resolvedPath: string; root: string }
@@ -58,6 +60,13 @@ export function resolveMarkdownImageTarget(
   documentPath: string,
   workspaceRoot?: string | null,
 ): MarkdownImageDecision {
+  const decision = resolveImageAddress(addressPathOf(rawSrc.trim()), addressPathOf(documentPath), workspaceRoot && addressPathOf(workspaceRoot));
+  return decision.kind === "workspace"
+    ? { ...decision, resolvedPath: pathOfAddress(decision.resolvedPath), root: pathOfAddress(decision.root) }
+    : decision;
+}
+
+function resolveImageAddress(rawSrc: string, documentPath: string, workspaceRoot?: string | null): MarkdownImageDecision {
   const trimmed = rawSrc.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
   if (!trimmed || /[\u0000-\u001f]/.test(trimmed)) return { kind: "block" };
 

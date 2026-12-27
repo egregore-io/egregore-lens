@@ -1,0 +1,336 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { ProviderManagementDeco } from "./ProviderManagementDeco";
+import {
+  AgentAccountStore,
+  setAgentAccountStoreForTest,
+  type AgentAccountAdapter,
+} from "./agentAccountStore";
+import {
+  ProxyActivityStore,
+  setProxyActivityStoreForTest,
+} from "./proxyActivityStore";
+import { resetManagerPreferencesStoreForTest } from "./managerPreferencesStore";
+import type { NexusUi } from "./runtime";
+import type { NexusSnapshot } from "./store";
+
+function makeFixtureUi(
+  options?: {
+    runAgentLifecycleAction?: ReturnType<typeof vi.fn>;
+  },
+) {
+  const members = [
+    {
+      name: "Builder",
+      agentId: "ag-1",
+      kind: "agent",
+      agent: "codex",
+      presence: "busy",
+      currentWork: "Updating release scripts",
+      online: true,
+    },
+    {
+      name: "Reviewer",
+      agentId: "ag-2",
+      kind: "agent",
+      agent: "claude",
+      presence: "online",
+      currentWork: "Checking API contracts",
+      online: true,
+    },
+  ];
+  const snap = {
+    loading: false,
+    gatewayOffline: false,
+    status: {
+      connected: true,
+      gatewayUrl: "http://127.0.0.1:4100",
+      writeAuthenticated: true,
+    },
+    members,
+    runtimes: [],
+    threads: [],
+    avatars: new Map(),
+    sourceEpoch: 1,
+  } as unknown as NexusSnapshot;
+
+  const invoke = vi.fn(async (cmd: string) => {
+    if (cmd === "account_login_harnesses") {
+      return {
+        harnesses: [
+          { harness: "claude", label: "Claude Code", modes: ["browser"] },
+          { harness: "codex", label: "Codex", modes: ["browser"] },
+        ],
+      };
+    }
+    return { ok: true };
+  });
+
+  const openSurface = vi.fn();
+  const runAgentLifecycleAction =
+    options?.runAgentLifecycleAction ?? vi.fn(async () => {});
+
+  const ui = {
+    store: {
+      getSnapshot: () => snap,
+      subscribe: () => () => {},
+      refresh: vi.fn(async () => {}),
+    },
+    ctx: {
+      backend: { invoke },
+      nav: { openSurface },
+    },
+    runAgentLifecycleAction,
+  } as unknown as NexusUi;
+
+  return { ui, invoke, openSurface, runAgentLifecycleAction };
+}
+
+function makeReadyAccounts() {
+  const futureShort = new Date(Date.now() + 95 * 60_000).toISOString();
+  const futureWeek = new Date(Date.now() + 40 * 3_600_000).toISOString();
+  return {
+    providerAvailable: true,
+    canRemove: true,
+    accounts: [
+      {
+        id: "acc-codex-tight",
+        harness: "codex",
+        label: "Personal",
+        profileMode: "isolated" as const,
+        expectedHandle: "owner@example.com",
+        status: "active" as const,
+        configVersion: 1,
+        configDrifted: false,
+        authRevision: 1,
+        attachedIdentities: [{ agentId: "ag-1", name: "Builder" }],
+        usage: {
+          stale: false,
+          observedAt: new Date().toISOString(),
+          windows: [
+            { label: "Week", weekly: true, percentLeft: 8, resetsAt: futureWeek },
+            { label: "5 hours", weekly: false, percentLeft: 32, resetsAt: futureShort },
+          ],
+        },
+      },
+      {
+        id: "acc-codex-spare",
+        harness: "codex",
+        label: "Studio",
+        profileMode: "isolated" as const,
+        expectedHandle: "studio@example.com",
+        status: "active" as const,
+        configVersion: 1,
+        configDrifted: false,
+        authRevision: 1,
+        attachedIdentities: [],
+        usage: {
+          stale: false,
+          observedAt: new Date().toISOString(),
+          windows: [
+            { label: "Week", weekly: true, percentLeft: 91, resetsAt: futureWeek },
+            { label: "5 hours", weekly: false, percentLeft: 100, resetsAt: futureShort },
+          ],
+        },
+      },
+      {
+        id: "acc-claude-main",
+        harness: "claude",
+        label: "Primary",
+        profileMode: "host_default" as const,
+        expectedHandle: "owner@example.com",
+        status: "active" as const,
+        configVersion: 1,
+        configDrifted: false,
+        authRevision: 1,
+        attachedIdentities: [{ agentId: "ag-2", name: "Reviewer" }],
+        usage: {
+          stale: false,
+          observedAt: new Date().toISOString(),
+          windows: [
+            { label: "Week", weekly: true, percentLeft: 64, resetsAt: futureWeek },
+          ],
+        },
+      },
+    ],
+  };
+}
+
+describe("ProviderManagementDeco", () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    cleanup();
+    resetManagerPreferencesStoreForTest();
+    while (cleanups.length) cleanups.pop()?.();
+  });
+
+  it("renders distinct loading skeleton before accounts load, never empty copy", async () => {
+    const { ui } = makeFixtureUi();
+    const pendingAdapter: AgentAccountAdapter = {
+      readAccounts: () => new Promise(() => {}),
+      subscribeInvalidation: () => () => {},
+    };
+    setAgentAccountStoreForTest(ui, new AgentAccountStore(pendingAdapter));
+    setProxyActivityStoreForTest(
+      ui,
+      new ProxyActivityStore({
+        readProxyActivity: async () => ({ activity: null, policy: null }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    cleanups.push(() => {
+      setAgentAccountStoreForTest(ui, null);
+      setProxyActivityStoreForTest(ui, null);
+    });
+
+    render(<ProviderManagementDeco ui={ui} />);
+    expect(screen.getByTestId("providers-loading")).toBeTruthy();
+    expect(screen.queryByText(/No account says how much is left/i)).toBeNull();
+  });
+
+  it("renders unavailable state cleanly when accounts provider fails", async () => {
+    const { ui } = makeFixtureUi();
+    setAgentAccountStoreForTest(
+      ui,
+      new AgentAccountStore({
+        readAccounts: async () => ({ providerAvailable: false, accounts: [] }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setProxyActivityStoreForTest(
+      ui,
+      new ProxyActivityStore({
+        readProxyActivity: async () => ({ activity: null, policy: null }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    cleanups.push(() => {
+      setAgentAccountStoreForTest(ui, null);
+      setProxyActivityStoreForTest(ui, null);
+    });
+
+    await act(async () => {
+      render(<ProviderManagementDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId("providers-unavailable")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("switches between Cards and List, opens Account Detail, moves an agent via shared store, and offers Restart", async () => {
+    const runAgentLifecycleAction = vi.fn(async () => {});
+    const { ui } = makeFixtureUi({ runAgentLifecycleAction });
+    const attachAccount = vi.fn(async () => {});
+
+    setAgentAccountStoreForTest(
+      ui,
+      new AgentAccountStore({
+        readAccounts: async () => makeReadyAccounts(),
+        attachAccount,
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setProxyActivityStoreForTest(
+      ui,
+      new ProxyActivityStore({
+        readProxyActivity: async () => ({
+          activity: {
+            available: true,
+            windowHours: 24,
+            bucket: "30m",
+            start: null,
+            end: null,
+            proxyStatus: "active",
+            requestsTotal: 120,
+            errorsTotal: 2,
+            points: [{ start: "2026-01-01T00:00:00Z", count: 120, errors: 2 }],
+            routes: [],
+          },
+          policy: null,
+        }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    cleanups.push(() => {
+      setAgentAccountStoreForTest(ui, null);
+      setProxyActivityStoreForTest(ui, null);
+    });
+
+    await act(async () => {
+      render(<ProviderManagementDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId("providers-cards")).toBeTruthy();
+    expect(screen.getByText("Codex is at 8%")).toBeTruthy();
+
+    // Open account sheet from Hero Open button
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.getByTestId("providers-account-sheet")).toBeTruthy();
+
+    // Move Builder to Studio through the shared AgentAccountStore
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    const sheet = screen.getByTestId("providers-account-sheet");
+    await act(async () => {
+      fireEvent.click(within(sheet).getByRole("button", { name: /Studio/i }));
+      await Promise.resolve();
+    });
+
+    expect(attachAccount).toHaveBeenCalledWith("ag-1", "acc-codex-spare");
+    const notice = screen.getByTestId("providers-notice");
+    expect(notice.textContent).toContain("from its next start");
+    const restartBtn = screen.getByRole("button", { name: "Restart" });
+    await act(async () => {
+      fireEvent.click(restartBtn);
+      await Promise.resolve();
+    });
+    expect(runAgentLifecycleAction).toHaveBeenCalledTimes(1);
+
+    // Switch to List view
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(screen.getByTestId("providers-list")).toBeTruthy();
+    expect(screen.getByTestId("providers-detail")).toBeTruthy();
+  });
+
+  it("opens Side rail and warnings sheet and Requests today sheet from the More menu", async () => {
+    const { ui } = makeFixtureUi();
+    setAgentAccountStoreForTest(
+      ui,
+      new AgentAccountStore({
+        readAccounts: async () => makeReadyAccounts(),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setProxyActivityStoreForTest(
+      ui,
+      new ProxyActivityStore({
+        readProxyActivity: async () => ({ activity: null, policy: null }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    cleanups.push(() => {
+      setAgentAccountStoreForTest(ui, null);
+      setProxyActivityStoreForTest(ui, null);
+    });
+
+    await act(async () => {
+      render(<ProviderManagementDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("button", { name: "Side rail and warnings" }));
+    expect(screen.getByTestId("providers-rail-sheet")).toBeTruthy();
+
+    // Escape closes the sheet
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("providers-rail-sheet")).toBeNull();
+
+    // Traffic sheet opens from tile
+    fireEvent.click(screen.getByRole("button", { name: /Requests today/i }));
+    expect(screen.getByTestId("providers-traffic-sheet")).toBeTruthy();
+  });
+});

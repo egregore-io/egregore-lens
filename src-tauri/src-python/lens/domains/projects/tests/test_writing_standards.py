@@ -53,12 +53,12 @@ def _home(project_id: str) -> Path:
 
 
 def test_title_rules_and_suggested_fix():
-    bad = "---\ntitle: T-1422 — Tiered Delivery Confirmation Design & Audit\nsection: plans\n---\n\n## Goal\n\nShip it.\n"
+    bad = "---\ntitle: T-42 — Tiered Delivery Confirmation Design & Audit\nsection: plans\n---\n\n## Goal\n\nShip it.\n"
     issues = [i for i in check_page(bad, page_kind="plans") if i.level == "error"]
     assert len(issues) == 1
     assert issues[0].rule == "title"
     assert "Try:" in issues[0].message
-    assert "T-1422" not in suggest_fixed_title("T-1422 — Tiered Delivery Confirmation Design & Audit")
+    assert "T-42" not in suggest_fixed_title("T-42 — Tiered Delivery Confirmation Design & Audit")
     assert suggest_fixed_title("Egregore Lens — Complete Screen Inventory") == "Egregore Lens: complete screen inventory"
     assert slug_from_title("Screen inventory for Egregore Lens") == "screen-inventory-for-egregore-lens"
     assert (
@@ -105,7 +105,7 @@ def test_headings_code_soup_raw_paths_and_decision_cards():
     raw_path = (
         "---\ntitle: Local path check\nsection: docs\n---\n\n"
         "## What it is\n\n"
-        "Read file:///home/operator/secret.md for details.\n"
+        "Read file:///home/user/secret.md for details.\n"
     )
     assert any(i.rule == "references" and i.level == "error" for i in check_page(raw_path, page_kind="docs"))
 
@@ -234,7 +234,7 @@ def test_rename_without_new_slug_generates_from_title_and_decision_rejects_bare_
 
     # Decision referencing a bare file path is refused; lens:// URI succeeds.
     assert check_decision_links("See plans/foo.md") is not None
-    assert check_decision_links("See file:///home/operator/plan.md") is not None
+    assert check_decision_links("See file:///home/user/plan.md") is not None
     assert check_decision_links(f"See [Spec](lens://project/{project}/docs/refined-architecture-spec)") is None
 
     bad_dec = _bridge(

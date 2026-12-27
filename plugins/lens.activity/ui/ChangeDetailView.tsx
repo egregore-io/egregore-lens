@@ -1,0 +1,2051 @@
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowLeft, Check, ChevronRight, GitBranch, MessageSquare, Plus } from "lucide-react";
+import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
+import type { CommentsPort } from "@/ports/comments/CommentsPort";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { useShownHere } from "@/ui/workbench/frame/shownHere";
+import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
+import { isOpaqueAgentId, isOpaqueSessionId } from "@/lib/humanLabels";
+import { openReferenceOverlay } from "@/ui/features/references/chips/referenceOverlay";
+import { openWrittenTarget } from "@/ui/features/references/chips/openWrittenTarget";
+import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+import { CompanionContent } from "@/ui/workbench/RailCompanion";
+import {
+  useChangeDetailTarget,
+  type ChangeAnswerNeedsYouResult,
+  type ChangeBuild,
+  type ChangeDetail,
+  type ChangeNeedsYouDecision,
+  type ChangeProof,
+  type ChangesStore,
+  type ChangeSummary,
+  type ChangeTicket,
+  type ChangeVerdictTicketEffects,
+  type FileDiff,
+} from "./changesStore";
+import {
+  formatChangeTime,
+  formatChangeWhen,
+  formatTicketStatus,
+  HistoryFlowSvg,
+  MakerFace,
+  MakerFaces,
+  makerNames,
+  ProofSummary,
+  ticketTone,
+} from "./changesParts";
+import { type PlacedCodeThread } from "./changeCodeAnchors";
+import { changeSubject } from "./changeSubject";
+import { useChangeCodeComments } from "./useChangeCodeComments";
+import { ChangeCommentsPanel, type ChangeCommentFocus } from "./ChangeCommentsPanel";
+import {
+  orderedFilesByDir,
+  requestDiffFile,
+  useActiveDiffViewer,
+  useViewedFiles,
+} from "./changeDiffBridge";
+import { AssignMenu, assignableAgents, type AssignableAgent } from "./AssignMenu";
+import { ChangeFilesTree } from "./ChangeFilesTree";
+import { ChangeDiffView } from "./ChangeDiffView";
+
+export type ChangeDiffOpenRequest = Readonly<{
+  projectId: string;
+  repoId: string;
+  oid: string | null;
+  branch: string | null;
+  filePath: string;
+  changeKey: string;
+  title: string;
+}>;
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|webp|gif|avif|apng);base64,/i;
+
+type LocalImageBridge = {
+  readWorkspaceImageDataUrl?: (filePath: string) => Promise<string>;
+  readToolImageThumbnail?: (filePath: string) => Promise<string>;
+  convertFileSrc?: (filePath: string) => string;
+};
+
+function fallbackLocalImageUrl(filePath: string, bridge?: LocalImageBridge): string {
+  const converted = bridge?.convertFileSrc?.(filePath);
+  if (converted) return converted;
+  if (filePath.startsWith("file://") || filePath.startsWith("http://") || filePath.startsWith("https://")) {
+    return filePath;
+  }
+  return filePath.startsWith("/") ? `file://${encodeURI(filePath)}` : filePath;
+}
+
+function useLocalImageSrc(rawPath: string) {
+  const [src, setSrc] = useState<string | null>(() =>
+    SAFE_DATA_IMAGE_RE.test(rawPath) ? rawPath : null,
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    if (SAFE_DATA_IMAGE_RE.test(rawPath)) {
+      setSrc(rawPath);
+      return;
+    }
+    let alive = true;
+    const bridge = (
+      typeof window !== "undefined"
+        ? (window as unknown as { lensElectron?: LocalImageBridge }).lensElectron
+        : undefined
+    );
+    const readers: Array<() => Promise<string>> = [];
+    if (bridge?.readWorkspaceImageDataUrl) {
+      readers.push(() => bridge.readWorkspaceImageDataUrl!(rawPath));
+    }
+    if (bridge?.readToolImageThumbnail) {
+      readers.push(() => bridge.readToolImageThumbnail!(rawPath));
+    }
+    if (readers.length === 0) {
+      setSrc(fallbackLocalImageUrl(rawPath, bridge));
+      return;
+    }
+    setSrc(null);
+    void (async () => {
+      for (const read of readers) {
+        try {
+          const dataUrl = await read();
+          if (!alive) return;
+          if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+            setSrc(dataUrl);
+            return;
+          }
+        } catch {
+          // Try the next reader.
+        }
+      }
+      if (!alive) return;
+      const converted = bridge?.convertFileSrc?.(rawPath);
+      if (converted) {
+        setSrc(converted);
+      } else {
+        setFailed(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [rawPath]);
+
+  return { src, failed, onError: () => setFailed(true) };
+}
+
+function ProofPicture({
+  path,
+  label,
+  tall,
+  onZoom,
+}: {
+  path: string;
+  label: string;
+  tall?: boolean;
+  onZoom: (pic: { src: string; label: string }) => void;
+}) {
+  const { src, failed, onError } = useLocalImageSrc(path);
+  if (failed) {
+    return (
+      <p className="chg-sm">
+        Picture unavailable: {label}
+      </p>
+    );
+  }
+  if (!src) {
+    return (
+      <p className="chg-sm" role="status">
+        Loading picture…
+      </p>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={`chg-shot${tall ? " is-tall" : ""}`}
+      aria-label={`Open picture: ${label}`}
+      onClick={() => onZoom({ src, label })}
+    >
+      <img src={src} alt={label} onError={onError} />
+    </button>
+  );
+}
+
+function formatClosedTicketsSummary(effects: ChangeVerdictTicketEffects): string | null {
+  const closed = effects.closed ?? [];
+  if (!closed.length) return null;
+  const core = closed.find((entry) => !entry.isChild);
+  const childCount = closed.filter((entry) => entry.isChild).length;
+  if (core) {
+    if (childCount <= 0) return `Closed ${core.ref}`;
+    const noun = childCount === 1 ? "child ticket" : "child tickets";
+    return `Closed ${core.ref} and ${childCount} ${noun}`;
+  }
+  const noun = childCount === 1 ? "child ticket" : "child tickets";
+  return `Closed ${childCount} ${noun}`;
+}
+
+function VerdictTicketEffectsLines({ effects }: { effects: ChangeVerdictTicketEffects }) {
+  const closedLine =
+    effects.action === "pass" || effects.action === "merge"
+      ? formatClosedTicketsSummary(effects)
+      : null;
+  const movedLine =
+    effects.action === "stop" && (effects.reopened?.length ?? 0) > 0
+      ? `Moved ${effects.reopened!.map((r) => r.ref).join(", ")} back to In progress`
+      : null;
+  const keptOpen = effects.keptOpen ?? [];
+  const skipped = effects.skipped ?? [];
+  const refused = effects.refused ?? [];
+  const showNote =
+    Boolean(effects.note) && !closedLine && keptOpen.length === 0 && refused.length === 0;
+  if (!closedLine && !movedLine && keptOpen.length === 0 && skipped.length === 0 && refused.length === 0 && !showNote) {
+    return null;
+  }
+  return (
+    <>
+      {closedLine ? <p className="chg-sm">{closedLine}</p> : null}
+      {movedLine ? <p className="chg-sm">{movedLine}</p> : null}
+      {keptOpen.map((item) => (
+        <p key={`kept-${item.ref}`} className="chg-sm">
+          {item.message}
+        </p>
+      ))}
+      {skipped.map((item) => (
+        <p key={`skip-${item.ref}`} className="chg-sm">
+          {item.reason}
+        </p>
+      ))}
+      {refused.map((item) => (
+        <p key={`refused-${item.ref}`} className="chg-sm chg-bad" role="alert">
+          {item.message ||
+            (effects.action === "pass"
+              ? `${item.ref} was not closed. The board refused it.`
+              : effects.action === "stop"
+                ? `${item.ref} was not moved. The board refused it.`
+                : `${item.ref} was not reopened. The board refused it.`)}
+        </p>
+      ))}
+      {showNote ? <p className="chg-sm">{effects.note}</p> : null}
+    </>
+  );
+}
+
+function releaseWords({ state, newer }: NonNullable<ChangeDetail["release"]>): string {
+  if (state === "all") return "Released: it runs in this Lens.";
+  if (state === "none") return "Not released yet.";
+  return `Released, except ${newer === 1 ? "one newer commit" : `${newer} newer commits`}.`;
+}
+
+function outdatedWords({ newerThanWords = 0, writtenByName }: ChangeDetail): string {
+  const came = newerThanWords === 1 ? "one commit has come" : `${newerThanWords} commits have come`;
+  return `The code has changed since ${displayAgentName(writtenByName)} explained it: ${came} in. Parts of this may no longer be true.`;
+}
+
+function displayAgentName(name: string | null | undefined, fallback = "An agent"): string {
+  const clean = (name ?? "").trim();
+  if (!clean || isOpaqueAgentId(clean) || isOpaqueSessionId(clean)) return fallback;
+  return clean;
+}
+
+function formatBuildDuration(seconds: number | null | undefined): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return "";
+  if (seconds < 90) return `${seconds} s`;
+  return `${Math.round(seconds / 60)} min`;
+}
+
+function ProofSection({
+  proofs,
+  builds,
+  seedByName,
+  onZoomPicture,
+}: {
+  proofs: readonly ChangeProof[];
+  builds: readonly ChangeBuild[];
+  seedByName: ReadonlyMap<string, string>;
+  onZoomPicture: (pic: { src: string; label: string }) => void;
+}) {
+  if (!proofs.length && !builds.length) {
+    return (
+      <section className="chg-section">
+        <h2>Tests</h2>
+        <p className="chg-sm">Nothing attached yet.</p>
+      </section>
+    );
+  }
+  const testFlips = proofs.filter((p) => p.kind === "test_flip");
+  const metrics = proofs.filter((p) => p.kind === "metric");
+  const runs = proofs.filter((p) => p.kind === "run");
+  const pictures = proofs.filter((p) => p.kind === "picture" && p.path);
+  const byNames = [
+    ...new Set(
+      proofs
+        .map((p) => (p.byName || p.by ? displayAgentName(p.byName || p.by) : ""))
+        .filter(Boolean),
+    ),
+  ];
+  const orderedBuilds = [...builds].sort((a, b) => a.startedAt - b.startedAt);
+  const passedBuilds = builds.filter((b) => b.state === "passed").length;
+
+  return (
+    <section className="chg-section">
+      <h2>Tests</h2>
+      {builds.length > 0 ? (
+        <div className="chg-builds" aria-label="Build tool runs">
+          <div className="chg-run chg-run-builds">
+            <span>
+              {builds.length === 1 ? "Build run" : `${builds.length} build runs`}
+            </span>
+            <i aria-hidden="true">
+              {orderedBuilds.slice(-20).map((b) => (
+                <u
+                  key={b.id}
+                  className={
+                    b.state === "passed"
+                      ? "is-pass"
+                      : b.state === "failed"
+                        ? "is-fail"
+                        : b.state === "running"
+                          ? "is-live"
+                          : "is-skip"
+                  }
+                />
+              ))}
+            </i>
+            <small>
+              {passedBuilds} of {builds.length}
+            </small>
+          </div>
+          {builds.map((item) => {
+            const dur = formatBuildDuration(item.durationS);
+            const stateWord =
+              item.state === "passed"
+                ? dur
+                  ? `passed in ${dur}`
+                  : "passed"
+                : item.state === "failed"
+                  ? dur
+                    ? `failed after ${dur}`
+                    : "failed"
+                  : item.state === "running"
+                    ? "running"
+                    : "did not run";
+            return (
+              <div key={item.id} className="chg-build-row">
+                <i
+                  className={`chg-build-dot is-${item.state}`}
+                  aria-hidden="true"
+                />
+                <span className="chg-build-label">
+                  <b>{item.label}</b>
+                  {item.byName ? <small>by {displayAgentName(item.byName)}</small> : null}
+                </span>
+                <em className={`chg-build-state is-${item.state}`}>{stateWord}</em>
+                {item.logPath ? (
+                  <button
+                    type="button"
+                    className="chg-btn chg-btn-sm chg-build-log"
+                    onClick={(event) => openWrittenTarget(item.logPath!, event.currentTarget)}
+                  >
+                    Log
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {testFlips.length > 0 ? (
+        <>
+          <div className="chg-pf chg-pf-head">
+            <span />
+            <small>Before</small>
+            <small>Now</small>
+          </div>
+          {testFlips.map((item) => (
+            <div key={item.id} className="chg-pf">
+              <span>{item.label}</span>
+              <small className="is-no">{item.before || "failed"}</small>
+              <small className="is-yes">{item.now || "passes"}</small>
+            </div>
+          ))}
+        </>
+      ) : null}
+
+      {metrics.length > 0 ? (
+        <>
+          <div className="chg-pf chg-pf-wide chg-pf-head">
+            <span />
+            <small>Before</small>
+            <small>Now</small>
+          </div>
+          {metrics.map((item) => (
+            <div key={item.id} className="chg-pf chg-pf-wide">
+              <span>{item.label}</span>
+              <small>{item.before || "—"}</small>
+              <small className="is-yes">{item.now || "—"}</small>
+            </div>
+          ))}
+        </>
+      ) : null}
+
+      {runs.map((item) => {
+        const total = Math.max(1, item.total ?? 1);
+        const passed = Math.max(0, Math.min(total, item.passed ?? 0));
+        return (
+          <div key={item.id} className="chg-run">
+            <span>{item.label}</span>
+            <i aria-hidden="true">
+              {Array.from({ length: Math.min(total, 20) }, (_, idx) => (
+                <u key={idx} className={idx < passed ? "is-pass" : "is-fail"} />
+              ))}
+            </i>
+            <small>
+              {passed} of {total}
+            </small>
+          </div>
+        );
+      })}
+
+      {pictures.map((item) => (
+        <ProofPicture
+          key={item.id}
+          path={item.path!}
+          label={item.label}
+          tall={item.tall}
+          onZoom={onZoomPicture}
+        />
+      ))}
+
+      {byNames.length > 0 ? (
+        <div className="chg-meta chg-meta-by">
+          <MakerFace name={byNames[0]} seed={seedByName.get(byNames[0])} small />
+          <span>
+            Attached by <b>{makerNames(byNames)}</b>
+          </span>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+type Assigning = Readonly<{
+  agents: readonly AssignableAgent[];
+  to(role: "builder" | "reviewer", agentId: string | null): Promise<string | null>;
+}>;
+
+/** One name in the head of a change; where it can be changed, a key. */
+function PersonOfChange({ role, name, now, chosen = false, without, assign, children }: {
+  role: "builder" | "reviewer"; name: string; now: readonly string[]; chosen?: boolean; without?: string; assign: Assigning | null; children: ReactNode;
+}) {
+  if (!assign) return <span className="chg-person">{children}</span>;
+  return (
+    <AssignMenu role={role} name={name} now={now} chosen={chosen} without={without} agents={assign.agents} onAssign={(id) => assign.to(role, id)}>
+      {children}
+    </AssignMenu>
+  );
+}
+
+/** Files listed on the page before the rest folds away: those with the most changed lines. */
+const FILES_SHOWN = 4;
+
+/** What reviewers said before their newest word, newest first, behind one line. */
+function EarlierReviews({ verdicts, seedByName, onOpenComments }: {
+  onOpenComments?: () => void;
+  verdicts: ChangeDetail["verdicts"];
+  seedByName: ReadonlyMap<string, string>;
+}) {
+  const past = verdicts
+    .flatMap((v) => (v.earlier ?? []).map((said) => ({ ...said, actorId: v.actorId, name: displayAgentName(v.actorName) })))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  if (!past.length) return null;
+  return (
+    <details className="chg-earlier">
+      <summary>
+        <ChevronRight aria-hidden="true" />
+        {past.length === 1 ? "1 earlier review" : `${past.length} earlier reviews`}
+      </summary>
+      {past.map((said) => (
+        <div key={`${said.actorId}-${said.updatedAt}`} className="chg-rev">
+          <MakerFace name={said.name} seed={seedByName.get(said.name)} />
+          <span className="chg-rev-body">
+            <b>{said.name}</b>{" "}
+            {said.verdict === "stop" ? <span className="chg-bad">stopped it</span> : "passed it"}{" "}
+            <span className="chg-sm">{formatChangeWhen(said.updatedAt)}</span>
+            {said.reason ? <p>{said.reason}</p> : null}
+            {said.commentId && onOpenComments ? (
+              <p><button type="button" className="chg-said-in" onClick={onOpenComments}>See the comment</button></p>
+            ) : null}
+          </span>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+function ExplainedPane({
+  detail,
+  activeDiffPath,
+  viewedPaths,
+  onSelectFile,
+  onOpenChild,
+  onOpenTicket,
+  onLinkTicket,
+  assign,
+  onZoomPicture,
+  commentCount = 0,
+  onOpenComments,
+  onVerdict,
+  onGateEvent,
+  onAnswerNeedsYou,
+  onAnswerDecision,
+}: {
+  onOpenComments?: () => void;
+  detail: ChangeDetail;
+  activeDiffPath: string | null;
+  viewedPaths: ReadonlySet<string>;
+  onSelectFile: (path: string) => void;
+  onOpenChild: (child: ChangeSummary) => void;
+  onOpenTicket?: (ticket: ChangeTicket, from: Element | null) => void;
+  onLinkTicket: (ticketRef: string) => Promise<void>;
+  /** Absent where nobody can be chosen: a change of the past. */
+  assign: Assigning | null;
+  onZoomPicture: (pic: { src: string; label: string }) => void;
+  commentCount?: number;
+  onVerdict?: (verdict: "pass" | "stop" | "withdraw") => Promise<void>;
+  onGateEvent?: (gateId: string, undo: boolean) => Promise<void>;
+  onAnswerNeedsYou?: (
+    needsYouId: string,
+    outcome: "good" | "wrong",
+    message?: string,
+    retryNotifyOnly?: boolean,
+  ) => Promise<ChangeAnswerNeedsYouResult>;
+  onAnswerDecision?: (
+    decision: ChangeNeedsYouDecision,
+    optionKey: string,
+    retryNotifyOnly?: boolean,
+  ) => Promise<ChangeAnswerNeedsYouResult>;
+}) {
+  const [linking, setLinking] = useState(false);
+  const [ticketInput, setTicketInput] = useState("");
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [hoveredChild, setHoveredChild] = useState<string | null>(null);
+  const [verdictBusy, setVerdictBusy] = useState(false);
+  const [verdictError, setVerdictError] = useState<string | null>(null);
+  const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
+  const [stageBusy, setStageBusy] = useState(false);
+  const [stageError, setStageError] = useState<string | null>(null);
+  const [reviewingSelf, setReviewingSelf] = useState(false);
+  const [wrongForId, setWrongForId] = useState<string | null>(null);
+  const [wrongText, setWrongText] = useState("");
+  const [answerBusyId, setAnswerBusyId] = useState<string | null>(null);
+  const [answerError, setAnswerError] = useState<string | null>(null);
+  const [notifyTrouble, setNotifyTrouble] = useState<{
+    detail: string;
+    retry: () => Promise<ChangeAnswerNeedsYouResult>;
+  } | null>(null);
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [codeSort, setCodeSort] = useState<"file" | "order">("file");
+
+  useEffect(() => {
+    setReviewingSelf(false);
+    setSelectedStageId(null);
+    setStageBusy(false);
+    setStageError(null);
+    setWrongForId(null);
+    setWrongText("");
+    setAnswerError(null);
+    setNotifyTrouble(null);
+    setRetryBusy(false);
+  }, [detail.changeKey]);
+
+  const handleRetryNotify = async () => {
+    if (!notifyTrouble) return;
+    setRetryBusy(true);
+    try {
+      const res = await notifyTrouble.retry();
+      if (res.agentNotified || !res.agentNotifyError) {
+        setNotifyTrouble(null);
+      } else {
+        setNotifyTrouble({ detail: res.agentNotifyError, retry: notifyTrouble.retry });
+      }
+    } catch (err) {
+      setNotifyTrouble({
+        detail: err instanceof Error ? err.message : "The agent could not be reached.",
+        retry: notifyTrouble.retry,
+      });
+    } finally {
+      setRetryBusy(false);
+    }
+  };
+
+  const seedByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const agent of detail.agents) {
+      if (agent.name && agent.avatarSeed && !map.has(agent.name)) {
+        map.set(agent.name, agent.avatarSeed);
+      }
+    }
+    if (detail.gate?.turn && detail.gate.turnAvatarSeed && !map.has(detail.gate.turn)) {
+      map.set(detail.gate.turn, detail.gate.turnAvatarSeed);
+    }
+    if (detail.reviewerName && detail.reviewerAvatarSeed && !map.has(detail.reviewerName)) {
+      map.set(detail.reviewerName, detail.reviewerAvatarSeed);
+    }
+    return map;
+  }, [detail.agents, detail.gate, detail.reviewerName, detail.reviewerAvatarSeed]);
+
+  const hasKnownMaker = detail.makers.some((name) => name && name !== "?");
+
+  const gateIndex = detail.gate
+    ? detail.gates.findIndex((gate) => gate.id === detail.gate?.gateId)
+    : -1;
+  const activeVerdicts = detail.verdicts.filter((v) => v.verdict === "pass" || v.verdict === "stop");
+  const writer = detail.writtenByName ? displayAgentName(detail.writtenByName) : null;
+  const lastVerdict = activeVerdicts.find((v) => !v.fromBefore) ?? null;
+  const reviewer = detail.reviewerName ? displayAgentName(detail.reviewerName) : lastVerdict ? displayAgentName(lastVerdict.actorName) : "";
+  const reviewerId = detail.reviewerId ?? (detail.reviewerName ? null : lastVerdict?.actorId ?? null);
+  const reviewerDone = Boolean(lastVerdict && (reviewerId ? lastVerdict.actorId === reviewerId : displayAgentName(lastVerdict.actorName) === reviewer));
+  const isOperatorReviewing = reviewingSelf || detail.reviewerId === "operator";
+  const totalAdditions = detail.additions ?? 0;
+  const totalDeletions = detail.deletions ?? 0;
+  const implRows = [
+    ["Easier", detail.implications.easier],
+    ["Harder", detail.implications.harder],
+    ["Can break", detail.implications.canBreak],
+    ["The way back", detail.implications.wayBack],
+  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+
+  const orderedFiles = useMemo(() => orderedFilesByDir(detail.files), [detail.files]);
+  const [allFilesOf, setAllFilesOf] = useState<string | null>(null);
+  const filesFold = orderedFiles.length > FILES_SHOWN + 1;
+  const allFiles = !filesFold || allFilesOf === detail.oid;
+  const shownFiles = useMemo(() => {
+    if (allFiles) return orderedFiles;
+    const lines = (file: (typeof orderedFiles)[number]) => (file.additions ?? 0) + (file.deletions ?? 0);
+    const most = new Set([...orderedFiles].sort((a, b) => lines(b) - lines(a)).slice(0, FILES_SHOWN));
+    return orderedFiles.filter((file) => most.has(file));
+  }, [allFiles, orderedFiles]);
+  const hasSteps = detail.steps.length > 0;
+  const effectiveCodeSort = hasSteps ? codeSort : "file";
+
+  const submitLink = async (event: FormEvent) => {
+    event.preventDefault();
+    const cleaned = ticketInput.trim().toUpperCase();
+    if (!/^T-[1-9]\d{0,15}$/.test(cleaned)) {
+      setLinkError("Name a ticket like T-12");
+      return;
+    }
+    setLinkError(null);
+    try {
+      await onLinkTicket(cleaned);
+      setTicketInput("");
+      setLinking(false);
+    } catch (err) {
+      setLinkError(err instanceof Error ? err.message : "Could not link ticket.");
+    }
+  };
+
+  const effectiveImportance = detail.importance ?? detail.tag ?? null;
+  const importanceLabel =
+    effectiveImportance === "critical"
+      ? "Critical"
+      : effectiveImportance === "normal"
+        ? "Major"
+        : effectiveImportance === "light"
+          ? "Small"
+          : null;
+  const changeTags = detail.tags ?? [];
+  const summaryText = detail.summary ?? detail.explanation;
+
+  return (
+    <section className="chg-pane" aria-label="Explained">
+      <div className="chg-in">
+        <h1>{detail.title}</h1>
+        <div className="chg-meta chg-people">
+          <PersonOfChange role="builder" name={hasKnownMaker ? makerNames(detail.makers) : ""} now={detail.agents.map(({ id }) => id)} chosen={detail.builderChosen} assign={assign}>
+            <MakerFaces makers={detail.makers} agents={detail.agents} max={6} small />
+            {hasKnownMaker ? <span>Built by <b>{makerNames(detail.makers)}</b></span> : <span>{assign ? "Assign a builder" : "Maker not known"}</span>}
+          </PersonOfChange>
+          {reviewer || assign ? (
+            <PersonOfChange role="reviewer" name={reviewer} now={reviewerId ? [reviewerId] : []} chosen={detail.reviewerChosen} without={detail.agents[0]?.id} assign={assign}>
+              <MakerFace name={reviewer || "?"} seed={seedByName.get(reviewer)} small />
+              {reviewer ? <span>{reviewerDone ? "Reviewed" : "Review"} by <b>{reviewer}</b></span> : <span>Assign a reviewer</span>}
+            </PersonOfChange>
+          ) : null}
+          {writer && writer !== reviewer ? (
+            <span className="chg-person">
+              <MakerFace name={writer} seed={seedByName.get(writer)} small />
+              <span>Explained by <b>{writer}</b></span>
+            </span>
+          ) : null}
+          {detail.endedAt ? <span>{formatChangeWhen(detail.endedAt)}</span> : null}
+        </div>
+
+        <div className="chg-tags" aria-label="Importance and tags">
+          {importanceLabel ? <span className={`chg-lv is-${effectiveImportance}`}>{importanceLabel}</span> : null}
+          {changeTags.map((tag) => <span key={tag} className="chg-lv">{tag}</span>)}
+          <span className="chg-where">
+            {detail.branch && !detail.endedAt ? (
+              <span className="chg-branch" title={detail.branch}><GitBranch aria-hidden="true" />{detail.branch}</span>
+            ) : null}
+            <span className="chg-oid">{detail.shortOid}</span>
+          </span>
+        </div>
+
+        {detail.gate && detail.gates.length > 0 ? (() => {
+          const gateEvents = detail.gateEvents ?? {};
+          const selectedGate = selectedStageId
+            ? detail.gates.find((g) => g.id === selectedStageId) ?? null
+            : null;
+          const selectedIdx = selectedGate
+            ? detail.gates.findIndex((g) => g.id === selectedGate.id)
+            : -1;
+          const selectedManual = selectedGate ? gateEvents[selectedGate.id] : undefined;
+          const hasLaterManualGate = (idx: number) =>
+            idx >= 0 && detail.gates.slice(idx + 1).some((later) => Boolean(gateEvents[later.id]));
+          const selectedCanMark = Boolean(
+            onGateEvent
+            && selectedGate
+            && (selectedGate.kind === "tests" || selectedGate.kind === "install")
+            && selectedIdx === gateIndex,
+          );
+          const selectedCanUndo = Boolean(
+            onGateEvent
+            && selectedGate
+            && (selectedGate.kind === "tests" || selectedGate.kind === "install")
+            && selectedManual
+            && !detail.merged
+            && !hasLaterManualGate(selectedIdx),
+          );
+          const manualEntries = detail.gates
+            .filter((g) => (g.kind === "tests" || g.kind === "install") && Boolean(gateEvents[g.id]))
+            .map((g) => ({ gate: g, event: gateEvents[g.id]! }));
+
+          return (
+            <div className="chg-track-wrap">
+              <ol className="chg-track" aria-label="Where it stands">
+                {detail.gates.map((gate, idx) => {
+                  const isDone = idx < gateIndex || (idx === gateIndex && gate.kind === "done");
+                  const isNow = idx === gateIndex && gate.kind !== "done";
+                  const isStopped = isNow && Boolean(detail.gate?.stopped);
+                  const manualEvent = gateEvents[gate.id];
+                  const supportsManual = gate.kind === "tests" || gate.kind === "install";
+                  const canMark = Boolean(onGateEvent && supportsManual && isNow);
+                  const canUndo = Boolean(
+                    onGateEvent && supportsManual && manualEvent && !detail.merged && !hasLaterManualGate(idx),
+                  );
+                  const isInteractive = canMark || canUndo;
+                  const isOpen = selectedStageId === gate.id && isInteractive;
+                  return (
+                    <li
+                      key={gate.id}
+                      className={`${isDone ? "is-ok" : isNow ? "is-now" : ""}${isStopped ? " is-stop" : ""}`}
+                    >
+                      <i aria-hidden="true" />
+                      {isInteractive ? (
+                        <button
+                          type="button"
+                          className="chg-track-btn"
+                          aria-expanded={isOpen}
+                          onClick={() => {
+                            setStageError(null);
+                            setSelectedStageId((prev) => (prev === gate.id ? null : gate.id));
+                          }}
+                        >
+                          {gate.name}
+                        </button>
+                      ) : (
+                        gate.name
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+              {selectedGate && (selectedCanMark || selectedCanUndo) ? (
+                <div className="chg-track-act" role="region" aria-label={`${selectedGate.name} stage action`}>
+                  {selectedCanMark ? (
+                    <>
+                      <button
+                        type="button"
+                        className="chg-btn chg-btn-sm chg-btn-main"
+                        disabled={stageBusy}
+                        onClick={() => {
+                          if (!onGateEvent) return;
+                          setStageBusy(true);
+                          setStageError(null);
+                          void onGateEvent(selectedGate.id, false)
+                            .then(() => setSelectedStageId(null))
+                            .catch((err) =>
+                              setStageError(err instanceof Error ? err.message : "Could not update stage."),
+                            )
+                            .finally(() => setStageBusy(false));
+                        }}
+                      >
+                        {selectedGate.kind === "tests" ? "Mark as tested" : "Mark as merged"}
+                      </button>
+                      <button
+                        type="button"
+                        className="chg-btn chg-btn-sm"
+                        disabled={stageBusy}
+                        onClick={() => setSelectedStageId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : selectedCanUndo && selectedManual ? (
+                    <>
+                      <span className="chg-sm">
+                        Marked as {selectedGate.kind === "tests" ? "tested" : "merged"} by{" "}
+                        <b>{displayAgentName(selectedManual.byName, "You")}</b>{" "}
+                        {formatChangeWhen(selectedManual.at)}
+                      </span>
+                      <button
+                        type="button"
+                        className="chg-btn chg-btn-sm"
+                        disabled={stageBusy}
+                        onClick={() => {
+                          if (!onGateEvent) return;
+                          setStageBusy(true);
+                          setStageError(null);
+                          void onGateEvent(selectedGate.id, true)
+                            .then(() => setSelectedStageId(null))
+                            .catch((err) =>
+                              setStageError(err instanceof Error ? err.message : "Could not undo stage."),
+                            )
+                            .finally(() => setStageBusy(false));
+                        }}
+                      >
+                        Take it back
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+              {manualEntries.map(({ gate, event }) =>
+                selectedStageId === gate.id && selectedCanUndo ? null : (
+                  <p key={`manual-${gate.id}`} className="chg-sm chg-track-note">
+                    Marked as {gate.kind === "tests" ? "tested" : "merged"} by{" "}
+                    <b>{displayAgentName(event.byName, "You")}</b> {formatChangeWhen(event.at)}
+                  </p>
+                ),
+              )}
+              {stageError ? (
+                <p className="chg-sm chg-bad" role="alert">
+                  {stageError}
+                </p>
+              ) : null}
+            </div>
+          );
+        })() : null}
+
+        {detail.release ? <p className="chg-sm chg-release" data-state={detail.release.state}>{releaseWords(detail.release)}</p> : null}
+        {detail.mergeCloseEffects ? <VerdictTicketEffectsLines effects={detail.mergeCloseEffects} /> : null}
+
+        {detail.newerThanWords ? <p className="chg-sm chg-outdated">{outdatedWords(detail)}</p> : null}
+        {detail.explained && summaryText ? (
+          <p className="chg-lead">{summaryText}</p>
+        ) : (
+          <div className="chg-unexplained">
+            <p className="chg-sm">Nobody has explained this change yet.</p>
+            {detail.body ? <p className="chg-lead">{detail.body}</p> : null}
+          </div>
+        )}
+
+        {detail.builderNote ? (
+          <section className="chg-section chg-bnote" aria-label="Builder note">
+            <h2>
+              {detail.builderNoteByName
+                ? `Note from ${displayAgentName(detail.builderNoteByName)}`
+                : "Builder note"}
+            </h2>
+            <p>{detail.builderNote}</p>
+          </section>
+        ) : null}
+
+        <section className="chg-section">
+          <h2>{detail.tickets.length === 1 ? "Ticket" : "Tickets"}</h2>
+          {detail.tickets.map((ticket) =>
+            ticket.itemId && onOpenTicket ? (
+              <button
+                key={ticket.ref}
+                type="button"
+                className="chg-tl chg-tl-btn"
+                onClick={(event) => onOpenTicket(ticket, event.currentTarget)}
+              >
+                <i className="changes-status-dot" data-tone={ticketTone(ticket.status)} aria-hidden="true" />
+                <small>{ticket.ref}</small>
+                <b>{ticket.title || ticket.ref}</b>
+                <em>{formatTicketStatus(ticket.status)}</em>
+                <ChevronRight className="chg-ico chg-tl-arr" aria-hidden="true" />
+              </button>
+            ) : (
+              <div key={ticket.ref} className="chg-tl">
+                <i className="changes-status-dot" data-tone={ticketTone(ticket.status)} aria-hidden="true" />
+                <small>{ticket.ref}</small>
+                <b>{ticket.title || ticket.ref}</b>
+                <em>{formatTicketStatus(ticket.status)}</em>
+              </div>
+            ),
+          )}
+          {linking ? (
+            <form className="chg-link-form" onSubmit={(e) => void submitLink(e)}>
+              <input
+                type="text"
+                value={ticketInput}
+                onChange={(e) => setTicketInput(e.target.value)}
+                placeholder="T-12"
+                aria-label="Ticket reference"
+                autoFocus
+              />
+              <button type="submit" className="chg-btn chg-btn-main">
+                Link
+              </button>
+              <button
+                type="button"
+                className="chg-btn"
+                onClick={() => {
+                  setLinking(false);
+                  setLinkError(null);
+                }}
+              >
+                Cancel
+              </button>
+              {linkError ? (
+                <span className="chg-sm chg-bad" role="alert">
+                  {linkError}
+                </span>
+              ) : null}
+            </form>
+          ) : (
+            <button type="button" className="chg-more" onClick={() => setLinking(true)}>
+              <Plus className="chg-ico" aria-hidden="true" />
+              <span>Link another ticket</span>
+            </button>
+          )}
+        </section>
+
+        {detail.before || detail.now ? (
+          <section className="chg-section">
+            <h2>Summary</h2>
+            <div className="chg-ba">
+              <div>
+                <h3>Before</h3>
+                <p>{detail.before || "—"}</p>
+              </div>
+              <div>
+                <h3>Now</h3>
+                <p>{detail.now || "—"}</p>
+              </div>
+            </div>
+          </section>
+        ) : null}
+
+        {implRows.length > 0 ? (
+          <section className="chg-section">
+            <h2>What it means later</h2>
+            <div className="chg-duo">
+              {implRows.map(([label, text]) => (
+                <p key={label}>
+                  <b>{label}</b>
+                  {text}
+                </p>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        {detail.tagReason ? (
+          <section className="chg-section">
+            <h2>
+              {detail.tag === "critical"
+                ? "Critical, because it touches"
+                : detail.tag === "light"
+                  ? "Light change"
+                  : "Why this tag"}
+            </h2>
+            <p>{detail.tagReason}</p>
+          </section>
+        ) : null}
+
+        <section className="chg-section">
+          <h2>{activeVerdicts.length > 1 ? "Reviews" : "Review"}</h2>
+          {notifyTrouble ? (
+            <div className="chg-notify-trouble" role="alert">
+              <span>
+                The agent was not told{notifyTrouble.detail ? `: ${notifyTrouble.detail}` : "."}
+              </span>
+              <div className="chg-notify-trouble-actions">
+                <button
+                  type="button"
+                  className="chg-btn chg-btn-sm"
+                  disabled={retryBusy}
+                  onClick={() => void handleRetryNotify()}
+                >
+                  Try again
+                </button>
+                <button
+                  type="button"
+                  className="chg-btn chg-btn-sm"
+                  onClick={() => setNotifyTrouble(null)}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {detail.needsYou && detail.needsYou.length > 0 ? (
+            detail.needsYou.map((ny) => {
+              const fallbackReviewer = detail.reviewerName ? displayAgentName(detail.reviewerName) : "An agent";
+              const asker = displayAgentName(ny.agentName, fallbackReviewer);
+              const askerSeed =
+                ny.avatarSeed && !isOpaqueAgentId(ny.avatarSeed) && !isOpaqueSessionId(ny.avatarSeed)
+                  ? ny.avatarSeed
+                  : seedByName.get(asker);
+              const makerTarget = detail.makers.find((m) => m && m !== "?") ?? "builder";
+              const isWritingWrong = wrongForId === ny.id;
+              const isBusy = answerBusyId === ny.id;
+              const isDecision = ny.type === "decision";
+              const decisionData = ny.decision ?? null;
+              const decisionRef = decisionData?.ref ?? ny.decisionRef ?? null;
+              return (
+                <div key={ny.id} className="chg-ask-wrap">
+                  <div className="chg-ask">
+                    <MakerFace name={asker} seed={askerSeed} />
+                    <div>
+                      <span className="chg-ask-who">
+                        <b>{asker}</b> asks you
+                      </span>
+                      <p className="chg-ask-reason">
+                        <b>{ny.reason}</b>
+                      </p>
+                      {ny.detail && ny.detail !== ny.reason ? <p>{ny.detail}</p> : null}
+                    </div>
+                  </div>
+                  {isDecision ? (
+                    <div className="chg-dec-wrap">
+                      {decisionData && decisionData.options.length > 0 && onAnswerDecision ? (
+                        <div className="chg-dec-opts" role="group" aria-label={`Options for ${decisionData.ref}`}>
+                          {decisionData.options.map((opt) => (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              className={`chg-dec-opt${opt.recommended ? " is-pick" : ""}`}
+                              disabled={isBusy}
+                              onClick={() => {
+                                setAnswerBusyId(ny.id);
+                                setAnswerError(null);
+                                void onAnswerDecision(decisionData, opt.key)
+                                  .then((res) => {
+                                    if (!res.agentNotified && res.agentNotifyError) {
+                                      setNotifyTrouble({
+                                        detail: res.agentNotifyError,
+                                        retry: () => onAnswerDecision(decisionData, opt.key, true),
+                                      });
+                                    }
+                                  })
+                                  .catch((err) =>
+                                    setAnswerError(err instanceof Error ? err.message : "Could not save answer."),
+                                  )
+                                  .finally(() => setAnswerBusyId(null));
+                              }}
+                            >
+                              <span className="chg-dec-opt-head">
+                                <b>{opt.label}</b>
+                                {opt.recommended ? (
+                                  <em className="chg-dec-pick">
+                                    {asker === "An agent" ? "Suggested" : `${asker}’s pick`}
+                                  </em>
+                                ) : null}
+                              </span>
+                              {opt.description ? <small>{opt.description}</small> : null}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      {decisionRef ? (
+                        <div className="chg-vd">
+                          <button
+                            type="button"
+                            className="chg-btn"
+                            onClick={(event) => {
+                              openReferenceOverlay({
+                                kind: "decision",
+                                alias: decisionRef,
+                                from: event.currentTarget,
+                              });
+                            }}
+                          >
+                            Open {decisionRef}
+                          </button>
+                        </div>
+                      ) : !decisionData?.options.length ? (
+                        <p className="chg-sm">Answer this decision in Needs you.</p>
+                      ) : null}
+                    </div>
+                  ) : onAnswerNeedsYou ? (
+                    isWritingWrong ? (
+                      <form
+                        className="chg-wr"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const trimmed = wrongText.trim();
+                          if (!trimmed) {
+                            setAnswerError("Write what is wrong before sending.");
+                            return;
+                          }
+                          setAnswerBusyId(ny.id);
+                          setAnswerError(null);
+                          void onAnswerNeedsYou(ny.id, "wrong", trimmed)
+                            .then((res) => {
+                              setWrongForId(null);
+                              setWrongText("");
+                              if (!res.agentNotified && res.agentNotifyError) {
+                                setNotifyTrouble({
+                                  detail: res.agentNotifyError,
+                                  retry: () => onAnswerNeedsYou(ny.id, "wrong", trimmed, true),
+                                });
+                              }
+                            })
+                            .catch((err) =>
+                              setAnswerError(err instanceof Error ? err.message : "Could not send answer."),
+                            )
+                            .finally(() => setAnswerBusyId(null));
+                        }}
+                      >
+                        <input
+                          type="text"
+                          aria-label="What is wrong"
+                          placeholder="What is wrong?"
+                          value={wrongText}
+                          onChange={(e) => setWrongText(e.target.value)}
+                          autoFocus
+                        />
+                        <button type="submit" className="chg-btn chg-btn-main" disabled={isBusy}>
+                          Send to {makerTarget}
+                        </button>
+                        <button
+                          type="button"
+                          className="chg-btn"
+                          onClick={() => {
+                            setWrongForId(null);
+                            setWrongText("");
+                            setAnswerError(null);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="chg-vd">
+                        <button
+                          type="button"
+                          className="chg-btn chg-btn-main"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setAnswerBusyId(ny.id);
+                            setAnswerError(null);
+                            void onAnswerNeedsYou(ny.id, "good")
+                              .then((res) => {
+                                if (!res.agentNotified && res.agentNotifyError) {
+                                  setNotifyTrouble({
+                                    detail: res.agentNotifyError,
+                                    retry: () => onAnswerNeedsYou(ny.id, "good", undefined, true),
+                                  });
+                                }
+                              })
+                              .catch((err) =>
+                                setAnswerError(err instanceof Error ? err.message : "Could not send answer."),
+                              )
+                              .finally(() => setAnswerBusyId(null));
+                          }}
+                        >
+                          Good
+                        </button>
+                        <button
+                          type="button"
+                          className="chg-btn"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setWrongForId(ny.id);
+                            setWrongText("");
+                            setAnswerError(null);
+                          }}
+                        >
+                          Something is wrong
+                        </button>
+                      </div>
+                    )
+                  ) : null}
+                  <p className="chg-sm">The same question stands in Needs you. One answer is enough.</p>
+                  {answerError ? (
+                    <p className="chg-sm chg-bad" role="alert">
+                      {answerError}
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })
+          ) : null}
+          {activeVerdicts.length > 0
+            ? activeVerdicts.map((v) => {
+                const actorLabel = displayAgentName(v.actorName);
+                return (
+                  <div key={`${v.actorId}-${v.updatedAt}`} className="chg-rev">
+                    <MakerFace name={actorLabel} seed={seedByName.get(actorLabel)} />
+                    <span className="chg-rev-body">
+                      <b>{actorLabel}</b>{" "}
+                      {v.verdict === "stop" ? (
+                        v.fromBefore ? "stopped it" : <span className="chg-bad">stopped it</span>
+                      ) : (
+                        "passed it"
+                      )}
+                      {v.fromBefore ? <span className="chg-sm"> (from before)</span> : null}
+                      {v.reason ? <p>{v.reason}</p> : null}
+                      {v.fromBefore && v.verdict === "stop" ? (
+                        <p className="chg-sm">No longer holds this change.</p>
+                      ) : null}
+                      {v.ticketEffects ? <VerdictTicketEffectsLines effects={v.ticketEffects} /> : null}
+                    </span>
+                    {v.actorId === "operator" && onVerdict ? (
+                      <button
+                        type="button"
+                        className="chg-btn chg-btn-sm chg-rev-act"
+                        disabled={verdictBusy}
+                        onClick={() => {
+                          setVerdictBusy(true);
+                          setVerdictError(null);
+                          void onVerdict("withdraw")
+                            .catch((err) =>
+                              setVerdictError(err instanceof Error ? err.message : "Could not update verdict."),
+                            )
+                            .finally(() => setVerdictBusy(false));
+                        }}
+                      >
+                        Take it back
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })
+            : null}
+          {!activeVerdicts.some((v) => !v.fromBefore) ? (
+            detail.needsYou && detail.needsYou.length > 0 ? null : isOperatorReviewing ? (
+              <p className="chg-sm">You are reviewing it.</p>
+            ) : detail.reviewerName ? (
+              (() => {
+                const reviewerLabel = displayAgentName(detail.reviewerName);
+                return (
+                  <div className="chg-rev">
+                    <MakerFace name={reviewerLabel} seed={seedByName.get(reviewerLabel)} />
+                    <span>
+                      <b>{reviewerLabel}</b> is reviewing it
+                    </span>
+                  </div>
+                );
+              })()
+            ) : (
+              <p className="chg-sm">No reviewer yet.</p>
+            )
+          ) : null}
+          <EarlierReviews verdicts={detail.verdicts} seedByName={seedByName} onOpenComments={onOpenComments} />
+          {activeVerdicts.length === 0
+            ? (() => {
+                const latestWithdrawn = [...detail.verdicts]
+                  .filter((v) => v.verdict === "withdrawn" && v.ticketEffects)
+                  .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+                return latestWithdrawn?.ticketEffects ? (
+                  <VerdictTicketEffectsLines effects={latestWithdrawn.ticketEffects} />
+                ) : null;
+              })()
+            : null}
+          {!activeVerdicts.some((v) => v.verdict === "pass" && !v.fromBefore) && detail.passPlan ? (
+            <>
+              {detail.passPlan.keptOpen.map((item) => (
+                <p key={`plan-kept-${item.ref}`} className="chg-sm">
+                  {item.message}
+                </p>
+              ))}
+              {isOperatorReviewing &&
+              detail.passPlan.note &&
+              detail.passPlan.keptOpen.length === 0 ? (
+                <p className="chg-sm">{detail.passPlan.note}</p>
+              ) : null}
+            </>
+          ) : null}
+          {onVerdict && !activeVerdicts.some((v) => v.actorId === "operator") ? (
+            isOperatorReviewing ? (
+              <div className="chg-vd">
+                <button
+                  type="button"
+                  className="chg-btn chg-btn-main"
+                  disabled={verdictBusy}
+                  onClick={() => {
+                    setVerdictBusy(true);
+                    setVerdictError(null);
+                    void onVerdict("pass")
+                      .catch((err) =>
+                        setVerdictError(err instanceof Error ? err.message : "Could not save verdict."),
+                      )
+                      .finally(() => setVerdictBusy(false));
+                  }}
+                >
+                  {detail.passPlan?.buttonLabel || "Pass it"}
+                </button>
+                <button
+                  type="button"
+                  className="chg-btn"
+                  disabled={verdictBusy || commentCount === 0}
+                  onClick={() => {
+                    setVerdictBusy(true);
+                    setVerdictError(null);
+                    void onVerdict("stop")
+                      .catch((err) =>
+                        setVerdictError(err instanceof Error ? err.message : "Could not save verdict."),
+                      )
+                      .finally(() => setVerdictBusy(false));
+                  }}
+                >
+                  Stop it
+                </button>
+                <span className="chg-sm">
+                  {commentCount > 0
+                    ? `${commentCount} ${commentCount === 1 ? "comment" : "comments"} on this change`
+                    : "To stop it, write a comment first"}
+                </span>
+              </div>
+            ) : (
+              <div className="chg-vd">
+                <button
+                  type="button"
+                  className="chg-btn"
+                  onClick={() => setReviewingSelf(true)}
+                >
+                  Review it myself
+                </button>
+              </div>
+            )
+          ) : null}
+          {verdictError ? (
+            <p className="chg-sm chg-bad" role="alert">
+              {verdictError}
+            </p>
+          ) : null}
+        </section>
+
+        <ProofSection proofs={detail.proofs} builds={detail.builds} seedByName={seedByName} onZoomPicture={onZoomPicture} />
+
+        {detail.children.length > 0 ? (
+          <section className="chg-section">
+            <div className="chg-h">
+              <h2>
+                {detail.children.length} {detail.children.length === 1 ? "merge" : "merges"} inside
+              </h2>
+            </div>
+            <div
+              className="changes-flow"
+              style={{ ["--changes-rail" as string]: "62px" }}
+              onMouseLeave={() => setHoveredChild(null)}
+            >
+              <HistoryFlowSvg
+                items={detail.children}
+                rowHeight={58}
+                railWidth={62}
+                hoveredKey={hoveredChild}
+                matchFilter={null}
+              />
+              {detail.children.map((child) => (
+                <div
+                  key={child.changeKey}
+                  className="changes-flow-row"
+                  onMouseEnter={() => setHoveredChild(child.changeKey)}
+                >
+                  <MakerFaces makers={child.makers} agents={child.agents} max={3} />
+                  <div className="changes-flow-body">
+                    <button
+                      type="button"
+                      className="changes-row-main"
+                      onClick={() => onOpenChild(child)}
+                    >
+                      <b>{child.title}</b>
+                    </button>
+                    <small>
+                      <span>
+                        {child.explained
+                          ? child.explanation
+                          : child.makers.some((m) => m && m !== "?")
+                            ? `by ${makerNames(child.makers)}`
+                            : "Maker not known"}
+                      </span>
+                    </small>
+                  </div>
+                  <ProofSummary proofs={child.proofs} builds={child.builds} />
+                  <span className="changes-end">{formatChangeTime(child.endedAt ?? child.startedAt)}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        <section className="chg-section">
+          <div className="chg-h">
+            <h2>
+              <button
+                type="button"
+                className="chg-h-open"
+                title="Open all changes under each other"
+                disabled={!orderedFiles.length}
+                onClick={() => orderedFiles[0] && onSelectFile(orderedFiles[0].path)}
+              >
+                Code changes
+              </button>
+            </h2>
+            <span className="chg-sm chg-code-meta">
+              {detail.files.length} {detail.files.length === 1 ? "file" : "files"}
+              {totalAdditions > 0 || totalDeletions > 0 ? (
+                <span className="chg-pmx">
+                  {totalAdditions > 0 ? <b>+{totalAdditions}</b> : null}
+                  {totalDeletions > 0 ? <u>−{totalDeletions}</u> : null}
+                </span>
+              ) : null}
+            </span>
+            {hasSteps ? (
+              <div className="chg-seg" role="group" aria-label="Code changes order">
+                <button
+                  type="button"
+                  aria-pressed={effectiveCodeSort === "file"}
+                  onClick={() => setCodeSort("file")}
+                >
+                  By file
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={effectiveCodeSort === "order"}
+                  onClick={() => setCodeSort("order")}
+                >
+                  In order
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {effectiveCodeSort === "order" && hasSteps ? (
+            detail.steps.map((step, idx) => (
+              <button
+                key={`summary-step-${idx}`}
+                type="button"
+                className="chg-st"
+                onClick={() => {
+                  const firstPath = step.files[0] ?? orderedFiles[0]?.path;
+                  if (firstPath) onSelectFile(firstPath);
+                }}
+              >
+                <i>{idx + 1}</i>
+                <span>
+                  <b>{step.title}</b>
+                  {step.text ? <small>{step.text}</small> : null}
+                </span>
+                <em>{step.files.map((p) => p.split("/").at(-1)).join(", ")}</em>
+              </button>
+            ))
+          ) : (
+            <div className="chg-fl">
+              {shownFiles.map((file) => {
+                const isOn = activeDiffPath === file.path;
+                const isViewed = viewedPaths.has(file.path);
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    className={`chg-fl-row${isOn ? " is-on" : ""}`}
+                    aria-current={isOn ? "true" : undefined}
+                    onClick={() => onSelectFile(file.path)}
+                  >
+                    {isViewed ? <Check className="chg-fl-chk" aria-hidden="true" /> : null}
+                    <b title={file.path}>{file.name}</b>
+                    <small title={file.path}>{file.directory || ""}</small>
+                    {file.binary ? (
+                      <span className="chg-pmx chg-pmx-bin">binary</span>
+                    ) : (file.additions ?? 0) > 0 || (file.deletions ?? 0) > 0 ? (
+                      <span className="chg-pmx">
+                        {(file.additions ?? 0) > 0 ? <b>+{file.additions}</b> : null}
+                        {(file.deletions ?? 0) > 0 ? <u>−{file.deletions}</u> : null}
+                      </span>
+                    ) : null}
+                    <ChevronRight className="chg-ico chg-fl-go" aria-hidden="true" />
+                  </button>
+                );
+              })}
+              {filesFold ? (
+                <button type="button" className="chg-fl-more" aria-expanded={allFiles}
+                  onClick={() => setAllFilesOf(allFiles ? null : detail.oid)}>
+                  <ChevronRight aria-hidden="true" />
+                  {allFiles ? "Show fewer files" : `Show ${orderedFiles.length - FILES_SHOWN} more files`}
+                </button>
+              ) : null}
+            </div>
+          )}
+          {detail.filesTruncated && allFiles ? (
+            <p className="chg-sm chg-files-cut">Not all changed files are shown.</p>
+          ) : null}
+        </section>
+      </div>
+    </section>
+  );
+}
+
+const NOTHING_ABOVE: readonly Readonly<{ label: string; open(): void }>[] = [];
+const TrailStep = () => <span className="chg-trail-sep" aria-hidden="true">/</span>;
+
+export function ChangeDetailView({
+  store,
+  projectId,
+  repoId,
+  oid,
+  branch,
+  initialChildOid = null,
+  backLabel = "Changes",
+  above = NOTHING_ABOVE,
+  onBack,
+  onOpenTicket,
+  onOpenDiff,
+  onStateChange,
+  commentsPort: providedCommentsPort,
+  commentDelivery: providedCommentDelivery,
+}: {
+  store: ChangesStore;
+  projectId: string;
+  repoId: string;
+  oid?: string | null;
+  branch?: string | null;
+  initialChildOid?: string | null;
+  backLabel?: string;
+  /** The places the list of changes stands in, the outermost first. */
+  above?: readonly Readonly<{ label: string; open(): void }>[];
+  onBack?: () => void;
+  onOpenTicket?: (ticket: ChangeTicket, from: Element | null) => void;
+  onOpenDiff?: (request: ChangeDiffOpenRequest) => void;
+  onStateChange?: (patch: { childOid?: string | null }) => void;
+  commentsPort?: CommentsPort | null;
+  commentDelivery?: CommentDelivery | null;
+}) {
+  const [childOid, setChildOid] = useState<string | null>(initialChildOid);
+  const [zoomPicture, setZoomPicture] = useState<{ src: string; label: string } | null>(null);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentFocus, setCommentFocus] = useState<ChangeCommentFocus | null>(null);
+  const [filesRailActive, setFilesRailActive] = useState(false);
+  const [inlineDiffPath, setInlineDiffPath] = useState<string | null>(null);
+  const [inlineDiffWide, setInlineDiffWide] = useState(false);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const focusReturnRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusReturnRef.current) return;
+    focusReturnRef.current = false;
+    const shell = shellRef.current;
+    if (!shell) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || !shell.contains(active)) {
+      shell.focus({ preventScroll: true });
+    }
+  }, [childOid, zoomPicture, commentsOpen, inlineDiffPath]);
+
+  const rootTarget = useMemo(
+    () => (branch ? { branch } : oid ? { oid } : null),
+    [oid, branch],
+  );
+  const childTarget = useMemo(() => (childOid ? { oid: childOid } : null), [childOid]);
+  const activeTarget = childTarget ?? rootTarget;
+
+  const rootQuery = useChangeDetailTarget(store, projectId, repoId, rootTarget);
+  const childQuery = useChangeDetailTarget(store, projectId, repoId, childTarget);
+  const activeQuery = childOid ? childQuery : rootQuery;
+  const detail = activeQuery.detail;
+  const effectiveChangeKey = detail?.changeKey ?? "";
+
+  const viewedPaths = useViewedFiles(effectiveChangeKey);
+  const activeViewer = useActiveDiffViewer(effectiveChangeKey);
+  const activeDiffPath = activeViewer?.filePath ?? inlineDiffPath;
+
+  // Sync left-rail changed-files visibility with active diff tabs/windows:
+  // - when a diff tab/window closes completely, return the left rail back to the project;
+  // - if a popped-out window arrives (unless user pressed Back), keep the left rail showing changed files.
+  const hadViewerRef = useRef(false);
+  const railDismissedRef = useRef(false);
+  useEffect(() => {
+    if (activeViewer) {
+      hadViewerRef.current = true;
+      if (!railDismissedRef.current) setFilesRailActive(true);
+    } else if (hadViewerRef.current) {
+      hadViewerRef.current = false;
+      railDismissedRef.current = false;
+      setFilesRailActive(false);
+    }
+  }, [activeViewer]);
+
+  const emptyFilesByPath = useMemo(() => new Map<string, FileDiff>(), []);
+  const runtimeCommentsPort = useRuntimeCommentsPort();
+  const commentsPort = providedCommentsPort === undefined ? runtimeCommentsPort : providedCommentsPort;
+  const primaryMakerId = detail?.agents?.[0]?.id ?? null;
+  const runtimeDelivery = useProjectCommentDelivery({
+    projectId: providedCommentDelivery === undefined ? projectId : null,
+    assigneeId: primaryMakerId,
+  });
+  const commentDelivery =
+    providedCommentDelivery === undefined ? runtimeDelivery : providedCommentDelivery;
+
+  const changeKey = detail?.changeKey;
+  const changeTitle = detail?.title;
+  const whole = useMemo(
+    () => changeSubject(projectId, changeKey === undefined ? null : { changeKey, title: changeTitle ?? "" }),
+    [projectId, changeKey, changeTitle],
+  );
+  const codeComments = useChangeCodeComments(
+    commentsPort,
+    projectId,
+    detail,
+    emptyFilesByPath,
+    whole,
+  );
+
+  const handleSelectThread = useCallback((item: PlacedCodeThread) => {
+    setCommentFocus({
+      kind: "thread",
+      relPath: item.relPath,
+      absPath: item.absPath,
+      threadAlias: item.thread.alias,
+      placementNote: item.note,
+      line: item.line,
+      endLine: item.endLine,
+      quote: item.quote,
+      token: {},
+    });
+    setCommentsOpen(true);
+  }, []);
+
+  const handleThreadStarted = useCallback(
+    (relPath: string, threadAlias: string) => {
+      codeComments.refreshFile(relPath);
+      setCommentFocus((prev) =>
+        prev && prev.relPath === relPath && prev.kind === "new"
+          ? {
+              kind: "thread",
+              relPath: prev.relPath,
+              absPath: prev.absPath,
+              threadAlias,
+              placementNote: null,
+              line: prev.placement.startLine,
+              endLine: prev.placement.endLine,
+              quote: prev.placement.anchor,
+              token: {},
+            }
+          : prev,
+      );
+    },
+    [codeComments],
+  );
+
+  const handleVerdict = useCallback(
+    async (verdict: "pass" | "stop" | "withdraw") => {
+      if (!detail) return;
+      await store.setVerdict(projectId, detail.changeKey, {
+        verdict,
+        commentId: verdict === "stop" ? codeComments.stopEligibleCommentId : null,
+        commentCount: codeComments.userOpenChangeCount,
+      });
+      activeQuery.reload();
+    },
+    [store, projectId, detail, codeComments.stopEligibleCommentId, codeComments.userOpenChangeCount, activeQuery],
+  );
+
+  const handleGateEvent = useCallback(
+    async (gateId: string, undo: boolean) => {
+      if (!detail) return;
+      await store.recordGateEvent(projectId, detail.changeKey, { gateId, undo });
+      activeQuery.reload();
+    },
+    [store, projectId, detail, activeQuery],
+  );
+
+  const handleAnswerNeedsYou = useCallback(
+    async (
+      needsYouId: string,
+      outcome: "good" | "wrong",
+      message?: string,
+      retryNotifyOnly = false,
+    ): Promise<ChangeAnswerNeedsYouResult> => {
+      if (!detail) return { cleared: false, agentNotified: false, agentNotifyError: null };
+      const res = await store.answerNeedsYou(projectId, detail.changeKey, {
+        needsYouId,
+        outcome,
+        message: message ?? null,
+        retryNotifyOnly,
+      });
+      if (!retryNotifyOnly) activeQuery.reload();
+      return res;
+    },
+    [store, projectId, detail, activeQuery],
+  );
+
+  const handleAnswerDecision = useCallback(
+    async (
+      decision: ChangeNeedsYouDecision,
+      optionKey: string,
+      retryNotifyOnly = false,
+    ): Promise<ChangeAnswerNeedsYouResult> => {
+      if (!detail) return { cleared: false, agentNotified: false, agentNotifyError: null };
+      const res = await store.answerDecision(projectId, detail.changeKey, {
+        decisionId: decision.id,
+        expectedRevision: decision.revision,
+        optionKey,
+        retryNotifyOnly,
+      });
+      if (!retryNotifyOnly) activeQuery.reload();
+      return res;
+    },
+    [store, projectId, detail, activeQuery],
+  );
+
+  const chooseChild = useCallback(
+    (nextChildOid: string | null) => {
+      focusReturnRef.current = true;
+      setChildOid(nextChildOid);
+      setInlineDiffPath(null);
+      setInlineDiffWide(false);
+      setFilesRailActive(false);
+      onStateChange?.({ childOid: nextChildOid });
+    },
+    [onStateChange],
+  );
+
+  const handleSelectFile = useCallback(
+    (filePath: string) => {
+      if (!detail || !filePath) return;
+      railDismissedRef.current = false;
+      setFilesRailActive(true);
+      const targetOid = childOid ?? (detail.merged ? detail.oid : null);
+      const targetBranch = !childOid && !detail.merged ? detail.branch : null;
+      const route = requestDiffFile({
+        projectId,
+        repoId,
+        oid: targetOid,
+        branch: targetBranch,
+        filePath,
+        changeKey: detail.changeKey,
+      });
+      if (route === "routed-popout") {
+        // Detached OS window took the file switch — never open a second diff tab.
+        return;
+      }
+      if (route === "routed-local") {
+        if (!onOpenDiff) setInlineDiffPath(filePath);
+        return;
+      }
+      if (onOpenDiff) {
+        const name = filePath.split("/").at(-1) || filePath;
+        onOpenDiff({
+          projectId,
+          repoId,
+          oid: targetOid,
+          branch: targetBranch,
+          filePath,
+          changeKey: detail.changeKey,
+          title: name,
+        });
+      } else {
+        setInlineDiffPath(filePath);
+      }
+    },
+    [detail, childOid, projectId, repoId, onOpenDiff],
+  );
+
+  const handleExitFilesRail = useCallback(() => {
+    railDismissedRef.current = true;
+    setFilesRailActive(false);
+  }, []);
+
+  const handleCloseInlineDiff = useCallback(() => {
+    focusReturnRef.current = true;
+    setInlineDiffPath(null);
+    setInlineDiffWide(false);
+    setFilesRailActive(false);
+  }, []);
+
+  const handleShellKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      if (zoomPicture) {
+        event.stopPropagation();
+        focusReturnRef.current = true;
+        setZoomPicture(null);
+      } else if (commentsOpen) {
+        event.stopPropagation();
+        focusReturnRef.current = true;
+        setCommentsOpen(false);
+        setCommentFocus(null);
+      } else if (inlineDiffPath) {
+        event.stopPropagation();
+        handleCloseInlineDiff();
+      } else if (childOid) {
+        event.stopPropagation();
+        chooseChild(null);
+      } else if (onBack) {
+        event.stopPropagation();
+        onBack();
+      }
+    }
+  };
+
+  const layout = useLayoutPortOptional();
+  const handleOpenTicket = useCallback(
+    (ticket: ChangeTicket, from: Element | null) => {
+      if (onOpenTicket) {
+        onOpenTicket(ticket, from);
+        return;
+      }
+      // Without a board on the screen nobody else opens it. At the right, so the change stays where it is.
+      if (ticket.itemId && openTicketAnywhere(ticket.itemId, "rail", from) === "fallback") {
+        if (layout) openTaskTab(layout, ticket.ref, "rail");
+      }
+    },
+    [onOpenTicket, layout],
+  );
+
+  const assign = useMemo<Assigning | null>(() => detail && !detail.historical && commentDelivery ? {
+    agents: assignableAgents(commentDelivery),
+    to: async (role, agentId) => {
+      const behind = await store.assign(projectId, detail.changeKey, role, agentId);
+      activeQuery.reload();
+      return behind;
+    },
+  } : null, [activeQuery, commentDelivery, detail, projectId, store]);
+
+  const handleLinkTicket = useCallback(
+    async (ticketRef: string) => {
+      if (!detail) return;
+      await store.linkTicket(projectId, detail.changeKey, ticketRef, false);
+      activeQuery.reload();
+    },
+    [store, projectId, detail, activeQuery],
+  );
+
+  const parentTitle = rootQuery.detail?.title ?? "Change";
+  useShownHere(detail && {
+    words: "this change",
+    text: `"${detail.title}", ${detail.branch ? `branch ${detail.branch} at ` : "commit "}${detail.shortOid}${detail.repoPath ? ` in ${detail.repoPath}` : ""}`,
+    agent: detail.agents[0]?.id || detail.agents[0]?.name,
+  });
+  const showInlineDiff = Boolean(!onOpenDiff && inlineDiffPath && detail);
+
+  return (
+    <div className="chg-shell" ref={shellRef} tabIndex={-1} onKeyDown={handleShellKeyDown}>
+      {filesRailActive && detail && detail.files.length > 0 ? (
+        <CompanionContent kind="files">
+          <ChangeFilesTree
+            files={detail.files}
+            activePath={activeDiffPath}
+            viewedPaths={viewedPaths}
+            onSelectFile={handleSelectFile}
+            onBack={handleExitFilesRail}
+          />
+        </CompanionContent>
+      ) : null}
+
+      <header className="chg-bar">
+        <nav className="chg-trail" aria-label="Where you are">
+          {childOid ? (
+            <button
+              type="button"
+              className="chg-back"
+              aria-label="Back to parent change"
+              onClick={() => chooseChild(null)}
+            >
+              <ArrowLeft className="chg-ico" aria-hidden="true" />
+            </button>
+          ) : onBack ? (
+            <button
+              type="button"
+              className="chg-back"
+              aria-label={`Back to ${backLabel}`}
+              onClick={onBack}
+            >
+              <ArrowLeft className="chg-ico" aria-hidden="true" />
+            </button>
+          ) : null}
+
+          {above.map(({ label, open }, n) => (
+            <Fragment key={n}>
+              <button type="button" className="chg-trail-above" onClick={open}>
+                {label}
+              </button>
+              <TrailStep />
+            </Fragment>
+          ))}
+          {onBack ? (
+            <>
+              <button type="button" onClick={onBack}>
+                {backLabel}
+              </button>
+              <TrailStep />
+            </>
+          ) : null}
+
+          {childOid ? (
+            <>
+              <button
+                type="button"
+                className="chg-trail-mid"
+                title={parentTitle}
+                onClick={() => chooseChild(null)}
+              >
+                {parentTitle}
+              </button>
+              <TrailStep />
+              <span className="chg-trail-here" title={detail?.title}>
+                {detail?.title ?? "Merge"}
+              </span>
+            </>
+          ) : (
+            <span className="chg-trail-here" title={detail?.title}>
+              {detail?.title ?? "Change"}
+            </span>
+          )}
+        </nav>
+
+        {commentsPort ? (
+          <button
+            type="button"
+            className="chg-cb"
+            aria-pressed={commentsOpen}
+            aria-label={
+              codeComments.openChangeCount > 0 ? `Comments, ${codeComments.openChangeCount}` : "Comments"
+            }
+            title="Comments"
+            onClick={() => {
+              focusReturnRef.current = true;
+              setCommentsOpen((was) => {
+                if (was) setCommentFocus(null);
+                return !was;
+              });
+            }}
+          >
+            <MessageSquare className="chg-ico" aria-hidden="true" />
+            {codeComments.openChangeCount > 0 ? <span>{codeComments.openChangeCount}</span> : null}
+          </button>
+        ) : null}
+      </header>
+
+      {detail && activeQuery.error ? (
+        <div className="chg-refresh-err" role="alert">
+          <span>{activeQuery.error}</span>
+          <button type="button" className="chg-btn chg-btn-sm" onClick={activeQuery.reload}>
+            Try again
+          </button>
+        </div>
+      ) : null}
+
+      {activeQuery.loading && !detail ? (
+        <div className="chg-stage">
+          <section className="chg-pane">
+            <div className="chg-in">
+              <p className="chg-sm" role="status" data-lens-opening-pending="">
+                Reading change…
+              </p>
+            </div>
+          </section>
+        </div>
+      ) : activeQuery.error && !detail ? (
+        <div className="chg-stage">
+          <section className="chg-pane">
+            <div className="chg-in" role="alert">
+              <p>{activeQuery.error}</p>
+              <button type="button" className="chg-btn" onClick={activeQuery.reload}>
+                Try again
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : detail ? (
+        <div
+          className={`chg-stage${showInlineDiff ? (inlineDiffWide ? " is-wd" : " is-rrd") : ""}${!showInlineDiff && commentsOpen ? " is-withp" : ""}`}
+        >
+          <ExplainedPane
+            detail={detail}
+            activeDiffPath={activeDiffPath}
+            viewedPaths={viewedPaths}
+            onSelectFile={handleSelectFile}
+            onOpenChild={(child) => chooseChild(child.oid)}
+            onOpenTicket={handleOpenTicket}
+            onLinkTicket={handleLinkTicket}
+            assign={assign}
+            onZoomPicture={setZoomPicture}
+            commentCount={codeComments.userOpenChangeCount}
+            onOpenComments={() => setCommentsOpen(true)}
+            onVerdict={handleVerdict}
+            onGateEvent={handleGateEvent}
+            onAnswerNeedsYou={handleAnswerNeedsYou}
+            onAnswerDecision={handleAnswerDecision}
+          />
+          {showInlineDiff ? (
+            <div className="chg-rr">
+              <ChangeDiffView
+                store={store}
+                projectId={projectId}
+                repoId={repoId}
+                oid={activeTarget && "oid" in activeTarget ? activeTarget.oid : null}
+                branch={activeTarget && "branch" in activeTarget ? activeTarget.branch : null}
+                filePath={inlineDiffPath!}
+                changeKey={detail.changeKey}
+                detail={detail}
+                standalone
+                wide={inlineDiffWide}
+                onToggleWide={() => setInlineDiffWide((was) => !was)}
+                onFileChange={(nextPath) => setInlineDiffPath(nextPath)}
+                onClose={handleCloseInlineDiff}
+                commentsPort={commentsPort}
+                commentDelivery={commentDelivery}
+              />
+            </div>
+          ) : commentsOpen ? (
+            <ChangeCommentsPanel
+              projectId={projectId}
+              commentsPort={commentsPort}
+              delivery={commentDelivery}
+              whole={whole}
+              wholeThreads={codeComments.wholeThreads}
+              changeThreads={codeComments.changeThreads}
+              otherThreads={codeComments.otherThreads}
+              focus={commentFocus}
+              error={codeComments.error}
+              onSelectThread={handleSelectThread}
+              onClearFocus={() => setCommentFocus(null)}
+              onClose={() => {
+                focusReturnRef.current = true;
+                setCommentsOpen(false);
+                setCommentFocus(null);
+              }}
+              onThreadStarted={handleThreadStarted}
+            />
+          ) : null}
+        </div>
+      ) : null}
+
+      {zoomPicture ? (
+        <button
+          type="button"
+          className="chg-full"
+          aria-label="Close picture"
+          onClick={() => {
+            focusReturnRef.current = true;
+            setZoomPicture(null);
+          }}
+        >
+          <img src={zoomPicture.src} alt={zoomPicture.label} />
+        </button>
+      ) : null}
+    </div>
+  );
+}

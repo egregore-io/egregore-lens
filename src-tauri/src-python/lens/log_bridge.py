@@ -108,9 +108,11 @@ class _FrontendLogHandler(logging.Handler):
         """Bind the handle and flush buffered records.
 
         Returns (flushed_count, should_log_attach). Repeated command calls
-        refresh the same handle, but they should not write a heartbeat-like
-        "attached" line every few seconds.
+        refresh the same handle, and background calls passing None must never
+        detach an active handle or trigger repeated attach log lines.
         """
+        if app_handle is None:
+            return 0, False
         with self._lock:
             first_attach = not self._attached_once
             handle_changed = self._app_handle is not app_handle
@@ -201,6 +203,8 @@ _install()
 def install_frontend_log_handler(app_handle: Any, level: int | None = None) -> None:
     """Idempotently bind the handler to a Tauri AppHandle. First call flushes
     every record buffered since module import."""
+    if app_handle is None:
+        return
     _handler.setLevel(_default_log_level() if level is None else level)
     flushed, should_log = _handler.attach(app_handle)
     if should_log:

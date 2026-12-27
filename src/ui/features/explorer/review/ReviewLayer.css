@@ -124,7 +124,7 @@
 }
 .review-layer
   :is(.review-icon, .review-segments button, .review-row)[aria-pressed="true"] {
-  background: var(--lens-bg-active);
+  background: var(--lens-surface-current, var(--lens-bg-active));
   color: var(--lens-text-primary);
 }
 /* c: the camera reads as on at a glance, wherever it sits (rail footer or comment box). */
@@ -187,9 +187,10 @@
 .review-error {
   padding: 6px 12px;
   flex: none;
-  color: var(--lens-color-danger);
+  color: inherit;
   border-bottom: 1px solid var(--lens-border-subtle);
 }
+.review-error[role="alert"] { color: var(--lens-danger-ink); }
 .review-stage {
   position: relative;
   min-width: 0;
@@ -439,81 +440,36 @@
   color: var(--lens-text-secondary);
   font-size: 0.75rem;
 }
-.review-change > span {
-  flex: 1;
-}
-.review-entry {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  gap: 8px;
-}
-.review-entry + .review-entry {
-  margin-top: 9px;
-}
-.review-entry .review-avatar {
-  margin-top: 2px;
-}
-.review-entry small {
-  color: var(--lens-text-muted);
-  font-size: 0.75rem;
-}
-.review-entry strong {
-  color: var(--lens-text-secondary);
-  font-weight: 580;
-}
-.review-entry p {
-  margin: 2px 0 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.review-reply-form {
+.review-left {
   flex: none;
-  padding: 8px;
-  border-top: 1px solid var(--lens-border-subtle);
+  margin: 0;
+  padding: var(--lens-space-2);
+  list-style: none;
+  border-block-end: var(--lens-border-width) solid var(--lens-border-subtle);
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-secondary);
 }
-.review-reply,
-.review-draft textarea {
-  border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-control);
-  background: var(--lens-bg-primary);
-}
-.review-reply {
+
+.review-left > li {
   display: flex;
   align-items: center;
+  gap: var(--lens-space-2);
 }
-.review-reply input {
+
+.review-left > li > span {
   flex: 1;
   min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  background: transparent;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.review-reply:focus-within,
-.review-draft textarea:focus-visible {
-  border-color: var(--lens-border-focus);
-  outline: 0;
+
+.review-left q {
+  color: var(--lens-text-primary);
 }
-.review-reply .review-icon {
-  height: 28px;
-  width: 28px;
-}
-.review-draft {
-  display: flex;
-  align-items: flex-end;
-  flex-direction: column;
-  gap: 8px;
-}
-.review-draft textarea {
-  height: 84px;
-  width: 100%;
-  resize: none;
-  padding: 8px;
-  font: inherit;
-  color: inherit;
+
+.review-change > span {
+  flex: 1;
 }
 .review-spinner {
   width: 13px;
@@ -742,26 +698,6 @@
   max-height: none;
 }
 
-.review-draft-foot {
-  display: flex;
-  align-items: center;
-  gap: var(--lens-space-2);
-  width: 100%;
-}
-/* the review fields sit in the mention holder (chips inside the field). */
-.review-draft > .lens-comments-mention-field {
-  width: 100%;
-}
-.review-reply > .lens-comments-mention-field {
-  flex: 1;
-  min-width: 0;
-}
-.review-reply > .lens-comments-mention-field > input {
-  width: 100%;
-}
-.review-reply-form .lens-comments-mention-hint {
-  padding-inline: var(--lens-space-1);
-}
 
 .review-note-mentions {
   display: flex;
@@ -879,7 +815,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--lens-success, var(--lens-text-primary));
+  color: var(--lens-success);
   font-weight: 550;
   font-size: 0.75rem;
 }
@@ -887,7 +823,7 @@
   width: 13px;
   height: 13px;
 }
-/* Hover shows what goes to whom. */
+/* Hover shows what goes to whom unless a send refusal or error stays visible. */
 .review-send-pop {
   position: absolute;
   right: 0;
@@ -902,10 +838,10 @@
   background: var(--lens-surface-raised);
   box-shadow: var(--lens-shadow-popover);
 }
-.review-send-island:is(:hover, :focus-within)[data-state="ready"] .review-send-pop {
+.review-send-island:is(:hover, :focus-within)[data-state="ready"]:not([data-has-problems="true"]) .review-send-pop {
   display: flex;
 }
-.review-send-island:is(:hover, :focus-within)[data-state="ready"] > .review-send-result {
+.review-send-island:is(:hover, :focus-within)[data-state="ready"]:not([data-has-problems="true"]) > .review-send-result {
   display: none;
 }
 .review-send-pop-row {
@@ -975,4 +911,16 @@
 .review-card-head .review-not-sent-badge,
 .review-card-head .review-sent-badge {
   flex: none;
+}
+
+/* The box under a note: the shared one, with the card's own margin around it. */
+.review-card-foot {
+  flex: none;
+  padding: var(--lens-space-2);
+}
+
+.review-card-error {
+  margin: 0 0 var(--lens-space-2);
+  color: var(--lens-danger-ink);
+  font-size: var(--lens-text-xs);
 }

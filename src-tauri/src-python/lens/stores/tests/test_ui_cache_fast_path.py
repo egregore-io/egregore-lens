@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -87,3 +90,41 @@ def test_schema_fingerprint_tracks_file_comments_and_comment_lifecycle_objects(
     with monkeypatch.context() as patch:
         patch.setattr(cl_mod, "COMMENT_LIFECYCLE_OBJECTS", (*cl_mod.COMMENT_LIFECYCLE_OBJECTS,))
         assert sc._ui_cache_schema_fingerprint() != baseline
+
+
+def test_concurrent_cold_opens_migrate_projects_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "ui-cache.sqlite3"
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", path)
+    # Start with an empty WAL database to isolate the column migration from journal setup.
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+    inspected = threading.Barrier(2, timeout=5)
+
+    class ColumnCursor(sqlite3.Cursor):
+        def fetchall(self):
+            rows = super().fetchall()
+            # Make both readers see the same pre-migration layout before either writes.
+            if not self.connection.in_transaction and not self.connection.inspected:
+                self.connection.inspected = True
+                inspected.wait()
+            return rows
+
+    class Connection(sqlite3.Connection):
+        inspected = False
+
+        def execute(self, sql, *args):
+            if sql == "PRAGMA table_info(projects)":
+                return self.cursor(factory=ColumnCursor).execute(sql, *args)
+            return super().execute(sql, *args)
+
+    monkeypatch.setattr(sqlite3, "Connection", Connection)
+
+    def open_once():
+        with closing(sc._connect_ui_cache_db()) as conn:
+            assert not conn.in_transaction
+            conn.execute("SELECT description, status, metadata_json FROM projects").fetchall()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(open_once) for _ in range(2)]
+        for future in pending:
+            future.result()

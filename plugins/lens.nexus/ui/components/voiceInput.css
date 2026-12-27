@@ -51,4 +51,14 @@
     font-size: var(--lens-text-xs);
     pointer-events: none;
   }
+
+  /* In the framed composer the words stand in the box, never over the bar on top of it. */
+  .lens-composer-line:has(.nx-voice-status) { position: relative; padding-top: 34px; }
+  .lens-composer-line .nx-voice-input { position: static; }
+  .lens-composer-line .nx-voice-status {
+    inset: 10px auto auto 18px;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
 }

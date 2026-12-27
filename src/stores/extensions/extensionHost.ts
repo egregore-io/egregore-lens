@@ -30,6 +30,7 @@ import {
   assertSurfaceDeclaresHeaderInset,
 } from "@/ui/workbench/contracts/conformanceGate";
 import { registerWorkspaceTicketsView } from "@/plugin/workspaceTicketsDoor";
+import { registerRailPageFacts } from "@/plugin/railPageDoor";
 import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 import { assertSurfaceHeaderDeclaration } from "./surfaceHeaderDescriptor";
 
@@ -66,6 +67,19 @@ export function setRegisteredExtensionDisabled(
   if (!changed) return;
   if (disabled) disabledExtensionIds.add(extensionId);
   else disabledExtensionIds.delete(extensionId);
+  publishExtensionRegistry();
+}
+
+export function syncDisabledExtensions(disabledIds: Iterable<string>): void {
+  const next = new Set(disabledIds);
+  if (
+    next.size === disabledExtensionIds.size &&
+    [...next].every((id) => disabledExtensionIds.has(id))
+  ) {
+    return;
+  }
+  disabledExtensionIds.clear();
+  for (const id of next) disabledExtensionIds.add(id);
   publishExtensionRegistry();
 }
 
@@ -162,6 +176,7 @@ export function registerBundledExtension(
     rail: rail.registry,
     registerSettings: registerSettingsContribution,
     registerWorkspaceTicketsView,
+    registerRailPageFacts: (surfaceId, source) => registerRailPageFacts(`extension:${meta.id}:${surfaceId}`, source),
     surfaces: surfacesRegistry,
     toasts: toasts.registry,
     views: views.registry,
@@ -266,36 +281,58 @@ export function listRegisteredExtensionSurfaces(): Array<{
   extension: RegisteredExtension;
   surface: ExtensionSurfaceContribution;
 }> {
-  return listRegisteredExtensions().flatMap((extension) =>
-    extension.surfaces.map((surface) => ({ extension, surface })),
-  );
+  return listRegisteredExtensions()
+    .filter((extension) => !registeredExtensionIsDisabled(extension.id))
+    .flatMap((extension) =>
+      extension.surfaces.map((surface) => ({ extension, surface })),
+    );
 }
 
 export function listRegisteredExtensionRailContributions(): Array<{
   extension: RegisteredExtension;
   rail: ExtensionRailContribution;
 }> {
-  return listRegisteredExtensions().flatMap((extension) =>
-    extension.rail.map((rail) => ({ extension, rail })),
-  );
+  return listRegisteredExtensions()
+    .filter((extension) => !registeredExtensionIsDisabled(extension.id))
+    .flatMap((extension) =>
+      extension.rail.map((rail) => ({ extension, rail })),
+    );
+}
+
+/** What is registered for one place, in an order that no load order changes. */
+export function listRegisteredChips(place: NonNullable<ExtensionChipContribution["place"]>): Array<{
+  extension: RegisteredExtension;
+  chip: ExtensionChipContribution;
+}> {
+  return listRegisteredExtensions()
+    .filter((extension) => !registeredExtensionIsDisabled(extension.id))
+    .flatMap((extension) => extension.chips
+      .filter((chip) => chip.place === place)
+      .map((chip) => ({ extension, chip })))
+    .sort((left, right) => (left.chip.order ?? Number.MAX_SAFE_INTEGER) - (right.chip.order ?? Number.MAX_SAFE_INTEGER) ||
+      (left.extension.id + "/" + left.chip.id < right.extension.id + "/" + right.chip.id ? -1 : 1));
 }
 
 export function listRegisteredProjectDashboardWidgets(): Array<{
   extension: RegisteredExtension;
   widget: ProjectDashboardWidgetContribution;
 }> {
-  return listRegisteredExtensions().flatMap((extension) =>
-    extension.dashboardWidgets.map((widget) => ({ extension, widget })),
-  );
+  return listRegisteredExtensions()
+    .filter((extension) => !registeredExtensionIsDisabled(extension.id))
+    .flatMap((extension) =>
+      extension.dashboardWidgets.map((widget) => ({ extension, widget })),
+    );
 }
 
 export function listRegisteredProjectIntegrations(): Array<{
   extension: RegisteredExtension;
   integration: ProjectIntegrationContribution;
 }> {
-  return listRegisteredExtensions().flatMap((extension) =>
-    extension.projectIntegrations.map((integration) => ({ extension, integration })),
-  );
+  return listRegisteredExtensions()
+    .filter((extension) => !registeredExtensionIsDisabled(extension.id))
+    .flatMap((extension) =>
+      extension.projectIntegrations.map((integration) => ({ extension, integration })),
+    );
 }
 
 export function createExtensionPorts(ports: ExtensionPorts): ExtensionPorts {

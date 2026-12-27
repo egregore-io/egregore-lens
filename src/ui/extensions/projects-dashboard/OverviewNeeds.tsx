@@ -1,27 +1,28 @@
-import { SubjectDiscussionProvider } from "@/ui/extensions/host";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { MessageSquareWarning } from "lucide-react";
 import { PanelSurface } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
-import { ProjectNeedEmpty, ProjectNeedHeading, ProjectNeedReceipt, ProjectNeedRow } from "./ProjectNeedPresentation";
+import { ProjectNeedEmpty, ProjectNeedHeading } from "./ProjectNeedPresentation";
+import { AgentRequestCard, NeedsYouCard } from "./NeedsYouCard";
+import { NeedDiscussions } from "./ProjectMatters";
+import { useNeedsYouQueue } from "./useNeedsYouQueue";
 import {
   currentActionItemsVisit,
-  NeedsYouGroupHeading,
   useActionColumnScopes,
   useActionColumnsRevision,
   projectActionables,
-  WaitingAgentGroup,
+  SubjectDiscussionProvider,
+  useHeldControlPressGuard,
   type PersistedActionItem,
   type ProjectDetail,
 } from "@/ui/extensions/host";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
-import { ProjectNeedActions } from "./ProjectNeedActions";
 import {
   buildProjectsHomeNeeds,
+  buildRequestNeeds,
   canUndoDecision,
   readNeedReceipts,
   subscribeNeedReceipts,
-  type ProjectsHomeNeed,
 } from "./ProjectsHomeNeedsModel";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { useProjectWaitingRequests, type ProjectDetailWitness } from "./projectWaitingRequests";
@@ -60,7 +61,10 @@ export function useOverviewNeeds({
   const entries = view.state === "current" || view.state === "stale" ? view.decisions : null;
   const name = detail?.project.id === projectId ? detail.project.name : null;
   const requests = useProjectWaitingRequests(projectId, detail, detailWitness);
-  const rows = useMemo(() => {
+  const queue = useNeedsYouQueue();
+  const asked = useMemo(() => buildRequestNeeds(queue, [{ id: projectId, name: name ?? "", icon: null, color: null }])
+    .filter((row) => row.project.id === projectId), [name, projectId, queue]);
+  const board = useMemo(() => {
     const tickets = actionsUnavailable ? [] : actions;
     const items = projectActionables({
       projectId,
@@ -87,6 +91,7 @@ export function useOverviewNeeds({
     (receipt) => receipt.visit === visit && receipt.row.project.id === projectId &&
       (receipt.row.body.kind !== "decision" || canUndoDecision(receipt.row.body.source, decisions)),
   );
+  const rows = [...board, ...asked];
   const shown = new Map(rows.map((row) => [row.key, row]));
   for (const receipt of receipts) shown.set(receipt.row.key, receipt.row);
   const unknown =
@@ -112,28 +117,6 @@ export function ProjectNeedsTab(props: Input) {
   return <OverviewNeeds needs={needs} full />;
 }
 
-function NeedRow({
-  row,
-  receipt,
-  decisions,
-  open,
-  now,
-  toggle,
-}: {
-  row: ProjectsHomeNeed;
-  receipt: OverviewNeedsView["receipts"][number] | undefined;
-  decisions: ProjectOpenDecisions;
-  open: boolean;
-  now: number;
-  toggle(): void;
-}) {
-  if (receipt) return <li><ProjectNeedReceipt label={`${row.ref || row.title} · ${receipt.label}`}
-    undo={receipt.undo ? () => void receipt.undo?.(decisions) : undefined}/></li>;
-  return <ProjectNeedRow row={row} open={open} now={now} label={[row.ref, row.title].filter(Boolean).join(" ")} toggle={toggle}>
-    <ProjectNeedActions row={row}/>
-  </ProjectNeedRow>;
-}
-
 const PREVIEW_SIZE = 5;
 
 export function OverviewNeeds({ needs, full = false, phone = false, onSeeAll }: {
@@ -141,50 +124,40 @@ export function OverviewNeeds({ needs, full = false, phone = false, onSeeAll }: 
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const pressGuard = useHeldControlPressGuard();
   const limit = phone ? 3 : PREVIEW_SIZE;
   const canExpand = !full && needs.count > limit;
   const preview = canExpand && !showAll;
-  // Match WaitingAgentGroup's oldest-first order before slicing. Receipts are
+  // Agents that have stopped come first, the longest waiting on top. Receipts are
   // not open asks: always retain Undo, even for actions below the fold.
-  const requests = preview && needs.requests.length > limit
-    ? [...needs.requests].sort((a, b) => a.openedAtMs - b.openedAtMs).slice(0, limit)
-    : needs.requests;
+  const requests = [...needs.requests].sort((a, b) => a.openedAtMs - b.openedAtMs).slice(0, preview ? limit : undefined);
   const receipts = new Map(needs.receipts.map(receipt => [receipt.row.key, receipt]));
   let remaining = limit - requests.length;
   const rows = preview
     ? needs.rows.filter(row => receipts.has(row.key) || remaining-- > 0)
     : needs.rows;
-  const requestPrefix = "request/";
-  const committed = !!expanded && needs.receipts.some((receipt) => receipt.row.key === expanded);
-  useEffect(() => {
-    if (committed) setExpanded(null);
-  }, [committed]);
+  // A single entry says everything at once. Several are lines, and one of them is open.
+  const alone = needs.rows.length + needs.requests.length === 1;
+  const fold = (key: string) => ({
+    open: alone || expanded === key,
+    ...(!alone && { toggle: () => setExpanded(expanded === key ? null : key) }),
+  });
   return (
     <SubjectDiscussionProvider><PanelSurface variant="flush" className="project-need-panel pov-needs" role="region" aria-label="Needs you">
       <ProjectNeedHeading variant="widget" count={needs.count} partial={needs.unknown}
         leading={!phone && <MessageSquareWarning aria-hidden="true"/>}
         action={onSeeAll && <Button variant="ghost" size="sm" aria-label="See all needs" onClick={onSeeAll}>See all</Button>}/>
-      <WaitingAgentGroup
-        requests={requests}
-        openKey={expanded?.startsWith(requestPrefix) ? expanded.slice(requestPrefix.length) : null}
-        onOpenChange={(key) => setExpanded(key ? requestPrefix + key : null)}
-      />
-      {!!rows.length && (!phone || !!requests.length) && <NeedsYouGroupHeading kind="decisions" count={rows.length - receipts.size} />}
-      {rows.length ? (
-        <ul>
-          {rows.map((row) => (
-            <NeedRow
-              key={row.key}
-              row={row}
-              open={expanded === row.key}
-              decisions={needs.decisions}
-              receipt={receipts.get(row.key)}
-              now={needs.now}
-              toggle={() => setExpanded(expanded === row.key ? null : row.key)}
-            />
-          ))}
-        </ul>
-      ) : needs.requests.length ? null : (
+      {rows.length || requests.length ? (
+        <NeedDiscussions rows={rows}><ul className="needs-you-cards">
+          {requests.map(request => <li key={request.key}>
+            <AgentRequestCard request={request} inProject now={needs.now} pressGuard={pressGuard} {...fold("request/" + request.key)} />
+          </li>)}
+          {rows.map((row) => <li key={row.key}>
+            <NeedsYouCard row={row} inProject now={needs.now} receipt={receipts.get(row.key)} decisions={needs.decisions}
+              label={[row.ref, row.title].filter(Boolean).join(" ")} {...fold(row.key)} />
+          </li>)}
+        </ul></NeedDiscussions>
+      ) : (
         <ProjectNeedEmpty clear={!needs.unknown}>
           {needs.unknown
             ? "Project activity is unavailable"

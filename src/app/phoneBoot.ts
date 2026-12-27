@@ -27,6 +27,10 @@ export async function startPhoneApp(load: () => Promise<unknown>, trace: Trace) 
     if (label) label.textContent = "Waiting for Lens styles…";
     trace("css_slow");
   }, 5000);
+  // The page itself is one of the things that a slow line keeps the person waiting for.
+  const slow = window.setTimeout(() => {
+    if (label) label.textContent = "The connection is slow. Lens is still loading.";
+  }, 8000);
   const ready = Promise.all(styles.map(hint => new Promise<void>((resolve, reject) => {
     // Vite skips an already linked stylesheet. Reuse the preload URL and
     // credentials, append after mobile.css and apply only once downloaded.
@@ -55,6 +59,7 @@ export async function startPhoneApp(load: () => Promise<unknown>, trace: Trace) 
     })]);
   } finally {
     clearTimeout(timer);
+    clearTimeout(slow);
   }
   if (root && cover && styles.length) {
     root.style.removeProperty("visibility");

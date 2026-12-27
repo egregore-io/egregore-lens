@@ -17,6 +17,8 @@ SNAPSHOT = "acp.requests.snapshot"
 OPEN = "acp.request"
 SETTLED = "acp.request.settled"
 HOOK_FRAMES = (SNAPSHOT, OPEN, SETTLED)
+# The Gateway cannot read the open requests now. Its next snapshot says what is open.
+UNAVAILABLE = "acp.requests.unavailable"
 Method = Literal["session/request_permission", "elicitation/create"]
 Text = Annotated[str, Field(strict=True, min_length=1, max_length=8192)]
 

@@ -235,7 +235,11 @@ small.nx-ab-footnote {
   color: var(--nx-ap-dim);
   font-size: var(--lens-text-micro);
 }
-.nx-ab-msg p {
+.nx-ab-msg .nx-abc-head time {
+  flex: none;
+  margin-left: 0;
+}
+.nx-ab-msg > div > p {
   display: -webkit-box;
   margin: 0.3125rem 0 0;
   overflow: hidden;
@@ -347,7 +351,7 @@ small.nx-ab-footnote {
 }
 .nx-ab-subagent {
   display: flex;
-  flex-wrap: wrap;
+  min-width: 0;
   gap: 0.25rem 0.5625rem;
   font-size: var(--nx-ab-label);
 }
@@ -355,8 +359,13 @@ small.nx-ab-footnote {
   color: var(--lens-text-primary);
   font-weight: 560;
 }
+.nx-ab-subagent b { flex: none; }
 .nx-ab-subagent span {
+  min-width: 0;
+  overflow: hidden;
   color: var(--nx-ap-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Readings */

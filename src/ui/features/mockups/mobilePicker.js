@@ -22,20 +22,12 @@
     drawEdit();
     tellEdit([]);
   };
-  const quoteOf = el => (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 280);
-  const resolve = key => {
-    let node = document.body;
-    for (const part of key.slice(8).split(".")) node = node?.childNodes[Number(part)];
-    return node instanceof Element ? node : null;
-  };
+  // The measure (electron/mockupMarks.cjs) is prepended to this script by the frame, as the engine is.
+  const marks = mockupMarks(document);
+  const quoteOf = marks.quoteOf;
   const unit = value => Math.max(0, Math.min(1, value));
-  const rectOf = el => {
-    const r = el.getBoundingClientRect();
-    const w = Math.max(1, document.documentElement.clientWidth), h = pageHeight();
-    return [unit((r.left + scrollX) / w), unit((r.top + scrollY) / h), unit(r.width / w), unit(r.height / h)];
-  };
   const orient = () => {
-    const el = focused >= 0 && resolve(keys[focused]);
+    const el = focused >= 0 && marks.measure([{ key: keys[focused] }])[0].el;
     if (!el) {
       spacer?.remove();
       spacer = undefined;
@@ -67,10 +59,9 @@
         report({ type: "viewport", top, height });
       }
       if (keys.length) {
-        const anchors = keys.map(key => {
-          const el = resolve(key);
-          return el && el.getClientRects().length ? { rect: rectOf(el), quote: quoteOf(el) } : null;
-        });
+        // Only what can be seen of an element: scrolled away, cut off by its area or folded is no rect.
+        const anchors = marks.measure(keys.map(key => ({ key }))).map(({ el, quote, rect }) =>
+          !el ? null : rect ? { rect, quote } : { hidden: true, quote });
         // Ordinary page scrolling changes the viewport, not page-relative
         // coordinates. Avoid resending every anchor on each touch frame.
         const geometry = JSON.stringify(anchors);
@@ -78,6 +69,7 @@
           lastGeometry = geometry;
           report({ type: "anchors", revision, anchors });
         }
+        if (marks.moving()) measure();
       }
     });
   };
@@ -88,7 +80,7 @@
       if (!n.parentNode || parts.length > 200) return;
       parts.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
     }
-    const [x, y, width, height] = rectOf(el);
+    const [x, y, width, height] = marks.seen(el) ?? [0, 0, 0, 0];
     suppressUntil = performance.now() + 1500;
     measure();
     report({ type: "pick", key: "element:" + parts.join("."), quote: quoteOf(el), x, y, width, height });
@@ -131,6 +123,7 @@
     }
     if (data.type === "targets") {
       keys = data.keys;
+      marks.changed();
       revision = data.revision;
       lastGeometry = undefined;
       focused = -1;
@@ -144,14 +137,12 @@
     const observer = new ResizeObserver(measure);
     observer.observe(document.documentElement);
     observer.observe(document.body);
-    new MutationObserver(measure).observe(document.body, {
-      subtree: true, childList: true, attributes: true, characterData: true,
-    });
+    marks.watch(measure);
     document.fonts?.ready.then(measure);
     measure();
   });
-  addEventListener("resize", () => { orient(); measure(); });
-  addEventListener("scroll", () => { cancel(); measure(); drawEdit(); }, true);
+  addEventListener("resize", () => { marks.changed(); orient(); measure(); });
+  addEventListener("scroll", () => { cancel(); drawEdit(); }, true);
   for (const event of ["pointercancel", "blur", "pagehide"]) addEventListener(event, cancel, true);
   addEventListener("pointerup", e => {
     const tap = (picking || edit) && pending && e.pointerId === pending.id && performance.now() - pending.at < HOLD &&

@@ -7,6 +7,7 @@
 
 const PICKER_WORLD = 1003;
 const { mockupEditEngine } = require("./mockupEditEngine.cjs");
+const { mockupMarks } = require("./mockupMarks.cjs");
 
 // Runs in the guest's isolated world. Keep it self-contained.
 function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit = null, theme = null) {
@@ -23,23 +24,22 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
   const report = (value) => console.debug(nonce + JSON.stringify(value));
   const pageHeight = () =>
     Math.max(1, document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
-  const quoteOf = el => (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 280);
-  const clamp01 = (n) => Math.min(1, Math.max(0, n));
-  function resolve({ key, quote }) {
-    let el = document.body;
-    for (const index of key.slice("element:".length).split(".")) {
-      el = el?.childNodes[Number(index)];
-      if (!el) return null;
-    }
-    // The same path can now refer to a different element after a version change.
-    return el instanceof Element && (!quote || quoteOf(el) === quote) ? el : null;
-  }
+  // The measure (electron/mockupMarks.cjs) is defined beside this function in the same world.
+  // eslint-disable-next-line no-undef
+  const marks = (state.marks ||= mockupMarks(document));
+  marks.changed();
+  const quoteOf = marks.quoteOf;
+  // The same path can now refer to a different element after a version change.
+  const measured = (list) => marks.measure(list).map((hit, i) =>
+    hit.el && (!list[i].quote || hit.quote === list[i].quote) ? hit : { el: null, rect: null });
+  const resolve = (target) => measured([target])[0].el;
   // C47 R: a design run board shows its review version's saved text edits. Only the DOM changes;
   // the served bytes stay the source. Leaf elements only, so markup is never rewritten.
   for (const { key, text } of texts) {
     const el = resolve({ key });
     if (el && !el.firstElementChild && el.textContent !== text) el.textContent = text;
   }
+  marks.changed();
   const focused = targets.find(t => t.key === focusKey);
   if (focused) resolve(focused)?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
   let lastAnchors = "";
@@ -55,21 +55,15 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
       report(size);
     }
     if (!targets.length) return;
-    const anchors = targets.map(target => {
-      const r = resolve(target)?.getBoundingClientRect();
-      return {
-        key: target.key,
-        rect: r?.width && r.height ? [
-          clamp01((r.left + scrollX) / size.width), clamp01((r.top + scrollY) / size.height),
-          clamp01(r.width / size.width), clamp01(r.height / size.height),
-        ] : null,
-      };
-    });
+    // Only what can be seen of an element: scrolled away, cut off by its area or folded is no rect.
+    const anchors = measured(targets).map(({ el, rect }, i) =>
+      ({ key: targets[i].key, rect, ...(el && !rect ? { hidden: true } : {}) }));
     const snapshot = JSON.stringify(anchors);
     if (snapshot !== lastAnchors) {
       lastAnchors = snapshot;
       report({ type: "anchors", anchors });
     }
+    if (marks.moving()) schedule();
   };
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(sendSize);
@@ -77,22 +71,18 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
   const resized = new ResizeObserver(schedule);
   resized.observe(document.documentElement);
   if (document.body) resized.observe(document.body);
-  const changed = new MutationObserver(schedule);
-  if (targets.length && document.body) {
-    changed.observe(document.body, { attributes: true, characterData: true, childList: true, subtree: true });
-    for (const target of targets) {
-      const el = resolve(target);
-      if (el) resized.observe(el);
-    }
-    window.addEventListener("resize", schedule);
+  let stopWatching;
+  if (targets.length) {
+    for (const { el } of measured(targets)) if (el) resized.observe(el);
+    stopWatching = marks.watch(schedule);
+  } else {
+    // A fixed-viewport board (C47 R) scrolls inside the guest: a picture of it follows the scroll top.
+    window.addEventListener("scroll", schedule, true);
+    stopWatching = () => window.removeEventListener("scroll", schedule, true);
   }
-  // A fixed-viewport board (C47 R) scrolls inside the guest: its pins follow the scroll top.
-  window.addEventListener("scroll", schedule, true);
   const stopMeasurements = () => {
     resized.disconnect();
-    changed.disconnect();
-    window.removeEventListener("scroll", schedule, true);
-    window.removeEventListener("resize", schedule);
+    stopWatching();
     if (frame) cancelAnimationFrame(frame);
   };
   const target = (event) => {
@@ -260,20 +250,13 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
     if (!el) return;
     const key = keyOf(el);
     if (!key) return;
-    const r = el.getBoundingClientRect();
-    const w = Math.max(1, document.documentElement.clientWidth);
-    const h = pageHeight();
+    const [x, y, width, height] = marks.seen(el) ?? [0, 0, 0, 0];
     report({
       type: "pick",
       key,
       label: labelOf(el),
       quote: quoteOf(el),
-      rect: {
-        x: clamp01((r.left + scrollX) / w),
-        y: clamp01((r.top + scrollY) / h),
-        width: clamp01(r.width / w),
-        height: clamp01(r.height / h),
-      },
+      rect: { x, y, width, height },
     });
   };
   const SUPPRESSED_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "auxclick", "dblclick", "contextmenu"];
@@ -332,7 +315,8 @@ function parseReport(text) {
       if (!validKey(anchor?.key)) return null;
       const { key, rect } = anchor;
       if (rect !== null && !(Array.isArray(rect) && rect.length === 4 && rect.every(fraction))) return null;
-      anchors.push({ key, rect });
+      // In the page but out of sight; without a rect and without this it was not found.
+      anchors.push(rect === null && anchor.hidden === true ? { key, rect, hidden: true } : { key, rect });
     }
     return { type: "anchors", anchors };
   }
@@ -468,7 +452,7 @@ function createMockupPicking({ randomNonce }) {
     const args = JSON.stringify([entry.nonce, entry.picking, entry.targets, entry.focusKey, entry.texts ?? [], entry.edit ?? null, entry.theme ?? DEFAULT_PICKER_THEME]);
     return guest
       .executeJavaScriptInIsolatedWorld(PICKER_WORLD, [
-        { code: `${mockupEditEngine.toString()}\n(${mockupPicker.toString()})(...${args})` },
+        { code: `${mockupEditEngine.toString()}\n${mockupMarks.toString()}\n(${mockupPicker.toString()})(...${args})` },
       ])
       .catch(() => false);
   }

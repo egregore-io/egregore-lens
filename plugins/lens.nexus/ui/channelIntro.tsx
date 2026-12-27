@@ -9,7 +9,7 @@
 // textarea flow. The hero is TRANSCRIPT CONTENT (wire T2): it scrolls with
 // the messages — never a pinned overlay above them.
 import { useEffect, useState } from "react";
-import { isImeComposing, shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
+import { isImeComposing, shouldSubmitComposerKey } from "@lens/plugin";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 
 export const NEXUS_CHANNEL_INTRO_KIND = "channel_intro";

@@ -58,7 +58,7 @@ it("takes a live transcript ask through the ordinary prompt of that exact agent"
   render(<Conversation params={{ mode: "session", target: "coordinator", ...authority, gatewayUrl }} active updateParams={() => {}} />);
   await screen.findByText("We can keep talking.");
   const dock = within(await screen.findByRole("region", { name: "Pinned interactive elements" }));
-  const composer = screen.getByPlaceholderText(/Prompt session/);
+  const composer = screen.getByPlaceholderText(/Message coordinator…/);
   fireEvent.change(composer, { target: { value: "Separate conversation draft" } });
   fireEvent.click(dock.getByRole("button", { name: /Discuss Widgets/ }));
   const thread = within(dock.getByRole("region", { name: "Discussion about Widgets" }));

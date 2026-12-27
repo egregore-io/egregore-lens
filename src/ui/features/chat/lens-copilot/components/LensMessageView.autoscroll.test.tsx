@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/lib/types";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
@@ -155,6 +156,124 @@ describe("LensMessageView autoscroll", () => {
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   });
 
+  it.each([0, 1200])("fills a newly visible short pane without a scroll (initial height %i)", async (height) => {
+    const loadBefore = vi.fn(async () => undefined);
+    render(<LensMessageView viewModel={viewModel({
+      chatId: "resize-fill",
+      pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+    })} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: height, clientHeight: height ? 600 : 0, scrollTop: height ? 600 : 0,
+    });
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    expect(loadBefore).not.toHaveBeenCalled();
+    geometry.scrollHeight = geometry.clientHeight = 600;
+    geometry.scrollTop = 0;
+    act(() => fireResize(scroller));
+    expect(loadBefore).toHaveBeenCalledTimes(1);
+  });
+
+  it("detaches on PageUp from a link during growth but ignores keys in editable controls", () => {
+    render(<LensMessageView viewModel={viewModel()} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 1600, clientHeight: 400, scrollTop: 1200 });
+    const editor = document.createElement("textarea");
+    const link = document.createElement("a");
+    scroller.append(editor, link);
+    fireEvent.keyDown(editor, { key: "PageUp" });
+    expect(scroller.hasAttribute("data-transcript-detached")).toBe(false);
+    fireEvent.keyDown(link, { key: "PageUp" });
+    geometry.scrollHeight = 1700;
+    geometry.scrollTop = 800;
+    fireResize(scroller);
+    expect(geometry.scrollTop).toBe(800);
+    expect(scroller.hasAttribute("data-transcript-detached")).toBe(true);
+  });
+
+  it("keeps following through an upward layout clamp, then growth without a user scroll", () => {
+    render(<LensMessageView viewModel={viewModel()} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 1600, clientHeight: 400, scrollTop: 1200 });
+    fireEvent.scroll(scroller);
+    geometry.scrollTop = 700;
+    geometry.scrollHeight = 1500;
+    fireEvent.scroll(scroller);
+    expect(scroller.hasAttribute("data-transcript-detached")).toBe(false);
+    geometry.scrollHeight = 2000;
+    fireResize(scroller);
+    expect(geometry.scrollTop).toBe(2000);
+  });
+
+  it("restores a detached reader by turn, counting new messages across remounts only in that chat", () => {
+    const id = "reading-return";
+    const pane = (messages: typeof userMessage[]) =>
+      <LensMessageView viewModel={viewModel({ chatId: id, messages, rows: messages })} />;
+    const first = render(pane([userMessage]));
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 1600, clientHeight: 400, scrollTop: 1200 });
+    const top = scroller.querySelector<HTMLElement>("[data-reading-row]")!;
+    top.getBoundingClientRect = () => new DOMRect(0, 700 - geometry.scrollTop, 600, 600);
+    fireEvent.keyDown(scroller, { key: "PageUp" });
+    geometry.scrollTop = 730;
+    fireEvent.scroll(scroller);
+    first.unmount();
+    const other = render(<LensMessageView viewModel={viewModel({ chatId: "other" })} />);
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+    other.unmount();
+
+    const next = { ...userMessage, id: "next", timestamp: 3 };
+    const last = { ...userMessage, id: "last", timestamp: 4 };
+    const older = { ...userMessage, id: "old", timestamp: 1 };
+    render(pane([older, userMessage, next, last]));
+    const restored = messagesElement();
+    const now = scrollGeometry(restored, { scrollHeight: 2200, clientHeight: 400, scrollTop: 0 });
+    const previous = restored.querySelector<HTMLElement>('[data-reading-row="u1"]')!;
+    previous.getBoundingClientRect = () => new DOMRect(0, 850 - now.scrollTop, 600, 600);
+    fireResize(restored);
+    expect(now.scrollTop).toBe(880);
+    const jump = document.querySelector("[data-lens-jump-to-latest]")!;
+    expect(jump.textContent).toBe("2");
+    fireEvent.click(jump);
+    expect(now.scrollTop).toBe(2200);
+    expect(restored.hasAttribute("data-transcript-detached")).toBe(false);
+  });
+
+  it("does not discard the first drawn turn on a tail append before the reader pages", () => {
+    const messages = Array.from({ length: 30 }, (_, i) => ({
+      ...userMessage, id: "u" + i, content: "Turn " + i, timestamp: i,
+    }));
+    const pane = (rows: typeof messages) =>
+      <LensMessageView viewModel={viewModel({ chatId: "reading-tail", messages: rows, rows })} />;
+    const { rerender } = render(pane(messages));
+    const scroller = messagesElement();
+    scrollGeometry(scroller, { scrollHeight: 4000, clientHeight: 400, scrollTop: 3200 });
+    const oldest = scroller.querySelector("[data-reading-row]")!;
+    fireEvent.keyDown(scroller, { key: "PageUp" });
+    rerender(pane([...messages, { ...userMessage, id: "new", timestamp: 31 }]));
+    expect(scroller.querySelector("[data-reading-row]")).toBe(oldest);
+    expect(document.querySelector("[data-lens-jump-to-latest]")?.textContent).toBe("1");
+  });
+
+  it("keeps a link above the tail when a sibling lands it at mount", () => {
+    const scope = createChatRowReveal();
+    function Landing() {
+      useEffect(() => { scope.reveal(assistantMessage.id); }, []);
+      return null;
+    }
+    render(
+      <ChatRowRevealContext.Provider value={scope}>
+        <Landing />
+        <LensMessageView viewModel={viewModel({ rows: [assistantMessage, userMessage] })} />
+      </ChatRowRevealContext.Provider>,
+    );
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 1600, clientHeight: 400, scrollTop: 300 });
+    fireResize(scroller);
+    expect(geometry.scrollTop).toBe(300);
+    expect(scroller.hasAttribute("data-transcript-detached")).toBe(true);
+  });
+
   it("reveals the original message only in the pane that requested it", () => {
     const panes = [createChatRowReveal(), createChatRowReveal()];
     const view = render(<>{panes.map((scope, index) => (
@@ -239,6 +358,10 @@ describe("LensMessageView autoscroll", () => {
       clientHeight: 400,
       scrollTop: 100,
     });
+    const readingTop = scroller.scrollTop;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    fireEvent.scroll(scroller);
+    scroller.scrollTop = readingTop;
     fireEvent.scroll(scroller);
 
     geometry.scrollHeight = 1240;
@@ -288,6 +411,10 @@ describe("LensMessageView autoscroll", () => {
       clientHeight: 400,
       scrollTop: 100,
     });
+    const readingTop = scroller.scrollTop;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    fireEvent.scroll(scroller);
+    scroller.scrollTop = readingTop;
     fireEvent.scroll(scroller);
 
     geometry.scrollHeight = 1240;
@@ -318,6 +445,10 @@ describe("LensMessageView autoscroll", () => {
     scrollGeometry(scroller, { scrollHeight: 1000, clientHeight: 400, scrollTop: 100 });
     const jump = () => document.querySelector("[data-lens-jump-to-latest]");
     expect(jump()).toBeNull();
+    const readingTop = scroller.scrollTop;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    fireEvent.scroll(scroller);
+    scroller.scrollTop = readingTop;
     fireEvent.scroll(scroller);
     expect(jump()?.textContent).toBe("");
     const older = { ...assistantMessage, id: "older", timestamp: 0 };
@@ -380,6 +511,10 @@ describe("LensMessageView autoscroll", () => {
     });
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
+    const readingTop = scroller.scrollTop;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    fireEvent.scroll(scroller);
+    scroller.scrollTop = readingTop;
     fireEvent.scroll(scroller);
     expect(loadBefore).toHaveBeenCalledTimes(1);
 

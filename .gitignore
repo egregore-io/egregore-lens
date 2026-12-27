@@ -10,6 +10,7 @@ lerna-debug.log*
 node_modules
 dist
 dist-electron/
+electron/*.bundle.*
 !vendor/pretext/dist/
 !vendor/pretext/dist/**
 dist-ssr
@@ -52,7 +53,8 @@ prototypes/
 .claire/
 .playwright-mcp/
 .superpowers/**/state/
-.github/workflows/
+.github/workflows/*
+!.github/workflows/release-electron.yml
 tmp/
 PRODUCT.md
 wishlist.md

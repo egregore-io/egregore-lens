@@ -14,6 +14,14 @@
   min-height: 0;
 }
 
+/* A pane and the root of what it shows take the focus by a press or a command,
+   never with Tab: a ring around the whole pane would say nothing. Buttons,
+   fields and rows inside keep theirs. */
+[data-surface-frame]:focus-visible,
+[data-surface-frame] :is(div, section)[tabindex="-1"]:is(:not([role]), [role="region"]):focus-visible {
+  outline: none;
+}
+
 .lens-surface-frame-row {
   display: flex;
   align-items: center;
@@ -27,6 +35,28 @@
   color: var(--color-foreground, var(--lens-text-primary));
   font-size: var(--lens-text-xs, 13px);
   overflow: hidden;
+}
+
+/* The page names itself: only the controls stand in the pane's corner. */
+.lens-surface-frame:has(> .lens-surface-frame-row[data-corner]) {
+  /* What a page draws up there itself ends before them. */
+  --lens-corner-room: 56px;
+  position: relative;
+}
+
+.lens-surface-frame-row[data-corner] {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 10px;
+  z-index: 2;
+  height: 28px;
+  padding: 0;
+  border: 0;
+}
+
+.lens-surface-frame-row[data-seat-toolbar] {
+  flex: 1 1 0;
+  border-bottom: 0;
 }
 
 /* Seated in the app header's title slot: no rule, the header draws its own. */
@@ -261,7 +291,7 @@
 }
 
 .lens-surface-frame-item[aria-pressed="true"] {
-  background: var(--color-secondary, var(--lens-bg-hover));
+  background: var(--lens-surface-current, var(--color-secondary, var(--lens-bg-hover)));
   color: var(--color-foreground, var(--lens-text-primary));
 }
 
@@ -354,7 +384,7 @@
 }
 
 .lens-surface-frame-switch-option[aria-pressed="true"] {
-  background: var(--color-secondary, var(--lens-bg-hover));
+  background: var(--lens-surface-current, var(--color-secondary, var(--lens-bg-hover)));
   color: var(--color-foreground, var(--lens-text-primary));
 }
 
@@ -387,6 +417,13 @@
     box-shadow 220ms ease,
     opacity 160ms ease,
     padding 300ms ease;
+}
+
+/* Expand of a pane made for two sizes: in sight at rest, beside the capsule. */
+.lens-surface-frame-size {
+  display: inline-flex;
+  flex: none;
+  margin-inline-start: 4px;
 }
 
 /* The three dots: the folded capsule. */

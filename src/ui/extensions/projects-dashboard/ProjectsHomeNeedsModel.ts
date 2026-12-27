@@ -17,7 +17,10 @@ import {
   type PersistedActionItem,
   type ProjectMeta,
 } from "@/ui/extensions/host";
-import type { AdmittedDecision, DecisionAnswer } from "./projectDecisions";
+import type { NeedsYouItem } from "@/runtime/types/projects";
+import type { AdmittedDecision, DecisionAnswer, DecisionNotice } from "./projectDecisions";
+import { decidedOnBoard, requestSubject, systemRequester, toMs } from "./needsYouRequest";
+import type { NeedsYouQueue } from "./useNeedsYouQueue";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 
 import { officialProjectIntegration } from "./projectDependencyState";
@@ -34,7 +37,10 @@ const ticketReview = () => {
 type Review = ProjectIntegrationContribution["ticketReview"];
 type NeedBody =
   | { kind: "ticket" | "install"; ticket: PersistedActionItem; review: Review }
-  | { kind: "decision"; decision: AdmittedDecision; source: ProjectOpenDecisions }
+  /** `about`: the ticket this decision is about. */
+  | { kind: "decision"; decision: AdmittedDecision; source: ProjectOpenDecisions; about?: PersistedActionItem }
+  /** Something an agent asked for outside the board: a command, a sign-in, an answer in a chat. */
+  | { kind: "request"; item: NeedsYouItem; queue: NeedsYouQueue }
   | { kind: "discussion"; threadId: string; ticket: PersistedActionItem }
   | { kind: "archive"; prompt: ProjectsHomeArchivePrompt };
 
@@ -76,7 +82,8 @@ export function buildProjectsHomeNeeds({
     if (target.kind === "decision") {
       const decision = decisionById.get(target.decisionId);
       if (!decision) continue;
-      body = { kind: "decision", decision, source: decisions };
+      const about = decision.linkedTicketId ? ticketById.get(decision.linkedTicketId) : undefined;
+      body = { kind: "decision", decision, source: decisions, about };
     } else if (target.kind === "ticket") {
       const ticket = ticketById.get(target.taskId);
       if (!ticket) continue;
@@ -107,10 +114,43 @@ export function buildProjectsHomeNeeds({
   return rows;
 }
 
+/** What agents asked for outside the board, as rows of the same list. What the board has as a decision stands there already. */
+export function buildRequestNeeds(queue: NeedsYouQueue, projects: readonly ScopedProject[]): ProjectsHomeNeed[] {
+  return queue.items.filter((item) => !decidedOnBoard(item)).map((item) => {
+    const id = item.project_id ?? "";
+    return {
+      key: `${id}/request:${item.id}`,
+      intent: captureBoardIntent(id, item.id),
+      project: projects.find((project) => project.id === id) ?? { id, name: item.project_name ?? "", icon: null, color: null },
+      since: toMs(item.created_at),
+      title: requestSubject(item),
+      ref: null,
+      askedBy: systemRequester(item) ? null : item.agent_name || item.agent_id || null,
+      askerId: item.agent_id || null,
+      why: item.detail && item.detail !== item.reason ? item.detail : "",
+      body: { kind: "request", item, queue },
+    };
+  });
+}
+
 /** Transient Undo receipts, shared by the global queue, project cards and the right rail.
  * A deferred write survives leaving the page. Its captured runtime, row and version still
  * have to match before dispatch. Nothing here is a second copy of Action Board state. */
-type Receipt = { row: ProjectsHomeNeed; visit: number; label: string; undo?: Undo };
+const TICKET_UNDO_WINDOW_MS = 5_000;
+
+type Receipt = {
+  row: ProjectsHomeNeed; visit: number; label: string;
+  /** Not stored yet. */
+  saving?: boolean;
+  undo?: Undo;
+  /** Whether the one who asked was told. When not, the receipt stays until it is seen. */
+  told?: DecisionNotice;
+  /** Set when Undo refused because the ticket changed or its deadline passed. */
+  changed?: string;
+  retry?: () => void;
+  retryLabel?: string;
+  dismiss?: () => void;
+};
 let receipts: readonly Receipt[] = [];
 const listeners = new Set<() => void>();
 export const readNeedReceipts = () => receipts;
@@ -144,7 +184,7 @@ const begin = (row: ProjectsHomeNeed, label: string) => {
   const intent = row.intent;
   if (!boardIntentCurrent(intent)) return null;
   if (receipts.some((entry) => entry.row.key === row.key && entry.visit === intent.visit)) return null;
-  const receipt = { row, visit: intent.visit, label };
+  const receipt: Receipt = { row, visit: intent.visit, label, saving: true };
   publish([...receipts, receipt]);
   return receipt;
 };
@@ -155,8 +195,9 @@ export function deferNeedWrite(row: ProjectsHomeNeed, label: string, write: () =
   const intent = row.intent;
   const initial = begin(row, label);
   if (!initial) return;
-  const receipt = {
+  const receipt: Receipt = {
     ...initial,
+    saving: false,
     undo: async () => {
       clearTimeout(timer);
       replace(receipt);
@@ -175,35 +216,70 @@ export function deferNeedWrite(row: ProjectsHomeNeed, label: string, write: () =
   replace(initial, receipt);
 }
 
-export async function recordNeed(row: ProjectsHomeNeed, label: string, write: () => Promise<Undo | undefined>) {
+/** `label`: what became of it, where that is known only afterwards. */
+type NeedOutcome = { label?: string; undo?: Undo; told?: DecisionNotice };
+export type NeedRecorded = { ok: true } | { ok: false; message: string };
+/** Not a fault: what was asked for is refused with a reason the card says. */
+export class NeedRefused extends Error {}
+
+/**
+ * Gives one answer. While it is stored and for a moment after, a receipt
+ * stands for the row; it says what was answered and takes it back where the
+ * store can. `write` settles once the answer is stored.
+ */
+export async function recordNeed(
+  row: ProjectsHomeNeed, label: string, write: () => Promise<Undo | NeedOutcome | undefined>,
+): Promise<NeedRecorded> {
   const initial = begin(row, label);
-  if (!initial) return;
-  try {
-    const undo = await write();
-    if (!undo) {
-      replace(initial);
-      return;
-    }
-    const receipt = {
-      ...initial,
-      undo: async (current?: ProjectOpenDecisions) => {
-        if (!receipts.includes(receipt) || !boardIntentCurrent(row.intent)) return;
-        clearTimeout(timer);
-        replace(receipt, initial);
+  if (!initial) return { ok: false, message: "This was answered already, or it has changed. Nothing was sent." };
+  let current: Receipt = initial;
+  let timer: number | undefined;
+  const show = (next?: Receipt) => {
+    clearTimeout(timer);
+    replace(current, next);
+    if (next) current = next;
+  };
+  const settle = ({ label: outcome = label, undo, told }: NeedOutcome) => {
+    const unheard = told?.notification;
+    const trouble = !!unheard || !!told?.unsent;
+    show({
+      row, visit: initial.visit, label: outcome,
+      ...(told && { told }),
+      ...(undo && { undo: async (decisions?: ProjectOpenDecisions) => {
+        if (!receipts.includes(current) || !boardIntentCurrent(row.intent)) return;
+        show(initial);
         try {
-          await undo(current);
+          await undo(decisions);
+          show();
         } catch (error) {
-          report(error, row);
-        } finally {
-          replace(initial);
+          const message = error instanceof Error ? error.message : "";
+          if (error instanceof NeedRefused || /changed|stale|window ended/i.test(message)) {
+            show({
+              row, visit: initial.visit, label: outcome,
+              changed: message || "This ticket changed. Open it to make changes.",
+              dismiss: () => show(),
+            });
+          } else {
+            report(error, row);
+            show();
+          }
         }
-      },
-    };
-    const timer = window.setTimeout(() => replace(receipt), 5000);
-    replace(initial, receipt);
+      } }),
+      ...(trouble && { dismiss: () => show() }),
+      ...(unheard && {
+        retry: () => void unheard.retry().then((again) => settle({ label: outcome, undo, told: again })),
+      }),
+    });
+    if (!trouble) timer = window.setTimeout(() => show(), TICKET_UNDO_WINDOW_MS);
+  };
+  try {
+    const outcome = await write();
+    settle(typeof outcome === "function" ? { undo: outcome } : outcome ?? {});
+    return { ok: true };
   } catch (error) {
-    replace(initial);
-    report(error, row);
+    show();
+    if (!(error instanceof NeedRefused)) report(error, row);
+    return { ok: false, message: error instanceof Error ? error.message : "It could not be saved." };
   }
 }
 
@@ -250,14 +326,15 @@ function moveInstallWindow(ticket: PersistedActionItem, scheduledStart: string) 
 type TicketChange =
   { kind: "accept" | "approve-install" } | { kind: "return"; reason: string } | { kind: "later"; time: string };
 
-/** Changing a ticket to Done closes its discussions. Hold the command for the Undo
- * interval rather than trying to reopen those discussions after a completed write. */
+/** Writes the ticket change immediately and offers Undo against the saved revision. */
 export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionItem, change: TicketChange) {
   const scope = ticket.egregoreProjectId;
   const intent = row.intent;
   let patch: Partial<PersistedActionItem>;
+  let restorePatch: Partial<PersistedActionItem>;
   let note: string | undefined;
   let label: string;
+  let undoLabel: string;
   if (change.kind === "return") {
     const active = firstActionColumnOfKind(scope, "active");
     if (!active) {
@@ -265,17 +342,27 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
       return;
     }
     patch = { status: active.id, assignee: { type: "user", id: row.askedBy ?? "" } };
+    restorePatch = { status: ticket.status, assignee: ticket.assignee };
     note = change.reason;
     label = "Sending back";
+    undoLabel = "Sent back";
   } else if (change.kind === "approve-install") {
     patch = { metadata: installWindowReviewMetadata(ticket, "approved") };
+    restorePatch = { metadata: ticket.metadata ?? {} };
     note = "Install window approved.";
     label = "Approving window";
+    undoLabel = "Window approved";
   } else if (change.kind === "later") {
     const window = moveInstallWindow(ticket, change.time);
     patch = { ...window, metadata: installWindowReviewMetadata({ ...ticket, ...window }, "deferred") };
+    restorePatch = {
+      scheduledStart: ticket.scheduledStart ?? "",
+      scheduledEnd: ticket.scheduledEnd ?? "",
+      metadata: ticket.metadata ?? {},
+    };
     note = "Install window moved to " + change.time.replace("T", " ");
     label = "Rescheduling";
+    undoLabel = "Window rescheduled";
   } else {
     const done = doneColumnOf(scope);
     if (!done) {
@@ -283,13 +370,15 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
       return;
     }
     patch = { status: done };
+    restorePatch = { status: ticket.status };
     label = actionItemKind(ticket) === "review" ? "Accepting" : "Marking done";
+    undoLabel = actionItemKind(ticket) === "review" ? "Accepted" : "Marked done";
   }
   const body = row.body;
   const review = body.kind === "ticket" || body.kind === "install" ? body.review : undefined;
   if (!review) return;
-  deferNeedWrite(row, label, () =>
-    dispatchBoardGesture(intent, () => {
+  void recordNeed(row, label, async () => {
+    const saved = await dispatchBoardGesture(intent, () => {
       if (ticketReview() !== review)
         throw new Error("Action Board changed. Open the current ticket and try again.");
       if (change.kind === "accept" && doneColumnOf(scope) !== patch.status)
@@ -303,9 +392,35 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
           expectedProjectId: scope,
           expectedUpdatedAt: ticket.updatedAt,
           ...(note ? { updateNote: note } : {}),
+          ...(change.kind === "accept" ? { deferDiscussionCloseMs: TICKET_UNDO_WINDOW_MS } : {}),
         },
         intent.visit,
       );
-    }),
-  );
+    });
+    const savedUpdatedAt = saved?.updatedAt;
+    if (savedUpdatedAt === undefined) return { label: undoLabel };
+    const deadlineAt = Date.now() + TICKET_UNDO_WINDOW_MS;
+    return {
+      label: undoLabel,
+      undo: async () => {
+        if (Date.now() > deadlineAt) {
+          throw new NeedRefused("The Undo window ended. Open the ticket to make changes.");
+        }
+        await dispatchBoardGesture(intent, () => {
+          if (ticketReview() !== review)
+            throw new Error("Action Board changed. Open the current ticket and try again.");
+          return review.save(
+            ticket.id,
+            restorePatch,
+            {
+              expectedProjectId: scope,
+              expectedUpdatedAt: savedUpdatedAt,
+              ...(change.kind === "accept" ? { requirePendingDiscussionClose: true } : {}),
+            },
+            intent.visit,
+          );
+        });
+      },
+    };
+  });
 }

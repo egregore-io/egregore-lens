@@ -1,22 +1,23 @@
 // The one adapter between the comments port and the `comments` runtime
 // namespace (C39 wire shapes). Every wire field name lives in this file; the
 // shared UI sees only the port's types (CommentsPort.ts).
+import type { CommentSendResult } from "@/runtime/types/comments";
+import type { AttachmentRef } from "../attachments/AttachmentStore";
 import { useMemo } from "react";
-import { agentDisplayName } from "./CommentDeliveryPort";
+import { fileNameOf } from "@/files/paths";
+import { elementKey } from "@/threads/subjects";
+import { LensStoreError } from "@/threads/storage/transport";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import {
   isCommentStoreUnavailableError,
   type CommentDecisionSummary,
   type CommentDeliveryRecipient,
-  type CommentEntry,
-  type CommentEntryPreview,
-  type CommentEntryRecipient,
   type CommentFileChange,
   type CommentFileOwner,
   type CommentFileOwnerResult,
+  type CommentFileSeen,
   type CommentLastSent,
-  type CommentRecipientIdentity,
   type CommentReplier,
   type CommentSubject,
   type CommentSubjectFilter,
@@ -25,11 +26,9 @@ import {
   type CommentThreadRecipient,
 } from "@/runtime/types/comments";
 import {
+  isDirectRecipient,
   CommentsPortError,
   type CommentAddressedRecipientView,
-  type CommentAuthorKind,
-  type CommentDeliveryView,
-  type CommentEntryView,
   type CommentExpectedMembershipView,
   type CommentLinkProof,
   type CommentFileBlockKind,
@@ -39,9 +38,7 @@ import {
   type CommentFileOwnerView,
   type CommentFileOwnerEndpoint,
   type CommentFileUnsentItemView,
-  type CommentProvenance,
-  type CommentReceiptStateView,
-  type CommentRecipientInput,
+  type CommentFileView,
   type CommentLastSentView,
   type CommentRecipientView,
   type CommentReplierView,
@@ -56,7 +53,10 @@ import {
   type ProjectTaskCommentThread,
   type ProjectSurfaceThread,
   type TaskDiscussionSummary,
+  CommentAddressInput,
+  CommentSendView,
 } from "./CommentsPort";
+import { commentEntryView, entryPreview, present, receiptState, recipientIdentity, recipientLabel, wireAttachments, wireMentions } from "./commentEntries";
 
 type CommentsRuntime = LensRuntimeContract["comments"];
 
@@ -67,8 +67,6 @@ const THREAD_LIMIT_MAX = 50;
 const ENTRIES_PAGE_MAX = 200;
 const TASK_SUMMARIES_MAX = 200;
 const FILE_CHANGES_MAX = 100;
-
-const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
 type TaskSummaryRow = Awaited<ReturnType<CommentsRuntime["listTaskSummaries"]>>["summaries"][number] & {
   state?: CommentThread["state"];
@@ -183,6 +181,21 @@ function surfaceRow(page: CommentThreadPage, projectId: string): ProjectSurfaceT
   const raw = page.thread;
   if (raw.project_id !== projectId) return null;
   const stored = raw.subject as Record<string, unknown>;
+  // Compatibility with hosts predating the preview option, which return one entry.
+  const fallback = page.entries[0];
+  const latest = page.latest ? entryPreview(page.latest, page.latest.preview)
+    : fallback ? entryPreview(fallback, Array.from(fallback.body).slice(0, 160).join("")) : null;
+  if (raw.subject_kind === "element") {
+    const { owner, elementId, title, link } = stored;
+    if (stored.v !== 1 || stored.kind !== "element" || typeof owner !== "string" || typeof elementId !== "string"
+      || typeof title !== "string" || typeof link !== "string") return null;
+    const thread = threadView(raw);
+    return {
+      thread, projectId, threadId: thread.id, alias: thread.alias, createdAt: thread.createdAt,
+      count: thread.entryCount, state: thread.state, latest, source: "element", path: "", location: "", link,
+      subject: { kind: "element", owner, elementId, projectId, title, link }, title: thread.title?.trim() || title,
+    };
+  }
   const path = stored.path;
   if (stored.v !== 1 || stored.kind !== raw.subject_kind || typeof path !== "string" || !path) return null;
   const thread = threadView(raw);
@@ -190,7 +203,7 @@ function surfaceRow(page: CommentThreadPage, projectId: string): ProjectSurfaceT
   let source: ProjectSurfaceThread["source"];
   let location: string;
   const lines = (start: number, end: number) => start === end ? `Line ${start}` : `Lines ${start}–${end}`;
-  if (raw.subject_kind === "file" && thread.location && raw.subject_key === path) {
+  if (raw.subject_kind === "file" && thread.location && (raw.subject_key === path || (typeof stored.fileId === "string" && raw.subject_key === stored.fileId))) {
     source = page.is_project_page ? "page" : "file";
     const { startLine, endLine, state } = thread.location;
     location = lines(startLine, endLine) + (state === "drifted" ? " · Detached" : "");
@@ -204,19 +217,15 @@ function surfaceRow(page: CommentThreadPage, projectId: string): ProjectSurfaceT
     location = lines(startLine, endLine) + (typeof stored.revision === "string" ? " · " + stored.revision : "");
     const { v: _version, ...snapshot } = stored;
     subject = snapshot as Extract<CommentSubjectInput, {kind: "file_range"}>;
-  } else if (raw.subject_kind === "file_mark" && raw.subject_key === path) {
+  } else if (raw.subject_kind === "file_mark" && (raw.subject_key === path || (typeof stored.fileId === "string" && raw.subject_key === stored.fileId))) {
     source = "file_mark";
     location = [`Mark ${stored.number}`, stored.page != null && `Page ${stored.page}`, stored.version != null && `Version ${stored.version}`]
       .filter(Boolean).join(" · ");
   } else return null;
-  // Compatibility with hosts predating the preview option, which return one entry.
-  const fallback = page.entries[0];
-  const latest = page.latest ? entryPreview(page.latest, page.latest.preview)
-    : fallback ? entryPreview(fallback, Array.from(fallback.body).slice(0, 160).join("")) : null;
   return {
     thread, projectId, threadId: thread.id, alias: thread.alias, createdAt: thread.createdAt,
     count: thread.entryCount, state: thread.state, latest, source, subject, path, location,
-    title: thread.title?.trim() || path.split("/").pop() || thread.alias,
+    title: thread.title?.trim() || (path && fileNameOf(path)) || thread.alias,
   };
 }
 
@@ -255,8 +264,13 @@ async function readDecisionSummaries(
   return rows;
 }
 
-/** The shown project a decision thread's open must match (none for a view of every project). */
-function expectedProject(subject: CommentSubjectInput): { expect_project_id?: string } {
+/** The shown project a thread's open must match (none for a view of every project, or a file whose project is not known). */
+function expectedProject(subject: CommentSubjectInput): { expect_project_id?: string | null; expect_file_id?: string | null; expect_file_target?: string; expect_file_renames?: number } {
+  if (subject.kind === "file" || subject.kind === "file_range") {
+    const { seen } = subject;
+    // A null project is known: the file was in none.
+    return seen ? { expect_file_id: seen.fileId, ...(seen.target === undefined ? {} : { expect_file_target: seen.target }), ...(seen.renames === undefined ? {} : { expect_file_renames: seen.renames }), expect_project_id: seen.projectId } : {};
+  }
   return subject.kind === "decision" && typeof subject.projectId === "string" && subject.projectId
     ? { expect_project_id: subject.projectId }
     : {};
@@ -268,6 +282,8 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
     | "observeFile" | "listFileChanges"
   >> {
   return {
+    capabilities: { deliveryStates: runtime.capabilities?.deliveryStates === true },
+    ...(runtime.files ? { attachments: runtime.files } : {}),
     subjectKey,
     listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),
     listTaskCommentThreads: (taskIds) => call(() => readTaskCommentThreads(runtime, taskIds)),
@@ -289,6 +305,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           olderThreads: result.threads_before,
           lastSent: lastSentView(result.last_sent),
           subjectClosed: result.subject_closed ?? null,
+          ...(result.file ? { file: seenFileView(result.file) } : {}),
         };
       }),
     listEntries: (threadId, options = {}) =>
@@ -299,7 +316,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
         });
         return {
           threadId: result.thread_id,
-          entries: result.entries.map(entryView),
+          entries: result.entries.map(commentEntryView),
           olderEntries: result.before,
         };
       }),
@@ -315,10 +332,29 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           ),
         ),
       ),
+    ...(runtime.openWithEntry && {
+      openWithEntry: (subject: CommentSubjectInput, body: string, requestId: string, send?: CommentSendView, attachments?: readonly AttachmentRef[]) =>
+        call(async () => {
+          const saved = await runtime.openWithEntry!(wireSubject(subject), expectedProject(subject), { body, requestId, ...wireSend(send), ...wireAttachments(attachments) });
+          return { thread: threadView(saved.thread), entry: commentEntryView(saved.entry) };
+        }),
+    }),
     // One local verb: a user note. There is no ask/note split in the UI and no
     // authorship override, so the backend records the default user author.
-    appendComment: (threadId, body) =>
-      call(async () => entryView(await runtime.append(threadId, { kind: "note", body }))),
+    appendComment: (threadId, body, answers, requestId, send, attachments, mentions) =>
+      call(async () => commentEntryView(await runtime.append(threadId, {
+        kind: "note", body, ...(requestId ? { requestId } : {}), ...(answers ? { parent_address: answers.address } : {}), ...wireSend(send),
+        ...wireAttachments(attachments),
+        ...wireMentions(mentions),
+      }))),
+    ...(runtime.deliver && {
+      deliverEntry: (entryId: string, send: CommentSendView) => call(async () =>
+        sentView(await runtime.deliver!(entryId, wireSend(send).deliver!))),
+    }),
+    ...(runtime.deliverTogether && {
+      deliverEntries: (sends: readonly { entryId: string; send: CommentSendView }[]) => call(async () =>
+        (await runtime.deliverTogether!(sends.map(({ entryId, send }) => ({ entry_id: entryId, recipients: wireRecipients(send.recipients) })))).map(sentView)),
+    }),
     closeThread: (threadId) =>
       call(async () => threadView(await runtime.closeThread(threadId))),
     reopenThread: (threadId) =>
@@ -353,16 +389,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
       call(async () => {
         const result = await runtime.address(
           entryId,
-          recipients.map((item) => ({
-            recipient: {
-              project_id: item.recipient.projectId,
-              kind: item.recipient.kind,
-              source: item.recipient.source,
-              target_id: item.recipient.targetId,
-            },
-            label: item.label,
-            ...(item.agentId ? { agent_id: item.agentId } : {}),
-          })),
+          wireRecipients(recipients),
         );
         return {
           entryId: result.entry_id,
@@ -373,11 +400,12 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
     // Only the fields of the receipt's own state are sent.
     recordReceipt: (snapshotId, receipt) =>
       call(async () => {
+        const key = receipt.dispatchKey === undefined ? {} : { dispatch_key: receipt.dispatchKey };
         await runtime.recordReceipt(
           snapshotId,
-          receipt.state === "accepted_by_bus"
-            ? { state: receipt.state, provider_id: receipt.providerId, message_id: receipt.messageId }
-            : { state: receipt.state, detail: receipt.detail },
+          receipt.state === "accepted_by_bus" || receipt.state === "delivered"
+            ? { state: receipt.state, provider_id: receipt.providerId, message_id: receipt.messageId, ...key }
+            : { state: receipt.state, detail: receipt.detail, ...key },
         );
       }),
     observeFile: (path) =>
@@ -430,12 +458,21 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
               const result = await runtime.listFileUnsent!(path, options);
               return result.items.map((item) => ({
                 thread: threadView(item.thread),
-                entry: entryView(item.entry),
+                entry: commentEntryView(item.entry),
               }));
             }),
         }
       : {}),
-    subscribe: (listener) => subscribeToChanges(runtime, listener),
+    subscribe: (listener, subject) => {
+      if (!subject && runtime.subscribeChanges) {
+        return runtime.subscribeChanges(() => listener({ threadId: null, subjectKind: null, subjectKey: null, change: null }));
+      }
+      if (!subject || !runtime.subscribeSubject) return subscribeToChanges(runtime, listener);
+      const key = subjectKey(subject);
+      const kind = subject.kind;
+      return runtime.subscribeSubject(subjectFilter(subject), () =>
+        listener({ threadId: null, subjectKind: kind, subjectKey: key, change: null }));
+    },
   };
 }
 
@@ -457,23 +494,36 @@ export function useRuntimeCommentsPort(): CommentsPort | null {
 function subjectKey(subject: CommentSubjectInput): string {
   if (subject.kind === "task") return subject.taskId;
   if (subject.kind === "decision") return subject.decisionId;
-  if (subject.kind === "file") return subject.path;
+  if (subject.kind === "file") {
+    return subject.earlier ? `${subject.earlier.projectId}:${subject.earlier.fileId}` : subject.path;
+  }
+  if (subject.kind === "element") return elementKey(subject);
   return `${subject.projectId ?? ""}:${subject.path}`;
 }
 
 function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
   if (subject.kind === "task") return { kind: "task", taskId: subject.taskId };
   if (subject.kind === "decision") return { kind: "decision", decisionId: subject.decisionId };
-  if (subject.kind === "file") return { kind: "file", path: subject.path };
-  return subject.projectId === undefined
-    ? { kind: "file_range", path: subject.path }
-    : { kind: "file_range", projectId: subject.projectId, path: subject.path };
+  if (subject.kind === "element") {
+    const { owner, elementId, projectId } = subject;
+    return { kind: "element", owner, elementId, projectId };
+  }
+  if (subject.kind === "file") {
+    const { path, earlier } = subject;
+    return earlier ? { kind: "file", path, earlier: { fileId: earlier.fileId, projectId: earlier.projectId } } : { kind: "file", path };
+  }
+  const { path, projectId, fileId } = subject;
+  return { kind: "file_range", path, ...definedOnly({ projectId, fileId }) };
 }
 
 function wireSubject(subject: CommentSubjectInput): CommentSubject {
   if (subject.kind === "task") return { kind: "task", v: 1, taskId: subject.taskId };
   // The id only: the alias, title and shown project never reach the stored subject.
   if (subject.kind === "decision") return { kind: "decision", v: 1, decisionId: subject.decisionId };
+  if (subject.kind === "element") {
+    const { owner, elementId, projectId, title, link } = subject;
+    return { kind: "element", v: 1, owner, elementId, projectId, title, link };
+  }
   if (subject.kind === "file") {
     const placement = subject.placement;
     if (!placement) throw new CommentsPortError("invalid", "A file comment needs the lines it is about.");
@@ -482,6 +532,9 @@ function wireSubject(subject: CommentSubjectInput): CommentSubject {
         quote: placement.quote,
         projectId: subject.projectId,
         contentHash: placement.block === "list_item" ? placement.contentHash : undefined,
+        revision: placement.revision
+          ? definedOnly({ commit: placement.revision.commit, branch: placement.revision.branch })
+          : undefined,
       }),
       kind: "file",
       v: 1,
@@ -494,7 +547,7 @@ function wireSubject(subject: CommentSubjectInput): CommentSubject {
   }
   // Only the stored fields, and only those given: the backend refuses unknown
   // fields, so display-only hints never reach it.
-  const { kind: _kind, range, ...rest } = subject;
+  const { kind: _kind, seen: _seen, range, ...rest } = subject;
   return {
     ...definedOnly(rest),
     kind: "file_range",
@@ -502,6 +555,13 @@ function wireSubject(subject: CommentSubjectInput): CommentSubject {
     path: subject.path,
     quote: subject.quote,
     range: definedOnly(range),
+  };
+}
+
+function seenFileView({ project_id, file_id, target, renames, earlier }: CommentFileSeen): CommentFileView {
+  return {
+    projectId: project_id, fileId: file_id, ...(target === undefined ? {} : { target }), ...(renames === undefined ? {} : { renames }),
+    earlier: earlier ? { fileId: earlier.file_id, projectId: earlier.project_id, projectName: earlier.project_name } : null,
   };
 }
 
@@ -529,7 +589,7 @@ function threadView(thread: CommentThread): CommentThreadView {
 }
 
 const FILE_BLOCKS = new Set<CommentFileBlockKind>([
-  "paragraph", "heading", "list", "list_item", "table", "code", "image", "blockquote", "html", "rule", "math", "block", "component",
+  "paragraph", "heading", "list", "list_item", "table", "code", "image", "blockquote", "html", "rule", "math", "block", "component", "file",
 ]);
 
 function lineNumber(value: unknown): number | null {
@@ -551,12 +611,19 @@ function fileLocationView(thread: CommentThread): CommentFileLocationView | null
   const startLine = lineNumber(now?.start_line) ?? placedStart;
   const endLine = Math.max(startLine, lineNumber(now?.end_line) ?? placedEnd);
   const state = now?.state === "edited" || now?.state === "drifted" ? now.state : "placed";
+  const rawRev = subject.revision && typeof subject.revision === "object"
+    ? (subject.revision as { commit?: unknown; branch?: unknown })
+    : null;
+  const revision = rawRev && typeof rawRev.commit === "string" && rawRev.commit
+    ? { commit: rawRev.commit, ...(typeof rawRev.branch === "string" && rawRev.branch ? { branch: rawRev.branch } : {}) }
+    : undefined;
   return {
     path,
     block,
     anchor,
     ...(typeof subject.quote === "string" && subject.quote ? { quote: subject.quote } : {}),
     ...(block === "list_item" && typeof subject.contentHash === "string" ? { contentHash: subject.contentHash } : {}),
+    ...(revision ? { revision } : {}),
     startLine,
     endLine,
     placedStartLine: placedStart,
@@ -661,150 +728,10 @@ function threadPageView(page: CommentThreadPage): CommentThreadPageView {
     : {};
   return {
     thread: threadView(page.thread),
-    entries: (Array.isArray(page.entries) ? page.entries : []).map(entryView),
+    entries: (Array.isArray(page.entries) ? page.entries : []).map(commentEntryView),
     olderEntries: typeof page.entries_before === "number" ? page.entries_before : null,
     ...inlineRecipients,
   };
-}
-
-const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
-  local: "user",
-  relay: "agent",
-  script: "agent",
-  reply_door: "reply_door",
-  unrecognised: "unrecognised",
-};
-
-const FALLBACK_LABEL: Record<CommentProvenance, string> = {
-  local: "User",
-  relay: "Agent",
-  script: "Agent",
-  reply_door: "Agent",
-  unrecognised: "",
-};
-
-/** A stored entry as every comment view shows it (author, provenance), for readers outside the port. */
-export function commentEntryView(entry: CommentEntry): CommentEntryView {
-  return entryView(entry);
-}
-
-function entryView(entry: CommentEntry): CommentEntryView {
-  const provenance = provenanceOf(entry);
-  const mentions = entry.metadata?.v === 1 && Array.isArray(entry.metadata.mentions)
-    ? entry.metadata.mentions.flatMap(({ recipient, label }) =>
-      recipient?.kind === "nexus-agent" && typeof label === "string"
-        ? [{ projectId: recipient.project_id, label }] : [])
-    : [];
-  return {
-    ...(mentions.length ? { agentMentions: mentions } : {}),
-    id: entry.id,
-    alias: entry.ref,
-    number: entry.number,
-    threadId: entry.thread_id,
-    author: authorView(entry, provenance),
-    provenance,
-    body: String(entry.body ?? ""),
-    createdAt: entry.created_at,
-    delivery: (Array.isArray(entry.recipients) ? entry.recipients : []).map(deliveryView),
-  };
-}
-
-/**
- * The author as the view may show it. An unrecognised row exposes neither its
- * stored label nor its stored id. Only a recognised agent row (a verified
- * relay, script or door reply) carries the stored author id, as avatar seed
- * material: it is read from the stored author alone, never from a capability,
- * relay or request id, and it is not authenticated caller proof.
- */
-type AuthorEvidence = Pick<CommentEntryPreview,
-  "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
->;
-
-function entryPreview(entry: CommentEntryPreview | CommentEntry, preview: string): NonNullable<TaskDiscussionSummary["latest"]> {
-  return {
-    id: entry.id, createdAt: entry.created_at, preview,
-    author: authorView(entry, provenanceOf(entry)),
-  };
-}
-
-function authorView(entry: AuthorEvidence, provenance: CommentProvenance): CommentEntryView["author"] {
-  const kind = AUTHOR_KIND[provenance];
-  if (provenance === "unrecognised") return { kind, label: FALLBACK_LABEL[provenance] };
-  const storedId = entry.author?.id;
-  if (provenance === "script") return { kind, id: storedId, label: entry.author.label || storedId };
-  const agentRow = provenance === "relay" || provenance === "reply_door";
-  const label = agentRow
-    ? agentDisplayName(entry.author?.label, storedId) ?? FALLBACK_LABEL[provenance]
-    : entry.author?.label || storedId || FALLBACK_LABEL[provenance];
-  return agentRow && present(storedId) ? { kind, label, id: storedId } : { kind, label };
-}
-
-/**
- * The explicit provenance cases (C40 mapping rule). A comment is the user's
- * only when its source is `local_user`. A `relay` is an agent's only with its
- * relay ids and an agent author. A `local_reply_door` reply is the door's only
- * with its stored evidence: the capability it consumed and the comment it
- * answers, no relay ids, an agent-authored `reply` for a named recipient. Any
- * other source (one added later included) or incomplete evidence is
- * unrecognised: it never falls through to the user or to a verified agent.
- */
-function provenanceOf(entry: AuthorEvidence): CommentProvenance {
-  switch (entry.source) {
-    case "local_user":
-      return "local";
-    case "relay":
-      return hasRelayIds(entry.relay) && entry.author?.type === "agent" ? "relay" : "unrecognised";
-    case "local_reply_door":
-      return hasDoorEvidence(entry) ? "reply_door" : "unrecognised";
-    case "local_script":
-      return entry.kind === "reply" && entry.author?.type === "agent" && present(entry.author.id)
-        && !entry.relay && !entry.reply_to_entry_id && !entry.reply_capability_id ? "script" : "unrecognised";
-    default:
-      return "unrecognised";
-  }
-}
-
-function hasRelayIds(relay: CommentEntry["relay"] | undefined): boolean {
-  return Boolean(relay) && present(relay?.provider_id) && present(relay?.message_id);
-}
-
-// `reply_capability_id` is a provenance reference, read here only to recognise
-// the row. It is never copied into the view, so no component can display it.
-function hasDoorEvidence(entry: AuthorEvidence): boolean {
-  return (
-    present(entry.reply_capability_id) &&
-    present(entry.reply_to_entry_id) &&
-    (entry.relay === null || entry.relay === undefined) &&
-    entry.kind === "reply" &&
-    entry.author?.type === "agent" &&
-    (present(entry.author.label) || present(entry.author.id))
-  );
-}
-
-function present(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function deliveryView(recipient: CommentEntryRecipient): CommentDeliveryView {
-  const messageId = recipient.delivery?.message_id;
-  return {
-    snapshotId: recipient.id,
-    threadRecipientId: present(recipient.thread_recipient_id) ? recipient.thread_recipient_id : null,
-    recipientLabel: present(recipient.label) ? recipient.label : recipientLabel(recipient.recipient),
-    targetId: recipient.recipient?.target_id ?? "",
-    recipient: recipientIdentity(recipient.recipient),
-    state: receiptState(recipient.delivery?.state),
-    detail: recipient.delivery?.detail ?? "",
-    messageId: present(messageId) ? messageId : null,
-  };
-}
-
-/** A recorded state as the view may show it: never upgraded, unknown when unrecognised. */
-function receiptState(recorded: unknown): CommentReceiptStateView | null {
-  if (recorded === undefined || recorded === null) return null;
-  return typeof recorded === "string" && RECEIPT_STATES.has(recorded)
-    ? (recorded as CommentReceiptStateView)
-    : "unknown";
 }
 
 function addressedView(recipient: CommentDeliveryRecipient): CommentAddressedRecipientView {
@@ -813,6 +740,7 @@ function addressedView(recipient: CommentDeliveryRecipient): CommentAddressedRec
     recipient: recipientIdentity(recipient.recipient),
     label: recipient.label,
     deliveryState: receiptState(recipient.delivery_state),
+    ...(recipient.dispatch_key === undefined ? {} : { dispatchKey: recipient.dispatch_key }),
     message: recipient.message,
   };
 }
@@ -839,7 +767,8 @@ function replierView(replier: CommentReplier): CommentReplierView[] {
 function lastSentView(lastSent: CommentLastSent | null | undefined): CommentLastSentView | null {
   if (!lastSent?.recipient || typeof lastSent.sent_at !== "number") return null;
   const identity = recipientIdentity(lastSent.recipient);
-  if (!identity.projectId || !identity.kind || !identity.source || !identity.targetId) return null;
+  // A comment can go to an agent directly, outside every project.
+  if ((!identity.projectId && !isDirectRecipient(identity)) || !identity.kind || !identity.source || !identity.targetId) return null;
   return { ...identity, label: lastSent.label || identity.targetId, sentAt: lastSent.sent_at };
 }
 
@@ -850,19 +779,6 @@ function recipientView(recipient: CommentThreadRecipient): CommentRecipientView 
     ...recipientIdentity(recipient.recipient),
     removed: recipient.removed_at !== null && recipient.removed_at !== undefined,
   };
-}
-
-function recipientIdentity(identity: CommentRecipientIdentity | undefined): CommentRecipientInput {
-  return {
-    projectId: identity?.project_id ?? "",
-    kind: identity?.kind ?? "",
-    source: identity?.source ?? "",
-    targetId: identity?.target_id ?? "",
-  };
-}
-
-function recipientLabel(identity: CommentRecipientIdentity | undefined): string {
-  return identity?.target_id || identity?.kind || "recipient";
 }
 
 type ChangeListener = (change: CommentsChange) => void;
@@ -975,7 +891,6 @@ async function call<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Keep the backend's words; classify them so the UI can choose a state. */
 /** The decision-outcome recipient on the wire (C35): only this adapter names wire fields. */
 export function decisionOutcomeRecipientWire(recipient: {
   projectId: string; kind: string; source: string; targetId: string;
@@ -993,8 +908,51 @@ export function decisionOutcomeReceiptWire(
   return { status: result.status === "refused" ? "failed" : "unknown", detail: result.reason };
 }
 
+// The shared store's refusals by kind, in words for the person. Its own
+// messages name subjects and revisions. A kind that is not here says it itself.
+const BUSY: [CommentsPortErrorCode, string] = ["unavailable", "Nexus is busy. Try again in a moment."];
+const CHANGED: [CommentsPortErrorCode, string] = ["failed", "The discussion changed at the same moment. Try again."];
+const STORE_REFUSALS: Partial<Record<string, [CommentsPortErrorCode, string]>> = {
+  comment_membership_changed: ["membership_changed", "The recipients of this discussion changed. Try again."],
+  comment_link_changed: ["link_changed", "The project's link to this agent changed. Choose the agent again."],
+  stale_revision: CHANGED,
+  conflict: CHANGED,
+  constraint_violation: CHANGED,
+  ref_counter_conflict: CHANGED,
+  precondition_failed: CHANGED,
+  file_moved: ["file_moved", "This file was moved or replaced."],
+  selection_changed: ["selection_changed", "This file changed since you selected the text."],
+  plugin_required: ["unavailable", "Comments need the Lens plugin for Nexus. Install or enable it and check access. What you typed stays here."],
+  nexus_away: ["unavailable", "Comments need Nexus, which cannot be reached right now. What you typed stays here."],
+  nexus_too_old: ["unavailable", "Comments need a newer Nexus. Update Nexus, then try again. What you typed stays here."],
+  source_changed: ["unavailable", "The connection to Nexus changed. Check the discussion before you send again."],
+  wrong_boot: ["unavailable", "Nexus restarted. Try again."],
+  rate_limited: BUSY,
+  resource_exhausted: BUSY,
+  unauthorized: ["unavailable", "Nexus did not accept this device. Sign in again."],
+  forbidden: ["unavailable", "Nexus did not allow this here."],
+  invalid_response: ["failed", "Nexus sent an answer that Lens cannot read."],
+  internal_error: ["failed", "Nexus could not do this."],
+};
+
+const wireRecipients = (recipients: readonly CommentAddressInput[]) => recipients.map(({ recipient, label, agentId }) => ({
+  recipient: { project_id: recipient.projectId, kind: recipient.kind, source: recipient.source, target_id: recipient.targetId },
+  label, ...(agentId ? { agent_id: agentId } : {}),
+}));
+const sentView = ({ recipients }: CommentSendResult) => recipients.map(({ recipient, state, detail }) => ({
+  recipient: { projectId: recipient.project_id, kind: recipient.kind, source: recipient.source, targetId: recipient.target_id }, state, detail: detail ?? "" }));
+
+const wireSend = (send?: CommentSendView) => send?.recipients.length
+  ? { deliver: { recipients: wireRecipients(send.recipients), ...(send.voiceContext ? { voice_context: send.voiceContext } : {}) } } : {};
+
+/** Keep the backend's words; classify them so the UI can choose a state. */
 export function toPortError(error: unknown): CommentsPortError {
   if (error instanceof CommentsPortError) return error;
+  if (error instanceof LensStoreError) {
+    const [code, message] = STORE_REFUSALS[error.kind]
+      ?? [error.kind === "not_found" ? "not_found" : classify(error.message), error.message];
+    return new CommentsPortError(code, message);
+  }
   const raw =
     error instanceof Error && error.message
       ? error.message

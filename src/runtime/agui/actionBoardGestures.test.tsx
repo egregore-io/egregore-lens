@@ -289,10 +289,10 @@ describe("the task detail's writes carry the detail as displayed", () => {
     fireEvent.click(screen.getByRole("button",{name:"More fields"})); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab",{name:"More"}));
     fireEvent.click(screen.getByRole("button",{name:"Delete"}));
-    await screen.findByRole("button",{name:"Delete task and 1 comment thread"});
+    await screen.findByRole("button",{name:"Delete ticket and 1 comment thread"});
     const {updateActionBoardItem} = await import("@/ui/extensions/action-board/actionBoardStore");
     await act(async () => { await updateActionBoardItem("a1",{egregoreProjectId:"p2",project:"Project Two"}); });
-    const still = screen.queryByRole("button",{name:"Delete task and 1 comment thread"});
+    const still = screen.queryByRole("button",{name:"Delete ticket and 1 comment thread"});
     if(still) fireEvent.click(still);
     await flush();
     expect(del.mock.calls.map(([id,flags])=>[id,!!flags?.delete_threads])).toEqual([["a1",false]]);

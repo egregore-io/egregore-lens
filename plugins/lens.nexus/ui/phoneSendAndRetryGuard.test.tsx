@@ -467,89 +467,151 @@ describe("independent phone send and idempotent pre-retry delivery guard", () =>
     ui.dispose();
   });
 
-  it("checks backend PACT on 30s settle timeout (never short-circuiting on stale hook/completed) and retries when absent", async () => {
-    const cid = "lens:nexus:planner:hook-timeout-absent";
-    const promptClientIds: string[] = [];
+  it.each([
+    ["sends it under the same ID, and says it is on its way", { state: "queued" }, "saving", undefined],
+    ["says that nobody knows when Nexus had it before", { state: "completed" }, "unconfirmed", "It is not known whether this message arrived"],
+    ["says that nobody knows when no answer comes", null, "unconfirmed", "It is not known whether this message arrived"],
+    ["says that it was not sent when Nexus says so", { state: "failed" }, "failed", "Nexus did not send this message"],
+  ])("a retry of a message without a record in time %s", async (_name, answer, status, reason) => {
+    vi.useFakeTimers();
+    const cid = "lens:nexus:planner:no-record";
+    const prompts: Array<Record<string, unknown>> = [];
     let pactChecked = 0;
     const { ui } = await makeRuntime((verb, args) => {
       if (verb === "prompt") {
-        promptClientIds.push(String(args?.clientMessageId ?? ""));
-        return {
-          disposition: "acknowledged",
-          sessionId: "s_planner",
-          clientMessageId: args?.clientMessageId,
-          receipt: {
-            commandId: "cmd-retry-timeout",
-            clientMessageId: args?.clientMessageId,
-            sessionId: "s_planner",
-            state: "queued",
-            revision: 3,
-            seq: 3,
-          },
-        };
+        prompts.push(args ?? {});
+        return answer
+          ? { disposition: "acknowledged", sourceGeneration: "gen-phone-send", sessionId: "s_planner", clientMessageId: args?.clientMessageId, receipt: {
+            commandId: "cmd-1", clientMessageId: args?.clientMessageId, sessionId: "s_planner", revision: 3, seq: 3, ...answer } }
+          : { disposition: "ack_pending_uncertain", sessionId: "s_planner", clientMessageId: args?.clientMessageId };
       }
-      if (verb === "queue_snapshot") {
-        return {
-          commands: [
-            {
-              commandId: "cmd-hook-1",
-              clientMessageId: cid,
-              sessionId: "s_planner",
-              text: "dropped after hook",
-              state: "completed",
-            },
-          ],
-        };
-      }
-      if (verb === "observe_tail") {
-        return {
-          events: [],
-          deliveryEvents: [
-            {
-              kind: "hook_seen",
-              tier: "hook",
-              ts: 1_700_000_060_000,
-              clientMessageId: cid,
-              sessionId: "s_planner",
-              state: "sent",
-              confirmed: false,
-              confirmedBy: "hook",
-            },
-          ],
-        };
-      }
-      if (verb === "session_transcript") {
-        pactChecked += 1;
-        return { events: [] };
-      }
+      if (verb === "queue_snapshot") return { commands: [] };
+      if (verb === "observe_tail") return { events: [], deliveryEvents: [] };
+      if (verb === "session_transcript") { pactChecked += 1; return { events: [] }; }
       return {};
     });
+    try {
+      const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+      const row = () => ui.sessionOutgoing.project(laneKey, [], "Supervisor")[0];
+      ui.beginSessionOutgoing("planner", "no record", cid, AUTHORITY);
+      ui.sessionOutgoing.confirmTier(laneKey, cid, "hook");
+      vi.advanceTimersByTime(31_000);
+      expect(row()?.outgoingStatus).toBe("failed");
+      await ui.retrySessionOutgoing("planner", `outgoing:${cid}`, AUTHORITY);
+      expect(pactChecked).toBe(1);
+      expect(prompts.map((sent) => [sent.clientMessageId, sent.retry])).toEqual([[cid, true]]);
+      // A message on its way stands above the message box, not in the chat.
+      expect(row()?.outgoingStatus ?? "saving").toBe(status);
+      expect(row()?.outgoingReason).toBe(reason);
+      if (status !== "unconfirmed") return;
+      // Nobody may send it again while nobody knows.
+      expect(row()?.outgoingRetryable).toBeFalsy();
+      await expect(ui.retrySessionOutgoing("planner", `outgoing:${cid}`, AUTHORITY)).rejects.toThrow("can no longer be retried");
+      expect(prompts).toHaveLength(1);
+    } finally {
+      ui.dispose();
+      vi.useRealTimers();
+    }
+  });
 
-    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
-    ui.beginSessionOutgoing("planner", "dropped after hook", cid, AUTHORITY);
-    ui.sessionStream.apply({
-      session: "planner",
-      laneKey,
-      runtimeSessionId: "s_planner",
-      op: "command_receipt",
-      command: {
-        commandId: "cmd-hook-1",
-        clientMessageId: cid,
-        sessionId: "s_planner",
-        text: "dropped after hook",
-        state: "completed",
-        createdAt: 1_700_000_059_000,
-        correlationOwned: true,
-      },
+  it("sends one message when the check before a retry fails and the record of the first send comes late", async () => {
+    vi.useFakeTimers();
+    const cid = "lens:nexus:planner:late-record";
+    // Nexus keeps one command for each ID, however often it is sent.
+    const commands = new Set<string>();
+    const { ui } = await makeRuntime((verb, args) => {
+      if (verb === "prompt") {
+        const id = String(args?.clientMessageId);
+        const known = commands.has(id);
+        commands.add(id);
+        return { disposition: "acknowledged", sourceGeneration: "gen-phone-send", sessionId: "s_planner", clientMessageId: id, receipt: {
+          commandId: "cmd-1", clientMessageId: id, sessionId: "s_planner", revision: 3, seq: 3, state: known ? "completed" : "queued" } };
+      }
+      if (verb === "queue_snapshot" || verb === "observe_tail" || verb === "session_transcript") throw new Error("Nexus does not answer");
+      return {};
     });
-    ui.sessionOutgoing.confirmTier(laneKey, cid, "hook");
-    ui.sessionOutgoing.refuse(laneKey, cid, "Not recorded in agent context after 30s", true);
+    try {
+      const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+      const row = () => ui.sessionOutgoing.project(laneKey, [], "Supervisor")[0];
+      commands.add(cid);
+      ui.beginSessionOutgoing("planner", "late record", cid, AUTHORITY);
+      ui.sessionOutgoing.confirmTier(laneKey, cid, "hook");
+      vi.advanceTimersByTime(31_000);
+      expect(row()?.outgoingStatus).toBe("failed");
+      await ui.retrySessionOutgoing("planner", `outgoing:${cid}`, AUTHORITY);
+      expect([...commands]).toEqual([cid]);
+      expect(row()?.outgoingStatus).toBe("unconfirmed");
+      ui.sessionStream.apply({ session: "planner", laneKey, runtimeSessionId: "s_planner", op: "delivery_status", delivery: {
+        kind: "transcript_seen", tier: "transcript", ts: Date.now(), clientMessageId: cid, sessionId: "s_planner",
+        state: "sent", confirmed: true, confirmedBy: "transcript" } });
+      ui.sessionOutgoing.observe(ui.sessionStream);
+      expect(row()?.outgoingStatus).toBe("sent");
+      expect(row()?.outgoingRetryable).toBeFalsy();
+      expect([...commands]).toEqual([cid]);
+    } finally {
+      ui.dispose();
+      vi.useRealTimers();
+    }
+  });
 
+  it.each([
+    ["Lens itself refuses the retry", null],
+    ["Nexus refuses the retry before it takes it", (id: string) => ({ disposition: "rejected_before_submission", sessionId: "s_planner", clientMessageId: id, error: "Not now" })],
+  ])("keeps the ID of a message that may have arrived when %s", async (_name, refusal) => {
+    vi.useFakeTimers();
+    const cid = "lens:nexus:planner:refused-retry";
+    const sent: string[] = [];
+    const { ui } = await makeRuntime((verb, args) => {
+      if (verb === "prompt") {
+        const id = String(args?.clientMessageId);
+        sent.push(id);
+        if (refusal && sent.length === 1) return refusal(id);
+        return { disposition: "acknowledged", sourceGeneration: "gen-phone-send", sessionId: "s_planner", clientMessageId: id, receipt: {
+          commandId: "cmd-1", clientMessageId: id, sessionId: "s_planner", revision: 3, seq: 3, state: "completed" } };
+      }
+      if (verb === "queue_snapshot") return { commands: [] };
+      if (verb === "observe_tail") return { events: [], deliveryEvents: [] };
+      if (verb === "session_transcript") return { events: [] };
+      return {};
+    });
+    try {
+      const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+      const row = () => ui.sessionOutgoing.project(laneKey, [], "Supervisor")[0];
+      const retry = () => ui.retrySessionOutgoing("planner", `outgoing:${cid}`, AUTHORITY).catch(() => undefined);
+      ui.beginSessionOutgoing("planner", "refused retry", cid, AUTHORITY);
+      ui.sessionOutgoing.confirmTier(laneKey, cid, "hook");
+      vi.advanceTimersByTime(31_000);
+      if (!refusal) vi.spyOn(ui, "send").mockRejectedValueOnce(new Error("Local check failed"));
+      await retry();
+      expect(row()?.outgoingStatus).toBe("failed");
+      if (row()?.outgoingRetryable) await retry();
+      expect(new Set(sent)).toEqual(new Set([cid]));
+      ui.sessionStream.apply({ session: "planner", laneKey, runtimeSessionId: "s_planner", op: "delivery_status", delivery: {
+        kind: "transcript_seen", tier: "transcript", ts: Date.now(), clientMessageId: cid, sessionId: "s_planner",
+        state: "sent", confirmed: true, confirmedBy: "transcript" } });
+      ui.sessionOutgoing.observe(ui.sessionStream);
+      expect(row()?.outgoingRetryable).toBeFalsy();
+      expect(row()?.outgoingStatus).toBe("sent");
+    } finally {
+      ui.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends a message as a new one after a restart, also when it had been sent again under its own ID", async () => {
+    const cid = "lens:nexus:planner:restarted";
+    const { ui } = await makeRuntime(() => ({}));
+    const laneKey = ui.sessionLaneKey("planner", AUTHORITY);
+    ui.beginSessionOutgoing("planner", "restarted", cid, AUTHORITY);
+    const { rows } = ui.sessionOutgoing as unknown as { rows: Map<string, { row: object }> };
+    const { row } = rows.get(`outgoing:${cid}`)!;
+    Object.assign(row, { status: "failed", unrecorded: true, retryable: true, restartedFromSessionId: "s_before" });
+    const again = vi.spyOn(ui.sessionOutgoing, "retry").mockResolvedValue(undefined);
     await ui.retrySessionOutgoing("planner", `outgoing:${cid}`, AUTHORITY);
-
-    expect(pactChecked).toBe(1);
-    expect(promptClientIds).toHaveLength(1);
-    expect(promptClientIds[0]).not.toBe(cid);
+    const [lane, , next, send] = again.mock.calls[0]!;
+    expect(lane).toBe(laneKey);
+    expect(send).toBeUndefined();
+    expect(next?.(cid)).not.toBe(cid);
     ui.dispose();
   });
 

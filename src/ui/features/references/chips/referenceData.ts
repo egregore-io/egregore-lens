@@ -14,6 +14,17 @@
 // message streams must not start it again).
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
+import {
+  getDecisionByIdOrRef,
+  getTicketByIdOrRef,
+  isDecisionStale,
+  isTicketStale,
+  resetBoardEntityStoreForTests,
+  upsertDecisionEntity,
+  upsertTicketEntity,
+} from "@/stores/entities/boardEntityStore";
+import type { ActionDecision, PersistedActionItem } from "@/runtime/types/projects";
 
 export type ReferenceDataState<T> =
   | { status: "loading" }
@@ -213,7 +224,35 @@ export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>,
   touch(key);
   const priority: ReferenceLoadPriority = options.priority ?? (options.abortOnRelease ? "high" : "normal");
   let joined: Flight | null = null;
-  const existing = entries.get(key);
+  let existing = entries.get(key);
+  if (!existing) {
+    const alias = extractAliasFromRefKey(key);
+    if (alias) {
+      if (/^T-[1-9]\d*$/i.test(alias)) {
+        const held = getTicketByIdOrRef(alias);
+        if (held && !isTicketStale(held.id)) {
+          putEntry(
+            key,
+            { status: "ready", data: { kind: "task", task: held } },
+            options.ttlMs ?? DEFAULT_TTL_MS,
+            Boolean(options.abortOnRelease),
+          );
+          existing = entries.get(key);
+        }
+      } else if (/^D-[1-9]\d*$/i.test(alias)) {
+        const held = getDecisionByIdOrRef(alias);
+        if (held && !isDecisionStale(held.id)) {
+          putEntry(
+            key,
+            { status: "ready", data: { kind: "decision", decision: held } },
+            options.ttlMs ?? DEFAULT_TTL_MS,
+            Boolean(options.abortOnRelease),
+          );
+          existing = entries.get(key);
+        }
+      }
+    }
+  }
   const retryUnavailable = priority === "high" && existing?.state.status === "unavailable";
   if (!fresh(existing) || retryUnavailable) {
     let flight = flights.get(key);
@@ -254,7 +293,20 @@ export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>,
                   : state.status === "missing" && missingTtl !== undefined
                     ? Math.min(baseTtl, missingTtl)
                     : baseTtl;
-              putEntry(key, state, entryTtl, dropOnClose);
+              if (state.status === "ready" && state.data && typeof state.data === "object") {
+                const rec = state.data as { kind?: unknown; task?: unknown; decision?: unknown };
+                if (rec.kind === "task" && rec.task && typeof rec.task === "object") {
+                  const merged = upsertTicketEntity(rec.task as PersistedActionItem);
+                  putEntry(key, { status: "ready", data: { kind: "task", task: merged } }, entryTtl, dropOnClose);
+                } else if (rec.kind === "decision" && rec.decision && typeof rec.decision === "object") {
+                  const merged = upsertDecisionEntity(rec.decision as ActionDecision);
+                  putEntry(key, { status: "ready", data: { kind: "decision", decision: merged } }, entryTtl, dropOnClose);
+                } else {
+                  putEntry(key, state, entryTtl, dropOnClose);
+                }
+              } else {
+                putEntry(key, state, entryTtl, dropOnClose);
+              }
               // Its peek already closed: a large payload is not kept.
               if ((readers.get(key) ?? 0) === 0 && entries.get(key)?.dropOnClose) removeEntry(key);
             })
@@ -303,8 +355,26 @@ export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>,
   };
 }
 
+function extractAliasFromRefKey(key: string): string | null {
+  if (!key.startsWith("ref:")) return null;
+  const second = key.indexOf(":", 4);
+  if (second < 0) return null;
+  const alias = key.slice(second + 1).trim();
+  return alias || null;
+}
+
 /** What is known for `key` now (a stale answer is still shown while it is read again). */
 export function readReferenceData<T>(key: string): ReferenceDataState<T> | null {
+  const alias = extractAliasFromRefKey(key);
+  if (alias) {
+    if (/^T-[1-9]\d*$/i.test(alias)) {
+      const held = getTicketByIdOrRef(alias);
+      if (held) return { status: "ready", data: { kind: "task", task: held } as unknown as T };
+    } else if (/^D-[1-9]\d*$/i.test(alias)) {
+      const held = getDecisionByIdOrRef(alias);
+      if (held) return { status: "ready", data: { kind: "decision", decision: held } as unknown as T };
+    }
+  }
   return (entries.get(key)?.state as ReferenceDataState<T> | undefined) ?? null;
 }
 
@@ -315,6 +385,14 @@ export function isReferenceDataFresh(key: string): boolean {
 
 /** Re-read an exact alias after a write; a read started before the commit cannot settle over it. */
 export function refreshReferenceData<T>(key: string, confirmed?: T): void {
+  if (confirmed && typeof confirmed === "object") {
+    const rec = confirmed as { kind?: unknown; task?: unknown; decision?: unknown };
+    if (rec.kind === "task" && rec.task && typeof rec.task === "object") {
+      upsertTicketEntity(rec.task as PersistedActionItem);
+    } else if (rec.kind === "decision" && rec.decision && typeof rec.decision === "object") {
+      upsertDecisionEntity(rec.decision as ActionDecision);
+    }
+  }
   const flight = flights.get(key);
   if (flight) {
     flights.delete(key);
@@ -396,12 +474,69 @@ export function invalidateReferenceData(prefixes: readonly string[]): void {
 // Re-read or patch ticket and decision chips when their board changes.
 // Coalesce burst events within a single frame so rapid link/board updates never
 // trigger full-cache invalidation storms or abort unrelated lookups.
+type PendingItemPatch = {
+  ids: string[];
+  item: Record<string, unknown>;
+};
+
 type PendingStatusPatch = {
   ids: string[];
   status: string;
   title?: string;
   owner?: string | null;
 };
+
+function extractHydratedTaskItem(detail: Record<string, unknown>): Record<string, unknown> | null {
+  const raw = detail.item;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const item = raw as Record<string, unknown>;
+  if (!nonEmptyString(item.id) || !nonEmptyString(item.status)) return null;
+  return item;
+}
+
+function patchCachedTicketItem(key: string, hydratedItem: Record<string, unknown>): boolean {
+  const entry = entries.get(key);
+  const existingRecord =
+    entry?.state.status === "ready" && entry.state.data && typeof entry.state.data === "object"
+      ? (entry.state.data as { kind?: unknown; task?: unknown })
+      : null;
+  if (existingRecord && existingRecord.kind !== "task") return false;
+  const existingTask =
+    existingRecord &&
+    existingRecord.task &&
+    typeof existingRecord.task === "object"
+      ? (existingRecord.task as Record<string, unknown>)
+      : null;
+  const itemId = nonEmptyString(hydratedItem.id);
+  const itemRef = nonEmptyString(hydratedItem.ref);
+  const keyMatches =
+    (itemRef !== null && key.endsWith(`:${itemRef}`)) ||
+    (itemId !== null && key.endsWith(`:${itemId}`));
+  if (!existingTask && !keyMatches) return false;
+  // Abort any pre-change in-flight lookup so an older read cannot overwrite the
+  // pushed hydrated item snapshot.
+  const flight = flights.get(key);
+  if (flight) {
+    flights.delete(key);
+    flight.cancelled = true;
+    flight.controller.abort();
+    if (!flight.started) removeFromQueues(flight);
+  }
+  const nextTask: Record<string, unknown> = existingTask
+    ? { ...existingTask, ...hydratedItem }
+    : { ...hydratedItem };
+  const baseRecord =
+    entry?.state.status === "ready" && entry.state.data && typeof entry.state.data === "object"
+      ? (entry.state.data as Record<string, unknown>)
+      : {};
+  putEntry(
+    key,
+    { status: "ready", data: { ...baseRecord, kind: "task", task: nextTask } },
+    entry?.ttl ?? DEFAULT_TTL_MS,
+    entry?.dropOnClose ?? false,
+  );
+  return true;
+}
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
@@ -484,12 +619,14 @@ function listenForChanges() {
   let pendingFull = false;
   const pendingRefreshIds = new Set<string>();
   const pendingDeletedIds = new Set<string>();
+  const pendingItemPatches: PendingItemPatch[] = [];
   const pendingStatusPatches: PendingStatusPatch[] = [];
   const flush = () => {
     pendingRaf = 0;
     const full = pendingFull;
     const refreshIds = [...pendingRefreshIds];
     const deletedIds = new Set(pendingDeletedIds);
+    const itemPatches = pendingItemPatches.splice(0, pendingItemPatches.length);
     const statusPatches = pendingStatusPatches.splice(0, pendingStatusPatches.length);
     pendingFull = false;
     pendingRefreshIds.clear();
@@ -505,9 +642,26 @@ function listenForChanges() {
     const patchedKeys = new Set<string>();
     const keysToRefresh = new Set<string>();
 
-    // 1. Apply status transitions directly in place (0 RPCs, single-chip notify).
+    // 0. Apply full hydrated item payloads directly in place (0 RPCs, single-chip notify).
+    for (const patch of itemPatches) {
+      for (const key of allRefKeys) {
+        if (!patch.ids.some((id) => entryMatchesIdentifier(key, entries.get(key), id))) continue;
+        if (patch.ids.some((id) => deletedIds.has(id))) {
+          keysToRefresh.add(key);
+          continue;
+        }
+        if (patchCachedTicketItem(key, patch.item)) {
+          patchedKeys.add(key);
+        } else if (flights.has(key) || entries.has(key)) {
+          keysToRefresh.add(key);
+        }
+      }
+    }
+
+    // 1. Apply status-only transitions directly in place when no full item payload accompanied the event.
     for (const patch of statusPatches) {
       for (const key of allRefKeys) {
+        if (patchedKeys.has(key)) continue;
         if (!patch.ids.some((id) => entryMatchesIdentifier(key, entries.get(key), id))) continue;
         if (patch.ids.some((id) => deletedIds.has(id))) {
           keysToRefresh.add(key);
@@ -564,7 +718,7 @@ function listenForChanges() {
       event instanceof CustomEvent && event.detail && typeof event.detail === "object"
         ? (event.detail as Record<string, unknown>)
         : null;
-    if (!detail || detail.resync === true) {
+    if (!detail || missedEvents(detail)) {
       pendingFull = true;
       scheduleFlush();
       return;
@@ -602,6 +756,40 @@ function listenForChanges() {
         pendingRefreshIds.add(id);
       }
       scheduleFlush(true);
+      return;
+    }
+
+    const hydratedItem = extractHydratedTaskItem(detail);
+    if (hydratedItem) {
+      upsertTicketEntity(hydratedItem as unknown as PersistedActionItem);
+      const itemIds = [...ids];
+      for (const extra of [nonEmptyString(hydratedItem.id), nonEmptyString(hydratedItem.ref)]) {
+        if (extra && !itemIds.includes(extra)) itemIds.push(extra);
+      }
+      pendingItemPatches.push({ ids: itemIds, item: hydratedItem });
+      scheduleFlush();
+      return;
+    }
+
+    // Full decision payload carried on the lane: update entity store + matching reference entries in 0 RPCs.
+    if (
+      detail.decision &&
+      typeof detail.decision === "object" &&
+      !Array.isArray(detail.decision) &&
+      typeof (detail.decision as Record<string, unknown>).id === "string" &&
+      typeof (detail.decision as Record<string, unknown>).ref === "string"
+    ) {
+      const dec = detail.decision as ActionDecision;
+      upsertDecisionEntity(dec);
+      for (const key of [...entries.keys()]) {
+        if (!key.startsWith("ref:")) continue;
+        if (entryMatchesIdentifier(key, entries.get(key), dec.id) || entryMatchesIdentifier(key, entries.get(key), dec.ref)) {
+          const entry = entries.get(key);
+          if (entry) {
+            putEntry(key, { status: "ready", data: { kind: "decision", decision: dec } }, entry.ttl, entry.dropOnClose);
+          }
+        }
+      }
       return;
     }
 
@@ -724,6 +912,7 @@ export function resetReferenceDataForTests(): void {
   entries.clear();
   readers.clear();
   totalBytes = 0;
+  resetBoardEntityStoreForTests();
   for (const hook of resetHooks) hook();
   for (const key of keys) notify(key);
 }

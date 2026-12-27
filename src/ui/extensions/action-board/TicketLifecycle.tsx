@@ -8,21 +8,7 @@ import type { ActionItem } from "./actionBoardModel";
 import { readActionBoardItems, readActionBoardReadStatus, refreshActionBoardItems, subscribeActionBoardItems } from "./actionBoardStore";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { projectTodos } from "./todoOrder";
-
-function TodoControls({ item, busy, move }: {
-  item: ActionItem; busy: boolean; move(rows: ActionItem[], index: number, offset: -1 | 1): void;
-}) {
-  const rows = projectTodos(useSyncExternalStore(subscribeActionBoardItems, readActionBoardItems, readActionBoardItems),
-    item.egregoreProjectId);
-  const index = rows.findIndex(row => row.id === item.id);
-  if (index < 0 || rows.length < 2) return null;
-  return <span role="group" aria-label="To do order">
-    <Button type="button" size="sm" variant="ghost" disabled={busy || index === 0}
-      onClick={() => move(rows, index, -1)}>Earlier</Button>
-    <Button type="button" size="sm" variant="ghost" disabled={busy || index === rows.length - 1}
-      onClick={() => move(rows, index, 1)}>Later</Button>
-  </span>;
-}
+import { said } from "@/lib/boardWord";
 
 function startBlocker(item: ActionItem) {
   if (item.assignee.type !== "profile" || !item.assignee.id.trim()) return "Assign an agent before starting.";
@@ -33,15 +19,51 @@ function startBlocker(item: ActionItem) {
 
 type Switch = { conflict: BoardStartConflict; intent: BoardIntent };
 
-export function TicketLifecycle({ item }: { item: ActionItem }) {
+type Move = (rows: ActionItem[], index: number, offset: -1 | 1) => void;
+
+/** Where a ticket can go among its project's To do. Null when it stands alone there. */
+export function useTodoPlace(item: ActionItem, move: Move) {
+  const rows = projectTodos(useSyncExternalStore(subscribeActionBoardItems, readActionBoardItems, readActionBoardItems),
+    item.egregoreProjectId);
+  const index = rows.findIndex(row => row.id === item.id);
+  if (index < 0 || rows.length < 2) return null;
+  return {
+    earlier: index > 0 ? () => move(rows, index, -1) : null,
+    later: index < rows.length - 1 ? () => move(rows, index, 1) : null,
+  };
+}
+
+function TodoControls({ item, busy, move }: { item: ActionItem; busy: boolean; move: Move }) {
+  const place = useTodoPlace(item, move);
+  return place && <span role="group" aria-label="To do order">
+    <Button type="button" size="sm" variant="ghost" disabled={busy || !place.earlier}
+      onClick={() => place.earlier?.()}>Earlier</Button>
+    <Button type="button" size="sm" variant="ghost" disabled={busy || !place.later}
+      onClick={() => place.later?.()}>Later</Button>
+  </span>;
+}
+
+/**
+ * Starting, pausing and ordering one ticket. Null where none of it applies. Mount it again for
+ * another ticket only. A refusal is about the ticket as it was and goes when it changes; a question
+ * stands as long as the ticket's status, owner and project do.
+ */
+export function useTicketLifecycle(item: ActionItem) {
   const api = useLensRuntimeOptional()?.actionItems;
   const ownerDisplay = useTicketOwnerDisplay();
-  const [confirmation, confirm] = useState<Switch>();
-  const [error, setError] = useState<string>();
+  const [asked, ask] = useState<Switch & { standing: string }>();
+  const [refusal, setRefusal] = useState<{ text: string; updatedAt: number }>();
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
-  const hint = useId();
   const pause = item.status === "in_progress";
+  const standing = JSON.stringify([item.status, item.assignee.id, item.egregoreProjectId]);
+  const confirmation = asked?.standing === standing ? asked : undefined;
+  const confirm = (next?: Switch) => ask(next && { ...next, standing });
+  // What the ticket is now, for an answer that comes after it has changed.
+  const latest = useRef(item.updatedAt);
+  latest.current = item.updatedAt;
+  const error = refusal?.updatedAt === item.updatedAt ? refusal.text : undefined;
+  const setError = (text?: string) => setRefusal(text === undefined ? undefined : { text, updatedAt: latest.current });
   if (item.idea || !["todo", "paused", "in_progress"].includes(item.status)) return null;
   const lifecycle = pause ? api?.pauseBoardItem : api?.startBoardItem;
   // The backend treats an empty projectId as unrestricted. Never send it.
@@ -103,9 +125,9 @@ export function TicketLifecycle({ item }: { item: ActionItem }) {
             current.status !== item.status || (current.egregoreProjectId || "") !== scope ||
             current.assignee.id !== agentId || current.assignee.type !== item.assignee.type ||
             current.updatedAt !== item.updatedAt || (!pause && startBlocker(current))) {
-          throw new Error("This ticket changed. Refresh before trying again.");
+          throw new Error(said(item.egregoreProjectId, "This ticket changed. Refresh before trying again."));
         }
-        if (rows.some(row => row.parent_id === itemId)) throw new Error("The subtasks determine this ticket’s status.");
+        if (rows.some(row => row.parent_id === itemId)) throw new Error(said(item.egregoreProjectId, "The subtasks determine this ticket’s status."));
         return pause ? api!.pauseBoardItem!({ itemId }) :
           api!.startBoardItem!({ itemId, agentId, ...(parkCurrentItemId ? { parkCurrentItemId } : {}) });
       }, { shownScope: scope });
@@ -126,20 +148,35 @@ export function TicketLifecycle({ item }: { item: ActionItem }) {
     }
   }
 
+  return {
+    busy, error, agentName, blocked, move: reorder ? move : null,
+    word: pause ? "Pause" : item.status === "paused" ? "Resume" : "Start",
+    run: lifecycle ? () => void run(intent) : null,
+    /** The agent has other work in hand: which, and both answers. */
+    other: pending ? {
+      ref: pending.conflict.ref, title: pending.conflict.title,
+      switchTo: () => void run(pending.intent, pending.conflict.itemId),
+      leave: () => confirm(undefined),
+    } : null,
+  };
+}
+
+export function TicketLifecycle({ item }: { item: ActionItem }) {
+  const hint = useId();
+  const lifecycle = useTicketLifecycle(item);
+  if (!lifecycle) return null;
+  const { busy, error, agentName, blocked, move, word, run, other } = lifecycle;
   return <div className="ticket-lifecycle" aria-busy={busy}>
-    {pending ? <>
-      <span id={hint}>{agentName} is already in progress on {pending.conflict.ref} ({pending.conflict.title}).
-        Pause {pending.conflict.ref} and start this item?</span>
-      <Button type="button" size="sm" aria-describedby={hint}
-        onClick={() => void run(pending.intent, pending.conflict.itemId)}>Pause and start</Button>
-      <Button type="button" size="sm" variant="ghost" onClick={() => confirm(undefined)}>Cancel</Button>
+    {other ? <>
+      <span id={hint}>{agentName} is already in progress on {other.ref} ({other.title}).
+        Pause {other.ref} and start this item?</span>
+      <Button type="button" size="sm" aria-describedby={hint} onClick={other.switchTo}>Pause and start</Button>
+      <Button type="button" size="sm" variant="ghost" onClick={other.leave}>Cancel</Button>
     </> : <>
-      {reorder && <TodoControls item={item} busy={busy} move={move}/>}
-      {lifecycle && <Button type="button" size="sm" variant="outline" disabled={busy || !!blocked}
-        aria-describedby={blocked ? hint : undefined} onClick={() => void run(intent)}>
-        {pause ? "Pause" : item.status === "paused" ? "Resume" : "Start"}
-      </Button>}
-      {lifecycle && blocked && <small id={hint}>{blocked}</small>}
+      {move && <TodoControls item={item} busy={busy} move={move}/>}
+      {run && <Button type="button" size="sm" variant="outline" disabled={busy || !!blocked}
+        aria-describedby={blocked ? hint : undefined} onClick={run}>{word}</Button>}
+      {run && blocked && <small id={hint}>{blocked}</small>}
     </>}
     {error && <span role="alert">{error}</span>}
   </div>;

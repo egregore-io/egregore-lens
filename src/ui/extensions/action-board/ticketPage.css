@@ -195,19 +195,10 @@
 }
 .ticket-reattribute-form button:disabled {opacity:0.5;cursor:default;}
 @media (pointer:coarse) {
-  .ticket-lifecycle button,.ticket-unlink,.ticket-aside .ticket-build-link {min-height:var(--lens-size-header);}
+  .ticket-lifecycle button,.ticket-unlink {min-height:var(--lens-size-header);}
   .ticket-unlink {min-width:var(--lens-size-header);}
 }
 .ticket-aside > .ticket-add {order:5;}
-.ticket-aside .ticket-build-link {
-  max-width:100%;overflow-wrap:anywhere;text-align:start;
-  padding:var(--lens-space-1) var(--lens-space-2);margin-bottom:var(--lens-space-2);
-  border:var(--lens-border-width) solid var(--lens-border-subtle);border-radius:var(--lens-radius-sm);
-  background:var(--lens-bg-tertiary);color:var(--lens-text-secondary);
-  font:var(--lens-text-sm) var(--lens-font-mono);cursor:pointer;
-}
-.ticket-aside .ticket-build-link:empty {display:none;}
-.ticket-aside .ticket-build-link:is(:hover,:focus-visible) {color:var(--lens-text-primary);border-color:var(--lens-border-strong);}
 .ticket-aside :is(.ticket-docs,[data-section=documents]) {order:2;}
 .ticket-aside .ticket-decisions {order:1;}
 .ticket-aside .ticket-work {order:3;}

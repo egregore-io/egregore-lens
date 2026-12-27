@@ -69,21 +69,6 @@
   position: relative;
 }
 
-.browser-navigation-controls {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: var(--lens-space-1);
-}
-
-.browser-nav-button {
-  width: 24px;
-  min-width: 24px;
-  min-height: 24px;
-  height: 24px;
-  color: var(--lens-text-muted);
-}
-
 .browser-webview-stack {
   grid-area: 1 / 1;
   display: grid;
@@ -106,17 +91,6 @@
   grid-area: 1 / 1;
   min-width: 0;
   min-height: 0;
-}
-
-/* Covers the blank guest it explains. */
-.browser-load-failure {
-  background: var(--lens-bg-primary);
-}
-
-.browser-load-failure-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--lens-space-2, 8px);
 }
 
 .browser-webview[aria-hidden="true"],
@@ -349,7 +323,7 @@
   padding: clamp(14px, 4%, 30px);
   border-radius: var(--lens-radius-xl);
   border: 1px solid var(--lens-border-default);
-  background: linear-gradient(112deg, var(--lens-bg-hover), transparent 65%), var(--lens-bg-tertiary);
+  background: var(--lens-cover, linear-gradient(112deg, var(--lens-bg-hover), transparent 65%), var(--lens-bg-tertiary));
   color: var(--lens-text-muted);
   font-size: var(--lens-text-sm);
 }
@@ -415,4 +389,341 @@
   width: 34px;
   height: 34px;
   padding: 0;
+}
+
+/* The Browser in two sizes: the page has the pane, the bar lies over it when it
+   is wanted and stands above it when it stays. */
+.browser-pane {
+  display: block;
+  outline: 0;
+
+  & .list-pane-work { position: relative; }
+  & .browser-content { grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; background: var(--lens-surface-inset); }
+  &:has([data-pulled]) .browser-webview { pointer-events: none; }
+}
+.site-list { height: 100%; }
+.site-list-act {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-inline: auto -0.375rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  outline: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+
+  & svg { width: 0.875rem; height: 0.875rem; }
+  &:hover { background: var(--pane-pick); color: var(--lens-text-primary); }
+  &:focus-visible { box-shadow: var(--pane-ring); }
+}
+.site-list .list-row[data-asleep]:not(:hover, :has(:focus-visible)) { opacity: 0.55; }
+
+.site-mark {
+  --tone: calc(var(--site-tone, 0) * 1deg);
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: var(--lens-radius-sm);
+  background: oklch(from var(--lens-text-muted) 0.48 0.085 var(--tone));
+  color: oklch(from var(--lens-text-muted) 0.98 0.01 var(--tone));
+  font: 650 0.65625rem/1 var(--lens-font-ui);
+}
+
+/* One line. A port that has no room beside its host falls to a second, unseen one. */
+.site-host {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  height: 1.3em;
+  overflow: hidden;
+  line-height: 1.3;
+  white-space: nowrap;
+
+  /* From right to left only so that a long host loses its beginning. */
+  & > bdi:first-child { min-width: 0; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; }
+  & > i { font-style: normal; }
+}
+
+/* In the row with the tabs: the site, and the way to its address. */
+.browser-where {
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+  min-width: 0;
+  /* The tabs beside it keep a place too. */
+  max-width: clamp(4.75rem, var(--lens-header-side-width, 40rem) * 0.42, 14rem);
+  height: 1.625rem;
+  padding: 0 0.5rem 0 0.4375rem;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  outline: 0;
+  background: none;
+  color: var(--lens-text-muted);
+  font: inherit;
+  cursor: pointer;
+
+  & b { font-weight: 460; }
+  & small { display: flex; flex: none; color: var(--lens-text-faint); font-size: 0.75rem; }
+  & .site-mark { width: 1rem; height: 1rem; font-size: 0.59375rem; }
+  & svg { flex: none; width: 0.6875rem; height: 0.6875rem; transition: rotate 0.2s; }
+  &:is(:hover, [aria-expanded="true"]) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  &[aria-expanded="true"] svg { rotate: 180deg; }
+  &:focus-visible { box-shadow: 0 0 0 1.5px var(--lens-border-focus); }
+}
+
+.browser-bar {
+  position: relative;
+  z-index: 13;
+  display: flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--pane-bar);
+  padding-inline: calc(var(--pane-m) - 0.5625rem);
+  background: var(--lens-plate-top-light, none), var(--lens-bg-secondary);
+  color: var(--lens-text-muted);
+  font-size: 0.875rem;
+
+  & strong { padding-inline: 0.5625rem; color: var(--lens-text-primary); font-size: 0.9375rem; font-weight: 540; }
+}
+.browser-pane[data-bar="stays"] .browser-bar { border-block-end: var(--lens-border-width) solid var(--lens-border-subtle); }
+.browser-pane:not([data-bar="stays"]) .browser-bar {
+  position: absolute;
+  inset: 0 0 auto;
+  box-shadow: var(--lens-plate-lift);
+  transition: translate 0.24s var(--pane-ease), visibility 0s;
+}
+.browser-pane[data-bar="away"] .browser-bar {
+  visibility: hidden;
+  translate: 0 -102%;
+  box-shadow: none;
+  transition: translate 0.24s var(--pane-ease), visibility 0s 0.24s;
+}
+.browser-bar-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 2rem;
+  height: 2.125rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lens-radius-lg);
+  outline: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+
+  & svg { width: 1rem; height: 1rem; }
+  &:is(:hover, [aria-expanded="true"], [aria-pressed="true"]):not(:disabled) { background: var(--pane-pick); color: var(--lens-text-primary); }
+  &:focus-visible { box-shadow: var(--pane-ring); }
+  &:disabled { opacity: 0.32; cursor: default; }
+}
+
+/* A dark well, no outline, also while something is typed in it. */
+.browser-address-field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 2.25rem;
+  margin-inline: 0.1875rem;
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-surface-inset);
+  box-shadow: var(--pane-well);
+
+  & > input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0 0.75rem;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--lens-text-primary);
+    font: 0.84375rem var(--lens-font-mono);
+  }
+  & > .browser-bar-icon { min-width: 1.75rem; height: 1.75rem; margin-inline-end: 0.25rem; border-radius: var(--lens-radius-md); }
+  & > .browser-bar-icon svg { width: 0.9375rem; height: 0.9375rem; }
+}
+.browser-address-show {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.5625rem;
+  min-width: 0;
+  height: 100%;
+  padding: 0 0.25rem 0 0.625rem;
+  border: 0;
+  border-radius: inherit;
+  outline: 0;
+  background: none;
+  color: var(--lens-text-faint);
+  font: inherit;
+  text-align: start;
+  cursor: text;
+
+  & > .browser-address-who { display: flex; flex: 0 1 auto; align-items: center; gap: 0 0.5625rem; min-width: 0; }
+  & b { color: var(--lens-text-primary); font-weight: 520; }
+  & small { flex: none; font-size: 0.78125rem; }
+  & > .browser-address-title { flex: 1 1 0; min-width: 0; overflow: hidden; font-size: 0.8125rem; text-overflow: ellipsis; white-space: nowrap; }
+  &:focus-visible { box-shadow: var(--pane-ring); }
+}
+.list-pane[data-wide] .browser-address-field { margin-inline: 0.375rem; }
+/* With little room the warning stands below the address, not in its place. */
+.browser-pane:not([data-roomy]) .browser-address-who:has(small) {
+  flex-direction: column;
+  align-items: stretch;
+
+  & small { font-size: 0.6875rem; line-height: 1.2; }
+}
+.address-problem {
+  position: absolute;
+  z-index: 1;
+  inset: calc(100% + 0.375rem) auto auto 0;
+  padding: 0.375rem 0.75rem;
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-plate-top-light, none), var(--lens-surface-raised);
+  box-shadow: var(--lens-plate-lift);
+  color: var(--lens-danger);
+  font: 0.8125rem/1.4 var(--lens-font-ui);
+}
+
+/* The mark at the top of the page: the bar is there. */
+.browser-lip {
+  position: absolute;
+  z-index: 4;
+  inset: 0 0 auto;
+  display: grid;
+  place-items: start center;
+  height: 0.75rem;
+  cursor: pointer;
+
+  &::after {
+    content: "";
+    width: 2.875rem;
+    height: 0.25rem;
+    margin-block-start: 0.25rem;
+    border-radius: var(--lens-radius-full);
+    background: oklch(from var(--lens-text-muted) 0.62 0.012 h);
+    box-shadow: 0 0 0 1.5px oklch(from var(--lens-text-muted) 1 0 h / 0.66);
+    opacity: 0.75;
+    transition: width 0.15s, opacity 0.15s;
+  }
+  &:hover::after { width: 4.625rem; opacity: 1; }
+}
+.browser-pane:not([data-bar="away"]) .browser-lip { visibility: hidden; }
+
+/* How far a page is cannot be known: the line goes most of the way, then waits. */
+.browser-loading {
+  position: absolute;
+  z-index: 6;
+  inset: 0 0 auto;
+  height: 2.5px;
+  /* Seen on light and on dark pages. */
+  background: oklch(from var(--lens-accent) 0.58 0.17 262);
+  transform-origin: 0 0;
+  animation: browser-loading 6s cubic-bezier(0.1, 0.7, 0.2, 1) both;
+}
+.browser-address-field > .browser-loading { inset: auto 0.625rem 0; height: 2px; border-radius: var(--lens-radius-full); }
+.browser-pane:not([data-bar="away"]) .browser-content > .browser-loading { visibility: hidden; }
+@keyframes browser-loading { from { transform: scaleX(0); } to { transform: scaleX(0.86); } }
+
+/* As on a phone: the page is as narrow as one. */
+.browser-content[data-as-phone] .browser-webview {
+  align-self: center;
+  justify-self: center;
+  width: min(390px, 100% - 1.5rem);
+  height: calc(100% - 6rem);
+  margin-block-end: 3.75rem;
+  overflow: hidden;
+  border-radius: var(--lens-radius-xl);
+  box-shadow: 0 0 0 6px var(--lens-surface-raised), var(--lens-plate-lift);
+}
+
+.browser-pane .browser-webview-state { display: grid; background: var(--lens-bg-primary); }
+.browser-load-failure {
+  z-index: 1;
+  align-content: center;
+  justify-items: start;
+  overflow: auto;
+  padding: 1rem max(var(--pane-text, 1rem), 8%) 4rem;
+  color: var(--lens-text-muted);
+  font-size: 0.875rem;
+
+  & h2 { max-width: 100%; margin: 0 0 0.375rem; color: var(--lens-text-primary); font-size: 1.3125rem; font-weight: 570; overflow-wrap: anywhere; }
+  & p { max-width: 27.5rem; margin: 0 0 1.125rem; }
+  & small { margin-block-start: 1.125rem; color: var(--lens-text-faint); font-size: 0.75rem; }
+}
+.browser-load-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+
+  & > .lens-button { height: 2.125rem; padding-inline: 1rem; border-radius: var(--lens-radius-full); }
+  & > .lens-button:first-child { border-color: transparent; background: var(--lens-text-primary); color: var(--lens-bg-primary); }
+}
+
+/* A new page. */
+.browser-start-page {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 1.625rem var(--pane-m) 2.5rem;
+  overflow: auto;
+  scrollbar-width: none;
+  background: var(--lens-bg-primary);
+  color: var(--lens-text-muted);
+  font-size: 0.875rem;
+
+  & > * { max-width: 40rem; }
+  & h2 { margin: 0 0 0.875rem; color: var(--lens-text-primary); font-size: 1.4375rem; font-weight: 570; letter-spacing: -0.01em; }
+  & h3 { display: flex; align-items: center; justify-content: space-between; margin: 1.625rem 0 0.25rem; color: var(--lens-text-faint); font-size: 0.8125rem; font-weight: 450; }
+  & h3 button {
+    padding: 0.125rem 0.5rem;
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    outline: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+
+    &:hover { background: var(--pane-pick); color: var(--lens-text-primary); }
+    &:focus-visible { box-shadow: var(--pane-ring); }
+  }
+  & .list-row { margin-inline: -0.625rem; }
+  & .list-row-name { flex: 0 1 auto; }
+  & .site-when { margin-inline-start: auto; }
+}
+.list-pane[data-wide] .browser-start-page { padding: min(13vh, 6rem) var(--pane-text) 2.5rem; }
+.browser-start-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.6875rem;
+  height: 3rem;
+  padding-inline: 1rem;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-surface-inset);
+  box-shadow: var(--pane-well), 0 0 0 1px var(--lens-border-subtle);
+  color: var(--lens-text-faint);
+  cursor: text;
+
+  & > svg { flex: none; width: 1rem; height: 1rem; }
+  & > input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; color: var(--lens-text-primary); font: inherit; font-size: 0.96875rem; }
+  & > input::placeholder { color: var(--lens-text-faint); }
+}
+
+.browser-menu { min-width: 14.5rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  .browser-pane .browser-bar, .browser-lip::after, .browser-where svg { transition: none !important; }
+  .browser-loading { opacity: 0.6; animation: none; }
 }

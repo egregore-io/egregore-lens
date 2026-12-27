@@ -129,22 +129,22 @@ describe("agent peek card with chat in place", () => {
     document.documentElement.dataset.lensMobile = "1";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal("PointerEvent", MouseEvent);
-    const ctx = createAgentHarness({ name: "Bot@agent-box" });
-    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bot@agent-box" /></ReferenceScope>);
+    const ctx = createAgentHarness({ name: "Bot@other-computer" });
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bot@other-computer" /></ReferenceScope>);
     const tap = (target: Element) => {
       const point = { button: 0, clientX: 75, clientY: 317, detail: 1 };
       fireEvent.pointerDown(target, point);
       fireEvent.pointerUp(target, point);
       fireEvent.click(target, point);
     };
-    tap(agentChip("Bot@agent-box"));
+    tap(agentChip("Bot@other-computer"));
     // Synchronous shell, even before a cold chunk or network lookup resolves.
     expect(document.querySelector(selector)).toBeTruthy();
     expect(lastOverlay).toBeUndefined();
     expect(ctx.openRailSpy).not.toHaveBeenCalled();
     tap(document.querySelector(selector)!);
     expect(ctx.openRailSpy).toHaveBeenCalledExactlyOnceWith(
-      { target: "Bot@agent-box" }, expect.objectContaining({ label: "Bot@agent-box" }),
+      { target: "Bot@other-computer" }, expect.objectContaining({ label: "Bot@other-computer" }),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(lastOverlay).toBeUndefined();
@@ -153,9 +153,9 @@ describe("agent peek card with chat in place", () => {
     document.documentElement.dataset.lensMobile = "1";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal("PointerEvent", MouseEvent);
-    const ctx = createAgentHarness({ name: "Bot@agent-box" });
-    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bot@agent-box" /></ReferenceScope>);
-    const chip = agentChip("Bot@agent-box");
+    const ctx = createAgentHarness({ name: "Bot@other-computer" });
+    render(<ReferenceScope value={GATEWAY}><ReferenceText text="Ask @Bot@other-computer" /></ReferenceScope>);
+    const chip = agentChip("Bot@other-computer");
     expect(chip.getAttribute("data-peer-agent")).toBe("true");
     expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("Bot");
     expect(chip.getAttribute("data-peer-colour")).toBeTruthy();
@@ -170,7 +170,7 @@ describe("agent peek card with chat in place", () => {
       fireEvent.click(chip);
     }
     expect(ctx.openRailSpy).toHaveBeenCalledOnce();
-    expect(ctx.openRailSpy.mock.calls[0]?.[0]).toEqual({ target: "Bot@agent-box" });
+    expect(ctx.openRailSpy.mock.calls[0]?.[0]).toEqual({ target: "Bot@other-computer" });
     await waitMs(300);
     expect(screen.queryByRole("dialog")).toBeNull();
   });

@@ -1,5 +1,7 @@
+import { withoutLookedAt } from "@/lib/lookedAt";
 import { useContext, useEffect, useState } from "react";
 import { ChatFileSourceAgentContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import { AttachmentCard, attachmentCardChip, CARD_PICTURE_GONE } from "./AttachmentCard";
 import {
   attachmentGalleryImage,
   isGalleryAttachment,
@@ -84,8 +86,9 @@ export function parseNexusAttachmentRefs(
   return parseNexusAttachmentBlock(content)?.attachments ?? [];
 }
 
+/** What is drawn of a message: without its attachments, which are drawn beside it, and without what only the agent is told. */
 export function stripNexusAttachmentBlock(content: string): string {
-  return parseNexusAttachmentBlock(content)?.visibleContent ?? content;
+  return withoutLookedAt(parseNexusAttachmentBlock(content)?.visibleContent ?? content);
 }
 
 export function NexusAttachmentCards({
@@ -142,15 +145,14 @@ function NexusAttachmentCard({
     };
   }, [attachment.thumbPath, isImage]);
 
-  const chipLabel = formatAttachmentChip(attachment);
-
   return (
-    <a
-      aria-label={`Open attachment ${attachment.label}`}
-      className="lens-chat-attachment-card"
+    <AttachmentCard
+      label={attachment.label}
+      picture={src}
+      chip={attachmentCardChip(attachment)}
+      note={unavailable ? CARD_PICTURE_GONE : null}
       href={attachment.path}
-      onClick={(event) => {
-        event.preventDefault();
+      onOpen={(event) => {
         // an image opens the conversation's gallery; other files open in the editor.
         if (!isImage) {
           openChatFileInRail(attachment.path, { sourceAgent });
@@ -163,47 +165,10 @@ function NexusAttachmentCard({
           images.indexOf(attachment),
         );
       }}
-      title={attachment.label}
-    >
-      {src ? (
-        <img
-          alt={attachment.label}
-          className="lens-chat-user-media-thumb"
-          loading="lazy"
-          onError={() => {
-            setSrc(null);
-            if (isImage) setUnavailable(true);
-          }}
-          src={src}
-        />
-      ) : unavailable ? (
-        <span className="lens-chat-user-media-placeholder lens-chat-user-media-unavailable" role="status">
-          Image no longer available
-        </span>
-      ) : (
-        <span className="lens-chat-attachment-file-chip">{chipLabel}</span>
-      )}
-      <span className="lens-chat-attachment-label">{attachment.label}</span>
-    </a>
+      onPictureError={() => {
+        setSrc(null);
+        if (isImage) setUnavailable(true);
+      }}
+    />
   );
-}
-
-function formatAttachmentChip(attachment: NexusAttachmentRef): string {
-  const dot = attachment.label.lastIndexOf(".");
-  const ext =
-    dot > 0 && dot < attachment.label.length - 1
-      ? attachment.label.slice(dot + 1).toUpperCase()
-      : "";
-  const typeTag =
-    ext && ext.length <= 6
-      ? ext
-      : attachment.mimeType?.startsWith("audio/")
-        ? "AUDIO"
-        : attachment.mimeType === "application/pdf"
-          ? "PDF"
-          : "";
-  if (typeTag && attachment.sizeLabel) return `${typeTag} · ${attachment.sizeLabel}`;
-  if (attachment.sizeLabel) return attachment.sizeLabel;
-  if (typeTag && attachment.mimeType) return typeTag;
-  return "Attachment";
 }

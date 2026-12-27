@@ -236,7 +236,7 @@ def test_failure_after_activity_commit_recovers_on_replay(
 
 
 def test_unexpanded_shell_var_worktree_tokens_are_ignored() -> None:
-    cwd = "/home/operator/Projects/egregore-project/egregore-lens"
+    cwd = "/home/user/Projects/projects/egregore-lens"
 
     # Unresolved first path with trailing commit-ish ("main") must NOT treat "main" as path or fall back to cwd.
     parsed_with_base = board_attribution.parse_git_command(

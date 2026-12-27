@@ -35,3 +35,101 @@
   .lens-plugin-access-toolbar { align-items: flex-start; flex-direction: column; }
   .lens-plugin-operation { gap: var(--lens-space-3); }
 }
+
+@layer lens-features {
+  .lens-page-foot-line.lens-page-line { width: calc(100% + 1.5rem); margin-inline: -0.75rem; }
+  .lens-plugin-problem { margin-block-end: 1rem; }
+  .lens-plugin-asks {
+    margin-block-start: 1.375rem;
+    padding: 1.375rem 1.625rem 1.5rem;
+    border-radius: calc(var(--lens-radius-xl) * 1.8);
+    background: var(--lens-plate-top-light), color-mix(in srgb, var(--lens-surface-raised) 60%, var(--lens-bg-secondary));
+    box-shadow: var(--lens-top-edge, inset 0 1px var(--lens-border-strong)), inset 0 0 0 1px var(--lens-border-subtle);
+    & > p:first-child { display: flex; align-items: center; gap: 0.5625rem; font-size: var(--lens-text-xs); & > :is(svg, img, span:empty) { width: 1.0625rem; height: 1.0625rem; } }
+    & > h2 { margin-block-start: 0.4375rem; font: 560 1.4375rem/1.2 var(--lens-font-ui); letter-spacing: -0.022em; color: var(--lens-text-primary); }
+    & > h2 + p { max-width: 56ch; margin-block-start: 0.375rem; font-size: var(--lens-text-sm); }
+    & > .lens-row-actions { margin-block-start: 1.125rem; }
+  }
+  .lens-plugin-grid {
+    --columns: 3;
+    display: grid;
+    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+    overflow: hidden;
+    margin: 0.625rem 0 0;
+    padding: 0;
+    border-block-start: 1px solid var(--set-line);
+    list-style: none;
+    & > li {
+      display: flex;
+      flex-direction: column;
+      margin: 0 0 -1px -1px;
+      padding: 0 1.375rem 1.25rem;
+      border-inline-start: 1px solid var(--set-line);
+      border-block-end: 1px solid var(--set-line);
+    }
+  }
+  .lens-set .lens-plugin-cell {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    padding: 0 0 1rem;
+    border: 0;
+    border-radius: var(--lens-radius-xl);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    & > canvas { width: 100%; height: 8.625rem; margin: 1rem 0 0.625rem; opacity: 0.72; transition: opacity 0.2s; }
+    &:hover > canvas { opacity: 1; }
+    & > small { margin-block-start: 0.3125rem; font-size: var(--lens-text-xs); text-wrap: pretty; }
+  }
+  .lens-plugin-name { display: flex; align-items: center; gap: 0.625rem; color: var(--lens-text-primary); & > :is(svg, img, span:empty) { flex: none; width: 1.125rem; height: 1.125rem; } & b { font-weight: 540; font-size: var(--lens-text-lead); letter-spacing: -0.01em; } }
+  .lens-plugin-state { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 2.25rem; }
+  .lens-plugin-title { display: flex; align-items: center; gap: 1.125rem; min-height: 3.5rem; & p { margin-block-start: 0.25rem; } }
+  .lens-plugin-mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 3.5rem;
+    height: 3.5rem;
+    border-radius: 1.0625rem; /* lens-style-allow: the corner of a mark */
+    background: var(--lens-plate-top-light), var(--lens-surface-raised);
+    box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-strong));
+    color: var(--lens-text-primary);
+    & :is(svg, img, span) { width: 1.75rem; height: 1.75rem; }
+  }
+  .lens-plugin-lines {
+    max-width: 66ch;
+    margin: 0.25rem 0 0;
+    padding: 0;
+    list-style: none;
+    & > li { position: relative; padding: 0.3125rem 0 0.3125rem 1.25rem; font-size: var(--lens-text-sm); color: var(--lens-text-secondary); text-wrap: pretty; }
+    & > li::before { content: ""; position: absolute; left: 2px; top: 0.9375rem; width: 0.4375rem; height: 1.5px; background: var(--lens-text-faint); }
+  }
+  /* The outer edges of the grid stand in line with the text. */
+  @container lens-set-page (min-width: 56.01rem) {
+    .lens-plugin-grid > li:nth-child(3n + 1) { padding-inline-start: 0; }
+    .lens-plugin-grid > li:nth-child(3n) { padding-inline-end: 0; }
+  }
+  @container lens-set-page (max-width: 56rem) {
+    .lens-plugin-grid {
+      --columns: 2;
+      & > li:nth-child(odd) { padding-inline-start: 0; }
+      & > li:nth-child(even) { padding-inline-end: 0; }
+    }
+  }
+  @container lens-set-page (max-width: 35rem) {
+    .lens-plugin-asks { padding: 1.125rem 1.125rem 1.25rem; }
+    .lens-plugin-title { gap: 0.875rem; }
+    .lens-plugin-grid {
+      --columns: 1;
+      & > li:nth-child(n) { padding: 1rem 0; border-inline-start: 0; margin-inline-start: 0; }
+    }
+    .lens-set .lens-plugin-cell {
+      position: relative;
+      padding: 0 6.5rem 0.75rem 0;
+      & > canvas { position: absolute; top: -0.5rem; right: 0; width: 6rem; height: 4.5rem; margin: 0; }
+    }
+  }
+}

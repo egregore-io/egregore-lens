@@ -197,14 +197,14 @@ def test_activity_bypasses_cache_for_in_memory_and_open_transaction() -> None:
         conn.execute(
             "INSERT INTO action_items VALUES ('a1', 'p1', 'First', 1, '{\"label\":\"Analyst\"}', '{}', 100.0, NULL)"
         )
-        r1 = project_activity.query_project_activity(conn, project_id="p1", limit=5, include_facets=False)
-        assert [i.target_id for i in r1.items] == ["a1"]
+        first_query = project_activity.query_project_activity(conn, project_id="p1", limit=5, include_facets=False)
+        assert [i.target_id for i in first_query.items] == ["a1"]
 
         conn.execute(
             "INSERT INTO action_items VALUES ('a2', 'p1', 'Second', 2, '{\"label\":\"Builder\"}', '{}', 200.0, NULL)"
         )
-        r2 = project_activity.query_project_activity(conn, project_id="p1", limit=5, include_facets=False)
-        assert [i.target_id for i in r2.items] == ["a2", "a1"]
+        second_query = project_activity.query_project_activity(conn, project_id="p1", limit=5, include_facets=False)
+        assert [i.target_id for i in second_query.items] == ["a2", "a1"]
     finally:
         conn.close()
 

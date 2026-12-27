@@ -1,0 +1,99 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { answersOnce } from "./answerOnce";
+import type { NexusConversationRow } from "./chatContract";
+import { LiveTextPreviews } from "./liveTextPreview";
+import type { PluginContext } from "./plugin-api";
+import { NexusUi } from "./runtime";
+import { NexusSessionStreamStore } from "./sessionStreamStore";
+
+const authority = { agentId: "a_1", sessionId: "s_1" };
+const gateway = "http://127.0.0.1:4100";
+const ANSWER = `Here is the whole answer.\n\n${"It has many words. ".repeat(20)}\n\n- one\n- two`;
+const open: NexusUi[] = [];
+afterEach(() => open.splice(0).forEach((ui) => ui.dispose()));
+
+function record(revision: number, kind: string, data: object) {
+  const id = `nexus-hook:v1:${revision}`;
+  const binding = { gateway, ...authority };
+  return {
+    id, occurrenceId: id, messageId: null, role: "evidence", when: revision * 10, text: "Saved", tool: null,
+    evidence: {
+      binding, recordingId: "rec", nativeVersion: { fileIdentity: "file", branchId: "main", revision: 9 }, kind, label: "hook",
+      entry: { revision, ordinal: 0, branch_id: "main", record: { schema: "nexus.recording.hook.v1", kind: "nexus.recording.hook.v1", record_id: `h${revision}`,
+        payload: { version: 1, binding, event: { document: { kind, data } } } } },
+    },
+  };
+}
+async function drawn(ids: object, live: object[]) {
+  const answers: Record<string, unknown> = {
+    status: { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" },
+    members: { members: [{ name: "planner", ...authority, agent: "claude", presence: "online" }] }, threads: { threads: [] },
+  };
+  const ui = new NexusUi({
+    backend: { invoke: vi.fn(async (verb: string) => answers[verb] ?? {}) }, events: { on: () => () => {} },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn(),
+  } as unknown as PluginContext);
+  open.push(ui);
+  await ui.store.refresh();
+  const saved = [record(1, "user_input", { messageId: "u1", text: "Do it" }), record(2, "text", { ...ids, text: ANSWER }), record(3, "turn_end", { reason: "completed" })];
+  const rows = live.map((one, index) => ({ id: `live-${index}`, role: "agent", when: 20 + index, text: ANSWER, sourceSeq: 20 + index, ...one }));
+  ui.sessionStream.seed(ui.sessionLaneKey("planner", authority), [...saved, ...rows] as never, false, 0, {
+    canonicalRowIds: saved.map((row) => row.id), canonicalContent: saved as never, liveRowIds: rows.map((row) => row.id),
+    hasBefore: false, hasAfter: false, beforeCursor: null, headRootId: "file", headRevision: 3,
+  });
+  return ui.sessionConversationRows("planner", "me", authority).filter((row) => row.body.startsWith("Here is"));
+}
+
+const STATES: [string, object][] = [["finished", { settled: true, turnEnded: true }], ["still open", { settled: false }], ["half there", { settled: false, text: ANSWER.slice(0, 200) }], ["not said", {}]];
+const LIVE: [string, object][] = [["the same id", { messageId: "m1" }], ["another occurrence", { messageId: "m1", occurrenceId: "nexus-occurrence:v1:7" }],
+  ["a later block", { messageId: "m1#2" }], ["another id", { messageId: "m9" }], ["no id", {}]];
+
+describe.each([["with its id", { itemId: "m1" }], ["with an occurrence", { itemId: "m1", occurrenceId: "o1" }], ["without an id", {}]])("a saved answer %s", (_saved, ids) => {
+  it.each(LIVE.flatMap(([name, id]) => STATES.map(([state, more]) => [name, state, { ...id, ...more }] as const)))("is drawn once when it also comes live with %s, %s", async (_name, _state, live) => {
+    for (const twice of [[live], [live, { ...live, occurrenceId: "nexus-occurrence:v1:9" }]]) {
+      const rows = await drawn(ids, twice);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.body).toBe(ANSWER);
+    }
+  });
+});
+
+describe("what was really said twice", () => {
+  const row = (key: string, more: Partial<NexusConversationRow> = {}) =>
+    ({ key, author: "a", authorKind: "claude", sessionId: "s", mine: false, when: 1, body: ANSWER, rowSource: "pact", ...more }) as NexusConversationRow;
+  it("stays: in two turns, in the record, and short words", () => {
+    for (const rows of [[row("a"), row("q", { mine: true, body: "Again" }), row("b", { rowSource: "live" })], [row("a"), row("b")], [row("a", { body: "Done." }), row("b", { body: "Done.", rowSource: "live" })]]) {
+      expect(answersOnce(rows)).toBe(rows);
+    }
+  });
+});
+
+describe("words that grow", () => {
+  function chat() {
+    const stream = new NexusSessionStreamStore();
+    const previews = new LiveTextPreviews();
+    previews.subscribe("chat", () => {});
+    return {
+      send: (delta: string, offset: number) => previews.receive("chat", { id: "p", delta, offset }, stream),
+      answer: (text: string) => stream.applyBatch([{ op: "upsert", session: "chat", row: { id: "saved", role: "agent", text, when: 1 } }]),
+      read: () => previews.get("chat")?.text,
+    };
+  }
+  it("are not drawn when their answer is there already", () => {
+    const { send, answer, read } = chat();
+    answer(ANSWER);
+    send(ANSWER.slice(0, 40), 0);
+    expect(read()).toBeUndefined();
+    send(ANSWER.slice(40), 40);
+    expect(read()).toBeUndefined();
+  });
+  it("are drawn when only their beginning is like an older answer", () => {
+    const { send, answer, read } = chat();
+    answer("Here is the first answer.");
+    send("Here is the ", 0);
+    expect(read()).toBeUndefined();
+    send("second one.", 12);
+    expect(read()).toBe("Here is the second one.");
+  });
+});

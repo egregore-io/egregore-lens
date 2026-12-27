@@ -6,7 +6,9 @@
  * through `withoutSecrets`, sign-in links are never rendered with their query,
  * and proxy passwords are masked.
  */
+import { humanErrorMessage } from "@/lib/humanErrors";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID, createElectronTerminalProvider } from "@/ui/terminal/provider/electronTerminalProvider";
+import { localShellsAvailable } from "@/ui/terminal/localShell";
 import type { TerminalConnection, TerminalProvider } from "@/ui/terminal/provider/terminalProviderRegistry";
 import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBinding";
 import { isRemoteMember } from "./model";
@@ -19,8 +21,9 @@ export const LOGIN_POLL_MS = 2_000;
 /** What a sign-in needs from its host: links, terminals and the backend. */
 export type SignInHost = Readonly<{
   backend: NexusUi["ctx"]["backend"];
+  /** The Nexus Lens is connected to now, and its run; null while that is not known. */
+  source(): string | null;
   agentsForHarness?(harness: string): { id: string; name: string }[];
-  openUrl(url: string): void;
   /** Opens a terminal tab that runs `argv`; false when this Lens cannot. */
   openTerminal(loginId: string, argv: readonly string[], title: string): boolean;
 }>;
@@ -30,6 +33,12 @@ export function signInHostFromUi(ui: NexusUi): SignInHost | null {
   if (!ctx?.backend) return null;
   return {
     backend: ctx.backend,
+    source() {
+      const status = ui.store?.getSnapshot()?.status;
+      if (!status || ui.store.replacingPublishedAuthority) return null;
+      const gen = status.sourceGeneration ?? ui.bridgeLive?.daemonBootId?.() ?? null;
+      return JSON.stringify([status.gatewayUrl, gen]);
+    },
     agentsForHarness(harness) {
       const agents = new Map<string, string>();
       for (const member of ui.store?.getSnapshot()?.members ?? []) {
@@ -38,19 +47,13 @@ export function signInHostFromUi(ui: NexusUi): SignInHost | null {
       }
       return Array.from(agents, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
     },
-    openUrl: openExternalUrl,
     openTerminal(loginId, argv, title) {
-      if (!ctx.terminal || !safeSignInArgv(argv)) return false;
+      // The tab runs in the person's own shell. Without one the window shows the command to copy.
+      if (!ctx.terminal || !localShellsAvailable() || !safeSignInArgv(argv)) return false;
       ctx.terminal.open(signInTerminalBinding(loginId, argv, title), { title, placement: "tab" });
       return true;
     },
   };
-}
-
-export function openExternalUrl(url: string): void {
-  if (!/^https?:\/\//i.test(url)) return;
-  if (window.lensElectron?.openExternal) void window.lensElectron.openExternal(url).catch(() => {});
-  else window.open(url, "_blank", "noopener,noreferrer");
 }
 
 export function isTerminalLoginState(state: LoginState | undefined): boolean {
@@ -189,4 +192,12 @@ export function createSignInTerminalProvider(local: TerminalProvider = createEle
       };
     },
   };
+}
+
+/** What to say when Nexus refuses an account request. Its own words when they
+ *  tell the person something, never a bare exit code or a method name. */
+export function accountErrorText(error: unknown, fallback: string): string {
+  const text = withoutSecrets(humanErrorMessage(error, fallback));
+  if (/unsupported accountsV\d+ method/i.test(text)) return "This version of Nexus can't do this from Lens. Update Nexus and try again.";
+  return /^plugin error: exit status/i.test(text) ? fallback : text;
 }

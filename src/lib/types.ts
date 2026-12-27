@@ -47,11 +47,15 @@ export interface ToolCallChip {
   name: string;
   params: Record<string, unknown>;
   // Observation ending without an authoritative result is not success.
-  status: "running" | "done" | "error" | "unknown";
+  status: "running" | "done" | "error" | "unknown" | "stopped";
   result?: unknown;
   /** True when rendered from paint-only local cache; full args/result load on demand. */
   detailsOmitted?: boolean;
+  /** What the step did, for one that says more in words than by its command, which is then not shown. */
+  words?: { title: string; text: string };
   error?: string;
+  /** The request as it came, where it could not be read as parameters. */
+  rawArgs?: string;
   durationMs?: number | null;
   timestamp: number;
   // Placement hint for rendering the tool row inline with the turn that
@@ -154,6 +158,10 @@ export interface ToolCallGroup {
   id: string;
   kind: "tool_call_group";
   calls: ToolCallChip[];
+  /** The program said that a turn ended with one of these calls. */
+  turnEnded?: boolean;
+  /** Something from outside that is not drawn came just before. */
+  startsTurn?: boolean;
 }
 
 export type ChatStreamRow =

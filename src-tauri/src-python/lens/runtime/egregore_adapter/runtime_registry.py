@@ -33,6 +33,11 @@ def agent_for(session_id: str | None) -> "LensAgent | None":
     return _AGENTS.get(_key(session_id))
 
 
+def live_agents() -> list[tuple[str | None, "LensAgent"]]:
+    """Every cached agent with its session id; the draft lane has none."""
+    return [(None if key == _DRAFT_KEY else key, agent) for key, agent in list(_AGENTS.items())]
+
+
 def bind_agent(session_id: str | None, agent: "LensAgent") -> None:
     _AGENTS[_key(session_id)] = agent
 

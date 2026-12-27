@@ -9,7 +9,7 @@
   font-variant-numeric: tabular-nums;
 }
 .nx-tools-trigger[aria-expanded="true"] {
-  background: var(--lens-surface-raised);
+  background: var(--lens-surface-current, var(--lens-surface-raised));
   color: var(--lens-text-primary);
 }
 .lens-dock-menu.nx-tools-menu {

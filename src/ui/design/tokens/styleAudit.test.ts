@@ -43,7 +43,7 @@ const loadGateRunner = async (): Promise<GateRunModule> =>
   (await import(pathToFileURL(path.join(repoRoot, "scripts/run-ui-gates.mjs")).href)) as GateRunModule;
 
 function makeTempRepo(files: Record<string, string>): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "lens-t1720-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "lens-style-audit-"));
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(dir, rel);
     mkdirSync(path.dirname(full), { recursive: true });
@@ -240,12 +240,13 @@ describe("extended Lens style audit & independent gate runner", () => {
     ]);
   });
 
-  it("audits the real repo across src and all four plugin UI roots with separated reporting", async () => {
+  it("audits the real repo across src and every plugin UI root with separated reporting", async () => {
     const { runStyleAudit } = await loadStyleAudit();
     const result = runStyleAudit(repoRoot);
     expect(result.auditedRoots).toEqual(
       expect.arrayContaining([
         "src",
+        "plugins/lens.activity/ui",
         "plugins/lens.ext.build-queue/ui",
         "plugins/lens.nexus/ui",
         "plugins/lens.slides/ui",

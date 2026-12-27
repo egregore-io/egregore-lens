@@ -1,7 +1,7 @@
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { fileURLToPath } = require("node:url");
-const { createTerminalPtyHost, TerminalAccessError } = require("./terminalPtyHost.cjs");
+const { createTerminalPtyHost, localShellsSupported, TerminalAccessError } = require("./terminalPtyHost.cjs");
 
 /**
  * The `lens:terminal-*` IPC (L1).
@@ -176,6 +176,7 @@ function createTerminalIpc(options) {
       return captured ? () => admittedWitness(captured.sender) === captured.witness : null;
     },
     install(ipcMain) {
+      ipcMain.on("lens:terminal-local-shells", (event) => { event.returnValue = localShellsSupported(); });
       for (const channel of TERMINAL_CHANNELS) ipcMain.handle(channel, terminals.handlers[channel]);
     },
     attachCount: terminals.attachCount,

@@ -21,7 +21,7 @@
   .lens-board-ideas-door svg { inline-size: 12px; block-size: 12px; }
   .lens-board-ideas-door b { font: 600 var(--lens-text-micro) var(--lens-font-mono); color: var(--lens-text-muted); }
   .lens-board-ideas-door:hover { border-color: var(--lens-border-default); color: var(--lens-text-primary); }
-  .lens-board-ideas-door[aria-pressed="true"] { border-color: var(--lens-border-strong); background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  .lens-board-ideas-door[aria-pressed="true"] { border-color: var(--lens-border-strong); background: var(--lens-surface-current, var(--lens-bg-active)); color: var(--lens-text-primary); }
 
   /* ---------- Ideas ---------- */
   .lens-board-ideas {
@@ -86,13 +86,13 @@
   .lens-board-idea-kind svg { inline-size: 13px; block-size: 13px; }
   .lens-board-idea-kind em { margin-inline-start: auto; font-style: normal; color: var(--lens-text-muted); }
   .lens-board-idea-kind:hover { background: var(--lens-bg-hover); }
-  .lens-board-idea-kind[aria-checked="true"] { background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  .lens-board-idea-kind[aria-checked="true"] { background: var(--lens-surface-current, var(--lens-bg-active)); color: var(--lens-text-primary); }
   .lens-board-idea-cols { display: flex; flex-wrap: wrap; gap: var(--lens-space-1); padding: 0 var(--lens-space-1); }
   .lens-board-idea-col {
     block-size: 24px; padding: 0 var(--lens-space-2); border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-pill);
     background: transparent; color: var(--lens-text-secondary); font-size: var(--lens-text-xs); cursor: pointer;
   }
-  .lens-board-idea-col[aria-checked="true"] { border-color: var(--lens-border-strong); background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  .lens-board-idea-col[aria-checked="true"] { border-color: var(--lens-border-strong); background: var(--lens-surface-current, var(--lens-bg-active)); color: var(--lens-text-primary); }
   .lens-board-idea-promote-foot { display: flex; justify-content: flex-end; gap: var(--lens-space-1); padding-block-start: var(--lens-space-1); }
   .lens-board-ideas-empty {
     display: flex; flex-direction: column; align-items: center; gap: var(--lens-space-1); padding: var(--lens-space-6);

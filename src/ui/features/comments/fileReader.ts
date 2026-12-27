@@ -9,11 +9,12 @@ export {
   codeLineFocus,
   codeLineRefusal,
   codeLineThreads,
+  movedPlacement,
   syncedCodeLineFocus,
   type CodeLineThread,
 } from "./codeLineComments";
 export { FileCommentMarks, type FileCommentMarksProps } from "./FileCommentMarks";
-export { FileCommentPanel, FileNotesRail, type FileCommentPanelProps } from "./FileCommentPanel";
+export { FileCommentPanel, FileNotesRail, placeGone, type FileCommentPanelProps } from "./FileCommentPanel";
 export { FileOwnerChip, FileOwnerMenuContent, type FileOwnerChipProps, type FileOwnerMenuContentProps } from "./FileOwnerChip";
 export { FileOwnershipBar, type FileOwnershipBarProps } from "./FileOwnershipBar";
 export {
@@ -37,13 +38,20 @@ export {
   type FileCommentSendResult,
   type UnsentFileComment,
 } from "./sendFileComments";
+export { EarlierFileComments } from "./EarlierFileComments";
+export { useResolvedFold } from "./ResolvedFold";
 export { canSend } from "./sendComment";
+export { WaitingElsewhere } from "./FileCommentsColumn";
+export { useWaitingElsewhere } from "./useWaitingElsewhere";
+export { CommentPanelStateProvider } from "./commentPanelState";
+export { placeScope, useUnfinishedComments, type UnfinishedComment } from "./unfinishedComments";
 export { useFileComments, type FileCommentMark, type FileCommentsState } from "./useFileComments";
 export {
   detachedListItem,
   BLOCK_KIND_ATTRIBUTE,
   SOURCE_END_ATTRIBUTE,
   SOURCE_START_ATTRIBUTE,
+  wholeFilePlace,
   type FileCommentFocus,
   type SourceBlock,
 } from "./fileComments";

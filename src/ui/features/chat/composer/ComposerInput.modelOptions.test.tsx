@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { logInteraction } from "@/lib/interactionLog";
 import { toast } from "@/stores/toasts";
@@ -11,7 +11,7 @@ import { NexusSessionModelState } from "../../../../../plugins/lens.nexus/ui/ses
 import { NativeModelSwitchOutcomeError } from "../../../../../plugins/lens.nexus/ui/runtime";
 import type { NativeChoice } from "../../../../../plugins/lens.nexus/ui/acpModelCatalog";
 import { ChatContractProvider } from "../chatContractContext";
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInBar as ComposerInput, describeDesigns } from "@/testing/composerDesigns";
 import { PhoneTitleSlot } from "@/ui/workbench/frame/phoneTitleSlot";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 
@@ -85,8 +85,49 @@ const levels = (select = vi.fn()): ChatModelOptions => ({
   ],
 });
 
-describe("composer model options column", () => {
+describeDesigns("composer model options column", (design) => {
   afterEach(cleanup);
+
+  it("dismisses a model warning on retry, send, close and timeout, without auto-retrying", async () => {
+    const retrySelection = vi.fn().mockResolvedValue(undefined);
+    const dismissSelectionError = vi.fn();
+    const warning = (selectionErrorId: number) => ({ presentation: {
+      title: "Configured GPT-5.5.", readOnly: false, selectionError: "Still on GPT-5.5.",
+      selectionErrorId, retrySelection, dismissSelectionError,
+    } });
+    const view = composer(warning(1));
+    expect(retrySelection).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retrySelection).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.rerenderProfile(warning(2));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss model notice" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.rerenderProfile(warning(3));
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Hello" } });
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      view.rerenderProfile(warning(4));
+      act(() => { vi.advanceTimersByTime(7000); });
+      view.rerenderProfile(warning(4));
+      expect(screen.getByRole("alert")).toBeTruthy();
+      act(() => { vi.advanceTimersByTime(1100); });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(dismissSelectionError).toHaveBeenCalledTimes(4);
+      const changed = { presentation: { ...warning(4).presentation, selectionErrorStatus: "unchanged" } };
+      view.rerenderProfile(changed);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss model notice" }));
+      view.rerenderProfile(changed);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(retrySelection).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps the phone identity in the header and moves live controls into its Agent sheet", async () => {
     document.documentElement.dataset.lensMobile = "true";
@@ -227,7 +268,7 @@ describe("composer model options column", () => {
     openMenu();
     const panel = await screen.findByTestId("composer-model-options");
     // "Reasoning" reads as Effort; the mode reads as Permissions.
-    expect(panel.textContent).toContain("Effort");
+    expect(panel.textContent).toContain(design === "framed" ? "Thinking" : "Effort");
     const slider = screen.getByRole("slider", { name: "Effort" }) as HTMLInputElement;
     expect(slider.value).toBe("1");
     expect(slider.getAttribute("aria-valuetext")).toBe("Medium");
@@ -237,7 +278,8 @@ describe("composer model options column", () => {
     expect(screen.queryByRole("menuitemradio", { name: "Medium" })).toBeNull();
     fireEvent.change(slider, { target: { value: "2" } });
     await waitFor(() => expect(select).toHaveBeenCalledWith("high"));
-    expect(screen.getByRole("menuitem", { name: "Permissions: Ask first" })).toBeTruthy();
+    if (design === "framed") expect(screen.getByRole("menuitemradio", { name: /^Ask first/ }).getAttribute("aria-checked")).toBe("true");
+    else expect(screen.getByRole("menuitem", { name: "Permissions: Ask first" })).toBeTruthy();
   });
 
   it("splits plan out of the mode into its own switch", async () => {
@@ -259,7 +301,7 @@ describe("composer model options column", () => {
     expect(screen.getByTestId("composer-plan-bar").textContent).toContain("Plan mode");
     // The chip stays model and effort only: plan is a composer state.
     expect(screen.getByRole("button", { name: /GPT-5.5/ }).textContent).not.toContain("Plan");
-    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    fireEvent.click(screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }));
     await waitFor(() => expect(select).toHaveBeenCalledWith("default"));
   });
 
@@ -279,7 +321,7 @@ describe("composer model options column", () => {
       },
     });
     expect(screen.getByTestId("composer-plan-bar").textContent).toContain("Plan mode");
-    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    fireEvent.click(screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }));
     expect(select).not.toHaveBeenCalled();
     await screen.findByTestId("composer-model-options");
     expect(screen.getByRole("menuitemcheckbox", { name: "Plan mode" }).getAttribute("aria-disabled")).toBe("true");
@@ -305,7 +347,7 @@ describe("composer model options column", () => {
       { modelOptions: { controls: [{ id: "mode", label: "Mode", bindingKey: "rt-one", current: "plan", select, choices: choicesWithAccept }] } },
       { sessionId: "s_two" },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    fireEvent.click(screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }));
     expect(select).not.toHaveBeenCalled();
     await screen.findByTestId("composer-model-options");
   });
@@ -336,7 +378,7 @@ describe("composer model options column", () => {
       },
       identity,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    fireEvent.click(screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }));
     expect(selectA).not.toHaveBeenCalled();
     expect(selectB).not.toHaveBeenCalled();
     await screen.findByTestId("composer-model-options");
@@ -352,7 +394,7 @@ describe("composer model options column", () => {
       { modelOptions: { controls: [{ id: "mode", label: "Mode", current: "plan", select: selectNoBind, choices: modeChoices }] } },
       identity,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    fireEvent.click(screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }));
     expect(selectNoBind).not.toHaveBeenCalled();
     await screen.findByTestId("composer-model-options");
   });
@@ -411,7 +453,7 @@ describe("composer model options column", () => {
     const configure1 = vi.fn(async () => {});
     const view1 = composer(projectWire(store1, makePayload(1, "auto", "inc-a"), configure1), identity);
     view1.rerenderProfile(projectWire(store1, makePayload(2, "plan", "inc-a"), configure1), identity);
-    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    fireEvent.click(screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }));
     await waitFor(() => expect(configure1).toHaveBeenCalledWith(expect.objectContaining({ configId: "mode" }), "auto"));
     cleanup();
 
@@ -421,7 +463,7 @@ describe("composer model options column", () => {
     const configureB = vi.fn(async () => {});
     const view2 = composer(projectWire(store2, makePayload(1, "auto", "inc-a"), configureA), identity);
     view2.rerenderProfile(projectWire(store2, makePayload(2, "plan", "inc-b"), configureB), identity);
-    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    fireEvent.click(screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }));
     expect(configureA).not.toHaveBeenCalled();
     expect(configureB).not.toHaveBeenCalled();
     await screen.findByTestId("composer-model-options");
@@ -432,7 +474,7 @@ describe("composer model options column", () => {
     const configureNoWitness = vi.fn(async () => {});
     const view3 = composer(projectWire(store3, makePayload(1, "auto"), configureNoWitness), identity);
     view3.rerenderProfile(projectWire(store3, makePayload(2, "plan"), configureNoWitness), identity);
-    fireEvent.click(screen.getByRole("button", { name: "Exit" }));
+    fireEvent.click(screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }));
     expect(configureNoWitness).not.toHaveBeenCalled();
     await screen.findByTestId("composer-model-options");
   });
@@ -454,7 +496,7 @@ describe("composer model options column", () => {
         controls: [{ id: "mode", label: "Mode", bindingKey: "rt-a", current: "plan", select, choices: modeChoices }],
       },
     });
-    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    const exitBtn = screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" });
     exitBtn.focus();
     fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
     fireEvent.click(exitBtn);
@@ -492,13 +534,15 @@ describe("composer model options column", () => {
         controls: [{ id: "mode", label: "Mode", bindingKey: "rt-a", current: "plan", select, choices: modeChoices }],
       },
     });
-    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    const exitBtn = screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" });
     exitBtn.focus();
     fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
     fireEvent.click(exitBtn);
 
     await screen.findByTestId("composer-model-options");
-    const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    // The framed menu lists the permissions themselves; the first one takes the focus.
+    const permTrigger = design === "framed" ? await screen.findByRole("menuitemradio", { name: "Auto" })
+      : await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
     await waitFor(() => expect(document.activeElement).toBe(permTrigger));
 
     // Also when search is focused with no model rows, ArrowDown hands focus to enabled option controls.
@@ -508,7 +552,7 @@ describe("composer model options column", () => {
     expect(document.activeElement).toBe(permTrigger);
 
     // Complete keyboard-only path into Permissions submenu -> Manual.
-    fireEvent.keyDown(permTrigger, { key: "Enter", repeat: false });
+    if (design === "today") fireEvent.keyDown(permTrigger, { key: "Enter", repeat: false });
     const manualItem = await screen.findByRole("menuitemradio", { name: "Ask first" });
     fireEvent.keyDown(manualItem, { key: "Enter", repeat: false });
     fireEvent.click(manualItem);
@@ -549,14 +593,16 @@ describe("composer model options column", () => {
         ],
       },
     });
-    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    const exitBtn = screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" });
     exitBtn.focus();
     fireEvent.keyDown(exitBtn, { key: "Enter", repeat: false });
     fireEvent.click(exitBtn);
 
     await screen.findByTestId("composer-model-options");
-    const planOwnerTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
-    const speedTrigger = screen.getByRole("menuitem", { name: "Permissions: Fast" });
+    const planOwnerTrigger = design === "framed" ? await screen.findByRole("menuitemradio", { name: "Auto" })
+      : await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    const speedTrigger = design === "framed" ? screen.getByRole("menuitemradio", { name: "Fast" })
+      : screen.getByRole("menuitem", { name: "Permissions: Fast" });
     await waitFor(() => expect(document.activeElement).toBe(planOwnerTrigger));
     expect(document.activeElement).not.toBe(speedTrigger);
   });
@@ -582,11 +628,13 @@ describe("composer model options column", () => {
     });
     openMenu();
     const panel = await screen.findByTestId("composer-model-options");
-    const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
+    const permTrigger = design === "framed" ? await screen.findByRole("menuitemradio", { name: "Auto" })
+      : await screen.findByRole("menuitem", { name: "Permissions: Choose…" });
     expect(permTrigger.getAttribute("aria-disabled")).toBe("true");
     expect(panel.textContent).toContain("No other permission modes are available.");
     fireEvent.click(permTrigger);
-    expect(screen.queryByRole("menuitemradio", { name: "Auto" })).toBeNull();
+    expect(select).not.toHaveBeenCalled();
+    if (design === "today") expect(screen.queryByRole("menuitemradio", { name: "Auto" })).toBeNull();
   });
 
   it("disables PlanModeBar Exit with reason and does not open picker onto Low effort when no non-plan alternative is eligible", () => {
@@ -622,7 +670,7 @@ describe("composer model options column", () => {
     });
     const bar = screen.getByTestId("composer-plan-bar");
     expect(bar.textContent).toContain("No other permission modes are available.");
-    const exitBtn = screen.getByRole("button", { name: "Exit" }) as HTMLButtonElement;
+    const exitBtn = screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" }) as HTMLButtonElement;
     expect(exitBtn.disabled).toBe(true);
     expect(exitBtn.getAttribute("title")).toBe("No other permission modes are available.");
 
@@ -692,7 +740,7 @@ describe("composer model options column", () => {
     view.rerenderProfile({
       modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], current: "plan", select: selectA }] },
     });
-    const exitBtn = screen.getByRole("button", { name: "Exit" });
+    const exitBtn = screen.getByRole("button", { name: design === "framed" ? "Leave" : "Exit" });
     fireEvent.pointerDown(exitBtn);
     view.rerenderProfile({
       modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], current: "plan", select: selectB }] },
@@ -721,8 +769,7 @@ describe("composer model options column", () => {
       modelOptions: { ...options, controls: [options.controls[0], { ...options.controls[1], choices: modeChoices, select: selectA }] },
     });
     openMenu();
-    const permTrigger = await screen.findByRole("menuitem", { name: "Permissions: Ask first" });
-    fireEvent.click(permTrigger);
+    if (design === "today") fireEvent.click(await screen.findByRole("menuitem", { name: "Permissions: Ask first" }));
     const acceptA = await screen.findByRole("menuitemradio", { name: "Accept edits" });
     fireEvent.pointerDown(acceptA);
     view.rerenderProfile({
@@ -985,7 +1032,7 @@ describe("composer model options column", () => {
         expect(screen.queryByTestId("composer-model-note")).toBeNull();
         expect(toast).not.toHaveBeenCalled();
       };
-      expectQuietChip("Opus");
+      expectQuietChip("Changing to Opus");
       expect(project().activeModel?.provider).toBe("sonnet");
       expect(screen.queryByRole("button", { name: /Opus/ })).toBeNull();
 
@@ -1086,7 +1133,7 @@ describe("composer model options column", () => {
   });
 });
 
-describe("read-only model with writable options", () => {
+describeDesigns("read-only model with writable options", () => {
   afterEach(cleanup);
 
   it("opens the picker for writable effort while keeping the model list locked", async () => {
@@ -1144,7 +1191,7 @@ describe("read-only model with writable options", () => {
   });
 });
 
-describe("slash command list", () => {
+describeDesigns("slash command list", () => {
   afterEach(cleanup);
 
   it("moves an open list with a position-only floating pane drag", async () => {
@@ -1200,7 +1247,7 @@ describe("slash command list", () => {
   });
 });
 
-describe("model marks", () => {
+describeDesigns("model marks", () => {
   it("reads the maker off the model id including Fable and falls back to harness brand", async () => {
     const { modelMarkKey } = await import("./modelMark");
     expect(modelMarkKey("gemini-4-neon", "gemini-4-neon")).toBe("gemini");

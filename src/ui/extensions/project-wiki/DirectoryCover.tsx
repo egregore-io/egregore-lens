@@ -1,8 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { DirectoryAuthor } from "./DirectoryAuthor";
-import { collectionTones, directoryRow } from "./directoryModel";
+import { directoryRow, sectionTone } from "./directoryModel";
 import type { PageFrontmatter } from "./pageFormat/types";
+import { NerveDecoArt } from "./NerveDecoArt";
 import { SectionArt } from "./SectionArt";
 import { ArrowUpRight, Ticket } from "lucide-react";
 import "./Directory.css";
@@ -16,7 +18,8 @@ export function DirectoryCover({ doc, section, frontmatter, onOpenTicket, links,
   frontmatter: PageFrontmatter;
   onOpenTicket: (alias: string) => void;
 }) {
-  const hue = collectionTones[section] ?? collectionTones.documents;
+  const deco = useThemeScopeProps()["data-pc-design"] === "deco";
+  const hue = sectionTone(section);
   // Older readers send the source without its index header. The current
   // file still carries its byline, calendar date and related ticket.
   const header = { ...doc.header };
@@ -26,8 +29,8 @@ export function DirectoryCover({ doc, section, frontmatter, onOpenTicket, links,
   }
   const { title, author, ticket, displayDate } = directoryRow({ ...doc, header }, section);
   return (
-    <div className="nerve-directory nd-cover" style={{ "--hue": hue } as CSSProperties}>
-      <SectionArt section={section} />
+    <div className={`nerve-directory nd-cover${deco ? " is-deco" : ""}`} data-section={section} style={{ "--hue": hue } as CSSProperties}>
+      {deco ? <NerveDecoArt section={section} className="nd-deco-cover-art" /> : <SectionArt section={section} />}
       <div className="nd-kicker">
         {doc.status && <span className="nr-status" data-status={doc.status.toLowerCase()}>{doc.status}</span>}
         {ticket && !doc.related?.includes(ticket) && (/^T-\d+$/.test(ticket)

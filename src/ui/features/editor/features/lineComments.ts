@@ -398,6 +398,16 @@ function chosenDecorations(state: EditorState): DecorationSet {
   return Decoration.set(marks);
 }
 
+const commentedLine = Decoration.line({ class: "cm-lens-commented-line" });
+
+function commentedLines(state: EditorState): DecorationSet {
+  const lines = new Set<number>();
+  for (const { start, end, state: open } of lineThreadsNow(state)) {
+    for (let line = start; open === "open" && line <= end; line += 1) lines.add(line);
+  }
+  return Decoration.set([...lines].sort((a, b) => a - b).map((line) => commentedLine.range(state.doc.line(line).from)));
+}
+
 function chosenGutter(state: EditorState): RangeSet<GutterMarker> {
   const range = chosenLines(state);
   if (!range) return RangeSet.empty;
@@ -504,11 +514,13 @@ function startTouchRange(view: EditorView, line: number, down: PointerEvent) {
   return true; // prevent the compatibility mousedown from toggling the choice
 }
 
-function startDrag(view: EditorView, anchor: number) {
+/** `onPress`: the button came up again on the line it went down on, and nothing broke it off. */
+function startDrag(view: EditorView, anchor: number, onPress?: () => void) {
   const drag = view.plugin(dragPlugin);
   drag?.stop?.();
   const doc = view.dom.ownerDocument;
   const win = doc.defaultView;
+  let moved = false;
   const follow = (move: MouseEvent) => {
     // The button came up outside the window: the drag is over.
     if (move.buttons === 0) {
@@ -518,20 +530,25 @@ function startDrag(view: EditorView, anchor: number) {
     const head = lineOf(view, view.lineBlockAtHeight(move.clientY - view.documentTop));
     const latest = view.state.field(choiceField, false);
     const headNow = latest ? view.state.doc.lineAt(latest.head).number : null;
+    if (head !== anchor) moved = true;
     if (head !== headNow) view.dispatch({ effects: setLineChoice.of({ anchor, head }) });
+  };
+  const release = () => {
+    stop();
+    if (!moved) onPress?.();
   };
   const cancel = (key: KeyboardEvent) => {
     if (key.key === "Escape") stop();
   };
   const stop = () => {
     doc.removeEventListener("mousemove", follow);
-    doc.removeEventListener("mouseup", stop);
+    doc.removeEventListener("mouseup", release);
     doc.removeEventListener("keydown", cancel);
     win?.removeEventListener("blur", stop);
     if (drag && drag.stop === stop) drag.stop = null;
   };
   doc.addEventListener("mousemove", follow);
-  doc.addEventListener("mouseup", stop);
+  doc.addEventListener("mouseup", release);
   doc.addEventListener("keydown", cancel);
   win?.addEventListener("blur", stop);
   if (drag) drag.stop = stop;
@@ -661,6 +678,7 @@ ACTIVE = [
   // The code is a tab stop while comments are on, read-only too.
   EditorView.contentAttributes.of({ tabindex: "0" }),
   EditorView.decorations.compute([choiceField], chosenDecorations),
+  EditorView.decorations.compute([threadsField], commentedLines),
   gutterLineClass.compute([choiceField], chosenGutter),
   dragPlugin,
   // Merged into the core's line numbers (CodeMirror combines every
@@ -686,7 +704,12 @@ ACTIVE = [
         }
         const choice = chooseLines(currentChoice, line, mouse.shiftKey);
         view.dispatch({ effects: setLineChoice.of(choice) });
-        startDrag(view, choice.anchor);
+        startDrag(view, choice.anchor, mouse.shiftKey ? undefined : () => {
+          // One press comments on that line. Where a comment starts already, the control offers both.
+          if (lineCommentsAvailable(view) && !lineCommentsBlocked(view.state) && !threadsByLine(view.state).has(line)) {
+            startComment(view.state, { start: line, end: line }, null);
+          }
+        });
         return true;
       },
     },

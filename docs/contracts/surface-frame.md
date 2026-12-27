@@ -24,7 +24,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 
 - The left rail is not a container and has no frame (it opens surfaces;
   its band order stays under L6).
-- Work area (T-910, T-1460): each desktop pane seats its tab strip in
+- Work area: each desktop pane seats its tab strip in
   the frame row when the strip is visible. Tabs replace the title and mark.
   Tab items appear once. The leading control, details card, surface tools
   and window menu remain available. Double-click the selected tab to expand
@@ -35,9 +35,33 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
   pane (no pair, not expanded) has its row seated at the end of the strip,
   without its identity (the tab names it): the pane's items, then the
   corner capsule. Mock-ups keeps its toolbar below the strip to preserve tab navigation.
-  When two rail panes
-  are paired in a split, each draws its own row; an expanded rail pane
-  draws its own row too, so Restore is on it.
+  When two rail panes are paired in a split, each draws its own row.
+- **A large side pane has one row**: the strip, with the pane's row at its end
+  and the size button in sight. This holds for every rail pane, also one of a
+  pair and one that declares nothing. The tabs stand at the left edge. Mock-ups
+  brings its whole toolbar and name along; it folds by its own thresholds, so
+  the size button never leaves the row. Only without a strip (the rail is
+  closed, the narrow form) does a large side pane draw a row of its own, and
+  the strip is not drawn above it: the row stands on the top line. In every width
+  "Hide side panel" ends the large size and puts the pane away, and "Show side
+  panel" brings the same pane back small. The size button keeps the keyboard
+  wherever its row goes.
+- **Choosing another tab while a pane is large** shows that tab, large too: in
+  the rail any tab of the strip, in main any tab of the same pane
+  (`focusSurface`). Opening something new, closing the large tab and moving a
+  tab away end it as before.
+- **A large pane of the centre has one row too**: its own, on the top line, with
+  its tabs left and the size button right. It covers the rail, so the strip is
+  not drawn and the title bar offers "Show side panel". The way back is the size
+  button or that one, which ends the large size and shows the rail. Whatever
+  else opens or chooses a rail pane (a link, an agent, a shortcut) ends it as
+  well (`uncoverSide` in the layout reducer).
+- **Escape** gives a large side pane its small size back, through the Escape
+  coordinator, after dialogs, floating panes and a rail that a narrow window
+  opened over the panes, and before a takeover. It does
+  nothing for main, on a phone, from a terminal or a dialog, or when something
+  used the key. A surface that uses Escape calls `preventDefault` before the
+  event reaches the window.
 - v23 rail pair: Split right / Split down in the right rail pair the pane
   with another open tab of its stack (the next, else the previous) instead
   of opening a copy; with no other tab the second pane is the New pane
@@ -45,6 +69,12 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
   showing tab beside it) and × (back to the tab strip; it is not closed).
   The rail widens while the pair sits side by side.
 - A surface never draws expand, split, pop out, dock or close.
+- Files on a computer declares `growsInPlace` and no items: its file, its tools and its menu are
+  one bar in its own body ([editor-plane.md](./editor-plane.md)), so the frame
+  shows only the general header. On a phone it declares its items as before.
+- Browser on a computer declares `growsInPlace` and one item, the host of the site in
+  front, which brings its bar ([browser-content-tab.md](./browser-content-tab.md)).
+  With the bar pinned, or on a new page, there is no item.
 
 ## Invariants
 
@@ -74,6 +104,11 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    capsule order is the same everywhere: Split right, Expand, Pop out, ⋯,
    Close; an action that cannot apply here is left out of the capsule.
 
+   Builds do not split panes (`paneSplittingEnabled`, on in the dev server or
+   with `LENS_PANE_SPLITTING=1`). Split right, Split down, Dock left and their
+   keys are not offered then, and whatever asks for a second pane gets a tab in
+   the pane that is there. Only the terminals keep a pane at the bottom of main.
+
    A row that cannot apply stays in the menu, greyed, with the reason in
    place of the key ("main lane stays open", "one ticket per rail", "no
    link for this surface"); its row icon is not drawn.
@@ -94,21 +129,21 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    Pop out makes the floating pane active and focuses its frame. Escape
    or Ctrl+W there returns the pane and focuses its frame in the origin.
 
-   **T-1806 (Operator 2026-12-09: Pop out means a real OS window).** In the
+   ** (Operator 2026-12-09: Pop out means a real OS window).** In the
    desktop app, Pop out (the capsule, ⋯ › Pop out, the tab's right-click
    menu, Ctrl+K Ctrl+F) and dragging a tab out of the window move the tab,
    with its state (draft, queue, scroll, surface state, unsaved file edits
    as kept drafts), to a new OS window; "Move to … window" moves it to
    another open window. Each OS window has its own layout, saved under its
    own key and mirrored in Lens main, and restored on the next start. A
-   pop-out's title-bar ×, Esc (when nothing in the window takes it) and the
-   OS close all return its tabs to the main window. The in-window float
+   pop-out's title-bar × and the OS close return its tabs to the main window;
+   Esc never closes it. The in-window float
    above stays only where native windows are not available (the browser
    build, the phone layout). The ticket's own Pop out stays its modal
    pop-up; the main chat lane (Workspace), the Brief and takeovers never
    leave their window.
 
-   **T-888.** On desktop, Float in an agent row’s context menu uses
+   **.** On desktop, Float in an agent row’s context menu uses
    `nav.openSurface` with `floating: true` and the exact conversation binding.
    The host admits this placement on chat surfaces only. It focuses a
    matching float first, detaches a matching tile with its return position
@@ -126,6 +161,28 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    header. Reduced motion keeps the states and drops the animation. Touch
    devices always show the capsule open, and a popped-out surface always
    shows its Close button.
+   **A pane made for two sizes** declares `growsInPlace: true`
+   (`SurfaceHeaderDeclaration`). It is opt-in for the small size; every other
+   pane keeps the rules above and the plain Expand, and changes size without
+   the motion. For such a pane:
+   - The frame draws its own Expand (Restore while large) in the row at rest,
+     beside the folded capsule and at every fold level. It is still the
+     frame's action, never the surface's.
+   - Alone in the right rail it grows out of its place over the whole centre,
+     right to left, and shrinks back the same way. Its right edge stands
+     still. Only the width of the one mounted element changes, so text, edit
+     mode, cursor and scroll stay, and it lays itself out for every width on
+     the way. Pressed again on the way, it turns round where it is. The centre
+     keeps its width and is covered. Reduced motion changes size at once.
+     While it moves, `--side-motion-end` on the centre is the width it will
+     have, so a part with no room there can give way first.
+   - The tab strip moves with it.
+   - Its border has a visible grip in both sizes. Pulled over 84 percent of
+     the centre the pane takes all of it. Pulled back from the large size it
+     keeps the width it was let go at. A double click changes the size and
+     goes back to the last width.
+   - In main, on a phone and in the narrow form it expands like any other
+     pane; in a rail pair it changes size without the motion.
 5. **Items always shown, muted.** A surface's own items are never hidden
    at rest.
 6. **Folding by the row's own width**, not the window's: ≤520 the crumb
@@ -160,8 +217,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    Double-clicking the title expands; double-clicking a rail tab keeps it
    open.
 
-## Agent session tools (T-1534)
-
+## Agent session tools
 The desktop Nexus session contributes a tools trigger to its frame row.
 It opens the editable panel beneath the trigger. Pinning keeps it open during
 outside interaction. Collapse, order and hidden tools persist independently
@@ -201,7 +257,7 @@ useSurfaceHeader({
 
 ## Relation to H0 and C36
 
-- H0's main title seat now lives in each work-area pane's row (T-910).
+- H0's main title seat now lives in each work-area pane's row.
   When the surface declares no identity the shell's row extras
   (`TileRowExtrasContext`: explicit `HeaderControls`, else the C36
   descriptor, else the generated chip; app pages get their page controls)
@@ -221,9 +277,9 @@ useSurfaceHeader({
 | --- | --- | --- | --- |
 | Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, held, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
-| File viewer (`FileViewer.tsx`) | path crumb, file name (in the Files rail: the pane's own "Files"; the path and owner move to the hover strip, T-1019) | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the switch stays in the file pane, with accessible labels at narrow widths |
+| File viewer (`FileViewer.tsx`) | path crumb, file name (in the Files rail: the pane's own "Files"; the path and owner move to the hover strip, ) | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the switch stays in the file pane, with accessible labels at narrow widths |
 
-**T-1271 / T-1690 — Files owns the editor.** The desktop project and
+** / Files owns the editor.** The desktop project and
 working-folder tree is a transient drawer inside Files. All files toggles it
 and Up reveals the current file. Escape, the backdrop, choosing a document,
 and the drawer close button dismiss it. Opening or closing it must never
@@ -315,7 +371,13 @@ that window. Their ephemeral structural layout is not a visible rail. The
 window supplies the chat presentation preference without changing the pane's
 session binding, instance state or main-window persisted layout.
 
-T-454 lookup-failure correction: host rail availability is explicit. Detached
+ lookup-failure correction: host rail availability is explicit. Detached
 panes do not offer a right-rail reference action for their structural layout.
 A failed ticket lookup stays in a visible shared dialog with Retry; it does
 not close the overlay into an invisible rail. Retry refreshes the alias cache.
+
+## Focus
+
+A pane, large, small or floating, and the root of what it shows take the focus
+by a press or a command, never with Tab (`tabIndex={-1}`). They draw no focus
+ring. Buttons, fields, links and rows inside keep theirs.

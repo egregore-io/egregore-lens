@@ -28,7 +28,7 @@ import { readHookRequest, type LaneHookRequest } from "./hookRequestTypes";
 import { buildPermissionControl, permissionRuleConfirmation } from "./permissionControls";
 import { createWaitingRequestSource } from "./waitingRequests";
 import { AgentContextMenuContent, resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
-import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
+import { ContextMenu, ContextMenuTrigger } from "@lens/plugin";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { AgentsGrid } from "./components/AgentsGrid";
 import { makeConversation } from "./components/Conversation";
@@ -175,9 +175,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
     expect(remoteNodeOf(LOCAL_SAME_IDS)).toBeNull();
     expect(memberShortName(REMOTE_ONLINE)).toBe("checker");
     expect(isUnreachablePresence(REMOTE_UNREACHABLE.presence)).toBe(true);
-    expect(agentActivityLine(REMOTE_UNREACHABLE)).toBe(
-      "Unreachable — link to studio is offline",
-    );
+    expect(agentActivityLine(REMOTE_UNREACHABLE)).toBe("studio can't be reached");
 
     const ordered = filterAndSortMembers(
       [REMOTE_ONLINE, LOCAL_WARDEN, REMOTE_UNREACHABLE, LOCAL_SAME_IDS],
@@ -226,7 +224,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
     const validCode = encodeInvite({
       v: 1,
       node: "supervisor-desktop",
-      url: "http://100.64.0.10:8795",
+      url: "http://192.0.2.10:8795",
       token: "nxinv_1234567890abcdef",
       mode: "talk",
       expiresAt: 2000,
@@ -362,7 +360,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
     );
     expect(openAgentBrief).not.toHaveBeenCalled();
 
-    // Local agents continue opening their session lane + brief unchanged.
+    // Local agents open their session lane without requesting a Brief.
     openConversation.mockClear();
     const fakeLocalOpenUi = {
       memberForAgent: () => LOCAL_SAME_IDS,
@@ -381,10 +379,7 @@ describe("remote agent model, rail ordering, and invite preview", () => {
       { agentId: "a_shared", sessionId: "s_shared" },
       { moveToRegion: true },
     );
-    expect(openAgentBrief).toHaveBeenCalledWith("checker", {
-      agentId: "a_shared",
-      sessionId: "s_shared",
-    });
+    expect(openAgentBrief).not.toHaveBeenCalled();
 
     // Remote lanes never call saved-recording session_transcript during pagination
     const readSessionHistory = vi.fn();
@@ -481,7 +476,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
           links: [
             {
               node: "laptop",
-              url: "http://100.64.0.2:8795",
+              url: "http://192.0.2.2:8795",
               direction: "outbound",
               mode: "owner",
               ownerName: "Supervisor",
@@ -615,7 +610,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
     const validInvite = encodeInvite({
       v: 1,
       node: "studio",
-      url: "http://100.64.0.20:8795",
+      url: "http://192.0.2.20:8795",
       token: "nxinv_1234567890abcdef",
       mode: "owner",
       owner: "Supervisor",
@@ -1395,6 +1390,122 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         });
       });
       expect(screen.queryByText("leaked replacement history during inflight")).toBeNull();
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("shows only the opened agent's saved messages after another agent takes its name", async () => {
+    const replacement = { ...REMOTE_ONLINE, agentId: "a_replacement", sessionId: "s_replacement" };
+    const roster = [{ ...REMOTE_ONLINE }];
+    let body = "from the opened agent";
+    const h = makeLivePluginHarness({
+      members: roster,
+      dmHistory: async () => ({
+        entries: [{ messageId: `m_${body.length}`, from: REMOTE_ONLINE.name, when: 1_700_000_005_000, summary: null, body }],
+      }),
+    });
+    try {
+      await h.ui.store.refresh();
+      await h.ui.conversationRows("dm", REMOTE_ONLINE.name, undefined, h.gatewayUrl);
+      roster[0] = replacement;
+      await h.ui.store.refresh();
+      body = "from the replacement";
+      await h.ui.conversationRows("dm", REMOTE_ONLINE.name, undefined, h.gatewayUrl);
+
+      const Conversation = makeConversation(h.ui);
+      const chat = (member: NexusMember) => (
+        <Conversation
+          params={{
+            mode: "dm", target: member.name, gatewayUrl: h.gatewayUrl,
+            agentId: member.agentId!, sessionId: member.sessionId, node: member.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />
+      );
+      const old = render(chat(REMOTE_ONLINE));
+      expect(await screen.findByText("from the opened agent")).toBeTruthy();
+      expect(screen.queryByText("from the replacement")).toBeNull();
+      old.unmount();
+
+      const live = render(chat(replacement));
+      expect(await screen.findByText("from the replacement")).toBeTruthy();
+      expect(screen.queryByText("from the opened agent")).toBeNull();
+
+      // The same pane, reused for the other agent and back, without unmounting.
+      live.rerender(chat(REMOTE_ONLINE));
+      expect(await screen.findByText("from the opened agent")).toBeTruthy();
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+      expect(screen.queryByText("from the replacement")).toBeNull();
+      live.rerender(chat(replacement));
+      expect(await screen.findByText("from the replacement")).toBeTruthy();
+      expect(screen.queryByText("from the opened agent")).toBeNull();
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("drops a pending read when the same pane is reused for another agent with that name", async () => {
+    const replacement = { ...REMOTE_ONLINE, agentId: "a_replacement", sessionId: "s_replacement" };
+    const pending: Array<(value: { entries: Array<{ messageId: string; from: string; when: number; summary: null; body: string }> }) => void> = [];
+    const h = makeLivePluginHarness({ members: [replacement], dmHistory: () => new Promise((resolve) => { pending.push(resolve); }) });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const chat = (member: NexusMember) => (
+        <Conversation
+          params={{
+            mode: "dm", target: member.name, gatewayUrl: h.gatewayUrl,
+            agentId: member.agentId!, sessionId: member.sessionId, node: member.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />
+      );
+      const view = render(chat(replacement));
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      view.rerender(chat(REMOTE_ONLINE));
+      await act(async () => {
+        for (const resolve of pending) {
+          resolve({ entries: [{ messageId: "m_late", from: REMOTE_ONLINE.name, when: 1_700_000_005_000, summary: null, body: "from the replacement" }] });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+      expect(screen.queryByText("from the replacement")).toBeNull();
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it.each(["live", "offline"])("shows nothing from a same-name agent when the opened agent has no saved messages (%s)", async (state) => {
+    const roster = [{ ...REMOTE_ONLINE, agentId: "a_replacement", sessionId: "s_replacement" }];
+    const h = makeLivePluginHarness({
+      members: roster,
+      dmEntries: [{ messageId: "m_other", from: REMOTE_ONLINE.name, when: 1_700_000_005_000, summary: null, body: "from the replacement" }],
+    });
+    try {
+      await h.ui.store.refresh();
+      await h.ui.conversationRows("dm", REMOTE_ONLINE.name, undefined, h.gatewayUrl);
+      if (state === "offline") {
+        h.setGatewayConnected(false);
+        await h.ui.store.refresh();
+        expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+      }
+      const Conversation = makeConversation(h.ui);
+      const view = render(
+        <Conversation
+          params={{
+            mode: "dm", target: REMOTE_ONLINE.name, gatewayUrl: h.gatewayUrl,
+            agentId: REMOTE_ONLINE.agentId!, sessionId: REMOTE_ONLINE.sessionId, node: REMOTE_ONLINE.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+      expect(view.container.childElementCount).toBeGreaterThan(0);
+      expect(screen.queryByText("from the replacement")).toBeNull();
     } finally {
       h.ui.dispose();
     }
@@ -2370,7 +2481,15 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       });
       const banner = await screen.findByTestId("nexus-remote-unreachable-banner");
       expect(banner.textContent).toContain(
-        "echo@supervisor-test is unreachable: the link to supervisor-test is offline. Nothing is queued; try again when it reconnects.",
+        "supervisor-test can't be reached. Nothing is queued; try again when it reconnects.",
+      );
+      const machineLink = screen.getByTestId("nexus-remote-unreachable-machine-link");
+      expect(machineLink.textContent).toBe("supervisor-test can't be reached");
+      fireEvent.click(machineLink);
+      expect(h.ui.ctx.nav.openSurface).toHaveBeenCalledWith(
+        "nexus",
+        { view: "links", node: "supervisor-test" },
+        { title: "Machines and Devices" },
       );
       expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
       expect(input.placeholder).toBe("Can't send: supervisor-test is unreachable. Nothing is queued.");
@@ -2921,8 +3040,8 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       await act(async () => {
         pending[0]!.resolve({ status: "unknown", reason: "timed out" });
       });
-      // Late unknown settlement of attempt 1 must not clobber the edited "second" draft.
-      expect(input().value).toBe("second");
+      // Late unknown settlement of attempt 1 restores "first" ahead of "second" so neither draft is lost.
+      expect(input().value).toBe("first\n\nsecond");
 
       // 2. Remount same frame with "second" while an older attempt ("alpha") is still pending,
       //    send "second" -> unknown, then settle "alpha" as accepted late -> "second"'s key is untouched.

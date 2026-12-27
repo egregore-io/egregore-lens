@@ -41,6 +41,10 @@ import type {
 import { buildSessionTree, formatRelative } from "../projectRailUtils";
 import type { ActiveProjectRailScope } from "./projectRailScope";
 import { ProjectHomeIndex } from "./ProjectHomeIndex";
+import { ProjectPages } from "./ProjectPages";
+import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
+import { useDecoTheme } from "@/lib/lensTheme";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   LENS_SESSION_LINK_KIND,
   LENS_SESSION_LINK_SOURCE,
@@ -86,6 +90,8 @@ type ProjectsRailSectionsProps = {
   allSessions?: readonly SessionMeta[];
   /** The project whose dashboard the centre shows right now, if any. */
   activeDashboardProjectId?: string | null;
+  /** The plugin the open window belongs to. */
+  windowOwner?: string | null;
   homePaneId?: string | null;
   bands?: readonly ProjectsRailSectionBandKind[];
   deletingSessionIds: Set<string>;
@@ -119,6 +125,10 @@ type ProjectsRailSectionsProps = {
   projectsError: string | null;
   projectsLoading?: boolean;
   projectsHomeActive: boolean;
+  /** The Projects Center is what main shows. */
+  projectsCenterOpen?: boolean;
+  /** After a project was chosen for its page. */
+  onProjectChosen?(): void;
   projectsOpen: boolean;
   runningOpen: boolean;
   runningSessions: SessionMeta[];
@@ -149,6 +159,7 @@ export function ProjectsRailSections({
   activeAncestorIds,
   allSessions = NO_SESSIONS,
   activeDashboardProjectId = null,
+  windowOwner = null,
   homePaneId = null,
   bands = PROJECTS_RAIL_SECTION_BANDS,
   deletingSessionIds,
@@ -180,6 +191,8 @@ export function ProjectsRailSections({
   projectsError,
   projectsLoading = false,
   projectsHomeActive,
+  projectsCenterOpen,
+  onProjectChosen,
   projectsOpen,
   runningOpen: _runningOpen,
   runningSessions,
@@ -212,6 +225,7 @@ export function ProjectsRailSections({
         onOpenFiles={onOpenFiles}
         onOpenProjectPlace={onOpenProjectPlace}
         dashboardActive={activeDashboardProjectId === projectRailScope.project.id}
+        windowOwner={windowOwner}
         deletingSessionIds={deletingSessionIds}
         generatingNameIds={generatingNameIds}
         isPinned={isPinned}
@@ -239,7 +253,7 @@ export function ProjectsRailSections({
   }
 
   if (projectsHomeActive) {
-    return <ProjectHomeIndex homePaneId={homePaneId} groups={projectGroups} error={projectsError} loading={projectsLoading} onCreateProject={onCreateProject}
+    return <ProjectHomeIndex homePaneId={homePaneId} open={projectsCenterOpen} onChosen={onProjectChosen} groups={projectGroups} error={projectsError} loading={projectsLoading} onCreateProject={onCreateProject}
       onOpenProjectDashboard={rowFocus.openFromRow} />;
   }
 
@@ -589,6 +603,7 @@ function ProjectScopedRail({
   activeAncestorIds,
   allSessions,
   dashboardActive,
+  windowOwner,
   deletingSessionIds,
   generatingNameIds,
   isPinned,
@@ -619,6 +634,7 @@ function ProjectScopedRail({
   allSessions: readonly SessionMeta[];
   /** The centre shows this project's dashboard right now. */
   dashboardActive: boolean;
+  windowOwner: string | null;
   deletingSessionIds: Set<string>;
   generatingNameIds: Set<string>;
   isPinned: (sessionId: string) => boolean;
@@ -648,6 +664,8 @@ function ProjectScopedRail({
   ) => boolean;
   sessionSourceById: ReadonlyMap<string, "N" | "E">;
 }) {
+  // The rail names the project itself, so here stand only its pages, by name.
+  const pagesOnly = useDecoTheme() && !usePhoneLayout();
   const { openProjectProfile } = useProjectProfileNavigation();
   const projectId = scope.project.id;
   const ProjectIcon = projectIconForValue(scope.project.icon);
@@ -740,6 +758,10 @@ function ProjectScopedRail({
 
   return (
     <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0 lens-rail-project-viewport">
+      {pagesOnly ? (
+        <ProjectPages projectId={projectId} projectName={scope.project.name} place={dashboardActive ? place : null} windowOwner={windowOwner} nerve={nerve}
+          open={(next) => onOpenProjectPlace(projectId, next)} onMockups={() => openMockupInPane(null)} bandRef={nerveBand} />
+      ) : <>
       <div className="lens-rail-project-scope u-stack">
         <div className="lens-rail-project-scope-card">
           {/* The project itself is the way back to its dashboard from any
@@ -863,10 +885,11 @@ function ProjectScopedRail({
           })}
         </div>
       </section>
+      </>}
 
       <section className="lens-rail-project-band" aria-label="Fleet" data-rail-band="project-fleet">
         <SectionHeader
-          label="Fleet"
+          label={pagesOnly ? "Agents in this project" : "Fleet"}
           right={
             <>
               {/* Everything listed below: running sessions and linked agents. */}

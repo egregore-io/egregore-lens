@@ -72,6 +72,8 @@ export interface ActionItemActiveReview {
 }
 
 export interface ActionItem {
+  /** The phone's list left out this ticket's text and links: what is missing is not empty. */
+  lean?: boolean;
   id: string;
   /** Display alias `T-<n>` served by the store; `null` until it is known. */
   ref?: string | null;
@@ -89,6 +91,8 @@ export interface ActionItem {
   assignee: ActionAssignee;
   /** Projected from the active review round's `reviewed_by` link (D6). */
   activeReview?: ActionItemActiveReview | null;
+  /** Only written: who is asked to review a ticket in review, "" for nobody. It is read in `activeReview`. */
+  reviewerId?: string;
   boardLinks?: readonly import("../../../runtime/types/projects").BoardLink[];
   currentStep?: string | null;
   sortOrder?: number | null;
@@ -269,6 +273,7 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
   const inverse = links?.find(link => link.kind === "sub_task_of" && link.fromId === record.id);
   const now = Date.now();
   return {
+    ...(record.lean === true && { lean: true }),
     id: String(record.id || `action-${now}`),
     ref: typeof record.ref === "string" && record.ref ? record.ref : null,
     title: String(record.title || "Untitled action"),
@@ -882,7 +887,7 @@ export function filterActionItems(
     if (filter === "inbox" && item.project) return false;
     // Loose tasks: no linked project, whatever a stored project name says.
     if (filter === "noproject" && item.egregoreProjectId) return false;
-    if (filter === "staging" && item.owner !== "unassigned") return false;
+    if (filter === "staging" && item.assignee.id) return false;
     if (filter === "review" && itemKind(item) !== "review") return false;
     if (
       filter === "agent" &&
@@ -1187,11 +1192,16 @@ export function statusSince(item: Pick<ActionItem, "statusChangedAt" | "complete
 /** O2: the obsolete hierarchy names never identify a ticket's kind. */
 export const isLegacyHierarchyKind = (value: string) => /^(story|epic)$/i.test(value.trim());
 
-/** The ticket's type from its `type:<name>` label (bug, feature, improvement, chore, ...), else null. */
-export function taskType(item: Pick<ActionItem, "labels">): string | null {
+/** Explicit ticket types take precedence over labels on older cards. */
+export function taskType(item: Pick<ActionItem, "labels"> & Partial<Pick<ActionItem, "metadata">>): string {
+  if (item.metadata?.workShape === "general") return "general";
+  const declared = item.metadata?.ticketType;
+  if (typeof declared === "string" && declared.trim() && !isLegacyHierarchyKind(declared)) {
+    return declared.trim().toLowerCase();
+  }
   const label = item.labels.find((entry) =>
     entry.startsWith("type:") && entry.length > 5 && !isLegacyHierarchyKind(entry.slice(5)));
-  return label ? label.slice(5) : null;
+  return label?.slice(5) ?? item.labels.find(entry => /^(bug|feature|improvement|chore)$/i.test(entry))?.toLowerCase() ?? "issue";
 }
 
 /** The acceptance criteria field as lines: list marks dropped, `[x]` read as met. */

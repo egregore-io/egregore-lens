@@ -79,10 +79,10 @@ import {
   resolveProjectPageFromFilePath,
 } from "./projectPageLink";
 
-const PROJECT_ID = "a1e99d5f62ff425297dff6ae99a220c3";
+const PROJECT_ID = "00000000000000000000000000000002";
 const SLUG = "egregore-lens-screen-inventory";
 const CANONICAL = `lens://project/${PROJECT_ID}/reports/${SLUG}`;
-const REPRO_PATH = `/home/operator/.local/state/lens-projects-dev/projects/${PROJECT_ID}/reports/${SLUG}.md`;
+const REPRO_PATH = `/home/user/.local/state/lens-projects-dev/projects/${PROJECT_ID}/reports/${SLUG}.md`;
 const REPRO_FILE_URL = `file://${REPRO_PATH}`;
 
 const REPRO_DOC = {
@@ -172,7 +172,7 @@ describe("projectPageLink parsing and resolution", () => {
 
     // Unrelated repo folder that happens to match /projects/<id>/reports/<slug>.md fails closed.
     readProjectDocMock.mockResolvedValueOnce(REPRO_DOC);
-    const unrelated = `/home/operator/code/projects/${PROJECT_ID}/reports/${SLUG}.md`;
+    const unrelated = `/home/user/code/projects/${PROJECT_ID}/reports/${SLUG}.md`;
     await expect(resolveProjectPageFromFilePath(unrelated, { readDoc: readProjectDocMock })).resolves.toBeNull();
   });
 });
@@ -260,7 +260,7 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
 
   it("falls back to Files when a /projects/... file:// path is not owned by the project", async () => {
     readProjectDocMock.mockRejectedValueOnce(new Error("project not found"));
-    const unrelatedUrl = "file:///home/operator/code/projects/not-a-lens-project/reports/notes.md";
+    const unrelatedUrl = "file:///home/user/code/projects/not-a-lens-project/reports/notes.md";
     const view = render(
       <ChatFileOpenContext.Provider value={true}>
         <StreamdownMarkdown mode="static" content={`See [notes](${unrelatedUrl}).`} />
@@ -271,7 +271,7 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
     fireEvent.click(link!);
     await waitFor(() => {
       expect(openChatFileInRailMock).toHaveBeenCalledWith(
-        "/home/operator/code/projects/not-a-lens-project/reports/notes.md",
+        "/home/user/code/projects/not-a-lens-project/reports/notes.md",
         { sourceAgent: null },
       );
     });
@@ -354,10 +354,10 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
       kind: "docs",
       slug: "review-brief",
       section: "briefs",
-      path: `/home/operator/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
+      path: `/home/user/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
     });
     const opened = await openProjectPageFromFilePath(
-      `file:///home/operator/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
+      `file:///home/user/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
       { navigation: { to: navigationToMock }, readDoc: readProjectDocMock },
     );
     expect(opened).toBe(true);

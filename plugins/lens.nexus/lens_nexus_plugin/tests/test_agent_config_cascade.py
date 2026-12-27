@@ -21,6 +21,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from lens.plugin import PluginCommandError
 from lens.plugin.host import _Storage as HostStorage
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus_plugin import agent_config
@@ -29,6 +30,7 @@ from lens_nexus_plugin.agent_config import (
     AGENT_CONFIG_STORAGE_KEY,
     AGENT_CONFIG_LEGACY_BACKUP_KEY,
     AgentConfigStore,
+    BUNDLED_LENS_SKILLS,
     LAUNCH_CONFIG_VERSION,
     MAX_LAUNCH_SETTINGS_BYTES,
     MAX_LAUNCH_SKILL_BYTES,
@@ -70,14 +72,16 @@ def test_shipped_claude_default_disables_prompt_suggestions_and_persists_0600(tm
     storage = HostStorage(storage_dir / "storage.json")
     store = AgentConfigStore(storage)
 
-    # Fresh store ships Claude promptSuggestionEnabled=False without writing global config.
+    # Fresh store ships Claude promptSuggestionEnabled=False plus bundled Lens skills.
     claude_cfg = store.resolve_launch_config(harness="claude")
-    assert claude_cfg == {
-        "version": LAUNCH_CONFIG_VERSION,
-        "settings": {"promptSuggestionEnabled": False},
-    }
-    # Codex has no shipped defaults, so empty config resolves to None (omitted on wire).
-    assert store.resolve_launch_config(harness="codex") is None
+    assert claude_cfg["version"] == LAUNCH_CONFIG_VERSION
+    assert claude_cfg["settings"] == {"promptSuggestionEnabled": False}
+    assert [s["name"] for s in claude_cfg["skills"]] == list(BUNDLED_LENS_SKILLS)
+    # Codex has no shipped settings defaults, only bundled Lens skills.
+    codex_cfg = store.resolve_launch_config(harness="codex")
+    assert codex_cfg["version"] == LAUNCH_CONFIG_VERSION
+    assert "settings" not in codex_cfg
+    assert [s["name"] for s in codex_cfg["skills"]] == list(BUNDLED_LENS_SKILLS)
 
     # Persisting reuses host.storage (storage.json, 0700 dir / 0600 file) with NO duplicate file store.
     store.set_scope(
@@ -93,13 +97,12 @@ def test_shipped_claude_default_disables_prompt_suggestions_and_persists_0600(tm
         assert stat.S_IMODE(storage_file.stat().st_mode) == 0o600
 
     reloaded = AgentConfigStore(HostStorage(storage_file)).resolve_launch_config(harness="claude")
-    assert reloaded == {
-        "version": LAUNCH_CONFIG_VERSION,
-        "settings": {
-            "promptSuggestionEnabled": False,
-            "includeCoAuthoredBy": False,
-        },
+    assert reloaded["version"] == LAUNCH_CONFIG_VERSION
+    assert reloaded["settings"] == {
+        "promptSuggestionEnabled": False,
+        "includeCoAuthoredBy": False,
     }
+    assert [s["name"] for s in reloaded["skills"]] == list(BUNDLED_LENS_SKILLS)
 
 
 def test_four_level_cascade_deep_merge_null_unset_mcp_grants_skills_and_provenance(tmp_path: Path):
@@ -131,7 +134,7 @@ def test_four_level_cascade_deep_merge_null_unset_mcp_grants_skills_and_provenan
     store.upsert_group("builders", label="Builders")
     store.set_scope(
         "group:builders",
-        skills={"buildbox-ops": {"enabled": True, "content": "# Buildbox\n"}},
+        skills={"builder-ops": {"enabled": True, "content": "# Builder\n"}},
     )
 
     # Level 4: agent (keyed by immutable agentId)
@@ -149,19 +152,18 @@ def test_four_level_cascade_deep_merge_null_unset_mcp_grants_skills_and_provenan
         agent_id="a_maintainer",
     )
     resolved = view["launchConfig"]
-    assert resolved == {
-        "version": LAUNCH_CONFIG_VERSION,
-        "settings": {
-            "promptSuggestionEnabled": False,
-            "cleanupPeriodDays": 30,
-            "nested": {"b": 20, "c": 3},
-        },
-        "skills": [
-            {"name": "base-skill", "content": "# Base\n"},
-            {"name": "buildbox-ops", "content": "# Buildbox\n"},
-            {"name": "review-helper", "content": "# Review\n"},
-        ],
+    assert resolved["version"] == LAUNCH_CONFIG_VERSION
+    assert resolved["settings"] == {
+        "promptSuggestionEnabled": False,
+        "cleanupPeriodDays": 30,
+        "nested": {"b": 20, "c": 3},
     }
+    assert [s for s in resolved["skills"] if s["name"] not in BUNDLED_LENS_SKILLS] == [
+        {"name": "base-skill", "content": "# Base\n"},
+        {"name": "builder-ops", "content": "# Builder\n"},
+        {"name": "review-helper", "content": "# Review\n"},
+    ]
+    assert [s["name"] for s in resolved["skills"] if s["name"] in BUNDLED_LENS_SKILLS] == list(BUNDLED_LENS_SKILLS)
     # Provenance tracks exact winning level under Operator's revision 2 cascade:
     # defaults -> [role] -> [project/role] -> [group] -> agent -> project -> project/agent.
     assert view["cascade"] == [
@@ -173,7 +175,7 @@ def test_four_level_cascade_deep_merge_null_unset_mcp_grants_skills_and_provenan
     ]
     assert view["provenance"]["settings"]["promptSuggestionEnabled"]["source"] == "shipped"
     assert view["provenance"]["settings"]["cleanupPeriodDays"]["source"] == "agent:a_maintainer"
-    assert view["provenance"]["skills"]["buildbox-ops"]["source"] == "group:builders"
+    assert view["provenance"]["skills"]["builder-ops"]["source"] == "group:builders"
     assert view["provenance"]["skills"]["review-helper"]["source"] == "agent:a_maintainer"
 
     # Writing hubGrants to agentConfig is strictly rejected (Hub is sole grant authority).
@@ -197,18 +199,16 @@ def test_single_group_default_and_ordered_multi_group_switch(tmp_path: Path):
     store.assign_agent_groups("a_auditor", ["builders", "reviewers"])
 
     cfg = store.resolve_launch_config(harness="agy", agent_id="a_auditor")
-    assert cfg == {
-        "version": LAUNCH_CONFIG_VERSION,
-        "settings": {"approvalMode": "plan"},
-    }
+    assert cfg["version"] == LAUNCH_CONFIG_VERSION
+    assert cfg["settings"] == {"approvalMode": "plan"}
+    assert [s["name"] for s in cfg["skills"]] == list(BUNDLED_LENS_SKILLS)
 
     # Reversing order flips precedence cleanly.
     store.assign_agent_groups("a_auditor", ["reviewers", "builders"])
     cfg_rev = store.resolve_launch_config(harness="agy", agent_id="a_auditor")
-    assert cfg_rev == {
-        "version": LAUNCH_CONFIG_VERSION,
-        "settings": {"approvalMode": "auto"},
-    }
+    assert cfg_rev["version"] == LAUNCH_CONFIG_VERSION
+    assert cfg_rev["settings"] == {"approvalMode": "auto"}
+    assert [s["name"] for s in cfg_rev["skills"]] == list(BUNDLED_LENS_SKILLS)
 
 
 def test_fail_closed_validation_matches_wire_bounds(tmp_path: Path):
@@ -262,7 +262,7 @@ def test_backend_agent_launch_handoff_and_registered_config_commands(tmp_path: P
         backend.agent_config_set_scope(
             NexusAgentConfigSetScopeArgs(
                 scope="group:builders",
-                skills={"buildbox-ops": {"enabled": True, "content": "# Buildbox\n"}},
+                skills={"builder-ops": {"enabled": True, "content": "# Builder\n"}},
             ),
             object(),
         )
@@ -289,11 +289,12 @@ def test_backend_agent_launch_handoff_and_registered_config_commands(tmp_path: P
     )
 
     assert len(spawns) == 1
-    assert spawns[0]["launchConfig"] == {
-        "version": LAUNCH_CONFIG_VERSION,
-        "settings": {"promptSuggestionEnabled": False},
-        "skills": [{"name": "buildbox-ops", "content": "# Buildbox\n"}],
-    }
+    assert spawns[0]["launchConfig"]["version"] == LAUNCH_CONFIG_VERSION
+    assert spawns[0]["launchConfig"]["settings"] == {"promptSuggestionEnabled": False}
+    assert [s for s in spawns[0]["launchConfig"]["skills"] if s["name"] not in BUNDLED_LENS_SKILLS] == [
+        {"name": "builder-ops", "content": "# Builder\n"}
+    ]
+    assert [s["name"] for s in spawns[0]["launchConfig"]["skills"] if s["name"] in BUNDLED_LENS_SKILLS] == list(BUNDLED_LENS_SKILLS)
 
     # Read back effective view via registered command.
     read_res = _run(
@@ -395,7 +396,7 @@ def test_agent_lifecycle_resume_and_restart_carry_resolved_agent_launch_config(
     )
     store.set_scope(
         "group:builders",
-        skills={"buildbox-ops": {"enabled": True, "content": "# Buildbox\n"}},
+        skills={"builder-ops": {"enabled": True, "content": "# Builder\n"}},
     )
     store.assign_agent_groups("a_maintainer", ["builders"])
     store.set_scope(
@@ -470,7 +471,7 @@ def test_agent_lifecycle_resume_and_restart_carry_resolved_agent_launch_config(
         "action": "resume",
         "launchConfig": {
             "version": LAUNCH_CONFIG_VERSION,
-            "skills": [{"name": "buildbox-ops", "content": "# Buildbox\n"}],
+            "skills": [{"name": "builder-ops", "content": "# Builder\n"}],
         },
     }
 
@@ -487,19 +488,19 @@ def test_agent_lifecycle_resume_and_restart_carry_resolved_agent_launch_config(
         )
     )
     assert len(show_calls) == 0
-    assert seen_posts[-1][1] == {
-        "sessionId": "s_maintainer",
-        "action": "restart",
-        "launchConfig": {
-            "version": LAUNCH_CONFIG_VERSION,
-            "settings": {
-                "promptSuggestionEnabled": False,
-                "projectFlag": True,
-                "agentOverride": "strict",
-            },
-            "skills": [{"name": "buildbox-ops", "content": "# Buildbox\n"}],
-        },
+    assert seen_posts[-1][1]["sessionId"] == "s_maintainer"
+    assert seen_posts[-1][1]["action"] == "restart"
+    restart_lc = seen_posts[-1][1]["launchConfig"]
+    assert restart_lc["version"] == LAUNCH_CONFIG_VERSION
+    assert restart_lc["settings"] == {
+        "promptSuggestionEnabled": False,
+        "projectFlag": True,
+        "agentOverride": "strict",
     }
+    assert [s for s in restart_lc["skills"] if s["name"] not in BUNDLED_LENS_SKILLS] == [
+        {"name": "builder-ops", "content": "# Builder\n"}
+    ]
+    assert [s["name"] for s in restart_lc["skills"] if s["name"] in BUNDLED_LENS_SKILLS] == list(BUNDLED_LENS_SKILLS)
 
     # 3. Stop must NEVER send launchConfig and must NOT call agents.show.
     _run(
@@ -736,7 +737,7 @@ def test_cascade_precedence_reenable_provenance_and_delta(tmp_path: Path):
             "sql-inspect": {"enabled": True, "spec": {"type": "stdio", "command": "/usr/local/bin/sql-mcp"}},
         },
         skills={
-            "buildbox-ops": {"enabled": True, "content": "# Buildbox\n"},
+            "builder-ops": {"enabled": True, "content": "# Builder\n"},
             "rust-check": {"enabled": True, "content": "# Rust\n"},
         },
     )
@@ -778,7 +779,7 @@ def test_cascade_precedence_reenable_provenance_and_delta(tmp_path: Path):
     # Project-wide + per-member project overrides beat BOTH role and agent:
     # - re-enables `docs` MCP WITHOUT duplicating its spec
     # - re-enables `rust-check` skill
-    # - disables `sql-inspect` MCP and `buildbox-ops` skill in this project only
+    # - disables `sql-inspect` MCP and `builder-ops` skill in this project only
     # - adds brand-new `lens-only` skill in this project only
     store.set_scope(
         "project:lens/agent:a_bystander",
@@ -788,7 +789,7 @@ def test_cascade_precedence_reenable_provenance_and_delta(tmp_path: Path):
         },
         skills={
             "rust-check": {"enabled": True},
-            "buildbox-ops": {"enabled": False},
+            "builder-ops": {"enabled": False},
             "lens-only": {"enabled": True, "content": "# Lens only\n"},
         },
         instructions="Focus on Lens UI cache regressions in this project.",
@@ -799,7 +800,7 @@ def test_cascade_precedence_reenable_provenance_and_delta(tmp_path: Path):
     assert set(lc["mcpServers"].keys()) == {"docs"}
     assert lc["mcpServers"]["docs"] == {"type": "http", "url": "http://127.0.0.1:4199"}
     assert "hubGrants" not in lc
-    assert [s["name"] for s in lc["skills"]] == ["lens-ci", "lens-only", "my-notes", "rust-check"]
+    assert [s["name"] for s in lc["skills"] if s["name"] not in BUNDLED_LENS_SKILLS] == ["lens-ci", "lens-only", "my-notes", "rust-check"]
 
     # Provenance & delta reflect exact Team revision 2 states.
     prov = after["provenance"]
@@ -812,7 +813,7 @@ def test_cascade_precedence_reenable_provenance_and_delta(tmp_path: Path):
     assert prov["skills"]["rust-check"]["reEnabledHere"] is True
     assert prov["skills"]["lens-only"]["state"] == "added_here"
     assert prov["skills"]["lens-only"].get("reEnabledHere") is None
-    assert prov["skills"]["buildbox-ops"]["state"] == "removed_here"
+    assert prov["skills"]["builder-ops"]["state"] == "removed_here"
     assert prov["instructions"]["sources"][-1]["tier"] == "project_agent_addendum"
     assert prov["instructions"]["sources"][-1]["scope"] == "project:lens/agent:a_bystander"
 
@@ -820,7 +821,7 @@ def test_cascade_precedence_reenable_provenance_and_delta(tmp_path: Path):
     assert delta["added"]["mcpServers"] == ["docs"]
     assert delta["removed"]["mcpServers"] == ["sql-inspect"]
     assert delta["added"]["skills"] == ["lens-only", "rust-check"]
-    assert delta["removed"]["skills"] == ["buildbox-ops"]
+    assert delta["removed"]["skills"] == ["builder-ops"]
     assert delta["addedCount"] == 3
     assert delta["removedCount"] == 2
 
@@ -838,7 +839,7 @@ def test_cascade_precedence_reenable_provenance_and_delta(tmp_path: Path):
     other = store.resolve_effective_view(harness="claude", project="nexus", agent_id="a_bystander")
     assert set(other["launchConfig"]["mcpServers"].keys()) == {"sql-inspect"}
     assert "hubGrants" not in other["launchConfig"]
-    assert [s["name"] for s in other["launchConfig"]["skills"]] == ["buildbox-ops", "my-notes"]
+    assert [s["name"] for s in other["launchConfig"]["skills"] if s["name"] not in BUNDLED_LENS_SKILLS] == ["builder-ops", "my-notes"]
     assert other["projectDelta"]["addedCount"] == 0
     assert other["projectDelta"]["removedCount"] == 0
 
@@ -887,12 +888,12 @@ def test_multi_project_membership_and_unroled_member_isolation(tmp_path: Path):
     view_b = store.resolve_effective_view(harness="codex", project="proj-b", agent_id="a_examiner")
     view_c = store.resolve_effective_view(harness="codex", project="proj-c", agent_id="a_examiner")
     assert view_a["roleId"] == "builder-backend"
-    assert view_a["launchConfig"]["skills"] == [{"name": "memory-skill", "content": "# M\n"}]
+    assert [s for s in view_a["launchConfig"]["skills"] if s["name"] not in BUNDLED_LENS_SKILLS] == [{"name": "memory-skill", "content": "# M\n"}]
     assert view_b["roleId"] == "reviewer"
-    assert view_b["launchConfig"]["skills"] == [{"name": "review-skill", "content": "# R\n"}]
+    assert [s for s in view_b["launchConfig"]["skills"] if s["name"] not in BUNDLED_LENS_SKILLS] == [{"name": "review-skill", "content": "# R\n"}]
     # Unroled member in proj-c MUST NOT inherit proj-a's builder-backend role.
     assert view_c["roleId"] is None
-    assert view_c["launchConfig"] is None
+    assert [s["name"] for s in view_c["launchConfig"]["skills"]] == list(BUNDLED_LENS_SKILLS)
 
     # Default project resolves to proj-a when project is omitted.
     default_view = store.resolve_effective_view(harness="codex", agent_id="a_examiner")
@@ -1000,7 +1001,7 @@ def test_legacy_config_migration_preserves_conflicts_and_backup_idempotently(tmp
     }
     assert "mcpServers" not in assigned_agent_launch_config  # docs stayed disabled
     assert "hubGrants" not in assigned_agent_launch_config  # Hub is sole grant authority; never emitted in launchConfig
-    assert "skills" not in assigned_agent_launch_config  # shared-skill stayed disabled
+    assert [s["name"] for s in assigned_agent_launch_config["skills"]] == list(BUNDLED_LENS_SKILLS)  # shared-skill stayed disabled
 
     # Non-conflicting keys were NOT copied into project:egregore-nexus/agent:a_validator.
     assigned_agent_override = snap["scopes"]["project:egregore-nexus/agent:a_auditor"]
@@ -1068,7 +1069,7 @@ def test_durable_role_bundles_feed_cascade_and_agent_overrides(tmp_path: Path):
                 "revision": 1,
                 "roles": {
                     "builder-backend": {
-                        "skills": ["buildbox-ops", "rust-check"],
+                        "skills": ["builder-ops", "rust-check"],
                         "mcpServers": {
                             "docs": {
                                 "enabled": True,
@@ -1142,10 +1143,10 @@ def test_durable_role_bundles_feed_cascade_and_agent_overrides(tmp_path: Path):
     assert before["provenance"]["mcpServers"]["lens-inspector"]["sourceKind"] == "project_role"
     assert before["roleBundle"] == {
         "baseSkills": ["nexus-bus", "lens-commands", "crit"],
-        "globalSkills": ["buildbox-ops", "rust-check"],
+        "globalSkills": ["builder-ops", "rust-check"],
         "projectSkills": ["lens-ci"],
         "disabledSkills": ["rust-check"],
-        "effectiveSkills": ["buildbox-ops", "lens-ci"],
+        "effectiveSkills": ["builder-ops", "lens-ci"],
         "jobs": [
             {"name": "lens-audit", "run": "one"},
             {"name": "nightly-sweep", "run": "each"},
@@ -1285,3 +1286,47 @@ def test_project_member_three_state_fence_joined_at_and_multi_project_isolation(
     assert "proj-a" not in reloaded.snapshot()["projectMembers"]
     assert reloaded.snapshot()["agentRoles"]["a_bystander"] == "builder-backend"
     assert reloaded.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_bystander")["roleId"] == "builder-backend"
+
+
+def test_a_new_agents_own_setup_goes_with_its_start_and_is_kept_as_its_settings(tmp_path: Path, monkeypatch):
+    host = _Host(tmp_path)
+    backend = NexusBackend(host)
+    store = AgentConfigStore(host.storage)
+    server = {"type": "stdio", "command": "notes"}
+    store.set_scope("defaults", mcp_servers={"notes": {"enabled": False, "spec": server}},
+                    skills={"review": {"enabled": False, "content": "# Review"}})
+    sent: list[dict] = []
+
+    async def launch(request, **_kw):
+        sent.append(request)
+        return {"sessionId": "s_1"}
+
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", launch)
+    setup = {"skills": {"review": True}, "mcpServers": {"notes": True}, "instructions": " Answer short. "}
+    _run(backend.agent_launch(NexusAgentLaunchArgs(kind="codex", name="Willa", setup=setup), object()))
+
+    config = sent[0]["launchConfig"]
+    assert [row["name"] for row in config["skills"] if row["name"] not in BUNDLED_LENS_SKILLS] == ["review"]
+    assert [row["name"] for row in config["skills"] if row["name"] in BUNDLED_LENS_SKILLS] == list(BUNDLED_LENS_SKILLS)
+    assert list(config["mcpServers"]) == ["notes"]
+    assert "Answer short." in config["instructions"]["text"]
+    # A restart asks again by the agent's id and gets the same.
+    again = backend.resolve_agent_launch_config(harness="codex", agent_id="a_s_1")
+    assert again["skills"] == config["skills"] and again["mcpServers"] == config["mcpServers"]
+    assert "Answer short." in again["instructions"]["text"]
+    scopes = store.snapshot()["scopes"]
+    assert set(scopes) == {"defaults", "agent:a_s_1"}
+    plain_codex = backend.resolve_agent_launch_config(harness="codex")
+    assert [row["name"] for row in plain_codex["skills"]] == list(BUNDLED_LENS_SKILLS)
+
+
+def test_a_setup_that_cannot_be_kept_is_refused_before_the_start(tmp_path: Path, monkeypatch):
+    backend = NexusBackend(_Host(tmp_path))
+
+    async def launch(request, **_kw):
+        raise AssertionError("nothing may start")
+
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", launch)
+    with pytest.raises(PluginCommandError):
+        _run(backend.agent_launch(
+            NexusAgentLaunchArgs(kind="codex", name="Willa", setup={"skills": {"Not a name": True}}), object()))

@@ -52,7 +52,7 @@ export type LiveResponseChannel =
   | typeof CHANNEL_INTERNAL_THOUGHT;
 
 // --- Task-control channels (bridge -> frontend forwarders) ------------------
-// See internal/plans (egregore-v2): lens-task-control-integration.
+// Task-control channel names for bridge -> frontend forwarders.
 
 export const CONTROL_REQUEST_CHANNEL = "control-request";
 export const CONTROL_RESOLVED_CHANNEL = "control-resolved";

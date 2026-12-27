@@ -1,3 +1,4 @@
+import antigravityMark from "./vendor-antigravity.svg";
 import { Bot } from "lucide-react";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 
@@ -29,26 +30,6 @@ function normalizeHarness(harness: string): string {
   if (lower === "opencode" || lower === "opencode-go") return "opencode";
   if (lower === "gemini" || lower === "gemini-cli" || lower === "gemini-oauth") return "gemini";
   return lower;
-}
-
-/** Antigravity (agy) icon mark — stylized 'A' apex glyph. */
-function AgyMark({ size = 14 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4.5 19.5 12 4.5l7.5 15" />
-      <path d="M7.5 14.5c2.2-1.8 6.8-1.8 9 0" />
-    </svg>
-  );
 }
 
 /** Hermes icon mark — caduceus / mercury glyph. */
@@ -94,7 +75,7 @@ export function HarnessIcon({
   } else if (kind === "gemini") {
     icon = <ProviderLogo providerKey="gemini" size={size} />;
   } else if (kind === "agy") {
-    icon = <AgyMark size={size} />;
+    icon = <img src={antigravityMark} width={size} height={size} alt="" aria-hidden="true" />;
   } else if (kind === "hermes") {
     icon = <HermesMark size={size} />;
   } else if (kind === "pi") {

@@ -9,6 +9,7 @@ import {
   Copy,
   Laptop,
   Moon,
+  Play,
   RotateCcw,
   Sun,
   Upload,
@@ -26,20 +27,31 @@ import {
   type ThemeMode,
 } from "@/lib/appearance";
 import type { ThemePresetMeta } from "@/runtime";
+import { replayOpening } from "@/ui/workbench/surfaces/firstChatIntro";
+import { openingSoundOn, setOpeningSound } from "@/ui/workbench/surfaces/openingSound";
+import { useChatVersionsOffered } from "@/ui/features/chat/versions/chatVersion";
+import { ChatDetailChoice } from "./ChatDetailChoice";
+import { PlainPreview } from "./PlainPreview";
 import { ThemeScreen } from "./ThemeScreen";
 import bundledThemes from "./bundledThemes.json";
 import "./nativeSettings.css";
 import { Button, Input, Select } from "@/ui/design/primitives";
-import { ModalDialog, PromptDialog } from "@/ui/design/patterns";
+import { ConfirmDialog, ModalDialog, PromptDialog } from "@/ui/design/patterns";
 import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";
 import { fireUserAction } from "@/stores/userActions";
+import { useReducedMotion } from "@/ui/design/utils/reducedMotion";
 import {
+  ColourField, NumberField, OneOf, OnOff, RowButton, RowGroup, RowTabs, SettingLine, TextField, useSettingsLook,
+} from "@/ui/design/patterns/settingRows";
+import {
+  ChoiceRow,
   FontSizeRow,
   IconAction,
   SettingRow,
   SliderRow,
   ToggleRow,
   settingsRowId,
+  useRowWords,
 } from "./controls";
 import type { NativeSettingsRenderProps } from "./nativeSettingsTypes";
 
@@ -105,6 +117,8 @@ const PREVIEW_TABS: Array<{ id: PreviewTab; label: string }> = [
   { id: "code", label: "Code" },
 ];
 
+const PLAIN_TABS: Partial<Record<PreviewTab, string>> = { workbench: "Overview", components: "Buttons" };
+
 const UI_FONT_SIZE_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
   { label: "Small", value: 14 },
   { label: "Default", value: 17 },
@@ -119,6 +133,46 @@ const CHAT_WIDTH_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
 
 const APPEARANCE_PANELS = ["Layout", "Typography", "Colors"] as const;
 
+function OpeningReplayRow() {
+  const reduced = useReducedMotion();
+  const [sound, setSound] = useState(openingSoundOn);
+  const label = "Play the opening again";
+  return <>
+    <ToggleRow label="Sound when Lens opens" checked={sound} disabled={reduced}
+      onChange={(on) => { setOpeningSound(on); setSound(on); }} />
+    <SettingRow
+      label={label}
+      hint={reduced ? "Turn off reduced motion in your system settings to play the opening." : undefined}
+    >
+      <Button type="button" variant="outline" size="sm" aria-label={label}
+        disabled={reduced} onClick={() => replayOpening()}>
+        Play
+      </Button>
+    </SettingRow>
+  </>;
+}
+
+/** What moves in Lens, and what is heard when it opens. The system's wish for less motion comes first. */
+function MotionRows({ appearance, onChange }: { appearance: AppearanceSettings; onChange: (knobs: Partial<AppearanceSettings>) => void }) {
+  const reduced = useReducedMotion();
+  const [sound, setSound] = useState(openingSoundOn);
+  return (
+    <RowGroup title="Motion" after={reduced ? "Your computer asks for less motion, so nothing moves now." : undefined}>
+      <SettingLine label="Opening animation" hint="When Lens starts." rowId="opening-animation" stacked>
+        <OnOff label="Opening animation" value={appearance.openingAnimation} onChange={(openingAnimation) => onChange({ openingAnimation })} />
+        <RowButton kind="quiet" aria-label="Play the opening again" disabled={reduced} onClick={() => replayOpening()}><Play aria-hidden="true" />Play it again</RowButton>
+      </SettingLine>
+      <SettingLine label="Sound when Lens opens" hint={appearance.openingAnimation ? undefined : "Only with the opening animation."} rowId="sound-when-lens-opens">
+        <OnOff label="Sound of the opening" value={sound} disabled={reduced || !appearance.openingAnimation}
+          onChange={(on) => { setOpeningSound(on); setSound(on); }} />
+      </SettingLine>
+      <SettingLine label="Moving backgrounds" hint="The drawings on new chat, Settings and Plugins." rowId="moving-backgrounds">
+        <OnOff label="Moving backgrounds" value={appearance.movingBackgrounds} onChange={(movingBackgrounds) => onChange({ movingBackgrounds })} />
+      </SettingLine>
+    </RowGroup>
+  );
+}
+
 export function AppearancePage({
   sectionId,
   focusSeq,
@@ -126,6 +180,7 @@ export function AppearancePage({
 }: NativeSettingsRenderProps = {}) {
   const { appearance, updateAppearance, replaceAppearance } = useSettings();
   const loader = useThemeLoader();
+  const chatVersions = useChatVersionsOffered();
   useEffect(() => {
     void loader.reload();
     // reload identity is stable per runtime; run once on mount
@@ -138,13 +193,21 @@ export function AppearancePage({
     if (match) setPanel(match);
   }, [sectionId, focusSeq]);
   const [copied, setCopied] = useState(false);
+  const look = useSettingsLook();
   const [previewTab, setPreviewTab] = useState<PreviewTab>("workbench");
+  // Beside the themes the whole of Lens is worth seeing, beside the rest a chat.
+  useEffect(() => { if (look) setPreviewTab(sectionId === "themes" ? "workbench" : "chat"); }, [look, sectionId]);
   // Color rows display MODE-RESOLVED values (paper defaults in light) —
   // edits still write the raw knob, which then counts as explicitly touched.
   const colorKnobs = useMemo(
     () => resolvedColorKnobs(appearance),
     [appearance],
   );
+  // What nobody changed comes from the theme, so the quiet rows show the theme's own colour.
+  const themed = (knob: "accent" | "background" | "foreground", token: string) => {
+    const own = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+    return look && appearance[knob] === DEFAULT_APPEARANCE[knob] && /^#[0-9a-f]{6}$/i.test(own) ? own : colorKnobs[knob];
+  };
 
   const setThemeMode = (themeMode: ThemeMode) => {
     // Mode is a pure SIGNAL on the theming spine: foundations tokens.css
@@ -175,6 +238,7 @@ export function AppearancePage({
     );
   };
 
+  const [resetting, setResetting] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -193,43 +257,86 @@ export function AppearancePage({
       setImportOpen(false);
       setImportError(null);
     } catch {
-      setImportError("That theme JSON could not be parsed.");
+      setImportError(look ? "That is not a theme from Lens." : "That theme JSON could not be parsed.");
     }
   };
+
+  const layoutRows = <>
+    <ChoiceRow label="Mode" options={THEME_OPTIONS} value={appearance.themeMode} testidPrefix="appearance-theme" onChange={setThemeMode} />
+    <ChoiceRow label="Surface finish" options={SURFACE_OPTIONS} value={appearance.surface} testidPrefix="appearance-surface"
+      onChange={(surface) => updateAppearance({ surface })} />
+    <ChoiceRow label="Density" options={DENSITY_OPTIONS} value={appearance.density} testidPrefix="appearance-density"
+      onChange={(density) => updateAppearance({ density })} />
+    {chatVersions ? (
+      <ChatDetailChoice value={appearance.chatDetail} onChange={(chatDetail) => updateAppearance({ chatDetail })} />
+    ) : null}
+    <ToggleRow label="Translucent sidebar" checked={appearance.translucentSidebar} testid="appearance-translucent-toggle"
+      onChange={(translucentSidebar) => updateAppearance({ translucentSidebar })} />
+    <SliderRow label="Contrast" value={colorKnobs.contrast} min={0} max={100} step={5} onChange={(contrast) => updateAppearance({ contrast })} />
+  </>;
+  const textRows = <>
+    <FontFamilyRow label="UI font" options={UI_FONT_OPTIONS} value={appearance.uiFont} onChange={(uiFont) => updateAppearance({ uiFont })} />
+    <FontFamilyRow label="Code font" options={CODE_FONT_OPTIONS} value={appearance.codeFont} onChange={(codeFont) => updateAppearance({ codeFont })} />
+    <SizeRows label="Font size" exactLabel="UI font size" presets={UI_FONT_SIZE_PRESETS} value={appearance.uiFontSize} min={14} max={24} unit="px"
+      testidPrefix="appearance-font-size" onChange={(uiFontSize) => updateAppearance({ uiFontSize })} />
+    <FontSizeRow label="Code font size" value={appearance.codeFontSize} min={6} max={96} suffix="px"
+      onChange={(codeFontSize) => updateAppearance({ codeFontSize })} />
+    <SizeRows label="Chat width presets" exactLabel="Chat width" presets={CHAT_WIDTH_PRESETS} value={appearance.chatWidth} min={40} max={72}
+      testidPrefix="appearance-chat-width" onChange={(chatWidth) => updateAppearance({ chatWidth })} />
+  </>;
+  const colourRows = <>
+    <ColorRow label="Accent" value={themed("accent", "--lens-accent")} testid="appearance-accent-hex" onChange={(accent) => updateAppearance({ accent })} />
+    <ColorRow label="Background" value={themed("background", "--lens-bg-primary")} onChange={(background) => updateAppearance({ background })} />
+    <ColorRow label="Foreground" value={themed("foreground", "--lens-text-primary")} onChange={(foreground) => updateAppearance({ foreground })} />
+  </>;
+  const preview = <PreviewHero appearance={appearance} tab={previewTab} onTab={setPreviewTab} activeThemeId={loader.activeThemeId ?? null} />;
+  const ownThemes = <AdvancedThemes loader={loader} openRequest={sectionId === "advanced" ? (focusSeq ?? 0) : undefined} />;
+  const themeActions = <>
+    <IconAction icon={<Upload className="lens-settings-icon-action-glyph" />} rowId="import-theme" onClick={importTheme}>
+      {look ? "Bring in" : "Import theme"}
+    </IconAction>
+    <IconAction icon={<Copy className="lens-settings-icon-action-glyph" />} rowId="copy-theme" onClick={copyTheme}>
+      {copied ? "Copied" : look ? "Copy" : "Copy theme"}
+    </IconAction>
+  </>;
+  
 
   return (
     <div>
       <PromptDialog
         open={importOpen}
-        title="Import theme"
-        description="Paste a Lens appearance theme JSON object."
-        confirmLabel="Import"
+        title={look ? "Bring in a theme" : "Import theme"}
+        description={look ? "Paste a theme that somebody copied from Lens." : "Paste a Lens appearance theme JSON object."}
+        confirmLabel={look ? "Bring in" : "Import"}
         multiline
         error={importError}
         onSubmit={submitImportTheme}
         onCancel={() => setImportOpen(false)}
       />
-      <div className="lens-settings-stack native-appearance">
+      {look ? (
+        <div className="native-appearance">
+          {sectionId === "layout" ? <><RowGroup>{layoutRows}</RowGroup><MotionRows appearance={appearance} onChange={updateAppearance} /></>
+            : sectionId === "typography" ? <RowGroup>{textRows}</RowGroup>
+              : sectionId === "colors" ? <RowGroup say="These come from the theme until you change them.">{colourRows}</RowGroup>
+                : <ThemesCard loader={loader} appearance={appearance} onApplyKnobs={updateAppearance} actions={<>{themeActions}
+                  <RowButton kind="quiet" data-testid="appearance-reset" data-settings-row="reset-appearance" onClick={() => setResetting(true)}><RotateCcw aria-hidden="true" />Reset</RowButton></>} />}
+          {preview}
+          {sectionId === "themes" || !sectionId ? ownThemes : null}
+          <ConfirmDialog open={resetting} title="Reset the appearance?" description="Layout, text, colours and motion go back to how Lens came. The theme stays."
+            confirmLabel="Reset" onCancel={() => setResetting(false)} onConfirm={() => {
+              setResetting(false);
+              replaceAppearance(DEFAULT_APPEARANCE);
+              setOpeningSound(true);
+            }} />
+        </div>
+      ) : <div className="lens-settings-stack native-appearance">
         <ThemesCard
           loader={loader}
           appearance={appearance}
           onApplyKnobs={updateAppearance}
         />
         <div className="native-theme-actions">
-          <IconAction
-            icon={<Upload className="lens-settings-icon-action-glyph" />}
-            rowId="import-theme"
-            onClick={importTheme}
-          >
-            Import theme
-          </IconAction>
-          <IconAction
-            icon={<Copy className="lens-settings-icon-action-glyph" />}
-            rowId="copy-theme"
-            onClick={copyTheme}
-          >
-            {copied ? "Copied" : "Copy theme"}
-          </IconAction>
+          {themeActions}
           <Button
             type="button"
             variant="ghost"
@@ -265,40 +372,7 @@ export function AppearancePage({
                 </button>
               ))}
             </div>
-            {panel === "Layout" && (
-              <div className="lens-settings-card-rows">
-                <div className="lens-settings-surface-row" data-settings-row="mode">
-                  <span className="lens-settings-surface-label">Mode</span>
-                  <ThemeChooser
-                    value={appearance.themeMode}
-                    onChange={setThemeMode}
-                  />
-                </div>
-                <SurfaceFinishRow
-                  value={appearance.surface}
-                  onChange={(surface) => updateAppearance({ surface })}
-                />
-                <DensityRow
-                  value={appearance.density}
-                  onChange={(density) => updateAppearance({ density })}
-                />
-                <ToggleRow
-                  label="Translucent sidebar"
-                  checked={appearance.translucentSidebar}
-                  testid="appearance-translucent-toggle"
-                  onChange={(translucentSidebar) =>
-                    updateAppearance({ translucentSidebar })
-                  }
-                />
-                <SliderRow
-                  label="Contrast"
-                  value={colorKnobs.contrast}
-                  min={0}
-                  max={100}
-                  onChange={(contrast) => updateAppearance({ contrast })}
-                />
-              </div>
-            )}
+            {panel === "Layout" && <div className="lens-settings-card-rows">{layoutRows}<OpeningReplayRow /></div>}
             {panel === "Typography" && (
               <>
                 <div className="lens-settings-type-specimen">
@@ -310,99 +384,15 @@ export function AppearancePage({
                     </span>
                   </div>
                 </div>
-                <div className="lens-settings-card-rows">
-                  <FontFamilyRow
-                    label="UI font"
-                    options={UI_FONT_OPTIONS}
-                    value={appearance.uiFont}
-                    onChange={(uiFont) => updateAppearance({ uiFont })}
-                  />
-                  <FontFamilyRow
-                    label="Code font"
-                    options={CODE_FONT_OPTIONS}
-                    value={appearance.codeFont}
-                    onChange={(codeFont) => updateAppearance({ codeFont })}
-                  />
-                  <PresetPillsRow
-                    label="Font size"
-                    ariaLabel="Font size presets"
-                    presets={UI_FONT_SIZE_PRESETS}
-                    value={appearance.uiFontSize}
-                    testidPrefix="appearance-font-size"
-                    onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
-                  />
-                  <FontSizeRow
-                    label="UI font size"
-                    value={appearance.uiFontSize}
-                    min={14}
-                    max={24}
-                    suffix="px"
-                    onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
-                  />
-                  <FontSizeRow
-                    label="Code font size"
-                    value={appearance.codeFontSize}
-                    min={6}
-                    max={96}
-                    suffix="px"
-                    onChange={(codeFontSize) =>
-                      updateAppearance({ codeFontSize })
-                    }
-                  />
-                  <PresetPillsRow
-                    label="Chat width presets"
-                    ariaLabel="Chat width presets"
-                    presets={CHAT_WIDTH_PRESETS}
-                    value={appearance.chatWidth}
-                    testidPrefix="appearance-chat-width"
-                    onChange={(chatWidth) => updateAppearance({ chatWidth })}
-                  />
-                  <SliderRow
-                    label="Chat width"
-                    value={appearance.chatWidth}
-                    min={40}
-                    max={72}
-                    suffix="rem"
-                    onChange={(chatWidth) => {
-                      updateAppearance({ chatWidth });
-                    }}
-                  />
-                </div>
+                <div className="lens-settings-card-rows">{textRows}</div>
               </>
             )}
-            {panel === "Colors" && (
-              <div className="lens-settings-colors-inline">
-                <ColorRow
-                  label="Accent"
-                  value={colorKnobs.accent}
-                  testid="appearance-accent-hex"
-                  onChange={(accent) => updateAppearance({ accent })}
-                />
-                <ColorRow
-                  label="Background"
-                  value={colorKnobs.background}
-                  onChange={(background) => updateAppearance({ background })}
-                />
-                <ColorRow
-                  label="Foreground"
-                  value={colorKnobs.foreground}
-                  onChange={(foreground) => updateAppearance({ foreground })}
-                />
-              </div>
-            )}
+            {panel === "Colors" && <div className="lens-settings-colors-inline">{colourRows}</div>}
           </SettingsCard>
-          <PreviewHero
-            appearance={appearance}
-            tab={previewTab}
-            onTab={setPreviewTab}
-            activeThemeId={loader.activeThemeId ?? null}
-          />
+          {preview}
         </div>
-        <AdvancedThemes
-          loader={loader}
-          openRequest={sectionId === "advanced" ? (focusSeq ?? 0) : undefined}
-        />
-      </div>
+        {ownThemes}
+      </div>}
     </div>
   );
 }
@@ -469,19 +459,11 @@ function PreviewHero({
   tab: PreviewTab;
   onTab: (tab: PreviewTab) => void;
 }) {
+  const look = useSettingsLook();
   const selected = [...BUNDLED_THEMES, ...BUNDLED_PICKER_PRESETS].find(
     (entry) => entryIsActive(entry, activeThemeId, appearance),
   );
-  return (
-    <SettingsCard
-      className="native-live"
-      label="Live preview"
-      headExtra={
-        <span className="lens-settings-card-note">
-          {selected?.name ?? "Custom"}
-        </span>
-      }
-    >
+  const picture = <>
       {tab === "workbench" &&
         (selected ? (
           <div
@@ -498,9 +480,28 @@ function PreviewHero({
         ) : (
           <WorkbenchPreview appearance={appearance} />
         ))}
-      {tab === "components" && <ComponentsPreview />}
-      {tab === "chat" && <ChatPreview appearance={appearance} />}
-      {tab === "code" && <CodePreview appearance={appearance} />}
+      {tab === "workbench" ? null : look ? <PlainPreview show={tab} appearance={appearance} /> : <>
+        {tab === "components" && <ComponentsPreview />}
+        {tab === "chat" && <ChatPreview appearance={appearance} />}
+        {tab === "code" && <CodePreview appearance={appearance} />}
+      </>}
+  </>;
+  if (look) return (
+    <RowGroup title="Preview" rowId="live-preview" className="native-preview" data-tab={tab} action={
+      <RowTabs small label="Preview" items={PREVIEW_TABS.map((entry) => ({ id: entry.id, label: PLAIN_TABS[entry.id] ?? entry.label }))} value={tab} onChange={onTab} />
+    }>{picture}</RowGroup>
+  );
+  return (
+    <SettingsCard
+      className="native-live"
+      label="Live preview"
+      headExtra={
+        <span className="lens-settings-card-note">
+          {selected?.name ?? "Custom"}
+        </span>
+      }
+    >
+      {picture}
       <div className="lens-settings-pvtabs" role="tablist">
         {PREVIEW_TABS.map((entry) => (
           <button
@@ -556,9 +557,9 @@ function WorkbenchPreview({ appearance }: { appearance: AppearanceSettings }) {
           <div className="lens-settings-pv-wb-rail-list">
             <div className="lens-settings-pv-wb-row">Projects</div>
             <div className="lens-settings-pv-wb-row is-active">
-              Pliny · idle
+              Scout · idle
             </div>
-            <div className="lens-settings-pv-wb-row">quill · 2</div>
+            <div className="lens-settings-pv-wb-row">scribe · 2</div>
             <div className="lens-settings-pv-wb-row"># lens-redesign</div>
           </div>
           <div className="lens-settings-pv-wb-rail-foot">
@@ -575,7 +576,7 @@ function WorkbenchPreview({ appearance }: { appearance: AppearanceSettings }) {
           aria-hidden="true"
         >
           <div className="lens-settings-pv-wb-head">
-            <span>Pliny</span>
+            <span>Scout</span>
             <span className="lens-settings-pv-wb-meta">
               {finishLabel} · {densityLabel} · {scalePct}%
             </span>
@@ -592,7 +593,7 @@ function WorkbenchPreview({ appearance }: { appearance: AppearanceSettings }) {
               Compact tightens list spacing.
             </div>
             <div className="lens-settings-pv-wb-composer">
-              <span>Message Pliny…</span>
+              <span>Message Scout…</span>
               <span className="lens-settings-pv-wb-send" />
             </div>
           </div>
@@ -779,146 +780,37 @@ const DENSITY_OPTIONS: ReadonlyArray<{ value: DensityMode; label: string }> = [
   { value: "compact", label: "Compact" },
 ];
 
-// Surface Finish: Glass = translucent plates on a lit stage; Matte = the
-// same plates, flat and solid.
-function SurfaceFinishRow({
-  value,
-  onChange,
-}: {
-  value: SurfaceFinish;
-  onChange: (value: SurfaceFinish) => void;
-}) {
-  return (
-    <div className="lens-settings-surface-row" data-settings-row="surface-finish">
-      <span className="lens-settings-surface-label">Surface finish</span>
-      <div
-        className="lens-settings-theme-button-group"
-        role="group"
-        aria-label="Surface finish"
-      >
-        {SURFACE_OPTIONS.map(({ value: option, label }) => (
-          <Button
-            key={option}
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onChange(option)}
-            aria-pressed={value === option}
-            className="lens-settings-theme-button"
-            data-testid={`appearance-surface-${option}`}
-          >
-            <span>{label}</span>
-          </Button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function DensityRow({
-  value,
-  onChange,
-}: {
-  value: DensityMode;
-  onChange: (value: DensityMode) => void;
-}) {
-  return (
-    <div className="lens-settings-surface-row" data-settings-row="density">
-      <span className="lens-settings-surface-label">Density</span>
-      <div
-        className="lens-settings-theme-button-group"
-        role="group"
-        aria-label="Density"
-      >
-        {DENSITY_OPTIONS.map(({ value: option, label }) => (
-          <Button
-            key={option}
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onChange(option)}
-            aria-pressed={value === option}
-            className="lens-settings-theme-button"
-            data-testid={`appearance-density-${option}`}
-          >
-            <span>{label}</span>
-          </Button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function PresetPillsRow({
-  label,
-  ariaLabel,
-  presets,
-  value,
-  testidPrefix,
-  onChange,
-}: {
+/** Named sizes and the exact one: two rows, or one in the quiet look, where a name sets the number. */
+function SizeRows({ label, exactLabel, presets, value, min, max, unit, testidPrefix, onChange }: {
   label: string;
-  ariaLabel: string;
+  exactLabel: string;
   presets: ReadonlyArray<{ label: string; value: number }>;
   value: number;
+  min: number;
+  max: number;
+  unit?: string;
   testidPrefix: string;
   onChange: (value: number) => void;
 }) {
-  return (
-    <div className="lens-settings-surface-row" data-settings-row={settingsRowId(label)}>
-      <span className="lens-settings-surface-label">{label}</span>
-      <div
-        className="lens-settings-theme-button-group"
-        role="group"
-        aria-label={ariaLabel}
-      >
-        {presets.map((preset) => (
-          <Button
-            key={preset.label}
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onChange(preset.value)}
-            aria-pressed={value === preset.value}
-            className="lens-settings-theme-button"
-            data-testid={`${testidPrefix}-${preset.label.toLowerCase()}`}
-          >
-            <span>{preset.label}</span>
-          </Button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function ThemeChooser({
-  value,
-  onChange,
-}: {
-  value: ThemeMode;
-  onChange: (value: ThemeMode) => void;
-}) {
-  return (
-    <div className="lens-settings-theme-chooser">
-      <div className="lens-settings-theme-button-group">
-        {THEME_OPTIONS.map(({ value: option, label, Icon }) => (
-          <Button
-            key={option}
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onChange(option)}
-            aria-pressed={value === option}
-            className="lens-settings-theme-button"
-            data-testid={`appearance-theme-${option}`}
-          >
-            <Icon className="lens-settings-theme-button-icon" />
-            <span>{label}</span>
-          </Button>
-        ))}
-      </div>
-    </div>
-  );
+  // The row that takes the other one in is the one with words of its own.
+  const rowId = settingsRowId(unit ? label : exactLabel);
+  const words = useRowWords(rowId);
+  const options = presets.map((preset) => ({ value: String(preset.value), label: preset.label }));
+  if (words) {
+    const name = words.label ?? exactLabel;
+    return (
+      <SettingLine label={name} rowId={rowId} stacked>
+        <OneOf label={name} value={String(value)} options={options} shown="Own size" testid={testidPrefix} onChange={(next) => onChange(Number(next))} />
+        <NumberField label={name} value={value} min={min} max={max} unit={unit} onChange={onChange} />
+      </SettingLine>
+    );
+  }
+  return <>
+    <ChoiceRow label={label} ariaLabel={label.endsWith("presets") ? label : `${label} presets`} options={options}
+      value={String(value)} testidPrefix={testidPrefix} onChange={(next) => onChange(Number(next))} />
+    {unit ? <FontSizeRow label={exactLabel} value={value} min={min} max={max} suffix={unit} onChange={onChange} />
+      : <SliderRow label={exactLabel} value={value} min={min} max={max} suffix="rem" onChange={onChange} />}
+  </>;
 }
 
 function PreviewPane({
@@ -977,12 +869,14 @@ function ColorRow({
   testid?: string;
   onChange: (value: string) => void;
 }) {
+  const words = useRowWords(settingsRowId(label));
   const [draft, setDraft] = useState(value.toUpperCase());
 
   useEffect(() => {
     setDraft(value.toUpperCase());
   }, [value]);
 
+  if (words) return <SettingRow label={label}><ColourField label={words.label ?? label} value={value} testid={testid} onChange={onChange} /></SettingRow>;
   return (
     <SettingRow label={label}>
       <div className="lens-settings-color-chip">
@@ -1029,6 +923,28 @@ function FontFamilyRow({
   onChange: (value: string) => void;
 }) {
   const selectedOption = options.find((option) => option.value === value);
+  const words = useRowWords(settingsRowId(label));
+  const [own, setOwn] = useState(!selectedOption);
+  if (words) {
+    const name = words.label ?? label;
+    return <>
+      <SettingRow label={label}>
+        <OneOf label={name} value={own ? "custom" : selectedOption?.id ?? "custom"}
+          options={[...options.map((option) => ({ value: option.id, label: option.label })), { value: "custom", label: "Another font" }]}
+          onChange={(id) => {
+            setOwn(id === "custom");
+            const option = options.find((item) => item.id === id);
+            if (option) onChange(option.value);
+          }} />
+      </SettingRow>
+      {own || !selectedOption ? (
+        <SettingLine label="Its name" hint="As the font is called on this computer." stacked>
+          <TextField aria-label={`Name of the ${name.toLowerCase()}`} placeholder="For example Georgia" value={selectedOption ? "" : value}
+            onChange={(event) => { if (event.target.value) onChange(event.target.value); }} />
+        </SettingLine>
+      ) : null}
+    </>;
+  }
 
   return (
     <SettingRow label={label}>
@@ -1189,16 +1105,14 @@ function PresetPickerModal({
   onOpenFolder: () => void;
 }) {
   if (!open) return null;
+  const look = useSettingsLook();
   const empty = presets.length === 0 && userThemes.length === 0;
   return (
     <ModalDialog
-      title="More presets"
+      title={look ? "More themes" : "More presets"}
       onClose={onClose}
       closeOnOverlayMouseDown
-      overlayClassName="lens-prompt-dialog-overlay"
       panelClassName="lens-settings-preset-modal"
-      titlebarClassName="lens-settings-preset-modal-titlebar"
-      bodyClassName="lens-settings-preset-modal-body"
       panelProps={{ "data-testid": "preset-picker-modal" }}
     >
       {empty ? (
@@ -1258,10 +1172,13 @@ function PresetPickerModal({
 function ThemesCard({
   loader,
   appearance,
+  actions,
   onApplyKnobs,
 }: {
   loader: ReturnType<typeof useThemeLoader>;
   appearance: AppearanceSettings;
+  /** In the quiet look: what else can be done with a theme, in one line under the pictures. */
+  actions?: ReactNode;
   onApplyKnobs: (knobs: AppearanceKnobs) => void;
 }) {
   const activeThemeId = loader.activeThemeId ?? null;
@@ -1300,7 +1217,7 @@ function ThemesCard({
   const headName = activeUserTheme?.name ?? (activeNames || "Custom");
   return (
     <section className="native-themes" data-settings-row="themes">
-      <div className="lens-settings-card-head">
+      {actions ? null : <div className="lens-settings-card-head">
         <h2 className="lens-settings-card-label">Themes</h2>
         {!lineup.some((entry) => entry.name === headName) && (
           <span className="lens-settings-identity-active">{headName}</span>
@@ -1314,7 +1231,7 @@ function ThemesCard({
         >
           More presets <ChevronRight size={14} />
         </Button>
-      </div>
+      </div>}
       <PresetPickerModal
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
@@ -1362,15 +1279,33 @@ function ThemesCard({
           </div>
         ))}
       </div>
+      {actions ? <>
+        {lineup.some((entry) => entry.name === headName) ? null : <p className="lens-rows-after">In use: {headName}</p>}
+        <div className="lens-row-actions native-theme-acts">
+          <RowButton data-testid="identity-picker" onClick={() => setPickerOpen(true)}>More themes</RowButton>
+          {actions}
+        </div>
+      </> : null}
       {preview && (
         <ModalDialog
           title={preview.name}
           onClose={() => setPreviewId(null)}
           closeOnOverlayMouseDown
-          overlayClassName="lens-prompt-dialog-overlay"
-          panelClassName="lens-settings-preset-modal native-compare"
-          titlebarClassName="lens-settings-preset-modal-titlebar"
-          bodyClassName="lens-settings-preset-modal-body"
+          panelClassName="native-compare"
+          footer={<>
+            <Button variant="ghost" onClick={() => setPreviewId(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                applyEntry(preview);
+                setPreviewId(null);
+              }}
+            >
+              {actions ? `Use ${preview.name.replace("Obsidian ", "")}` : "Apply theme"}
+            </Button>
+          </>}
         >
           <ThemeScreen id={preview.id} swatches={preview.swatches ?? []} />
           <div className="native-step">
@@ -1390,19 +1325,6 @@ function ThemesCard({
               <ArrowRight size={16} />
             </Button>
           </div>
-          <div className="native-confirm">
-            <Button variant="ghost" onClick={() => setPreviewId(null)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                applyEntry(preview);
-                setPreviewId(null);
-              }}
-            >
-              Apply theme
-            </Button>
-          </div>
         </ModalDialog>
       )}
     </section>
@@ -1417,10 +1339,23 @@ function AdvancedThemes({
   /** Changes when search or a deep link targets this section. */
   openRequest?: number;
 }) {
+  const look = useSettingsLook();
   const [advancedOpen, setAdvancedOpen] = useState(false);
   useEffect(() => {
     if (openRequest !== undefined) setAdvancedOpen(true);
   }, [openRequest]);
+  if (look) return (
+    <RowGroup title="Your own themes" rowId="custom-themes" after={loader.error || undefined}>
+      <SettingRow label="Themes folder" stacked>
+        <RowButton aria-label="Open the themes folder" onClick={loader.openFolder}>Open</RowButton>
+        <RowButton kind="quiet" onClick={() => void loader.reload()}>Look again</RowButton>
+      </SettingRow>
+      {loader.snippets.map((snippet) => (
+        <ToggleRow key={snippet.id} label={snippet.name} hint="A style from your folder." checked={loader.enabledSnippets.includes(snippet.id)}
+          onChange={(enabled) => loader.toggleSnippet(snippet.id, enabled)} />
+      ))}
+    </RowGroup>
+  );
   return (
     <div className="lens-settings-identity-advanced">
       <button

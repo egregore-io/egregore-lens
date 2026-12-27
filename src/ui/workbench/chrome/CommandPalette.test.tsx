@@ -34,7 +34,7 @@ const {
     is_current: false,
   };
   return {
-    buildFeatures: { egregoreChatEnabled: true },
+    buildFeatures: { egregoreChatEnabled: true, paneSplittingEnabled: true },
     mockFireUserAction: vi.fn((action: () => Promise<unknown> | unknown) => {
       void action();
     }),
@@ -187,7 +187,7 @@ describe("CommandPalette app-page navigation", () => {
 
     const item = screen
       .getAllByTestId("palette-item")
-      .find((el) => el.textContent?.includes("Open Extensions"));
+      .find((el) => el.textContent?.includes("Open Plugins"));
 
     expect(item).toBeDefined();
     fireEvent.click(item!);

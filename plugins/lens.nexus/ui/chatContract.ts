@@ -35,12 +35,13 @@ import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { isLivePresence } from "./model";
 import { catalogRuntimeCurrent, runtimeUnhealthyReason, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 import { parseCompactCommand, type CompactCommand } from "./composerCompact";
-import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
+import { resolveHeadedActiveChoice, type AcpModelCatalog, type NativeChoice, type NativeConfigOption } from "./acpModelCatalog";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import type { NexusSessionRuntimeMode } from "./sessionRuntimeMode";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import {
+  classifyMarkedSystemRow,
   NEXUS_SYSTEM_NOTICE_KIND,
   parseInjectedSystemNotice,
 } from "./injectedSystemNotice";
@@ -51,10 +52,12 @@ import {
   type NexusSlashCommandPayload,
 } from "./components/SlashCommandMarker";
 import type { NexusCompactionEpisode } from "./sessionStreamStore";
-import { isDecisionDiscussion, isFileDiscussion, parseTaskDiscussion } from "./messageThread";
+import { commentStep, stepOutcome } from "./commentStep";
+import { discussionExtras, isDecisionDiscussion, isFileDiscussion, parseTaskDiscussion, readableMessage } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
+import { ticketNoticeLines, ticketNoticeSentAsPerson } from "./ticketNotice";
 import {
   NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
@@ -64,6 +67,13 @@ import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type 
 import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import { formatEffortLabel } from "./briefLiveFacts";
 import { modelDisplayName } from "./modelDisplayName";
+
+export type NexusRowStepOrder = {
+  kind: "step";
+  step: number;
+  liveSeq?: number;
+  bridgeSeq?: number;
+};
 
 export type NexusRowPactOrder = {
   kind: "pact";
@@ -110,6 +120,7 @@ export type NexusRowArrivalOrder = {
  *   4. `arrival`: last-resort arrival fallback
  */
 export type NexusRowOrder =
+  | NexusRowStepOrder
   | NexusRowProxyOrder
   | NexusRowTranscriptOrder
   | NexusRowPactOrder
@@ -128,6 +139,8 @@ export type NexusConversationRow = {
   /** Saved history the lane has not read lies just before this row: drawn as
    * one quiet divider, so rows on either side never read as one run. */
   gapBefore?: boolean;
+  /** That stretch comes after the saved window, not before it. */
+  gapReadsOn?: boolean;
   projection?: "live-aggregate";
   key: string;
   channel?: "reasoning" | "compaction" | "command" | null;
@@ -145,6 +158,10 @@ export type NexusConversationRow = {
   /** Producer clientMessageId correlation on operator input rows (preserved on
    * PACT user_input records as well as live operator rows). */
   clientMessageId?: string | null;
+  /** Structured Claude/harness marks proving a row originated outside the operator. */
+  turnOrigin?: string | null;
+  isMeta?: boolean;
+  wakeupSource?: string | null;
   /** Delivery outcome when an accepted operator turn was subsequently rewound
    * or cancelled before reply. Never hides the bubble — renders Not delivered
    * with Resend. */
@@ -158,6 +175,7 @@ export type NexusConversationRow = {
   /** Who a peer DM did not reach (its peer reported the failure): the
    * Not delivered line names them. */
   outgoingRecipient?: string;
+  outgoingErrorCode?: string;
   /** One readable system line, not a message (e.g. a peer delivery report
    * that names no message shown here). */
   systemLine?: boolean;
@@ -184,10 +202,29 @@ export type NexusConversationRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement for static Markdown parsing only. */
   markdownSettled?: boolean;
+  /** Bridge block/step identity used to join live pieces with saved history without scroll jumps. */
+  bridgeAgentId?: string | null;
+  bridgeHelperId?: string | null;
+  bridgeTurnId?: string | null;
+  bridgePieceSeq?: number | null;
+  bridgePieceParts?: readonly Readonly<{ pieceSeq: number; text: string }>[];
+  bridgeExpectedPieces?: number | null;
+  bridgeTurnComplete?: boolean;
+  bridgeUnsaved?: boolean;
+  bridgeFinalizedAt?: number | null;
+  bridgeMissingPieceSeqs?: readonly number[];
+  bridgeStepId?: string | null;
+  bridgePartIndex?: number | null;
+  bridgeFinished?: boolean;
+  bridgeBlockId?: string | null;
+  bridgeTruncated?: boolean;
+  bridgeFullBytes?: number | null;
   /** A saved turn-end follows this exact final text/tool item. */
   recordedTurnEnded?: boolean;
   /** An authoritative live RUN_FINISHED closed the turn at this final item. */
   liveTurnEnded?: boolean;
+  /** The line that says why the turn failed. It is no answer. */
+  turnFailed?: boolean;
   /** Set by the conversation; the proof list item answers need. In a channel
    * or DM: this row's exact sender is an agent by a roster read bound to the
    * same Gateway, in the same source epoch, as the history it came from. In
@@ -227,12 +264,15 @@ function toToolChip(
   let params: Record<string, unknown> = looksLikeCommand
     ? { command: tool.name }
     : {};
+  let rawArgs: string | undefined;
   if (tool.args) {
     const parsed = parseToolArgsMemoized(tool);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       params = { ...(parsed as Record<string, unknown>), ...params };
     } else if (parsed !== undefined) {
       params = { args: parsed, ...params };
+    } else {
+      rawArgs = tool.args;
     }
   } else if (tool.summary && !params.command && !params.description) {
     params = { description: tool.summary, ...params };
@@ -249,6 +289,25 @@ function toToolChip(
     : tool.name && tool.name !== "tool"
       ? tool.name
       : "tool";
+  // What an agent does with a comment reads as that, whichever program and shell it used.
+  const step = commentStep(name === "shell" ? "" : name, params, stepOutcome(tool));
+  if (step) {
+    return {
+      id: `nexus-tool:${row.occurrenceId || tool.id}`,
+      kind: "tool_call",
+      name: "comment",
+      ...(row.projection ? { rowSource: row.projection } : {}),
+      params: {},
+      words: step,
+      status:
+        tool.status === "running" || tool.status === "error" || tool.status === "unknown" || tool.status === "stopped"
+          ? tool.status
+          : "done",
+      timestamp: row.when,
+      toolCallId: tool.id,
+      sessionId: row.sessionId,
+    };
+  }
   // Nexus calls whose result names a message id get the O1 envelope: the
   // full message (from / lane / body) resolved from bus history by id.
   if (name.startsWith("nexus") && resolveMessage) {
@@ -274,10 +333,11 @@ function toToolChip(
     ...(row.projection ? { rowSource: row.projection } : {}),
     params,
     status:
-      tool.status === "running" || tool.status === "error" || tool.status === "unknown"
+      tool.status === "running" || tool.status === "error" || tool.status === "unknown" || tool.status === "stopped"
         ? tool.status
         : "done",
     result: tool.result || undefined,
+    ...(rawArgs ? { rawArgs } : {}),
     ...(tool.detailsOmitted ? { detailsOmitted: true } : {}),
     timestamp: row.when,
     toolCallId: tool.id,
@@ -456,7 +516,7 @@ export function toChatMessage(
       metadata: { source: "nexus-slash-command", slashCommand },
     };
   }
-  const summary = row.summary ?? summarizeBody(row.body);
+  const summary = readableMessage(row.summary ?? summarizeBody(row.body));
   const authorKind = row.authorKind === "human" ? "human" : "agent";
   const harness = row.authorKind === "human" ? "human" : row.authorKind;
   const replyPayload =
@@ -468,7 +528,7 @@ export function toChatMessage(
         }
       : null;
   // A DM queued for an away peer reuses the existing delivery line: waiting
-  // reads as the Gateway's reason ("Waiting for Milan's machine"), a failed
+  // reads as the Gateway's reason ("Waiting for the other computer"), a failed
   // flush as Not delivered with its error.
   const outgoing = row.mine && row.outgoingStatus === "waiting"
     ? {
@@ -481,6 +541,7 @@ export function toChatMessage(
     ? {
         deliveryStatus: "not_delivered" as const,
         ...(row.outgoingReason ? { deliveryReason: row.outgoingReason } : {}),
+        ...(row.outgoingErrorCode ? { deliveryErrorCode: row.outgoingErrorCode } : {}),
         ...(row.outgoingRecipient ? { deliveryRecipient: row.outgoingRecipient } : {}),
       }
     : row.mine && row.outgoingStatus
@@ -508,6 +569,23 @@ export function toChatMessage(
             laneOwner: laneOwner ?? null,
             ...(row.projection ? { projection: row.projection } : {}),
             ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
+            ...(row.bridgeTruncated === true && row.bridgeBlockId
+              ? {
+                  bridgeTruncated: true,
+                  bridgeBlockId: row.bridgeBlockId,
+                  ...(typeof row.bridgeFullBytes === "number"
+                    ? { bridgeFullBytes: row.bridgeFullBytes }
+                    : {}),
+                }
+              : {}),
+            ...(row.bridgeUnsaved === true && !row.mine ? { bridgeUnsaved: true } : {}),
+            ...(row.bridgeUnsaved === true &&
+            !row.mine &&
+            typeof row.bridgeFinalizedAt === "number" &&
+            row.bridgeFinalizedAt > 0
+              ? { bridgeFinalizedAt: row.bridgeFinalizedAt }
+              : {}),
+            ...(row.recordedTurnEnded || row.liveTurnEnded ? { turnEnded: true } : {}),
             ...(row.mine && row.deliveryStatus === "not_delivered"
               ? {
                   deliveryStatus: "not_delivered" as const,
@@ -636,6 +714,7 @@ export function buildNexusChatContract(options: {
   interactive?: NexusInteractiveProjection;
   membersCount?: number;
   readOnly?: boolean;
+  attachmentsUnavailable?: string;
   /** Optional explicit composer placeholder override (e.g. unreachable remote node). */
   placeholderOverride?: string;
   inFlight: boolean;
@@ -677,9 +756,20 @@ export function buildNexusChatContract(options: {
     hasBefore: boolean;
     hasAfter?: boolean;
     canAutoFillBefore?: boolean;
+    /** Goes to the newest messages, however often the way is cut off. The result gives that up. */
+    returnToLatest?(byHand?: boolean): (() => void) | void;
+    /** This view's reader is further up, until the result is called. All views of a chat share its rows. */
+    readFurtherUp?(): () => void;
+    /** Another view's reader is further up: the newest messages come only when this one's reader asks. */
+    heldByReader?: boolean;
+    /** So many new messages wait for the way back to the end, and are not among the rows. */
+    waitingMessages?: number;
     loadingBefore: boolean;
     loadBefore(): Promise<void> | void;
+    loadBeforeError?: string | null;
+    retryLoadBefore?(): Promise<void> | void;
   };
+  loadFullBlock?(blockId: string): Promise<boolean>;
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
   /** Filled with each Nexus delivery's row key and the drawn row where it
    * arrived (session lanes: deliveries are not drawn; the inbox shows the
@@ -703,14 +793,17 @@ export function buildNexusChatContract(options: {
   // raw recording DTOs stay with the recording/log owners. Neither
   // transcript collection carries them, and no count/placeholder is drawn.
   let historyGapPending = false;
+  let gapReadsOn = false;
   const beforeVisibleRow = (row: NexusConversationRow) => {
     if (!historyGapPending) return;
     historyGapPending = false;
+    const side = gapReadsOn ? "below" : "above";
+    gapReadsOn = false;
     if (rows.length === 0) return;
     openGroup = null;
     rows.push({
       id: `nexus-history-gap:${row.key}`, role: "system", content: "", timestamp: row.when,
-      kind: "message", renderKind: NEXUS_HISTORY_GAP_KIND, metadata: { source: "nexus-history-gap" },
+      kind: "message", renderKind: NEXUS_HISTORY_GAP_KIND, metadata: { source: "nexus-history-gap", side },
     });
   };
   // An agent's session lane: what Nexus delivered to the agent lives in the
@@ -730,6 +823,7 @@ export function buildNexusChatContract(options: {
     : null;
   for (const sourceRow of options.rows) {
     historyGapPending ||= sourceRow.gapBefore === true;
+    gapReadsOn ||= sourceRow.gapReadsOn === true;
     if (isRecordingRow(sourceRow)) {
       continue;
     }
@@ -742,17 +836,24 @@ export function buildNexusChatContract(options: {
       const message = toChatMessage(row, options.mode, options.target);
       // The transcript keeps the turn as it came; it is not drawn.
       messages.push(message);
+      for (const [at, line] of delivery.items.flatMap((item) => ticketNoticeLines(item.from, item.body)).entries()) {
+        beforeVisibleRow(row);
+        openGroup = null;
+        rows.push({ ...toChatMessage({ ...row, key: `${row.key}:ticket:${at}`, body: line, systemLine: true }, options.mode, options.target), kind: "message" as const });
+      }
       // What the person typed after a paste stays theirs, in the conversation.
       const typed = delivery.typed;
       if (typed) {
         beforeVisibleRow(row);
         openGroup = null;
         const harnessNotice = parseHarnessNotice(typed);
+        const markedNotice = harnessNotice ? null : classifyMarkedSystemRow(typed, row);
         const hasOperatorProvenance = Boolean(row.clientMessageId?.trim());
         const systemNotice =
-          harnessNotice || hasOperatorProvenance
+          markedNotice ??
+          (harnessNotice || hasOperatorProvenance
             ? null
-            : parseInjectedSystemNotice(typed);
+            : parseInjectedSystemNotice(typed));
         rows.push({
           ...message,
           id: `${row.key}:typed`,
@@ -768,6 +869,14 @@ export function buildNexusChatContract(options: {
                     ...message.metadata,
                     systemNoticeSender: systemNotice.sender,
                     systemNoticeKind: systemNotice.kind,
+                    ...(markedNotice
+                      ? {
+                          systemNoticeJobKind: markedNotice.jobKind,
+                          ...(row.turnOrigin ? { turnOrigin: row.turnOrigin } : {}),
+                          ...(row.isMeta === true ? { isMeta: true } : {}),
+                          ...(row.wakeupSource ? { wakeupSource: row.wakeupSource } : {}),
+                        }
+                      : {}),
                   },
                 }
               : {}),
@@ -781,6 +890,18 @@ export function buildNexusChatContract(options: {
       continue;
     }
     beforeVisibleRow(row);
+    const ticketNotice = options.mode === "session" && row.mine ? ticketNoticeSentAsPerson(row.body) : null;
+    if (ticketNotice) {
+      openGroup = null;
+      const line = toChatMessage({ ...row, body: ticketNotice.line, systemLine: true }, options.mode, options.target);
+      messages.push(line);
+      rows.push({ ...line, kind: "message" as const });
+      if (ticketNotice.note) {
+        const typed = toChatMessage({ ...row, key: `${row.key}:note`, body: ticketNotice.note }, options.mode, options.target);
+        rows.push({ ...typed, kind: "message" as const });
+      }
+      continue;
+    }
     if (row.systemLine) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target);
@@ -820,6 +941,7 @@ export function buildNexusChatContract(options: {
         };
         rows.push(openGroup);
       }
+      if (row.recordedTurnEnded || row.liveTurnEnded) openGroup.turnEnded = true;
       continue;
     }
     openGroup = null;
@@ -922,6 +1044,7 @@ export function buildNexusChatContract(options: {
     if (discussion) {
       // Task, decision, and file discussions each carry their own metadata key
       // so no reader ever mistakes one subject kind for another.
+      const extras = discussionExtras(discussion);
       const place = isFileDiscussion(discussion)
         ? {
             fileDiscussion: {
@@ -931,17 +1054,19 @@ export function buildNexusChatContract(options: {
               ...(discussion.at ? { at: discussion.at } : {}),
               ...(discussion.filePath ? { filePath: discussion.filePath } : {}),
               ...(discussion.fileName ? { fileName: discussion.fileName } : {}),
+              ...(discussion.link ? { link: discussion.link } : {}),
               ...(discussion.lines ? { lines: discussion.lines } : {}),
               ...(discussion.markLabel ? { markLabel: discussion.markLabel } : {}),
               ...(discussion.drifted ? { drifted: true } : {}),
+              ...extras,
             },
           }
         : isDecisionDiscussion(discussion)
-          ? { decisionDiscussion: { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef, sender: row.author } }
-          : { taskDiscussion: { taskRef: discussion.taskRef, threadRef: discussion.threadRef, sender: row.author } };
+          ? { decisionDiscussion: { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef, sender: row.author, ...extras } }
+          : { taskDiscussion: { taskRef: discussion.taskRef, threadRef: discussion.threadRef, sender: row.author, ...extras } };
       const projected = {
         ...message, renderKind: NEXUS_SIGNAL_KIND,
-        metadata: { ...message.metadata, ...place },
+        metadata: { ...message.metadata, ...place, ...(discussion.quiet ? {} : { sourceText: effectiveRow.body }) },
       };
       messages.push(projected);
       rows.push({ ...projected, kind: "message" });
@@ -954,15 +1079,24 @@ export function buildNexusChatContract(options: {
     // agent's own text) stays whole as typed. Input rows that are wholly one
     // supported harness notice get the notice tile (presentation only, never
     // authority).
-    const systemNotice =
+    const markedSystemNotice =
       options.mode === "session" &&
+      effectiveRow.mine &&
+      !effectiveRow.evidence &&
+      !effectiveRow.channel &&
+      !parseHarnessNotice(effectiveRow.body)
+        ? classifyMarkedSystemRow(effectiveRow.body, effectiveRow)
+        : null;
+    const systemNotice =
+      markedSystemNotice ??
+      (options.mode === "session" &&
       effectiveRow.mine &&
       !effectiveRow.clientMessageId?.trim() &&
       !effectiveRow.evidence &&
       !effectiveRow.channel &&
       !parseHarnessNotice(effectiveRow.body)
         ? parseInjectedSystemNotice(effectiveRow.body)
-        : null;
+        : null);
     const renderKind =
       effectiveRow.evidence
         ? NEXUS_RECORDING_EVIDENCE_KIND
@@ -979,14 +1113,25 @@ export function buildNexusChatContract(options: {
                   : systemNotice
                     ? NEXUS_SYSTEM_NOTICE_KIND
                     : null;
+    // Drawn without the envelope it came in; what came can still be opened.
+    const sourceText = row !== sourceRow ? sourceRow.body : null;
     const rowMetadata =
-      systemNotice || options.readOnly
+      systemNotice || options.readOnly || sourceText
         ? {
             ...message.metadata,
+            ...(sourceText ? { sourceText } : {}),
             ...(systemNotice
               ? {
                   systemNoticeSender: systemNotice.sender,
                   systemNoticeKind: systemNotice.kind,
+                  ...(markedSystemNotice
+                    ? {
+                        systemNoticeJobKind: markedSystemNotice.jobKind,
+                        ...(effectiveRow.turnOrigin ? { turnOrigin: effectiveRow.turnOrigin } : {}),
+                        ...(effectiveRow.isMeta === true ? { isMeta: true } : {}),
+                        ...(effectiveRow.wakeupSource ? { wakeupSource: effectiveRow.wakeupSource } : {}),
+                      }
+                    : {}),
                 }
               : {}),
             ...(options.readOnly ? { readOnly: true } : {}),
@@ -999,6 +1144,13 @@ export function buildNexusChatContract(options: {
       ...(renderKind ? { renderKind } : {}),
       ...(rowMetadata ? { metadata: rowMetadata } : {}),
     });
+  }
+  // A delivery is not drawn here, but what follows it is not the turn before it.
+  for (const mark of marks) {
+    const next = mark.delivery ? rows[mark.before] : undefined;
+    if (!next) continue;
+    if (next.kind === "message") rows[mark.before] = { ...next, metadata: { ...next.metadata, startsTurn: true } };
+    else if (next.kind === "tool_call_group") next.startsTurn = true;
   }
   if (options.landings) {
     // A delivery lands on the first message row drawn after it (its own
@@ -1060,6 +1212,7 @@ export function buildNexusChatContract(options: {
       messages,
       rows,
       ...(options.pagination ? { pagination: options.pagination } : {}),
+      ...(options.loadFullBlock ? { loadFullBlock: options.loadFullBlock } : {}),
     },
     composer: {
       readonly: options.readOnly,
@@ -1141,7 +1294,9 @@ export function buildNexusChatContract(options: {
       : {}),
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
-      attachments: {
+      attachments: options.attachmentsUnavailable ? {
+        available: false, reason: options.attachmentsUnavailable,
+      } : {
         available: true,
         kinds: ["image", "file"],
       },
@@ -1169,6 +1324,9 @@ export function buildNexusChatContract(options: {
   });
 }
 
+/** Stands for a model that nobody has named yet. */
+export const LOADING_MODEL = "Loading model…";
+
 export function createNexusSessionModelProfile(options: {
   snapshot: SessionModelSnapshot;
   runtimeSnapshot?: RuntimeSnapshotState | null;
@@ -1179,12 +1337,15 @@ export function createNexusSessionModelProfile(options: {
   readSnapshot(): SessionModelSnapshot;
   setDesired(selection: DesiredSessionModelSelection): boolean;
   configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
+  dismissSelectionError?(id: number): void;
   /** Set a non-model session option such as an ACP thought level or mode.
    * The rendered offer travels with the pick so admission can refuse it
    * once the runtime, revision or offered values have changed. */
   configureOption?(offer: NativeConfigOption, value: string): Promise<void>;
   /** Display name of the agent program, such as "Claude Code". */
   programLabel?: string;
+  /** Display only during launch, before any session model is known. */
+  fallbackProgram?: string;
 }): NexusSessionModelProfile {
   // The model report is display evidence, not a catalog or native apply ack.
   // Omitted preserves the legacy applied-ack path; null means no live report.
@@ -1218,7 +1379,7 @@ export function createNexusSessionModelProfile(options: {
   const julyCatalog = options.snapshot.catalog;
   const julyCatalogCurrent = Boolean(julyCatalog && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot));
   const nativeRequest = options.snapshot.nativeSwitch;
-  // Show only the ordinary selected values while the request is in flight.
+  // Until the program confirms a change, it is shown as one: never as the model in use.
   // A failed or uncertain outcome falls back to independently known values.
   const pendingChoice = nativeRequest?.status === "sending" || nativeRequest?.status === "pending"
     ? nativeRequest : undefined;
@@ -1228,7 +1389,7 @@ export function createNexusSessionModelProfile(options: {
   const chosenEffortLabel = pendingChoice?.effort ? formatEffortLabel(pendingChoice.effort) : null;
   const change = nativeRequest?.effort && nativeRequest.modelId === activeId
     ? "Effort change" : "Model change";
-  const selectionError = nativeRequest?.status === "not-sent"
+  const failure = nativeRequest?.status === "not-sent"
     ? nativeRequest.failureReason === "catalog_changed"
       ? "Catalog changed. Reopen the picker and choose again."
       : change + " not sent. Reopen the picker to try again."
@@ -1237,7 +1398,7 @@ export function createNexusSessionModelProfile(options: {
         ? "Model not found. Choose another model."
         : change + " rejected by the agent."
       : nativeRequest?.status === "unknown"
-        ? change + " unconfirmed. Check the agent terminal."
+        ? change + " unconfirmed."
         : undefined;
   const configureNative = options.configureNative;
   const configureNativeWithFeedback = configureNative && (async (choice: NativeChoice, effort?: string) => {
@@ -1287,11 +1448,13 @@ export function createNexusSessionModelProfile(options: {
   const desiredLabel = desired && julyModelLabel(
     desired.catalogRevision === desiredCatalog?.catalogRevision ? desiredCatalog : null, desired.modelId,
   );
+  const fallback = !activeId && !desired ? options.fallbackProgram : undefined;
   let currentTitle: string;
   if (reported && currentLabel) currentTitle = reported.title(currentLabel);
   else if (configured) currentTitle = `Configured ${configured.label}.`;
   else if (currentLabel) currentTitle = `Acknowledged ${currentLabel}.`;
   else if (desired) currentTitle = "No model is reported as running.";
+  else if (fallback) currentTitle = fallback + ".";
   else currentTitle = readOnly ? "No model reported." : "No model selected.";
   if (reported && configured && reported.modelId !== configured.id) currentTitle += ` Configured ${configured.label} for the next turn.`;
   if (effort) currentTitle += ` Configured effort is ${effort.label}.`;
@@ -1299,8 +1462,17 @@ export function createNexusSessionModelProfile(options: {
     : !effort && catalog?.backend === "headed" && catalog.reported?.effort
       && catalog.reported.modelId === activeId ? catalog.reported.effort : undefined;
   if (headedEffort) currentTitle += ` Effort is ${formatEffortLabel(headedEffort)}.`;
+  const retryChoice = nativeRequest && catalogCurrent && !catalogInvalid && configureNativeWithFeedback &&
+    nativeSwitchSettled(nativeRequest.status) && !nativeRequest.failureReason
+    ? catalog?.choices.find(choice => choice.id === nativeRequest.modelId &&
+        choice.configId === nativeRequest.configId &&
+        (!nativeRequest.effort || choice.efforts?.includes(nativeRequest.effort))) : undefined;
+  const selectionError = nativeRequest?.feedbackDismissed ? undefined
+    : nativeRequest?.status === "unchanged" && currentLabel
+      ? "Still on " + [currentLabel, effort?.label ?? (headedEffort && formatEffortLabel(headedEffort))].filter(Boolean).join(" · ") + "."
+      : failure;
   const selectedNative = [nativeChoiceLabel, chosenEffortLabel].filter(Boolean).join(" · ");
-  const selectedTitle = selectedNative ? `Selected ${selectedNative}. `
+  const selectedTitle = selectedNative ? `Changing to ${selectedNative}. `
     : desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
   const julyUnsupportedReason =
     julyCatalogCurrent && julyCatalog?.availability === "unsupported"
@@ -1329,15 +1501,29 @@ export function createNexusSessionModelProfile(options: {
     : snapshotModelGroups(options.snapshot, Boolean(options.configureNative), options.runtimeSnapshot, activeAliasVersion);
   return {
     presentation: {
-      label: nativeChoiceLabel ?? desiredLabel ?? currentLabel ?? undefined,
+      label: nativeChoiceLabel ? `Changing to ${nativeChoiceLabel}` : desiredLabel ?? currentLabel ?? fallback,
+      ...(fallback === LOADING_MODEL && !nativeChoiceLabel && !desiredLabel && !currentLabel ? { pending: true } : {}),
       ...(pendingChoice && !pendingChoice.configId ? { effortLabel: chosenEffortLabel } : {}),
       title: `${selectedTitle}${currentTitle}${actionTitle ? ` ${actionTitle}` : ""}`,
       readOnly,
       ...(catalogWarning && { catalogWarning }),
-      ...(selectionError && { selectionError }),
+      ...(selectionError && nativeRequest && {
+        selectionError, selectionErrorId: nativeRequest.id, selectionErrorStatus: nativeRequest.status,
+        dismissSelectionError: () => options.dismissSelectionError?.(nativeRequest.id),
+        ...(retryChoice && configureNativeWithFeedback && {
+          retrySelection: async () => {
+            const live = options.readSnapshot();
+            if (live.nativeSwitch?.id !== nativeRequest.id || live.acpCatalog !== catalog) return;
+            await configureNativeWithFeedback(retryChoice, nativeRequest.effort);
+          },
+        }),
+      }),
       ...(readOnly && {
         readOnlyReason: nativeBusy ? "Model selection is read-only in Lens."
-          : unhealthyReason ?? catalog?.readOnlyReason ?? julyUnsupportedReason ?? "Model selection is read-only in Lens.",
+          : unhealthyReason ?? catalog?.readOnlyReason ?? julyUnsupportedReason ??
+            (fallback ? "This chat has not said which models it offers." : "Model selection is read-only in Lens."),
+        // A chat that has just opened keeps the picker of the page it came from.
+        ...(fallback && { explains: true }),
       }),
     },
     ...(catalog && catalogCurrent && !catalogInvalid ? {
@@ -1564,80 +1750,6 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   return null;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function resolveHeadedActiveChoice(
-  catalog: AcpModelCatalog,
-  activeId: string | null,
-): { choice: NativeChoice; effort: string | null; aliasMatch: boolean } | null {
-  if (!activeId || catalog.backend !== "headed") return null;
-  const sameReport = catalog.reported?.modelId === activeId ? catalog.reported : null;
-  // Exact same-snapshot choiceId evidence from reportedActive (e.g. Claude statusline).
-  if (sameReport?.choiceId) {
-    const byChoiceId = catalog.choices.find((value) => value.id === sameReport.choiceId);
-    if (byChoiceId) {
-      return {
-        choice: byChoiceId,
-        effort: sameReport.effort ?? null,
-        aliasMatch: byChoiceId.id !== activeId,
-      };
-    }
-  }
-  const exact = catalog.choices.find((value) => value.id === activeId);
-  if (exact) {
-    const effort =
-      sameReport?.effort
-        ? sameReport.effort
-        : catalog.switchFacts.confirmed?.modelId === exact.id
-          ? catalog.switchFacts.confirmed.effort ?? null
-          : null;
-    return { choice: exact, effort, aliasMatch: false };
-  }
-  // Effort-suffixed response ids (e.g. Antigravity's "<modelId>-<effort>").
-  const suffixed = catalog.choices.flatMap((choice) => {
-    const level = choice.efforts?.find((candidate) => activeId === `${choice.id}-${candidate}`);
-    return level ? [{ choice, level }] : [];
-  });
-  if (suffixed.length === 1) {
-    const { choice, level } = suffixed[0]!;
-    const reportedEffort = sameReport?.effort ?? null;
-    return { choice, effort: reportedEffort ?? level, aliasMatch: false };
-  }
-  // Explicit resolvedModelId match (e.g. Claude CLI initialize rows and "default").
-  // When both an explicit row and "default" resolve to the same concrete model,
-  // prefer the explicit non-default choice so exactly one row is highlighted.
-  // Effort is attached ONLY when catalog.reported belongs to this exact activeId.
-  const resolvedMatches = catalog.choices.filter((choice) => choice.resolvedModelId === activeId);
-  if (resolvedMatches.length > 0) {
-    const explicit = resolvedMatches.filter((choice) => choice.id !== "default");
-    const chosen = explicit.length === 1 ? explicit[0] : resolvedMatches.length === 1 ? resolvedMatches[0] : null;
-    if (chosen) {
-      return {
-        choice: chosen,
-        effort: sameReport?.effort ?? null,
-        aliasMatch: chosen.id !== activeId,
-      };
-    }
-  }
-  // Unambiguous family-alias match when a headed harness reports a versioned model id.
-  // Effort is attached ONLY when catalog.reported belongs to this exact activeId.
-  const aliasMatches = catalog.choices.filter((choice) => {
-    if (!choice.alias || !choice.id.trim()) return false;
-    const token = new RegExp(`(?:^|[-_/:])${escapeRegExp(choice.id)}(?:$|[-_/:])`, "i");
-    return token.test(activeId);
-  });
-  if (aliasMatches.length === 1) {
-    return {
-      choice: aliasMatches[0]!,
-      effort: sameReport?.effort ?? null,
-      aliasMatch: true,
-    };
-  }
-  return null;
-}
-
 function snapshotModelGroups(
   snapshot: SessionModelSnapshot,
   configureNative: boolean,
@@ -1750,7 +1862,7 @@ function fileNameFromPath(path: string): string {
 function composerPlaceholder(mode: ConversationMode, target: string, inFlight = false): string {
   if (mode === "session") {
     if (inFlight) return `Queue a follow-up for ${target}…`;
-    return `Prompt session — injects a turn into ${target}'s session…`;
+    return `Message ${target}…`;
   }
   if (mode === "dm") return `DM ${target}…`;
   return `Message # ${target}…`;

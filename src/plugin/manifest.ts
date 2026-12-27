@@ -28,6 +28,7 @@ export type {
   OtherPluginSurfaceContribution,
   RawPluginManifest,
   RailBehavior,
+  SurfaceSeat,
   RegionClaim,
   SidecarHealthCheck,
   SidecarRestartPolicy,

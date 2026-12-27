@@ -803,7 +803,7 @@ export function DecisionOverlayCard({
 }) {
   const baseId = useId();
   const scope = useMemo(() => (projectId ? { kind: "project" as const, projectId } : null), [projectId]);
-  const open = useProjectOpenDecisions(scope, allPages);
+  const open = useProjectOpenDecisions(scope, allPages, false);
   const [notice, setNotice] = useState<DecisionNotice | null>(null);
   const view = open.view;
   const decision = view.state === "current" || view.state === "stale"

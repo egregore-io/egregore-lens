@@ -4,17 +4,27 @@ Mock-up folders hold HTML pages and their ``-vN`` siblings, never a ``design-run
 every folder opens in the same Mock-ups design, the read model the pane draws is derived here at
 read time. Nothing is written: no manifest, no ``.design-run`` state, no approval scope.
 
-Rules (filenames only; nothing else is inferred)::
+Rules (filenames, and what the folder's own list says; nothing else is inferred)::
 
     page.html, page-v2.html, page-v3.html   one direction (a page), versions in that order
     page-v2-edit-1.html, page-edit-1.html   an edit, ordered after the version it came from
     index.html, menu.html                   not boards (they may name a page that has no <title>)
 
+The folder may carry a list, ``versions.json``, written by whoever makes the mock-ups. Every part is
+optional, and a part that cannot be read is left out::
+
+    {"directions": {"opening-camera": "Camera"},
+     "versions": {"opening-camera-v1.html": {"says": "What changed", "from": "opening-marks-v2.html"}}}
+
+A direction is named by its file stem, ``says`` is a version's title, and ``from`` is the page it grew
+from, also in another direction. A ``from`` that is missing or leads back to the version is ignored.
+
 A version's parent is the version before it in its page; an edit's parent is the version its
 name comes from. An edit is labelled after that version (``A2e1``), titled "edit N", and carries
 ``edit: {of, number, changes, by}`` (Lens's own "Save as new version" writes it, with a
-``<file>.edits.json`` change set beside it); the versions after it keep their numbers. Labels come from each page's ``<title>``, else the index's link text, else the
-filename. Board entries are the folder's own files, so review notes, text edits, review versions
+``<file>.edits.json`` change set beside it); the versions after it keep their numbers. Names come from the list, else from each page's
+``<title>`` when no other page of the folder has the same one, else the index's link text, else the
+filename in plain words. Board entries are the folder's own files, so review notes, text edits, review versions
 and approvals stay bound to each file exactly as the single-page viewer binds them.
 """
 
@@ -44,6 +54,39 @@ LINK_RE = re.compile(r"<a\b[^>]*?\bhref\s*=\s*([\"'])(?P<href>[^\"'#?]+)\1[^>]*>
 TAG_RE = re.compile(r"<[^>]+>")
 TRAILING_VERSION_RE = re.compile(r"[\s·•|:—–-]*\bv\d+[a-z]?\s*$", re.IGNORECASE)
 MAX_PAGES = 512
+VERSION_LIST = "versions.json"
+MAX_LIST_BYTES = 512 * 1024
+
+
+def _version_list(root: Path) -> tuple[dict[str, str], dict[str, dict], str | None]:
+    """The folder's own names, sentences and origins, and the digest of the list they come from."""
+    page = root / VERSION_LIST
+    try:
+        if page.is_symlink() or not page.is_file():
+            return {}, {}, None
+        with page.open("rb") as handle:
+            raw = handle.read(MAX_LIST_BYTES + 1)
+        if len(raw) > MAX_LIST_BYTES:
+            return {}, {}, None
+        data = json.loads(raw.decode("utf-8"))
+        digest = hashlib.sha256(raw).hexdigest()
+    except (OSError, ValueError, RecursionError):
+        return {}, {}, None
+    if not isinstance(data, dict):
+        return {}, {}, None
+    names = data.get("directions")
+    versions = data.get("versions")
+    return (
+        {k.lower(): _one_line(v) for k, v in names.items() if isinstance(v, str) and _one_line(v)}
+        if isinstance(names, dict) else {},
+        {k: v for k, v in versions.items() if isinstance(v, dict)} if isinstance(versions, dict) else {},
+        digest,
+    )
+
+
+def _plain_words(stem: str) -> str:
+    words = re.sub(r"[-_\s]+", " ", stem).strip()
+    return words[:1].upper() + words[1:]
 
 
 def _edit_summary(page: Path) -> dict:
@@ -122,6 +165,28 @@ def _letter(index: int) -> str:
     return chr(64 + index // 26) + chr(65 + index % 26)
 
 
+def _in_order_of_growth(families: list, said: dict[str, dict]) -> list:
+    """Directions with the one they grew from before them; else in filename order."""
+    home = {page.name: stem for stem, members in families for _, page, _ in members}
+    source: dict[str, str] = {}
+    for stem, members in families:
+        for _, page, _ in members:
+            origin = said.get(page.name, {}).get("from")
+            other = home.get(origin) if isinstance(origin, str) else None
+            if other and other != stem:
+                source.setdefault(stem, other)
+    known = dict(families)
+    placed: list[str] = []
+    waiting = [stem for stem, _ in families]
+    while waiting:
+        ready = [stem for stem in waiting if source.get(stem) not in waiting]
+        # A loop has no beginning: its first direction by name starts it.
+        for stem in ready or waiting[:1]:
+            placed.append(stem)
+            waiting.remove(stem)
+    return [(stem, known[stem]) for stem in placed]
+
+
 def folder_of(path: str | Path) -> tuple[Path, str | None] | None:
     """The folder a link names and the page it opened: a page, the folder, or its (absent) manifest."""
     target = Path(path).expanduser()
@@ -160,6 +225,7 @@ def derive(path: str | Path) -> dict | None:
     if not boards or len(boards) > MAX_PAGES:
         return None
     labels = _index_labels(root)
+    said_names, said, list_digest = _version_list(root)
 
     # Group pages by stem; order versions by number, then plain before -vN, letter, edit number.
     families: dict[str, list[tuple[tuple, Path, re.Match]]] = {}
@@ -170,19 +236,27 @@ def derive(path: str | Path) -> dict | None:
         key = (num, 1 if match.group("num") else 0, (match.group("suffix") or "").lower(),
                int(match.group("edit") or 0), _natural(page.name))
         families.setdefault(match.group("stem").lower(), []).append((key, page, match))
-    ordered = sorted(families.items(), key=lambda item: _natural(min(p.name for _, p, _ in item[1])))
+    ordered = _in_order_of_growth(
+        sorted(families.items(), key=lambda item: _natural(min(p.name for _, p, _ in item[1]))), said)
+
+    # A title several directions share names none of them.
+    first_titles = [TRAILING_VERSION_RE.sub("", _title(min(members, key=lambda m: m[0])[1])).strip()
+                    for _, members in ordered]
+    shared = {title.lower() for title in first_titles if first_titles.count(title) > 1}
 
     taken = {SCREEN["id"]}
     directions: list[dict] = []
     revisions: list[dict] = []
     order: list[str] = []
-    hashes: list[str] = []
+    hashes: list[str] = [f"{VERSION_LIST}:{list_digest}"] if list_digest else []
+    ids: dict[str, str] = {}
     for index, (stem, members) in enumerate(ordered):
         members.sort(key=lambda m: m[0])
         letter = _letter(index)
         first = members[0][1]
-        name = (TRAILING_VERSION_RE.sub("", _title(first)).strip() or labels.get(first.name)
-                or TRAILING_VERSION_RE.sub("", stem).strip() or first.stem)
+        own_name = first_titles[index]
+        name = (said_names.get(stem) or (own_name if own_name.lower() not in shared else "") or labels.get(first.name)
+                or _plain_words(TRAILING_VERSION_RE.sub("", members[0][2].group("stem"))) or first.stem)
         direction = {"id": _id(f"dir-{stem}", taken), "letter": letter, "name": _one_line(name) or first.stem}
         directions.append(direction)
         by_source: dict[tuple, tuple[str, str]] = {}
@@ -211,8 +285,13 @@ def derive(path: str | Path) -> dict | None:
                 by_source[source] = (rid, label)
                 previous = rid
                 own = _title(page) or labels.get(page.name) or ""
-                title = own if own and TRAILING_VERSION_RE.sub("", own).strip() != direction["name"] else page.stem
+                plain = TRAILING_VERSION_RE.sub("", own).strip()
+                says = said.get(page.name, {}).get("says")
+                title = (_one_line(says) if isinstance(says, str) else "") or (
+                    own if plain and plain != direction["name"] and plain.lower() not in shared
+                    else f"v{key[0]}{key[2]}" if len(members) > 1 or match.group("num") else direction["name"])
             used_labels.add(label)
+            ids[page.name] = rid
             revisions.append({
                 "id": rid, "label": label, "direction": direction["id"], "title": _one_line(title) or page.stem,
                 "parent": parent, "references": [], "files": {page.name: digest},
@@ -221,6 +300,19 @@ def derive(path: str | Path) -> dict | None:
                 **extra,
             })
             order.append(rid)
+
+    # What the list says a version grew from replaces the version before it, unless that would be a loop.
+    by_id = {r["id"]: r for r in revisions}
+    for page_name, entry in said.items():
+        origin = entry.get("from")
+        child, source = ids.get(page_name), ids.get(origin) if isinstance(origin, str) else None
+        if not child or not source or "edit" in by_id[child]:
+            continue
+        at: str | None = source
+        while at and at != child:
+            at = by_id[at]["parent"]
+        if at != child:
+            by_id[child]["parent"] = source
 
     board = None
     if opened is not None:

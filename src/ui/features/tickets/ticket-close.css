@@ -157,48 +157,9 @@
     height: 13px;
   }
 
-  /* Modal host for board row menu Close */
-  .lens-ticket-close-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: var(--lens-z-modal);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--lens-space-4);
-    background: color-mix(in srgb, var(--lens-bg-primary) 58%, transparent);
-  }
+  .lens-ticket-close-form { display: grid; gap: var(--lens-space-4); }
 
-  .lens-ticket-close-dialog {
-    width: min(420px, 100%);
-    display: flex;
-    flex-direction: column;
-    gap: var(--lens-space-2);
-    padding: var(--lens-space-3);
-    border: 1px solid var(--lens-border-strong);
-    border-radius: var(--lens-radius-lg);
-    background: var(--lens-bg-primary);
-    box-shadow: var(--lens-shadow-popover);
-  }
-
-  .lens-ticket-close-dialog-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--lens-space-2);
-  }
-
-  .lens-ticket-close-dialog-title {
-    font-size: var(--lens-text-sm);
-    font-weight: 600;
-    color: var(--lens-text-primary);
-    min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-ticket-close-dialog-settled {
+  .lens-ticket-close-settled {
     display: flex;
     flex-direction: column;
     gap: var(--lens-space-2);

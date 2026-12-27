@@ -108,11 +108,19 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe("a mentioned agent unlinked between the click and the send (resolved at Send)", () => {
-  it("the owner still gets the comment; the unlinked mention says it isn't a live agent; nobody joins the thread", async () => {
+describe("a mentioned agent unlinked between the click and the send", () => {
+  it("the owner still gets the comment; the unlinked agent is named with the reason, and nobody takes its place", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await appendComment(thread.id, { kind: "note", body: "Is this gate right?" });
     const host = delivery({ ownerLinkId: COORDINATOR.linkId });
+    // As the project's own delivery does: whoever is not linked any more at the send gets nothing.
+    let linked = [COORDINATOR.linkId, WORKER.linkId];
+    const taken: string[] = [];
+    host.send.mockImplementation(async (target: CommentDeliveryTarget) => {
+      if (!linked.includes(target.linkId)) return { status: "refused", reason: "This agent is no longer linked to the project." };
+      taken.push(target.linkId);
+      return { status: "accepted", providerId: "lens.nexus", messageId: "m_1" };
+    });
     const port = createRuntimeCommentsPort(domainCommentsRuntime())!;
     let held = false;
     let release!: () => void;
@@ -131,14 +139,14 @@ describe("a mentioned agent unlinked between the click and the send (resolved at
     await mention("Comment on TH-1", "bot");
     fireEvent.click(await composerButton("Send to triage and bot"));
     await waitFor(() => expect(held).toBe(true));
-    // reviewer is unlinked after the click, before the send.
+    // Unlinked after the click, before the send.
+    linked = [COORDINATOR.linkId];
     view.rerender(<Bridge><CommentThreads subject={subject} delivery={{ ...host, targets: [COORDINATOR] } as typeof host} port={adapter} presentation="discussion" marks /></Bridge>);
     await flush();
     release();
     await flush(); await flush();
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls.map(([target]) => (target as CommentDeliveryTarget).linkId)).toEqual([COORDINATOR.linkId]);
+    expect(await screen.findByText(/^Not sent to @?bot: .*no longer linked/)).toBeTruthy();
+    expect(taken).toEqual([COORDINATOR.linkId]);
     expect(await members(thread.id)).toEqual([]);
-    expect(await screen.findByText("Not sent to @bot: @bot isn't a live agent.")).toBeTruthy();
   });
 });

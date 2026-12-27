@@ -19,15 +19,25 @@ import { useLayoutPort } from "@/stores/workbench/layout";
 import {
   AUTO_PICK_OWNER_ENABLED,
   canSend,
+  CommentPanelStateProvider,
   detachedListItem,
   fileOwnerForTarget,
   FileChangeLog,
   FileCommentPanel,
   FileNotesRail,
+  EarlierFileComments,
   FileOwnerChip,
   FileOwnershipBar,
   useFileComments,
   useFileOwnership,
+  useResolvedFold,
+  useUnfinishedComments,
+  useWaitingElsewhere,
+  WaitingElsewhere,
+  movedPlacement,
+  placeGone,
+  placeScope,
+  wholeFilePlace,
   type FileCommentFocus,
   type FileOwnerAutoPickCandidate,
   type FileReaderComments,
@@ -35,12 +45,13 @@ import {
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
 import { contentTypeFor } from "./browserTabs";
 import { useCrossProjectCommentDelivery } from "./crossProjectCommentDelivery";
+import { isAbsolutePath, otherPlaces } from "@/files/paths";
 
 /** Text files shown as rendered Markdown or in the code view carry comments. */
 const COMMENTABLE_TYPES = new Set(["markdown", "code", "html"]);
 
 export function commentablePath(file: WorkspaceFileReadResult | null, historical: boolean): string | null {
-  if (!file || historical || file.binary || !file.path.startsWith("/")) return null;
+  if (!file || historical || file.binary || !isAbsolutePath(file.path)) return null;
   const route = contentTypeFor(file.path);
   return typeof route !== "string" && COMMENTABLE_TYPES.has(route.fileType) ? file.path : null;
 }
@@ -230,13 +241,23 @@ export function useFileReaderComments({
   file,
   historical,
   refreshFile,
+  onScreen = true,
   requestedThreadFocus = null,
+  column = null,
 }: {
   file: WorkspaceFileReadResult | null;
   /** An earlier version is shown: no comments on it. */
   historical: boolean;
   refreshFile: (path: string) => Promise<unknown>;
+  onScreen?: boolean;
   requestedThreadFocus?: RequestedFileThreadFocus | null;
+  /** The pane's own column of comments, in place of the notes rail. */
+  column?: Readonly<{
+    /** It stands beside the file, so it stays when another file is shown. */
+    keepOpen: boolean;
+    openPaths: readonly string[];
+    onOpenFile: (path: string) => void;
+  }> | null;
 }): {
   margin: FileReaderComments | null;
   panel: ReactNode;
@@ -245,7 +266,10 @@ export function useFileReaderComments({
   canTogglePanel: boolean;
   togglePanel: () => void;
   close: () => void;
+  /** Other open files with comments that wait, for the foot of the column. */
+  waitingElsewhere: ReactNode;
   ownerControl: ReactNode;
+  ownerPickerOpen: boolean;
   ownershipBar: ReactNode;
   standaloneAgent: StandaloneFileAgent | null;
   /** A project file's assigned owner, for the review host. */
@@ -253,12 +277,12 @@ export function useFileReaderComments({
 } {
   const port = useRuntimeCommentsPort();
   const path = commentablePath(file, historical);
-  const ownerPath = !historical && file?.path?.startsWith("/") ? file.path : null;
+  const ownerPath = !historical && isAbsolutePath(file?.path) ? file.path : null;
   const reload = useCallback(() => {
     const targetPath = path ?? ownerPath;
     if (targetPath) void refreshFile(targetPath).catch(() => undefined);
   }, [ownerPath, path, refreshFile]);
-  const comments = useFileComments(port, path, reload);
+  const comments = useFileComments(port, path, reload, file?.contents, onScreen);
   const {
     activeProjectId,
     conversationCandidates,
@@ -376,6 +400,10 @@ export function useFileReaderComments({
   // agents it offers; a linked folder's project is the backend's to find.
   const subjectProjectId = effectiveFileProjectId ? null : projectId;
   const [focus, setFocus] = useState<FileCommentFocus | null>(null);
+  const inColumn = column !== null;
+  const [columnOpen, setColumnOpen] = useState(false);
+  const keepColumn = useRef(false);
+  keepColumn.current = column?.keepOpen ?? false;
   const [overviewOpenPath, setOverviewOpenPath] = useState<string | null>(null);
   // The code view's refusal of new exact-line comments (draft differs from the saved file).
   const [sourceBlocked, setSourceBlocked] = useState<string | null>(null);
@@ -383,6 +411,7 @@ export function useFileReaderComments({
     setFocus((current) => (current && current.path === path ? current : null));
     setOverviewOpenPath((current) => (current === path ? current : null));
     setSourceBlocked(null);
+    if (!keepColumn.current) setColumnOpen(false);
   }, [path]);
   const handledThreadFocusNonceRef = useRef<number | null>(null);
   useEffect(() => {
@@ -405,6 +434,7 @@ export function useFileReaderComments({
   const close = useCallback(() => {
     setFocus(null);
     setOverviewOpenPath(null);
+    setColumnOpen(false);
   }, []);
   // A fresh read of the saved file (also refreshing what the reader shows).
   const readSaved = useCallback(async () => {
@@ -414,14 +444,39 @@ export function useFileReaderComments({
       ? { contents: read.contents, truncated: read.truncated === true, contentHash: read.content_hash ?? null }
       : null;
   }, [path, refreshFile]);
-  const current = focus && focus.path === path ? focus : null;
+  const contents = file?.contents;
+  // A new comment stays on its text while the file changes around it.
+  const current = useMemo(() => {
+    if (!focus || focus.path !== path) return null;
+    if (focus.kind !== "place" || !focus.exact || focus.rendered || typeof contents !== "string") return focus;
+    if ((focus.threadAliases?.length ?? 0) > 1) return focus;
+    // A discussion is where its own anchor stands, a comment that is not saved yet where its text stands.
+    const own = focus.threadAlias ? comments.marks.find(({ thread }) => thread.alias === focus.threadAlias)?.thread.location : null;
+    if (focus.threadAlias && !own) return focus;
+    const placement = own ? { ...focus.placement, startLine: own.startLine, endLine: own.endLine }
+      : movedPlacement(contents, focus.placement, { truncated: file?.truncated === true });
+    if (placement.startLine === focus.placement.startLine && placement.endLine === focus.placement.endLine) return focus;
+    const block = { ...focus.block, start: placement.startLine, end: placement.endLine };
+    return { ...focus, placement, block, blocks: [block], scope: placeScope(focus) };
+  }, [comments.marks, contents, file?.truncated, focus, path]);
+  // Its place is gone: what was written goes along to the next place that the person picks for a new comment.
+  const goneScope = current?.kind === "place" && placeGone(current, contents, port) ? placeScope(current) : null;
+  const started = useCallback((scope: string, threadAlias: string) => setFocus((now) =>
+    now?.kind === "place" && !now.threadAlias && placeScope(now) === scope ? { ...now, scope, threadAlias, intent: "open" } : now), []);
+  const pick = useCallback((next: FileCommentFocus | null) => setFocus(
+    goneScope && next?.kind === "place" && next.begun && !next.scope ? { ...next, scope: goneScope } : next), [goneScope]);
+  // What is picked opens the column, and the others stay around it.
+  useEffect(() => {
+    if (current) setColumnOpen(true);
+  }, [current]);
   const alias = current && current.kind !== "changes" ? current.threadAlias : undefined;
   const location = alias ? comments.marks.find(mark => mark.thread.alias === alias)?.thread.location : null;
   const detached = detachedListItem(location, file?.content_hash);
-  const marginFocus = detached ? null : current;
+  const whole = location?.block === "file" || (current?.kind === "place" && current.block.kind === "file");
+  const marginFocus = detached || whole ? null : current;
   const margin = useMemo<FileReaderComments | null>(
-    () => (path ? { path, marks: comments.marks, focus: marginFocus, onFocus: setFocus, onSourceBlock: setSourceBlocked } : null),
-    [comments.marks, marginFocus, path],
+    () => (path ? { path, marks: comments.marks, focus: marginFocus, onFocus: pick, onSourceBlock: setSourceBlocked } : null),
+    [comments.marks, marginFocus, path, pick],
   );
   // The change log addresses the discussion by alias. A detached thread has
   // a panel at its captured range, without selecting anything in the document.
@@ -435,8 +490,11 @@ export function useFileReaderComments({
         threadAlias: alias, threadAliases: [alias], intent: "open",
       };
     }
+    if (location?.block === "file" && alias && path) {
+      return { ...wholeFilePlace(path, contents ?? ""), intent: "open", threadAlias: alias, threadAliases: [alias] };
+    }
     return current?.kind === "place" ? current : null;
-  }, [alias, current, detached, location, path]);
+  }, [alias, contents, current, detached, location, path]);
   // A thread asked for by alias that is not among the loaded threads (the
   // newest 200) is reported, never silently dropped.
   const missingThread = current?.kind === "thread" && comments.loaded
@@ -444,6 +502,13 @@ export function useFileReaderComments({
     ? current.threadAlias
     : null;
   const operator = useOperatorIdentity();
+  const unfinished = useUnfinishedComments(port, path, comments.marks, panelFocus ?? current);
+  const elsewhere = useWaitingElsewhere(inColumn && columnOpen ? port : null,
+    column ? otherPlaces(column.openPaths, path) : []);
+  const waiting = useMemo(() => new Set(ownership.unsent.map(({ thread }) => thread.id)), [ownership.unsent]);
+  const resolvedFold = useResolvedFold(path ?? "");
+  const cards = useMemo(() => (inColumn ? { waiting, notSent: ownership.notSent, resolvedFold, onUnpick: () => setFocus(null) } : null),
+    [inColumn, ownership.notSent, resolvedFold, waiting]);
   const panel = panelFocus ? (
     <FileCommentPanel
       focus={panelFocus}
@@ -457,6 +522,10 @@ export function useFileReaderComments({
       sourceBlocked={sourceBlocked}
       readSaved={readSaved}
       operatorName={operator?.name}
+      unfinished={unfinished}
+      earlier={comments.earlier}
+      column={cards}
+      onStarted={started}
       onClose={close}
       onFocus={setFocus}
     />
@@ -481,8 +550,12 @@ export function useFileReaderComments({
       onClose={close}
       onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />
-  ) : path && overviewOpenPath === path ? (
-    <FileNotesRail key={path} marks={comments.marks} operatorName={operator?.name} onClose={close} onSelect={threadAlias => {
+  ) : path && (overviewOpenPath === path || (inColumn && columnOpen)) ? (
+    <FileNotesRail key={path} marks={comments.marks} operatorName={operator?.name} unfinished={unfinished} column={cards}
+      earlier={comments.earlier && <EarlierFileComments path={path} port={port} marks={comments.marks} earlier={comments.earlier} />} onUnfinished={(next) => {
+      setOverviewOpenPath(null);
+      setFocus(next);
+    }} onClose={close} onSelect={threadAlias => {
       setOverviewOpenPath(null);
       setFocus({ kind: "thread", path, threadAlias });
     }} />
@@ -491,11 +564,8 @@ export function useFileReaderComments({
   const canTogglePanel = Boolean(path);
   const togglePanel = useCallback(() => {
     if (!path) return;
-    if (panelOpen || current) {
-      setFocus(null);
-      setOverviewOpenPath(null);
-      return;
-    }
+    if (panelOpen || current) return close();
+    if (inColumn) return setColumnOpen(true);
     if (comments.marks.length > 0) {
       const first = comments.marks[0];
       setOverviewOpenPath(null);
@@ -508,7 +578,7 @@ export function useFileReaderComments({
     }
     setFocus(null);
     setOverviewOpenPath(path);
-  }, [comments.marks, current, panelOpen, path]);
+  }, [close, comments.marks, current, inColumn, panelOpen, path]);
   const ownerControl = ownershipSupported ? (
     <FileOwnerChip
       ownership={ownership.ownership}
@@ -536,6 +606,7 @@ export function useFileReaderComments({
       autoPickReason={ownership.autoPickReason}
       saving={ownership.saving}
       unsentCount={ownership.unsent.length}
+      unsentTo={ownership.unsentTo}
       lastSend={ownership.lastSend}
       sending={ownership.sending}
       sendError={ownership.sendError}
@@ -550,13 +621,16 @@ export function useFileReaderComments({
   ) : null;
   return {
     margin,
-    panel,
+    // What is typed in it stays when the panel, the file or the pane goes.
+    panel: panel ? <CommentPanelStateProvider kept>{panel}</CommentPanelStateProvider> : null,
     panelOpen,
     commentCount: comments.marks.length,
     canTogglePanel,
     togglePanel,
     close,
+    waitingElsewhere: column ? <WaitingElsewhere files={elsewhere} onOpen={column.onOpenFile} /> : null,
     ownerControl,
+    ownerPickerOpen,
     ownershipBar,
     standaloneAgent,
     projectFileOwner,

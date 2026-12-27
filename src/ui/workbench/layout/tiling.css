@@ -66,6 +66,12 @@
   cursor: row-resize;
 }
 
+/* Beside a pane whose width is not for the person to set: the gap stays, there is nothing to take hold of. */
+.lens-tile-split-handle[data-fixed] {
+  pointer-events: none;
+  cursor: default;
+}
+
 .lens-tile-split-handle:hover,
 .lens-tile-split-handle:focus-visible {
   /* DESIGN.md divider hover: subtle white glow, not accent. Theme-owned —
@@ -151,6 +157,90 @@
 .lens-tiled-content[data-has-maximized="true"] [data-behind-maximized] {
   visibility: hidden;
   opacity: 0;
+  pointer-events: none;
+}
+
+/* A pane made for two sizes grows out of the right rail: its right edge stands
+   still and its left edge passes over the centre, which keeps its width and is
+   covered. Every step is a width somebody could have pulled. */
+.lens-tiled-content .lens-tile-slot[data-in-place] {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 5;
+  box-sizing: border-box;
+  width: 100%;
+  padding-block-start: var(
+    --lens-contract-header-inset-block-start,
+    var(--lens-header-height)
+  );
+}
+
+.lens-tiled-content[data-side-motion] :is(.lens-tiled-side, .lens-tile-region) {
+  position: static;
+  overflow: visible;
+}
+
+/* The centre's rim lies over its own content only, not over the moving pane. */
+.lens-tiled-content[data-side-motion] .lens-tiled-main {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+}
+
+.lens-tiled-content[data-side-motion] .lens-tile-split-handle {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.lens-tiled-content[data-side-motion] .lens-tiled-main[data-behind-maximized] {
+  visibility: visible;
+  opacity: 1;
+}
+
+/* The grip of a border that can be pulled: seen at rest, longer under the pointer. */
+.lens-tile-split-handle[data-grip]::after,
+.lens-grown-pane-edge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 4px;
+  height: 56px;
+  margin: auto;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-text-faint);
+  opacity: 0.55;
+  pointer-events: none;
+  transition: height 0.15s, opacity 0.15s;
+}
+
+:is(.lens-tile-split-handle[data-grip], .lens-grown-pane-edge):is(:hover, :focus-visible, :active)::after {
+  height: 84px;
+  opacity: 1;
+}
+
+.lens-grown-pane-edge {
+  position: absolute;
+  inset: 0 auto 0 -5px;
+  z-index: 6;
+  width: 14px;
+  outline: none;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.lens-tiled-content[data-side-motion="growing"] .lens-grown-pane-edge {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-tile-split-handle[data-grip]::after,
+  .lens-grown-pane-edge::after {
+    transition: none;
+  }
+}
+
+.lens-tiled-content[data-side-motion] iframe,
+.lens-tiled-content[data-side-motion] webview {
   pointer-events: none;
 }
 
@@ -245,7 +335,7 @@
 }
 
 .lens-rail-tab[data-active="true"] {
-  background: var(--color-secondary, var(--lens-bg-hover));
+  background: var(--lens-surface-current, var(--color-secondary, var(--lens-bg-hover)));
   color: var(--color-foreground, var(--lens-text-primary));
 }
 
@@ -378,7 +468,9 @@
   flex: 1 1 0%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  /* Clipped, not only hidden: the grips reach out of it, and a hidden box would
+     slip up by that much as soon as one writes at its foot. */
+  overflow: clip;
 }
 
 .lens-tiled-content-row {

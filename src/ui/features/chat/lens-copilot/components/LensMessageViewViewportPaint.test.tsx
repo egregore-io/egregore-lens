@@ -15,8 +15,6 @@ import {
 import {
   createChatScrollController,
   easeOutCubic,
-  isDiscreteWheelEvent,
-  MOMENTUM_TAU_MS,
   PROGRAMMATIC_SCROLL_DURATION_MS,
 } from "./chatScrollPhysics";
 import { MarkdownPathLink } from "../../rendering/MarkdownPathLink";
@@ -52,8 +50,8 @@ function makeViewModel(
   overrides: Partial<LensChatViewModel> = {},
 ): LensChatViewModel {
   return {
-    chatId: "chat-t1838",
-    sessionId: "sess-t1838",
+    chatId: "chat-viewport-paint",
+    sessionId: "sess-viewport-paint",
     ready: true,
     readonly: false,
     inFlight: false,
@@ -154,27 +152,32 @@ describe("viewport-measured screenful paint, scroll physics, and URL wrapping", 
     expect(view.container.querySelectorAll('[data-turn-enter="true"]').length).toBe(0);
   });
 
-  it("distinguishes discrete desktop mouse-wheel notches from continuous trackpad streams", () => {
-    // Line-mode mouse wheel -> discrete momentum
-    expect(isDiscreteWheelEvent({ deltaMode: 1, deltaY: 3, ctrlKey: false }, 0, 100)).toBe(true);
-    // Coarse pixel mouse notch (120px) -> discrete momentum
-    expect(isDiscreteWheelEvent({ deltaMode: 0, deltaY: 120, ctrlKey: false }, 0, 100)).toBe(true);
-    // Continuous small trackpad deltas -> native passthrough (zero scroll-jacking lag)
-    expect(isDiscreteWheelEvent({ deltaMode: 0, deltaY: 8, ctrlKey: false }, 90, 100)).toBe(false);
-    // Pinch-to-zoom -> native passthrough
-    expect(isDiscreteWheelEvent({ deltaMode: 0, deltaY: 120, ctrlKey: true }, 0, 100)).toBe(false);
+  it("leaves the wheel to the browser: a notch is never held back, only noted", () => {
+    const added = vi.spyOn(HTMLElement.prototype, "addEventListener");
+    const view = render(<LensMessageView viewModel={makeViewModel(makeMessages(10, false, "Native"))} />);
+    const scroller = view.container.querySelector("[data-lens-copilot-messages]") as HTMLElement;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1500 });
+    scroller.scrollTop = 1000;
+    const listens = added.mock.calls.filter(([type], call) => type === "wheel" && added.mock.contexts[call] === scroller);
+    expect(listens.length).toBeGreaterThan(0);
+    for (const [, , options] of listens) expect(options).toMatchObject({ passive: true });
+    for (const deltaY of [-120, 120, -8]) {
+      const notch = new WheelEvent("wheel", { deltaY, cancelable: true });
+      act(() => { scroller.dispatchEvent(notch); });
+      expect(notch.defaultPrevented).toBe(false);
+      expect(scroller.scrollTop).toBe(1000);
+    }
+    expect(view.queryByRole("button", { name: /jump to latest/i })).not.toBeNull();
   });
 
-  it("applies weighty exponential wheel momentum, 260ms easeOutCubic programmatic glide, instant cancel, and reduced-motion fallback", () => {
-    expect(MOMENTUM_TAU_MS).toBe(245);
+  it("glides to the end over 260ms, stops at once when told, and jumps with reduced motion", () => {
     expect(PROGRAMMATIC_SCROLL_DURATION_MS).toBe(260);
     expect(easeOutCubic(0)).toBe(0);
     expect(easeOutCubic(0.5)).toBeCloseTo(0.875, 4);
     expect(easeOutCubic(1)).toBe(1);
 
     const scroller = document.createElement("div");
-    const inner = document.createElement("div");
-    scroller.appendChild(inner);
     let scrollTopVal = 1000;
     Object.defineProperty(scroller, "clientHeight", { value: 600, configurable: true });
     Object.defineProperty(scroller, "scrollHeight", { value: 2600, configurable: true });
@@ -207,51 +210,33 @@ describe("viewport-measured screenful paint, scroll physics, and URL wrapping", 
     };
 
     const synced: number[] = [];
-    const detached = vi.fn();
     let reduced = false;
     const controller = createChatScrollController({
       scrollEl: scroller,
-      contentEl: () => inner,
       onSyncScrollTop: (top) => synced.push(top),
-      onUserDetach: detached,
       reducedMotion: () => reduced,
     });
-
-    // Discrete upward wheel notch: immediate frame-0 impulse + exponential coast + detach.
-    const wheelEv = new WheelEvent("wheel", { deltaY: -120, deltaMode: 0, cancelable: true });
-    const handled = controller.onWheel(wheelEv);
-    expect(handled).toBe(true);
-    expect(wheelEv.defaultPrevented).toBe(true);
-    expect(detached).toHaveBeenCalledTimes(1);
-    const afterImpulse = scrollTopVal;
-    expect(afterImpulse).toBeLessThan(1000);
-    flushFrame(16);
-    flushFrame(16);
-    expect(scrollTopVal).toBeLessThan(afterImpulse);
 
     // Smooth programmatic scroll to bottom glides over 260ms and lands at exact bottom.
     controller.scrollToBottom("smooth");
     expect(controller.isProgrammaticActive()).toBe(true);
     flushFrame(130);
-    expect(scrollTopVal).toBeGreaterThan(afterImpulse);
+    expect(scrollTopVal).toBeGreaterThan(1000);
     expect(scrollTopVal).toBeLessThan(2000);
     flushFrame(140);
     expect(scrollTopVal).toBe(2000);
     expect(controller.isProgrammaticActive()).toBe(false);
 
-    // User upward wheel immediately cancels programmatic glide (never fights user input).
+    // Whoever scrolls stops it.
     scrollTopVal = 500;
     controller.scrollToBottom("smooth");
     expect(controller.isProgrammaticActive()).toBe(true);
     controller.cancel();
     expect(controller.isProgrammaticActive()).toBe(false);
 
-    // Reduced motion: native wheel passthrough + instant programmatic jump.
+    // Reduced motion: a jump.
     reduced = true;
     scrollTopVal = 400;
-    const reducedWheel = new WheelEvent("wheel", { deltaY: -120, deltaMode: 0, cancelable: true });
-    expect(controller.onWheel(reducedWheel)).toBe(false);
-    expect(reducedWheel.defaultPrevented).toBe(false);
     controller.scrollToBottom("smooth");
     expect(scrollTopVal).toBe(2000);
     expect(controller.isProgrammaticActive()).toBe(false);
@@ -359,7 +344,6 @@ describe("viewport-measured screenful paint, scroll physics, and URL wrapping", 
           scrollTopVal = v;
         },
       });
-
       // Let the initial pagination-ready rAF settle, detach upward, then scroll to top 3 times
       // (allowing each prepend rAF to clear) so visibleTurns expands 5 -> 25 -> 45 -> 60 (> 50).
       await act(async () => {
@@ -411,7 +395,336 @@ describe("viewport-measured screenful paint, scroll physics, and URL wrapping", 
     }
   });
 
-  it("re-pins and hides Jump to latest when scrolling back to the bottom with a discrete mouse wheel", () => {
+  it("clears data-virtual-unmeasured when a virtualized row mounts hidden (0px) and later measures equal to its estimate", async () => {
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element>; obs: ResizeObserver }> = [];
+    class ReportingResizeObserver implements ResizeObserver {
+      private readonly targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets, obs: this });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", ReportingResizeObserver);
+
+    // Simulate a row that initially renders at 0px (e.g. hidden tab or async image returning null)
+    // and then resolves to its exact estimated height (delta === 0 in TanStack Virtual).
+    let targetInitiallyZero = true;
+    let exactEstimatePx = 126;
+
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList?.contains("lens-copilot__virtual-row")) {
+        const isZeroRow = targetInitiallyZero && this.dataset.index === "0";
+        const h = isZeroRow ? 0 : exactEstimatePx;
+        return {
+          width: isZeroRow ? 0 : 720,
+          height: h,
+          top: 0,
+          left: 0,
+          bottom: h,
+          right: isZeroRow ? 0 : 720,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.hasAttribute?.("data-lens-copilot-messages")) {
+        return {
+          width: 760,
+          height: 600,
+          top: 0,
+          left: 0,
+          bottom: 600,
+          right: 760,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetBoundingClientRect.call(this);
+    };
+
+    try {
+      const messages = makeMessages(120, false, "HiddenExact");
+      const view = render(<LensMessageView viewModel={makeViewModel(messages)} />);
+      const scroller = view.container.querySelector("[data-lens-copilot-messages]") as HTMLElement;
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+      Object.defineProperty(scroller, "offsetHeight", { configurable: true, value: 600 });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 14400 });
+      let scrollTopVal = 13800;
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => scrollTopVal,
+        set: (v: number) => {
+          scrollTopVal = v;
+        },
+      });
+      // Expand to > 50 turns and scroll to index 0 while index 0 reports 0px height on mount.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      act(() => {
+        fireEvent.keyDown(scroller, { key: "Home" });
+      });
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {
+          scrollTopVal = 0;
+          fireEvent.scroll(scroller);
+          await new Promise((r) => setTimeout(r, 25));
+        });
+      }
+      act(() => {
+        for (const entry of observers) {
+          for (const target of entry.targets) {
+            if (target === scroller) {
+              entry.callback(
+                [
+                  {
+                    target,
+                    contentRect: { width: 760, height: 600 } as DOMRectReadOnly,
+                    borderBoxSize: [{ inlineSize: 760, blockSize: 600 }],
+                    contentBoxSize: [{ inlineSize: 760, blockSize: 600 }],
+                    devicePixelContentBoxSize: [],
+                  } as unknown as ResizeObserverEntry,
+                ],
+                entry.obs,
+              );
+            }
+          }
+        }
+      });
+
+      const zeroRow = view.container.querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="0"]');
+      const nextRow = view.container.querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="1"]');
+      expect(zeroRow).not.toBeNull();
+      expect(nextRow).not.toBeNull();
+      expect(zeroRow!.getAttribute("data-virtual-unmeasured")).toBe("true");
+
+      // Derive row 0's exact placedHeight from TanStack Virtual's translateY spacing (gap = 12px)
+      // so the subsequent ResizeObserver measurement hits delta === 0.
+      const y0 = Number.parseFloat(zeroRow!.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1] ?? "0");
+      const y1 = Number.parseFloat(nextRow!.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1] ?? "0");
+      exactEstimatePx = y1 - y0 - 12;
+      expect(exactEstimatePx).toBeGreaterThan(0);
+
+      // Now the row becomes visible / loads at its exact estimated height (delta === 0).
+      targetInitiallyZero = false;
+      act(() => {
+        for (const entry of observers) {
+          for (const target of entry.targets) {
+            if (target === zeroRow) {
+              entry.callback(
+                [
+                  {
+                    target,
+                    contentRect: { width: 720, height: exactEstimatePx } as DOMRectReadOnly,
+                    borderBoxSize: [{ inlineSize: 720, blockSize: exactEstimatePx }],
+                    contentBoxSize: [{ inlineSize: 720, blockSize: exactEstimatePx }],
+                    devicePixelContentBoxSize: [],
+                  } as unknown as ResizeObserverEntry,
+                ],
+                entry.obs,
+              );
+            }
+          }
+        }
+      });
+
+      expect(zeroRow!.getAttribute("data-virtual-unmeasured")).toBeNull();
+      // Subsequent React renders must not re-apply data-virtual-unmeasured either.
+      view.rerender(<LensMessageView viewModel={makeViewModel(messages)} />);
+      expect(
+        view.container
+          .querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="0"]')
+          ?.getAttribute("data-virtual-unmeasured"),
+      ).toBeNull();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetBoundingClientRect;
+      vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    }
+  });
+
+  it("does not yank scrollTop when expanding a visible row inside the top occlusion band", async () => {
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element>; obs: ResizeObserver }> = [];
+    class ReportingResizeObserver implements ResizeObserver {
+      private readonly targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets, obs: this });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", ReportingResizeObserver);
+
+    let expandedIndex: string | null = null;
+    let expandedHeight = 300;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList?.contains("lens-copilot__virtual-row")) {
+        const h = this.dataset.index === expandedIndex ? expandedHeight : 100;
+        return {
+          width: 720,
+          height: h,
+          top: 0,
+          left: 0,
+          bottom: h,
+          right: 720,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.hasAttribute?.("data-lens-copilot-messages")) {
+        return {
+          width: 760,
+          height: 600,
+          top: 0,
+          left: 0,
+          bottom: 600,
+          right: 760,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetBoundingClientRect.call(this);
+    };
+
+    try {
+      const messages = makeMessages(120, false, "TopBand");
+      const topOcclusionPx = 120;
+      const view = render(
+        <LensMessageView viewModel={makeViewModel(messages)} topOcclusionPx={topOcclusionPx} />,
+      );
+      const scroller = view.container.querySelector("[data-lens-copilot-messages]") as HTMLElement;
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+      Object.defineProperty(scroller, "offsetHeight", { configurable: true, value: 600 });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 14400 });
+      let scrollTopVal = 13800;
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => scrollTopVal,
+        set: (v: number) => {
+          scrollTopVal = v;
+        },
+      });
+      scroller.scrollTo = ((arg: ScrollToOptions | number, y?: number) => {
+        if (typeof arg === "number") {
+          scrollTopVal = typeof y === "number" ? y : arg;
+        } else if (arg && typeof arg.top === "number") {
+          scrollTopVal = arg.top;
+        }
+      }) as typeof scroller.scrollTo;
+
+      // Expand to > 50 turns so virtualizer activates.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      act(() => {
+        fireEvent.keyDown(scroller, { key: "Home" });
+      });
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {
+          scrollTopVal = 0;
+          fireEvent.scroll(scroller);
+          await new Promise((r) => setTimeout(r, 25));
+        });
+      }
+      // Inform TanStack Virtual of the scroller's viewport height so rows mount.
+      act(() => {
+        for (const entry of observers) {
+          for (const target of entry.targets) {
+            if (target === scroller) {
+              entry.callback(
+                [
+                  {
+                    target,
+                    contentRect: { width: 760, height: 600 } as DOMRectReadOnly,
+                    borderBoxSize: [{ inlineSize: 760, blockSize: 600 }],
+                    contentBoxSize: [{ inlineSize: 760, blockSize: 600 }],
+                    devicePixelContentBoxSize: [],
+                  } as unknown as ResizeObserverEntry,
+                ],
+                entry.obs,
+              );
+            }
+          }
+        }
+      });
+
+      // Position scrollTop so row 10 sits visibly inside the top occlusion band:
+      // row 10's item.start < scrollTop, while item.start + topOcclusionPx > scrollTop.
+      const row10 = view.container.querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="10"]');
+      const row2 = view.container.querySelector<HTMLElement>('.lens-copilot__virtual-row[data-index="2"]');
+      expect(row10).not.toBeNull();
+      expect(row2).not.toBeNull();
+      const y10 = Number.parseFloat(row10!.style.transform.match(/translateY\(([\d.]+)px\)/)?.[1] ?? "0");
+      expect(y10).toBeGreaterThan(200);
+
+      const targetScrollTop = y10 + 40;
+      act(() => {
+        scrollTopVal = targetScrollTop;
+        fireEvent.scroll(scroller);
+      });
+
+      const notifyResize = (el: HTMLElement, height: number) => {
+        act(() => {
+          for (const entry of observers) {
+            for (const target of entry.targets) {
+              if (target === el) {
+                entry.callback(
+                  [
+                    {
+                      target,
+                      contentRect: { width: 720, height } as DOMRectReadOnly,
+                      borderBoxSize: [{ inlineSize: 720, blockSize: height }],
+                      contentBoxSize: [{ inlineSize: 720, blockSize: height }],
+                      devicePixelContentBoxSize: [],
+                    } as unknown as ResizeObserverEntry,
+                  ],
+                  entry.obs,
+                );
+              }
+            }
+          }
+        });
+      };
+
+      // Expand visible row 10 from 100px -> 300px (+200px). Because row 10's scroll-space
+      // top (y10 + 120) is >= scrollTop (y10 + 40), scrollTop must NOT jump to targetScrollTop + 200.
+      expandedIndex = "10";
+      expandedHeight = 300;
+      notifyResize(row10!, 300);
+      expect(scrollTopVal).toBe(targetScrollTop);
+
+      // Expanding a row strictly above the viewport (row 2: y2 + 120 < scrollTop) must still
+      // adjust scrollTop by its delta so visible content stays anchored.
+      expandedIndex = "2";
+      expandedHeight = 250;
+      notifyResize(row2!, 250);
+      expect(scrollTopVal).toBe(targetScrollTop + 150);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetBoundingClientRect;
+      vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    }
+  });
+
+  it("re-pins and hides Jump to latest when scrolling back to the bottom with the wheel", () => {
     const origMatchMedia = window.matchMedia;
     vi.stubGlobal("matchMedia", () => ({
       matches: false,
@@ -447,17 +760,17 @@ describe("viewport-measured screenful paint, scroll physics, and URL wrapping", 
         },
       });
 
-      // Discrete wheel UP detaches from bottom and shows "Jump to latest".
+      // The wheel up, then the scroll the browser makes of it.
       act(() => {
-        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -360, deltaMode: 0, cancelable: true }));
+        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -360, cancelable: true }));
+        scrollTopVal = 640;
+        fireEvent.scroll(scroller);
       });
-      expect(scrollTopVal).toBeLessThan(1000);
       expect(view.container.querySelector("[data-lens-copilot-jump]") ?? view.queryByRole("button", { name: /jump to latest/i })).not.toBeNull();
 
-      // Discrete wheel DOWN back to the bottom must clear detached and re-pin (hide Jump to latest).
       act(() => {
-        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 1200, deltaMode: 0, cancelable: true }));
-        // Also simulate the browser's async scroll event firing after scrollTop was updated.
+        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 1200, cancelable: true }));
+        scrollTopVal = 1000;
         fireEvent.scroll(scroller);
       });
       expect(scrollTopVal).toBe(1000);

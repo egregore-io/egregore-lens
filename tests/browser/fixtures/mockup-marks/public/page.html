@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}html,body{margin:0;height:100%}body{display:flex;flex-direction:column;font:15px/1.4 sans-serif;background:#111;color:#eee;overflow:hidden}
+header{flex:none;height:44px;padding:10px;background:#234}main{flex:1;min-height:0;display:flex}
+nav{width:180px;overflow:auto;background:#1b1b1b}nav p{height:60px;margin:0;padding:8px}
+#sheet{flex:1;min-width:0;overflow:auto;padding:20px;position:relative}section{margin:0 0 20px;padding:12px;background:#222}
+#tall{height:420px}#inner{height:140px;overflow:auto;border:4px solid #444}#inner p{height:70px;margin:0}
+#folds{height:200px;overflow:hidden;transition:height .3s}#folds.shut{height:0}#later{height:300px}#wide{overflow:auto}#wide div{width:2600px}#wide b{display:inline-block;width:200px;margin-left:1200px}
+</style></head><body>
+<header id="head">The top bar</header><main><nav id="list"></nav><div id="sheet"></div></main>
+<script>
+const $ = (s) => document.querySelector(s);
+const draw = (first = "") => {
+  const tops = ["#list", "#sheet", "#inner"].map((s) => $(s)?.scrollTop ?? 0);
+  $("#list").innerHTML = Array.from({ length: 50 }, (_, i) => `<p id="row${i}">Row ${i}</p>`).join("");
+  $("#sheet").innerHTML = first + `<section id="tall">A tall part of the page</section>
+<section id="inner">${Array.from({ length: 8 }, (_, i) => `<p id="in${i}">Inside ${i}</p>`).join("")}</section>
+<section id="folds">Folds with a movement</section><section id="after">After the fold</section>
+<details id="more" open><summary>More</summary><p id="kept">Kept in a fold</p></details>
+<section id="wide"><div><b id="far">Far to the right</b></div></section><section id="later">The last part</section>`;
+  ["#list", "#sheet", "#inner"].forEach((s, i) => { $(s).scrollTop = tops[i]; });
+};
+draw();
+window.draw = draw;
+</script></body></html>

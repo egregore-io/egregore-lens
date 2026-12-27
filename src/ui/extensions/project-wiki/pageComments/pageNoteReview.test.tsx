@@ -103,5 +103,8 @@ describe("PageNoteReview two-section recipient & @-mention pickers", () => {
     const mentionList = await screen.findByRole("listbox", { name: "Mention an agent" });
     expect(within(mentionList).getByRole("group", { name: "In this project" })).toBeTruthy();
     expect(within(mentionList).getByRole("group", { name: "Everyone on Nexus" })).toBeTruthy();
+    fireEvent.change(textarea, { target: { value: "@keeper check this" } });
+    expect(recipientBtn.textContent).toContain("@triage");
+    expect(await screen.findByText("Also @keeper")).toBeTruthy();
   });
 });

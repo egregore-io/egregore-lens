@@ -71,6 +71,8 @@ export type SettingsRailEntry = Readonly<{
   glyph?: string;
   group?: string;
   order?: number;
+  /** Optional parent settings contribution id under which this page sits indented. */
+  parentId?: string;
   /** C15 addendum: keep the page out of the rail. It stays reachable through
    * search, the command palette and deep links (e.g. a project-scoped page
    * that other pages link to). While it is open, the rail marks the owner's
@@ -148,23 +150,61 @@ export type SettingsRailGroup = Readonly<{
   items: readonly SettingsContribution[];
 }>;
 
+function orderWithIndentedChildren(
+  items: readonly SettingsContribution[],
+): readonly SettingsContribution[] {
+  const byId = new Set(items.map((item) => item.id));
+  const childrenByParent = new Map<string, SettingsContribution[]>();
+  const roots: SettingsContribution[] = [];
+  for (const item of items) {
+    const parentId = item.rail.parentId;
+    if (parentId && byId.has(parentId)) {
+      const bucket = childrenByParent.get(parentId) ?? [];
+      bucket.push(item);
+      childrenByParent.set(parentId, bucket);
+    } else {
+      roots.push(item);
+    }
+  }
+  const ordered: SettingsContribution[] = [];
+  for (const root of roots) {
+    ordered.push(root);
+    const children = childrenByParent.get(root.id);
+    if (children) ordered.push(...children);
+  }
+  return ordered;
+}
+
+export function isIndentedSettingsContribution(
+  contribution: SettingsContribution,
+  all: readonly SettingsContribution[],
+): boolean {
+  const parentId = contribution.rail.parentId;
+  return Boolean(parentId && all.some((item) => item.id === parentId));
+}
+
 /** rail: Lens pages (and core modules such as Nexus) above a divider,
  * optional plugin pages (sorted by display name) below it. An empty plugin
- * group is omitted. */
+ * group is omitted. Child entries with `rail.parentId` stay directly beneath
+ * their parent. */
 export function groupSettingsContributions(
   list: readonly SettingsContribution[],
 ): readonly SettingsRailGroup[] {
   const listed = list.filter((item) => !item.rail.hidden);
-  const lens = listed.filter(
-    (item) => item.owner === "core" || isCoreModuleSettingsId(item.id),
+  const lens = orderWithIndentedChildren(
+    listed.filter(
+      (item) => item.owner === "core" || isCoreModuleSettingsId(item.id),
+    ),
   );
-  const plugins = listed
-    .filter((item) => item.owner !== "core" && !isCoreModuleSettingsId(item.id))
-    .sort((left, right) =>
-      left.rail.label.localeCompare(right.rail.label, undefined, {
-        sensitivity: "base",
-      }),
-    );
+  const plugins = orderWithIndentedChildren(
+    listed
+      .filter((item) => item.owner !== "core" && !isCoreModuleSettingsId(item.id))
+      .sort((left, right) =>
+        left.rail.label.localeCompare(right.rail.label, undefined, {
+          sensitivity: "base",
+        }),
+      ),
+  );
   const groups: SettingsRailGroup[] = [{ id: "lens", label: "Lens", items: lens }];
   if (plugins.length) groups.push({ id: "plugins", label: "Plugins", items: plugins });
   return groups;

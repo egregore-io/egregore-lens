@@ -306,13 +306,7 @@
     padding-top: 14vh;
   }
 
-  .lens-shell-palette {
-    width: 100%;
-    max-width: 560px;
-    overflow: hidden;
-    border: var(--lens-border-width) solid var(--lens-border-subtle);
-    background-color: var(--lens-bg-secondary);
-  }
+  .lens-shell-palette { --dialog-width: 560px; }
 
   .lens-shell-palette-head {
     border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
@@ -492,9 +486,7 @@
     background-color: var(--lens-accent);
   }
 
-  .lens-session-search {
-    max-width: 680px;
-  }
+  .lens-session-search { --dialog-width: 680px; }
 
   .lens-session-search-item {
     align-items: flex-start;

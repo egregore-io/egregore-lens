@@ -1,10 +1,14 @@
 import type { CSSProperties } from "react";
+import { usePhoneLoading } from "@/lib/phoneLoading";
+import { useOnScreen } from "@/ui/design/utils/useOnScreen";
 
 export type ChatTranscriptSkeletonProps = {
   className?: string;
   topOcclusionPx?: number;
   bottomOcclusionPx?: number;
   exiting?: boolean;
+  /** Seen only when the chat is not ready right away. */
+  late?: boolean;
 };
 
 type SkeletonTurn =
@@ -31,7 +35,11 @@ export function ChatTranscriptSkeleton({
   topOcclusionPx,
   bottomOcclusionPx,
   exiting = false,
+  late = false,
 }: ChatTranscriptSkeletonProps) {
+  // A chat behind another page can stand there unloaded. Nobody waits for that one.
+  const { ref, onScreen } = useOnScreen();
+  usePhoneLoading(!exiting && onScreen);
   const style: CSSProperties = {};
   if (typeof topOcclusionPx === "number" && Number.isFinite(topOcclusionPx)) {
     (style as Record<string, string>)["--lens-copilot-top-occlusion"] = `${Math.max(0, Math.ceil(topOcclusionPx))}px`;
@@ -41,12 +49,14 @@ export function ChatTranscriptSkeleton({
   }
   return (
     <section
+      ref={ref}
       className={["lens-copilot", "lens-chat-skeleton-shell", className].filter(Boolean).join(" ")}
       aria-busy={exiting ? undefined : "true"}
       aria-hidden={exiting ? "true" : undefined}
       aria-label={exiting ? undefined : "Loading conversation"}
       data-testid={exiting ? "chat-transcript-skeleton-exit" : "chat-transcript-skeleton"}
       data-exiting={exiting ? "true" : undefined}
+      data-late={late && !exiting ? "true" : undefined}
       style={style}
     >
       <div className="lens-copilot__messages lens-chat-skeleton-scroller">

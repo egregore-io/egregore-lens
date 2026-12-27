@@ -120,6 +120,57 @@ async def test_nexus_status_reads_agent_avatar_capability(features, available) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("models, available", [
+    (None, False), ({"version": 1}, False), ({"launchModelEffort": "true"}, False), ({"launchModelEffort": True}, True),
+])
+async def test_nexus_status_says_whether_a_launch_takes_a_model(models, available) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {"ok": True} if request.url.path.endswith("/health") else {"version": 7, "protocol": {"surfaces": {"harnessModels": models}}}
+        return httpx.Response(200, json=payload, request=request)
+
+    nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(handler))
+    status = await nexus.status()
+    assert status.launch_model_available is available
+    assert ("launchModelAvailable" in status.model_dump(by_alias=True)) is available
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "features, available",
+    [
+        ({}, False),
+        ({"returnWhenStarting": True}, True),
+        ({"returnWhenStarting": False}, False),
+        ({"returnWhenStarting": "true"}, False),
+    ],
+)
+async def test_nexus_status_reads_return_when_starting_capability(
+    features, available
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = (
+            {"ok": True}
+            if request.url.path.endswith("/health")
+            else {"version": 7, "features": features}
+        )
+        return httpx.Response(200, json=payload, request=request)
+
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        bearer="token",
+        client_transport=httpx.MockTransport(handler),
+    )
+    status = await nexus.status()
+
+    assert status.return_when_starting_available is available
+    dumped = status.model_dump(by_alias=True)
+    if available:
+        assert dumped["returnWhenStartingAvailable"] is True
+    else:
+        assert "returnWhenStartingAvailable" not in dumped
+
+
+@pytest.mark.asyncio
 async def test_nexus_status_does_not_hide_transport_programming_errors() -> None:
     class BrokenTransport:
         gateway = "http://127.0.0.1:4551"

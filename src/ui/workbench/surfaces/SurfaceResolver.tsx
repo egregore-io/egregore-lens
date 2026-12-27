@@ -8,6 +8,7 @@ import {
 } from "@/ui/workbench/contracts";
 import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { useSurfaceInstanceStateContract } from "@/stores/workbench/engine";
+import { RegionErrorBoundary } from "../layout/RegionErrorBoundary";
 import { getSurfaceContribution } from "./surfaceRegistry";
 
 export type ResolveSurfaceOptions =
@@ -28,7 +29,11 @@ export function resolveSurface(
   surface: SurfaceInstance,
   options: ResolveSurfaceOptions = false,
 ): ReactNode {
-  return <ResolvedSurface key={surface.id} surface={surface} options={options} />;
+  return (
+    <RegionErrorBoundary key={surface.id} label={`Surface ${surface.id}`}>
+      <ResolvedSurface surface={surface} options={options} />
+    </RegionErrorBoundary>
+  );
 }
 
 function renderResolvedContribution(

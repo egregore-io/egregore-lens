@@ -86,6 +86,7 @@ export type LensNexusSupervisorStatus = {
     | "stopped";
   ownership: "none" | "adopted" | "supervised";
   nexusHome: string;
+  bundledGatewayUrl?: string | null;
   bundleDir: string | null;
   binaryPath: string | null;
   lensVersion: string | null;
@@ -93,6 +94,8 @@ export type LensNexusSupervisorStatus = {
   expectedNexusVersion: string | null;
   pid: number | null;
   daemonBootId: string | null;
+  firstStart?: boolean;
+  startedAt?: number | null;
   restartCount: number;
   consecutiveFailures: number;
   lastError: string | null;
@@ -108,7 +111,46 @@ export type LensNexusSupervisorStatus = {
 declare global {
   interface Window {
     lensElectron?: {
+      readonly initialAppLoad?: boolean;
+      /** Only there when the shared discussions are on. */
+      readonly discussions?: {
+        readonly localAgentRepliesOnly?: boolean;
+        readonly deliveryStates?: boolean;
+        readonly operations: readonly string[];
+        call(operation: string, args: unknown[]): Promise<{ ok: true; value: unknown } | { ok: false; kind: string | null; message: string }>;
+        watch(subject: import("@/runtime/types/comments").CommentSubjectFilter | null, changed: () => void): () => void;
+        boardChanged(id: string | null): void;
+        setReplyInstruction?(config: { command: string; line: string } | null): void;
+      };
+      /** The files of comments, stored on this computer. */
+      readonly commentFiles?: {
+        readonly limits: Readonly<{ count: number; bytes: number }>;
+        call(operation: "create" | "write" | "state" | "retry" | "remove" | "read" | "locate", args: unknown[]): Promise<unknown>;
+        onState(told: (id: string, state: import("@/ports/attachments/AttachmentStore").AttachmentState) => void): void;
+      };
+      /** Only there when core projects over the bridge are active. */
+      readonly projects?: {
+        readonly operations: readonly string[];
+        call(operation: string, args: unknown[]): Promise<{ ok: true; value: unknown } | { ok: false; kind: string | null; message: string }>;
+        watch(projectId: string | null, changed: (change?: unknown) => void): () => void;
+      };
+      readonly coreSettings?: {
+        readonly operations: readonly string[];
+        call(operation: string, args: unknown[]): Promise<{ ok: true; value: unknown } | { ok: false; kind: string | null; message: string }>;
+        watch(scope: { profileId?: string } | null, changed: (event: unknown) => void): () => void;
+      };
+      /** Local bridge live stream (available when Nexus exposes live.subscribe). */
+      readonly bridgeLive?: {
+        status(): Promise<import("@/host/bridgeLive").BridgeLiveStatus>;
+        request?(
+          method: string,
+          params?: Record<string, unknown>,
+        ): Promise<import("@/host/bridgeLive").BridgeLiveRequestEnvelope>;
+        resetOffsets?(sessionId?: string): void;
+        onEvent(listener: (event: import("@/host/bridgeLive").BridgeLiveEvent) => void): () => void;
+      };
       draftUnsafe?(key: string, unsafe: boolean): void;
+      durableDraftUnsafe?(unsafe: boolean): void;
       invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
       invokeEnvelope?<T>(
         command: string,
@@ -136,6 +178,7 @@ declare global {
       focusWindow?(windowId: string): Promise<boolean>;
       closeWindowSelf?(): Promise<boolean>;
       onWindowCloseRequested?(handler: (payload: { windowId?: string }) => void): () => void;
+      ackWindowClose?(): void;
       pickFolderPath(): Promise<string | null>;
       pickFilePath?(): Promise<string | null>;
       createLocalFile?(startDirectory?: string): Promise<import("@/runtime/LensRuntimeContract").LensCreateLocalFileResult>;
@@ -163,7 +206,7 @@ declare global {
         targets: {page: number; x: number; y: number; width: number; height: number; key: string; quote?: string; color?: string; background?: string; fontFamily?:string; fontSize?:number; fontWeight?:string}[];
       }>;
       /** Lens serves the mock-up itself; the url is internal to the pane and never shown. */
-      mockupOpen?(input: {filePath: string; html?: string; review?: {version: number; sourceHash: string}}): Promise<{
+      mockupOpen?(input: {filePath: string; html?: string; review?: {version: number; sourceHash: string; fileId?: string; projectId?: string | null}}): Promise<{
         token: string; url: string; partition: string; scripts: boolean;
       }>;
       mockupClose?(token: string): Promise<void>;
@@ -186,7 +229,7 @@ declare global {
       }): Promise<boolean>;
       onMockupReport?(callback: (report:
         | {webContentsId: number; type: "size"; width: number; height: number; top?: number}
-        | {webContentsId: number; type: "anchors"; anchors: {key: string; rect: [number,number,number,number] | null}[]}
+        | {webContentsId: number; type: "anchors"; anchors: {key: string; rect: [number,number,number,number] | null; hidden?: boolean}[]}
         | {
             webContentsId: number; type: "pick"; key: string; label: string; quote: string;
             rect: {x: number; y: number; width: number; height: number};
@@ -215,6 +258,8 @@ declare global {
       listArtifactRoots?(
         scope: "lens" | "project",
       ): Promise<Array<{ scope: "lens" | "project"; root: string; port: number; mode?: "all" | "images" }>>;
+      /** Lens tells `lens:file-changed` {path} while a file is watched. */
+      watchFile?(filePath: string, on: boolean): void;
       registerLocalhost?(entry: {
         port: number;
         owner: string;
@@ -237,6 +282,8 @@ declare global {
        * Attach to a local shell (create on miss for standalone shells only). Lens main
        * resolves the program, argv and env; `user-shell-import` remains reserved.
        */
+      /** False where Lens cannot start the person's own shell: then no way to one is shown. */
+      readonly localShells?: boolean;
       terminalAttach?(
         input: { endpointId: string; cols?: number; rows?: number } & (
           | { profile: "user-shell"; cwd?: string; operatorDrawer?: true }
@@ -261,6 +308,8 @@ declare global {
         attachId: string;
       }): Promise<TerminalRunResult>;
       onBrowserAddressShortcut?(callback: (guestId: number) => void): () => void;
+      /** Back or forward, pressed inside a website. */
+      onBrowserWalkShortcut?(callback: (guestId: number, direction: "back" | "forward") => void): () => void;
       browserResolveGuest?(input: {
         surfaceId: string;
         binding: {
@@ -273,11 +322,19 @@ declare global {
           };
         };
       }): Promise<{ identity: string; partition: string }>;
+      /** The person gave this address: it may download one file. Names the guest,
+       *  or before its webview is mounted the site's partition. */
+      browserTypedAddress?(input: { url: string } & ({ guestId: number } | { partition: string })): Promise<boolean>;
       browserDisposeGuest?(input: {
         identity: string;
         surfaceId: string;
       }): Promise<void>;
       /** bundled, version-locked Nexus runtime supervision status and control. */
+      openVendorView?(input: { id: string; kind: string; url: string; bounds: DOMRectInit }): Promise<boolean>;
+      resizeVendorView?(input: { id: string; bounds: DOMRectInit }): Promise<boolean>;
+      closeVendorView?(id: string): Promise<boolean>;
+      onVendorViewStatus?(handler: (event: { id: string; state: "loading" | "loaded" | "failed" }) => void): () => void;
+      firstPrograms?(): Promise<Record<string, boolean | null> | null>;
       getNexusStatus?(): Promise<LensNexusSupervisorStatus>;
       checkNexusHealth?(): Promise<LensNexusSupervisorStatus>;
       restartNexus?(reason?: string): Promise<LensNexusSupervisorStatus>;

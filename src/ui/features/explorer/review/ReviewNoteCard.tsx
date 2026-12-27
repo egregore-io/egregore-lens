@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   Check,
   Clock3,
@@ -9,15 +9,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { isImeComposing, shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
-import {
-  MentionText,
-  useCommentMentions,
-  type CommentMentionControl,
-  type MentionFieldElement,
-} from "@/ui/features/comments/CommentMentions";
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
+import { DiscussionBox, DiscussionEntries, useDiscussionDraft } from "@/ui/features/comments/Discussion";
+import { ResolveChoice, UnsentNote } from "@/ui/features/comments/UnsentComments";
 import { ReviewCardDragContext } from "./reviewCardDragContext";
-import { ReviewAvatar, ReviewButton } from "./ReviewControls";
+import { ReviewButton } from "./ReviewControls";
 import { ReviewScreenshotToggle } from "./ReviewScreenshotToggle";
 import type { ReviewNote, ReviewSendOptions } from "./reviewTypes";
 
@@ -42,13 +40,23 @@ interface CardProps {
   onMinimize?: () => void;
   onRestore?: () => void;
   onClose: () => void;
-  onReplyDraft: (dirty: boolean) => void;
+  /** Something is written, or no longer. */
+  onReplyDraft?: (dirty: boolean) => void;
   onDelete: () => void;
   onResolve: () => void;
-  onKeep: () => void;
+  /** Sends what waits here and then resolves it. Why it did not work comes back as `error`. */
+  onSendAndResolve?: () => void;
+  /** Why nothing can be sent now. */
+  sendBlocked?: string;
+  onKeep?: () => void;
+  /** Why it was not saved or sent. */
+  error?: string | null;
+  onSendAgain?: () => void;
   /** c: show the "Include screenshot" camera beside this box's send control. */
   screenshotOption?: boolean;
-  onSubmit: (body: string, options: ReviewSendOptions) => Promise<boolean>;
+  /** Where the new note is being written: what is added to it stays there. */
+  draftPlace: string;
+  onSubmit: (body: string, options: ReviewSendOptions, files: readonly AttachmentRef[]) => Promise<boolean>;
 }
 
 export function ReviewNoteCard({
@@ -73,49 +81,39 @@ export function ReviewNoteCard({
   onClose,
   onReplyDraft,
   onDelete,
-  onResolve,
+  onResolve: resolve,
+  onSendAndResolve,
+  sendBlocked,
   onKeep,
+  error,
+  onSendAgain,
   screenshotOption = false,
+  draftPlace,
   onSubmit,
 }: CardProps) {
   const dragContext = useContext(ReviewCardDragContext);
-  const [localBody, setLocalBody] = useState("");
   // One send, one choice: off by default and off again after each send.
   const [includeScreenshot, setIncludeScreenshot] = useState(false);
-  const body = value ?? localBody;
-  const setBodyValue = useCallback(
-    (next: string) => {
-      if (value === undefined) setLocalBody(next);
-      onValueChange?.(next);
-    },
-    [onValueChange, value],
-  );
-  const [field, setField] = useState<MentionFieldElement | null>(null);
-  const fieldRef = useRef<MentionFieldElement | null>(null);
-  const assignField = useCallback((el: MentionFieldElement | null) => {
-    fieldRef.current = el;
-    setField(el);
-  }, []);
+  const [asking, setAsking] = useState(false);
+  const port = useRuntimeCommentsPort();
+  const draftKey = note?.id ?? `new|${draftPlace}`;
+  const kept = useDiscussionDraft(port, draftKey);
+  const body = value ?? kept.text;
+  const setBodyValue = (next: string) => {
+    // The card goes when the note is saved: what came in meanwhile would go with it.
+    if (busy && next) return;
+    if (value === undefined) kept.setText(next);
+    onValueChange?.(next);
+    if (note) onReplyDraft?.(Boolean(next));
+  };
   const history = useRef<HTMLDivElement>(null);
   const restoreButton = useRef<HTMLButtonElement>(null);
   const wasMinimized = useRef(minimized);
 
-  const mentionsUi = useCommentMentions({
-    control: mentions,
-    value: body,
-    disabled: busy,
-    onChange: (next) => {
-      if (busy) return;
-      setBodyValue(next);
-      if (note) onReplyDraft(Boolean(next));
-    },
-    fieldRef,
-  });
-
   const thread = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (!minimized) (focusThread ? thread.current : field)?.focus({ preventScroll: true });
-  }, [field, minimized, focusThread]);
+    if (!minimized && focusThread) thread.current?.focus({ preventScroll: true });
+  }, [minimized, focusThread]);
 
   useEffect(() => {
     if (minimized && (!wasMinimized.current || autoFocusMinimizedPin)) {
@@ -126,21 +124,28 @@ export function ReviewNoteCard({
   }, [minimized, autoFocusMinimizedPin, onAutoFocusMinimizedPinHandled]);
 
   useEffect(() => {
-    if (!minimized && history.current)
-      history.current.scrollTop = history.current.scrollHeight;
+    const list = history.current;
+    if (minimized || !list) return;
+    // The newest stays in sight while the texts and pictures above it take their place, until the person scrolls.
+    const follow = () => { list.scrollTop = list.scrollHeight; };
+    follow();
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(follow);
+    for (const part of list.children) sizes.observe(part);
+    const stop = () => sizes.disconnect();
+    list.addEventListener("wheel", stop, { once: true, passive: true });
+    list.addEventListener("pointerdown", stop, { once: true });
+    return () => {
+      stop();
+      list.removeEventListener("wheel", stop);
+      list.removeEventListener("pointerdown", stop);
+    };
   }, [minimized, note?.entries.length]);
 
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    const trimmed = body.trim();
-    if (!trimmed) return;
-    const options = { includeScreenshot: screenshotOption && includeScreenshot };
-    if (await onSubmit(trimmed, options)) {
-      setBodyValue("");
-      setIncludeScreenshot(false);
-      if (note) onReplyDraft(false);
-    }
+  async function save(text: string, files: readonly AttachmentRef[]) {
+    if (!await onSubmit(text, { includeScreenshot: screenshotOption && includeScreenshot }, files)) return false;
+    setIncludeScreenshot(false);
+    return true;
   }
 
   if (minimized) {
@@ -171,9 +176,40 @@ export function ReviewNoteCard({
       onToggle={() => setIncludeScreenshot((on) => !on)}
     />
   ) : null;
-  // slice 1: Save never sends, so every saved note says whether it has gone yet.
-  const showNotSentYet = Boolean(note && !note.resolved && note.state === "unsent");
-  const showSent = Boolean(note && !note.resolved && note.state === "sent");
+  // slice 1: Save never sends, so every saved note says whether it has gone yet: under each comment that has not.
+  const waits = note?.unsent?.length ?? 0;
+  const showNotSentYet = Boolean(note && !note.resolved && note.state === "unsent" && !waits);
+  const offersAgain = Boolean(onSendAgain && note?.resend && !ready && !note.resolved);
+  const showSent = Boolean(note && !note.resolved && note.state === "sent" && !waits);
+  const comments = note?.entries.map(({ comment }) => comment) ?? [];
+  const left = note?.resolved ? 0 : waits;
+  const asks = asking && left > 0;
+  const onResolve = () => {
+    if (left && onSendAndResolve) setAsking(!asks);
+    else resolve();
+  };
+
+  const box = (<>
+    {error && !asks ? <p className="review-card-error" role="alert">{error}</p> : null}
+    <DiscussionBox
+      port={port}
+      draft={{ ...kept, text: body, setText: setBodyValue, settle: (text, files) => {
+        kept.settle(text, files);
+        setBodyValue("");
+      } }}
+      draftKey={draftKey}
+      label={note ? "Reply" : "What should change, and how?"}
+      placeholder={note ? "Reply" : "What should change, and how?"}
+      saveText="Save"
+      saveTitle={note ? "Save reply" : "Save"}
+      saveHint={mentionHint}
+      busy={busy}
+      mentions={mentions}
+      focused={!minimized && !focusThread}
+      lead={screenshotToggle}
+      onSave={save}
+    />
+  </>);
 
   return (
     <section
@@ -236,7 +272,10 @@ export function ReviewNoteCard({
           label="Delete"
           title={note ? "Delete the note" : "Discard the note"}
           disabled={busy}
-          onClick={onDelete}
+          onClick={() => {
+            if (!note) kept.setFiles(() => []);
+            onDelete();
+          }}
           icon={Trash2}
         />
         {!inline && onMinimize && (
@@ -281,7 +320,19 @@ export function ReviewNoteCard({
                 </button>
               </div>
             )}
-            {note.outdated && !ready && !note.resolved && (
+            {offersAgain && (
+              <div className="review-change">
+                <span>The returned version was not taken.</span>
+                <button
+                  className="review-action"
+                  disabled={busy}
+                  onClick={onSendAgain}
+                >
+                  Send again
+                </button>
+              </div>
+            )}
+            {note.outdated && !offersAgain && !ready && !note.resolved && (
               <div className="review-change">
                 <Clock3 size={13} />
                 <span>
@@ -296,103 +347,15 @@ export function ReviewNoteCard({
                 </button>
               </div>
             )}
-            {note.entries.map((entry, index) => (
-              <article className="review-entry" key={index}>
-                <ReviewAvatar
-                  author={entry.author}
-                  authorType={entry.authorType}
-                />
-                <div>
-                  <small>
-                    <strong>{entry.author}</strong>
-                    {entry.time && " · " + entry.time}
-                  </small>
-                  <p>
-                    <MentionText text={entry.body} candidates={mentions?.candidates ?? []} />
-                  </p>
-                </div>
-              </article>
-            ))}
+            <DiscussionEntries entries={comments} projectId={note.projectId ?? null} port={port} people={mentions?.candidates}
+              delivery={(entry) => <UnsentNote entry={entry} unsent={note.unsent} />} />
           </div>
-          <form onSubmit={submit} className="review-reply-form">
-            <label className="review-reply">
-              {mentionsUi.list(
-                <input
-                  ref={assignField}
-                  value={body}
-                  {...mentionsUi.fieldProps}
-                  onChange={(e) => {
-                    if (busy) return;
-                    setBodyValue(e.target.value);
-                    onReplyDraft(Boolean(e.target.value));
-                    mentionsUi.handleChange(e);
-                  }}
-                  onKeyDown={(e) => {
-                    if (mentionsUi.handleKeyDown(e)) return;
-                    if (e.key === "Enter" && isImeComposing(e)) {
-                      e.preventDefault();
-                    }
-                  }}
-                  aria-label="Reply"
-                  placeholder="Reply"
-                  title={mentionHint}
-                  readOnly={busy}
-                />,
-              )}
-              {mentionsUi.button}
-              {screenshotToggle}
-              <button
-                type="submit"
-                className="review-action is-primary review-save-reply"
-                aria-label="Save reply"
-                title="Save the reply. Send it from the Send control on the page."
-                disabled={!body.trim() || busy}
-              >
-                Save
-              </button>
-            </label>
-            {mentionsUi.status}
-          </form>
+          {asks ? <ResolveChoice count={left} blocked={sendBlocked} busy={busy} problem={error}
+            onSendAndResolve={() => onSendAndResolve?.()} onResolve={resolve} onCancel={() => setAsking(false)} /> : null}
+          <div className="review-card-foot">{box}</div>
         </>
       ) : (
-        <form onSubmit={submit} className="review-card-body review-draft">
-          {mentionsUi.list(
-            <textarea
-              ref={assignField}
-              aria-label="What should change, and how?"
-              placeholder="What should change, and how?"
-              title={mentionHint}
-              value={body}
-              {...mentionsUi.fieldProps}
-              onChange={(e) => {
-                if (busy) return;
-                setBodyValue(e.target.value);
-                mentionsUi.handleChange(e);
-              }}
-              readOnly={busy}
-              onKeyDown={(e) => {
-                if (mentionsUi.handleKeyDown(e)) return;
-                if (shouldSubmitComposerKey(e, "mod-enter")) {
-                  e.preventDefault();
-                  e.currentTarget.form?.requestSubmit();
-                }
-              }}
-            />,
-          )}
-          {mentionsUi.status}
-          <div className="review-draft-foot">
-            {mentionsUi.button}
-            <span className="review-spacer" />
-            {screenshotToggle}
-            <button
-              className="review-action is-primary"
-              disabled={!body.trim() || busy}
-              type="submit"
-            >
-              Save
-            </button>
-          </div>
-        </form>
+        <div className="review-card-foot">{box}</div>
       )}
     </section>
   );

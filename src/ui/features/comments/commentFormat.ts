@@ -60,13 +60,27 @@ export function sendingWords(label: string): string {
   return `Sending to ${label}…`;
 }
 
+/** It was kept to be sent, and Nexus has not confirmed it yet. Lens finds out by itself. */
+export function waitingWords(label: string): string {
+  return `On its way to ${label}. Lens is asking Nexus.`;
+}
+
+export type DeliveryFormatOptions = {
+  deliveryStates?: boolean;
+  recipientBusy?: boolean;
+};
+
 /**
  * One delivery record, in words: the recipient, the receipt's own words, then
- * the bus message id for an accepted receipt. Diagnostics live in Details.
+ * the bus message id for an accepted or delivered receipt. Diagnostics live in Details.
  */
-export function deliveryLine(recipient: CommentDeliveryView, displayLabel: string): string {
-  const words = `${displayLabel}: ${deliveryWords(recipient.state)}`;
-  if (recipient.state === "accepted_by_bus") {
+export function deliveryLine(
+  recipient: CommentDeliveryView,
+  displayLabel: string,
+  options?: DeliveryFormatOptions,
+): string {
+  const words = `${displayLabel}: ${deliveryWords(recipient.state, options)}`;
+  if (recipient.state === "accepted_by_bus" || recipient.state === "delivered") {
     return recipient.messageId ? `${words} · ${recipient.messageId}` : words;
   }
   return words;
@@ -85,14 +99,22 @@ export function lineRangeLabel(range: CommentRange): string {
 }
 
 /**
- * Words for one recorded receipt. Only `accepted_by_bus` is evidence that
- * anything left Lens, and it says exactly that; an unknown or unrecognised
- * state is never worded as sent.
+ * Words for one recorded receipt. When `deliveryStates` is off (default), both
+ * `accepted_by_bus` and `delivered` render as "Sent". When `deliveryStates` is
+ * on, they distinguish "Taken by Nexus", "Waiting because the agent is busy",
+ * and "With agent". An unknown or unrecognised state is never worded as sent.
  */
-export function deliveryWords(state: CommentDeliveryView["state"]): string {
+export function deliveryWords(
+  state: CommentDeliveryView["state"],
+  options?: DeliveryFormatOptions,
+): string {
+  const deliveryStates = options?.deliveryStates === true;
   switch (state) {
     case "accepted_by_bus":
-      return "Sent";
+      if (!deliveryStates) return "Sent";
+      return options?.recipientBusy ? "Waiting because the agent is busy" : "Taken by Nexus";
+    case "delivered":
+      return deliveryStates ? "With agent" : "Sent";
     case "failed":
     case "not_sent":
       return "Not sent";
@@ -129,12 +151,13 @@ export function isoTime(ms: number): string | undefined {
 }
 
 export function subjectNoun(subject: CommentSubjectInput): string {
-  return subject.kind === "task" ? "task" : subject.kind === "decision" ? "decision" : "file range";
+  return subject.kind === "task" ? "task" : subject.kind === "decision" ? "decision" : subject.kind === "element" ? "page" : "file range";
 }
 
 export function unavailableText(subject: CommentSubjectInput): string {
   if (subject.kind === "task") return "This task is no longer available. Its comments are read-only.";
   if (subject.kind === "decision") return "This decision is no longer available. Its comments are read-only.";
+  if (subject.kind === "element") return "This is no longer available. Its comments are read-only.";
   return subject.kind === "file"
     ? "This file's comments are read-only right now."
     : "This file range is not available. Its comments are read-only.";

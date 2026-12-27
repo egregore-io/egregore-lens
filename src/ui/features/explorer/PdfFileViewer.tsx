@@ -1,3 +1,6 @@
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
+import { wireAttachments } from "@/ports/comments/commentEntries";
+import { saveComment } from "@/ui/features/comments/Discussion";
 import { Fragment, useId, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
@@ -36,6 +39,7 @@ import type {
   ReviewSuggestionStatus,
   ReviewVersionKind,
 } from "@/runtime/types/reviews";
+import { shownFile } from "./review/shownFile";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
@@ -50,7 +54,7 @@ import {
   type StandaloneFileAgent,
 } from "./useFileReaderComments";
 import { reviewSnapshotItems } from "./review/sendReviewSnapshot";
-import { reviewSendReportLines, sendWaitingReviewNotes } from "./review/sendReviewNote";
+import { reviewNotesOf, reviewSendReportLines, sendWaitingReviewNotes } from "./review/sendReviewNote";
 import { reviewOwnerIdOf } from "./review/FileReviewHost";
 import type { RectBounds } from "./review/reviewCardPosition";
 import type { ReviewAnchor, ReviewSendReport } from "./review/reviewTypes";
@@ -65,6 +69,9 @@ import {
   type RelocatedPdfViewerSnapshot,
 } from "@/stores/workbench/explorer";
 import type { WorkspaceFileReadResult } from "@/lib/types";
+import { rereads } from "@/lib/rereads";
+import { onFileMoment } from "@/lib/fileChanges";
+import { useOnScreen } from "@/ui/design/utils/useOnScreen";
 import {
   applyPdfEditsToBytes,
   applySuggestionToSnapshot,
@@ -88,6 +95,7 @@ import {
 import { PdfPageSheet, PdfPageThumb, type PdfSearchHit } from "./pdf/PdfPageSheet";
 import { PdfSignDrawer, type SavedVisualSignature } from "./pdf/PdfSignDrawer";
 import { PdfAmbientAiBar } from "./pdf/PdfAmbientAiBar";
+import { PdfDock } from "./pdf/PdfDock";
 import { PdfHistoryDrawer } from "./pdf/PdfHistoryDrawer";
 import {
   PdfInlineAskPopover,
@@ -171,6 +179,8 @@ function cloneUndoEntry(entry: PdfViewerUndoEntry): PdfViewerUndoEntry {
 
 export interface PdfFileViewerProps {
   EditorTools?: React.ComponentType<{ children: React.ReactNode }>;
+  /** The everyday tools float over the page; the toolbar with all of them opens above. */
+  docked?: boolean;
   surfaceId?: string | null;
   sessionId?: string | null;
   file: WorkspaceFileReadResult;
@@ -257,6 +267,7 @@ function useActiveProjectIdSafe(): string | null {
 
 export function PdfFileViewer({
   EditorTools = Fragment,
+  docked = false,
   surfaceId = null,
   sessionId = null,
   file,
@@ -420,6 +431,7 @@ export function PdfFileViewer({
   const stageShellRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
+  const askInputRef = useRef<HTMLInputElement | null>(null);
   const insertFileRef = useRef<HTMLInputElement | null>(null);
   const pageElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const loadGenRef = useRef(0);
@@ -591,6 +603,16 @@ export function PdfFileViewer({
   const publishReviewFileRef = useRef(publishReviewFile);
   publishReviewFileRef.current = publishReviewFile;
 
+  const { ref: seen, onScreen } = useOnScreen();
+  const pane = useCallback((element: HTMLElement | null) => {
+    containerRef.current = element;
+    seen(element);
+  }, [seen]);
+  const onScreenRef = useRef(false);
+  const seenBefore = useRef(false);
+  /** A change came while nobody could see the file. */
+  const missedRef = useRef(false);
+  const reviewTurnRef = useRef(0);
   const refreshReview = useCallback(
     async ({ force = false }: { force?: boolean } = {}) => {
       if (!reviewApi) {
@@ -600,10 +622,12 @@ export function PdfFileViewer({
       if (!force && reviewMutationInFlightRef.current > 0) return;
       const gen = reviewGenRef.current;
       const targetPath = filePathRef.current;
+      const turn = ++reviewTurnRef.current;
       reviewReadingRef.current += 1;
       try {
         const next = await reviewApi.open(targetPath);
-        if (gen !== reviewGenRef.current || filePathRef.current !== targetPath) return;
+        // An older read that comes after a newer one was asked for says nothing any more.
+        if (gen !== reviewGenRef.current || turn !== reviewTurnRef.current || filePathRef.current !== targetPath) return;
         if (!force && reviewMutationInFlightRef.current > 0) return;
         publishReviewFile(next);
       } catch {
@@ -647,27 +671,39 @@ export function PdfFileViewer({
     setBytesDirty(false);
     bytesDirtyRef.current = false;
 
+    reviewApi?.reopen?.(file.path);
     void refreshReview({ force: true });
+    const reading = rereads(refreshReview);
     const stop = commentsPort?.subscribe((event) => {
       if (
         event.subjectKind === null ||
         (event.subjectKind === "file_mark" &&
           (event.subjectKey === canonicalPathRef.current || event.subjectKey === file.path))
       ) {
-        void refreshReview();
+        if (onScreenRef.current) reading.again();
+        else missedRef.current = true;
       }
     });
-    const timer = window.setInterval(() => {
-      if (!document.hidden && !reviewReadingRef.current && reviewMutationInFlightRef.current === 0) {
-        void refreshReview();
-      }
-    }, 4500);
     return () => {
       reviewGenRef.current += 1;
+      reading.end();
       stop?.();
-      window.clearInterval(timer);
     };
   }, [commentsPort, file.path, refreshReview, reviewApi]);
+  useEffect(() => {
+    if (!onScreen) return;
+    return onFileMoment(file.path, () => { if (reviewMutationInFlightRef.current === 0) void refreshReview(); });
+  }, [file.path, onScreen, refreshReview]);
+  // Nothing is asked while nobody can see the file; back on the screen it shows what is new.
+  useEffect(() => {
+    onScreenRef.current = onScreen;
+    if (!onScreen) return;
+    // Only a file opened in plain sight has its first read still out, and that one is new enough.
+    const opening = !seenBefore.current && reviewReadingRef.current > 0 && !missedRef.current;
+    seenBefore.current = true;
+    missedRef.current = false;
+    if (!opening && reviewMutationInFlightRef.current === 0) void refreshReview();
+  }, [onScreen, refreshReview]);
 
   const openBytesIntoViewer = useCallback(
     async (
@@ -1241,6 +1277,7 @@ export function PdfFileViewer({
       try {
         const updated = await reviewApiRef.current.recordSave({
           path: targetPath,
+          ...shownFile(reviewFileRef.current),
           author: "You",
           summary: externalMeta.summary,
           kind: externalMeta.kind,
@@ -1929,6 +1966,7 @@ export function PdfFileViewer({
         try {
           const updated = await reviewApi.recordSave({
             path: file.path,
+            ...shownFile(reviewFileRef.current),
             author: "You",
             summary,
             kind,
@@ -2057,6 +2095,8 @@ export function PdfFileViewer({
         }
       }
       if (event.key === "Escape") {
+        // Said out loud, so that the pane around it does not act on the same key.
+        if (moreOpen || inlineSelection || tool !== "select") event.preventDefault();
         if (moreOpen) {
           setMoreOpen(false);
           return;
@@ -2073,8 +2113,15 @@ export function PdfFileViewer({
         setToolsHovered(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // Escape on the document: before the window, where the workbench takes it when nobody used it.
+    const onEscape = (event: KeyboardEvent) => { if (event.key === "Escape") onKeyDown(event); };
+    const onOtherKey = (event: KeyboardEvent) => { if (event.key !== "Escape") onKeyDown(event); };
+    document.addEventListener("keydown", onEscape);
+    window.addEventListener("keydown", onOtherKey);
+    return () => {
+      document.removeEventListener("keydown", onEscape);
+      window.removeEventListener("keydown", onOtherKey);
+    };
   }, [doUndo, doRedo, inlineSelection, isBusySaving, moreOpen, tool, revealFind]);
 
   const focusPaneOnPointerDown = (event: React.PointerEvent<HTMLElement>) => {
@@ -2973,7 +3020,9 @@ export function PdfFileViewer({
         setAiSendError(message);
         throw new Error(message);
       };
-      if (!reviewApi || !commentsPort || !canSend(commentsPort) || !deliveryNowRef.current) {
+      // As shown at the click: until the note is saved another file with another owner can be here.
+      const { current } = deliveryNowRef;
+      if (!reviewApi || !commentsPort || !canSend(commentsPort) || !current) {
         return refuse(deliveryUnavailableReason || "Agent delivery is unavailable in this window.");
       }
       const existing = markThreadId ? reviewFileRef.current?.marks.find((mark) => mark.thread.id === markThreadId) : undefined;
@@ -2997,6 +3046,7 @@ export function PdfFileViewer({
           };
           const created = await reviewApi.note({
             path: file.path,
+            ...shownFile(reviewFileRef.current),
             version: latestVersion,
             page: sel.page,
             rect: [sel.rect.x, sel.rect.y, sel.rect.width, sel.rect.height],
@@ -3020,12 +3070,10 @@ export function PdfFileViewer({
         }
         const entry = await reviewApi.sendEntry(file.path, threadId, latestVersion, entryId);
         if (entry.id !== entryId) throw new Error("A concurrent comment changed this thread before sending.");
-        // The chosen agent leads, as an owner would; the prompt's @mentions follow. All resolved now.
-        const current = deliveryNowRef.current;
-        if (!current) throw new Error("Agent delivery is unavailable in this window.");
+        // The chosen agent leads, as an owner would; the prompt's @mentions follow.
         const addressing = resolveCommentRecipients(
           { ...current, ownerLinkId: target.linkId, ownerId: reviewOwnerIdOf(target) },
-          prompt,
+          prompt, undefined, "required",
         );
         const outcomes = await sendComment({ port: commentsPort, delivery: current, entryId: entry.id, addressing });
         const report: ReviewSendReport = { sent: [], failed: [], notices: [] };
@@ -3082,6 +3130,7 @@ export function PdfFileViewer({
     async (
       anchor: ReviewAnchor,
       body: string,
+      files: readonly AttachmentRef[],
     ) => {
       if (!reviewApi) {
         throw new Error("File comments are unavailable in this window.");
@@ -3100,12 +3149,14 @@ export function PdfFileViewer({
         1;
       const created = await reviewApi.note({
         path: file.path,
+        ...shownFile(reviewFileRef.current),
         version: latestVersion,
         page: anchor.page,
         rect: [anchor.x, anchor.y, anchor.width, anchor.height],
         ...(anchor.key ? { key: anchor.key } : {}),
         ...(anchor.quote ? { quote: anchor.quote } : {}),
         body,
+        ...wireAttachments(files),
         ...(resolvedProjectId ? { project_id: resolvedProjectId } : {}),
       });
       publishReviewFile(created);
@@ -3121,6 +3172,7 @@ export function PdfFileViewer({
     async (
       mark: ReviewMark,
       body: string,
+      files: readonly AttachmentRef[],
     ) => {
       // slice 1: a reply is saved like a note and waits for Send.
       if (!commentsPort) {
@@ -3129,7 +3181,7 @@ export function PdfFileViewer({
       if (mark.thread.state === "closed") {
         await commentsPort.reopenThread(mark.thread.id);
       }
-      await commentsPort.appendComment(mark.thread.id, body);
+      await saveComment(commentsPort, mark.thread.id, body, files);
       await refreshReview({ force: true });
     },
     [commentsPort, refreshReview],
@@ -3234,7 +3286,34 @@ export function PdfFileViewer({
     editable && hasDigitalSignature && signedConsentPending && !suppressSigWarning,
   );
 
-  const zoomWidthPx = ZOOM_PX[zoom];
+  // Docked, a page that fits is as wide as there is room for, up to its real size.
+  const [room, setRoom] = useState(ZOOM_PX.fit);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!docked || !stage || typeof ResizeObserver === "undefined") return;
+    let timer = 0;
+    const measure = () => {
+      if (stage.clientWidth) setRoom(Math.max(200, Math.min(ZOOM_PX.fit, stage.clientWidth - 24)));
+    };
+    measure();
+    // Pages are drawn anew for every width: only once the pane stands still.
+    const observer = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(measure, 120);
+    });
+    observer.observe(stage);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [docked, loadState]);
+  const zoomWidthPx = docked && zoom === "fit" ? room : ZOOM_PX[zoom];
+  const zoomFactor = docked && zoom === "fit" ? room / ZOOM_PX["100"] : ZOOM_FACTOR[zoom];
+  const nextZoom = (larger: boolean) => {
+    const steps = (["75", "100", "125"] as const).filter((step) => larger ? ZOOM_PX[step] > zoomWidthPx : ZOOM_PX[step] < zoomWidthPx);
+    const next = larger ? steps[0] : steps.at(-1);
+    return next ? () => setZoom(next) : null;
+  };
   const pageCount = snapshot.pages.length;
 
   const visibleVersions = useMemo(
@@ -3279,7 +3358,6 @@ export function PdfFileViewer({
   // ones saved under its project.
   const waitingItems = reviewSnapshotItems(marks).filter(({ mark }) =>
     fileOwnerMode || mark.thread.project_id === resolvedProjectId);
-  const waitingIds = waitingItems.map(({ mark }) => mark.thread.id);
   const routing = reviewSendRoutes(waitingItems, ({ mark }) => mark.thread.id, ({ entry }) => entry.body, sendDelivery);
   let sendWaitingReason: string | undefined;
   if (!sendDelivery || !commentsPort || !canSend(commentsPort) || !reviewApi) sendWaitingReason = "Agent delivery is unavailable";
@@ -3290,14 +3368,15 @@ export function PdfFileViewer({
   }
 
   /**
-   * The Send island: each waiting note to its owner plus the agents it
+   * The Send island, or the comments of one note: each to the file's owner plus the agents it
    * mentions, resolved at the click from the current delivery; one ordinary Nexus send per
    * recipient, the note's text only. Edits are saved first; nothing is captured or retried.
    */
-  const handleSendWaiting = async () => {
+  const handleSendWaiting = async (threadId?: string): Promise<ReviewSendReport | null> => {
+    const items = threadId ? waitingItems.filter(({ mark }) => mark.thread.id === threadId) : waitingItems;
     const port = commentsPort;
     const root = containerRef.current;
-    if (markedSendRef.current || sendWaitingReason || !port || !canSend(port) || !reviewApi || !root || !waitingItems.length) return;
+    if (markedSendRef.current || sendWaitingReason || !port || !canSend(port) || !reviewApi || !root || !items.length) return null;
     const token = {};
     // The path session this send began in: it stays current across a same-path re-selection
     // and ends when the viewer moves to a different path.
@@ -3306,9 +3385,7 @@ export function PdfFileViewer({
     const isCurrent = () => markedSendRef.current === token && visit === pathSessionRef.current &&
       root.isConnected && containerRef.current === root && filePathRef.current === file.path &&
       (canonicalPathRef.current || file.path) === path;
-    const ids = waitingIds;
-    const notes = waitingItems.map(({ mark }) => ({ threadId: mark.thread.id, number: mark.number }));
-    const ticket = sendIsland.begin(ids, routing.routes);
+    const ticket = sendIsland.begin(items.length, threadId ? [] : routing.routes);
     markedSendRef.current = token;
     setSendingMarkedPages(true);
     setMarkedPageStatus(null);
@@ -3319,9 +3396,9 @@ export function PdfFileViewer({
       if (!isCurrent()) throw new Error("The PDF changed before sending.");
       report = await sendWaitingReviewNotes({
         port,
-        notes,
-        deliveryNow: () => deliveryNowRef.current,
-        entryFor: ({ threadId }) => reviewApi.sendEntry(path, threadId, version),
+        notes: reviewNotesOf(items),
+        delivery: sendDelivery,
+        entryFor: ({ threadId, entryId }) => reviewApi.sendEntry(path, threadId, version, entryId),
       });
     } catch (error) {
       if (isCurrent()) setMarkedPageStatus({
@@ -3337,8 +3414,9 @@ export function PdfFileViewer({
       }
     }
     // Only the island this send began on is completed (its ticket, retired if the path changed).
-    if (report) sendIsland.done(ticket, ids, report);
+    if (report) sendIsland.done(ticket, items.length, report);
     else sendIsland.fail(ticket);
+    return report;
   };
 
   const toolsVisible = toolsOpen || toolsPinned || toolsHovered || moreOpen;
@@ -3350,16 +3428,17 @@ export function PdfFileViewer({
   };
   return (
     <section
-      ref={containerRef}
+      ref={pane}
       tabIndex={-1}
       className="file-pdf-viewer pdf-editor-root"
+      data-docked={docked ? "" : undefined}
       aria-label={`${title} PDF viewer`}
       onPointerDown={(event) => {
         if (!toolsPinned && (event.target as Element).closest(".pdf-stage")) dismissTools();
         focusPaneOnPointerDown(event);
       }}
     >
-      <EditorTools>
+      {docked ? null : <EditorTools>
         <button
           type="button"
           className="pdf-tools-toggle"
@@ -3379,7 +3458,7 @@ export function PdfFileViewer({
         >
           <PencilLine size={15} aria-hidden="true" />
         </button>
-      </EditorTools>
+      </EditorTools>}
       <div
         id={toolsId}
         className="pdf-toolbar"
@@ -3880,6 +3959,14 @@ export function PdfFileViewer({
         </aside>
 
         <div className="pdf-stage-shell" ref={stageShellRef}>
+          {docked ? (
+            <PdfDock tool={tool} onTool={setTool} canMark={canMutate}
+              percent={Math.round(zoomFactor * 100)} onSmaller={nextZoom(false)} onLarger={nextZoom(true)} onFit={() => setZoom("fit")}
+              askReason={deliveryTargets.length ? null : deliveryUnavailableReason || "Link an agent to ask about this PDF"}
+              onAsk={() => { dismissTools(); askInputRef.current?.focus({ preventScroll: true }); }}
+              toolsId={toolsId} toolsShown={toolsVisible} attention={pendingSuggestions.length > 0}
+              onTools={() => { if (toolsVisible) dismissTools(); else setToolsOpen(true); }} />
+          ) : null}
           <div className="pdf-stage" ref={stageRef}>
             {loadState === "encrypted" ? (
               <div className="pdf-state-card" role="region" aria-label="Unlock encrypted PDF">
@@ -4036,8 +4123,8 @@ export function PdfFileViewer({
 
           {/* slice 1: the page's one Send island, bottom right. */}
           <ReviewSendIsland
-            waiting={waitingIds.length}
-            routes={routing.routes}
+            waiting={waitingItems.length}
+            routes={routing.routes} peerWarning={routing.peerWarning}
             numberOf={(id) => marks.find((m) => m.thread.id === id)?.number ?? 0}
             disabledReason={sendWaitingReason}
             busy={sendingMarkedPages}
@@ -4052,11 +4139,12 @@ export function PdfFileViewer({
             positionKey={file.path}
             pageCount={pageCount}
             displayWidth={zoomWidthPx}
-            zoom={ZOOM_FACTOR[zoom]}
+            zoom={zoomFactor}
             jumpSeq={cardJumpSeq}
             activeMark={activeMark}
             draftAnchor={draftAnchor}
             nextMarkNumber={nextMarkNumber}
+            path={file.path}
             minimized={cardMinimized}
             onMinimize={() => setCardMinimized(true)}
             onRestore={() => setCardMinimized(false)}
@@ -4067,17 +4155,18 @@ export function PdfFileViewer({
             }}
             targets={deliveryTargets}
             selectedLinkId={reviewOwnerLinkId}
-            onSelectLinkId={handleSelectLinkId}
-            fileOwnerMode={fileOwnerMode}
-            storedRecipientMode={false}
             ownerSaving={fileOwnerMode && fileOwner?.saving}
-            dirty={isDirty}
             sendPhase={aiSendPhase}
             sendError={aiSendError}
-            busy={isBusySaving}
+            busy={isBusySaving || sendingMarkedPages}
             onCreateMark={handleCreateMark}
             onReplyMark={handleReplyMark}
             onResolveMark={handleResolveMark}
+            sendBlocked={sendWaitingReason}
+            onSendAndResolve={async (mark) => {
+              const report = await handleSendWaiting(mark.thread.id);
+              if (report && !report.untaken?.length) await handleResolveMark(mark, true);
+            }}
             onDeleteMark={handleDeleteMark}
           />
         </div>
@@ -4113,6 +4202,7 @@ export function PdfFileViewer({
         phase={aiSendPhase}
         errorMessage={aiSendError}
         scopeRef={containerRef}
+        inputRef={askInputRef}
         onSend={async (prompt, target) => {
           await sendPromptToAgent({ prompt, target });
         }}

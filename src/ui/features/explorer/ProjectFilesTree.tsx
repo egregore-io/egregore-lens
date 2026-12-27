@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, FileText, Folder, FolderGit2 } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, Folder, FolderGit2 } from "lucide-react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { FileTreeNode } from "@/lib/types";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
@@ -7,9 +7,14 @@ import { Button } from "@/ui/design/primitives";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { FileRowPeek } from "./FileRowPeek";
-import { isWorkspaceResource } from "@/ui/extensions/projects-dashboard/projectWorkspaces";
 import { readProjectDetailCached, readProjectsListCached } from "@/stores/projects/projectReadCache";
-import type { ProjectResource } from "@/runtime/types/projects";
+import { FileKindIcon } from "./list/FileKindIcon";
+import { FileRow, FolderRow } from "./list/FileRow";
+import { FileNameField } from "./list/FileNameField";
+import { baseName, useFileRow } from "./list/fileListContext";
+import { isLinkedWorkspace } from "./list/linkedFolders";
+import { insideOf, isAbsoluteLocalPath, isInside, trimFolder } from "@/files/paths";
+import { useFolderRevision } from "./list/folderChanges";
 import "./ProjectFilesTree.css";
 
 type ReadState<T> =
@@ -85,7 +90,6 @@ function useBranchRead<T>(
 }
 
 type OpenFile = (path: string) => void;
-type Workspace = ProjectResource & { path: string };
 type Runtime = Pick<LensRuntimeContract, "projects" | "workspace">;
 
 interface ProjectFilesTreeProps {
@@ -100,7 +104,7 @@ export type ProjectFilesTreeRequest = Readonly<{ path: string; nonce: number; op
 function revealOpens(reveal: ProjectFilesTreeRequest | null | undefined, folder: string): boolean {
   if (!reveal) return false;
   return isBelowFolder(reveal.path, folder) ||
-    Boolean(reveal.openSelf && withoutTrailingSlash(reveal.path) === withoutTrailingSlash(folder));
+    Boolean(reveal.openSelf && trimFolder(reveal.path) === trimFolder(folder));
 }
 
 export interface ProjectFilesTreeNavigation {
@@ -116,12 +120,14 @@ export interface ProjectFilesTreeNavigation {
   onFolderChange?: (change: { path: string; open: boolean; linkedRoot: boolean }) => void;
 }
 
+/** How deep a row stands in the Files list. */
+const Depth = createContext(0);
+
 const TreeNavigation = createContext<ProjectFilesTreeNavigation & { directOpenOnTap?: boolean }>({});
 
 /** True when `path` sits strictly below the folder `folder`. */
 export function isBelowFolder(path: string, folder: string): boolean {
-  const base = withoutTrailingSlash(folder);
-  return path.startsWith(base === "/" ? "/" : `${base}/`) && path !== base;
+  return isInside(path, folder);
 }
 
 export function ProjectFilesTree({
@@ -130,10 +136,13 @@ export function ProjectFilesTree({
   navigation,
   followVisit,
   directOpenOnTap,
+  workingFolder,
 }: ProjectFilesTreeProps & {
   navigation?: ProjectFilesTreeNavigation;
   followVisit?: number;
   directOpenOnTap?: boolean;
+  /** After the projects: the folder this pane's agent works in, or the home folder without one. */
+  workingFolder?: { path: string | null; home: boolean; error: string | null } | null;
 }) {
   // Leave disclosure state alone between visits, including after a manual collapse.
   const follow = useMemo(() => activePath && followVisit !== undefined
@@ -141,6 +150,9 @@ export function ProjectFilesTree({
   return (
     <TreeNavigation.Provider value={{ ...navigation, reveal: navigation?.reveal ?? follow, directOpenOnTap }}>
       <ProjectFilesTreeRoot onOpenFile={onOpenFile} activePath={activePath} />
+      {workingFolder ? (
+        <WorkingFolder {...workingFolder} onOpenFile={onOpenFile} activePath={activePath} />
+      ) : null}
     </TreeNavigation.Provider>
   );
 }
@@ -223,15 +235,15 @@ function ProjectFilesTreeRoot({ onOpenFile, activePath }: ProjectFilesTreeProps)
             const open = expanded.has(project.id);
             return (
               <li key={project.id}>
-                <BranchButton name={project.name} open={open} onClick={() => toggleProject(project.id)} />
+                <BranchButton name={project.name} path={null} open={open} onClick={() => toggleProject(project.id)} />
                 {open ? (
-                  <ProjectFolders
+                  <Deeper><ProjectFolders
                     runtime={runtime}
                     projectId={project.id}
                     revision={revision}
                     activePath={activePath}
                     onOpenFile={onOpenFile}
-                  />
+                  /></Deeper>
                 ) : null}
               </li>
             );
@@ -242,18 +254,33 @@ function ProjectFilesTreeRoot({ onOpenFile, activePath }: ProjectFilesTreeProps)
   );
 }
 
-function isLinkedWorkspace(resource: ProjectResource, projectId: string): resource is Workspace {
-  return resource.project_id === projectId && isWorkspaceResource(resource)
-    && typeof resource.path === "string" && isAbsoluteLocalPath(resource.path);
-}
-
-function isAbsoluteLocalPath(path: string): boolean {
-  return path.startsWith("/") && !path.startsWith("//") && !/[\u0000-\u001f\u007f]/.test(path)
-    && !path.split("/").some((part) => part === "." || part === "..");
-}
-
-function withoutTrailingSlash(path: string): string {
-  return path === "/" ? path : path.replace(/\/+$/, "");
+function WorkingFolder({ path, home, error, activePath, onOpenFile }: ProjectFilesTreeProps & {
+  path: string | null; home: boolean; error: string | null;
+}) {
+  const readTree = useLensRuntimeOptional()?.workspace?.readTree;
+  if (!error && (!path || !readTree)) return null;
+  const title = home ? "Home folder" : "Working folder";
+  return (
+    <section className="editor-project-files" aria-label={title}>
+      <h2 className="editor-project-files-title">{title}</h2>
+      {error ? <TreeNotice>{error}</TreeNotice> : null}
+      {path && readTree ? (
+        <ul className="editor-project-files-list">
+          <DirectoryBranch
+            key={path}
+            projectId={null}
+            readTree={readTree}
+            path={path}
+            name={baseName(path)}
+            linkedRoot
+            initiallyOpen={!home}
+            activePath={activePath}
+            onOpenFile={onOpenFile}
+          />
+        </ul>
+      ) : null}
+    </section>
+  );
 }
 
 function ProjectFolders({ runtime, projectId, revision, activePath, onOpenFile }: ProjectFilesTreeProps & {
@@ -279,7 +306,7 @@ function ProjectFolders({ runtime, projectId, revision, activePath, onOpenFile }
           projectId={projectId}
           readTree={readTree}
           path={folder.path}
-          name={folder.label || folder.path.split("/").filter(Boolean).at(-1) || "/"}
+          name={folder.label || baseName(folder.path)}
           linkedRoot
           repository={folder.kind === "repo"}
           initiallyOpen={state.value.length === 1}
@@ -296,7 +323,7 @@ type ReadTree = Runtime["workspace"]["readTree"];
 function DirectoryBranch({
   path, name, projectId, readTree, linkedRoot = false, repository, initiallyOpen, activePath, onOpenFile,
 }: ProjectFilesTreeProps & {
-  path: string; name: string; projectId: string; readTree: ReadTree;
+  path: string; name: string; projectId: string | null; readTree: ReadTree;
   linkedRoot?: boolean; repository?: boolean; initiallyOpen?: boolean;
 }) {
   const { reveal, collapse, expandedIds, onToggleExpanded, onFolderChange } = useContext(TreeNavigation);
@@ -319,7 +346,7 @@ function DirectoryBranch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal]);
   useEffect(() => {
-    if (collapse && withoutTrailingSlash(collapse.path) === withoutTrailingSlash(path)) {
+    if (collapse && trimFolder(collapse.path) === trimFolder(path)) {
       setOpenState(false);
       onToggleExpanded?.(path, false);
     }
@@ -327,9 +354,9 @@ function DirectoryBranch({
   }, [collapse]);
   return (
     <li>
-      <BranchButton name={name} open={open} repository={repository} onClick={() => setOpen(!open)} />
+      <BranchButton name={name} path={path} open={open} repository={repository} onClick={() => setOpen(!open)} />
       {open ? (
-        <DirectoryChildren
+        <Deeper><DirectoryChildren
           key={path}
           projectId={projectId}
           path={path}
@@ -337,10 +364,14 @@ function DirectoryBranch({
           linkedRoot={linkedRoot}
           activePath={activePath}
           onOpenFile={onOpenFile}
-        />
+        /></Deeper>
       ) : null}
     </li>
   );
+}
+
+function Deeper({ children }: { children: ReactNode }) {
+  return <Depth.Provider value={useContext(Depth) + 1}>{children}</Depth.Provider>;
 }
 
 /**
@@ -350,8 +381,8 @@ function DirectoryBranch({
  * canonical directory and may only offer its own direct canonical children.
  */
 function directoryEntries(root: FileTreeNode): { children: FileTreeNode[]; hasMoreEntries: boolean } {
-  const directory = withoutTrailingSlash(root.path);
-  const prefix = directory === "/" ? "/" : `${directory}/`;
+  const prefix = insideOf(root.path);
+  const separator = prefix.endsWith("\\") ? /[\\/]/ : /\//;
   const children: FileTreeNode[] = [];
   const seenPaths = new Set<string>();
   let hasMoreEntries = Boolean(root.truncated);
@@ -360,7 +391,7 @@ function directoryEntries(root: FileTreeNode): { children: FileTreeNode[]; hasMo
       hasMoreEntries = true;
       continue;
     }
-    if (!node.name || node.name.includes("/") || !isAbsoluteLocalPath(node.path)
+    if (!node.name || separator.test(node.name) || !isAbsoluteLocalPath(node.path)
         || node.path !== `${prefix}${node.name}` || seenPaths.has(node.path)) continue;
     seenPaths.add(node.path);
     children.push(node);
@@ -369,29 +400,34 @@ function directoryEntries(root: FileTreeNode): { children: FileTreeNode[]; hasMo
 }
 
 function DirectoryChildren({ path, projectId, readTree, linkedRoot, activePath, onOpenFile }: ProjectFilesTreeProps & {
-  path: string; projectId: string; readTree: ReadTree; linkedRoot: boolean;
+  path: string; projectId: string | null; readTree: ReadTree; linkedRoot: boolean;
 }) {
   const phone = usePhoneLayout();
   const read = useCallback(async (): Promise<{ refusal: string } | { entries: ReturnType<typeof directoryEntries> }> => {
     const { path: resolved, root } = await readTree(path, { maxDepth: 1, maxItems: 110 });
     if (!root?.is_dir || !isAbsoluteLocalPath(root.path) || !isAbsoluteLocalPath(resolved)
-        || withoutTrailingSlash(resolved) !== withoutTrailingSlash(root.path)) {
+        || trimFolder(resolved) !== trimFolder(root.path)) {
       return { refusal: "This linked path is no longer a folder." };
     }
-    if (!linkedRoot && withoutTrailingSlash(resolved) !== withoutTrailingSlash(path)) {
+    if (!linkedRoot && trimFolder(resolved) !== trimFolder(path)) {
       return { refusal: "This folder now points somewhere else." };
     }
     if (root.error) return { refusal: "You do not have access to list this folder." };
     return { entries: directoryEntries(root) };
   }, [linkedRoot, path, readTree]);
-  const { state, retry } = useBranchRead(read, 0, readTree, `dir:${linkedRoot ? "root:" : ""}${path}`);
+  const { state, retry } = useBranchRead(read, useFolderRevision(path), readTree, `dir:${linkedRoot ? "root:" : ""}${path}`);
   const { openPaths } = useContext(TreeNavigation);
+  const depth = useContext(Depth);
+  const row = useFileRow();
+  const naming = row?.naming;
+  const namingHere = naming?.kind === "new" && naming.place === "folder" && naming.folder === path;
   if (state.status === "loading") return <TreeNotice pending>Loading files…</TreeNotice>;
   if (state.status === "error") return <TreeNotice retry={retry}>Could not read this folder.</TreeNotice>;
   if ("refusal" in state.value) return <TreeNotice retry={retry}>{state.value.refusal}</TreeNotice>;
   const { children, hasMoreEntries } = state.value.entries;
   return (
     <>
+      {row && namingHere ? <FileNameField name="new file.md" fresh depth={depth} actions={row} /> : null}
       {children.length ? (
         <ul className="editor-project-files-list editor-project-files-children">
           {children.map((entry) => entry.is_dir ? (
@@ -416,7 +452,7 @@ function DirectoryChildren({ path, projectId, readTree, linkedRoot, activePath, 
 }
 
 function ProjectFile({ entry, phone, projectId, activePath, onOpenFile, open }: ProjectFilesTreeProps & {
-  entry: FileTreeNode; phone: boolean; projectId: string; open?: boolean;
+  entry: FileTreeNode; phone: boolean; projectId: string | null; open?: boolean;
 }) {
   const { reveal, directOpenOnTap } = useContext(TreeNavigation);
   const rowRef = useRef<HTMLButtonElement>(null);
@@ -425,11 +461,21 @@ function ProjectFile({ entry, phone, projectId, activePath, onOpenFile, open }: 
       rowRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   }, [activePath, entry.path, reveal]);
+  const depth = useContext(Depth);
+  const inList = useFileRow() !== null;
   const openFile = () => onOpenFile(entry.path);
+  if (inList) {
+    return (
+      <li>
+        <FileRow path={entry.path} place="folder" depth={depth} current={entry.path === activePath}
+          status={entry.vcs_status} rowRef={rowRef} onOpen={openFile} />
+      </li>
+    );
+  }
   const button = (
     <button ref={rowRef} type="button" className="editor-project-files-row editor-project-files-file"
       aria-current={entry.path === activePath ? "true" : undefined} title={entry.name} onClick={openFile}>
-      <FileText aria-hidden="true" />
+      <FileKindIcon path={entry.path} />
       <span>{entry.name}</span>
       {open && <i className="editor-project-files-open-dot" aria-label="Open" title="Open in a tab" />}
     </button>
@@ -451,11 +497,17 @@ function ProjectFile({ entry, phone, projectId, activePath, onOpenFile, open }: 
   )}</li>;
 }
 
-function BranchButton({ name, open, repository, onClick }: {
-  name: string; open: boolean; repository?: boolean; onClick(): void;
+function BranchButton({ name, path, open, repository, onClick }: {
+  name: string; path: string | null; open: boolean; repository?: boolean; onClick(): void;
 }) {
   const Chevron = open ? ChevronDown : ChevronRight;
   const Icon = repository ? FolderGit2 : Folder;
+  const depth = useContext(Depth);
+  if (useFileRow()) {
+    return (
+      <FolderRow name={name} path={path} depth={depth} open={open} onToggle={onClick} />
+    );
+  }
   return (
     <button type="button" className="editor-project-files-row" aria-expanded={open} title={name} onClick={onClick}>
       <Chevron aria-hidden="true" />
@@ -468,8 +520,9 @@ function BranchButton({ name, open, repository, onClick }: {
 function TreeNotice({ children, pending, retry }: {
   children: string; pending?: boolean; retry?(): void;
 }) {
+  const depth = useContext(Depth);
   return (
-    <div className="editor-project-files-notice">
+    <div className="editor-project-files-notice" style={{ "--depth": depth } as CSSProperties}>
       <span role={pending ? "status" : undefined}>{children}</span>
       {retry ? <Button type="button" variant="ghost" size="xs" onClick={retry}>Retry</Button> : null}
     </div>

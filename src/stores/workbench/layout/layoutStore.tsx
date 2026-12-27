@@ -10,8 +10,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useStore } from "zustand";
 import type { LayoutPort } from "@/ports";
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 import {
+  bottomPaneLostItsTerminals,
+  bringSplitsTogether,
   clearOrphanMaximized,
   closeFloatingSurface as closeFloatingSurfaceOp,
   closeLeftRailPanes as closeLeftRailPanesOp,
@@ -106,7 +110,7 @@ import {
   markSurfaceSuspended,
   retireSuspendedFilesSurface,
 } from "@/stores/workbench/explorer/previewPlacement";
-import { leafTabIds, mainPaneLeaf, surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
+import { leafTabIds, mainPaneLeaf, surfaceIdsInTree, windowTabIds, type SurfaceInstance } from "@/ui/workbench/protocol";
 import {
   MAIN_WINDOW_ID,
   findOpenTabInOtherWindows,
@@ -118,6 +122,8 @@ import {
   writeWindowLayout,
 } from "@/stores/workbench/windows/osWindows";
 import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarriers";
+import { mergeTransferredSurfaceState } from "@/stores/workbench/engine/mergeTransferredSurfaceState";
+import type { JsonObject } from "@/ui/workbench/contracts/surfaceInstanceState";
 import {
   deliberateMainTabActive,
   noteDeliberateMainTabTarget,
@@ -151,6 +157,7 @@ function enforceLayoutInvariants(
   state: WorkbenchLayoutState,
   ids: IdFactory,
 ): WorkbenchLayoutState {
+  if (!paneSplittingEnabled && bottomPaneLostItsTerminals(state)) state = bringSplitsTogether(state);
   const locked = enforceViewSlotLocks(state, ids);
   const companioned = enforceCompanionSurfaces(locked, ids);
   const leftHealed = healLeftRailPanes(companioned, leftRailCompanionOwnerOf, {
@@ -342,6 +349,7 @@ function hydrateInitialLayout(windowId: string = MAIN_WINDOW_ID): WorkbenchLayou
       seedForMigration,
       window.localStorage,
       leftRailCompanionOwnerOf,
+      "spine",
     );
   } catch {
     return fresh;
@@ -373,7 +381,7 @@ export function LayoutStoreProvider({
     sessionLayout,
     sessionLayoutHydrated,
   } = useLayoutStatePort({ enabled: sessionScoped });
-  const [state, setState] = useState<WorkbenchLayoutState>(() => {
+  const [surfaceStore] = useState(() => {
     const layout = enforceLayoutInvariants(
       initialLayout ??
         (ephemeral
@@ -393,15 +401,19 @@ export function LayoutStoreProvider({
     engine.stores.surfaceState
       .getState()
       .reconcile(layout, resolveSurfaceInstanceStateDefinition);
-    return layout;
+    return engine.stores.surfaceState;
   });
+  // External-store updates run synchronously even during transitions. Keep
+  // structural layout and the records used by its children on one snapshot.
+  const state = useStore(surfaceStore, slice => slice.layout!);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // a pop-out that is closing stops saving: its tabs now live in another window.
   const persistenceSuspended = useRef(false);
   // Freshest state for command callbacks that must return a value synchronously
   // (open/split) without re-creating the callback on every state change.
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const stateRef = useMemo(() => ({
+    get current() { return surfaceStore.getState().layout!; },
+  }), [surfaceStore]);
 
   // Debounced, one-way persistence into the revision 2 key. Drag-resize floods state;
   // the debounce coalesces those into a single low-frequency write.
@@ -414,7 +426,10 @@ export function LayoutStoreProvider({
       try {
         // each OS window saves under its own key; this session's copy wins
         // over a failed write (the pattern), and a pop-out mirrors to Lens main.
-        writeWindowLayout(windowId, serializeLayout(stateRef.current));
+        // Never overwrite a pop-out's persisted layout with an empty filler-only boot layout.
+        if (!popout || windowTabIds(stateRef.current).length > 0) {
+          writeWindowLayout(windowId, serializeLayout(stateRef.current));
+        }
         window.localStorage.setItem(
           surfaceStateKey,
           engine.stores.surfaceState.getState().serializePersistedSnapshots(),
@@ -483,8 +498,6 @@ export function LayoutStoreProvider({
       engine.stores.surfaceState
         .getState()
         .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
-      stateRef.current = enforced;
-      setState(enforced);
       return enforced;
     },
     [engine],
@@ -648,21 +661,30 @@ export function LayoutStoreProvider({
     [commitSync, jumpToOtherWindow],
   );
 
-  // (story 4): tabs arriving from another OS window (same surface ids) and
-  // tabs that have left for one.
-  const adoptTabs = useCallback(
+  // (story 4): tabs arriving from another OS window (same surface ids, or merged onto an
+  // existing surface of the same kind) and tabs that have left for one.
+  const adoptTabTransfers = useCallback(
     (inputs: SurfaceOpenInput[]) => {
       const before = stateRef.current;
+      const seenTargets = new Set(Object.keys(before.surfaces));
       let next = before;
-      const adopted: string[] = [];
+      const adopted: Array<{ sourceId: string; targetId: string; merged: boolean }> = [];
       for (const input of inputs) {
         const result = adoptTabOp(next, input, layoutIds, { replaceFiller: popout });
         next = result.state;
-        if (result.surfaceId) adopted.push(result.surfaceId);
+        if (result.surfaceId) {
+          const merged = seenTargets.has(result.surfaceId);
+          seenTargets.add(result.surfaceId);
+          adopted.push({
+            sourceId: input.surfaceId ?? result.surfaceId,
+            targetId: result.surfaceId,
+            merged,
+          });
+        }
       }
       if (next !== before) {
         const committed = commitSync(next);
-        const last = adopted[adopted.length - 1];
+        const last = adopted[adopted.length - 1]?.targetId;
         if (last) {
           dispatchMainSurfaceFocused(before, committed, last, { allowNewSurface: true });
           notifySurfaceOpenRequested({ surfaceId: last });
@@ -671,6 +693,11 @@ export function LayoutStoreProvider({
       return adopted;
     },
     [commitSync, popout],
+  );
+
+  const adoptTabs = useCallback(
+    (inputs: SurfaceOpenInput[]) => adoptTabTransfers(inputs).map((entry) => entry.targetId),
+    [adoptTabTransfers],
   );
 
   const releaseTabs = useCallback(
@@ -694,6 +721,25 @@ export function LayoutStoreProvider({
     persistenceSuspended.current = true;
   }, [ephemeral, windowId]);
 
+  const resumePersistence = useCallback(() => {
+    const wasSuspended = persistenceSuspended.current;
+    persistenceSuspended.current = false;
+    // Flush the current layout immediately when recovering from a partial or failed close
+    // transfer so already-released batches are never resurrected on a later fallback close.
+    if (
+      wasSuspended &&
+      !ephemeral &&
+      typeof window !== "undefined" &&
+      (!popout || windowTabIds(stateRef.current).length > 0)
+    ) {
+      try {
+        writeWindowLayout(windowId, serializeLayout(stateRef.current));
+      } catch {
+        // ignore serialization failures
+      }
+    }
+  }, [ephemeral, popout, windowId]);
+
   // A tab's engine-owned surface state (a Files tab's open files, a Browser tab's pages)
   // goes with it to another window (Gate W's surface-state transfer, reused).
   useEffect(() => {
@@ -701,11 +747,16 @@ export function LayoutStoreProvider({
     return registerTabStateCarrier({
       id: "surface-state",
       export: (surface) => engine.stores.surfaceState.getState().records[surface.id]?.snapshot,
-      import: (surface, value) => {
+      import: (surface, value, options) => {
         if (!value || typeof value !== "object" || Array.isArray(value)) return;
         const slice = engine.stores.surfaceState.getState();
-        if (!slice.records[surface.id]) return;
-        slice.hydrate(surface.id, value as Parameters<typeof slice.hydrate>[1]);
+        const existingRecord = slice.records[surface.id];
+        if (!existingRecord) return;
+        const incoming = value as JsonObject;
+        const nextSnapshot = options?.merge
+          ? mergeTransferredSurfaceState(surface.kind, existingRecord.snapshot, incoming)
+          : incoming;
+        slice.hydrate(surface.id, nextSnapshot);
       },
       release: () => undefined,
     });
@@ -982,8 +1033,6 @@ export function LayoutStoreProvider({
       engine.stores.surfaceState
         .getState()
         .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
-      stateRef.current = enforced;
-      setState(enforced);
     }
   }, [engine, sessionScoped, sessionId, sessionLayout, sessionLayoutHydrated]);
 
@@ -1243,8 +1292,10 @@ export function LayoutStoreProvider({
       openTab,
       moveTab,
       adoptTabs,
+      adoptTabTransfers,
       releaseTabs,
       suspendPersistence,
+      resumePersistence,
       windowId,
       splitSurface,
       pairSurface,
@@ -1287,8 +1338,10 @@ export function LayoutStoreProvider({
       openTab,
       moveTab,
       adoptTabs,
+      adoptTabTransfers,
       releaseTabs,
       suspendPersistence,
+      resumePersistence,
       windowId,
       splitSurface,
       pairSurface,

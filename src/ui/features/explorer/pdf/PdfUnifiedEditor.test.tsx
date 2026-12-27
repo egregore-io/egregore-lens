@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { screenStandIn } from "../../mockups/screenStandIn";
 import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
@@ -22,7 +23,7 @@ import {
 import { FileViewer } from "../FileViewer";
 import type { RequestedFileThreadFocus, StandaloneFileAgent } from "../useFileReaderComments";
 import { sha256Hex } from "./pdfSha256";
-import { LaneInbox, useLaneInboxState } from "../../../../../plugins/lens.nexus/ui/LaneInbox";
+import { LaneInbox, useLaneInboxState } from "../../../../../plugins/lens.nexus/ui/LaneInboxPanel";
 import { rowInboxItems, type InboxItem, type InboxReads } from "../../../../../plugins/lens.nexus/ui/laneInbox";
 import { isFileDiscussion } from "../../../../../plugins/lens.nexus/ui/messageThread";
 
@@ -828,7 +829,7 @@ describe("Unified PDF Editor mounted suite", () => {
       fireEvent.pointerDown(overlay, { button: 0, clientX: 80, clientY: 120 });
       fireEvent.pointerMove(overlay, { button: 0, clientX: 260, clientY: 200 });
       fireEvent.pointerUp(overlay, { button: 0, clientX: 260, clientY: 200 });
-      const draftCard = await screen.findByRole("dialog", { name: "New note 2" });
+      const draftCard = await screen.findByRole("dialog", { name: "Note 2" });
       expect(within(draftCard).queryByRole("button", { name: "Include screenshot" })).toBeNull();
       expect(screen.queryByRole("button", { name: /Include screenshot/ })).toBeNull();
     });
@@ -850,12 +851,12 @@ describe("Unified PDF Editor mounted suite", () => {
       fireEvent.pointerDown(overlay, { button: 0, clientX: 80, clientY: 120 });
       fireEvent.pointerMove(overlay, { button: 0, clientX: 260, clientY: 200 });
       fireEvent.pointerUp(overlay, { button: 0, clientX: 260, clientY: 200 });
-      const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
+      const draftCard = await screen.findByRole("dialog", { name: "Note 1" });
       expect(within(draftCard).queryByRole("checkbox", { name: /Send to/i })).toBeNull();
       // r1.1 #5 (Operator: visual, not wordy): no hint line in the comment box; the field's tooltip says it.
       expect(within(draftCard).queryByText("Mention @agent to route this note; Send sends all waiting notes")).toBeNull();
       const textarea = within(draftCard).getByRole("textbox", { name: "What should change, and how?" });
-      expect(textarea.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
+      expect(within(draftCard).getByRole("button", { name: "Save" }).getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
       // 1) A plain note is only saved: nothing is addressed or sent, and with no owner it cannot be sent.
       fireEvent.change(textarea, { target: { value: "Just a personal note" } });
       fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
@@ -863,9 +864,9 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(mocks.port.addressEntry).not.toHaveBeenCalled();
       expect(coordinatorSend).not.toHaveBeenCalled();
       // 2) A reply naming @manager is saved too; the island sends it to manager.
-      const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
-      const replyInput = within(threadCard).getByRole("textbox", { name: "Reply to comment thread" });
-      expect(replyInput.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
+      const threadCard = await screen.findByRole("dialog", { name: "Note 1" });
+      const replyInput = within(threadCard).getByRole("textbox", { name: "Reply" });
+      expect(within(threadCard).getByRole("button", { name: "Save reply" }).getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
       expect(replyInput.getAttribute("placeholder")).toBe("Reply");
       fireEvent.change(replyInput, { target: { value: "@triage make this blue" } });
       expect(within(threadCard).queryByText(/Will send to/i)).toBeNull();
@@ -1093,6 +1094,74 @@ describe("Unified PDF Editor mounted suite", () => {
     expect(screen.getByLabelText("Ask AI about this PDF")).toBeTruthy();
   });
 
+  it("asks for the review of a PDF only while it can be seen, and once when it is seen again", async () => {
+    const screenOf = screenStandIn();
+    try {
+      const h = await createUnifiedHarness();
+      const { container } = h.renderViewer();
+      await waitFor(() => expect(screen.getByText("v1")).toBeTruthy());
+      const open = vi.mocked(h.runtime.comments.review.open);
+      open.mockClear();
+      const round = () => act(async () => { window.dispatchEvent(new Event("focus")); });
+      await round();
+      expect(open).toHaveBeenCalledTimes(1);
+      await act(async () => { screenOf.show(container, false); });
+      await round();
+      expect(open).toHaveBeenCalledTimes(1);
+      await act(async () => { screenOf.show(container, true); });
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("asks at once when a PDF that was opened out of sight is seen for the first time", async () => {
+    const screenOf = screenStandIn();
+    screenOf.show(document.body, false);
+    try {
+      const h = await createUnifiedHarness();
+      h.renderViewer();
+      await waitFor(() => expect(screen.getByText("v1")).toBeTruthy());
+      const open = vi.mocked(h.runtime.comments.review.open);
+      open.mockClear();
+      await act(async () => { screenOf.show(document.body, true); });
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("never lets an older read of a PDF take the place of a newer one", async () => {
+    const screenOf = screenStandIn();
+    screenOf.show(document.body, false);
+    try {
+      const h = await createUnifiedHarness();
+      const open = vi.mocked(h.runtime.comments.review.open);
+      const read = open.getMockImplementation()!;
+      const older = await read("");
+      let note!: (event: object) => void;
+      mocks.port.subscribe.mockImplementation(((listen: typeof note) => { note = listen; return () => {}; }) as never);
+      const newer = { ...older, versions: [...older.versions, { ...older.versions.at(-1)!, number: 2 }] };
+      const answers: Array<(value: typeof older) => void> = [];
+      open.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+      h.renderViewer();
+      await waitFor(() => expect(answers).toHaveLength(1));
+      await act(async () => { note({ subjectKind: null }); });
+      await act(async () => { screenOf.show(document.body, true); });
+      expect(answers).toHaveLength(2);
+      await act(async () => { answers[1]!(newer); });
+      await waitFor(() => expect(screen.getByText("v2")).toBeTruthy());
+      await act(async () => { answers[0]!(older); });
+      expect(screen.getByText("v2")).toBeTruthy();
+    } finally {
+      cleanup();
+      mocks.port.subscribe.mockImplementation(() => () => {});
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("2. Select-to-Ask opens inline popover with quote and enforces Send saves first (fail-closed on save failure)", async () => {
     const h = await createUnifiedHarness({ failNextSave: true });
     const { container } = h.renderViewer();
@@ -1169,7 +1238,7 @@ describe("Unified PDF Editor mounted suite", () => {
     const h = await createUnifiedHarness({ projectId: null });
     const target: CommentDeliveryTarget = {
       linkId: "standalone-agent",
-      label: "box@agent-box",
+      label: "box@other-computer",
       recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "fixture-peer" },
       state: "online",
     };
@@ -1221,16 +1290,17 @@ describe("Unified PDF Editor mounted suite", () => {
     fireEvent.pointerDown(overlay, { button: 0, clientX: 60, clientY: 100 });
     fireEvent.pointerUp(overlay, { button: 0, clientX: 200, clientY: 150 });
     fireEvent.click(within(await screen.findByRole("dialog", { name: "Ask AI about selection" })).getByRole("button", { name: "Comment" }));
-    const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
+    const draftCard = await screen.findByRole("dialog", { name: "Note 1" });
     fireEvent.change(within(draftCard).getByLabelText("What should change, and how?"), { target: { value: "Check the cap" } });
     fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
-    const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
+    await screen.findByRole("textbox", { name: "Reply" });
+    const threadCard = screen.getByRole("dialog", { name: "Note 1" });
     // The new note is led by the owner (the shared rule); its reply must be too.
     expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({ body: "@Observer Check the cap" }));
     mocks.port.appendComment.mockClear();
-    const reply = within(threadCard).getByLabelText("Reply to comment thread");
+    const reply = await within(threadCard).findByRole("textbox", { name: "Reply" });
     fireEvent.change(reply, { target: { value: "tighten this" } });
-    fireEvent.submit(reply.closest("form")!);
+    fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(mocks.port.appendComment).toHaveBeenCalledTimes(1));
     expect(mocks.port.appendComment.mock.calls[0]!.slice(1)).toEqual(["@Observer tighten this"]);
     expect(mocks.port.addressEntry).not.toHaveBeenCalled();
@@ -1264,23 +1334,23 @@ describe("Unified PDF Editor mounted suite", () => {
     const selectOwner = vi.fn();
     h.renderViewer({ path: h.path, delivery: ownerDelivery, target: owner, saving: false, selectOwner });
     fireEvent.click(await screen.findByRole("button", { name: "Comment thread 1" }));
-    const pin = await screen.findByRole("dialog", { name: "Comment thread 1" });
-    fireEvent.change(within(pin).getByLabelText("Reply to comment thread"), { target: { value: "@Original agent reply to the original agent" } });
+    const pin = await screen.findByRole("dialog", { name: "Note 1" });
+    fireEvent.change(within(pin).getByRole("textbox", { name: "Reply" }), { target: { value: "@Original agent reply to the original agent" } });
     fireEvent.click(within(pin).getByRole("button", { name: "Save reply" }));
     await waitFor(() => expect(islandSend().disabled).toBe(false));
     fireEvent.click(islandSend());
-    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(2));
-    // Saved owner-led (withOwnerLead); the owner is reached by its id, the mention by name.
+    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(3));
+    // The note that was never sent goes along with its reply. Saved owner-led (withOwnerLead); the owner is reached by its id, the mention by name.
     expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Box @Original agent reply to the original agent");
-    expect(ownerSend.mock.calls.map(([to]) => to.label)).toEqual(["Box", "Original agent"]);
+    expect(ownerSend.mock.calls.map(([to]) => to.label)).toEqual(["Box", "Box", "Original agent"]);
     expect(legacySend).not.toHaveBeenCalled();
     expect(mocks.projectDeliveryFor).not.toHaveBeenCalledWith("different-project");
 
     const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
     fireEvent.change(editor, { target: { value: "New document edit" } });
     fireEvent.submit(editor.closest("form")!);
-    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(3));
-    expect(ownerSend.mock.calls[2]![0]).toEqual(owner);
+    await waitFor(() => expect(ownerSend).toHaveBeenCalledTimes(4));
+    expect(ownerSend.mock.calls[3]![0]).toEqual(owner);
     expect(h.reviewApi.note.mock.calls.at(-1)?.[0]).not.toHaveProperty("project_id");
     expect(await screen.findByRole("button", { name: "Comment thread 2" })).toBeTruthy();
     expect(selectOwner).not.toHaveBeenCalled();
@@ -1481,30 +1551,30 @@ describe("Unified PDF Editor mounted suite", () => {
     const popover = await screen.findByRole("dialog", { name: "Ask AI about selection" });
     fireEvent.click(within(popover).getByRole("button", { name: "Comment" }));
 
-    const draftCard = await screen.findByRole("dialog", { name: "New note 1" });
+    const draftCard = await screen.findByRole("dialog", { name: "Note 1" });
     const draftInput = within(draftCard).getByLabelText("What should change, and how?");
     fireEvent.change(draftInput, { target: { value: "Check indemnity cap" } });
     fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Comment thread 1" })).toBeTruthy();
-      expect(screen.getByRole("dialog", { name: "Comment thread 1" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "Note 1" })).toBeTruthy();
     });
 
     // Minimize to pin badge -> restore
     fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
     const restoreBtn = screen.getByRole("button", { name: "Restore Note 1" });
     fireEvent.click(restoreBtn);
-    const threadCard = screen.getByRole("dialog", { name: "Comment thread 1" });
+    const threadCard = screen.getByRole("dialog", { name: "Note 1" });
 
     // Make a manual edit so PDF is dirty, then reply with @manager: the reply is saved, and the
     // Send island saves the PDF before the batch goes out (slice 1).
     fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
     await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
 
-    const replyInput = within(threadCard).getByLabelText("Reply to comment thread");
+    const replyInput = within(threadCard).getByRole("textbox", { name: "Reply" });
     fireEvent.change(replyInput, { target: { value: "@triage please double check" } });
-    fireEvent.submit(replyInput.closest("form")!);
+    fireEvent.keyDown(replyInput, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(islandSend().disabled).toBe(false));
     expect(mocks.port.addressEntry).not.toHaveBeenCalled();
     fireEvent.click(islandSend());
@@ -2592,7 +2662,8 @@ describe("Unified PDF Editor mounted suite", () => {
       // 1. Fresh open: click Inbox, select TH-403 (page 3 mark 2), click "Open launch-deck.pdf".
       fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
       const panel1 = await screen.findByTestId("nexus-inbox-panel");
-      expect(panel1.textContent).toContain("launch-deck.pdf · p3 · mark 2");
+      expect(panel1.textContent).toContain("launch-deck.pdf");
+      expect(panel1.textContent).toContain("Commented on launch-deck.pdf");
       fireEvent.click(within(panel1).getByRole("button", { name: "Open launch-deck.pdf" }));
 
       const pdfHost = await screen.findByTestId("mounted-pdf-host");
@@ -2608,7 +2679,9 @@ describe("Unified PDF Editor mounted suite", () => {
       //    Must switch the active PDF mark card to TH-401 WITHOUT advancing fileVisit.
       fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
       const panel2 = await screen.findByTestId("nexus-inbox-panel");
-      fireEvent.click(within(panel2).getByText("launch-deck.pdf · p1 · mark 1"));
+      const r1Row = panel2.querySelector<HTMLElement>('[data-item-id="m_r1"]');
+      expect(r1Row).toBeTruthy();
+      fireEvent.click(r1Row!);
       fireEvent.click(within(panel2).getByRole("button", { name: "Open launch-deck.pdf" }));
 
       await waitFor(() =>
@@ -2621,7 +2694,9 @@ describe("Unified PDF Editor mounted suite", () => {
       // 3. Re-focus TH-403 while launch-deck.pdf is still open -> back to page-3 mark 2, still fileVisit 1.
       fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
       const panel3 = await screen.findByTestId("nexus-inbox-panel");
-      fireEvent.click(within(panel3).getByText("launch-deck.pdf · p3 · mark 2"));
+      const r2Row = panel3.querySelector<HTMLElement>('[data-item-id="m_r2"]');
+      expect(r2Row).toBeTruthy();
+      fireEvent.click(r2Row!);
       fireEvent.click(within(panel3).getByRole("button", { name: "Open launch-deck.pdf" }));
 
       await waitFor(() =>
@@ -2927,7 +3002,9 @@ describe("Unified PDF Editor mounted suite", () => {
       // 1. Cached A -> cached B (TH-403 on page 3) while B's bytes are HELD and B's review.open resolves FIRST.
       fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
       const panel1 = await screen.findByTestId("nexus-inbox-panel");
-      fireEvent.click(within(panel1).getByText("launch-deck.pdf · p3 · mark 2"));
+      const rbRow = panel1.querySelector<HTMLElement>('[data-item-id="m_rb"]');
+      expect(rbRow).toBeTruthy();
+      fireEvent.click(rbRow!);
       fireEvent.click(within(panel1).getByRole("button", { name: "Open launch-deck.pdf" }));
 
       expect(pdfHost.getAttribute("data-active-path")).toBe(pdfB);
@@ -2957,7 +3034,9 @@ describe("Unified PDF Editor mounted suite", () => {
       scrolledEvents.length = 0;
       fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
       const panel2 = await screen.findByTestId("nexus-inbox-panel");
-      fireEvent.click(within(panel2).getByText("budget-c.pdf · p4 · mark 1"));
+      const rcRow = panel2.querySelector<HTMLElement>('[data-item-id="m_rc"]');
+      expect(rcRow).toBeTruthy();
+      fireEvent.click(rcRow!);
       fireEvent.click(within(panel2).getByRole("button", { name: "Open budget-c.pdf" }));
       await waitFor(() => expect(reviewOpenCalls).toContain(pdfC));
       expect(scrolledEvents).toEqual([]);

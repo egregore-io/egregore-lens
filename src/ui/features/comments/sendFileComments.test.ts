@@ -11,7 +11,7 @@ import type {
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import type { FileCommentMark } from "./useFileComments";
-import { sendFileComments, typedFileComment, unsentFileComments, type UnsentFileComment } from "./sendFileComments";
+import { notSentComment, withReplyParents, sendFileComments, typedFileComment, unsentFileComments, type UnsentFileComment } from "./sendFileComments";
 
 const link = (label: string, targetId: string, state: CommentDeliveryTarget["state"] = "online"): CommentDeliveryTarget => ({
   linkId: `link-${targetId}`,
@@ -73,7 +73,7 @@ function deliveryOf(targets: CommentDeliveryTarget[], send: CommentDelivery["sen
 const accepted = (id: string) => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: id });
 
 describe("waiting file comments", () => {
-  it("are open local user comments never sent; a comment already sent (accepted or not) is not offered again", () => {
+  it("are open local user comments that nobody has, one that was refused too", () => {
     const mark = (id: string, body: string, at: number, extra: Partial<CommentEntryView> = {}, state: "open" | "closed" = "open"): FileCommentMark =>
       ({ thread: thread(`t-${id}`, `TH-${id}`, state), latest: entry(`e-${id}`, body, at, extra) }) as unknown as FileCommentMark;
     const row = (state: "accepted_by_bus" | "failed") => ({
@@ -88,7 +88,7 @@ describe("waiting file comments", () => {
       mark("5", "Sent", 25, { delivery: [row("accepted_by_bus")] } as Partial<CommentEntryView>),
       mark("6", "Failed earlier", 30, { delivery: [row("failed")] } as Partial<CommentEntryView>),
     ]);
-    expect(pending.map((one) => one.thread.alias)).toEqual(["TH-2", "TH-1"]);
+    expect(pending.map((one) => one.thread.alias)).toEqual(["TH-2", "TH-1", "TH-6"]);
   });
 
   it("the owner's lead mention is stripped before parsing (the owner is reached by id only)", () => {
@@ -99,13 +99,60 @@ describe("waiting file comments", () => {
 });
 
 describe("sendFileComments", () => {
+  it("previews and delivers a saved reply to its parent and its mentions, even on an older page", async () => {
+    const { port } = makePort();
+    const send = vi.fn<CommentDelivery["send"]>(async (target) => accepted(target.label));
+    const delivery = deliveryOf([nel, worker, ray], send, { linkId: nel.linkId, id: "a_nel" });
+    const parent = entry("parent", "previous", 1, {
+      address: "TH-1:001", threadId: "t-1", provenance: "relay", author: { kind: "agent", id: "a_ray", label: "ray" },
+    });
+    const reply = item("1", "@bot look");
+    reply.entry.address = "TH-1:001:001";
+    const alsoOwner = item("1", "@nel too");
+    alsoOwner.entry.address = "TH-1:001:002";
+    port.listEntries = vi.fn<CommentsPort["listEntries"]>(async (threadId, opts) => opts?.olderThan === 3
+      ? { threadId, entries: [parent], olderEntries: null }
+      : { threadId, entries: [], olderEntries: 3 });
+    const waiting = [reply, alsoOwner];
+    const preview = await withReplyParents(port, waiting);
+    expect(port.listEntries).toHaveBeenCalledTimes(2);
+    expect(preview.map(item => notSentComment(item, delivery, ["nel"])?.to)).toEqual([["ray", "bot"], ["ray", "nel"]]);
+    const results = await sendFileComments({ port, delivery, items: waiting, ownerLabels: ["nel"] });
+    expect(results.map(r => r.sent)).toEqual([["ray", "bot"], ["ray", "nel"]]);
+  });
+
+  it("a missing parent never redirects a saved reply to the file owner", async () => {
+    const { port } = makePort();
+    const send = vi.fn<CommentDelivery["send"]>(async (target) => accepted(target.label));
+    const delivery = deliveryOf([nel, ray], send, { linkId: nel.linkId, id: "a_nel" });
+    const reply = item("1", "please check");
+    reply.entry.address = "TH-1:002:001";
+    port.listEntries = async threadId => ({ threadId, entries: [], olderEntries: null });
+    const [result] = await sendFileComments({ port, delivery, items: [reply] });
+    expect(result?.sent).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("a saved top-level comment with a leading mention goes only to those named", async () => {
+    const { port } = makePort();
+    const send = vi.fn<CommentDelivery["send"]>(async (target) => accepted(target.label));
+    const delivery = deliveryOf([nel, worker], send, { linkId: nel.linkId, id: "a_nel" });
+    const note = item("1", "@bot look");
+    note.entry.address = "TH-1:001";
+    expect(notSentComment(note, delivery, ["nel"])?.to).toEqual(["bot"]);
+    const [result] = await sendFileComments({ port, delivery, items: [note] });
+    expect(result?.sent).toEqual(["bot"]);
+    note.entry.body = "@nel @bot both";
+    expect(notSentComment(note, delivery, ["nel"])?.to).toEqual(["nel", "bot"]);
+  });
+
   it("file-reader thread: recipients = owner + the comment's own mentions, de-duplicated, owner first; one send each with its envelope text", async () => {
     const { port, addressEntry } = makePort();
     const send = vi.fn<CommentDelivery["send"]>(async (target) => accepted(`m-${target.label}`));
     const delivery = deliveryOf([nel, worker, ray], send, { linkId: nel.linkId, id: "a_nel" });
     const results = await sendFileComments({
       port,
-      delivery: () => delivery,
+      delivery,
       items: [item("1", "@nel @bot look @nel again @bot", 10), item("2", "@nel only the owner", 20)],
       ownerLabels: ["nel"],
     });
@@ -126,7 +173,7 @@ describe("sendFileComments", () => {
     const send = vi.fn<CommentDelivery["send"]>(async (target) =>
       target.label === "bot" ? { status: "refused", reason: "agent not found" } : accepted(`m-${target.label}`));
     const delivery = deliveryOf([nel, worker, ray], send, { linkId: nel.linkId, id: "a_nel" });
-    const [result] = await sendFileComments({ port, delivery: () => delivery, items: [item("1", "fix @bot @ray")] });
+    const [result] = await sendFileComments({ port, delivery, items: [item("1", "fix @bot @ray")] });
     expect(send).toHaveBeenCalledTimes(3);
     expect(result!.sent).toEqual(["nel", "ray"]);
     expect(result!.failed).toEqual([{ label: "bot", error: "agent not found" }]);
@@ -142,7 +189,7 @@ describe("sendFileComments", () => {
     // The stored owner a_nel is not among the targets; a live "nel" (another agent) is.
     const delivery = deliveryOf([namesake, worker], send, { linkId: null, id: "a_nel" });
     const [result] = await sendFileComments({
-      port, delivery: () => delivery, items: [item("1", "@nel please check @bot")], ownerLabels: ["nel"],
+      port, delivery, items: [item("1", "@nel please check @bot")], ownerLabels: ["nel"],
     });
     expect(send.mock.calls.map(([target]) => target.recipient.targetId)).toEqual(["a_bot"]);
     expect(result!.sent).toEqual(["bot"]);
@@ -154,7 +201,7 @@ describe("sendFileComments", () => {
     const send = vi.fn<CommentDelivery["send"]>(async (target) => accepted(`m-${target.label}`));
     const gone = link("nel", "a_nel", "unavailable");
     const delivery = deliveryOf([gone, worker], send, { linkId: gone.linkId, id: "a_nel" });
-    const [result] = await sendFileComments({ port, delivery: () => delivery, items: [item("1", "@bot go")] });
+    const [result] = await sendFileComments({ port, delivery, items: [item("1", "please @bot go")] });
     expect(send.mock.calls.map(([target]) => target.label)).toEqual(["bot"]);
     expect(result!.unreachable).toEqual(["The owner nel isn't a live agent, so it was not sent to them."]);
   });
@@ -163,28 +210,33 @@ describe("sendFileComments", () => {
     const { port } = makePort();
     const send = vi.fn<CommentDelivery["send"]>(async (target) => accepted(`m-${target.label}`));
     const delivery = deliveryOf([nel, worker], send, { linkId: nel.linkId, id: "a_nel" });
-    const [result] = await sendFileComments({ port, delivery: () => delivery, items: [item("1", "@ghost and @bot")] });
+    const [result] = await sendFileComments({ port, delivery, items: [item("1", "ask @ghost and @bot")] });
     expect(send.mock.calls.map(([target]) => target.label)).toEqual(["nel", "bot"]);
     expect(result!.sent).toEqual(["nel", "bot"]);
     expect(result!.unreachable).toEqual(["@ghost isn't a live agent."]);
   });
 
-  it("send-time resolution: the delivery is read at each comment's send, so @worker reaches the CURRENT worker (or nobody, said so)", async () => {
+  it("sends every comment to whom the delivery named at the press; an agent that is gone by then gets nothing, and it says so", async () => {
     const { port } = makePort();
-    const send = vi.fn<CommentDelivery["send"]>(async (target) => accepted(`m-${target.recipient.targetId}`));
-    const newWorker = link("bot", "a_bot_2");
-    let current = deliveryOf([nel, worker], send, { linkId: nel.linkId, id: "a_nel" });
-    const read = vi.fn(() => current);
-    // The host's delivery changes (reviewer replaced by another agent named reviewer) before Send.
-    current = deliveryOf([nel, newWorker], send, { linkId: nel.linkId, id: "a_nel" });
-    const [first] = await sendFileComments({ port, delivery: read, items: [item("1", "@bot here")] });
-    expect(send.mock.calls.map(([target]) => target.recipient.targetId)).toEqual(["a_nel", "a_bot_2"]);
-    expect(first!.sent).toEqual(["nel", "bot"]);
+    const send = vi.fn<CommentDelivery["send"]>(async (target) => target.label === "bot"
+      ? { status: "refused", reason: "This agent is no longer available." } : accepted(`m-${target.recipient.targetId}`));
+    const atPress = deliveryOf([nel, worker], send, { linkId: nel.linkId, id: "a_nel" });
+    const [first] = await sendFileComments({ port, delivery: atPress, items: [item("1", "ask @bot here")] });
+    expect(send.mock.calls.map(([target]) => target.linkId)).toEqual([nel.linkId, worker.linkId]);
+    expect(first).toMatchObject({ sent: ["nel"], failed: [{ label: "bot", error: "This agent is no longer available." }] });
     // reviewer gone: nobody named reviewer, and the comment says so.
-    current = deliveryOf([nel], send, { linkId: nel.linkId, id: "a_nel" });
+    const without = deliveryOf([nel], send, { linkId: nel.linkId, id: "a_nel" });
     send.mockClear();
-    const [second] = await sendFileComments({ port, delivery: read, items: [item("2", "@bot here")] });
+    const [second] = await sendFileComments({ port, delivery: without, items: [item("2", "ask @bot here")] });
     expect(send.mock.calls.map(([target]) => target.label)).toEqual(["nel"]);
     expect(second!.unreachable).toEqual(["@bot isn't a live agent."]);
   });
+});
+
+it.each([["default", ["bot"]], ["required", ["nel", "bot"]]] as const)("one that starts with somebody else's name goes to whom the policy says: %s", async (ownerPolicy, sent) => {
+  const { port } = makePort();
+  const delivery = deliveryOf([nel, worker], vi.fn(async () => accepted("m")), { linkId: nel.linkId, id: "a_nel" });
+  const waiting = item("1", "@bot look at this");
+  expect(notSentComment(waiting, delivery, [], ownerPolicy)?.to).toEqual(sent);
+  expect((await sendFileComments({ port, delivery, items: [waiting], ownerPolicy }))[0]!.sent).toEqual(sent);
 });

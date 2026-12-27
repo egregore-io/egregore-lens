@@ -194,6 +194,7 @@ function makeUi(options: {
         disposition: "acknowledged",
         clientMessageId: args.clientMessageId,
         sessionId: AGENT_IDS.sessionId,
+        sourceGeneration: STATUS_CONNECTED.sourceGeneration,
         receipt: {
           commandId: `cmd_resent_${order}`,
           clientMessageId: args.clientMessageId,

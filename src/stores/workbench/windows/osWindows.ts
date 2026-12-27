@@ -15,6 +15,7 @@ import { TILING_LAYOUT_STORAGE_KEY } from "@/stores/workbench/layout/persistence
 import { SURFACE_STATE_STORAGE_KEY } from "@/stores/workbench/engine/surfaceStateSlice";
 
 export const MAIN_WINDOW_ID = "main";
+export const VIEW_RESTORE_STORAGE_KEY = "lens.view-restore.v1";
 const WINDOW_ID_PATTERN = /^popout-[A-Za-z0-9-]{1,96}$/;
 
 /** This renderer's window: a pop-out's id from its address (`?lensWindow=`), else main. */
@@ -46,6 +47,14 @@ export function windowSurfaceStateStorageKey(windowId: string): string {
     : SURFACE_STATE_STORAGE_KEY;
 }
 
+/** Where a window's takeover restore snapshot is saved: the main window keeps the
+ * existing key; each pop-out gets its own so it never touches another window's snapshot. */
+export function windowViewRestoreStorageKey(windowId: string): string {
+  return isPopoutWindowId(windowId)
+    ? `${VIEW_RESTORE_STORAGE_KEY}::window:${windowId}`
+    : VIEW_RESTORE_STORAGE_KEY;
+}
+
 /**
  * Pop-outs need the desktop app (Lens main makes the OS windows) in its desktop layout.
  * The browser build and the phone (and a desktop window narrow enough for the phone
@@ -64,17 +73,55 @@ export function osWindowsAvailable(): boolean {
 // storage holds, so a failed write (quota, denied) or a denied read never loses it. Lens
 // main keeps a second copy of a pop-out's layout for the next start.
 const sessionLayouts = new Map<string, string>();
+const lastSavedAtByWindow = new Map<string, number>();
+
+/** Monotonic revision timestamp stamped onto serialized pop-out layouts (`0` when absent). */
+export function readLayoutSavedAt(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  try {
+    const parsed = JSON.parse(raw) as { savedAt?: unknown };
+    return typeof parsed?.savedAt === "number" && Number.isFinite(parsed.savedAt) && parsed.savedAt > 0
+      ? parsed.savedAt
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function stampPopoutLayout(windowId: string, serialized: string): string {
+  try {
+    const parsed = JSON.parse(serialized) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.schemaVersion !== 2) {
+      return serialized;
+    }
+    const existingSavedAt = readLayoutSavedAt(readWindowLayout(windowId));
+    const prev = Math.max(lastSavedAtByWindow.get(windowId) ?? 0, existingSavedAt);
+    const next = Math.max(Date.now(), prev + 1);
+    lastSavedAtByWindow.set(windowId, next);
+    return JSON.stringify({ ...parsed, savedAt: next });
+  } catch {
+    return serialized;
+  }
+}
+
+/** Remember a mirrored layout restored from Lens main so later writes advance past its `savedAt`. */
+export function recordRestoredWindowLayout(windowId: string, serialized: string): void {
+  sessionLayouts.set(windowId, serialized);
+  const ts = readLayoutSavedAt(serialized);
+  if (ts > (lastSavedAtByWindow.get(windowId) ?? 0)) lastSavedAtByWindow.set(windowId, ts);
+}
 
 /** Save a window's serialized layout: in memory for the session, then to storage. */
 export function writeWindowLayout(windowId: string, serialized: string): void {
-  sessionLayouts.set(windowId, serialized);
+  const payload = isPopoutWindowId(windowId) ? stampPopoutLayout(windowId, serialized) : serialized;
+  sessionLayouts.set(windowId, payload);
   try {
-    window.localStorage.setItem(windowLayoutStorageKey(windowId), serialized);
+    window.localStorage.setItem(windowLayoutStorageKey(windowId), payload);
   } catch {
     // Storage is best effort; the session copy (and Lens main's mirror) still hold it.
   }
   if (isPopoutWindowId(windowId)) {
-    void window.lensElectron?.saveWindowLayout?.(serialized)?.catch(() => undefined);
+    void window.lensElectron?.saveWindowLayout?.(payload)?.catch(() => undefined);
   }
 }
 
@@ -92,16 +139,20 @@ export function readWindowLayout(windowId: string): string | null {
 /** A pop-out is gone (its tabs went back): forget its saved layout everywhere. */
 export function forgetWindowLayout(windowId: string): void {
   sessionLayouts.delete(windowId);
+  lastSavedAtByWindow.delete(windowId);
   try {
     window.localStorage.removeItem(windowLayoutStorageKey(windowId));
     window.localStorage.removeItem(windowSurfaceStateStorageKey(windowId));
+    if (isPopoutWindowId(windowId)) {
+      window.localStorage.removeItem(windowViewRestoreStorageKey(windowId));
+    }
   } catch {
     // ignore
   }
 }
 
-/** A published surface: the tab's record, plus a Files tab's open files. */
-export type PublishedSurface = SurfaceInstance & { openPaths?: string[] };
+/** A published surface: the tab's record, whether it can be seen there now, plus a Files tab's open files. */
+export type PublishedSurface = SurfaceInstance & { openPaths?: string[]; inSight?: boolean };
 
 export type OsWindow = {
   windowId: string;
@@ -226,5 +277,6 @@ export function focusTabInWindow(
 export function resetOsWindowsForTests(): void {
   windows = [];
   sessionLayouts.clear();
+  lastSavedAtByWindow.clear();
   for (const listener of listeners) listener();
 }

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { reviewEntry } from "./reviewEntryTestKit";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MentionText, type MentionCandidate } from "@/ui/features/comments/CommentMentions";
@@ -28,7 +29,7 @@ function textNodes(el: Element): string[] {
 it("renders every known @mention as the agent chip in place, and leaves unknown or qualified names as text", () => {
   const { container } = render(
     <p>
-      <MentionText text="@triage tighten this, ask @bot and @bot.ops@agent-box or a@b.com" candidates={[coordinator, worker]} />
+      <MentionText text="@triage tighten this, ask @bot and @bot.ops@other-computer or a@b.com" candidates={[coordinator, worker]} />
     </p>,
   );
   const chips = container.querySelectorAll(".lens-comments-mention-chip");
@@ -37,7 +38,7 @@ it("renders every known @mention as the agent chip in place, and leaves unknown 
   expect(container.querySelector("p")!.firstElementChild).toBe(chips[0]);
   const plain = textNodes(container.querySelector("p")!).join("");
   expect(plain).not.toMatch(/(^|\s)@(triage|bot)(\s|$)/);
-  expect(plain).toContain("@bot.ops@agent-box");
+  expect(plain).toContain("@bot.ops@other-computer");
   expect(plain).toContain("a@b.com");
 });
 
@@ -46,7 +47,7 @@ const note: ReviewNote = {
   number: 1,
   version: 1,
   anchor: { page: 1, x: 0.1, y: 0.1, width: 0.2, height: 0.1 },
-  entries: [{ author: "You", authorType: "user", body: "@triage tighten this", time: "now" }],
+  entries: [reviewEntry({ author: "You", authorType: "user", body: "@triage tighten this", time: "now" })],
   resolved: false,
   state: "unsent",
 };
@@ -55,6 +56,7 @@ it("a saved note led by the owner's mention shows the owner's chip first on its 
   render(
     <ReviewNoteCard
       note={note}
+      draftPlace="file"
       number={1}
       ready={false}
       showPage={false}
@@ -98,6 +100,7 @@ it("the saved card's head shows the note's version, not its author", () => {
   render(
     <ReviewNoteCard
       note={{ ...note, version: 3 }}
+      draftPlace="file"
       number={1}
       ready={false}
       showPage={false}

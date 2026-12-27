@@ -68,7 +68,9 @@ let gatewayPage = recorded();
 let recording: "ok" | "fail" = "ok";
 const instances: NexusUi[] = [];
 
-function setup() {
+const answer = { id: "live-answer", role: "agent", when: T3, text: "live answer" };
+function setup(tail: typeof answer[] = []) {
+  let push!: (event: unknown) => void;
   const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
     if (verb === "status") return { ...viewer, connected: true, configured: true, writeAuthenticated: true, recordingMode: "gateway" };
     if (verb === "members") return { members: [member] };
@@ -83,13 +85,16 @@ function setup() {
       if (recording === "fail") throw new Error("no saved recording for this Gateway on this computer");
       return { ...recorded(), history_source: "recording" };
     }
-    if (verb === "observe_tail") return { events: [], live: true };
+    if (verb === "observe_tail") return { events: tail, live: true };
     if (verb === "queue_snapshot") return { sessionId: lane.sessionId, commands: [] };
     return {};
   });
   const ui = new NexusUi({
     backend: { invoke }, storage: { get: (_: string, v: unknown) => v }, fail: vi.fn(),
-    events: { on: () => () => undefined },
+    events: { on: (channel: string, handler: (event: unknown) => void) => {
+      if (channel === "session-stream") push = handler;
+      return () => undefined;
+    } },
   } as unknown as PluginContext);
   instances.push(ui);
   const key = ui.sessionLaneKey("one", lane);
@@ -98,7 +103,7 @@ function setup() {
   const recordingChanges = vi.fn();
   ui.subscribeSessionRecording(key, recordingChanges);
   const count = (verb: string) => invoke.mock.calls.filter(([v]) => v === verb).length;
-  return { ui, invoke, key, historyErrors, recordingChanges, count };
+  return { ui, invoke, key, historyErrors, recordingChanges, count, push };
 }
 
 function replies(ui: NexusUi) {
@@ -143,6 +148,30 @@ describe.each([["desktop", false], ["phone", true]] as const)("%s: Gateway histo
     expect(replies(ui).map(([, body, when]) => [body, when])).toEqual([["reply m-1", T1], ["reply m-2", T2]]);
     expect(ui.sessionHistoryFromRecording(key)).toBe(true);
     expect(historyErrors.filter((e) => e !== null)).toEqual([]);
+  });
+
+  it("clears the fallback when live observation also provides an answer", async () => {
+    const { ui, key, count } = setup([answer]);
+    await ui.store.refresh();
+    await ui.bootstrapSession("one", lane.sessionId, true, lane);
+    expect(count("session_transcript_recording")).toBe(1);
+    expect(ui.sessionHistoryFromRecording(key)).toBe(false);
+    expect(replies(ui)).toHaveLength(2);
+  });
+
+  it("clears the fallback on an exact live answer, not on an operator row", async () => {
+    const { ui, key, push, recordingChanges } = setup();
+    await ui.store.refresh();
+    await ui.bootstrapSession("one", lane.sessionId, true, lane);
+    const event = { session:"one", laneKey:key, gateway, agentId:lane.agentId, runtimeSessionId:lane.sessionId, op:"upsert" };
+    push({ ...event, row:{ ...answer, id:"question", role:"operator" } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(ui.sessionHistoryFromRecording(key)).toBe(true);
+    push({ ...event, row:answer });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(ui.sessionHistoryFromRecording(key)).toBe(false);
+    expect(recordingChanges).toHaveBeenCalledTimes(2);
+    expect(replies(ui)).toHaveLength(2);
   });
 
   it("reconciles by row id when Gateway history returns: no duplicates, same order, mark cleared", async () => {

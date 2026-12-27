@@ -282,7 +282,7 @@
 }
 .lv-meta[data-review=true] { justify-content:flex-start; gap:.6rem; }
 .lv-editor .lv-cut-tools button[aria-pressed=true],.lv-editor aside .lv-tools button.lv-secondary { background:var(--lens-bg-tertiary); color:var(--lens-text-secondary); }
-.lv-approved { color:var(--lens-success,var(--lens-good)); }
+.lv-approved { color:var(--lens-success); }
 .lv-editor .lv-direction { padding:0; color:var(--lens-text-muted); text-align:left; }
 .lv-editor .lv-agent { display:inline-flex; width:fit-content; align-items:center; gap:.25rem; padding:.18rem .42rem; min-height:0; border-radius:var(--lens-radius-control); background:color-mix(in srgb,var(--lens-project-purple) 14%,transparent); color:color-mix(in srgb,var(--lens-project-purple),var(--lens-text-primary)); font-size:var(--lens-text-xs); }
 span.lv-agent::before { content:"▟"; }

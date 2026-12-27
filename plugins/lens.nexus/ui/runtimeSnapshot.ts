@@ -20,6 +20,8 @@ export type RuntimeSnapshotRow = {
   incarnation?: RuntimeSnapshotIncarnation;
   incarnationRevision?: number;
   modelReport?: RuntimeModelReport;
+  accountLoginHandle?: string | null;
+  accountLoginName?: string | null;
   supervisionReport?: RuntimeSupervisionReport;
   subagents?: NexusSubagent[];
 };
@@ -59,8 +61,16 @@ function row(value: unknown): RuntimeSnapshotRow {
     presence: oneOf(wire.presence, ["online", "busy", "offline", "needs_setup", "not_responding"], "presence"),
     startedAt: number(wire.startedAt, "startedAt"),
   };
-  for (const key of ["cwd", "transport"] as const)
+  for (const key of ["cwd", "transport", "accountLoginHandle"] as const)
     if (wire[key] != null) parsed[key] = text(wire[key], key);
+  if ("accountLoginName" in wire) {
+    parsed.accountLoginName =
+      wire.accountLoginName === null
+        ? null
+        : wire.accountLoginName === undefined
+          ? undefined
+          : text(wire.accountLoginName, "accountLoginName");
+  }
   for (const key of ["stoppedAt", "lastHeartbeat"] as const)
     if (wire[key] != null) parsed[key] = number(wire[key], key);
   if (wire.incarnation != null) {

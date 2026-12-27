@@ -21,11 +21,12 @@ import { remoteNodeOf, type NexusMember, type NexusStatus } from "./model";
 import { parseRuntimeModelReport } from "./runtimeTelemetry";
 import { selectObservedModelSlot } from "./briefLiveFacts";
 import { buildTelemetrySummary } from "./telemetryBrief";
-import { parseTaskDiscussion } from "./messageThread";
+import { commentStep } from "./commentStep";
+import { parseTaskDiscussion, readableMessage } from "./messageThread";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
 import { orderPeekMessages } from "./deliveryOrder";
-import type { NexusConversationRow } from "./chatContract";
+import { formatNexusAttachmentBody, type NexusConversationRow } from "./chatContract";
 import { parseRequestedSchema } from "./requestFormSchema";
 import type { NexusSessionStreamStore, NexusStreamRow } from "./sessionStreamStore";
 import type { NexusSnapshot } from "./store";
@@ -132,7 +133,8 @@ function runningToolLine(rows: ReadonlyMap<string, NexusStreamRow>): { name: str
     }
     const args = row.tool.args.trim().replace(/\s+/g, " ");
     const title = args ? `${row.tool.name} ${args}` : row.tool.name;
-    active = { name: row.tool.name, title: title.slice(0, 240) };
+    const step = commentStep(row.tool.name, { args: row.tool.args }, "open");
+    active = step ? { name: "comment", title: step.title } : { name: row.tool.name, title: title.slice(0, 240) };
   }
   return active;
 }
@@ -483,7 +485,7 @@ export function createNexusAgentPeekSession(
       }
       const discussion = parseTaskDiscussion(text);
       if (discussion) {
-        text = discussion.content;
+        text = readableMessage(text);
       }
       const decoded = decodePeekMessageText(text);
       if (!decoded) continue;
@@ -614,9 +616,9 @@ export function createNexusAgentPeekSession(
       settledNotice: sourceLive && !waitingRequest ? settledNotice : null,
       canSend,
       cannotSendReason,
-      send: async (text: string) => {
+      send: async (text, attachments) => {
         const currentMember = assertLiveBinding();
-        await runtime.send("session", currentMember.name, text, { sessionAuthority: authority });
+        await runtime.send("session", currentMember.name, attachments?.length ? formatNexusAttachmentBody(text, attachments) : text, { sessionAuthority: authority });
       },
       openMain: () => {
         const currentMember = currentOpenMember();

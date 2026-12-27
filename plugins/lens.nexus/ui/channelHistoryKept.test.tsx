@@ -270,6 +270,9 @@ describe("a channel kept by Lens", () => {
     await settle();
     const before = calls.sync.length;
     await push(ui, 5);
+    // The rest of the burst is published together while act waits, and drawn only when act ends:
+    // the one read for it starts after that.
+    await settle();
     expect(calls.sync.length).toBe(before + 1);
     for (let i = 0; i < 4; i += 1) await push(ui);
     expect(calls.sync.slice(before).every((call) => call.anchor && !call.verify)).toBe(true);

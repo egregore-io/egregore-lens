@@ -317,7 +317,7 @@ describe("Action Board rail ticket open regression", () => {
       // 3. Clicking the first ticket opens it once in the right rail with zero floating windows.
       let railTab: string | null = null;
       act(() => {
-        railTab = openTaskTabReplacing(result.current.layout, "T-101", null);
+        railTab = openTaskTabReplacing(result.current.layout, "T-11", null);
       });
       expect(railTab).toBeTruthy();
       expect(result.current.layout.state.floating).toEqual([]);
@@ -327,7 +327,7 @@ describe("Action Board rail ticket open regression", () => {
       expect(result.current.layout.state.surfaces[rightIdsAfterFirst[0]!]).toMatchObject({
         extensionId: "lens.action-board",
         extensionSurfaceId: "action-board-task",
-        title: "T-101",
+        title: "T-11",
       });
       expect(
         Object.values(result.current.layout.state.surfaces).some(
@@ -351,7 +351,7 @@ describe("Action Board rail ticket open regression", () => {
       // 5. Clicking a second ticket swaps the single right-rail tab in place with zero floating windows.
       let swappedTab: string | null = null;
       act(() => {
-        swappedTab = openTaskTabReplacing(result.current.layout, "T-102", railTab);
+        swappedTab = openTaskTabReplacing(result.current.layout, "T-12", railTab);
       });
       expect(swappedTab).toBeTruthy();
       expect(result.current.layout.state.floating).toEqual([]);
@@ -360,7 +360,7 @@ describe("Action Board rail ticket open regression", () => {
       expect(result.current.layout.state.surfaces[rightIdsAfterSecond[0]!]).toMatchObject({
         extensionId: "lens.action-board",
         extensionSurfaceId: "action-board-task",
-        title: "T-102",
+        title: "T-12",
       });
       expect(
         Object.values(result.current.layout.state.surfaces).filter(
@@ -399,7 +399,7 @@ describe("Action Board rail ticket open regression", () => {
       // Clicking a ticket closes action-board-detail and opens the ticket in the right rail (never floating).
       let firstTab: string | null = null;
       act(() => {
-        firstTab = openTaskTabReplacing(result.current.layout, "T-201", null);
+        firstTab = openTaskTabReplacing(result.current.layout, "T-21", null);
       });
       expect(result.current.layout.state.floating).toEqual([]);
       expect(result.current.layout.state.regions.right.mode).toBe("open");
@@ -407,19 +407,19 @@ describe("Action Board rail ticket open regression", () => {
       expect(afterFirst).toHaveLength(1);
       expect(result.current.layout.state.surfaces[afterFirst[0]!]).toMatchObject({
         extensionSurfaceId: "action-board-task",
-        title: "T-201",
+        title: "T-21",
       });
 
       // Second click swaps that single right-rail tab cleanly.
       act(() => {
-        openTaskTabReplacing(result.current.layout, "T-202", firstTab);
+        openTaskTabReplacing(result.current.layout, "T-22", firstTab);
       });
       expect(result.current.layout.state.floating).toEqual([]);
       const afterSecond = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
       expect(afterSecond).toHaveLength(1);
       expect(result.current.layout.state.surfaces[afterSecond[0]!]).toMatchObject({
         extensionSurfaceId: "action-board-task",
-        title: "T-202",
+        title: "T-22",
       });
     } finally {
       await extension.dispose();
@@ -483,7 +483,7 @@ describe("Action Board rail ticket open regression", () => {
 
       // Clicking a ticket releases the parked exclusive companion and opens in right with zero floating windows.
       act(() => {
-        openTaskTabReplacing(result.current.layout, "T-250", null);
+        openTaskTabReplacing(result.current.layout, "T-25", null);
       });
       expect(result.current.layout.state.floating).toEqual([]);
       expect(result.current.layout.state.regions.right.mode).toBe("open");
@@ -492,7 +492,7 @@ describe("Action Board rail ticket open regression", () => {
         rightIds.some(
           (id) =>
             result.current.layout.state.surfaces[id]?.extensionSurfaceId === "action-board-task" &&
-            result.current.layout.state.surfaces[id]?.title === "T-250",
+            result.current.layout.state.surfaces[id]?.title === "T-25",
         ),
       ).toBe(true);
       expect(
@@ -549,7 +549,7 @@ describe("Action Board rail ticket open regression", () => {
       });
 
       act(() => {
-        openTaskTab(result.current.layout, "T-301", "rail");
+        openTaskTab(result.current.layout, "T-31", "rail");
       });
 
       // Unrelated exclusive occupant remains intact in right rail (preserving takeover contract).

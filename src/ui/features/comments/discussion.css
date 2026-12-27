@@ -1,0 +1,43 @@
+/* A discussion inside a card of its surface. The card has the edge, so the entries and the box have none. */
+@layer lens-features {
+  .lens-discussion-entries {
+    gap: 0.8rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-comments-plain {
+    margin: 0;
+    white-space: pre-wrap;
+  }
+
+  .lens-discussion-box .lens-comments-reply-row {
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 0.5rem;
+    border-radius: var(--lens-radius-card);
+    background: var(--lens-surface-inset);
+  }
+
+  .lens-discussion-box .lens-comments-reply-row > .lens-comments-field > .lens-comments-mention-field {
+    flex: 1 1 100%;
+  }
+
+  .lens-discussion-box .lens-comments-reply-row .lens-comments-reply-input {
+    min-height: 1.75rem;
+    max-height: 10rem;
+    padding: 0.2rem 0.3rem;
+    border-color: transparent;
+    background: none;
+    box-shadow: none;
+    outline: 0;
+    font-size: var(--lens-text-sm);
+    resize: none;
+  }
+
+  .lens-discussion-box .lens-comments-reply-row > .lens-comments-send {
+    margin-inline-start: auto;
+  }
+}

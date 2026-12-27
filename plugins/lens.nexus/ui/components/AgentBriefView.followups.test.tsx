@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider, type LensAnalyticsRuntime } from "@/runtime";
 import { createFixtureAnalytics } from "@/ui/features/analytics/analyticsFixtures";
+import type { DmPreview } from "../dmPreview";
 import type { NexusUi } from "../runtime";
 import type { NexusSnapshot } from "../store";
 import { AgentBriefView } from "./AgentBriefView";
@@ -67,7 +68,7 @@ function setup({ analytics, withMember = true }: { analytics?: LensAnalyticsRunt
     openConversation: vi.fn(), openAgentSession: vi.fn(), openAgentBrief: vi.fn(),
   } as unknown as NexusUi;
   const runtime = createTestRuntime(analytics === undefined ? {} : ({ analytics } as never));
-  const page = (tab: string) => (
+  const page = (tab: string, dmPreview: DmPreview = { state: "unavailable" }) => (
     <LensRuntimeProvider runtime={runtime}>
       <AgentBriefView
         ui={ui}
@@ -76,7 +77,7 @@ function setup({ analytics, withMember = true }: { analytics?: LensAnalyticsRunt
         contract={contract as never}
         facts={facts() as never}
         member={withMember ? (member as never) : null}
-        dmPreview={{ state: "unavailable" }}
+        dmPreview={dmPreview}
         initialTab={tab}
       />
     </LensRuntimeProvider>
@@ -181,4 +182,17 @@ describe("One native select chevron", () => {
     for (const [, , body] of selectRules) expect(body).not.toMatch(/appearance\s*:/);
     expect(core).toMatch(/\.lens-select\[data-chevron="native"\]\s*\{[^}]*appearance:\s*auto/);
   });
+});
+
+it("holds the opening only while the visible direct message preview loads", () => {
+  const { page } = setup();
+  const view = render(page("overview", { state: "loading" }));
+  const pending = () => screen.getByTestId("nexus-agent-brief-dm").hasAttribute("data-lens-opening-pending");
+  expect(pending()).toBe(true);
+  view.rerender(page("overview", { state: "ready", messages: [] }));
+  expect(pending()).toBe(false);
+  view.rerender(page("overview", { state: "loading" }));
+  expect(pending()).toBe(true);
+  view.rerender(page("overview", { state: "unavailable" }));
+  expect(pending()).toBe(false);
 });

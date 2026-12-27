@@ -76,9 +76,12 @@ describe("workspace resources", () => {
   it("checks only what the renderer can know about a typed path", () => {
     expect(folderPathProblem("")).toBe("Enter a folder path.");
     expect(folderPathProblem("   ")).toBe("Enter a folder path.");
-    expect(folderPathProblem("Projects/lens")).toBe("Use a full path, starting with /.");
-    expect(folderPathProblem("~/Projects")).toBe("Use a full path, starting with /.");
-    expect(folderPathProblem("/home/u/Projects/lens")).toBeNull();
+    expect(folderPathProblem("Projects/lens")).toBe("Use a full path, like /home/you/project.");
+    expect(folderPathProblem("~/Projects")).toBe("Use a full path, like /home/you/project.");
+    for (const path of ["/home/u/Projects/lens", "C:\\Users\\Me\\lens", "C:/Users/Me/lens", "\\\\server\\work\\lens", '"C:\\Users\\Me\\My lens"']) {
+      expect(folderPathProblem(path)).toBeNull();
+    }
+    expect(folderPathProblem("C:lens")).toBe("Use a full path, like /home/you/project.");
   });
 });
 
@@ -157,7 +160,19 @@ describe("ProjectReposPanel", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link folder" }));
   });
 
-  it("refuses a path without a leading slash inline without asking the host", async () => {
+  it("links a Windows folder as it is copied there, and finds one that is linked under another spelling", async () => {
+    const { onLinkPath } = panel({ workspaces: [{ ...lens, path: "C:\\Users\\Me\\Lens" }] });
+    const input = await openForm();
+    fireEvent.change(input, { target: { value: "c:/users/me/lens/" } });
+    await act(async () => { fireEvent.submit(input.closest("form")!); });
+    expect(onLinkPath).not.toHaveBeenCalled();
+    expect(screen.getByText("Already linked: lens")).toBeTruthy();
+    fireEvent.change(input, { target: { value: '"C:\\Users\\Me\\My harbour"' } });
+    await act(async () => { fireEvent.submit(input.closest("form")!); });
+    expect(onLinkPath).toHaveBeenCalledWith("C:\\Users\\Me\\My harbour");
+  });
+
+  it("refuses a path that is not a full one without asking the host", async () => {
     const { onLinkPath } = panel();
     const input = await openForm();
     fireEvent.change(input, { target: { value: "Projects/lens" } });
@@ -165,7 +180,7 @@ describe("ProjectReposPanel", () => {
       fireEvent.submit(input.closest("form")!);
     });
     expect(onLinkPath).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert").textContent).toBe("Use a full path, starting with /.");
+    expect(screen.getByRole("alert").textContent).toBe("Use a full path, like /home/you/project.");
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(input.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
   });

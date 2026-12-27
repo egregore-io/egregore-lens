@@ -1,0 +1,65 @@
+/* Code in the Files pane (the bar's pane only, never a phone): the text begins
+   on the line of the file's name. What stands left of it shares that space: a
+   comment's mark, the line's number and the arrow that folds. More than three
+   digits push the text a little to the right. Markdown written in place, and the
+   cells of its tables, are not code and have a look of their own. */
+.file-viewer[data-files-bar] .cm-editor:not(.lens-md-written, .lens-md-table *) {
+  /* The border left of the pane can be taken hold of this far in. */
+  --code-grip: 0.4375rem;
+  --code-mark: 0.6875rem;
+  --code-fold: 0.5625rem;
+  --code-gap: 0.1875rem;
+  --code-number: 1rem;
+
+  background: none;
+
+  /* The caret says where text goes. Read-only code reached by the keyboard keeps its ring. */
+  &.cm-focused:not(:has(.cm-content[contenteditable="false"]:focus-visible)) { outline: 0; }
+  & .cm-search .cm-textfield:focus { outline: 0; }
+  & .cm-gutters { padding-inline-start: var(--code-grip); border: 0; background: var(--lens-bg-primary); }
+  & .cm-gutter.cm-lens-line-comments { order: -1; width: var(--code-mark); overflow: visible; }
+  & .cm-lens-line-comments .cm-gutterElement { padding: 0; }
+  & .cm-lens-line-comment-spacer { width: var(--code-mark); }
+  & .cm-lineNumbers .cm-gutterElement { min-width: var(--code-number); padding: 0; }
+  /* Without comments their slot stays, so the text does not move. */
+  &:not(.cm-lens-line-comments-on) .cm-lineNumbers { margin-inline-start: var(--code-mark); }
+  & .cm-foldGutter { width: var(--code-fold); }
+  & .cm-foldGutter .cm-gutterElement { padding: 0; text-align: center; opacity: 0; transition: opacity 0.15s; }
+  & .cm-gutters:hover .cm-foldGutter .cm-gutterElement,
+  & .cm-foldGutter .cm-gutterElement:has([title="Unfold line"]) { opacity: 1; }
+  & .cm-line { padding-inline: var(--code-gap) var(--pane-m); }
+
+  /* A comment starts where the number is. */
+  &.cm-lens-line-comments-on .cm-lineNumbers .cm-gutterElement:hover {
+    position: relative;
+    color: transparent;
+
+    &::after {
+      content: "+";
+      position: absolute;
+      inset: 0 0 auto auto;
+      display: grid;
+      place-items: center;
+      width: 1.125rem;
+      height: 1lh;
+      border-radius: var(--lens-radius-md);
+      background: var(--lens-key-light, linear-gradient(color-mix(in srgb, var(--lens-text-primary) 96%, var(--lens-bg-primary)), color-mix(in srgb, var(--lens-text-primary) 82%, var(--lens-bg-primary))));
+      color: var(--lens-bg-primary);
+      font-weight: 700;
+    }
+  }
+  & .cm-lens-line-comment-mark { gap: 0; width: var(--code-mark); min-width: 0; padding: 0; border: 0; background: none; }
+  & .cm-lens-line-comment-mark svg { width: 0.6875rem; height: 0.6875rem; }
+  /* How many there are is in the mark's name; here it would stand on the number. */
+  & .cm-lens-line-comment-count { display: none; }
+  & .cm-lens-line-comment-tip > .cm-lens-line-comment { gap: 0; }
+  & .cm-lens-line-comment-tip button { background: var(--lens-surface-raised); color: var(--lens-text-primary); }
+  & .cm-lens-line-comment-tip .cm-lens-line-comment-add { justify-content: center; min-width: calc(var(--code-number) + 0.375rem); }
+  & .cm-lens-line-comment-tip .cm-lens-line-comment-slot { width: 0.6875rem; }
+  & .cm-lens-commented-line {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    box-shadow: inset 2px 0 var(--lens-text-faint);
+  }
+  & .cm-lens-commented-line.cm-lens-chosen-line { background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent); }
+}
+.list-pane[data-wide] .file-viewer[data-files-bar] .cm-editor { --code-number: 1.375rem; }

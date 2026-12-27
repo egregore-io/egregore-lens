@@ -85,10 +85,9 @@ def _ensure_perf_indexes(conn: Any) -> None:
                     "ON action_items (archived_at, updated_at DESC, created_at DESC)"
                 )
             elif idx_name == "idx_action_item_updates_item_created":
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_action_item_updates_item_created "
-                    "ON action_item_updates (item_id, created_at DESC)"
-                )
+                # Partial upgrades can reach this step before the owning index step.
+                from lens.stores.action_board_schema import _UPDATE_OBJECTS
+                conn.execute(next(sql for _, name, sql in _UPDATE_OBJECTS if name == idx_name))
             elif idx_name == "idx_action_item_updates_kind_item_created":
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_action_item_updates_kind_item_created "
@@ -197,6 +196,18 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_board_items_project ON board_items (project_id, type, status)",
     "CREATE INDEX IF NOT EXISTS idx_board_items_owner ON board_items (owner, status) WHERE owner <> ''",
     "CREATE INDEX IF NOT EXISTS idx_board_items_role ON board_items (required_role, status, created_at ASC) WHERE owner = ''",
+    """
+    CREATE TABLE IF NOT EXISTS board_deleted_tickets (
+        id TEXT PRIMARY KEY NOT NULL,
+        deletion TEXT NOT NULL UNIQUE,
+        records TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS board_reserve_deleted_ticket BEFORE INSERT ON board_items
+    WHEN EXISTS (SELECT 1 FROM board_deleted_tickets WHERE id=NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'Deleted ticket ID is reserved'); END
+    """,
     """
     CREATE TABLE IF NOT EXISTS board_aliases (
         scope_key TEXT NOT NULL,
@@ -1148,6 +1159,7 @@ def ensure_board_schema(conn: Any) -> None:
     if (
         _table_exists(conn, "board_meta")
         and _table_exists(conn, "board_items")
+        and _table_exists(conn, "board_deleted_tickets")
         and _table_exists(conn, "board_links")
         and _table_exists(conn, "board_inbox_messages")
         and _table_exists(conn, "board_active_windows")

@@ -9,6 +9,9 @@ import { sampleRun } from "./designRunTestRun";
 // The live board and previews need Electron guests; their own tests cover them.
 // hostHeader.owner, when set, is the owner chip the live board reports through onHeaderChange.
 const hostHeader = vi.hoisted(() => ({ owner: null as null | string, saved: null as null | Record<string, unknown> }));
+// Its own file covers Send; here only the notes themselves matter.
+vi.mock("./WaitingNotes", () => ({ WaitingNotes: () => null }));
+vi.mock("../useMockupOwner", () => ({ useMockupRecipients: () => ({ project: null, standalone: false, delivery: null }) }));
 vi.mock("../MockupReviewHost", async () => {
   const { useEffect } = await import("react");
   return {
@@ -104,7 +107,7 @@ describe("DesignRunView (3.1)", () => {
     // G1: one header. The run draws no header bar of its own.
     expect(view.container.querySelector(".dr-header")).toBeNull();
     const nav = screen.getByRole("complementary", { name: "Navigator" });
-    expect(within(nav).getByText("03")).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Agents" }).className).toContain("is-active");
     expect(within(nav).getByRole("button", { name: /C3 · Activity/ }).className).toContain("is-active");
     expect(screen.getByText("5 artboards")).toBeTruthy();
     // draws Branch in the navigator footer and in the board head; the pane's ⋯ menu adds a third.
@@ -154,25 +157,57 @@ describe("DesignRunView (3.1)", () => {
     expect(screen.getByRole("button", { name: "Return to canvas" })).toBeTruthy();
   });
 
-  it("shows a newer revision without moving a reviewer who is noting", () => {
-    const newer: DesignRunManifest = {
-      ...sampleRun,
-      generation: 3,
-      revisions: [...sampleRun.revisions, { ...sampleRun.revisions[4]!, id: "c4", label: "C4", title: "Rail", parent: "c3" }],
-      order: [...sampleRun.order, "c4"],
-    };
+  const withNewer = (change: Partial<DesignRunManifest> = {}): DesignRunManifest => ({
+    ...sampleRun,
+    generation: 3,
+    revisions: [...sampleRun.revisions, { ...sampleRun.revisions[4]!, id: "c4", label: "C4", title: "Rail", parent: "c3" }],
+    order: [...sampleRun.order, "c4"],
+    ...change,
+  });
+  const place = (container: HTMLElement, revision: string) => {
+    const tile = container.querySelector<HTMLElement>(`.dr-tile[data-r="${revision}"]`)!;
+    const by = tile.parentElement!.style;
+    return [tile.style.left, tile.style.top, tile.style.width].map(parseFloat).concat([by.left, by.top].map((v) => parseFloat(v) || 0), [...by.transform.matchAll(/-?[\d.]+(?=px)/g)].map((m) => Number(m[0])));
+  };
+
+  it.each(["Note", "Edit"])("takes in a newer revision at once with %s on, and leaves the page that is worked on where it is", (tool) => {
+    const newer = withNewer();
     const onAdoptNewer = vi.fn();
-    const { rerender, last } = setup({ onAdoptNewer });
-    fireEvent.click(screen.getByRole("button", { name: "Note" }));
+    const { rerender, last, container } = setup({ onAdoptNewer });
+    // Large enough on the canvas, a page is noted on right there; it is edited at its own size.
+    const board = screen.getByRole("combobox", { name: "Screen" }).ownerDocument.querySelector<HTMLElement>(".dr-tile")!;
+    for (let i = 0; i < 8; i += 1) fireEvent.keyDown(board, { key: "+" });
+    fireEvent.click(screen.getByRole("button", { name: tool }));
     rerender({ newer, onAdoptNewer });
-    expect(onAdoptNewer).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Note" }));
     expect(onAdoptNewer).toHaveBeenCalledTimes(1);
+    const onMap = tool === "Note";
+    expect(Boolean(container.querySelector(".dr-board"))).toBe(onMap);
+    const before = onMap ? place(container, "c3") : [];
     act(() => {
       rerender({ run: newer, newer: null, onAdoptNewer });
     });
     expect(screen.getByRole("status").textContent).toBe("C4 published");
     expect(last()).toMatchObject({ revision: "c3" });
+    expect(screen.getByRole("button", { name: tool }).getAttribute("aria-pressed")).toBe("true");
+    if (onMap) {
+      expect(container.querySelector('.dr-tile[data-r="c4"]')).toBeTruthy();
+      const sum = (at: number[]) => [at[0]! + at[3]! + (at[5] ?? 0), at[1]! + at[4]! + (at[6] ?? 0), at[2]!];
+      sum(place(container, "c3")).forEach((value, i) => expect(value).toBeCloseTo(sum(before)[i]!, 0));
+    }
+  });
+
+  it("waits with a newer run that no longer has the page someone works on", () => {
+    const newer = withNewer({
+      revisions: sampleRun.revisions.map((r) => r.id === "c3" ? { ...r, boards: r.boards.map((b) => ({ ...b, entry: `other-${b.entry}` })) } : r),
+      order: sampleRun.order,
+    });
+    const onAdoptNewer = vi.fn();
+    const { rerender } = setup({ onAdoptNewer });
+    fireEvent.click(screen.getByRole("button", { name: "Note" }));
+    rerender({ newer, onAdoptNewer });
+    expect(onAdoptNewer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Note" }));
+    expect(onAdoptNewer).toHaveBeenCalledTimes(1);
   });
 
   it("branches from the selected revision and selects the new direction (4.1)", async () => {

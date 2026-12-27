@@ -10,7 +10,7 @@ import {
 import { threadInBlock } from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
 
-const PATH = "/home/operator/.claude/statusline-command.sh";
+const PATH = "/home/user/.claude/statusline-command.sh";
 const CONTENTS = ["#!/usr/bin/env bash", "# statusline", "", "input=$(cat)", "", "cwd=$(jq .cwd)", "model=$(jq .model)"].join("\n");
 
 function mark(alias: string, location: Partial<NonNullable<CommentThreadView["location"]>> | null, state: "open" | "closed" = "open"): FileCommentMark {
@@ -188,4 +188,12 @@ it("keeps a drifted (outdated) list item visible on Source lines and opens its t
   expect(threads[0]!.label).toContain("outdated");
   expect(syncedCodeLineFocus({ focus: { kind: "thread", path: PATH, threadAlias: "TH-1" },
     path: PATH, contents: CONTENTS, marks, kind: "block" })).toMatchObject({ kind: "place", threadAlias: "TH-1" });
+});
+
+it("does not place revision-anchored comments onto working-tree gutter lines in the ordinary file view", () => {
+  const marks = [
+    mark("TH-1", { startLine: 2, endLine: 2 }),
+    mark("TH-2", { startLine: 4, endLine: 4, revision: { commit: "abcdef123456", branch: "feat/demo" } }),
+  ];
+  expect(codeLineThreads(marks).map((t) => t.alias)).toEqual(["TH-1"]);
 });

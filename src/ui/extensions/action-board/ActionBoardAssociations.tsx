@@ -48,6 +48,7 @@ import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import { TaskOwnerMark, TaskOwnerPeek } from "./ActionBoardTaskOpen";
 import { TicketOwnerNamesSource } from "./ticketOwnerNames";
+import { said, wordOf } from "@/lib/boardWord";
 
 /**
  * A document row's link: a local path keeps the row's own drawing and opens in Files
@@ -79,7 +80,7 @@ const MAX_VISIBLE_LINKS = 5;
 const MAX_VISIBLE_THUMBS = 7;
 const UNDO_TIMEOUT_MS = 6000;
 
-const LINK_KINDS: ReadonlyArray<{
+export const LINK_KINDS: ReadonlyArray<{
   kind: ActionItemLinkKind;
   label: string;
 }> = [
@@ -96,7 +97,7 @@ export function formatAssociationError(error: unknown): string {
   return humanErrorMessage(error, "Something went wrong.");
 }
 
-const KIND_LABEL: Record<ActionItemLinkKind, string> = {
+export const KIND_LABEL: Record<ActionItemLinkKind, string> = {
   relates_to: "relates to",
   blocks: "blocks",
   blocked_by: "blocked by",
@@ -149,7 +150,7 @@ function docTypeMeta(doc: ActionItemDocument): { badge: string; ftype: string; i
   return { badge: "FILE", ftype: "other", isWeb: false };
 }
 
-function parseDocInput(raw: string): { kind: ActionItemDocumentKind; target: string } | { error: string } {
+export function parseDocInput(raw: string): { kind: ActionItemDocumentKind; target: string } | { error: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { error: "Enter a full file path starting with / or an http(s):// URL." };
   const lower = trimmed.toLowerCase();
@@ -499,18 +500,18 @@ function AssociationVisit({
     event.preventDefault();
     const q = linkQuery.trim();
     if (!q) {
-      setLinkError("Type a ticket number (e.g. T-156) or search by title.");
+      setLinkError(said(item.egregoreProjectId, "Type a ticket number or search by title."));
       return;
     }
     const normalizedRef = /^\d+$/.test(q) ? `T-${q}` : q.toUpperCase();
     if (item.ref && item.ref.toUpperCase() === normalizedRef) {
-      setLinkError("A ticket cannot be linked to itself.");
+      setLinkError(said(item.egregoreProjectId, "A ticket cannot be linked to itself."));
       return;
     }
     const exact = candidates.find((c) => (c.ref ?? "").toUpperCase() === normalizedRef);
     const picked = exact ?? filteredCandidates[0];
     if (!picked) {
-      setLinkError(`No matching ticket for "${q}".`);
+      setLinkError(`No matching ${wordOf(item.egregoreProjectId)} for "${q}".`);
       return;
     }
     void submitLinkTarget(picked, linkKind);
@@ -611,7 +612,7 @@ function AssociationVisit({
   // Unknown is never shown as empty: if loading associations failed, surface the error directly.
   if (error) {
     return (
-      <section className="lens-task-section lens-assoc-section" aria-label="Ticket associations">
+      <section className="lens-task-section lens-assoc-section" aria-label={said(item.egregoreProjectId, "Ticket associations")}>
         <div className="lens-assoc-error" role="alert">
           <AlertTriangle aria-hidden="true" className="lens-assoc-mark-icon" />
           <span>Could not load associations: {formatAssociationError(error)}</span>
@@ -919,8 +920,8 @@ function AssociationVisit({
           {!ticketPage && links.length > 0 ? <span className="lens-task-count">{links.length}</span> : null}
           <IconButton
             className="lens-task-icon lens-assoc-section-add"
-            title="Link a ticket"
-            aria-label="Link a ticket"
+            title={said(item.egregoreProjectId, "Link a ticket")}
+            aria-label={said(item.egregoreProjectId, "Link a ticket")}
             size="icon-xs"
             variant="ghost"
             onClick={() => {
@@ -941,8 +942,8 @@ function AssociationVisit({
                 type="text"
                 autoFocus
                 className="lens-assoc-input"
-                aria-label="Ticket number or title"
-                placeholder="T-156 or search title..."
+                aria-label={said(item.egregoreProjectId, "Ticket number or title")}
+                placeholder="Ticket number or search title..."
                 value={linkQuery}
                 onChange={(event) => setLinkQuery(event.target.value)}
                 onKeyDown={handleLinkKeyDown}
@@ -961,7 +962,7 @@ function AssociationVisit({
               </select>
             </div>
             {filteredCandidates.length > 0 ? (
-              <div className="lens-assoc-suggest" role="listbox" aria-label="Matching tickets">
+              <div className="lens-assoc-suggest" role="listbox" aria-label={said(item.egregoreProjectId, "Matching tickets")}>
                 {filteredCandidates.map((candidate) => (
                   <button
                     key={candidate.id}
@@ -988,7 +989,7 @@ function AssociationVisit({
         ) : null}
 
         {visibleLinks.length > 0 ? (
-          <ul className="lens-assoc-list" aria-label="Related tickets">
+          <ul className="lens-assoc-list" aria-label={said(item.egregoreProjectId, "Related tickets")}>
             <TicketOwnerNamesSource projectIds={visibleLinks.map((link) => link.target_project_id)} />
             {visibleLinks.map((link) => {
               const Icon = kindIcon(link.kind);
@@ -1063,7 +1064,7 @@ function AssociationVisit({
                       </span>
                     </button>
                     {link.target_assignee?.id ? (
-                      <TaskOwnerPeek id={link.target_assignee.id} projectId={link.target_project_id} role="Owner of this task" />
+                      <TaskOwnerPeek id={link.target_assignee.id} projectId={link.target_project_id} role={said(link.target_project_id, "Owner of this ticket")} />
                     ) : <TaskOwnerMark id="" />}
 
                     <button
@@ -1086,7 +1087,7 @@ function AssociationVisit({
           <button
             type="button"
             className="lens-task-more"
-            aria-label={`Show ${hiddenLinkCount} more related ${hiddenLinkCount === 1 ? "ticket" : "tickets"}`}
+            aria-label={`Show ${hiddenLinkCount} more related ${said(item.egregoreProjectId, hiddenLinkCount === 1 ? "ticket" : "tickets")}`}
             onClick={() => setShowAllLinks(true)}
           >
             <ChevronDown aria-hidden="true" className="lens-project-action-glyph" />
@@ -1096,7 +1097,7 @@ function AssociationVisit({
           <button
             type="button"
             className="lens-task-more"
-            aria-label="Show less related tickets"
+            aria-label={said(item.egregoreProjectId, "Show less related tickets")}
             onClick={() => setShowAllLinks(false)}
           >
             <ChevronUp aria-hidden="true" className="lens-project-action-glyph" />

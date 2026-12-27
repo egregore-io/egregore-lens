@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-import fcntl
+try:
+    import fcntl  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 from html import escape
 import io
@@ -240,6 +243,8 @@ def _read(path, maximum):
 
 @contextmanager
 def _locked(root, project_sha):
+    _require(fcntl is not None and all(hasattr(os, name) for name in ("geteuid", "O_DIRECTORY", "O_NOFOLLOW")),
+             "Guide publishing is unavailable on this system.")
     root = Path(root).absolute()
     info = root.lstat()
     _require(root.resolve() == root and stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()

@@ -297,6 +297,41 @@ export function retireSuspendedFilesSurface(
   }
 }
 
+export type CarriedTextDraft = RelocatedTextEditSnapshot["keptDrafts"][number];
+type CarriedTextDraftListener = (drafts: readonly CarriedTextDraft[]) => void;
+const carriedTextDraftListeners = new Map<string, Set<CarriedTextDraftListener>>();
+
+/** Listen for moved recovery drafts arriving for an already-mounted Files editor. */
+export function subscribeCarriedTextDrafts(
+  surfaceId: string,
+  listener: CarriedTextDraftListener,
+): () => void {
+  let listeners = carriedTextDraftListeners.get(surfaceId);
+  if (!listeners) {
+    listeners = new Set();
+    carriedTextDraftListeners.set(surfaceId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners?.delete(listener);
+    if (listeners?.size === 0) carriedTextDraftListeners.delete(surfaceId);
+  };
+}
+
+/**
+ * Push moved recovery drafts directly to any mounted editor on `surfaceId`.
+ * Returns true when at least one mounted editor received them.
+ */
+export function deliverCarriedTextDrafts(
+  surfaceId: string,
+  drafts: readonly CarriedTextDraft[],
+): boolean {
+  const listeners = carriedTextDraftListeners.get(surfaceId);
+  if (!listeners || listeners.size === 0) return false;
+  for (const listener of [...listeners]) listener(drafts);
+  return true;
+}
+
 export function saveRelocatedTextEditSnapshot(
   surfaceId: string,
   snapshot: RelocatedTextEditSnapshot,

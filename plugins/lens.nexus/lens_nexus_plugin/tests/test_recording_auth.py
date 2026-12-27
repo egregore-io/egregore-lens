@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin.tests import require_history_sdk
 from lens_nexus_plugin.bridge_models import NexusSessionTranscriptArgs
 
 
@@ -72,7 +73,7 @@ def read(backend):
 
 
 def test_no_bearer_backend_mints_isolated_read_credentials_and_uses_actual_sdk(monkeypatch):
-    pytest.importorskip("egregore_nexus")
+    require_history_sdk()
     requests = []
     def handler(request):
         requests.append(request)

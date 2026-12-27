@@ -5,12 +5,14 @@ import {
   ACTION_BOARD_EXTENSION_META,
   registerActionBoardExtension,
 } from "@/ui/extensions/action-board/register";
+import { CHAT_EXTENSION_META, registerComposerItems } from "@/ui/features/chat/composer/composerItems";
 import {
   PROJECTS_EXTENSION_META,
   registerProjectsExtension,
 } from "@/ui/extensions/projects-dashboard/register";
 
 export const bundledExtensions: RegisteredExtension[] = [
+  registerBundledExtension(CHAT_EXTENSION_META, registerComposerItems),
   registerBundledExtension(
     PROJECTS_EXTENSION_META,
     registerProjectsExtension,

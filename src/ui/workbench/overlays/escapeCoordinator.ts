@@ -11,6 +11,9 @@
  *         registered dialog and stop.
  *   2. Floating workbench windows (`registerFloatingEscapeDismissal`, LIFO —
  *      e.g. a floating surface window): close the topmost floating window and stop.
+ *      Under them, the rails that a narrow window opens over its panes
+ *      (`bindRailEscapeDismissal`).
+ *      A large side pane comes next: it goes back to its small size.
  *   3. Active takeover exit: if no overlay, modal dialog, or floating window
  *      consumed Escape AND a takeover view is active, deactivate it via
  *      requestWorkbenchViewDeactivation.
@@ -18,9 +21,9 @@
  *      a non-takeover exclusive surface with a RegionExit, invoke that exit.
  *      The caller supplies a `getExclusiveRegionExit` getter that reads live
  *      layout state (React context) and returns the thunk, or null when none.
- * 5. A real OS pop-out window (`registerWindowEscapeDismissal`): when
- *      nothing above took Escape, close the pop-out window (the same close as
- *      its × and the OS close: its tabs go back to the main window).
+ *
+ * Where nobody takes Escape nothing happens. It never closes a separate window: that holds panes
+ * one works in, and is no dialog.
  *
  * The listener is ALWAYS armed (one persistent registration), not gated on
  * whether overlays are currently open. This lets Escape fall through to the
@@ -42,22 +45,29 @@ import {
   closeTopModalOverlay,
   peekTopModalOverlay,
 } from "@/stores/workbench/overlays/overlayStore";
+import {
+  countEscapeCoordinator,
+  hasActiveEscapeCoordinator,
+  hasRegisteredModalEscapeDismissal,
+  setManagedOverlay,
+  topModalEscapeEntry,
+  type EscapeCoordinatorTarget,
+  type EscapeDismissalCallback,
+} from "@/lib/modalEscape";
 import { getDismissal } from "./overlayRegistry";
 import {
   activeWorkbenchViewIdFromSnapshot,
   requestWorkbenchViewDeactivation,
 } from "@/ui/workbench/routing";
 
-export interface EscapeCoordinatorTarget {
-  addEventListener(
-    type: "keydown",
-    listener: (event: KeyboardEvent) => void,
-  ): void;
-  removeEventListener(
-    type: "keydown",
-    listener: (event: KeyboardEvent) => void,
-  ): void;
-}
+export {
+  bindModalEscapeDismissal,
+  bindModalLayer,
+  hasActiveEscapeCoordinator,
+  hasRegisteredModalEscapeDismissal,
+  registerModalEscapeDismissal,
+  type EscapeCoordinatorTarget,
+} from "@/lib/modalEscape";
 
 export interface EscapeCoordinatorOptions {
   /**
@@ -68,99 +78,23 @@ export interface EscapeCoordinatorOptions {
    * from OverlayHost via a React ref so the coordinator stays outside React.
    */
   getExclusiveRegionExit?: () => (() => void) | null;
+  /** Optional: gives a large side pane its small size back, when the key is its to take. */
+  getLargePaneExit?: (event: KeyboardEvent) => (() => void) | null;
   /** Event target — for testing only; production always uses `window`. */
   target?: EscapeCoordinatorTarget;
 }
 
-type EscapeDismissalCallback = () => void;
 type EscapeDismissalEntry = { onClose: EscapeDismissalCallback; zIndex?: number };
-
-// LIFO stack of mounted portaled modal dialogs that are not yet OverlayHost
-// entries (e.g. ReferenceOverlayShell, ActionBoardTicketPopup, Overview
-// DecisionPopup). Evaluated immediately after OverlayHost modal overlays
-// (preserving managed and non-dismissible overlay precedence) and ahead of
-// floating workbench windows, takeover views, and exclusive region exits.
-const modalEscapeStack: EscapeDismissalEntry[] = [];
 
 // LIFO stack of mounted floating workbench windows (e.g. floating surfaces).
 // Evaluated after modal overlays & portaled dialogs and before takeover /
 // exclusive region exits, so a newer dialog/menu/overlay always dismisses
 // ahead of a background floating window.
 const floatingEscapeStack: EscapeDismissalEntry[] = [];
-// the OS pop-out window this renderer is (at most one per renderer); last step.
-const windowEscapeStack: EscapeDismissalEntry[] = [];
-const activeCoordinatorCounts = new WeakMap<EscapeCoordinatorTarget, number>();
-
-/**
- * seat this renderer's OS pop-out window as Escape's last step: closed only when
- * no overlay, dialog, floating window, takeover or exclusive exit took Escape.
- */
-export function registerWindowEscapeDismissal(onClose: EscapeDismissalCallback): () => void {
-  const entry: EscapeDismissalEntry = { onClose };
-  windowEscapeStack.push(entry);
-  return () => {
-    const idx = windowEscapeStack.lastIndexOf(entry);
-    if (idx !== -1) windowEscapeStack.splice(idx, 1);
-  };
-}
-
-export function registerModalEscapeDismissal(
-  onClose: EscapeDismissalCallback,
-): () => void {
-  const entry: EscapeDismissalEntry = { onClose };
-  modalEscapeStack.push(entry);
-  return () => {
-    const idx = modalEscapeStack.lastIndexOf(entry);
-    if (idx !== -1) modalEscapeStack.splice(idx, 1);
-  };
-}
-
-/**
- * Seat a portaled modal dialog in the shared Escape coordinator (ahead of
- * floating windows, takeover exits, and exclusive exits, and below OverlayHost
- * managed/non-dismissible modals). When mounted standalone without an active
- * window coordinator (e.g. isolated component tests), a LIFO bubble-phase
- * fallback preserves the same defaultPrevented, IME, and overlay guards.
- */
-export function bindModalLayer(
-  onClose: EscapeDismissalCallback,
-  target: EscapeCoordinatorTarget = window,
-): { dispose: () => void; isTop: () => boolean } {
-  const entry: EscapeDismissalEntry = { onClose };
-  modalEscapeStack.push(entry);
-  function handleFallbackKeyDown(event: KeyboardEvent): void {
-    if (hasActiveEscapeCoordinator(target)) return;
-    if (event.key !== "Escape") return;
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-    if (peekTopModalOverlay()) return;
-    if (modalEscapeStack[modalEscapeStack.length - 1] !== entry) return;
-    event.stopPropagation();
-    event.preventDefault();
-    entry.onClose();
-  }
-  target.addEventListener("keydown", handleFallbackKeyDown);
-  return {
-    isTop: () =>
-      !peekTopModalOverlay() &&
-      modalEscapeStack[modalEscapeStack.length - 1] === entry,
-    dispose: () => {
-      const idx = modalEscapeStack.lastIndexOf(entry);
-      if (idx !== -1) modalEscapeStack.splice(idx, 1);
-      target.removeEventListener("keydown", handleFallbackKeyDown);
-    },
-  };
-}
-
-export function bindModalEscapeDismissal(
-  onClose: EscapeDismissalCallback,
-  target: EscapeCoordinatorTarget = window,
-): () => void {
-  return bindModalLayer(onClose, target).dispose;
-}
-
-export function hasRegisteredModalEscapeDismissal(): boolean {
-  return modalEscapeStack.length > 0;
-}
+type RailEscapeEntry = { onClose: EscapeDismissalCallback; takes: (event: KeyboardEvent) => boolean };
+// Rails open over the panes of a narrow window, last opened on top.
+const railEscapeStack: RailEscapeEntry[] = [];
+setManagedOverlay(() => peekTopModalOverlay()?.id ?? null);
 
 /**
  * True iff `overlayId` is currently the topmost `OverlayHost` modal layer —
@@ -222,13 +156,39 @@ export function bindFloatingEscapeDismissal(
   };
 }
 
-export function hasActiveEscapeCoordinator(
-  target: EscapeCoordinatorTarget | undefined = typeof window !== "undefined"
-    ? window
-    : undefined,
-): boolean {
-  if (!target) return false;
-  return (activeCoordinatorCounts.get(target) ?? 0) > 0;
+/**
+ * Seat a rail that lies over the panes of a narrow window: under the floating
+ * windows, over a large side pane. `takes` leaves the key to a terminal or dialog.
+ * Without a coordinator (a layout mounted alone) it listens for itself.
+ */
+export function bindRailEscapeDismissal(
+  onClose: EscapeDismissalCallback,
+  takes: (event: KeyboardEvent) => boolean,
+  target: EscapeCoordinatorTarget = window,
+): () => void {
+  const entry: RailEscapeEntry = { onClose, takes };
+  railEscapeStack.push(entry);
+  function handleFallbackKeyDown(event: KeyboardEvent): void {
+    if (hasActiveEscapeCoordinator(target) || event.key !== "Escape") return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (peekTopModalOverlay() || hasRegisteredModalEscapeDismissal() || topFloatingEscapeEntry()) return;
+    closeTopRail(event);
+  }
+  target.addEventListener("keydown", handleFallbackKeyDown);
+  return () => {
+    const idx = railEscapeStack.lastIndexOf(entry);
+    if (idx !== -1) railEscapeStack.splice(idx, 1);
+    target.removeEventListener("keydown", handleFallbackKeyDown);
+  };
+}
+
+function closeTopRail(event: KeyboardEvent): boolean {
+  const rail = railEscapeStack[railEscapeStack.length - 1];
+  if (!rail?.takes(event)) return false;
+  event.stopPropagation();
+  event.preventDefault();
+  rail.onClose();
+  return true;
 }
 
 /** Mount the single Escape coordinator. Returns a cleanup function. */
@@ -239,6 +199,7 @@ export function buildEscapeCoordinator(
   // with existing tests, as well as the new options bag.
   let target: EscapeCoordinatorTarget;
   let getExclusiveRegionExit: (() => (() => void) | null) | undefined;
+  let getLargePaneExit: EscapeCoordinatorOptions["getLargePaneExit"];
 
   if (
     typeof (targetOrOptions as EscapeCoordinatorTarget).addEventListener ===
@@ -249,6 +210,7 @@ export function buildEscapeCoordinator(
     const opts = targetOrOptions as EscapeCoordinatorOptions;
     target = opts.target ?? window;
     getExclusiveRegionExit = opts.getExclusiveRegionExit;
+    getLargePaneExit = opts.getLargePaneExit;
   }
 
   function handleKeyDown(event: KeyboardEvent): void {
@@ -277,7 +239,7 @@ export function buildEscapeCoordinator(
     // Step 1b: registered portaled modal dialogs (reference overlays, ticket
     // pop-up, decision pop-up) dismiss ahead of background floating windows,
     // while still yielding to host-managed / non-dismissible overlays above.
-    const topRegisteredModal = modalEscapeStack[modalEscapeStack.length - 1];
+    const topRegisteredModal = topModalEscapeEntry();
     if (topRegisteredModal) {
       event.stopPropagation();
       event.preventDefault();
@@ -292,6 +254,17 @@ export function buildEscapeCoordinator(
       event.stopPropagation();
       event.preventDefault();
       topFloating.onClose();
+      return;
+    }
+
+    if (closeTopRail(event)) return;
+
+    // A large side pane lies over everything below: it shrinks first.
+    const leaveLarge = getLargePaneExit?.(event);
+    if (leaveLarge) {
+      event.stopPropagation();
+      event.preventDefault();
+      leaveLarge();
       return;
     }
 
@@ -314,25 +287,12 @@ export function buildEscapeCoordinator(
         return;
       }
     }
-
-    // Step 5: nothing in the window took it: a real OS pop-out closes.
-    const popoutWindow = windowEscapeStack[windowEscapeStack.length - 1];
-    if (popoutWindow) {
-      event.stopPropagation();
-      event.preventDefault();
-      popoutWindow.onClose();
-    }
   }
 
-  activeCoordinatorCounts.set(target, (activeCoordinatorCounts.get(target) ?? 0) + 1);
+  const release = countEscapeCoordinator(target);
   target.addEventListener("keydown", handleKeyDown);
   return () => {
     target.removeEventListener("keydown", handleKeyDown);
-    const next = (activeCoordinatorCounts.get(target) ?? 1) - 1;
-    if (next <= 0) {
-      activeCoordinatorCounts.delete(target);
-    } else {
-      activeCoordinatorCounts.set(target, next);
-    }
+    release();
   };
 }

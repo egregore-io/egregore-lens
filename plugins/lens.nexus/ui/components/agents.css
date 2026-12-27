@@ -35,11 +35,7 @@
   );
 }
 .nx-harness-glyph [data-harness="hermes"] {
-  color: color-mix(
-    in srgb,
-    var(--lens-status-warning) 44%,
-    var(--lens-text-secondary)
-  );
+  color: color-mix(in srgb, var(--lens-warning) 44%, var(--lens-text-secondary));
 }
 .nx-harness-glyph [data-harness="opencode"] {
   opacity: 0.78;

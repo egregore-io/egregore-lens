@@ -161,6 +161,56 @@ it("coalesces concurrent permission changes and refuses the replaced offer", asy
   f.store.dispose();
 });
 
+it.each([
+  ["an error", () => Promise.reject(new Error("Gateway refused permissions (503)"))],
+  ["no list", () => Promise.resolve({ available: false })],
+])("keeps what was asked while the Gateway answers with %s, says so from the second time on, and reads again by itself", async (_what, answer) => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    const offer = {...item("kept"), watchId:"gw", streamIncarnation:"gw", offerSeq:0};
+    f.invoke.mockImplementation(async (verb) => verb === "hook_requests_global" ? {items:[offer]} : {});
+    f.store.reconcile(source());
+    await vi.advanceTimersByTimeAsync(0);
+    const shown = f.store.getPendingSnapshot();
+    expect([shown.length, f.store.unreadable(lane)]).toEqual([1, false]);
+    const told = vi.fn();
+    f.store.subscribe(told);
+    f.invoke.mockImplementation(answer);
+    await f.store.refreshPermissions();
+    // One short failure shows nothing.
+    expect([f.store.unreadable(lane), told.mock.calls.length]).toEqual([false, 0]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect([f.store.unreadable(lane), told.mock.calls.length]).toEqual([true, 1]);
+    expect([f.store.unreadable(other), f.store.unreadable({ ...lane, gatewayUrl: "http://elsewhere" })]).toEqual([true, false]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.store.getPendingSnapshot()).toBe(shown);
+    f.invoke.mockImplementation(async (verb) => verb === "hook_requests_global" ? {items:[]} : {});
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect([f.store.unreadable(lane), f.store.getPendingSnapshot().length]).toEqual([false, 0]);
+    f.store.dispose();
+  } finally { vi.useRealTimers(); }
+});
+
+it("says that a lane cannot be read after three lost connections, unless its own connection reads it", async () => {
+  const f = fixture();
+  await f.start();
+  const [watch] = f.watches();
+  f.emit(watch, snap([item("r")]));
+  await f.store.refreshPermissions();
+  await f.store.refreshPermissions();
+  // An older Gateway without the common list: the lane itself is read.
+  expect(f.store.unreadable(lane)).toBe(false);
+  f.signal(watch, "disconnected");
+  f.signal(watch, "disconnected");
+  expect(f.store.unreadable(lane)).toBe(false);
+  f.signal(watch, "disconnected");
+  expect([f.store.unreadable(lane), f.store.getPendingSnapshot().length]).toEqual([true, 1]);
+  f.emit(watch, snap([item("r")], "back"));
+  expect([f.store.unreadable(lane), f.store.getPendingSnapshot().length]).toEqual([false, 1]);
+  f.store.dispose();
+});
+
 function fixture() {
   const invoke = vi.fn().mockResolvedValue({ ok: true });
   const openSurface = vi.fn();
@@ -442,7 +492,9 @@ describe("hook request ownership", () => {
       expect(waiting.getSnapshot()).toHaveLength(4);
       await expect(initial[0].control.respond("once")).rejects.toThrow("no longer answerable");
       f.signal(watch, "disconnected");
-      expect(waiting.getSnapshot()).toEqual([]);
+      // Still shown, and not answerable until the next connection says what is open.
+      expect(waiting.getSnapshot()).toHaveLength(4);
+      await expect(initial[1].control.respond("no")).rejects.toThrow("no longer answerable");
       const ambiguousEdit = {
         ...edit,
         params: {
@@ -596,6 +648,8 @@ describe("hook request ownership", () => {
     f.emit(fresh, snap([item("new")], "reconnected"));
     expect(f.store.forLane(lane).map((x) => x.requestId)).toEqual(["new"]);
     f.signal(fresh, "disconnected");
+    expect(f.store.forLane(lane).map((x) => x.requestId)).toEqual(["new"]);
+    f.emit(fresh, snap([], "again"));
     expect(f.store.forLane(lane)).toHaveLength(0);
     f.store.dispose();
   });

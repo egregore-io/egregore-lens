@@ -29,6 +29,7 @@ import {
   devicesPageFromParams,
   type DevicesPage,
 } from "./DevicesRemoteAccessView";
+import { SettingsLookContext } from "@/ui/design/patterns/settingRows";
 import { RELAY_CONSENT_WORDING } from "../ownerAuthPolicy";
 import { makeDashboard } from "./Dashboard";
 import { NexusSettingsView } from "./NexusSettingsView";
@@ -312,7 +313,7 @@ function createHarness(options: HarnessOptions = {}) {
         ownerName: "Principal",
         links: [
           {
-            node: "agent-box",
+            node: "other-computer",
             direction: "outbound",
             mode: "owner",
             generation: 1,
@@ -594,13 +595,13 @@ describe("Devices & remote access page", () => {
 
     fireEvent.click(radio(panel, "proxy"));
     const publicInput = within(panel).getByLabelText("HTTPS address");
-    fireEvent.change(publicInput, { target: { value: "nexus.my-tailnet.ts.net" } });
+    fireEvent.change(publicInput, { target: { value: "nexus.example.ts.net" } });
     expect(within(panel).getByTestId("reach-field-error").textContent).toBe(
       "Start the address with https://",
     );
     expect((within(panel).getByTestId("reach-apply") as HTMLButtonElement).disabled).toBe(true);
 
-    fireEvent.change(publicInput, { target: { value: "https://nexus.my-tailnet.ts.net" } });
+    fireEvent.change(publicInput, { target: { value: "https://nexus.example.ts.net" } });
     expect(within(panel).queryByTestId("reach-field-error")).toBeNull();
 
     harness.pushFail(
@@ -613,7 +614,7 @@ describe("Devices & remote access page", () => {
         expectedGatewayUrl: GATEWAY,
         enabled: false,
         carrierMode: "proxy",
-        publicUrl: "https://nexus.my-tailnet.ts.net",
+        publicUrl: "https://nexus.example.ts.net",
       });
     });
     const fieldError = await within(panel).findByTestId("reach-field-error");
@@ -671,11 +672,11 @@ describe("Devices & remote access page", () => {
     cleanup();
 
     harness = createHarness({
-      remoteAccess: { enabled: true, carrierMode: "proxy", publicUrl: "https://nexus.agent-box.ts.net" },
+      remoteAccess: { enabled: true, carrierMode: "proxy", publicUrl: "https://nexus.other-computer.ts.net" },
     });
     await renderView(harness, { initialPage: { kind: "reach" } });
     lead = screen.getByTestId("reach-lead");
-    expect(lead.textContent).toContain("Reachable at https://nexus.agent-box.ts.net");
+    expect(lead.textContent).toContain("Reachable at https://nexus.other-computer.ts.net");
     expect(lead.textContent).not.toMatch(/relay/i);
   });
 
@@ -1082,12 +1083,12 @@ describe("Pair a device page", () => {
 
   it("keeps a configured tunnel when turning remote access on for pairing", async () => {
     const harness = createHarness({
-      remoteAccess: { carrierMode: "proxy", publicUrl: "https://nexus.agent-box.ts.net" },
+      remoteAccess: { carrierMode: "proxy", publicUrl: "https://nexus.other-computer.ts.net" },
     });
     await renderView(harness);
     await openPair();
     const guard = await findPairStep("guard");
-    expect(guard.textContent).toContain("nexus.agent-box.ts.net");
+    expect(guard.textContent).toContain("nexus.other-computer.ts.net");
     fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("remote_access_update", {
@@ -1729,4 +1730,16 @@ describe("Pairing waits for the Gateway's pairing capability", () => {
     expect(pairingSupported(ra({ ...full, ready: "true" }))).toBe(false);
     expect(pairingSupported(ra(full))).toBe(true);
   });
+});
+
+it("in the rows of Settings remote access turns off with one press, and another way waits for Save", async () => {
+  const harness = createHarness();
+  render(<SettingsLookContext.Provider value={{ rows: {} }}>
+    <DevicesRemoteAccessView ui={harness.ui} embedded onBack={vi.fn()} />
+  </SettingsLookContext.Provider>);
+  const toggle = await screen.findByRole("switch", { name: "Remote access" });
+  const before = toggle.getAttribute("aria-checked") === "true";
+  expect(screen.getByRole("button", { name: /Add a device/ })).toBeTruthy();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(harness.invoke.mock.calls.some(([, data]) => (data as { enabled?: boolean } | undefined)?.enabled === !before)).toBe(true));
 });

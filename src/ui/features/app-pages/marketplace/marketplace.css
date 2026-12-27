@@ -310,49 +310,6 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* CatalogWidgets — ProfileDeleteDialog                                */
-  /* ------------------------------------------------------------------ */
-
-  /* Overlay uses existing .lens-modal-overlay (from shell-base / design primitives).
-     The panel addition below only adds width/padding rules not in shell-base. */
-  .lens-market-delete-panel {
-    width: 100%;
-    /* max-w-[420px] */
-    /* lens-style-allow: max-w-[420px] legacy dialog width */
-    max-width: 420px;
-    padding: var(--lens-space-4);
-  }
-
-  .lens-market-delete-title {
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-    font-weight: 600;
-  }
-
-  .lens-market-delete-body {
-    margin-top: var(--lens-space-2);
-    font-size: var(--lens-text-sm);
-    line-height: 1.5rem;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-market-delete-footer {
-    margin-top: var(--lens-space-5);
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--lens-space-2);
-  }
-
-  .lens-market-delete-confirm {
-    background: var(--lens-danger);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-market-delete-confirm:hover {
-    background: color-mix(in srgb, var(--lens-danger) 90%, transparent);
-  }
-
-  /* ------------------------------------------------------------------ */
   /* ProfilesCatalog — page title                                        */
   /* ------------------------------------------------------------------ */
 
@@ -644,7 +601,7 @@
 
   .lens-market-ops-btn[data-selected="true"] {
     border-color: var(--lens-accent);
-    background: var(--lens-bg-hover);
+    background: var(--lens-surface-current, var(--lens-bg-hover));
     color: var(--lens-text-primary);
   }
 

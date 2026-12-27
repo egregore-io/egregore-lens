@@ -1,3 +1,4 @@
+import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
 import { createElement, lazy, Suspense, type ComponentType } from "react";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { PREVIEW_BUILD } from "@/ui/features/editor/vimSettings";
@@ -35,7 +36,7 @@ function lazySettingsPage(
 ): ComponentType<NativeSettingsRenderProps> {
   const Lazy = lazy(loader);
   return function LazySettingsPage(props: NativeSettingsRenderProps) {
-    return createElement(Suspense, { fallback: null }, createElement(Lazy, props));
+    return createElement(Suspense, { fallback: <SurfacePending /> }, createElement(Lazy, props));
   };
 }
 
@@ -44,6 +45,12 @@ const AppearancePage = lazySettingsPage(() =>
 );
 const ArchivedChatsPage = lazySettingsPage(() =>
   import("./ArchivedChatsPage").then((m) => ({ default: m.ArchivedChatsPage })),
+);
+const BrowserPage = lazySettingsPage(() =>
+  import("./BrowserPage").then((m) => ({ default: m.BrowserPage })),
+);
+const CommentsSettingsPage = lazySettingsPage(() =>
+  import("./CommentsSettingsPage").then((m) => ({ default: m.CommentsSettingsPage })),
 );
 const ContextExplorerSettingsPage = lazySettingsPage(() =>
   import("./SettingsPanels").then((m) => ({ default: m.ContextExplorerSettingsPage })),
@@ -57,6 +64,8 @@ export const nativeSettingsRenderers: Readonly<
 > = {
   appearance: AppearancePage,
   archived: ArchivedChatsPage,
+  browser: BrowserPage,
+  comments: CommentsSettingsPage,
   context: ContextExplorerSettingsPage,
   experimental: ExperimentalPage,
   [PROJECT_JOB_ROLES_PAGE]: ProjectJobRolesPage,
@@ -100,8 +109,11 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
       row("Mode", "layout", ["dark", "light", "system"]),
       row("Surface finish", "layout", ["matte", "glass"]),
       row("Density", "layout", ["compact", "comfortable"]),
+      row("Chat in Obsidian Deco", "layout", ["sleek", "detailed", "tool calls", "chat"], "chat-detail"),
       row("Translucent sidebar", "layout", ["transparency"]),
       row("Contrast", "layout"),
+      row("Sound when Lens opens", "layout", ["opening", "startup", "mute", "audio"]),
+      row("Play the opening again", "layout", ["replay", "startup", "animation", "motion"]),
       row("UI font", "typography", ["typeface", "font family"]),
       row("Code font", "typography", ["monospace", "font family"]),
       row("Font size", "typography", ["text size"]),
@@ -136,6 +148,43 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
       row("Preview character limit", "inspector", ["characters", "limit"]),
       row("Show request metadata", "inspector", ["request metadata", "provider"]),
       row("Inspector preview", "preview", ["sample"]),
+    ],
+  },
+  {
+    id: "core.browser",
+    owner: "core",
+    title: "Browser",
+    description: "Choose where words are searched, and clear the sites you visited.",
+    category: "core",
+    keywords: ["browser", "web", "search engine"],
+    route: { pageId: "browser" },
+    rail: { label: "Browser", icon: "Globe", glyph: "\u25cd", order: 25 },
+    dataBoundary: { kind: "local" },
+    render: { componentId: "browser" },
+    sections: [
+      { key: "search", title: "Search" },
+      { key: "visited", title: "Visited sites" },
+    ],
+    rows: [
+      row("Search engine", "search", ["duckduckgo", "brave search", "address bar"]),
+      row("Last visited sites", "visited", ["history", "clear", "privacy"]),
+    ],
+  },
+  {
+    id: "core.comments",
+    owner: "core",
+    title: "Comments",
+    description: "Edit the reply command and instruction line sent with comments.",
+    category: "core",
+    keywords: ["comments", "reply", "instruction", "envelope", "tool"],
+    route: { pageId: "comments" },
+    rail: { label: "Comments", icon: "MessageSquare", glyph: "\u25cb", order: 28 },
+    dataBoundary: { kind: "local" },
+    render: { componentId: "comments" },
+    sections: [{ key: "comment-replies", title: "Comment replies" }],
+    rows: [
+      row("Reply command or tool", "comment-replies", ["lens thread reply", "tool", "command"]),
+      row("Reply instruction line", "comment-replies", ["answer", "envelope", "address"]),
     ],
   },
   {

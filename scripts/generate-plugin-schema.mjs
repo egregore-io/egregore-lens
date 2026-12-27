@@ -47,6 +47,7 @@ const context = {
   surfacePresentations: enumValues("surfacePresentation"),
   surfaceHeaders: enumValues("surfaceHeader"),
   railBehaviors: enumValues("railBehavior"),
+  surfaceSeats: enumValues("surfaceSeat"),
   regionClaims: enumValues("regionClaim"),
   restartPolicies: defs.sidecar.properties.restart.enum,
   topFields: fieldNames(schema),
@@ -101,6 +102,7 @@ const context = {
   sidecarFields: fieldNames(defs.sidecar),
   healthFields: fieldNames(defs.health),
   frontendFields: fieldNames(schema.properties.frontend),
+  providedLibraries: defs.providedLibrary.enum,
   dataFields: fieldNames(defs.pluginData),
   dataStoreFields: fieldNames(defs.pluginDataStore),
   dataCollectionFields: fieldNames(defs.pluginDataCollection),
@@ -152,6 +154,7 @@ export const SURFACE_PRESENTATIONS = ${json(c.surfacePresentations)} as const;
 /** Header presentation a surface may declare it supplies (H0 title seat). */
 export const SURFACE_HEADERS = ${json(c.surfaceHeaders)} as const;
 export const RAIL_BEHAVIORS = ${json(c.railBehaviors)} as const;
+export const SURFACE_SEATS = ${json(c.surfaceSeats)} as const;
 export const REGION_CLAIMS = ${json(c.regionClaims)} as const;
 export const SIDECAR_RESTART_POLICIES = ${json(c.restartPolicies)} as const;
 
@@ -202,6 +205,7 @@ const BACKEND_PROCESS_FIELDS = ${json(c.backendProcessFields)} as const;
 const SIDECAR_FIELDS = ${json(c.sidecarFields)} as const;
 const HEALTH_FIELDS = ${json(c.healthFields)} as const;
 const FRONTEND_FIELDS = ${json(c.frontendFields)} as const;
+const PROVIDED_LIBRARIES: readonly string[] = ${json(c.providedLibraries)};
 const DATA_FIELDS = ${json(c.dataFields)} as const;
 const DATA_STORE_FIELDS = ${json(c.dataStoreFields)} as const;
 const DATA_COLLECTION_FIELDS = ${json(c.dataCollectionFields)} as const;
@@ -230,6 +234,7 @@ export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
 export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
 export type SurfaceHeaderDeclaration = (typeof SURFACE_HEADERS)[number];
 export type RailBehavior = (typeof RAIL_BEHAVIORS)[number];
+export type SurfaceSeat = (typeof SURFACE_SEATS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | \`onSurface:\${string}\`
@@ -239,7 +244,7 @@ export type ActivationEvent =
 
 export interface PluginRailContribution {
   id: string;
-  placement: "section" | "takeover" | "footer";
+  placement: "section" | "takeover" | "footer" | "workspace";
   label: string;
   defaultCollapsed?: boolean;
 }
@@ -255,8 +260,8 @@ export interface PluginProjectIntegrationRuntimeLinks {
 }
 
 export interface PluginProjectIntegrationContribution {
-  id: "action-board" | "nexus";
-  contract: "lens.project-action-board" | "lens.project-nexus";
+  id: "action-board" | "nexus" | "changes";
+  contract: "lens.project-action-board" | "lens.project-nexus" | "lens.project-changes";
   version: number;
   title: string;
   goToLabel: string;
@@ -382,6 +387,10 @@ interface PluginSurfaceContributionBase {
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
+  /** A place inside another page: a tab of a ticket, a mark on that tab, or a strip on a ticket's card. */
+  seat?: SurfaceSeat;
+  /** Notes of a ticket that this surface shows itself, with * for any text. While it has a seat the updates leave them out. */
+  showsNotes?: readonly string[];
   railBehavior?: RailBehavior;
   regionClaim?: RegionClaim;
   companionOf?: string;
@@ -855,6 +864,17 @@ export function validateRawPluginManifest(
         return fail(folder, \`\${locus}.listed\`, "surfaceListedInvalid");
       }
       if (
+        surface.seat !== undefined &&
+        (typeof surface.seat !== "string" ||
+          !SURFACE_SEATS.includes(surface.seat as SurfaceSeat) ||
+          surface.listed !== false)
+      ) {
+        return fail(folder, \`\${locus}.seat\`, "surfaceSeatInvalid");
+      }
+      if (surface.showsNotes !== undefined && !stringArray(surface.showsNotes)) {
+        return fail(folder, \`\${locus}.showsNotes\`, "surfaceShowsNotesInvalid");
+      }
+      if (
         surface.companionOf !== undefined &&
         typeof surface.companionOf !== "string"
       ) {
@@ -1072,7 +1092,8 @@ export function validateRawPluginManifest(
       if (
         rail.placement !== "section" &&
         rail.placement !== "takeover" &&
-        rail.placement !== "footer"
+        rail.placement !== "footer" &&
+        rail.placement !== "workspace"
       ) {
         return fail(folder, \`\${locus}.placement\`, "railPlacementInvalid");
       }
@@ -1106,7 +1127,7 @@ export function validateRawPluginManifest(
       if (!isRecord(integration)) return fail(folder, locus, "projectIntegrationObject");
       const extra = firstExtraKey(integration, PROJECT_INTEGRATION_FIELDS);
       if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
-      if (integration.id !== "action-board" && integration.id !== "nexus") {
+      if (integration.id !== "action-board" && integration.id !== "nexus" && integration.id !== "changes") {
         return fail(folder, \`\${locus}.id\`, "projectIntegrationIdInvalid");
       }
       if (seenProjectIntegrationIds.has(integration.id)) {
@@ -1115,7 +1136,9 @@ export function validateRawPluginManifest(
       seenProjectIntegrationIds.add(integration.id);
       const expectedContract = integration.id === "action-board"
         ? "lens.project-action-board"
-        : "lens.project-nexus";
+        : integration.id === "nexus"
+          ? "lens.project-nexus"
+          : "lens.project-changes";
       if (integration.contract !== expectedContract) {
         return fail(folder, \`\${locus}.contract\`, "projectIntegrationContractInvalid");
       }
@@ -1514,6 +1537,11 @@ export function validateRawPluginManifest(
     return fail(folder, "lens-plugin.json#activation", "activationArray");
   }
 
+  if (raw.uses !== undefined &&
+      (!stringArray(raw.uses) || raw.uses.some(name => !PROVIDED_LIBRARIES.includes(name)))) {
+    return fail(folder, "lens-plugin.json#uses", "usesInvalid");
+  }
+
   const requiresList: string[] = [];
   if (raw.requires !== undefined) {
     if (!Array.isArray(raw.requires)) {
@@ -1843,6 +1871,7 @@ SURFACE_HEADER_INSETS = ${pyTuple(c.headerInsets)}
 SURFACE_PRESENTATIONS = ${pyTuple(c.surfacePresentations)}
 SURFACE_HEADERS = ${pyTuple(c.surfaceHeaders)}
 RAIL_BEHAVIORS = ${pyTuple(c.railBehaviors)}
+SURFACE_SEATS = ${pyTuple(c.surfaceSeats)}
 REGION_CLAIMS = ${pyTuple(c.regionClaims)}
 SIDECAR_RESTART_POLICIES = ${pyTuple(c.restartPolicies)}
 
@@ -1893,6 +1922,7 @@ BACKEND_PROCESS_FIELDS = frozenset(${pyTuple(c.backendProcessFields)})
 SIDECAR_FIELDS = frozenset(${pyTuple(c.sidecarFields)})
 HEALTH_FIELDS = frozenset(${pyTuple(c.healthFields)})
 FRONTEND_FIELDS = frozenset(${pyTuple(c.frontendFields)})
+PROVIDED_LIBRARIES = frozenset(${pyTuple(c.providedLibraries)})
 DATA_FIELDS = frozenset(${pyTuple(c.dataFields)})
 DATA_STORE_FIELDS = frozenset(${pyTuple(c.dataStoreFields)})
 DATA_COLLECTION_FIELDS = frozenset(${pyTuple(c.dataCollectionFields)})
@@ -1946,6 +1976,8 @@ class SurfaceContribution(_Model):
     )
     companion_of: str | None = Field(default=None, alias="companionOf")
     listed: bool = True
+    seat: Literal${pyLiteral(c.surfaceSeats)} | None = None
+    shows_notes: list[str] | None = Field(default=None, alias="showsNotes")
     restorable_params: list[str] | None = Field(
         default=None, alias="restorableParams"
     )
@@ -1955,7 +1987,7 @@ class SurfaceContribution(_Model):
 
 class RailContribution(_Model):
     id: str
-    placement: Literal["section", "takeover", "footer"] = "section"
+    placement: Literal["section", "takeover", "footer", "workspace"] = "section"
     label: str
     default_collapsed: bool | None = Field(default=None, alias="defaultCollapsed")
 
@@ -1985,8 +2017,8 @@ class ProjectIntegrationProjectTab(_Model):
 
 
 class ProjectIntegrationContribution(_Model):
-    id: Literal["action-board", "nexus"]
-    contract: Literal["lens.project-action-board", "lens.project-nexus"]
+    id: Literal["action-board", "nexus", "changes"]
+    contract: Literal["lens.project-action-board", "lens.project-nexus", "lens.project-changes"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
@@ -2384,6 +2416,13 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             listed = surface_record.get("listed")
             if listed is not None and not isinstance(listed, bool):
                 return _gate(folder, f"{locus}.listed", "surfaceListedInvalid")
+            if "seat" in surface_record and (
+                surface_record["seat"] not in SURFACE_SEATS or listed is not False
+            ):
+                return _gate(folder, f"{locus}.seat", "surfaceSeatInvalid")
+            shows_notes = surface_record.get("showsNotes")
+            if shows_notes is not None and not _string_list(shows_notes):
+                return _gate(folder, f"{locus}.showsNotes", "surfaceShowsNotesInvalid")
             companion_of = surface_record.get("companionOf")
             if companion_of is not None and not isinstance(companion_of, str):
                 return _gate(folder, f"{locus}.companionOf", "surfaceCompanionInvalid")
@@ -2591,7 +2630,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, locus, "railIdMissing")
             if not _string(rail_record.get("label")):
                 return _gate(folder, locus, "railLabelMissing")
-            if rail_record.get("placement") not in ("section", "takeover", "footer"):
+            if rail_record.get("placement") not in ("section", "takeover", "footer", "workspace"):
                 return _gate(folder, f"{locus}.placement", "railPlacementInvalid")
             default_collapsed = rail_record.get("defaultCollapsed")
             if default_collapsed is not None and not isinstance(default_collapsed, bool):
@@ -2625,7 +2664,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
             integration_id = integration_record.get("id")
-            if integration_id not in ("action-board", "nexus"):
+            if integration_id not in ("action-board", "nexus", "changes"):
                 return _gate(folder, f"{locus}.id", "projectIntegrationIdInvalid")
             if integration_id in seen_project_integration_ids:
                 return _gate(
@@ -2635,11 +2674,11 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     f'duplicate project integration id "{integration_id}"',
                 )
             seen_project_integration_ids.add(integration_id)
-            expected_contract = (
-                "lens.project-action-board"
-                if integration_id == "action-board"
-                else "lens.project-nexus"
-            )
+            expected_contract = {
+                "action-board": "lens.project-action-board",
+                "nexus": "lens.project-nexus",
+                "changes": "lens.project-changes",
+            }[integration_id]
             if integration_record.get("contract") != expected_contract:
                 return _gate(folder, f"{locus}.contract", "projectIntegrationContractInvalid")
             version = integration_record.get("version")
@@ -2995,6 +3034,11 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
     activation = raw.get("activation")
     if activation is not None and not _string_list(activation):
         return _gate(folder, "lens-plugin.json#activation", "activationArray")
+
+    if "uses" in raw:
+        uses = raw["uses"]
+        if not _string_list(uses) or any(name not in PROVIDED_LIBRARIES for name in uses):
+            return _gate(folder, "lens-plugin.json#uses", "usesInvalid")
 
     requires_list: list[str] = []
     if "requires" in raw:

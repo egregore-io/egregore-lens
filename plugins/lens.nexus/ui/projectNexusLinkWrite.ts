@@ -15,6 +15,7 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
  */
 export function gatewaySourceProblem(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.trim().length === 0) return "the address is empty";
+  if (raw === "bridge://local") return null;
   // Storage counts Unicode code points, not UTF-16 units.
   if (Array.from(raw).length > SOURCE_MAX) return `the address is longer than ${SOURCE_MAX} characters`;
   if (CONTROL.test(raw)) return "the address contains control characters";

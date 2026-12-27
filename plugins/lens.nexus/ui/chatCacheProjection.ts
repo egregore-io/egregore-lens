@@ -14,6 +14,7 @@
 
 import type { NexusConversationRow } from "./chatContract";
 import type { NexusObserveToolCall } from "./runtime";
+import { stepOutcome } from "./commentStep";
 import { orderConversationRows, sameRowOrder } from "./deliveryOrder";
 
 export const LOCAL_CHAT_CACHE_LIMIT = 50;
@@ -37,6 +38,7 @@ const SALIENT_TOOL_ARG_KEYS = [
 ] as const;
 
 const FAST_ARG_PREFIX_SCAN_LIMIT = 4096;
+const MAX_COMPACT_ARGS_CHARS = 6 * 1024;
 
 /** Collapse newlines/whitespace into one compact display line. */
 function collapseOneLine(raw: string, maxChars = LOCAL_CHAT_CACHE_MAX_TOOL_SUMMARY_CHARS): string {
@@ -112,16 +114,80 @@ export function extractOneLineToolSummary(
   return { key: null, text: name };
 }
 
+/** The lines of one string in raw JSON, still escaped. Reads on from the quote, once. */
+function escapedLines(raw: string, key: string): string[] | null {
+  const opening = new RegExp(`"${key}"\\s*:\\s*"`).exec(raw);
+  if (!opening) return null;
+  const lines: string[] = [];
+  let from = opening.index + opening[0].length;
+  for (let i = from; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '"') return [...lines, raw.slice(from, i)];
+    if (ch !== "\\") continue;
+    if (raw[i + 1] === "n") {
+      lines.push(raw.slice(from, i));
+      from = i + 2;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+const CHANGE_KEYS = [["old_string", "new_string"], ["old_text", "new_text"], ["oldText", "newText"]] as const;
+const PATCH_KEYS = ["patch", "diff", "input"] as const;
+const PATCHED_FILE = /^(?:\*\*\* (?:Add|Update|Delete) File: |\+\+\+ )/;
+
+/** How many lines a change added and took away, and which files a patch names: what one sees of it. */
+function changeForCache(args: string): string[] {
+  let added = 0;
+  let removed = 0;
+  let files: string[] = [];
+  for (const [was, is] of CHANGE_KEYS) {
+    const after = escapedLines(args, is);
+    if (!after) continue;
+    const before = escapedLines(args, was) ?? [];
+    if (before.length === 1 && !before[0]) before.pop();
+    if (after.length === 1 && !after[0]) after.pop();
+    let start = 0;
+    while (start < before.length && start < after.length && before[start] === after[start]) start += 1;
+    let end = 0;
+    while (end < before.length - start && end < after.length - start && before.at(-1 - end) === after.at(-1 - end)) end += 1;
+    [added, removed] = [after.length - start - end, before.length - start - end];
+    break;
+  }
+  if (!added && !removed) {
+    for (const key of PATCH_KEYS) {
+      const lines = escapedLines(args, key);
+      if (!lines?.some((line) => PATCHED_FILE.test(line))) continue;
+      files = lines.filter((line) => PATCHED_FILE.test(line)).slice(0, 20).map((line) => line.slice(0, LOCAL_CHAT_CACHE_MAX_TOOL_SUMMARY_CHARS));
+      added = lines.filter((line) => /^\+(?!\+\+ )/.test(line)).length;
+      removed = lines.filter((line) => /^-(?!-- )/.test(line)).length;
+      break;
+    }
+  }
+  return [
+    ...(added || removed ? [`"lines_added":${added}`, `"lines_removed":${removed}`] : []),
+    ...(files.length ? [`"patch":"${files.join("\\n")}"`] : []),
+  ];
+}
+
 /** Project a tool call down to paint-only fields (never full args or results). */
 export function projectToolForLocalCache(tool: NexusObserveToolCall): NexusObserveToolCall {
   const id = String(tool.id ?? "");
   const name = String(tool.name ?? "");
   const status = String(tool.status ?? "");
+  // What was proven stays proven when its result is gone.
+  const accepted = stepOutcome(tool) === "sent" ? { accepted: true } : {};
+  // What was projected already says all it can. Read again, its summary would pass for a command.
+  if (tool.detailsOmitted && tool.args && tool.args.length <= MAX_COMPACT_ARGS_CHARS) {
+    return { id, name, status, args: tool.args, result: "", ...(tool.summary ? { summary: collapseOneLine(tool.summary) } : {}), detailsOmitted: true, ...accepted };
+  }
   const { key, text } = extractOneLineToolSummary(tool);
-  const compactArgs =
-    key && text
-      ? `{"${escapeJsonString(key)}":"${escapeJsonString(text)}"}`
-      : "";
+  const parts = [
+    ...(key && text ? [`"${escapeJsonString(key)}":"${escapeJsonString(text)}"`] : []),
+    ...(typeof tool.args === "string" && !tool.summary ? changeForCache(tool.args) : []),
+  ];
+  const compactArgs = parts.length ? `{${parts.join(",")}}` : "";
   return {
     id,
     name,
@@ -130,6 +196,7 @@ export function projectToolForLocalCache(tool: NexusObserveToolCall): NexusObser
     result: "",
     ...(text ? { summary: text } : {}),
     detailsOmitted: true,
+    ...accepted,
   };
 }
 
@@ -199,6 +266,13 @@ function sameCachedRow(a: NexusConversationRow, b: NexusConversationRow): boolea
     (a.clientMessageId ?? null) !== (b.clientMessageId ?? null) ||
     (a.rowSource ?? null) !== (b.rowSource ?? null) ||
     (a.channel ?? null) !== (b.channel ?? null) ||
+    Boolean(a.recordedTurnEnded) !== Boolean(b.recordedTurnEnded) ||
+    (a.deliveryStatus ?? null) !== (b.deliveryStatus ?? null) ||
+    (a.deliveryReason ?? null) !== (b.deliveryReason ?? null) ||
+    (a.outgoingStatus ?? null) !== (b.outgoingStatus ?? null) ||
+    (a.outgoingReason ?? null) !== (b.outgoingReason ?? null) ||
+    (a.outgoingRecipient ?? null) !== (b.outgoingRecipient ?? null) ||
+    Boolean(a.systemLine) !== Boolean(b.systemLine) ||
     !sameRowOrder(a.order, b.order) ||
     !sameRowOrder(a.pactOrder, b.pactOrder)
   ) {
@@ -213,7 +287,8 @@ function sameCachedRow(a: NexusConversationRow, b: NexusConversationRow): boolea
       a.tool.args !== b.tool.args ||
       a.tool.result !== b.tool.result ||
       (a.tool.summary ?? null) !== (b.tool.summary ?? null) ||
-      Boolean(a.tool.detailsOmitted) !== Boolean(b.tool.detailsOmitted)
+      Boolean(a.tool.detailsOmitted) !== Boolean(b.tool.detailsOmitted) ||
+      Boolean(a.tool.accepted) !== Boolean(b.tool.accepted)
     ) {
       return false;
     }
@@ -342,6 +417,8 @@ export function sanitizeRowForLocalCache(row: NexusConversationRow): NexusConver
       : {}),
     ...(row.slashCommand ? { slashCommand: row.slashCommand } : {}),
     ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
+    // Where a turn ended: without it an answer could be drawn as words on the way.
+    ...(row.recordedTurnEnded || row.liveTurnEnded ? { recordedTurnEnded: true } : {}),
   };
 }
 

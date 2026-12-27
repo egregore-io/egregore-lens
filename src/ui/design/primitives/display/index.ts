@@ -6,3 +6,6 @@ export { Identicon, identiconMark, identiconSeed, type IdenticonMark } from "./I
 export { StatusRingGlyph } from "./StatusRing";
 
 export { ProjectMark } from "./ProjectMark";
+export { EngravedFigure } from "./EngravedFigure";
+export { LineFigure, type LineSheet } from "./LineFigure";
+export { Ribbon, type RibbonPart, type RibbonPlan } from "./Ribbon";

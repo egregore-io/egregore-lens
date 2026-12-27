@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const { mobile, mockSendMessage, mockSurfaceUserActionError } = vi.hoisted(() => {
@@ -43,7 +43,7 @@ vi.mock("@/stores/userActions", () => ({
   surfaceUserActionError: mockSurfaceUserActionError,
 }));
 
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInBar as ComposerInput, describeDesigns } from "@/testing/composerDesigns";
 import { ComposerDraft } from "./ComposerDraft";
 import { ChatContractProvider } from "../chatContractContext";
 import { MobileDisconnect } from "@/lib/mobileDisconnect";
@@ -76,7 +76,7 @@ const sendButton = () => document.querySelector<HTMLButtonElement>("button.lens-
 
 const queuedTexts = (draft: ComposerDraft) => draft.getSnapshot().queued.map(item => item.text);
 
-describe("A send made while the phone reconnects goes out exactly once", () => {
+describeDesigns("A send made while the phone reconnects goes out exactly once", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     document.documentElement.dataset.lensMobile = "true";

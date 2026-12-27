@@ -1,14 +1,6 @@
 import { ModalDialog, type ModalDialogProps } from "./ModalDialog";
-import "./dialogFrame.css";
 
-export type DialogFrameProps = ModalDialogProps & {
-  placement?: "center" | "sheet";
-};
+export type DialogFrameProps = ModalDialogProps;
 
-/** The themed shell for overlay content; placement and feature-specific content share the same chrome. */
-export function DialogFrame({
-  placement = "center",
-  ...props
-}: DialogFrameProps) {
-  return <ModalDialog {...props} placement={placement} />;
-}
+/** The same frame as ModalDialog, under the name the project pages use. */
+export const DialogFrame = ModalDialog;

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 import { ComposerInput } from "./ComposerInput";
+import { describeDesigns } from "@/testing/composerDesigns";
 import {
   STOP_CONFIRMATION_TIMEOUT_MS,
   STOPPED_CONFIRMATION_LINGER_MS,
@@ -14,7 +15,7 @@ import type { ChatContract } from "@/ui/workbench/contracts";
 function makeContract(overrides: {
   inFlight: boolean;
   backgroundWorkActive?: boolean;
-  stop?: () => Promise<void | { alreadyIdle?: boolean }> | void;
+  stop?: ChatContract["core"]["composer"]["stop"];
 }): ChatContract {
   return buildChatContract({
     core: {
@@ -59,7 +60,8 @@ function makeContract(overrides: {
   });
 }
 
-describe("Stop optimistic feedback, confirmation, retry, and background work", () => {
+describeDesigns("Stop optimistic feedback, confirmation, retry, and background work", (design) => {
+  const framed = design === "framed";
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -86,7 +88,7 @@ describe("Stop optimistic feedback, confirmation, retry, and background work", (
       </ChatContractProvider>,
     );
 
-    expect(screen.getByTestId("auxbar-working-strip").textContent).toContain("Working for");
+    expect(screen.getByTestId("auxbar-working-strip").textContent).toContain(framed ? "Working, 0 s" : "Working for");
 
     // Click Stop: immediately flips to optimistic "Stopping…" even before RPC resolves.
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
@@ -141,6 +143,27 @@ describe("Stop optimistic feedback, confirmation, retry, and background work", (
     expect(screen.getByTestId("auxbar-working-strip").textContent).toContain("Stopped");
   });
 
+  it("takes a confirmed stop as a stop although the work goes on, and counts what follows anew", async () => {
+    const stop = vi.fn(async () => ({ stopped: true }));
+    const view = (inFlight: boolean, backgroundWorkActive = false) => (
+      <ChatContractProvider contract={makeContract({ inFlight, stop, backgroundWorkActive })}>
+        <AuxiliaryChatBar showWorkingState><ComposerInput placeholder="Message" /></AuxiliaryChatBar>
+      </ChatContractProvider>
+    );
+    const { rerender } = render(view(true));
+    const strip = () => screen.getByTestId("auxbar-working-strip").textContent;
+    act(() => { vi.advanceTimersByTime(50_000); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop" })); });
+    expect(strip()).toContain("Stopped");
+    // The next turn has begun so soon that no moment without work was seen.
+    rerender(view(true));
+    act(() => { vi.advanceTimersByTime(STOPPED_CONFIRMATION_LINGER_MS); });
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(strip()).toMatch(/Working,? (for )?1 ?s/);
+    act(() => { vi.advanceTimersByTime(STOP_CONFIRMATION_TIMEOUT_MS + 10); });
+    expect(strip()).not.toMatch(/did not stop|Didn't stop/);
+  });
+
   it("shows Didn't stop + Retry when Nexus does not confirm within timeout, and Retry succeeds", async () => {
     const stop = vi.fn(async () => undefined);
 
@@ -161,9 +184,9 @@ describe("Stop optimistic feedback, confirmation, retry, and background work", (
     await act(async () => {
       vi.advanceTimersByTime(STOP_CONFIRMATION_TIMEOUT_MS + 10);
     });
-    expect(screen.getByTestId("auxbar-working-strip").textContent).toContain("Didn't stop");
+    expect(screen.getByTestId("auxbar-working-strip").textContent).toContain(framed ? "It did not stop" : "Didn't stop");
     const retry = screen.getByTestId("auxbar-stop-retry");
-    expect(retry.textContent).toContain("Retry");
+    expect(retry.textContent).toContain(framed ? "Try again" : "Retry");
 
     // Clicking Retry re-issues Stop and flips back to Stopping…, then Stopped when idle arrives.
     await act(async () => {
@@ -208,7 +231,7 @@ describe("Stop optimistic feedback, confirmation, retry, and background work", (
       </ChatContractProvider>,
     );
     expect(screen.getByTestId("auxbar-working-strip").textContent).toContain(
-      "Stopped · Working in background",
+      framed ? "Stopped, working in background" : "Stopped · Working in background",
     );
 
     await act(async () => {

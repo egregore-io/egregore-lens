@@ -1,5 +1,6 @@
 import { lazy } from "react";
-export { useEmbeddedSurface } from "@/plugin/registerManifestPlugins";
+export { readSeatedSurfaces, useSeatedSurfaces, type SeatedSurface } from "@/plugin/registerManifestPlugins";
+export { opensWrittenTarget, openWrittenTarget } from "@/ui/features/references/chips/openWrittenTarget";
 import { phoneStorage, subscribePhoneCacheReset } from "@/lib/phoneCache";
 import "@/stores/extensions/extensionPaneContributions";
 export {
@@ -192,7 +193,9 @@ export {
 export { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 export { registerAgentHealthSource, useAgentHealthAlerts, useWaitingAgentRequests } from "@/stores/attention";
 import "@/ui/features/attention/waitingAgentRequests.css";
-export { AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentGroup } from "@/ui/features/attention";
+export {
+  AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentAnswer, WaitingAgentGroup, waitingRequestLabel,
+} from "@/ui/features/attention";
 export { useDraftRecovery, forgetDraft } from "@/ui/features/chat/composer/draftRecovery";
 export {
   useHeldControlPressGuard,
@@ -208,19 +211,25 @@ export type { AskUserSet } from "@/ui/features/chat/askUser/askUserModel";
 export { InteractiveElementCard } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 export type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 export { ChatRowRevealContext, type ChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
-export { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
+export { AuthoredMarkdown, loadAuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in
 // the in-app browser), for a renderer that handles some links itself.
 export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
 // analytics usage blocks shown on the ticket and Project Statistics.
-export { TicketAnalyticsLink } from "@/ui/features/analytics/TicketAnalyticsLink";
+export { TicketAnalyticsLink, useTicketAnalytics } from "@/ui/features/analytics/TicketAnalyticsLink";
 export { ProjectModelUsage } from "@/ui/features/analytics/ProjectModelUsage";
 // the Work view (usage by ticket, role, episode, review round) is Projects analytics.
 export { ProjectWorkUsage } from "@/ui/features/analytics/ProjectWorkUsage";
 // A local path parsed the way MarkdownPathLink parses it, and opened in a Files tab: for a
 // surface that draws its own row for a file (a ticket's Documents) instead of the file chip.
 export { parseLocalFileLink } from "@/ui/features/chat/rendering/localFileLink";
+export { formatHarnessLabel } from "@/ui/features/references/chips/HarnessIcon";
+export { AttachmentTray } from "@/ui/features/chat/attachments/AttachmentTray";
+export { revokeAttachmentPreview, SUPPORTED_ATTACHMENT_TOOLTIP, useImageAttachment } from "@/ui/features/chat/attachments/useImageAttachment";
+export { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
+export { PeekMessageBody } from "@/ui/features/references/chips/PeekMessageBody";
+export { peekPreviewSnippet } from "@/ui/features/references/chips/peekMessageContent";
 export { openFileInApp } from "@/ui/features/references/chips/kindChips";
 export async function goToSource(
   ...args: Parameters<typeof import("@/ui/features/references/chips/referenceSource").goToSource>
@@ -286,6 +295,7 @@ export {
   TaskDiscussionMark,
   TaskDiscussionSummaries,
   useDecisionNoteSender,
+  useSubjectNoteSender,
   useDecisionOutcomeSender,
   useTaskDiscussionSummaryMap,
   useTaskDiscussionUnread,
@@ -294,6 +304,10 @@ export {
   resolveCommentRecipients,
   allTargetsOf,
   CommentRecipientPicker,
+  DiscussionBox,
+  DiscussionEntries,
+  saveComment,
+  useDiscussionDraft,
   useCommentMentions,
   mentionTargetsOf,
   FileChangeLog,
@@ -311,7 +325,10 @@ export {
   sourceLines,
   threadInBlock,
   useCommentVoice,
+  CommentMic,
   useRuntimeCommentsPort,
+  CommentPanelStateProvider,
+  SubjectThread,
   type CommentMentionControl,
   type CommentRange,
   type CommentSubjectInput,
@@ -327,6 +344,17 @@ export {
 // from the project's linked agents and their provider (C35). Not a plugin grant.
 export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 export { useDocumentNoteMentions } from "@/stores/extensions/documentNoteMentions";
+export {
+  MentionButton,
+  MentionDisplay,
+  MentionField,
+  MentionsContext,
+  useMentionsControl,
+  type MentionFieldHandle,
+  type MentionFieldProps,
+  type MentionKindProvider,
+  type StoredMention,
+} from "@/ui/features/mentions";
 export { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
 export { ReplyField as DocumentNoteField } from "@/ui/features/chat/quotes/ReplyField";
 export { useProjectLinkedTargets } from "@/stores/extensions/projectLinkedTargets";
@@ -361,6 +389,7 @@ export {
 } from "@/lib/ticketOwnerDisplay";
 export { useTicketOwnerDisplay } from "@/lib/ticketOwnerNamesCache";
 export {
+  MAX_TICKET_CLOSE_NOTE_CHARS,
   isTicketClosed,
   useTicketCloseAction,
   type TicketCloseOutcome,
@@ -375,6 +404,48 @@ export {
   TicketCloseNoticeBanner,
   TicketClosePanel,
 } from "@/ui/features/tickets/TicketCloseControls";
+export {
+  applyOptimisticDecision,
+  applyOptimisticTicket,
+  beginTicketWrite,
+  clearBoardEntityStore,
+  diffTicketPatch,
+  ensureBoardEntityListener,
+  ensureDecision,
+  ensureProjectSurfaceLinks,
+  ensureTicket,
+  entityDoorFromRuntime,
+  getConfirmedTicketByIdOrRef,
+  getDecisionByIdOrRef,
+  getProjectLinksVersion,
+  getTicketByIdOrRef,
+  hasBoardEntityDoorProvider,
+  hasHydratedProjectSurfaceLinks,
+  hasOptimisticTickets,
+  isDecisionKnownMissing,
+  isDecisionStale,
+  isTicketKnownMissing,
+  isTicketStale,
+  mergeDecisionEntity,
+  mergeTicketEntity,
+  reconcileFullBoardTickets,
+  registerBoardEntityDoorProvider,
+  removeDecisionEntity,
+  removeTicketEntity,
+  subscribeDecisionEntity,
+  subscribeProjectLinks,
+  subscribeTicketEntity,
+  syncBoardEntityVisit,
+  upsertDecisionEntities,
+  upsertDecisionEntity,
+  upsertTicketEntities,
+  upsertTicketEntity,
+  useBoardDecisionEntity,
+  useBoardTicketEntity,
+  type BoardEntityDoor,
+  type EntityReadResult,
+  type OptimisticHandle,
+} from "@/stores/entities/boardEntityStore";
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
 export {
@@ -456,6 +527,8 @@ export { CoverageDoor as ProjectCoverageDoor } from "./project-wiki/CoverageDoor
 export const CodeMirrorViewer = lazy(
   () => import("@/ui/features/editor/CodeMirrorViewer"),
 );
+
+export { readWholeTicket, useWholeTicket } from "@/stores/extensions/wholeTicket";
 
 const EXTENSION_STORAGE_PREFIX = "lens:extension";
 
@@ -788,6 +861,8 @@ export {
   getCachedProjectStatusDigest,
   readProjectActivityCached,
   readProjectDetailCached,
+  followedProjectDetail,
+  followProjectDetail,
   readProjectManagerCached,
   readProjectsListCached,
   readProjectStatusDigestCached,
@@ -810,3 +885,8 @@ export type {
   NeedsYouResolveInput,
   NeedsYouResolveResult,
 } from "@/runtime/types/projects";
+// The one notice lane, for an outcome that outlives the view it began in.
+export { toast } from "@/stores/toasts";
+export { useWorkspaceSectionCount } from "@/plugin/workspaceSectionDoor";
+export { projectsDashboardViewRef } from "./projects-dashboard/projectsDashboardNavigation";
+export { ProjectThemeScope, useProjectTheme } from "./projects-dashboard/ProjectThemeScope";

@@ -93,11 +93,19 @@ function broadcastAutoApproveChanged(scope: AutoApproveScope, state: State): voi
 
 /** The per-session auto-approve setting (agent_auto_approve_get/_set), kept in
  * step with every other view of the same scope. */
-export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope) {
-  const { gatewayUrl, agentId, sessionId, node } = scope;
-  const cachedEntryInitial = node
-    ? null
-    : (getAutoApproveWarmCache(ctx).get(autoApproveScopeKey(scope)) ?? null);
+export function useAgentAutoApprove(
+  ctx: PluginContext | null | undefined,
+  scope: AutoApproveScope | null | undefined,
+) {
+  const gatewayUrl = scope?.gatewayUrl ?? "";
+  const agentId = scope?.agentId ?? "";
+  const sessionId = scope?.sessionId ?? "";
+  const node = scope?.node;
+  const enabled = Boolean(scope && ctx?.backend);
+  const cachedEntryInitial =
+    !enabled || node || !scope || !ctx
+      ? null
+      : (getAutoApproveWarmCache(ctx).get(autoApproveScopeKey(scope)) ?? null);
   const cachedInitial: State | null = cachedEntryInitial
     ? { enabled: cachedEntryInitial.enabled, revision: cachedEntryInitial.revision }
     : null;
@@ -108,6 +116,13 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
   const revisionSeen = useRef(cachedInitial ? cachedInitial.revision : -1);
 
   useEffect(() => {
+    if (!enabled || !ctx) {
+      setSetting(null);
+      setBusy(false);
+      setIssue(null);
+      return;
+    }
+    const activeCtx = ctx;
     const currentScope: AutoApproveScope = {
       gatewayUrl,
       agentId,
@@ -116,7 +131,7 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
     };
     const cachedEntry = node
       ? null
-      : (getAutoApproveCache(ctx).get(autoApproveScopeKey(currentScope)) ?? null);
+      : (getAutoApproveCache(activeCtx).get(autoApproveScopeKey(currentScope)) ?? null);
     const cached: State | null = cachedEntry
       ? { enabled: cachedEntry.enabled, revision: cachedEntry.revision }
       : null;
@@ -133,7 +148,7 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
     }
     function refresh() {
       const load = ++operation.current;
-      void ctx.backend.invoke<State>("agent_auto_approve_get", currentScope, { read: true }).then(state => {
+      void activeCtx.backend.invoke<State>("agent_auto_approve_get", currentScope, { read: true }).then(state => {
         if (operation.current !== load) return;
         if (!state || typeof state.enabled !== "boolean" || !Number.isSafeInteger(state.revision)
             || state.revision < revisionSeen.current) {
@@ -141,24 +156,24 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
           return;
         }
         revisionSeen.current = state.revision;
-        setCachedAutoApprove(ctx, currentScope, state);
+        setCachedAutoApprove(activeCtx, currentScope, state);
         setSetting(state);
       }, (error: unknown) => {
         if (operation.current === load) setIssue(issueFrom(error, "read"));
       });
     }
-    const off = ctx.events?.on<{ kind?: string; revision?: number }>("hook-requests", (event) => {
+    const off = activeCtx.events?.on<{ kind?: string; revision?: number }>("hook-requests", (event) => {
       const revision = event?.revision;
       if (event?.kind !== "auto-approve-reset" || typeof revision !== "number" ||
           !Number.isSafeInteger(revision) || revision <= revisionSeen.current) return;
-      getAutoApproveCache(ctx).delete(autoApproveScopeKey(currentScope));
+      getAutoApproveCache(activeCtx).delete(autoApproveScopeKey(currentScope));
       revisionSeen.current = revision;
       setBusy(false);
       setIssue(null);
       setSetting(null);
       refresh();
     });
-    const offInvalidated = subscribeAutoApproveInvalidation(ctx, () => {
+    const offInvalidated = subscribeAutoApproveInvalidation(activeCtx, () => {
       refresh();
     });
     const onChanged = (event: Event) => {
@@ -171,7 +186,7 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
       setIssue(null);
       revisionSeen.current = detail.revision;
       const next = { enabled: detail.enabled === true, revision: detail.revision };
-      setCachedAutoApprove(ctx, currentScope, next);
+      setCachedAutoApprove(activeCtx, currentScope, next);
       setSetting(next);
     };
     if (typeof window !== "undefined") {
@@ -188,16 +203,16 @@ export function useAgentAutoApprove(ctx: PluginContext, scope: AutoApproveScope)
         window.removeEventListener(AUTO_APPROVE_CHANGED_EVENT, onChanged);
       }
     };
-  }, [ctx, gatewayUrl, agentId, sessionId, node]);
+  }, [ctx, enabled, gatewayUrl, agentId, sessionId, node]);
 
-  const set = (enabled: boolean) => {
-    if (!setting) return;
+  const set = (nextEnabled: boolean) => {
+    if (!setting || !enabled || !ctx) return;
     const write = ++operation.current;
     setBusy(true);
     setIssue(null);
     void ctx.backend.invoke<State>("agent_auto_approve_set", {
       gatewayUrl, agentId, sessionId, node,
-      enabled, revision: setting.revision,
+      enabled: nextEnabled, revision: setting.revision,
     }).then((state) => {
       if (operation.current === write) {
         revisionSeen.current = state.revision;

@@ -330,3 +330,163 @@ def test_lookup_attaches_latest_update_and_count(store) -> None:
     assert found.task.latestUpdate.author == "validator"
     assert found.task.latestUpdate.body == "Started implementing T-510 pop-out card"
     assert found.task.latestUpdate.auto is False
+
+
+def test_shared_ticket_delete_undo_and_delete_again(store):
+    from lens.domains.board.deleted_tickets import enable_shared_discussions
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    task = _task("Keep this", item_id="wiki-key")
+    svc = BoardService()
+
+    def remove():
+        return _run(svc.item_delete(_AnyArgs(id=task.id, requireUndo=True), _FakeHandle()))
+
+    def undo(key):
+        return _run(svc.item_undo_delete(_AnyArgs(id=task.id, deletion=key), _FakeHandle()))
+
+    with pytest.raises(RuntimeError, match="unavailable"):
+        remove()
+    assert _tasks()[task.id].ref == task.ref
+    with _db(store) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        enable_shared_discussions(conn)
+    assert undo("unknown")["code"] == "NOT_FOUND"
+    first = remove()["deletion"]
+    assert task.id not in _tasks()
+    with pytest.raises(sqlite3.IntegrityError, match="reserved"):
+        _task("Replacement", item_id=task.id)
+    with _db(store) as conn, pytest.raises(sqlite3.IntegrityError, match="reserved"):
+        conn.execute("INSERT INTO board_items(id,type,title,created_at,updated_at) VALUES(?, 'ticket','Other',1,1)", (task.id,))
+    assert undo(first)["restored"]
+    assert undo(first)["restored"]
+    assert _tasks()[task.id].ref == task.ref
+    assert _tasks()[task.id].title == "Keep this"
+    second = remove()["deletion"]
+    assert second != first
+    assert undo(first)["code"] == "DELETED_AGAIN"
+    assert task.id not in _tasks()
+    assert undo(second)["restored"]
+    assert undo(first)["code"] == "CHANGED"
+
+
+def test_shared_board_only_delete_reserves_identity_until_undo(store):
+    from lens.domains.board import store as board_store
+    from lens.domains.board.deleted_tickets import enable_shared_discussions
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    item_id = "board-only"
+    board_store.create_item(title="Only on the Board", item_id=item_id)
+    with _db(store) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        enable_shared_discussions(conn)
+    svc = BoardService()
+    saved = _run(svc.item_delete(_AnyArgs(id=item_id, requireUndo=True), _FakeHandle()))
+    with pytest.raises(sqlite3.IntegrityError, match="reserved"):
+        board_store.create_item(title="Different ticket", item_id=item_id)
+    with pytest.raises(sqlite3.IntegrityError, match="reserved"):
+        _task("Legacy replacement", item_id=item_id)
+    assert _run(svc.item_undo_delete(_AnyArgs(id=item_id, deletion=saved["deletion"]), _FakeHandle()))["restored"]
+    assert board_store.get_item(item_id)["title"] == "Only on the Board"
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_undo_with_a_related_ticket_still_deleted(store, first):
+    from lens.domains.board.deleted_tickets import enable_shared_discussions
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    a, b = _task("A", item_id="a-key"), _task("B", item_id="b-key")
+    with _db(store) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        enable_shared_discussions(conn)
+        conn.execute("INSERT INTO action_item_links(id,source_item_id,target_item_id,kind,created_at) "
+                     "VALUES('l1',?,?,'relates_to',1)", (a.id, b.id))
+        conn.execute("INSERT INTO board_links(id,from_id,to_type,to_ref,kind,created_at,updated_at) "
+                     "VALUES('l2',?,'item',?,'supersedes',1,1)", (b.id, a.id))
+    svc = BoardService()
+    deleted = [_run(svc.item_delete(_AnyArgs(id=t.id, requireUndo=True), _FakeHandle())) for t in (a, b)]
+    for index in (first, 1-first):
+        result = _run(svc.item_undo_delete(_AnyArgs(**deleted[index]), _FakeHandle()))
+        assert result["restored"] and result["skippedLinks"] == []
+        with _db(store) as conn:
+            expected = int(index != first)
+            assert conn.execute("SELECT COUNT(*) FROM action_item_links WHERE id='l1'").fetchone()[0] == expected
+            assert conn.execute("SELECT COUNT(*) FROM board_links WHERE id='l2' AND state='active'").fetchone()[0] == expected
+
+
+def test_shared_undo_requires_parent_first(store):
+    from lens.domains.board.deleted_tickets import enable_shared_discussions
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    parent = _task("Parent")
+    child = _task("Child", parent_id=parent.id)
+    with _db(store) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        enable_shared_discussions(conn)
+    svc = BoardService()
+    def remove(item):
+        return _AnyArgs(**_run(svc.item_delete(_AnyArgs(id=item.id, requireUndo=True), _FakeHandle())))
+    sub, story = remove(child), remove(parent)
+    refused = _run(svc.item_undo_delete(sub, _FakeHandle()))
+    assert refused["code"] == "CHANGED" and refused["parentRef"] == parent.ref
+    assert _run(svc.item_undo_delete(story, _FakeHandle()))["restored"]
+    assert _run(svc.item_undo_delete(sub, _FakeHandle()))["restored"]
+
+
+@pytest.mark.parametrize("fault", ["missing", "changed", "collision"])
+def test_undo_skips_lost_links_and_replays_the_same_receipt(store, fault):
+    from lens.domains.board.deleted_tickets import enable_shared_discussions
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    a, b, c = _task("A"), _task("B"), _task("C")
+    with _db(store) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        enable_shared_discussions(conn)
+        conn.execute("INSERT INTO action_item_links(id,source_item_id,target_item_id,kind,created_at) "
+                     "VALUES('legacy',?,?,'relates_to',1),('keep',?,?,'blocks',1)", (a.id, b.id, a.id, c.id))
+        conn.execute("INSERT INTO board_links(id,from_id,to_type,to_ref,kind,created_at,updated_at) "
+                     "VALUES('edge',?,'item',?,'supersedes',1,1)", (b.id, a.id))
+    svc = BoardService()
+    request = _AnyArgs(**_run(svc.item_delete(_AnyArgs(id=a.id, requireUndo=True), _FakeHandle())))
+    with _db(store) as conn:
+        if fault == "missing":
+            conn.execute("DELETE FROM action_items WHERE id=?", (b.id,))
+            conn.execute("DELETE FROM board_items WHERE id=?", (b.id,))
+            conn.execute("DELETE FROM board_aliases WHERE item_id=?", (b.id,))
+            conn.execute("DELETE FROM board_links WHERE id='edge'")
+        elif fault == "changed":
+            conn.execute("UPDATE board_links SET revision=revision+1 WHERE id='edge'")
+        else:
+            conn.execute("INSERT INTO action_item_links(id,source_item_id,target_item_id,kind,created_at) "
+                         "VALUES('legacy',?,?,'blocks',2)", (b.id, c.id))
+            conn.execute("INSERT INTO board_links(id,from_id,to_type,to_ref,kind,created_at,updated_at) "
+                         "VALUES('newer',?,'item',?,'supersedes',2,2)", (b.id, a.id))
+    result = _run(svc.item_undo_delete(request, _FakeHandle()))
+    assert result["restored"] and result["skippedLinks"] == [b.ref]
+    with _db(store) as conn:
+        assert conn.execute("SELECT target_item_id FROM action_item_links WHERE id='keep'").fetchone() == (c.id,)
+        assert not conn.execute("SELECT 1 FROM board_links WHERE id='edge' AND state='active'").fetchone()
+        if fault == "collision":
+            assert conn.execute("SELECT target_item_id FROM action_item_links WHERE id='legacy'").fetchone() == (c.id,)
+        if fault == "missing":
+            assert not conn.execute("SELECT 1 FROM action_item_links WHERE id='legacy'").fetchone()
+    _update(a.id, {"title": "After Undo"})
+    assert _run(svc.item_undo_delete(request, _FakeHandle())) == result
+    assert _tasks()[a.id].title == "After Undo"
+
+
+def test_shared_undo_still_requires_the_original_track(store):
+    from lens.domains.board.deleted_tickets import enable_shared_discussions
+    from lens.domains.board.service import BoardService, _AnyArgs
+
+    project = _project()
+    track = _track(project.id)
+    task = _task("Tracked", egregoreProjectId=project.id, trackId=track.id)
+    with _db(store) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        enable_shared_discussions(conn)
+    svc = BoardService()
+    request = _AnyArgs(**_run(svc.item_delete(_AnyArgs(id=task.id, requireUndo=True), _FakeHandle())))
+    _delete_track(track.id)
+    assert _run(svc.item_undo_delete(request, _FakeHandle()))["code"] == "CHANGED"
+    assert task.id not in _tasks()

@@ -154,85 +154,12 @@
     }
   }
 
-  .lens-composer-attachments {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--lens-space-1);
-    padding: var(--lens-space-1) calc(var(--lens-space-1) * 1.5);
-  }
-
-  .lens-composer-attachment-error {
-    padding: 0 calc(var(--lens-space-1) * 1.5);
-    color: var(--lens-color-danger, #d65f5f);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-  }
-
   .lens-composer-voice-preview {
     padding: 0 calc(var(--lens-space-1) * 1.5);
     color: var(--lens-text-muted);
     font-size: var(--lens-text-xs);
     line-height: 1.35;
     overflow-wrap: anywhere;
-  }
-
-  .lens-composer-file-input {
-    display: none;
-  }
-
-  /* Wire dcComposer: attachments are tokens — they ride the attach lane
-     (ink + soft wash), not grey chrome. */
-  .lens-composer-attachment-chip {
-    display: inline-flex;
-    max-width: min(280px, 100%);
-    height: var(--lens-space-7);
-    align-items: center;
-    gap: var(--lens-space-1);
-    border: var(--lens-border-width) solid
-      color-mix(in srgb, var(--lens-acc-attach) 30%, transparent);
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    background: var(--lens-acc-attach-bg);
-    padding: 2px var(--lens-space-1);
-    color: var(--lens-acc-attach);
-    font-size: var(--lens-text-xs);
-  }
-
-  .lens-composer-attachment-thumb {
-    width: var(--lens-space-5);
-    height: var(--lens-space-5);
-    flex: 0 0 auto;
-    border-radius: calc(var(--lens-radius-md) - 4px);
-    object-fit: cover;
-  }
-
-  .lens-composer-attachment-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-composer-attachment-meta {
-    flex: 0 0 auto;
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-    white-space: nowrap;
-  }
-
-  .lens-composer-attachment-remove {
-    display: inline-flex;
-    width: var(--lens-space-5);
-    height: var(--lens-space-5);
-    flex: 0 0 auto;
-    align-items: center;
-    justify-content: center;
-    border-radius: calc(var(--lens-radius-md) - 4px);
-    color: var(--lens-text-muted);
-  }
-
-  .lens-composer-attachment-remove:hover {
-    background: var(--lens-bg-secondary);
-    color: var(--lens-text-primary);
   }
 
   .lens-composer-send-slot {
@@ -828,6 +755,13 @@
     color: var(--lens-text-secondary);
   }
 
+  .lens-composer-model-note > button {
+    flex: none;
+    color: var(--lens-text-primary);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
   .lens-composer-model-note-icon {
     flex: none;
     width: 0.75rem;
@@ -898,6 +832,10 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .lens-aux-notice-strip[data-wraps] .lens-aux-notice-strip-label {
+    white-space: normal;
   }
 
   .lens-aux-notice-strip-detail {
@@ -1095,6 +1033,15 @@
 
   .lens-composer-usage-buckets {
     gap: calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-composer-usage-login {
+    overflow-wrap: anywhere;
+  }
+
+  .lens-composer-usage-warning {
+    color: var(--lens-warning);
+    font-size: var(--lens-text-tiny);
   }
 
   .lens-composer-usage-note {
@@ -1893,7 +1840,7 @@
   }
 
   .lens-composer-auxbar-chip-choice[aria-checked="true"] {
-    background: var(--lens-bg-active);
+    background: var(--lens-surface-current, var(--lens-bg-active));
     border-color: var(--lens-border-default);
   }
 
@@ -1966,7 +1913,7 @@
   }
 
   .lens-composer-auxbar-field-chips[data-layout="segments"] .lens-composer-auxbar-chip-choice[aria-checked="true"] {
-    background: var(--lens-bg-active);
+    background: var(--lens-surface-current, var(--lens-bg-active));
     color: var(--lens-text-primary);
   }
 

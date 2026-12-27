@@ -144,6 +144,16 @@ def terminal_endpoint_manifest_dir() -> Path:
     return nexus_home() / "terminal-endpoints"
 
 
+def local_agent_terminals_supported() -> bool:
+    """Whether Lens can open the terminal of an agent on this computer.
+
+    It speaks to the daemon over a Unix socket, or hosts the agent's own
+    program in a pty; Windows has neither here. The terminal of an agent on a
+    linked computer comes over the Gateway and does not ask this.
+    """
+    return os.name == "posix"
+
+
 @dataclass(frozen=True)
 class TerminalEndpoint:
     session_id: str
@@ -419,14 +429,17 @@ class SubprocessTerminalAttach(_DeferredReader):
         rows: int | None = None,
     ) -> "SubprocessTerminalAttach":
         self = cls(attach_id, emit)
-        if os.name != "posix":
-            raise RuntimeError("This Nexus terminal requires a POSIX pseudo-terminal.")
+        if not local_agent_terminals_supported():
+            raise RuntimeError("This terminal is unavailable on this computer.")
         has_size = cols is not None and rows is not None
         if has_size and (not (0 < cols <= 65535) or not (0 < rows <= 65535)):
             raise ValueError(f"invalid terminal size: {cols}x{rows}")
-        import fcntl
-        import pty
-        import termios
+        try:
+            import fcntl
+            import pty
+            import termios
+        except ImportError:
+            raise RuntimeError("This terminal is unavailable on this computer.") from None
 
         pid, fd = pty.fork()
         if pid == 0:  # child

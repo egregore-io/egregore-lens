@@ -15,7 +15,7 @@
   color: var(--lens-text-primary);
   background: var(--lens-bg-hover);
 }
-.lens-peek-discuss svg, .lens-peek-discussion button svg { width: 16px; height: 16px; }
+.lens-peek-discuss svg, .lens-peek-discussion > button svg { width: 16px; height: 16px; }
 .lens-peek-discussion {
   display: grid;
   gap: 8px;
@@ -44,20 +44,5 @@
 .lens-peek-comment p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: auto; }
 .lens-peek-comment [role="status"] { display: inline-flex; align-items: center; gap: 2px; color: var(--lens-good); }
 .lens-peek-comment [role="status"] svg { width: 12px; height: 12px; }
-.lens-peek-discussion form {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  border: 1px solid var(--lens-border-default);
-  background: var(--lens-surface-inset);
-  padding: 3px 4px 3px 12px;
-  border-radius: var(--lens-radius-pill);
-}
-.lens-peek-discussion form:focus-within { border-color: var(--lens-border-strong); }
-.lens-peek-discussion .lens-comments-mention-field { flex: 1; min-width: 0; }
-.lens-peek-discussion .lens-comments-mention-field input { width: 100%; }
-.lens-peek-discussion input { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; background: transparent; color: var(--lens-text-primary); }
-.lens-peek-discussion form button { flex: none; width: 30px; height: 30px; background: var(--lens-bg-hover); border-radius: var(--lens-radius-pill); display: grid; place-items: center; }
-.lens-peek-discussion form button:disabled { color: var(--lens-text-faint); }
 .lens-peek-discussion [role="alert"] { color: var(--lens-danger); }
 .lens-peek-discussion select { width: 100%; min-width: 0; height: 30px; background: var(--lens-bg-primary); color: var(--lens-text-secondary); }

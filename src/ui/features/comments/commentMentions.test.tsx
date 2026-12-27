@@ -144,8 +144,8 @@ describe("mention text helpers", () => {
     expect(mentionedIn("cc @bot and @triageX", candidates).map((c) => c.label)).toEqual(["bot"]);
     expect(withOwnerLead("cc @bot please", { label: "bot" })).toBe("cc @bot please");
     expect(withOwnerLead("cc please", { label: "bot" })).toBe("@bot cc please");
-    expect(mentionedIn("cc @bot@agent-box", candidates)).toEqual([]);
-    expect(withOwnerLead("cc @bot@agent-box please", { label: "bot" })).toBe("@bot cc @bot@agent-box please");
+    expect(mentionedIn("cc @bot@other-computer", candidates)).toEqual([]);
+    expect(withOwnerLead("cc @bot@other-computer please", { label: "bot" })).toBe("@bot cc @bot@other-computer please");
   });
 
   it("distinguishes a sentence-ending local mention from the prefix of a qualified dotted name", () => {
@@ -155,7 +155,7 @@ describe("mention text helpers", () => {
     expect(isMentioned("ping @bot.", "bot")).toBe(true);
     expect(mentionedIn("ping @bot.", candidates).map((candidate) => candidate.label)).toEqual(["bot"]);
     expect(withOwnerLead("ping @bot.", { label: "bot" })).toBe("ping @bot.");
-    const qualified = "ping @bot.ops@agent-box";
+    const qualified = "ping @bot.ops@other-computer";
     expect(isMentioned(qualified, "bot")).toBe(false);
     expect(mentionedIn(qualified, candidates)).toEqual([]);
     expect(withOwnerLead(qualified, { label: "bot" })).toBe(`@bot ${qualified}`);
@@ -258,7 +258,7 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     type(field, "ping @bo");
     fireEvent.keyDown(field, { key: "Enter" });
     expect(screen.getByRole("button", { name: "Send to bot" })).toBeTruthy();
-    type(field, "ping @bot@agent-box");
+    type(field, "ping @bot@other-computer");
     expect(inField(field)).toEqual([]);
     expect(screen.queryByRole("button", { name: "Send to bot" })).toBeNull();
   });
@@ -273,16 +273,16 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     expect(field.value).toBe("ping @bot ");
     expect(screen.getByRole("button", { name: "Send to bot" })).toBeTruthy();
 
-    type(field, "ping @bot.ops@agent-box");
+    type(field, "ping @bot.ops@other-computer");
     // The qualified peer handle is not reviewer: no chip for it, and reviewer's pick is gone.
     expect(inField(field)).toEqual([]);
     expect(screen.queryByRole("button", { name: "Send to bot" })).toBeNull();
     await nextFrame();
     // who else it goes to is chosen by mentioning them (there is no picker).
     expectNoPicker();
-    type(field, "ping @bot.ops@agent-box @tr");
+    type(field, "ping @bot.ops@other-computer @tr");
     fireEvent.keyDown(field, { key: "Enter" });
-    const body = "ping @bot.ops@agent-box @triage ";
+    const body = "ping @bot.ops@other-computer @triage ";
     expect(field.value).toBe(body);
     expect(inField(field)).toEqual([["triage", null]]);
     fireEvent.click(screen.getByRole("button", { name: "Send to triage" }));
@@ -303,7 +303,7 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     expectNoPicker();
     type(field, "ping @bo");
     fireEvent.keyDown(field, { key: "Enter" });
-    type(field, "ping @bot and @bot.ops@agent-box");
+    type(field, "ping @bot and @bot.ops@other-computer");
     expect(inField(field)).toEqual([["bot", null]]);
     expect(screen.getByRole("button", { name: "Send to bot" })).toBeTruthy();
   });
@@ -334,12 +334,12 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     // The picker's Save only option is retired; with no owner and no mention the comment only saves
     // (the thread's agents are no default, so there is no "choose" note either).
     expectNoPicker();
-    type(field, "noting @bot.ops@agent-box");
+    type(field, "noting @bot.ops@other-computer");
     expect(inField(field)).toEqual([]);
     expect(screen.queryByText(/Several agents are on this thread/)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Send to/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
-    expect(await screen.findByText(/noting @bot\.ops@agent-box/)).toBeTruthy();
+    expect(await screen.findByText(/noting @bot\.ops@other-computer/)).toBeTruthy();
     await flush();
     expect(host.send).not.toHaveBeenCalled();
   });

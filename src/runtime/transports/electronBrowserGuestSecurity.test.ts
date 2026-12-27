@@ -183,7 +183,7 @@ describe("Electron browser guest security", () => {
       },
     };
     handlers.get("did-attach-webview")?.({}, guestContents);
-    expect(guestHandlers).toEqual(["will-navigate", "will-frame-navigate", "will-redirect"]);
+    expect(guestHandlers).toEqual(["will-navigate", "will-frame-navigate", "will-redirect", "will-attach-webview"]);
     expect(guestContents.setWindowOpenHandler()).toEqual({ action: "deny" });
   });
 });

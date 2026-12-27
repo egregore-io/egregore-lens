@@ -1,3 +1,4 @@
+import { withoutLookedAt } from "@/lib/lookedAt";
 import {
   useMessageAccessory,
   ChatMessageItem,
@@ -74,6 +75,11 @@ interface Props {
   // True for the live token-streamed assistant row. Used to suppress
   // turn actions while the text is still changing.
   streaming?: boolean;
+  preview?: boolean;
+  /** Draws a part of the agent's text; `draw` is how this row draws plain text. */
+  drawText?: (text: string, draw: (text: string) => ReactNode) => ReactNode;
+  /** Between the text and the buttons. */
+  below?: ReactNode;
   terminalStatus?: "error" | null;
   terminalError?: string | null;
   reasoningDurationMs?: number | null;
@@ -105,6 +111,9 @@ function ChatTurnImpl({
   xmlKind,
   layoutWidth,
   streaming,
+  preview,
+  drawText,
+  below,
   terminalStatus,
   terminalError,
   reasoningDurationMs,
@@ -229,7 +238,7 @@ function ChatTurnImpl({
       ? metadata.deliveryRecipient.trim() || undefined
       : undefined;
     const retryId = typeof metadata?.outgoingRowId === "string" ? metadata.outgoingRowId : null;
-    const retryAction = !deliveryStatus && outgoingStatus === "failed" &&
+    const retryAction = !deliveryStatus && (outgoingStatus === "failed" || outgoingStatus === "unconfirmed") &&
       metadata?.outgoingRetryable === true && retryId && rowActions.retryOutgoing
         ? () => Promise.resolve(rowActions.retryOutgoing!(retryId))
         : undefined;
@@ -261,15 +270,57 @@ function ChatTurnImpl({
           rewindDisabled={rewindDisabled}
           rewindDisabledReason={rewindDisabledReason}
           onQuote={quoteAction}
-          onCopy={() => copyTextToClipboard(content)}
+          onCopy={() => copyTextToClipboard(withoutLookedAt(content))}
           onEdit={editAction}
           onResend={retryAction ?? resendAction}
           onDismiss={dismissAction}
-          retryInPlace={Boolean(retryAction)}
+          retryInPlace={Boolean(retryAction) && outgoingStatus === "failed"}
         />
       </ChatMessageItem>
     );
   }
+  const tagsAsWritten = drawText ? true : undefined;
+  const drawPlain = (text: string) => {
+    const transformed = assistantMarkdownTransform ? assistantMarkdownTransform(text) : text;
+    return (
+      <div className="lens-chat-assistant-bounds markdown-body lens-chat-segment-text">
+        {streaming ? (
+          <StreamingAssistantText
+            components={assistantMarkdownComponents}
+            content={transformed}
+            unknownTagsAsText={tagsAsWritten}
+          />
+        ) : replyRow ? (
+          <ListItemReplyScope
+            paragraph={assistantMarkdownComponents?.p ?? controls?.paragraphs?.p}
+            messageId={replyProof?.messageId ?? ""}
+            original={content}
+            visible={transformed}
+          >
+            <AssistantMarkdown
+              BlockComponent={ListItemReplyBlock}
+              operatorCodeRun={operatorCodeRun}
+              components={{ ...controls?.paragraphs, ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
+              content={transformed}
+              layoutWidth={layoutWidth}
+              parseIncompleteMarkdown={false}
+              unknownTagsAsText={tagsAsWritten}
+            />
+          </ListItemReplyScope>
+        ) : (
+          <AssistantMarkdown
+            operatorCodeRun={operatorCodeRun}
+            components={controls?.paragraphs ? { ...controls.paragraphs, ...assistantMarkdownComponents } : assistantMarkdownComponents}
+            content={transformed}
+            layoutWidth={layoutWidth}
+            mode={isPositivelySettledMarkdown(metadata) ? "static" : undefined}
+            parseIncompleteMarkdown={!isPositivelySettledMarkdown(metadata)}
+            unknownTagsAsText={tagsAsWritten}
+          />
+        )}
+      </div>
+    );
+  };
   return (
     <ChatMessageItem
       layout="bubble-start"
@@ -277,7 +328,10 @@ function ChatTurnImpl({
       className={`lens-chat-turn lens-chat-turn-assistant u-stack u-gap-1 ${
         isPeerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
-      actions={
+      actions={preview ? (
+        // Reserve the settled controls' height without exposing any actions.
+        <div className="lens-chat-action-row" />
+      ) : (
         <TurnActionRow
           accessory={accessory}
           timestamp={timestamp}
@@ -286,11 +340,11 @@ function ChatTurnImpl({
           branchDisabled={branchDisabled}
           branchDisabledReason={branchDisabledReason}
           onQuote={quoteAction}
-          onCopy={() => copyTextToClipboard(content)}
+          onCopy={() => copyTextToClipboard(withoutLookedAt(content))}
           onBranch={branchAction}
           onUndo={undoAction}
         />
-      }
+      )}
     >
       <ChatFileSourceAgentContext.Provider value={chatRowSourceAgent(role, metadata)}>
       <div
@@ -300,44 +354,7 @@ function ChatTurnImpl({
       <ChatMessageReplyHeader reply={reply} />
       <ChatMessageSegments
         segments={assistantSegments}
-        renderText={(text) => {
-          const transformed = assistantMarkdownTransform ? assistantMarkdownTransform(text) : text;
-          return (
-            <div className="lens-chat-assistant-bounds markdown-body lens-chat-segment-text">
-              {streaming ? (
-                <StreamingAssistantText
-                  components={assistantMarkdownComponents}
-                  content={transformed}
-                />
-              ) : replyRow ? (
-                <ListItemReplyScope
-                  paragraph={assistantMarkdownComponents?.p ?? controls?.paragraphs?.p}
-                  messageId={replyProof?.messageId ?? ""}
-                  original={content}
-                  visible={transformed}
-                >
-                  <AssistantMarkdown
-                    BlockComponent={ListItemReplyBlock}
-                    operatorCodeRun={operatorCodeRun}
-                    components={{ ...controls?.paragraphs, ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
-                    content={transformed}
-                    layoutWidth={layoutWidth}
-                    parseIncompleteMarkdown={false}
-                  />
-                </ListItemReplyScope>
-              ) : (
-                <AssistantMarkdown
-                  operatorCodeRun={operatorCodeRun}
-                  components={controls?.paragraphs ? { ...controls.paragraphs, ...assistantMarkdownComponents } : assistantMarkdownComponents}
-                  content={transformed}
-                  layoutWidth={layoutWidth}
-                  mode={isPositivelySettledMarkdown(metadata) ? "static" : undefined}
-                  parseIncompleteMarkdown={!isPositivelySettledMarkdown(metadata)}
-                />
-              )}
-            </div>
-          );
-        }}
+        renderText={(whole) => (drawText ? drawText(whole, drawPlain) : drawPlain(whole))}
       />
       <NexusAttachmentCards attachments={attachmentRefs} />
       {terminalStatus === "error" ? (
@@ -349,6 +366,7 @@ function ChatTurnImpl({
           Response incomplete
         </div>
       ) : null}
+      {below}
       </div>
       </ChatFileSourceAgentContext.Provider>
     </ChatMessageItem>
@@ -393,6 +411,9 @@ function areChatTurnPropsEqual(prev: Props, next: Props): boolean {
     prev.xmlKind === next.xmlKind &&
     prev.layoutWidth === next.layoutWidth &&
     prev.streaming === next.streaming &&
+    prev.preview === next.preview &&
+    prev.drawText === next.drawText &&
+    prev.below === next.below &&
     prev.terminalStatus === next.terminalStatus &&
     prev.terminalError === next.terminalError &&
     prev.reasoningDurationMs === next.reasoningDurationMs &&
@@ -444,9 +465,11 @@ function ForkSigil({ className = "" }: { className?: string }) {
 function StreamingAssistantText({
   components,
   content,
+  unknownTagsAsText,
 }: {
   components?: AssistantMarkdownComponents;
   content: string;
+  unknownTagsAsText?: boolean;
 }) {
   // Live rows render through the SAME markdown pipeline as committed turns,
   // so tables/lists/code paint while streaming. A table still snaps in only
@@ -454,7 +477,7 @@ function StreamingAssistantText({
   // parser can't know pipes are a table until then), not a pipeline delay.
   return (
     <div className="streaming-markdown u-min-w-0">
-      <AssistantMarkdown components={components} content={content} />
+      <AssistantMarkdown components={components} content={content} unknownTagsAsText={unknownTagsAsText} />
     </div>
   );
 }

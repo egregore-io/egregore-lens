@@ -29,6 +29,7 @@ export type LensChatViewModel = {
   readonly: boolean;
   rows: ChatStreamRow[];
   pagination?: ChatContract["core"]["transcript"]["pagination"];
+  loadFullBlock?: ChatContract["core"]["transcript"]["loadFullBlock"];
   sessionId: string | null;
   suggestions: LensSuggestion[];
   surfaceId?: string;
@@ -82,6 +83,7 @@ export function chatContractToViewModel(
     readonly: contract.core.composer.readonly,
     rows: contract.core.transcript.rows,
     pagination: contract.core.transcript.pagination,
+    loadFullBlock: contract.core.transcript.loadFullBlock,
     sessionId: contract.core.identity.sessionId ?? null,
     suggestions: options.suggestions ?? [],
     surfaceId: options.surfaceId ?? contract.core.identity.surfaceId,

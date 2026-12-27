@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictInt, StrictStr, field_validator, model_serializer, model_validator
 
 from .common import WireModel
 from .runtime_telemetry import RuntimeModelReport
@@ -243,6 +243,12 @@ class Runtime(WireModel):
     )
     capabilities: list[str] | None = None
     model: str | None = None
+    account_login_handle: StrictStr | None = Field(
+        default=None, alias="accountLoginHandle", exclude_if=lambda value: value is None
+    )
+    account_login_name: StrictStr | None = Field(
+        default=None, alias="accountLoginName", exclude_if=lambda value: value is None
+    )
     model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
     remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     node: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -263,6 +269,17 @@ class Runtime(WireModel):
     @classmethod
     def _parse_subagents(cls, value: Any) -> list[Subagent] | None:
         return parse_subagents_field(value)
+
+    @model_serializer(mode="wrap")
+    def _preserve_explicit_null_account_login_name(self, handler):
+        data = handler(self)
+        if (
+            isinstance(data, dict)
+            and "account_login_name" in self.model_fields_set
+            and self.account_login_name is None
+        ):
+            data["accountLoginName"] = None
+        return data
 
 
 class AgentEnvelope(WireModel):

@@ -1,0 +1,676 @@
+/* Settings > Nexus — Obsidian Deco surface.
+ * Uses only registered `--lens-nexus-settings-*` and core `--lens-*` tokens.
+ * Outer `.nx-ns-shell` owns the container query so `.nx-ns-pane` and every
+ * descendant adapt cleanly across wide and narrow windows.
+ */
+
+.nx-ns-shell {
+  container: nexus-settings-pane / inline-size;
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--lens-nexus-settings-ground);
+  color: var(--lens-nexus-settings-title);
+  font-family: var(--lens-font-ui);
+}
+
+.nx-ns-pane {
+  width: min(860px, calc(100% - 56px));
+  margin: 0 auto;
+  padding: 30px max(0px, calc(var(--lens-corner-room, 0px) - 24px)) 70px 0;
+}
+
+:where(.nx-ns-shell button) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+:where(.nx-ns-shell button:disabled) {
+  cursor: default;
+}
+
+.nx-ns-shell button:focus-visible,
+.nx-ns-shell input:focus-visible {
+  outline: 1.5px solid var(--lens-nexus-settings-title);
+  outline-offset: 2px;
+}
+
+/* Narrow subnav across Nexus, Provider Management, Machines and Devices */
+.nx-ns-subnav {
+  display: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 14px;
+}
+
+.nx-ns-subnav button {
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-nexus-settings-raised);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-line);
+  color: var(--lens-nexus-settings-muted);
+  font-size: 0.875rem;
+}
+
+.nx-ns-subnav button[aria-current="page"] {
+  background: var(--lens-nexus-settings-chosen);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+  color: var(--lens-nexus-settings-title);
+}
+
+/* Header & section tabs */
+.nx-ns-head {
+  padding-bottom: 18px;
+}
+
+.nx-ns-head h1 {
+  margin: 0;
+  font-size: 2rem;
+  font-weight: 560;
+  line-height: 1.12;
+  letter-spacing: -0.032em;
+  color: var(--lens-nexus-settings-title);
+}
+
+.nx-ns-head p {
+  margin: 5px 0 0;
+  color: var(--lens-nexus-settings-muted);
+  font-size: 0.9375rem;
+}
+
+.nx-ns-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--lens-nexus-settings-line);
+}
+
+.nx-ns-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--lens-radius-lg);
+  color: var(--lens-nexus-settings-muted);
+  font-size: 0.90625rem;
+  font-weight: 500;
+  transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-ns-tab:hover {
+  color: var(--lens-nexus-settings-title);
+  background: var(--lens-nexus-settings-hover);
+}
+
+.nx-ns-tab[aria-selected="true"] {
+  background: var(--lens-nexus-settings-chosen);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+  color: var(--lens-nexus-settings-title);
+}
+
+.nx-ns-dot {
+  flex: none;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-nexus-settings-warn);
+}
+
+/* Buttons */
+.nx-ns-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 15px;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-nexus-settings-raised);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+  color: var(--lens-nexus-settings-title);
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+  transition:
+    opacity var(--lens-duration-fast) var(--lens-easing-standard),
+    transform var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-ns-btn:hover:not(:disabled) {
+  background: var(--lens-nexus-settings-chosen);
+}
+
+.nx-ns-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.nx-ns-btn:disabled {
+  opacity: 0.45;
+}
+
+.nx-ns-btn[data-tone="key"] {
+  background: var(--lens-nexus-settings-key-ground);
+  color: var(--lens-nexus-settings-key-text);
+  box-shadow: none;
+}
+
+.nx-ns-btn[data-tone="key"]:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--lens-nexus-settings-key-ground);
+}
+
+.nx-ns-btn[data-tone="quiet"] {
+  background: transparent;
+  box-shadow: none;
+  color: var(--lens-nexus-settings-muted);
+}
+
+.nx-ns-btn[data-tone="quiet"]:hover:not(:disabled) {
+  background: var(--lens-nexus-settings-hover);
+  color: var(--lens-nexus-settings-title);
+}
+
+.nx-ns-btn[data-size="sm"] {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 0.8125rem;
+}
+
+.nx-ns-btn[data-icon-only="true"] {
+  width: 30px;
+  min-height: 30px;
+  padding: 0;
+}
+
+.nx-ns-go {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Hero status card */
+.nx-ns-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 20px;
+  align-items: center;
+  overflow: hidden;
+  margin-top: 18px;
+  padding: 22px 24px;
+  border-radius: var(--lens-nexus-settings-hero-corner);
+  background: linear-gradient(
+    118deg,
+    var(--lens-nexus-settings-hero-top),
+    var(--lens-nexus-settings-hero-bottom) 70%
+  );
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-hero-edge);
+  color: var(--lens-nexus-settings-hero-ink);
+}
+
+.nx-ns-hero[data-running="false"] {
+  background: var(--lens-nexus-settings-hero-off);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+}
+
+.nx-ns-hero > * {
+  position: relative;
+}
+
+.nx-ns-hero-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  color: var(--lens-nexus-settings-hero-ink);
+}
+
+.nx-ns-logo {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  color: var(--lens-nexus-settings-hero-ink);
+}
+
+.nx-ns-logo svg {
+  width: 100%;
+  height: 100%;
+}
+
+.nx-ns-hero[data-running="false"] .nx-ns-logo {
+  color: var(--lens-nexus-settings-faint);
+}
+
+.nx-ns-hero h2 {
+  margin: 0;
+  font-weight: 560;
+  font-size: 1.5625rem;
+  line-height: 1.15;
+  letter-spacing: -0.032em;
+  color: var(--lens-nexus-settings-hero-ink);
+}
+
+.nx-ns-hero p {
+  margin: 4px 0 0;
+  font-size: 0.90625rem;
+  color: var(--lens-nexus-settings-hero-sub);
+}
+
+/* Sections and rows */
+.nx-ns-section h3 {
+  margin: 0;
+  padding: 28px 0 6px;
+  color: var(--lens-nexus-settings-title);
+  font-weight: 540;
+  font-size: 1rem;
+}
+
+.nx-ns-section-note {
+  margin: 0 0 6px;
+  font-size: 0.84375rem;
+  color: var(--lens-nexus-settings-muted);
+}
+
+.nx-ns-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 60px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--lens-nexus-settings-line);
+  color: var(--lens-nexus-settings-title);
+  text-align: left;
+}
+
+button.nx-ns-row:hover .nx-ns-nm {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.nx-ns-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.nx-ns-nm {
+  display: block;
+  font-weight: 520;
+  color: var(--lens-nexus-settings-title);
+}
+
+.nx-ns-nm small {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--lens-nexus-settings-faint);
+  margin-left: 6px;
+}
+
+.nx-ns-sm {
+  display: block;
+  max-width: 60ch;
+  font-size: 0.84375rem;
+  color: var(--lens-nexus-settings-muted);
+  line-height: 1.45;
+}
+
+.nx-ns-sm[data-tone="good"] {
+  color: var(--lens-nexus-settings-good);
+}
+
+.nx-ns-sm[data-tone="warn"] {
+  color: var(--lens-nexus-settings-warn);
+}
+
+.nx-ns-sm[data-tone="error"] {
+  color: var(--lens-nexus-settings-bad);
+}
+
+.nx-ns-ic {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-nexus-settings-raised);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+  color: var(--lens-nexus-settings-title);
+}
+
+.nx-ns-face-chip {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--lens-radius-lg);
+  overflow: hidden;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--lens-nexus-settings-raised);
+  color: var(--lens-nexus-settings-title);
+  font-size: 0.8125rem;
+  font-weight: 560;
+}
+
+.nx-ns-face-chip > * {
+  width: 100%;
+  height: 100%;
+}
+
+.nx-ns-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--lens-nexus-settings-muted);
+  font-size: 0.875rem;
+  white-space: nowrap;
+  flex: none;
+}
+
+.nx-ns-state[data-dot="good"]::before,
+.nx-ns-state[data-dot="warn"]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-nexus-settings-warn);
+}
+
+.nx-ns-state[data-dot="good"]::before {
+  background: var(--lens-nexus-settings-good);
+}
+
+.nx-ns-val {
+  color: var(--lens-nexus-settings-title);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+/* RAM header + wave + save bar + consumer bars */
+.nx-ns-ram-top {
+  display: grid;
+  grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
+  gap: 34px;
+  align-items: center;
+  padding: 24px 0 4px;
+}
+
+.nx-ns-ram-top h2 {
+  margin: 0;
+  font-weight: 560;
+  font-size: 2.5rem;
+  line-height: 1;
+  letter-spacing: -0.045em;
+  color: var(--lens-nexus-settings-title);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-ns-ram-top p {
+  margin: 9px 0 0;
+  color: var(--lens-nexus-settings-muted);
+  line-height: 1.5;
+  font-size: 0.90625rem;
+}
+
+.nx-ns-ram-wave {
+  display: block;
+  width: 100%;
+  height: 96px;
+  color: var(--lens-nexus-settings-wave);
+}
+
+.nx-ns-ends {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 4px;
+  margin: 0;
+  font-size: 0.78125rem;
+  color: var(--lens-nexus-settings-faint);
+}
+
+.nx-ns-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.nx-ns-num b {
+  width: 58px;
+  text-align: center;
+  font-weight: 520;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-ns-savebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 10px 10px 18px;
+  border-radius: var(--lens-radius-menu);
+  background: linear-gradient(
+    128deg,
+    var(--lens-nexus-settings-save-top),
+    var(--lens-nexus-settings-save-bottom) 78%
+  );
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+  color: var(--lens-nexus-settings-title);
+  font-size: 0.875rem;
+}
+
+.nx-ns-savebar span {
+  flex: 1;
+  min-width: 0;
+}
+
+.nx-ns-bar {
+  flex: 0 0 min(280px, 34%);
+  height: 5px;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-nexus-settings-bar-track);
+  overflow: hidden;
+}
+
+.nx-ns-bar i {
+  display: block;
+  height: 100%;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-nexus-settings-bar-fill);
+}
+
+.nx-ns-gb {
+  width: 64px;
+  text-align: right;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.nx-ns-all-btn {
+  margin-top: 10px;
+}
+
+/* Connection segmented toggle & input */
+.nx-ns-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--lens-radius-card);
+  background: var(--lens-nexus-settings-well);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-line);
+  flex: none;
+}
+
+.nx-ns-seg button {
+  min-height: 30px;
+  padding: 0 13px;
+  border-radius: var(--lens-radius-tile);
+  color: var(--lens-nexus-settings-muted);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+.nx-ns-seg button[aria-pressed="true"] {
+  background: var(--lens-nexus-settings-chosen);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+  color: var(--lens-nexus-settings-title);
+}
+
+.nx-ns-input {
+  flex: 0 1 340px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-nexus-settings-well);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+  border: 0;
+  color: var(--lens-nexus-settings-title);
+  font: inherit;
+  font-size: 0.90625rem;
+}
+
+.nx-ns-link-line {
+  padding-top: 18px;
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--lens-nexus-settings-muted);
+}
+
+.nx-ns-link {
+  color: var(--lens-nexus-settings-title);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.nx-ns-notice {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-nexus-settings-raised);
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-edge);
+  font-size: 0.875rem;
+  color: var(--lens-nexus-settings-title);
+}
+
+.nx-ns-notice[data-tone="error"] {
+  box-shadow: inset 0 0 0 1px var(--lens-nexus-settings-bad);
+  color: var(--lens-nexus-settings-bad);
+}
+
+/* Plugin detail slide-over sheet (shown only when liveInventorySupported) */
+.nx-ns-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 28;
+  background: color-mix(in srgb, var(--lens-nexus-settings-ground) 52%, transparent);
+}
+
+.nx-ns-sheet {
+  position: fixed;
+  inset: 12px 12px 12px auto;
+  z-index: 30;
+  width: min(480px, calc(100% - 24px));
+  padding: 24px 24px 30px;
+  overflow: auto;
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-nexus-settings-sheet-ground);
+  box-shadow:
+    inset 0 0 0 1px var(--lens-nexus-settings-edge),
+    var(--lens-nexus-settings-sheet-shadow);
+  animation: nx-ns-sheet-in var(--lens-duration-standard) var(--lens-easing-emphasized);
+}
+
+.nx-ns-sheet-close {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+}
+
+.nx-ns-sheet h2 {
+  margin: 0;
+  padding-right: 40px;
+  font-size: 1.5rem;
+  font-weight: 560;
+  letter-spacing: -0.03em;
+}
+
+.nx-ns-skel {
+  height: 44px;
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-nexus-settings-raised);
+  opacity: 0.5;
+  animation: nx-ns-pulse 1.4s ease-in-out infinite;
+  margin-top: 10px;
+}
+
+@keyframes nx-ns-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nx-ns-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
+
+@container nexus-settings-pane (max-width: 780px) {
+  .nx-ns-subnav {
+    display: flex;
+  }
+  .lens-page-frame .nx-ns-subnav {
+    display: none;
+  }
+  .nx-ns-pane {
+    width: calc(100% - 32px);
+    padding-top: 18px;
+  }
+  .nx-ns-hero {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 14px 16px;
+  }
+  .nx-ns-hero .nx-ns-go {
+    grid-column: 1 / 3;
+  }
+  .nx-ns-hero-wave {
+    display: none;
+  }
+  .nx-ns-ram-top {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .nx-ns-bar {
+    flex-basis: 28%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-ns-sheet,
+  .nx-ns-skel {
+    animation: none;
+  }
+}

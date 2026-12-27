@@ -197,9 +197,12 @@ function End({ children, onClick, label }: { children: ReactNode; onClick: () =>
   );
 }
 
-function Section({ children, className, testId }: { children: ReactNode; className?: string; testId?: string }) {
+function Section({ children, className, testId, pending }: {
+  children: ReactNode; className?: string; testId?: string; pending?: boolean;
+}) {
   return (
-    <section className={["nx-ap-sec", className].filter(Boolean).join(" ")} data-testid={testId}>
+    <section className={["nx-ap-sec", className].filter(Boolean).join(" ")} data-testid={testId}
+      data-lens-opening-pending={pending ? "" : undefined}>
       {children}
     </section>
   );
@@ -399,6 +402,17 @@ function ArtifactsTab({ contract, turnActive }: { contract: SessionBriefContract
 
 function DmMessage({ ui, snapshot, message }: { ui: NexusUi; snapshot: NexusSnapshot; message: DmPreviewMessage }) {
   const author = ui.memberForAgent(message.from);
+  const time = <time dateTime={new Date(toMs(message.when)).toISOString()}>{clock(message.when)}</time>;
+  // Lens passed this comment on. Nobody wrote it here as a message, so no face stands beside it.
+  if (message.comment) {
+    return (
+      <div className="nx-ab-msg">
+        <div>
+          <ActionBoardCommentCard comment={message.comment} author={author?.name ?? message.from} time={time} compact />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="nx-ab-msg">
       <span className="nx-ab-msgav">
@@ -406,12 +420,8 @@ function DmMessage({ ui, snapshot, message }: { ui: NexusUi; snapshot: NexusSnap
       </span>
       <div>
         <b>{message.from}</b>
-        <time dateTime={new Date(toMs(message.when)).toISOString()}>{clock(message.when)}</time>
-        {message.comment ? (
-          <ActionBoardCommentCard comment={message.comment} author={author?.name ?? message.from} compact />
-        ) : (
-          <p>{message.body}</p>
-        )}
+        {time}
+        <p>{message.body}</p>
       </div>
     </div>
   );
@@ -431,7 +441,7 @@ function DirectMessages({
   stale: boolean;
 }) {
   return (
-    <Section className="nx-ab-dm" testId="nexus-agent-brief-dm">
+    <Section className="nx-ab-dm" testId="nexus-agent-brief-dm" pending={preview.state === "loading"}>
       <Title icon={<MessageSquare size={17} aria-hidden="true" />}>Direct messages</Title>
       {preview.state === "ready" && preview.messages.length ? (
         preview.messages.map((m) => <DmMessage key={m.key} ui={ui} snapshot={snapshot} message={m} />)
@@ -586,9 +596,7 @@ function CompactButton({ contract, name }: { contract: SessionBriefContract; nam
               onClose={() => setState("idle")}
               closeOnOverlayMouseDown
               returnFocusTo={ref.current}
-              overlayClassName="nx-modal-overlay"
-              panelClassName="nx-ap-dialog"
-              footerClassName="nx-ap-dialog-buttons"
+              note={<>Summarize earlier messages to make room in {name}’s session.</>}
               footer={
                 <>
                   <Button variant="outline" onClick={() => setState("idle")}>
@@ -599,9 +607,7 @@ function CompactButton({ contract, name }: { contract: SessionBriefContract; nam
                   </Button>
                 </>
               }
-            >
-              <p className="nx-ab-subtle">Summarize earlier messages to make room in {name}’s session.</p>
-            </ModalDialog>,
+            />,
             document.body,
           )
         : null}
@@ -840,7 +846,7 @@ export function AgentBriefView({
           {runningSubagents.map((sub) => (
             <div key={sub.id} className="nx-ab-subagent">
               <b>{sub.label}</b>
-              {sub.detail ? <span>{sub.detail}</span> : null}
+              {sub.detail ? <span title={sub.detail}>{sub.detail}</span> : null}
               {sub.model ? <span>{sub.model}</span> : null}
             </div>
           ))}
@@ -977,6 +983,7 @@ export function AgentBriefView({
           <Kv label="Transport">{facts.runtime?.transport ?? <NotAvailable />}</Kv>
           <Kv label="Interface">{iface.join(" · ")}</Kv>
           <Kv label="Started">{dayClock(started) ?? <NotAvailable />}</Kv>
+          <Kv label="Working folder">{facts.runtime?.cwd?.trim() || <NotAvailable />}</Kv>
           <Kv label="Heartbeat">{heartbeat ?? <NotAvailable />}</Kv>
           <Kv label="Runtimes">{facts.runtimeCount ?? <NotAvailable />}</Kv>
           {facts.capabilities.length ? <Kv label="Capabilities">{facts.capabilities.join(", ")}</Kv> : null}

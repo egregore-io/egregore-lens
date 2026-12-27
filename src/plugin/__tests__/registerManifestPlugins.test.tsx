@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 // P1-7 — the manifest-fed surface plane: promotion, registration, lazy
 // activation, both-ways bind cross-check, fail-alone isolation.
+import {
+  listFooterRailSections,
+  listInlineRailSections,
+  listWorkspaceRailBlocks,
+} from "@/ui/features/projects/projectRailSlots";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -122,7 +127,11 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
   const surfaces = manifest.contributes.surfaces ?? [];
   expect(surfaces.map((surface) => surface.id)).toEqual([
     "nexus",
+    "nexus-agents",
+    "nexus-jobs",
     "nexus-settings",
+    "nexus-mcps",
+    "nexus-skills",
     "nexus-archived-threads",
     "nexus-conversation",
     "nexus-pane",
@@ -180,6 +189,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "plugin:lens.action-board:open",
     "sidecar",
     "storage",
+    "storage:data",
   ]);
   expect(manifest.backend).toEqual({
     kind: "python",
@@ -193,7 +203,12 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
       restart: "backoff",
     },
   ]);
-  expect(manifest.activation).toEqual(["onSurface:nexus", "onSurface:nexus-settings"]);
+  expect(manifest.activation).toEqual([
+    "onSurface:nexus",
+    "onSurface:nexus-agents",
+    "onSurface:nexus-jobs",
+    "onSurface:nexus-settings",
+  ]);
 }
 
 function entriesWith(plugin: LensPlugin): PluginEntries {
@@ -331,6 +346,27 @@ it("registers rail intent per surface without activating the plugin or changing 
   expect(extension.surfaces[0]).toMatchObject({ railBehavior: "follow", preferredSlot: "main" });
   expect(extension.surfaces[1]?.railBehavior).toBeUndefined();
   expect(extension.surfaces[1]?.preferredSlot).toBe("right");
+  expect(loader).not.toHaveBeenCalled();
+});
+
+it("offers a plugin's Workspace block without starting the plugin or taking over the rail", () => {
+  const raw = {
+    ...NEXUS_LIKE,
+    contributes: {
+      ...NEXUS_LIKE.contributes,
+      rail: [{ id: "today", placement: "workspace", label: "Today" }],
+    },
+  };
+  const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
+  registerManifestPlugins({
+    manifests: loadManifests(() => [{ folder: raw.id, raw }]),
+    entries: { [raw.id]: loader },
+  });
+  const mine = <T extends { extension: { id: string } }>(items: T[]) =>
+    items.filter((item) => item.extension.id === raw.id);
+  expect(mine(listWorkspaceRailBlocks()).map(({ rail }) => rail.label)).toEqual(["Today"]);
+  expect(mine(listInlineRailSections())).toEqual([]);
+  expect(mine(listFooterRailSections())).toEqual([]);
   expect(loader).not.toHaveBeenCalled();
 });
 
@@ -868,7 +904,11 @@ describe("registerManifestPlugins", () => {
     }));
     expect(registered!.surfaces.map((surface) => surface.id)).toEqual([
       "nexus",
+      "nexus-agents",
+      "nexus-jobs",
       "nexus-settings",
+      "nexus-mcps",
+      "nexus-skills",
       "nexus-archived-threads",
       "nexus-conversation",
       "nexus-pane",
@@ -2733,41 +2773,47 @@ describe("chat plane resolver ownership through the host (C13 §1)", () => {
     const raw = await realNexusManifestRaw();
     const nexus = (await import("../../../plugins/lens.nexus/ui/index"))
       .default as unknown as LensPlugin;
-    const seen: Array<ReturnType<typeof getChatPaneBindingResolverRegistration>> = [];
-    // An observer around the real module: it records the registry right after
-    // the plugin's own activate() returns and changes nothing else.
-    const observed: LensPlugin = {
-      activate(ctx) {
-        const result = nexus.activate(ctx);
-        seen.push(getChatPaneBindingResolverRegistration("lens.nexus.conversation"));
-        return result;
-      },
-      deactivate: () => nexus.deactivate?.(),
-    };
-    registerManifestPlugins({
-      manifests: loadManifests(() => [{ folder: "lens.nexus", raw }]),
-      entries: { "lens.nexus": async () => ({ default: observed }) },
-    });
-    integration("lens.nexus").activation!.activate();
-    await waitFor(() => expect(seen).toHaveLength(1));
+    vi.useFakeTimers();
+    try {
+      const seen: Array<ReturnType<typeof getChatPaneBindingResolverRegistration>> = [];
+      // An observer around the real module: it records the registry right after
+      // the plugin's own activate() returns and changes nothing else.
+      const observed: LensPlugin = {
+        activate(ctx) {
+          const result = nexus.activate(ctx);
+          seen.push(getChatPaneBindingResolverRegistration("lens.nexus.conversation"));
+          return result;
+        },
+        deactivate: () => nexus.deactivate?.(),
+      };
+      registerManifestPlugins({
+        manifests: loadManifests(() => [{ folder: "lens.nexus", raw }]),
+        entries: { "lens.nexus": async () => ({ default: observed }) },
+      });
+      integration("lens.nexus").activation!.activate();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toHaveLength(1);
 
-    // Registered and stamped, but not usable as backing while activating.
-    expect(seen[0]?.owner?.pluginId).toBe("lens.nexus");
-    expect(seen[0]?.owner?.activation).toEqual(expect.any(Object));
-    expect(seen[0]?.ready).toBe(false);
-    // The activation then settles; in jsdom it fails at the interop step. It
-    // never fails on the resolver fence, and the host retires the resolver.
-    await waitFor(() =>
-      expect(integration("lens.nexus").activation!.getSnapshot().status).not.toBe("loading"),
-    );
-    const snapshot = integration("lens.nexus").activation!.getSnapshot();
-    if (snapshot.status === "error") {
-      expect(snapshot.message).not.toMatch(/chat pane binding resolver/);
+      // Registered and stamped, but not usable as backing while activating.
+      expect(seen[0]?.owner?.pluginId).toBe("lens.nexus");
+      expect(seen[0]?.owner?.activation).toEqual(expect.any(Object));
+      expect(seen[0]?.ready).toBe(false);
+      // The activation retries interop registration with bounded backoff and then
+      // settles; in jsdom it fails at the interop step, never on the resolver
+      // fence, and the host retires the resolver.
+      await vi.advanceTimersByTimeAsync(60_000);
+      const snapshot = integration("lens.nexus").activation!.getSnapshot();
+      expect(snapshot.status).toBe("error");
+      if (snapshot.status === "error") {
+        expect(snapshot.message).not.toMatch(/chat pane binding resolver/);
+        expect(getChatPaneBindingResolverRegistration("lens.nexus.conversation")).toBeNull();
+      }
+
+      await unregisterExtension("lens.nexus");
       expect(getChatPaneBindingResolverRegistration("lens.nexus.conversation")).toBeNull();
+    } finally {
+      vi.useRealTimers();
     }
-
-    await unregisterExtension("lens.nexus");
-    expect(getChatPaneBindingResolverRegistration("lens.nexus.conversation")).toBeNull();
   });
 });
 
@@ -5106,8 +5152,63 @@ describe("project integration decisions source is host-only", () => {
         .find((extension) => extension.id === "lens.testnexus")!
         .projectIntegrations.find((integration) => integration.id === "nexus")!;
     expect("projectTab" in undeclared()).toBe(false);
+    expect("projectTabBadge" in undeclared()).toBe(false);
     await undeclared().actionItems!.refresh();
     expect("projectTab" in undeclared()).toBe(false);
+    expect("projectTabBadge" in undeclared()).toBe(false);
+  });
+
+  it("exposes a fenced projectTabBadge only when projectTab is declared and drops invalid counts", async () => {
+    const declaredRaw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (declaredRaw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "changes",
+        contract: "lens.project-changes",
+        version: 1,
+        title: "Changes",
+        goToLabel: "Open changes",
+        projectTab: { label: "Changes" },
+      },
+    ];
+    let reported: unknown = 3;
+    const listeners = new Set<() => void>();
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("changes", {
+          Render: () => <div>ready</div>,
+          projectTabBadge: {
+            getCount: () => reported as number | null,
+            subscribe: (_projectId, listener) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+          },
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: declaredRaw }]),
+      entries: entriesWith(plugin),
+    });
+    const badge = listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === "changes")!
+      .projectTabBadge!;
+    expect(badge.getCount("proj-1")).toBeNull();
+    const onChange = vi.fn();
+    const stop = badge.subscribe("proj-1", onChange);
+    await waitFor(() => expect(badge.getCount("proj-1")).toBe(3));
+    reported = -5;
+    expect(badge.getCount("proj-1")).toBeNull();
+    reported = 1.5;
+    expect(badge.getCount("proj-1")).toBeNull();
+    reported = 2;
+    for (const listener of listeners) listener();
+    expect(onChange).toHaveBeenCalled();
+    expect(badge.getCount("proj-1")).toBe(2);
+    stop();
   });
 
   it("refuses malformed projectTab declarations in manifests", () => {
@@ -5965,6 +6066,8 @@ describe("backend-only agentTools companion manifests", () => {
       "close_item",
       "comment_item",
       "add_update",
+      "done_check",
+      "review",
       "link_item",
       "delete_item",
       // Cross-project Needs-you (e7c81a7a6).

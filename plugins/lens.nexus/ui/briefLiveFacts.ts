@@ -1,3 +1,4 @@
+import { nexusReportsTurn } from "./awaitedAnswers";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import type { ChatTelemetryAddOnCapability } from "@/ui/workbench/contracts";
 import type {
@@ -599,7 +600,7 @@ export function resolveBriefLiveFacts({
         : `${waitingRequestsCount} pending requests`
       : null;
 
-  const turnActive = laneLive ? Boolean(streamSnapshot?.turnActive) : false;
+  const turnActive = laneLive && nexusReportsTurn(streamSnapshot, member);
 
   let liveActivity: string | null = null;
   if (laneLive && memberLive) {

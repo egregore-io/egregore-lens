@@ -243,7 +243,7 @@ export function ProxySessions({
     (r) => !r.remote && !r.node && r.active !== false && !r.stoppedAt && r.agentId,
   );
   const accountLabel = (ref: string | null) =>
-    (ref && accounts.find((a) => a.id === ref)?.label) || ref || "Machine sign-in";
+    (ref && accounts.find((a) => a.id === ref)?.label) || ref || "Account unknown";
   return (
     <>
       {activity ? (
@@ -310,7 +310,7 @@ export function ProxySessions({
                   key={runtime.runtimeId ?? agentId}
                   data-agent-id={agentId}
                   leading={<AgentAvatar seed={agent?.avatar ?? name} />}
-                  title={`${name} → ${account?.label ?? "Machine sign-in"}`}
+                  title={`${name} → ${account?.label ?? "No account attached"}`}
                   subtitle={
                     <>
                       <HarnessMark harness={runtime.harness} size={14} />

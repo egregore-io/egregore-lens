@@ -1,3 +1,4 @@
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -117,9 +118,28 @@ function resolveFilesystemPath(
 }
 
 /**
- * Open an http(s) URL in the OS default browser via Electron's `shell.openExternal`
- * (maps to xdg-open on Linux, NSWorkspace openURL on macOS, ShellExecute on Windows).
- * Logs both success and any refusal/error to the host log.
+ * What opens an address on this system. On Linux Electron answers "opened" also when
+ * there is no opener or it found no browser, so Lens starts xdg-open itself and hears
+ * how it ended. The browser it starts outlives Lens.
+ */
+function browserOpener(shell, platform = process.platform) {
+  if (platform !== "linux") return shell;
+  return {
+    openExternal: (url) => new Promise((resolve, reject) => {
+      const opener = spawn("xdg-open", [url], { detached: true, stdio: "ignore", env: { ...process.env, MM_NOTTTY: "1" } });
+      opener.once("error", (error) => reject(new Error(`xdg-open: ${error.code ?? "could not start"}`)));
+      opener.once("exit", (code, signal) => (code === 0 ? resolve() : reject(new Error(`xdg-open ended with ${code ?? signal}`))));
+      opener.unref();
+    }),
+  };
+}
+
+/**
+ * Open an http(s) URL in the OS default browser: `browserOpener` on Linux, Electron's
+ * `shell.openExternal` elsewhere (NSWorkspace openURL on macOS, ShellExecute on Windows).
+ * Logs both success and any refusal/error to the host log, by the site only: an
+ * address can carry a sign-in's secrets, so no path, query or error quoting it is
+ * written or thrown.
  */
 async function openExternalWebUrl(
   url,
@@ -127,34 +147,39 @@ async function openExternalWebUrl(
   {
     platform = process.platform,
     log = defaultLog,
+    linuxSettleMs = 1_500,
   } = {},
 ) {
+  const refuse = (message) => {
+    log(`[lens:open-external] refused (${platform}) ${message}`, true);
+    throw new Error(message);
+  };
   let parsed;
   try {
     parsed = new URL(String(url));
-  } catch (error) {
-    const message = `Refusing to open invalid URL externally: ${String(url).slice(0, 120)}`;
-    log(`[lens:open-external] refused (${platform}) ${message}`, true);
-    throw new Error(message, { cause: error });
+  } catch {
+    refuse("Refusing to open invalid URL externally.");
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    const message = `Refusing to open non-http(s) URL externally: ${parsed.protocol}`;
-    log(`[lens:open-external] refused (${platform}) ${message}`, true);
-    throw new Error(message);
+    refuse(`Refusing to open non-http(s) URL externally: ${parsed.protocol}`);
   }
-  if (!shell || typeof shell.openExternal !== "function") {
-    const message = "Electron shell.openExternal is unavailable.";
-    log(`[lens:open-external] failed (${platform}) ${parsed.href}: ${message}`, true);
-    throw new Error(message);
-  }
-  try {
-    await shell.openExternal(parsed.href);
-    log(`[lens:open-external] opened (${platform}) ${parsed.href}`, false);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    log(`[lens:open-external] failed (${platform}) ${parsed.href}: ${reason}`, true);
-    throw error;
-  }
+  if (parsed.username || parsed.password) refuse(`Refusing to open a URL with a name or password externally: ${parsed.host}`);
+  const fail = (reason) => {
+    log(`[lens:open-external] failed (${platform}) ${parsed.origin}: ${reason}`, true);
+    throw new Error(reason);
+  };
+  if (!shell || typeof shell.openExternal !== "function") fail("Electron shell.openExternal is unavailable.");
+  const opening = Promise.resolve().then(() => shell.openExternal(parsed.href)).then(() => null, (error) =>
+    (error instanceof Error ? error.message : String(error)).split(parsed.href).join(parsed.origin) || "unknown reason");
+  // On Linux a browser that was not running can keep the opener waiting until it is
+  // closed. No refusal by then means it is open; a later one is still logged.
+  let late = false;
+  const reason = await (platform === "linux" ? Promise.race([opening, new Promise((resolve) => {
+    setTimeout(() => { late = true; resolve(null); }, linuxSettleMs).unref?.();
+  })]) : opening);
+  if (reason) fail(reason);
+  if (late) void opening.then((after) => after && log(`[lens:open-external] failed (${platform}) ${parsed.origin}: ${after}`, true));
+  log(`[lens:open-external] opened (${platform}) ${parsed.origin}`, false);
 }
 
 /**
@@ -268,4 +293,4 @@ async function openExternalPath(
   });
 }
 
-module.exports = { openExternalWebUrl, openExternalPath };
+module.exports = { browserOpener, openExternalWebUrl, openExternalPath };

@@ -49,12 +49,18 @@ export type LayoutPort = {
   moveTab?(surfaceId: string, target: TabDropTarget): void;
   /** the OS window this layout belongs to ("main" or a pop-out's id). */
   readonly windowId?: string;
-  /** tabs arriving from another OS window (each keeps its surface id). */
+  /** tabs arriving from another OS window (each keeps its surface id unless merged onto an existing one). */
   adoptTabs?(inputs: SurfaceOpenInput[]): string[];
+  /** tabs arriving from another OS window, mapped from incoming sourceId to adopted targetId. */
+  adoptTabTransfers?(
+    inputs: SurfaceOpenInput[],
+  ): Array<{ sourceId: string; targetId: string; merged: boolean }>;
   /** tabs that now live in another OS window leave this one entirely. */
   releaseTabs?(surfaceIds: string[]): void;
   /** a closing pop-out stops saving its layout (with `discard`, without a last save). */
   suspendPersistence?(options?: { discard?: boolean }): void;
+  /** Roll back `suspendPersistence` when a pop-out close transfer fails and stays open. */
+  resumePersistence?(): void;
   // Merge params into a mounted surface (e.g. dashboard scope navigation).
   updateSurfaceParams(
     surfaceId: string,

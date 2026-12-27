@@ -154,7 +154,10 @@ async def link_decisions(client, *, home: Path, project: str, slug: str,
     The frozen C43 source and title make a partial run recoverable. Never retry
     a failed create here or infer an answer from the original proposal.
     """
-    import fcntl
+    try:
+        import fcntl
+    except ImportError:
+        raise ValueError("Linking page decisions is unavailable on this platform.") from None
     from lens.project_document_watch import _directory
 
     target = {"project_id": project, "kind": "plans", "slug": slug}

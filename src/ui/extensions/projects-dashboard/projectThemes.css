@@ -197,7 +197,7 @@
   .pc-design-picker small { color: var(--lens-text-secondary); }
   .pc-themes[data-mode=gallery] .pc-design-picker button[aria-pressed=false] { background: transparent; }
   .pc-themes[data-mode=gallery] .pc-design-picker button[aria-pressed=true] {
-    background: var(--lens-bg-hover);
+    background: var(--lens-surface-current, var(--lens-bg-hover));
     box-shadow: inset 0 0 0 1px var(--lens-border-subtle);
   }
   .pc-themes .pc-designs { grid-template-columns: repeat(2,minmax(0,1fr)); max-width: 60rem; }

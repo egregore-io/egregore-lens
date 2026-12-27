@@ -527,6 +527,7 @@ export function AssistantMarkdown({
   mode,
   parseIncompleteMarkdown,
   referencePathsInCode,
+  unknownTagsAsText,
 }: {
   /** Wraps each rendered section (list item replies read which section an item is in). */
   BlockComponent?: StreamdownMarkdownProps["BlockComponent"];
@@ -535,6 +536,8 @@ export function AssistantMarkdown({
   documentPath?: StreamdownMarkdownProps["documentPath"];
   /** Raw HTML in the source is shown as its text (task descriptions). */
   htmlAsText?: boolean;
+  /** A tag that is no HTML is shown as written, also while it is still arriving. */
+  unknownTagsAsText?: boolean;
   operatorCodeRun?: StreamdownMarkdownProps["operatorCodeRun"];
   relativeLinksAsText?: boolean;
   layoutWidth?: number;
@@ -544,11 +547,12 @@ export function AssistantMarkdown({
   referencePathsInCode?: boolean;
 }) {
   return (
-    <Suspense fallback={content}>
+    <Suspense fallback={<span data-markdown-pending>{content}</span>}>
       <StreamdownMarkdown
         {...(BlockComponent ? { BlockComponent } : {})}
         {...(relativeLinksAsText ? { relativeLinksAsText } : {})}
         {...(htmlAsText ? { htmlAsText } : {})}
+        {...(unknownTagsAsText ? { unknownTagsAsText } : {})}
         components={components}
         content={content}
         documentPath={documentPath}

@@ -125,6 +125,7 @@ it("settles a Dispatching send from the daemon's command transition while observ
   const journal = new Map<string, { text: string; createdAt: number }>();
   let daemonState: "started" | "completed" = "started";
   let promptedAt = 0;
+  let asked = 0;
   const { ui } = setup({
     observeDown: true,
     prompt: (args) => {
@@ -139,13 +140,12 @@ it("settles a Dispatching send from the daemon's command transition while observ
       };
     },
     recovery: (args) => {
-      for (const proof of (args.reconciled as Array<{ clientMessageId: string }>) ?? []) {
-        journal.delete(proof.clientMessageId);
-      }
+      const wanted = (args.named as string[] | undefined) ?? [];
+      asked += 1;
       if (promptedAt && Date.now() - promptedAt >= 4_000) daemonState = "completed";
       return {
         sessionId: LANE.sessionId, sourceGeneration: "gen-1", dismissed: [],
-        entries: [...journal].map(([cid, record]) => ({
+        entries: [...journal].filter(([cid]) => wanted.includes(cid)).map(([cid, record]) => ({
           clientMessageId: cid, text: record.text, createdAt: record.createdAt, operation: "prompt",
           status: "accepted", lookupSequence: daemonState === "completed" ? 4 : 3,
           lookupRevision: daemonState === "completed" ? 3 : 2,
@@ -180,7 +180,10 @@ it("settles a Dispatching send from the daemon's command transition while observ
   const mine = ui.sessionConversationRows("coordinator", "Principal", LANE)
     .filter((row) => row.body === "was there a delay?");
   expect(mine.length).toBeLessThanOrEqual(1);
-  expect(journal.size).toBe(0);
+  // It is done, so nobody asks any more.
+  const before = asked;
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(asked).toBe(before);
   unobserve();
 });
 

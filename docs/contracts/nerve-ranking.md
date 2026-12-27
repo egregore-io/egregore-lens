@@ -1,6 +1,6 @@
 # Local passage ranking
 
-T-1138 · Phase 4.3 · Projects owns this optional read-only stage of C45
+Phase 4.3 · Projects owns this optional read-only stage of C45
 passage search. The ordinary document query remains unchanged.
 
 ## Authority and provenance

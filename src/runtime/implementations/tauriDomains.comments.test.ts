@@ -235,6 +235,37 @@ describe("comments runtime domain", () => {
     });
   });
 
+  it("reads shared mode from the Board and rejects a malformed answer", async () => {
+    const board = createTauriPythonRuntime().actionItems;
+    vi.mocked(invokeBackend).mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce("false");
+    await expect(board.sharedDiscussionsEnabled!()).resolves.toBe(false);
+    await expect(board.sharedDiscussionsEnabled!()).resolves.toBe(true);
+    await expect(board.sharedDiscussionsEnabled!()).rejects.toThrow("Invalid Board discussion mode");
+    expect(invokeBackend).toHaveBeenCalledWith("board.shared_discussions_enabled", {});
+  });
+
+  it("binds Undo to a single deletion and preserves the refusal code", async () => {
+    const board = createTauriPythonRuntime().actionItems;
+    const receipt = { id: "item-1", deletion: "first" };
+    vi.mocked(invokeBackend)
+      .mockResolvedValueOnce({ ok: true, ...receipt, deleted: true })
+      .mockResolvedValueOnce({ ok: true, ...receipt, restored: true, skippedLinks: ["T-7"] })
+      .mockResolvedValueOnce({ ok: false, code: "DELETED_AGAIN", message: "Deleted again" })
+      .mockResolvedValueOnce({ ok: false, code: "CHANGED", message: "Restore the parent first", parentRef: "T-42" })
+      .mockResolvedValueOnce({ ok: true, ...receipt, restored: true, skippedLinks: [], deletion: "other" })
+      .mockResolvedValueOnce({ ok: true, ...receipt, restored: true, skippedLinks: [42] });
+    await expect(board.deleteWithUndo!(receipt.id)).resolves.toEqual(receipt);
+    await expect(board.undoDelete!(receipt)).resolves.toStrictEqual({ restored: true, skippedLinks: ["T-7"] });
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      ["board.item_delete", { id: receipt.id, requireUndo: true }],
+      ["board.item_undo_delete", receipt],
+    ]);
+    await expect(board.undoDelete!(receipt)).rejects.toMatchObject({ code: "DELETED_AGAIN" });
+    await expect(board.undoDelete!(receipt)).rejects.toMatchObject({ code: "CHANGED", parentRef: "T-42" });
+    await expect(board.undoDelete!(receipt)).rejects.toThrow("Unexpected ticket restore receipt");
+    await expect(board.undoDelete!(receipt)).rejects.toThrow("Unexpected ticket restore receipt");
+  });
+
   it("asks to delete a task's comment threads only when told to", async () => {
     vi.mocked(invokeBackend)
       .mockResolvedValueOnce({ ok: true, id: "item-1", deleted: true })

@@ -1,4 +1,4 @@
-import type { CommentEntry, CommentThread } from "./comments";
+import type { CommentAttachment, CommentEntry, CommentThread } from "./comments";
 
 export type ReviewRect = [number, number, number, number];
 
@@ -91,6 +91,8 @@ export interface ReviewMark {
   kept_version: number | null;
   addressed_version: number | null;
   sent: boolean;
+  /** An answer to this was not taken because the file had changed. It can be sent again with today's version. */
+  resend?: boolean;
   working: boolean;
   agent: string | null;
 }
@@ -103,6 +105,10 @@ export interface ReviewFile {
   suggestions: ReviewSuggestion[];
   conflict_suggestion_ids?: string[];
   sidecar_error: string | null;
+  /** Which file this is, where the store names files. Given back with a write, it keeps the write to this file. */
+  file_id?: string;
+  /** A copy beside the file from before, by its hash. It stays until the person replaces it. */
+  former_copy?: string | null;
   created_thread_id: string | null;
 }
 
@@ -114,11 +120,15 @@ export interface ReviewNoteInput {
   key?: string;
   quote?: string;
   body: string;
+  attachments?: CommentAttachment[];
   project_id?: string;
+  /** The `file_id` of the review that the person looks at. */
+  file_id?: string;
 }
 
 export interface ReviewRecordSaveInput {
   path: string;
+  file_id?: string;
   author?: string;
   summary?: string;
   kind?: ReviewVersionKind;
@@ -180,6 +190,8 @@ export interface DesignRunRead {
 
 export interface FileReviewRuntime {
   open(path: string): Promise<ReviewFile>;
+  /** The person opens this path anew: from now on it may mean another file than before. */
+  reopen?(path: string): void;
   /** The design run a manifest, run folder or file inside it belongs to (C47 R). */
   run(path: string): Promise<DesignRunRead>;
   /** The immutable approval scope of one revision; written only when approving (C47 R6). */
@@ -188,12 +200,14 @@ export interface FileReviewRuntime {
   }>;
   /** Branch a fresh direction from one exact revision (C47 R4). */
   branchRun(input: { path: string; fromRevision: string; name: string; expectedGeneration: number }): Promise<DesignRunRead>;
-  content(path: string, version: number): Promise<{ data_url: string }>;
+  /** One version's own bytes as they were kept, and their hash, whatever the file holds now. */
+  content(path: string, version: number): Promise<{ data_url: string; source_hash?: string | null }>;
   note(input: ReviewNoteInput): Promise<ReviewFile>;
   edit(input: {
     path: string;
     version: number;
     edits: ReviewTextEdit[];
+    file_id?: string;
   }): Promise<ReviewFile>;
   sendEntry(
     path: string,
@@ -203,6 +217,8 @@ export interface FileReviewRuntime {
   ): Promise<CommentEntry>;
   keep(path: string, threadId: string, version: number): Promise<ReviewFile>;
   remove(path: string, threadId: string): Promise<ReviewFile>;
+  /** Puts today's copy in the place of the one from before. Only when the person asked for it. */
+  replaceCopy?(path: string, formerCopy: string): Promise<ReviewFile>;
   recordSave(input: ReviewRecordSaveInput): Promise<ReviewFile>;
   suggestionCreate(input: ReviewSuggestionCreateInput): Promise<ReviewFile>;
   suggestionSetStatus(

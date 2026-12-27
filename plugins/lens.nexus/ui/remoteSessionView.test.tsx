@@ -21,7 +21,7 @@ vi.mock("@/stores/ai/providers", () => ({
 const GATEWAY_URL = "http://127.0.0.1:4100";
 
 const OWNER_LINK: PeerLink = {
-  node: "agent-box",
+  node: "other-computer",
   direction: "outbound",
   mode: "owner",
   generation: 1,
@@ -48,7 +48,7 @@ const TALK_LINK: PeerLink = {
 
 const REMOTE_MEMBER: NexusMember = {
   agentId: "a_visitor",
-  name: "Visitor@agent-box",
+  name: "Visitor@other-computer",
   sessionId: "s_visitor",
   kind: "agent",
   agent: "claude",
@@ -56,7 +56,7 @@ const REMOTE_MEMBER: NexusMember = {
   presence: "online",
   currentWork: null,
   remote: true,
-  node: "agent-box",
+  node: "other-computer",
   remoteName: "Visitor",
 };
 
@@ -82,7 +82,7 @@ const REMOTE_RUNTIME: NexusRuntime = {
   presence: "online",
   active: true,
   remote: true,
-  node: "agent-box",
+  node: "other-computer",
   capabilities: ["prompt", "observe", "attach"],
 };
 
@@ -132,7 +132,7 @@ function makeHarness(opts?: {
       return { skills: [], commands: [], catalogVersion: "1" };
     }
     if (verb === "models") {
-      if (args.node !== "agent-box") {
+      if (args.node !== "other-computer") {
         throw new Error("404 exact agent session not found");
       }
       return {
@@ -171,7 +171,7 @@ function makeHarness(opts?: {
       };
     }
     if (verb === "session_transcript") {
-      if (args.node !== "agent-box") {
+      if (args.node !== "other-computer") {
         throw new Error("404 exact agent session not found");
       }
       if (opts?.transcriptError) {
@@ -182,7 +182,7 @@ function makeHarness(opts?: {
           {
             id: "hist-1",
             role: "assistant",
-            text: "Previous Visitor history from agent-box",
+            text: "Previous Visitor history from other-computer",
             ts: 1700000000100,
             seq: 10,
           },
@@ -201,7 +201,7 @@ function makeHarness(opts?: {
           {
             id: "live-1",
             role: "assistant",
-            text: "Live Visitor reply from agent-box",
+            text: "Live Visitor reply from other-computer",
             ts: 1700000002000,
           },
         ],
@@ -281,7 +281,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
   it("eagerly fetches session model catalog WITH node on Owner remote Conversation mount instead of showing Model not reported", async () => {
     const h = makeHarness();
     await h.ui.store.refresh();
-    await waitFor(() => expect(h.ui.isOwnerRemoteNode("agent-box")).toBe(true));
+    await waitFor(() => expect(h.ui.isOwnerRemoteNode("other-computer")).toBe(true));
 
     const Conversation = makeConversation(h.ui);
     render(
@@ -292,7 +292,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
           agentId: REMOTE_MEMBER.agentId,
           sessionId: REMOTE_MEMBER.sessionId,
           gatewayUrl: GATEWAY_URL,
-          node: "agent-box",
+          node: "other-computer",
         }}
         updateParams={vi.fn()}
         active={true}
@@ -301,7 +301,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
 
     await waitFor(() => {
       const modelCall = h.calls.find(
-        (c) => c.verb === "models" && c.args.agentId === "a_visitor" && c.args.node === "agent-box",
+        (c) => c.verb === "models" && c.args.agentId === "a_visitor" && c.args.node === "other-computer",
       );
       expect(modelCall).toBeDefined();
       expect(screen.queryByText("Model not reported")).toBeNull();
@@ -312,13 +312,13 @@ describe("Owner remote session view: models, history, live stream, and queue", (
   it("hydrates saved session_transcript history and queue_snapshot with node for Owner remote lanes, while Talk-only remote lanes still skip queue_snapshot", async () => {
     const h = makeHarness();
     await h.ui.store.refresh();
-    await waitFor(() => expect(h.ui.isOwnerRemoteNode("agent-box")).toBe(true));
+    await waitFor(() => expect(h.ui.isOwnerRemoteNode("other-computer")).toBe(true));
 
     const ownerAuth = {
       agentId: REMOTE_MEMBER.agentId!,
       sessionId: REMOTE_MEMBER.sessionId!,
       gatewayUrl: GATEWAY_URL,
-      node: "agent-box",
+      node: "other-computer",
     };
     const unsubOwner = h.ui.retainSessionObserver(REMOTE_MEMBER.name, REMOTE_MEMBER.sessionId, ownerAuth);
     await h.ui.bootstrapSession(REMOTE_MEMBER.name, REMOTE_MEMBER.sessionId, true, ownerAuth);
@@ -328,7 +328,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
           (c) =>
             c.verb === "session_transcript" &&
             c.args.agentId === "a_visitor" &&
-            c.args.node === "agent-box",
+            c.args.node === "other-computer",
         ),
       ).toBe(true);
       expect(
@@ -336,7 +336,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
           (c) =>
             c.verb === "queue_snapshot" &&
             c.args.agentId === "a_visitor" &&
-            c.args.node === "agent-box",
+            c.args.node === "other-computer",
         ),
       ).toBe(true);
     });
@@ -344,7 +344,7 @@ describe("Owner remote session view: models, history, live stream, and queue", (
     const laneKey = h.ui.sessionLaneKey(REMOTE_MEMBER.name, ownerAuth);
     await waitFor(() => {
       const rows = [...h.ui.sessionStream.getSnapshot(laneKey).rows.values()];
-      expect(rows.some((r) => r.text.includes("Previous Visitor history from agent-box"))).toBe(true);
+      expect(rows.some((r) => r.text.includes("Previous Visitor history from other-computer"))).toBe(true);
     });
 
     // Talk-only remote lane must still NOT call queue_snapshot.
@@ -371,20 +371,20 @@ describe("Owner remote session view: models, history, live stream, and queue", (
   it("keeps live observe_tail rows visible on Owner remote lanes even when remote recording is unavailable (503)", async () => {
     const h = makeHarness({ transcriptError: "recording_unavailable" });
     await h.ui.store.refresh();
-    await waitFor(() => expect(h.ui.isOwnerRemoteNode("agent-box")).toBe(true));
+    await waitFor(() => expect(h.ui.isOwnerRemoteNode("other-computer")).toBe(true));
 
     const ownerAuth = {
       agentId: REMOTE_MEMBER.agentId!,
       sessionId: REMOTE_MEMBER.sessionId!,
       gatewayUrl: GATEWAY_URL,
-      node: "agent-box",
+      node: "other-computer",
     };
     const unsubOwner = h.ui.retainSessionObserver(REMOTE_MEMBER.name, REMOTE_MEMBER.sessionId, ownerAuth);
     await h.ui.bootstrapSession(REMOTE_MEMBER.name, REMOTE_MEMBER.sessionId, true, ownerAuth);
     const laneKey = h.ui.sessionLaneKey(REMOTE_MEMBER.name, ownerAuth);
     await waitFor(() => {
       const rows = [...h.ui.sessionStream.getSnapshot(laneKey).rows.values()];
-      expect(rows.some((r) => r.text.includes("Live Visitor reply from agent-box"))).toBe(true);
+      expect(rows.some((r) => r.text.includes("Live Visitor reply from other-computer"))).toBe(true);
     });
     unsubOwner();
     h.ui.dispose();
@@ -393,13 +393,13 @@ describe("Owner remote session view: models, history, live stream, and queue", (
   it("preserves authorization failures on Owner remote transcript reads instead of treating them as empty history", async () => {
     const h = makeHarness({ transcriptError: "403 forbidden: peer authorization target mismatch" });
     await h.ui.store.refresh();
-    await waitFor(() => expect(h.ui.isOwnerRemoteNode("agent-box")).toBe(true));
+    await waitFor(() => expect(h.ui.isOwnerRemoteNode("other-computer")).toBe(true));
 
     const ownerAuth = {
       agentId: REMOTE_MEMBER.agentId!,
       sessionId: REMOTE_MEMBER.sessionId!,
       gatewayUrl: GATEWAY_URL,
-      node: "agent-box",
+      node: "other-computer",
     };
     const unsubOwner = h.ui.retainSessionObserver(REMOTE_MEMBER.name, REMOTE_MEMBER.sessionId, ownerAuth);
     await expect(

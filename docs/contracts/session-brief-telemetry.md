@@ -72,6 +72,18 @@ display data; only the Nexus plugin understands the Nexus wire schema.
     Missing live model evidence clears the corresponding brand. Both session kinds
     reuse the same composer, tokens and logo registry; unknown brands have no invented logo.
 
+12. The open usage popover names the account the session runs on. Only the exact
+    runtime’s observed `accountLoginHandle` establishes “Running as”. Match it to one
+    same-harness account by handle, otherwise show the handle alone. Without it, say
+    “Running account not reported”. A unique current assignment for the agent and
+    harness is then a separate “Set to” note, never the running account. Warn when a
+    known configured handle differs. Clear both on reassignment, source replacement or
+    disconnect. Do not look up remote sessions in the local account roster. A remote
+    session’s login comes only from a live row of its own node, never from the runtime
+    watch, which does not carry the node. Limits taken
+    from Lens’s own sign-ins always carry their account’s name: they cannot be matched
+    to the session’s login.
+
 ## Gates
 
 The generic chat `telemetry` input is optional: omitted preserves legacy house
@@ -144,8 +156,7 @@ available, `last reported busy/online/offline`. This does not set durable presen
 to offline or idle. A connected source with a present runtime retains the normal
 reported presence display.
 
-## Composer-to-Brief Live-Fact Parity (T-399)
-
+## Composer-to-Brief Live-Fact Parity
 Both the agent Composer and `AgentBrief` project live session state from the
 same canonical stores (`runtimeSnapshot`, `sessionModels`, `sessionStream`, and
 `hookRequests`) through shared pure rules (`telemetryBrief.ts` and

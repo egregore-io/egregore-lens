@@ -1,10 +1,7 @@
 @layer components {
   /* the gallery uses the shared overlay band and its scrim token,
      dimmer and edge to edge so the image gets the whole viewport. */
-  .lens-dialog-frame-overlay.lens-chat-gallery-band {
-    padding: 0;
-    background: color-mix(in srgb, var(--lens-chrome-bg) 88%, transparent);
-  }
+  .lens-dialog-frame-overlay.lens-chat-gallery-band { padding: 0; }
 
   .lens-chat-gallery {
     position: relative;
@@ -117,4 +114,8 @@
       background: var(--lens-bg-secondary);
     }
   }
+}
+
+@layer lens-features {
+  .lens-dialog-frame-overlay.lens-chat-gallery-band { background: color-mix(in srgb, var(--lens-chrome-bg) 88%, transparent); }
 }

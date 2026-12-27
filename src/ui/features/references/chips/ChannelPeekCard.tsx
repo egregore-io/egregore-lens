@@ -11,7 +11,7 @@ import {
 } from "react";
 import { ArrowUp, PanelRight, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
-import { useCommentMentions } from "@/ui/features/comments/CommentMentions";
+import { MentionField, type MentionFieldHandle } from "@/ui/features/mentions";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
@@ -120,19 +120,12 @@ export function ChannelPeekCard({
 
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<MentionFieldHandle | null>(null);
   const composerDisabled = data?.canSend === false || !data?.send;
   const updateDraft = (text: string) => {
     setSendError(null);
     setAgentPeekDraft(peekKey, text);
   };
-  const mentions = useCommentMentions({
-    control: data?.mentions,
-    value: draft,
-    onChange: updateDraft,
-    fieldRef: inputRef,
-    disabled: composerDisabled || sending,
-  });
 
   const name = target.reference.value;
   if (!data || data.name !== name || data.members == null) return null;
@@ -157,12 +150,11 @@ export function ChannelPeekCard({
       setSendError(error instanceof Error ? error.message : String(error));
     } finally {
       setSending(false);
-      inputRef.current?.focus({ preventScroll: true });
+      inputRef.current?.element?.focus({ preventScroll: true });
     }
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentions.handleKeyDown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void handleSend();
@@ -232,21 +224,19 @@ export function ChannelPeekCard({
           void handleSend();
         }}
       >
-        {mentions.list(<textarea
-          {...mentions.fieldProps}
+        <MentionField
           ref={inputRef}
           rows={1}
-          data-channel-peek-input="true"
-          aria-label={`Message #${data.name}`}
+          autoGrow={false}
+          showStatus={false}
+          label={`Message #${data.name}`}
           placeholder={placeholder}
           value={draft}
+          control={data?.mentions}
           disabled={composerDisabled || sending}
-          onChange={(event) => {
-            updateDraft(event.target.value);
-            mentions.handleChange(event);
-          }}
+          onChange={updateDraft}
           onKeyDown={handleInputKeyDown}
-        />)}
+        />
         <button
           type="submit"
           className="lens-agent-peek-send"

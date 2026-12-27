@@ -19,6 +19,9 @@ vi.mock("@/runtime", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/runtime")>(),
   useLensRuntimeOptional: () => runtimeFixture.runtime,
 }));
+// Its own file covers Send; here only the notes themselves matter.
+vi.mock("./WaitingNotes", () => ({ WaitingNotes: () => null }));
+vi.mock("../useMockupOwner", () => ({ useMockupRecipients: () => ({ project: null, standalone: false, delivery: null }) }));
 vi.mock("../MobileMockupFrame", () => ({ MobileMockupFrame: () => null }));
 // A drawn picture with its page height, so the tiles place pins.
 vi.mock("./boardPreviews", () => ({

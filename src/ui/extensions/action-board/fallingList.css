@@ -1,0 +1,118 @@
+/* The list of Obsidian Deco: a ribbon falls beside the stages, and a ticket is its title over what was last said. */
+@layer lens-features {
+  .lens-abl[data-falling] {
+    --fall: 14.375rem;
+    & .lens-abl-groups { position: relative; min-block-size: 100cqb; padding-inline: calc(var(--fall) + 0.375rem) 2.375rem; padding-block-end: 2.5rem; box-sizing: border-box; }
+    & .board-fall-ribbon {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: 0;
+      inline-size: var(--fall);
+      & > canvas { position: sticky; inset-block-start: 0; block-size: 100cqb; max-block-size: 100%; }
+    }
+    & .lens-abl-group { min-inline-size: 0; background: none; border: 0; contain: layout style; }
+    & .lens-abl-body { background: none; }
+
+    & .board-fall-none { margin: 0; padding: 1rem 2.375rem 0 calc(var(--fall) + 0.375rem); color: var(--board-more-ink); font-size: var(--set-text); }
+
+    /* A stage: its mark, how many, its name. */
+    & .board-fall-head {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      min-block-size: 3.5rem;
+      padding-block: 2.75rem 0.5rem;
+      border-block-end: 1px solid var(--board-stage-rule);
+      & > button:first-child {
+        display: flex;
+        align-items: baseline;
+        gap: 0.5625rem;
+        min-inline-size: 0;
+        padding: 0;
+        border: 0;
+        border-radius: var(--lens-radius-md);
+        background: none;
+        color: var(--board-stage-ink);
+        font: 540 0.96875rem/1.3 var(--lens-font-ui);
+        cursor: pointer;
+        & > b { font-size: 1.6875rem; font-weight: 560; letter-spacing: -0.03em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+        & > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        & > :is(svg, .lens-abl-av, .lens-board-priority) { align-self: center; flex: none; }
+        & > .lens-abl-av { inline-size: 1.375rem; block-size: 1.375rem; }
+        & > svg:last-child { inline-size: 0.875rem; block-size: 0.875rem; color: var(--board-stage-tool-ink); opacity: 0; transition: rotate 0.16s, opacity 0.16s; }
+        &:is(:hover, :focus-visible) > svg:last-child, &[aria-expanded="false"] > svg:last-child { opacity: 1; }
+        &[aria-expanded="false"] { color: var(--board-stage-ink-closed); & > svg:last-child { rotate: -90deg; } }
+      }
+    }
+    & .lens-abl-group:is(section:first-of-type, [data-index="0"]) .board-fall-head { padding-block-start: 0.875rem; }
+    & .board-fall-head .lens-board-quick-add-btn {
+      display: grid;
+      place-items: center;
+      inline-size: 1.875rem;
+      block-size: 1.875rem;
+      margin-inline-start: auto;
+      border: 0;
+      border-radius: var(--lens-radius-pill);
+      background: none;
+      color: var(--board-stage-tool-ink);
+      cursor: pointer;
+      &:hover { color: var(--board-stage-tool-ink-hover); background: var(--set-wash); }
+    }
+    & .board-fall-head .lens-board-group-story { margin-inline-start: auto; }
+    & .lens-board-story-head { position: static; block-size: auto; min-block-size: 3.5rem; padding: 1.5rem 0 0.5rem; border: 0; border-block-end: 1px solid var(--board-stage-rule); background: none; & .lens-board-story-title { color: var(--board-stage-ink); font: 540 0.96875rem/1.3 var(--lens-font-ui); } }
+
+    /* A ticket. */
+    & .board-line {
+      position: relative;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0 0.875rem;
+      min-block-size: 3.375rem;
+      padding: 0.4375rem 0;
+      border: 0;
+      border-block-end: 1px solid var(--board-ticket-rule);
+      border-radius: 0;
+      background: none;
+      box-shadow: none;
+      color: var(--board-ticket-say-ink);
+      cursor: pointer;
+      &:is(:hover, [data-selected], :focus-visible) { --wash: var(--board-ticket-face-hover); background: var(--wash); box-shadow: -0.75rem 0 var(--wash), 0.75rem 0 var(--wash); }
+      &[data-selected] { --wash: var(--board-ticket-face-selected); }
+      &:focus-visible { outline: 0; box-shadow: -0.75rem 0 var(--wash), 0.75rem 0 var(--wash), inset 0 0 0 1.5px var(--board-ticket-edge-focus); }
+      &[data-level] { padding-inline-start: 1.75rem; }
+      & .lens-abl-row-menu { position: absolute; inset-inline-end: -2.125rem; }
+      &:is(:hover, :focus-within) .lens-abl-row-menu { opacity: 1; }
+    }
+    & .board-line-stage { display: grid; place-items: center; inline-size: 1.125rem; & > button { display: grid; padding: 0.25rem; border: 0; background: none; cursor: pointer; } }
+    /* Under a stage's name its mark would only repeat it: it comes up beside the line, to change the stage. */
+    & .board-line[data-grouped]:not([data-picking]) .board-line-stage { position: absolute; inset-inline-start: -1.75rem; opacity: 0; }
+    & .board-line:is(:hover, :focus-within) .board-line-stage, & .board-line-stage:has([aria-expanded="true"]) { opacity: 1 !important; }
+    & .board-line-words {
+      flex: 1 1 0;
+      min-inline-size: 0;
+      & > b { display: block; overflow: hidden; color: var(--board-ticket-ink); font-size: 0.9375rem; font-weight: 460; text-overflow: ellipsis; white-space: nowrap; }
+      & > small {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-inline-size: 0;
+        font-size: var(--set-small);
+        & > * { flex: none; }
+        & > span:not([class]) { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        & [data-tone="bad"] { color: var(--board-ticket-refused-ink); }
+        & [data-late] { color: var(--board-ticket-late-ink); }
+      }
+    }
+    & .board-line:is([data-kind="done"], [data-kind="dropped"]) .board-line-words > b { color: var(--board-ticket-ink-done); }
+    & .board-line-marks { display: flex; align-items: center; gap: 0.625rem; font-size: 0.8125rem; &:empty { display: none; } & svg { inline-size: 0.875rem; block-size: 0.875rem; } }
+    & .board-line-priority { display: grid; justify-items: end; min-inline-size: 0.875rem; & em { color: var(--board-ticket-urgent-ink); font-style: normal; font-size: 0.90625rem; } }
+    & .lens-abl-kline { inline-size: auto; min-block-size: 2.75rem; padding: 0; background: none; color: var(--board-more-ink); font-size: var(--set-small); &:hover { color: var(--board-more-ink-hover); background: none; } & svg { display: none; } }
+
+    @container board-page (max-width: 56rem) {
+      & { --fall: 4.875rem; }
+      & .lens-abl-groups { padding-inline-end: 2.125rem; }
+      & :is(.board-line-priority, .board-line-ref) { display: none; }
+    }
+  }
+}

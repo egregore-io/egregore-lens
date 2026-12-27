@@ -656,8 +656,8 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
       const reopenPromise = ui.bootstrapSession("beta", authB.sessionId, true, authB);
       try {
         if (observeMode === "held") {
-          // Allow early PACT paint to settle while observe_tail remains held.
-          for (let i = 0; i < 6; i += 1) await Promise.resolve();
+          // Allow boundedObserve timeout (1750ms) to settle early PACT paint while observe_tail remains held.
+          await vi.advanceTimersByTimeAsync(1_800);
           const earlyBodies = ui
             .sessionConversationRows("beta", "Supervisor", authB)
             .map((row) => row.body);

@@ -27,6 +27,16 @@ function contextWith(
 const CONNECTED = { configured: true, connected: true, gatewayUrl: "http://g" };
 
 describe("NexusStore.refresh", () => {
+  it("joins delayed pane mounts to the initial read without queuing a second status", async () => {
+    const { ctx } = contextWith({ status: CONNECTED, threads: { threads: [] }, members: { members: [] } });
+    const store = new NexusStore(ctx);
+    const initial = store.refreshForMount();
+    await Promise.resolve();
+    expect(store.refreshForMount()).toBe(initial);
+    await initial;
+    expect(vi.mocked(ctx.backend.invoke).mock.calls.filter(([verb]) => verb === "status")).toHaveLength(1);
+  });
+
   it("singleflights concurrent refresh callers", async () => {
     const { ctx } = contextWith({
       status: CONNECTED,
@@ -341,9 +351,14 @@ describe("NexusStore.applyBusEvent", () => {
       // Leading event commits synchronously; the remaining 499 buffer inside the 50ms window.
       expect(commits).toBe(1);
       expect(store.getSnapshot().conversationRevisions).toEqual({ "thread:ops": 1 });
+      expect(store.hasPendingConversationRevision("thread:ops")).toBe(true);
+      expect(store.hasPendingConversationRevision("thread:builds")).toBe(true);
+      expect(store.hasPendingConversationRevision("thread:other")).toBe(false);
 
       vi.advanceTimersByTime(50);
       expect(commits).toBe(2);
+      expect(store.hasPendingConversationRevision("thread:ops")).toBe(false);
+      expect(store.hasPendingConversationRevision("thread:builds")).toBe(false);
       expect(store.getSnapshot().conversationRevisions).toEqual({
         "thread:ops": 250,
         "thread:builds": 250,
@@ -1081,13 +1096,13 @@ describe("deleted-agent tombstones and error classification", () => {
     const staleRemoteAgent = {
       agentId: "a_visitor",
       sessionId: "s_visitor",
-      name: "Visitor@agent-box",
+      name: "Visitor@other-computer",
       agent: "claude",
       role: null,
       presence: "offline",
       currentWork: null,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       remoteName: "Visitor",
     };
     const onlineRemoteAgent = {
@@ -1127,7 +1142,7 @@ describe("deleted-agent tombstones and error classification", () => {
     const followUpB = store.refresh();
     expect(followUpB).toBe(followUpA);
 
-    // Release the first fetch with stale offline Visitor@agent-box.
+    // Release the first fetch with stale offline Visitor@other-computer.
     firstMembersGate!.resolve({ members: [staleRemoteAgent] });
     await firstRefresh;
     await Promise.all([followUpA, followUpB]);
@@ -1135,9 +1150,9 @@ describe("deleted-agent tombstones and error classification", () => {
     expect(fetchCount).toBe(2);
     expect(store.getSnapshot().members).toEqual([
       expect.objectContaining({
-        name: "Visitor@agent-box",
+        name: "Visitor@other-computer",
         presence: "online",
-        node: "agent-box",
+        node: "other-computer",
       }),
     ]);
   });
@@ -1522,4 +1537,88 @@ describe("NexusStore live status coalescing", () => {
       expect(store.getSnapshot().runtimes[0]?.transport).toBe("acp");
     });
   });
+});
+
+it("refreshes on supervised health and retries once after the negative health cache", async () => {
+  vi.useFakeTimers();
+  const { ctx } = contextWith({ status: { connected: false } });
+  const store = new NexusStore(ctx);
+  const unsubscribe = vi.fn();
+  let emit!: (status: unknown) => void;
+  const stop = store.watchDesktopStartup({
+    onNexusStatus(fn: typeof emit) { emit = fn; return unsubscribe; },
+    getNexusStatus: async () => ({ ownership: "adopted", state: "healthy" }),
+  } as unknown as NonNullable<Window["lensElectron"]>);
+  try {
+    emit({ ownership: "supervised", state: "starting" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().localStarting).toBe(true);
+    emit({ ownership: "supervised", state: "healthy" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ctx.backend.invoke).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().localStarting).toBe(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(ctx.backend.invoke).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().localStarting).toBe(false);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+it("expires the previous origin at twenty seconds even when supervisor events repeat", async () => {
+  vi.useFakeTimers();
+  const { ctx } = contextWith({ status: { connected: false } });
+  const store = new NexusStore(ctx);
+  let emit!: (s: unknown) => void;
+  const stop = store.watchDesktopStartup({
+    onNexusStatus(fn: typeof emit) { emit = fn; return () => {}; },
+  } as unknown as NonNullable<Window["lensElectron"]>);
+  const previous = { ownership: "adopted", state: "unhealthy", bundledGatewayUrl: "http://127.0.0.1:4100" };
+  try {
+    emit(previous);
+    await vi.advanceTimersByTimeAsync(19000);
+    emit(previous);
+    expect(store.getSnapshot().bootGateway).toBe(previous.bundledGatewayUrl);
+    await vi.advanceTimersByTimeAsync(1000);
+    emit(previous);
+    expect(store.getSnapshot().bootGateway).toBeUndefined();
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps localStarting and localFirstStart alive for two minutes while a first start sets up", async () => {
+  vi.useFakeTimers();
+  const { ctx } = contextWith({ status: { connected: false } });
+  const store = new NexusStore(ctx);
+  let emit!: (s: unknown) => void;
+  const stop = store.watchDesktopStartup({
+    onNexusStatus(fn: typeof emit) { emit = fn; return () => {}; },
+  } as unknown as NonNullable<Window["lensElectron"]>);
+  try {
+    const startedAt = Date.now();
+    emit({ ownership: "supervised", state: "starting", firstStart: true, startedAt });
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(store.getSnapshot().localStarting).toBe(true);
+    expect(store.getSnapshot().localFirstStart).toBe(true);
+    emit({
+      ownership: "supervised",
+      state: "unhealthy",
+      firstStart: true,
+      startedAt,
+      lastHealth: { ok: false, checkedAt: new Date().toISOString(), reason: "gateway_not_published" },
+    });
+    await vi.advanceTimersByTimeAsync(94_999);
+    expect(store.getSnapshot().localStarting).toBe(true);
+    expect(store.getSnapshot().localFirstStart).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getSnapshot().localStarting).toBe(false);
+    expect(store.getSnapshot().localFirstStart).toBe(false);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
 });

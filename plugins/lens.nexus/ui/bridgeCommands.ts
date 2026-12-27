@@ -1,0 +1,868 @@
+// Local bridge reverse command & session queue client.
+// Wraps the allowlisted `live.command` inner commands (`chat.send`, `chat.stop`,
+// `chat.steer`, `question.answer`, `agent.model`, `agent.effort`),
+// `live.command.status`, `session.compact`, `core.query "local.sessionQueue.read"`,
+// and event-driven `live.queue` updates.
+//
+// Command safety invariants:
+// - Never queues commands while disconnected (`status: "not_sent"`).
+// - Timeout or transport close after write returns `status: "unknown"`, NEVER
+//   `"failed"` and NEVER auto-retried.
+// - `chat.send` uses `clientMessageId` as `callId` / `idempotencyKey`.
+
+import { BridgeLiveHub, type BridgeLiveHubEvent } from "./bridgeChatReader";
+
+export type BridgeCommandOutcome<T = unknown> =
+  | { status: "done"; callId: string; result: T }
+  | { status: "checking"; callId: string; message?: string }
+  | { status: "rejected"; callId: string; code?: string | number; message: string }
+  | {
+      status: "turn_ended";
+      callId: string;
+      code: "already_ended";
+      message: string;
+      requestedTurnId?: string;
+      activeTurnId?: string | null;
+    }
+  | {
+      status: "turn_mismatch";
+      callId: string;
+      code: "turn_mismatch";
+      message: string;
+      requestedTurnId?: string;
+      activeTurnId?: string | null;
+    }
+  | { status: "already_settled"; callId: string; result?: unknown }
+  | { status: "detached"; callId: string; result?: unknown }
+  | { status: "not_sent"; callId: string; message: string }
+  | { status: "unknown"; callId: string; message: string };
+
+export type BridgeCommandStatusResult =
+  | { ok: true; callId: string; found: boolean; outcome: BridgeCommandOutcome | null }
+  | { ok: false; callId: string; status: "not_sent" | "unknown"; message: string };
+
+export type BridgeChatPromptInput = {
+  clientMessageId: string;
+  text: string;
+  name: string;
+  agentId?: string | null;
+  expectedSessionId?: string | null;
+};
+
+export type BridgeChatSendInput = {
+  clientMessageId: string;
+  text: string;
+  agentId?: string | null;
+  name?: string | null;
+  threadId?: string | null;
+  metadata?: Record<string, unknown>;
+};
+
+export type BridgeChatStopInput = {
+  callId: string;
+  sessionId?: string | null;
+  agentId?: string | null;
+  name?: string | null;
+  turnId?: string | null;
+};
+
+export type BridgeChatSteerInput = {
+  clientMessageId: string;
+  name: string;
+  text: string;
+  agentId?: string | null;
+  expectedSessionId?: string | null;
+};
+
+export type BridgeQuestionAnswerInput = {
+  callId: string;
+  sessionId: string;
+  requestId: string;
+  method: "session/request_permission" | "elicitation/create";
+  runtimeId: string;
+  payload: Record<string, unknown>;
+  reason?: string | null;
+};
+
+export type BridgeLiveQuestionEvent = Readonly<{
+  agentId: string | null;
+  sessionId: string | null;
+  item: Record<string, unknown>;
+}>;
+
+export type BridgeLiveSettledEvent = Readonly<{
+  agentId: string | null;
+  sessionId: string | null;
+  questionId: string | null;
+  payload: Record<string, unknown>;
+}>;
+
+export type BridgeAgentModelInput = {
+  callId: string;
+  name: string;
+  model: string;
+  agentId?: string | null;
+  expectedSessionId?: string | null;
+  effort?: string | null;
+  configId?: string | null;
+};
+
+export type BridgeAgentEffortInput = {
+  callId: string;
+  agentId: string;
+  expectedSessionId: string;
+  effort: string;
+  configId?: string | null;
+};
+
+export type BridgeAgentSpawnInput = {
+  callId: string;
+  kind: string;
+  name?: string | null;
+  cwd?: string | null;
+  project?: string | null;
+  role?: string | null;
+  initialPrompt?: string | null;
+  headless?: boolean;
+  returnWhenStarting?: boolean;
+  model?: string | null;
+  effort?: string | null;
+  launchConfig?: Record<string, unknown> | null;
+};
+
+export type BridgeAgentLifecycleInput = {
+  callId: string;
+  sessionId: string;
+  agentId?: string | null;
+  name?: string | null;
+};
+
+export type BridgeAgentDeleteInput = {
+  callId: string;
+  name: string;
+  confirm: true;
+  confirmName: string;
+  agentId?: string | null;
+};
+
+export type BridgeCompactSessionInput = {
+  callId: string;
+  sessionId: string;
+  agentId?: string | null;
+  name?: string | null;
+  instructions?: string | null;
+};
+
+export type BridgeSessionQueueReadInput = {
+  agentId?: string | null;
+  name?: string | null;
+  expectedSessionId?: string | null;
+  clientMessageId?: string | null;
+};
+
+export type BridgeLiveQueueEvent = Readonly<{
+  agentId: string | null;
+  sessionId: string | null;
+  pending: number | null;
+  data: Record<string, unknown>;
+}>;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function asNumberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+const NOT_SENT_ERROR_KINDS = new Set([
+  "not_sent",
+  "forbidden",
+  "unavailable",
+  "bridge_stopped",
+  "bridge_endpoint_missing",
+  "operator_token_unavailable",
+]);
+
+const REJECTED_ERROR_KINDS = new Set([
+  "invalid_params",
+  "invalid",
+  "refused",
+  "rejected",
+  "not_found",
+  "unauthorized",
+]);
+
+export function classifyBridgeCommandError(callId: string, error: unknown): BridgeCommandOutcome {
+  const errObj = error as { message?: unknown; kind?: unknown } | null | undefined;
+  const message =
+    typeof errObj?.message === "string" && errObj.message.trim()
+      ? errObj.message.trim()
+      : error instanceof Error && error.message
+        ? error.message
+        : "Outcome is not known";
+  const kind = typeof errObj?.kind === "string" ? errObj.kind.trim() : "";
+
+  if (NOT_SENT_ERROR_KINDS.has(kind) || message === "bridge_request_unavailable") {
+    return { status: "not_sent", callId, message };
+  }
+  if (REJECTED_ERROR_KINDS.has(kind)) {
+    return { status: "rejected", callId, code: kind, message };
+  }
+  // Timeout, socket drop, or any unclassified transport error after write:
+  // outcome is strictly "unknown", never "failed".
+  return { status: "unknown", callId, message };
+}
+
+export function parseBridgeCommandOutcome(callId: string, raw: unknown): BridgeCommandOutcome {
+  const obj = asRecord(raw);
+  if (!obj) {
+    return { status: "done", callId, result: raw };
+  }
+  const resolvedCallId = asNonEmptyString(obj.callId) ?? callId;
+  const status = asNonEmptyString(obj.status);
+  const message = asNonEmptyString(obj.message);
+  const code =
+    typeof obj.code === "string" || typeof obj.code === "number" ? obj.code : undefined;
+
+  if (status === "checking") {
+    return {
+      status: "checking",
+      callId: resolvedCallId,
+      ...(message ? { message } : {}),
+    };
+  }
+  if (status === "done") {
+    return {
+      status: "done",
+      callId: resolvedCallId,
+      result: "result" in obj ? obj.result : obj,
+    };
+  }
+  if (status === "turn_ended") {
+    return {
+      status: "turn_ended",
+      callId: resolvedCallId,
+      code: "already_ended",
+      message: message ?? "Turn already ended",
+      requestedTurnId: asNonEmptyString(obj.requestedTurnId) ?? undefined,
+      activeTurnId:
+        obj.activeTurnId === null ? null : (asNonEmptyString(obj.activeTurnId) ?? undefined),
+    };
+  }
+  if (status === "turn_mismatch") {
+    return {
+      status: "turn_mismatch",
+      callId: resolvedCallId,
+      code: "turn_mismatch",
+      message: message ?? "Another turn is now active",
+      requestedTurnId: asNonEmptyString(obj.requestedTurnId) ?? undefined,
+      activeTurnId:
+        obj.activeTurnId === null ? null : (asNonEmptyString(obj.activeTurnId) ?? undefined),
+    };
+  }
+  if (status === "already_settled") {
+    return { status: "already_settled", callId: resolvedCallId, result: obj.result };
+  }
+  if (status === "detached") {
+    return { status: "detached", callId: resolvedCallId, result: obj.result };
+  }
+  if (status === "rejected" || status === "failed" || obj.ok === false) {
+    return {
+      status: "rejected",
+      callId: resolvedCallId,
+      ...(code !== undefined ? { code } : {}),
+      message: message ?? "Command rejected by Nexus",
+    };
+  }
+  return {
+    status: "done",
+    callId: resolvedCallId,
+    result: "result" in obj ? obj.result : obj,
+  };
+}
+
+export class BridgeCommandsClient {
+  private readonly hub: BridgeLiveHub;
+  private readonly queueListeners = new Set<(event: BridgeLiveQueueEvent) => void>();
+  private readonly questionListeners = new Set<(event: BridgeLiveQuestionEvent) => void>();
+  private readonly settledListeners = new Set<(event: BridgeLiveSettledEvent) => void>();
+  private unsubscribeHub: (() => void) | null = null;
+
+  constructor(hub: BridgeLiveHub) {
+    this.hub = hub;
+  }
+
+  isAvailable(): boolean {
+    return (
+      this.hub.isAvailable() &&
+      this.hub.hasCapability("send") &&
+      this.hub.hasCapability("operator_proof")
+    );
+  }
+
+  isAgentsQueryAvailable(): boolean {
+    return this.hub.isAvailable() && this.hub.hasCapability("agents");
+  }
+
+  isLifecycleAvailable(): boolean {
+    return this.isAvailable() && this.hub.hasCapability("agent_lifecycle");
+  }
+
+  isAgentOpsAvailable(): boolean {
+    return this.isAvailable() && this.hub.hasCapability("agent_ops");
+  }
+
+  isAgentOpsReadAvailable(): boolean {
+    return this.hub.isAvailable() && this.hub.hasCapability("agent_ops");
+  }
+
+  isMessagingAvailable(): boolean {
+    return this.hub.isAvailable() && this.hub.hasCapability("messaging");
+  }
+
+  private hasAnyListeners(): boolean {
+    return (
+      this.queueListeners.size > 0 ||
+      this.questionListeners.size > 0 ||
+      this.settledListeners.size > 0
+    );
+  }
+
+  private maybeUnsubscribeHub(): void {
+    if (!this.hasAnyListeners() && this.unsubscribeHub) {
+      this.unsubscribeHub();
+      this.unsubscribeHub = null;
+    }
+  }
+
+  private ensureHubSubscribed(): void {
+    if (this.unsubscribeHub) return;
+    this.unsubscribeHub = this.hub.onBridgeEvent((event: BridgeLiveHubEvent) => {
+      if (event.type !== "event") return;
+      const frame = event.data;
+      const inner = asRecord(frame.data) ?? frame;
+      if (event.event === "live.queue") {
+        const parsed: BridgeLiveQueueEvent = {
+          agentId: asNonEmptyString(frame.agentId) ?? asNonEmptyString(inner.agentId),
+          sessionId: asNonEmptyString(frame.sessionId) ?? asNonEmptyString(inner.sessionId),
+          pending: asNumberOrNull(inner.pending),
+          data: inner,
+        };
+        for (const listener of [...this.queueListeners]) {
+          try {
+            listener(parsed);
+          } catch {
+            // Isolate queue listener errors.
+          }
+        }
+        return;
+      }
+      if (event.event === "live.question") {
+        const parsed: BridgeLiveQuestionEvent = {
+          agentId: asNonEmptyString(frame.agentId) ?? asNonEmptyString(inner.agentId),
+          sessionId: asNonEmptyString(frame.sessionId) ?? asNonEmptyString(inner.sessionId),
+          item: inner,
+        };
+        for (const listener of [...this.questionListeners]) {
+          try {
+            listener(parsed);
+          } catch {
+            // Isolate question listener errors.
+          }
+        }
+        return;
+      }
+      if (event.event === "live.settled") {
+        const payloadObj = asRecord(inner.payload) ?? inner;
+        const parsed: BridgeLiveSettledEvent = {
+          agentId:
+            asNonEmptyString(frame.agentId) ??
+            asNonEmptyString(payloadObj.agentId) ??
+            asNonEmptyString(inner.agentId),
+          sessionId:
+            asNonEmptyString(frame.sessionId) ??
+            asNonEmptyString(payloadObj.sessionId) ??
+            asNonEmptyString(inner.sessionId),
+          questionId:
+            asNonEmptyString(inner.questionId) ?? asNonEmptyString(payloadObj.requestId),
+          payload: payloadObj,
+        };
+        for (const listener of [...this.settledListeners]) {
+          try {
+            listener(parsed);
+          } catch {
+            // Isolate settled listener errors.
+          }
+        }
+      }
+    });
+  }
+
+  onQueueEvent(listener: (event: BridgeLiveQueueEvent) => void): () => void {
+    this.queueListeners.add(listener);
+    this.ensureHubSubscribed();
+    return () => {
+      this.queueListeners.delete(listener);
+      this.maybeUnsubscribeHub();
+    };
+  }
+
+  onQuestionEvent(listener: (event: BridgeLiveQuestionEvent) => void): () => void {
+    this.questionListeners.add(listener);
+    this.ensureHubSubscribed();
+    return () => {
+      this.questionListeners.delete(listener);
+      this.maybeUnsubscribeHub();
+    };
+  }
+
+  onSettledEvent(listener: (event: BridgeLiveSettledEvent) => void): () => void {
+    this.settledListeners.add(listener);
+    this.ensureHubSubscribed();
+    return () => {
+      this.settledListeners.delete(listener);
+      this.maybeUnsubscribeHub();
+    };
+  }
+
+  dispose(): void {
+    this.queueListeners.clear();
+    this.questionListeners.clear();
+    this.settledListeners.clear();
+    if (this.unsubscribeHub) {
+      this.unsubscribeHub();
+      this.unsubscribeHub = null;
+    }
+  }
+
+  private async runLiveCommand(
+    callId: string,
+    innerMethod: string,
+    innerParams: Record<string, unknown>,
+  ): Promise<BridgeCommandOutcome> {
+    if (!this.isAvailable()) {
+      return {
+        status: "not_sent",
+        callId,
+        message: "The local Nexus bridge is not connected; the command was not sent",
+      };
+    }
+    try {
+      const raw = await this.hub.request("live.command", {
+        callId,
+        method: innerMethod,
+        params: innerParams,
+      });
+      return parseBridgeCommandOutcome(callId, raw);
+    } catch (error) {
+      return classifyBridgeCommandError(callId, error);
+    }
+  }
+
+  promptChat(input: BridgeChatPromptInput): Promise<BridgeCommandOutcome> {
+    const callId = input.clientMessageId.trim();
+    const params: Record<string, unknown> = {
+      name: input.name,
+      text: input.text,
+      clientMessageId: callId,
+    };
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
+    return this.runLiveCommand(callId, "chat.prompt", params);
+  }
+
+  sendChat(input: BridgeChatSendInput): Promise<BridgeCommandOutcome> {
+    const callId = input.clientMessageId.trim();
+    const params: Record<string, unknown> = {
+      text: input.text,
+      clientMessageId: callId,
+    };
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.name?.trim()) params.name = input.name.trim();
+    if (input.threadId?.trim()) params.threadId = input.threadId.trim();
+    if (input.metadata && Object.keys(input.metadata).length > 0) {
+      params.metadata = input.metadata;
+    }
+    return this.runLiveCommand(callId, "chat.send", params);
+  }
+
+  stopChat(input: BridgeChatStopInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    const params: Record<string, unknown> = {
+      clientMessageId: callId,
+    };
+    if (input.sessionId?.trim()) {
+      params.sessionId = input.sessionId.trim();
+      params.expectedSessionId = input.sessionId.trim();
+    }
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.name?.trim()) params.name = input.name.trim();
+    if (input.turnId?.trim()) params.turnId = input.turnId.trim();
+    return this.runLiveCommand(callId, "chat.stop", params);
+  }
+
+  steerChat(input: BridgeChatSteerInput): Promise<BridgeCommandOutcome> {
+    const callId = input.clientMessageId.trim();
+    const params: Record<string, unknown> = {
+      name: input.name,
+      text: input.text,
+      clientMessageId: callId,
+    };
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
+    return this.runLiveCommand(callId, "chat.steer", params);
+  }
+
+  answerQuestion(input: BridgeQuestionAnswerInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    const wirePayload: Record<string, unknown> = {
+      ...input.payload,
+      method: input.method,
+      runtimeId: input.runtimeId,
+    };
+    const params: Record<string, unknown> = {
+      sessionId: input.sessionId,
+      requestId: input.requestId,
+      payload: wirePayload,
+    };
+    if (input.reason?.trim()) params.reason = input.reason.trim();
+    return this.runLiveCommand(callId, "question.answer", params);
+  }
+
+  async readPendingQuestions(sessionId?: string | null): Promise<unknown[]> {
+    if (!this.isAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
+        kind: "not_sent",
+      });
+    }
+    const params: Record<string, unknown> = {};
+    if (sessionId?.trim()) params.sessionId = sessionId.trim();
+    const raw = await this.hub.request("core.query", {
+      method: "questions.pending",
+      params,
+    });
+    const obj = asRecord(raw);
+    return Array.isArray(obj?.items) ? obj.items : [];
+  }
+
+  setAgentModel(input: BridgeAgentModelInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    const params: Record<string, unknown> = {
+      name: input.name,
+      model: input.model,
+    };
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
+    if (input.effort?.trim()) params.effort = input.effort.trim();
+    if (input.configId?.trim()) params.configId = input.configId.trim();
+    return this.runLiveCommand(callId, "agent.model", params);
+  }
+
+  setAgentEffort(input: BridgeAgentEffortInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    const params: Record<string, unknown> = {
+      agentId: input.agentId,
+      expectedSessionId: input.expectedSessionId,
+      effort: input.effort,
+    };
+    if (input.configId?.trim()) params.configId = input.configId.trim();
+    return this.runLiveCommand(callId, "agent.effort", params);
+  }
+
+  private runLifecycleCommand(
+    callId: string,
+    innerMethod: string,
+    innerParams: Record<string, unknown>,
+  ): Promise<BridgeCommandOutcome> {
+    if (!this.isLifecycleAvailable()) {
+      return Promise.resolve({
+        status: "not_sent",
+        callId,
+        message: "The local Nexus bridge does not advertise agent lifecycle support; the command was not sent",
+      });
+    }
+    return this.runLiveCommand(callId, innerMethod, innerParams);
+  }
+
+  spawnAgent(input: BridgeAgentSpawnInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    const params: Record<string, unknown> = {
+      kind: input.kind,
+    };
+    if (input.name?.trim()) params.name = input.name.trim();
+    if (input.cwd?.trim()) params.cwd = input.cwd.trim();
+    if (input.project?.trim()) params.project = input.project.trim();
+    if (input.role?.trim()) params.role = input.role.trim();
+    if (typeof input.initialPrompt === "string" && input.initialPrompt.length > 0) {
+      params.initialPrompt = input.initialPrompt;
+    }
+    if (input.headless === true) params.headless = true;
+    if (input.returnWhenStarting === true) params.returnWhenStarting = true;
+    if (input.model?.trim()) params.model = input.model.trim();
+    if (input.effort?.trim()) params.effort = input.effort.trim();
+    if (input.launchConfig && Object.keys(input.launchConfig).length > 0) {
+      params.launchConfig = input.launchConfig;
+    }
+    return this.runLifecycleCommand(callId, "agent.spawn", params);
+  }
+
+  stopAgent(input: BridgeAgentLifecycleInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    const params: Record<string, unknown> = {
+      sessionId: input.sessionId.trim(),
+    };
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.name?.trim()) params.name = input.name.trim();
+    return this.runLifecycleCommand(callId, "agent.stop", params);
+  }
+
+  resumeAgent(input: BridgeAgentLifecycleInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    return this.runLifecycleCommand(callId, "agent.resume", {
+      sessionId: input.sessionId.trim(),
+    });
+  }
+
+  restartAgent(input: BridgeAgentLifecycleInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    return this.runLifecycleCommand(callId, "agent.restart", {
+      sessionId: input.sessionId.trim(),
+    });
+  }
+
+  evictAgent(input: { callId: string; agentId?: string | null; name?: string | null }): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    const params: Record<string, unknown> = {};
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.name?.trim()) params.name = input.name.trim();
+    return this.runLifecycleCommand(callId, "agent.evict", params);
+  }
+
+  deleteAgent(input: BridgeAgentDeleteInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    const params: Record<string, unknown> = {
+      name: input.name.trim(),
+      confirm: input.confirm,
+      confirmName: input.confirmName.trim(),
+    };
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    return this.runLifecycleCommand(callId, "agent.delete", params);
+  }
+
+  async readHarnessAvailability(): Promise<unknown> {
+    if (!this.isAgentsQueryAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
+        kind: "not_sent",
+      });
+    }
+    return this.hub.request("core.query", {
+      method: "harness.availability",
+      params: {},
+    });
+  }
+
+  async readHarnessModels(kind: string, refresh = false): Promise<unknown> {
+    if (!this.isAgentsQueryAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
+        kind: "not_sent",
+      });
+    }
+    return this.hub.request("core.query", {
+      method: "harness.models",
+      params: refresh ? { kind, refresh: true } : { kind },
+    });
+  }
+
+  async readSessionAcpState(agentId: string, expectedSessionId: string): Promise<unknown> {
+    if (!this.isAgentsQueryAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
+        kind: "not_sent",
+      });
+    }
+    return this.hub.request("core.query", {
+      method: "agent.acp.state",
+      params: { agentId, expectedSessionId },
+    });
+  }
+
+  async readAgentDoctor(
+    input?: string | { name?: string | null; includeStopped?: boolean } | null,
+  ): Promise<unknown> {
+    if (!this.isAgentsQueryAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
+        kind: "not_sent",
+      });
+    }
+    const params: Record<string, unknown> = {};
+    if (typeof input === "string") {
+      if (input.trim()) params.name = input.trim();
+    } else if (input && typeof input === "object") {
+      if (input.name?.trim()) params.name = input.name.trim();
+      if (typeof input.includeStopped === "boolean") {
+        params.includeStopped = input.includeStopped;
+      }
+    }
+    return this.hub.request("core.query", {
+      method: "agent.doctor",
+      params,
+    });
+  }
+
+  async readAgentRuntimes(input: {
+    agentId?: string | null;
+    name?: string | null;
+    includeStopped?: boolean;
+  } = {}): Promise<unknown> {
+    if (!this.isAgentsQueryAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
+        kind: "not_sent",
+      });
+    }
+    const params: Record<string, unknown> = {};
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.name?.trim()) params.name = input.name.trim();
+    if (typeof input.includeStopped === "boolean") {
+      params.includeStopped = input.includeStopped;
+    }
+    return this.hub.request("core.query", {
+      method: "agent.runtime.list",
+      params,
+    });
+  }
+
+  async readRecentSubagents(input: {
+    agentId?: string | null;
+    runtimeId?: string | null;
+    limit?: number;
+  } = {}): Promise<unknown> {
+    if (!this.isAgentsQueryAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
+        kind: "not_sent",
+      });
+    }
+    const params: Record<string, unknown> = {};
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.runtimeId?.trim()) params.runtimeId = input.runtimeId.trim();
+    if (typeof input.limit === "number" && Number.isFinite(input.limit) && input.limit > 0) {
+      params.limit = Math.floor(input.limit);
+    }
+    return this.hub.request("core.query", {
+      method: "local.runtime.subagentsRecent",
+      params,
+    });
+  }
+
+  async queryAgentOps(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (!this.isAgentOpsReadAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge does not support agent operations"), {
+        kind: "not_sent",
+      });
+    }
+    return this.hub.request("core.query", { method, params });
+  }
+
+  async runAgentOpsCommand(
+    callId: string,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<BridgeCommandOutcome> {
+    const cleanCallId = callId.trim();
+    if (!this.isAgentOpsAvailable()) {
+      return {
+        status: "not_sent",
+        callId: cleanCallId,
+        message: "The local Nexus bridge does not support agent operations",
+      };
+    }
+    try {
+      const raw = await this.hub.request("live.command", {
+        callId: cleanCallId,
+        method,
+        params,
+      });
+      return parseBridgeCommandOutcome(cleanCallId, raw);
+    } catch (error) {
+      return classifyBridgeCommandError(cleanCallId, error);
+    }
+  }
+
+  async compactSession(input: BridgeCompactSessionInput): Promise<BridgeCommandOutcome> {
+    const callId = input.callId.trim();
+    if (!this.isAvailable()) {
+      return {
+        status: "not_sent",
+        callId,
+        message: "The local Nexus bridge is not connected; compact was not sent",
+      };
+    }
+    const params: Record<string, unknown> = {
+      callId,
+      sessionId: input.sessionId,
+    };
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.name?.trim()) params.name = input.name.trim();
+    if (input.instructions?.trim()) params.instructions = input.instructions.trim();
+    try {
+      const raw = await this.hub.request("session.compact", params);
+      return parseBridgeCommandOutcome(callId, raw);
+    } catch (error) {
+      return classifyBridgeCommandError(callId, error);
+    }
+  }
+
+  async commandStatus(callId: string): Promise<BridgeCommandStatusResult> {
+    const trimmed = callId.trim();
+    if (!this.isAvailable()) {
+      return {
+        ok: false,
+        callId: trimmed,
+        status: "not_sent",
+        message: "The local Nexus bridge is not connected",
+      };
+    }
+    try {
+      const raw = await this.hub.request("live.command.status", { callId: trimmed });
+      const obj = asRecord(raw);
+      const found = obj?.found === true;
+      const outcome =
+        found && obj?.outcome !== null && obj?.outcome !== undefined
+          ? parseBridgeCommandOutcome(trimmed, obj.outcome)
+          : null;
+      return { ok: true, callId: trimmed, found, outcome };
+    } catch (error) {
+      const classified = classifyBridgeCommandError(trimmed, error);
+      return {
+        ok: false,
+        callId: trimmed,
+        status: classified.status === "not_sent" ? "not_sent" : "unknown",
+        message: "message" in classified && classified.message ? classified.message : "Status unknown",
+      };
+    }
+  }
+
+  async readSessionQueue(input: BridgeSessionQueueReadInput): Promise<unknown> {
+    if (!this.isAvailable()) {
+      throw Object.assign(new Error("The local Nexus bridge is not connected"), {
+        kind: "not_sent",
+      });
+    }
+    const params: Record<string, unknown> = {};
+    if (input.agentId?.trim()) params.agentId = input.agentId.trim();
+    if (input.name?.trim()) params.name = input.name.trim();
+    if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
+    if (input.clientMessageId?.trim()) params.clientMessageId = input.clientMessageId.trim();
+    return this.hub.request("core.query", {
+      method: "local.sessionQueue.read",
+      params,
+    });
+  }
+}

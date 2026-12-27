@@ -4,9 +4,10 @@
 // - Reads every thread of the file (newest first, bounded) with its newest
 //   comment, again on each committed change for this file.
 // - Observes the file through the port: once when it opens, after a thread
-//   is opened on it, and every few seconds while the window is visible and
-//   the file has comments. An observed change has already relocated the
-//   comments; `onFileChanged` lets the host reload the text it shows.
+//   is opened on it, and, while it has comments and can be seen, when it
+//   changes on the disk or the person comes back to it. An observed change
+//   has already relocated the comments; `onFileChanged` lets the host reload
+//   the text it shows.
 // Nothing here reads a file itself or sends anything.
 //
 // Everything shown belongs to one VISIT: this port showing this file, from
@@ -15,14 +16,17 @@
 // project are hidden in that same render, its late answers are dropped, and
 // within a visit only the latest read and the latest observation count.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { rememberShownFile } from "./useCommentThreads";
+import { useFileLooks } from "@/lib/fileChanges";
 import type {
+  CommentFileView,
+  CommentEarlierFileView,
   CommentEntryView,
   CommentLastSentView,
   CommentThreadView,
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 
-export const FILE_OBSERVE_INTERVAL_MS = 3_000;
 const THREADS_PAGE = 50;
 const THREADS_MAX = 200;
 
@@ -46,6 +50,8 @@ export type FileCommentsState = {
   loaded: boolean;
   /** The agent of the newest accepted comment send, when reported by `listThreads`. */
   lastSent: CommentLastSentView | null;
+  /** Comments that stayed with a project this file has left. */
+  earlier: CommentEarlierFileView | null;
   /** Re-read the threads now (after a local write). */
   refresh: () => void;
 };
@@ -63,14 +69,18 @@ type State = {
   /** The threads have been read at least once in `visit`. */
   loaded: boolean;
   lastSent: CommentLastSentView | null;
+  earlier: CommentEarlierFileView | null;
 };
 
-const EMPTY: State = { visit: null, marks: NO_MARKS, projectId: null, settled: false, loaded: false, lastSent: null };
+const EMPTY: State = { visit: null, marks: NO_MARKS, projectId: null, settled: false, loaded: false, lastSent: null, earlier: null };
 
 export function useFileComments(
   port: CommentsPort | null,
   path: string | null,
   onFileChanged?: () => void,
+  /** The text that is shown. When it changes, by a save here or by an agent, the places of the comments are looked at once. */
+  text?: string | null,
+  onScreen = true,
 ): FileCommentsState {
   // A new object whenever the port or the file changes, in the render that
   // sees the change: what an older visit published is not this one's.
@@ -98,12 +108,20 @@ export function useFileComments(
     const marks: FileCommentMark[] = [];
     let olderThan: number | undefined;
     let lastSent: CommentLastSentView | null = null;
+    let earlier: CommentEarlierFileView | null = null;
+    let project: string | null | undefined;
+    let visible: CommentFileView | undefined;
     try {
       do {
         // Each next page only while this visit and this read are still the latest.
         if (live.current !== owner || mine !== reads.current) return;
         const page = await reader.listThreads({ kind: "file", path: shown }, { entryLimit: 1, threadLimit: THREADS_PAGE, olderThan });
-        if (olderThan === undefined) lastSent = page.lastSent ?? null;
+        if (olderThan === undefined) {
+          lastSent = page.lastSent ?? null;
+          earlier = page.file?.earlier ?? null;
+          project = page.file?.projectId;
+          visible = page.file ?? undefined;
+        }
         for (const { thread, entries } of page.threads) marks.push({ thread, latest: entries.at(-1) ?? null });
         olderThan = page.olderThreads ?? undefined;
       } while (olderThan !== undefined && marks.length < THREADS_MAX);
@@ -112,8 +130,10 @@ export function useFileComments(
       return;
     }
     if (live.current !== owner || mine !== reads.current) return;
+    if (visible) rememberShownFile(reader, { kind: "file", path: shown }, visible);
     hasMarks.current = marks.length > 0;
-    publish(owner, (current) => ({ ...current, marks, loaded: true, lastSent }));
+    publish(owner, (current) => ({ ...current, marks, loaded: true, lastSent, earlier,
+      ...(project === undefined ? {} : { projectId: project, settled: true }) }));
   }, [publish]);
 
   /**
@@ -162,18 +182,16 @@ export function useFileComments(
         const mine = change.subjectKind === null || (change.subjectKind === "file" && change.subjectKey === shown);
         if (!mine) return;
         void read(visit);
+        // A comment says nothing about the file on disk: that is looked at when it is opened, when
+        // its text on the screen changes and when the person comes back to the window.
+        // Its project comes with the list, where the store knows it.
         if (change.change === "opened") void observe(visit);
-      });
+      }, { kind: "file", path: shown });
     } catch {
-      // Without change events the margin still follows the interval below.
+      // Without change events the margin stays as it was read.
     }
-    const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      if (hasMarks.current) void observe(visit);
-    }, FILE_OBSERVE_INTERVAL_MS);
     return () => {
       if (live.current === visit) live.current = null;
-      window.clearInterval(timer);
       try {
         unsubscribe();
       } catch {
@@ -181,6 +199,16 @@ export function useFileComments(
       }
     };
   }, [observe, read, visit]);
+
+  const shownText = useRef({ visit, text });
+  useEffect(() => {
+    const before = shownText.current;
+    shownText.current = { visit, text };
+    if (before.visit === visit && before.text !== text && hasMarks.current) void observe(visit);
+  }, [observe, text, visit]);
+
+  // Changes on the disk come as events, and the file is looked at when the person comes back.
+  useFileLooks(port ? path : null, onScreen, () => { if (live.current === visit && hasMarks.current) void observe(visit); });
 
   const refresh = useCallback(() => {
     void read(visit);
@@ -195,6 +223,7 @@ export function useFileComments(
     projectSettled: own.settled,
     loaded: own.loaded,
     lastSent: own.lastSent,
+    earlier: own.earlier,
     refresh,
   };
 }

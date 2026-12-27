@@ -75,3 +75,17 @@ it("a chat with no session opens (then jumps to) the Main shell from its compose
   expect(leafTabIds(bottomPaneLeaf(layout.state.regions.main.tree)!)).toHaveLength(1);
   expect(layout.state.surfaces[layout.state.activeSurfaceId]?.title).toBe("Main shell");
 });
+
+it("the composer has no Shell door where Lens cannot start a shell", () => {
+  vi.stubGlobal("lensElectron", { localShells: false });
+  try {
+    render(
+      <LensRuntimeProvider runtime={createTestRuntime()}>
+        <WorkbenchEngineProvider><LayoutStoreProvider ephemeral><ChatSurface /></LayoutStoreProvider></WorkbenchEngineProvider>
+      </LensRuntimeProvider>,
+    );
+    expect(screen.queryByRole("button", { name: /shell/i })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

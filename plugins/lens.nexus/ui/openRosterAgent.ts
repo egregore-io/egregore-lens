@@ -13,19 +13,21 @@ export type RosterOpenSource = {
   previewGateway?: string | null;
 };
 
-export function openRosterAgent(ui: NexusUi, member: NexusMember, source: RosterOpenSource): void {
+/** False: the list of agents is not up to date yet, so nothing was opened. */
+export function openRosterAgent(ui: NexusUi, member: NexusMember, source: RosterOpenSource, where: "main" | "rail" = "main"): boolean {
+  const open = where === "rail" ? ui.openAgentSessionInRail.bind(ui) : ui.openAgentSession.bind(ui);
   if (source.previewGateway) {
     previewRosterAgent(ui, member, source.previewGateway, source.sourceEpoch);
-    return;
+    return true;
   }
   if (source.offline) {
-    ui.openAgentSession(member.name, {
+    open(member.name, {
       agentId: member.agentId ?? "",
       sessionId: member.sessionId,
       ...(source.gatewayUrl ? { gatewayUrl: source.gatewayUrl } : {}),
       ...(member.node ? { node: member.node } : {}),
     });
-    return;
+    return true;
   }
   const target = resolveCurrentAgentOpenAuthority({
     snapshot: ui.store.getSnapshot(),
@@ -33,8 +35,9 @@ export function openRosterAgent(ui: NexusUi, member: NexusMember, source: Roster
     capturedSourceEpoch: source.sourceEpoch,
     member,
   });
-  if (!target) return;
-  ui.openAgentSession(target.name, target.authority);
+  if (!target) return false;
+  open(target.name, target.authority);
+  return true;
 }
 
 /** Navigation only: avoid live-successor resolution, draft transfer and

@@ -1,0 +1,377 @@
+/* The framed composer of Obsidian Deco: a bar on top, one line to write on, and the
+   project and the model under it. Its colours are the theme's own. */
+@layer lens-features {
+  :root {
+    --lens-composer-bar-height: 42px;
+    /* With the edge that the frame draws under the box. */
+    --lens-composer-bar-room: calc(var(--lens-composer-bar-height) + 3px);
+  }
+  .lens-composer-auxbar[data-framed="true"] {
+    --frame-light: var(--lens-plate-top-light);
+    --frame-depth: var(--lens-top-edge, inset 0 2px 6px color-mix(in srgb, var(--lens-sink-ink) 78%, transparent));
+    width: 100%;
+    max-width: 42rem;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+  :root[data-theme="light"] .lens-composer-auxbar[data-framed="true"] {
+    --frame-light: var(--lens-paper-light);
+    --frame-depth: inset 0 2px 6px color-mix(in srgb, var(--lens-sink-ink) 16%, transparent);
+  }
+
+  .lens-composer-frame {
+    border-radius: var(--lens-radius-frame);
+    transition: background-color 0.2s;
+  }
+  /* Something stands over the box: the bar and the box become one frame. */
+  .lens-composer-frame:has(> .lens-composer-strip > * > *, > .lens-composer-frame-above > :not(.lens-composer-frame-seat, .lens-composer-auxbar-action-band, :empty), > .lens-composer-frame-above > .lens-composer-auxbar-action-band > :not([data-empty="true"]), > .lens-composer-frame-above > .lens-composer-frame-seat > *) {
+    background: var(--frame-light), var(--lens-surface-raised);
+    box-shadow: var(--lens-top-edge, inset 0 1px var(--lens-border-default)), 0 0 0 1px var(--lens-ring, var(--lens-border-subtle)), var(--lens-part-drop, 0 18px 40px -26px var(--lens-shade));
+
+    > .lens-composer-shell {
+      margin: 0 3px 3px;
+      border-radius: 21px;
+      box-shadow: var(--frame-depth), 0 0 0 1px var(--lens-border-subtle);
+    }
+  }
+
+  /* The box: set into the frame, and no outline while writing. The caret says where the words go. */
+  .lens-composer-frame > .lens-composer-shell,
+  .lens-composer-frame > .lens-composer-shell:focus-within {
+    display: flow-root;
+    padding: 0;
+    border: 0;
+    border-radius: var(--lens-radius-frame);
+    background: var(--frame-light), var(--lens-surface-inset);
+    box-shadow: var(--frame-depth), 0 0 0 1px var(--lens-border-strong);
+  }
+
+  .lens-composer-line {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 8px;
+
+    .lens-composer-write { flex: 1; min-width: 0; }
+    .lens-composer-input,
+    .lens-composer-command-hint {
+      padding: 0;
+      font-size: calc(var(--lens-text-sm) * 1.1);
+      line-height: 24px;
+    }
+    .lens-composer-input {
+      display: block;
+      width: 100%;
+      min-height: 24px;
+      max-height: 168px;
+      margin: 6px 0;
+      box-shadow: none;
+      outline: 0;
+      field-sizing: content;
+      scrollbar-width: thin;
+    }
+    .lens-composer-command-hint { inset: 6px 0 auto; }
+    .lens-composer-send-slot { margin: 0; }
+    .lens-composer-voice { display: inline-flex; align-items: center; min-height: 36px; }
+    .lens-composer-voice :is(.lens-icon-button, button),
+    .lens-composer-round {
+      display: inline-grid;
+      place-items: center;
+      flex: none;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--lens-radius-pill);
+      color: var(--lens-text-muted);
+    }
+    .lens-composer-voice :is(.lens-icon-button, button):hover,
+    .lens-composer-round:is(:hover, [aria-expanded="true"]) {
+      background: var(--lens-bg-active);
+      color: var(--lens-text-primary);
+    }
+    svg { width: 17px; height: 17px; }
+
+    .lens-composer-send {
+      width: 36px;
+      height: 36px;
+      border: 0;
+      background: var(--lens-key-face);
+      color: var(--lens-key-ink);
+      box-shadow: var(--lens-top-edge, inset 0 1px color-mix(in srgb, var(--lens-gleam) 50%, transparent)), 0 1px 2px color-mix(in srgb, var(--lens-shade) 40%, transparent);
+    }
+    .lens-composer-send:active { transform: translateY(1px); }
+    .lens-composer-send:disabled {
+      background: var(--lens-bg-active);
+      color: var(--lens-text-faint);
+      box-shadow: none;
+    }
+    .lens-composer-send[aria-label="Stop"] {
+      background: var(--lens-key-rest-face);
+      color: var(--lens-key-rest-ink);
+      box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-default)), 0 1px 2px color-mix(in srgb, var(--lens-shade) 40%, transparent);
+      svg { width: 13px; height: 13px; fill: currentcolor; }
+    }
+  }
+
+  /* What the message carries: the reply and the files. */
+  .lens-composer-frame > .lens-composer-shell {
+    > .lens-composer-auxbar-quotes { padding: 10px 10px 0; }
+    > .lens-composer-attachments { gap: 6px; padding: 10px 10px 0; }
+    > :is(.lens-composer-attachment-error, .lens-composer-voice-preview, .lens-composer-model-note) { padding: 0 16px 10px; border: 0; }
+    .lens-composer-attachment-chip {
+      height: 32px;
+      gap: 8px;
+      padding: 0 5px 0 11px;
+      border: 0;
+      border-radius: var(--lens-radius-field);
+      background: var(--frame-light), var(--lens-surface-raised);
+      box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-default));
+      color: var(--lens-text-secondary);
+      font-size: var(--lens-text-sm);
+    }
+    .lens-composer-attachment-remove { width: 24px; height: 24px; border-radius: var(--lens-radius-md); }
+  }
+
+  /* One word that can be pressed, in the bar and under the box. */
+  .lens-composer-word,
+  .lens-composer-under :is(.lens-composer-scope-chip, .lens-composer-model-chip, .lens-composer-chip) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: none;
+    height: 30px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: var(--lens-radius-row);
+    background: none;
+    color: var(--lens-text-muted);
+    font-size: calc(var(--lens-text-sm) * 0.97);
+    white-space: nowrap;
+
+    > span { overflow: hidden; text-overflow: ellipsis; }
+    > svg { flex: none; width: 15px; height: 15px; }
+    > em { overflow: hidden; text-overflow: ellipsis; color: var(--lens-text-faint); font-style: normal; }
+  }
+  button.lens-composer-word:not(:disabled):is(:hover, [aria-expanded="true"]),
+  .lens-composer-under button:not(:disabled):is(:hover, [aria-expanded="true"]) {
+    background: var(--lens-bg-active);
+    color: var(--lens-text-primary);
+  }
+  .lens-composer-word[data-odd="true"] { color: var(--lens-text-primary); }
+  .lens-composer-word[data-level="danger"] { color: var(--lens-danger); }
+  :is(.lens-composer-word, .lens-composer-running, .lens-composer-row):focus-visible { outline: 1.5px solid var(--lens-border-focus); outline-offset: 2px; }
+
+  .lens-composer-strip {
+    display: flex;
+    align-items: center;
+    min-height: var(--lens-composer-bar-height);
+    padding: 0 6px 0 15px;
+    font-size: var(--lens-text-sm);
+
+    > * { display: flex; align-items: center; gap: 2px; min-width: 0; }
+    > .lens-composer-strip-left { flex: 1; }
+    > .lens-composer-strip-right { flex: none; }
+    .lens-composer-word { color: var(--lens-text-secondary); }
+    .lens-composer-word > svg { width: 14px; height: 14px; color: var(--lens-text-muted); }
+    .lens-composer-count[data-tone="ask"], .lens-composer-count[data-tone="ask"] > svg { color: var(--lens-warning); }
+    .lens-composer-count[aria-expanded="true"] { background: var(--lens-surface-inset); box-shadow: var(--frame-depth); }
+  }
+  .lens-composer-strip:not(:has(> * > *)) { display: none; }
+  .lens-composer-frame-above:has(.lens-composer-frame-seat > *, > :not(.lens-composer-frame-seat, .lens-composer-auxbar-action-band, :empty), > .lens-composer-auxbar-action-band > :not([data-empty="true"])) + .lens-composer-strip { border-top: 1px solid var(--lens-border-subtle); }
+
+  .lens-composer-status {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+
+    > i { flex: none; width: 7px; height: 7px; margin-right: 11px; border-radius: 50%; background: var(--lens-text-faint); }
+    > i[data-tone="live"] { background: var(--lens-good); animation: lens-composer-beat 1.8s ease-in-out infinite; }
+    > i[data-tone="ask"] { background: var(--lens-warning); }
+    > b { color: var(--lens-text-primary); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  }
+  @keyframes lens-composer-beat { 50% { opacity: 0.35; } }
+
+  .lens-composer-running {
+    flex: 0 1 auto;
+    min-width: 0;
+    height: 28px;
+    margin-left: 8px;
+    padding: 0 9px;
+    overflow: hidden;
+    border-radius: var(--lens-radius-row);
+    color: var(--lens-text-muted);
+    font: calc(var(--lens-text-sm) * 0.9) / 28px var(--lens-font-code);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-composer-running:is(:hover, [aria-expanded="true"]) { background: var(--lens-bg-active); color: var(--lens-text-primary); }
+
+  .lens-composer-drawer-body[hidden] { display: none; }
+  .lens-composer-drawer-body {
+    position: relative;
+    max-height: 206px;
+    padding: 2px 8px 8px;
+    overflow: hidden auto;
+    scrollbar-width: thin;
+    animation: lens-composer-open 0.2s cubic-bezier(0.3, 0.1, 0.1, 1);
+
+    h4 { margin: 8px 10px 2px; color: var(--lens-text-faint); font-size: var(--lens-text-xs); font-weight: 400; }
+    .lens-composer-auxbar-queue { padding: 0; }
+    .lens-composer-auxbar-queue-head { padding: 0 7px; }
+    /* A plain list needs no heading: the number above says it. */
+    .lens-composer-auxbar-queue[data-plain] .lens-composer-auxbar-queue-head,
+    [aria-label="Queue state: Queued"] { display: none; }
+    .lens-composer-queue-row:not(:hover, :focus-within) .lens-icon-button { opacity: 0; }
+    .lens-composer-queue-row[data-state="failed"] .lens-icon-button { opacity: 1; }
+    .lens-composer-queue-row > button { flex: none; white-space: nowrap; }
+    .lens-composer-queue-row { min-height: 36px; padding: 0 4px 0 7px; border-radius: var(--lens-radius-field); font-size: var(--lens-text-sm); }
+  }
+  @keyframes lens-composer-open { from { opacity: 0; max-height: 0; } }
+  .lens-composer-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 36px;
+    padding: 0 10px 0 7px;
+    border-radius: var(--lens-radius-field);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+    text-align: start;
+
+    > svg { flex: none; width: 14px; height: 14px; color: var(--lens-text-faint); }
+    > :is(span, code) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    > code { font-family: var(--lens-font-code); }
+    > small { flex: none; color: var(--lens-text-faint); font-size: var(--lens-text-xs); }
+  }
+  .lens-composer-row:not(:disabled):hover { background: var(--lens-bg-active); color: var(--lens-text-primary); }
+
+  /* Questions, plan mode and notices stand in the same frame. */
+  .lens-composer-frame-above {
+    .lens-composer-plan-bar { min-height: var(--lens-composer-bar-height); padding: 0 8px 0 15px; border: 0; font-size: var(--lens-text-sm); }
+    .lens-composer-plan-bar .lens-aux-notice-strip-detail { font-size: inherit; }
+    .lens-composer-plan-bar-exit { height: 28px; padding: 0 10px; border-radius: var(--lens-radius-control); font-size: inherit; }
+    .lens-composer-queued { margin: 0; padding: 0 8px 8px 15px; }
+  }
+
+  /* Sent, and not begun yet: it reads like the bar that follows it. */
+  .lens-composer-frame-above .lens-composer-auxbar-notice-band:has(> .lens-composer-auxbar-working) { padding: 0; }
+  .lens-composer-frame-above .lens-composer-auxbar-working {
+    gap: 11px;
+    min-height: var(--lens-composer-bar-height);
+    padding: 0 15px;
+    border: 0;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    font-weight: 500;
+
+    .lens-aux-working-dot { width: 7px; height: 7px; background: var(--lens-good); }
+  }
+  /* What waits stands in the same row, so the two are never one above the other. */
+  .lens-composer-frame-above:has(> .lens-composer-auxbar-notice-band > .lens-composer-auxbar-working:only-child) + .lens-composer-strip {
+    margin-block-start: calc(-1 * var(--lens-composer-bar-height));
+    border: 0;
+
+    > .lens-composer-strip-left { flex: none; margin-inline-start: auto; }
+  }
+
+  .lens-composer-frame-above {
+    .lens-composer-auxbar-perm-head { min-height: 0; padding: 12px 14px 8px 17px; font-size: var(--lens-text-sm); }
+    .lens-composer-auxbar-perm-oneline { flex: 1 1 100%; margin: 0 0 6px; padding: 9px 12px; border-radius: var(--lens-radius-field); background: var(--lens-surface-inset); box-shadow: var(--frame-depth); }
+    .lens-composer-auxbar-perm-actions { padding: 0 14px 12px; }
+    .lens-composer-auxbar-perm-actions > .lens-composer-auxbar-control-actions { flex: 1 1 100%; flex-wrap: wrap; gap: 6px; }
+    .lens-composer-auxbar-control-actions > .lens-composer-auxbar-control-btn-danger { margin-left: auto; }
+    .lens-composer-auxbar-perm-actions .lens-composer-auxbar-control-btn {
+      height: 34px;
+      padding: 0 15px;
+      border-radius: var(--lens-radius-pill);
+      background: var(--frame-light), var(--lens-surface-control);
+      box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-default)), 0 1px 2px color-mix(in srgb, var(--lens-shade) 33%, transparent);
+      color: var(--lens-text-primary);
+      font-size: var(--lens-text-sm);
+    }
+    .lens-composer-auxbar-perm-actions .lens-composer-auxbar-control-btn-primary { background: var(--lens-text-primary); color: var(--lens-bg-primary); }
+  }
+
+  .lens-composer-under {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 4px 0;
+
+    > * { display: flex; align-items: center; min-width: 0; }
+    > :last-child { margin-left: auto; flex: none; max-width: 100%; }
+    :is(.lens-composer-scope-chip, .lens-composer-model-chip) { color: var(--lens-text-secondary); }
+    .lens-composer-scope-chip :is(.lens-composer-scope-icon, .lens-composer-scope-label) { color: inherit; opacity: 1; font-size: inherit; }
+    .lens-composer-scope-chip .lens-composer-scope-icon { color: var(--lens-text-muted); }
+    .lens-composer-icon-sm { width: 12px; height: 12px; opacity: 0.6; }
+    .lens-composer-model-chip > :is(.lens-composer-model-mark, .lens-composer-chip-dot, [aria-hidden]:not(.lens-composer-chip-effort, .lens-composer-icon-sm), img) { display: none; }
+    .lens-composer-chip-effort { color: var(--lens-text-faint); }
+  }
+  .lens-composer-under:not(:has(> * > *)) { display: none; }
+
+  /* The menus of the framed composer. */
+  .lens-composer-pop {
+    width: min(300px, calc(100vw - 28px));
+    padding: 6px;
+    border: 0;
+    border-radius: var(--lens-radius-menu);
+    background: var(--lens-plate-top-light), var(--lens-surface-panel);
+    box-shadow: var(--lens-top-edge, inset 0 1px var(--lens-border-default)), inset 0 0 0 1px var(--lens-ring, var(--lens-border-subtle)), 0 24px 60px -16px var(--lens-shade);
+    scrollbar-width: thin;
+
+    .lens-menu-item { min-height: 38px; gap: 11px; padding: 4px 11px; border-radius: var(--lens-radius-xl); font-size: calc(var(--lens-text-sm) * 1.03); }
+    .lens-menu-item > svg { flex: none; width: 16px; height: 16px; color: var(--lens-text-muted); }
+    .lens-menu-item > small { margin-left: auto; padding-left: 12px; color: var(--lens-text-faint); font-size: var(--lens-text-xs); text-align: right; }
+    .lens-menu-label { min-height: 0; margin: 9px 11px 4px; padding: 0; color: var(--lens-text-faint); font-weight: 400; }
+    .lens-composer-pop-fact { gap: 11px; min-height: 38px; margin: 0; padding: 4px 11px; }
+    .lens-composer-pop-fact > svg { width: 16px; height: 16px; }
+  }
+  :root[data-theme="light"] .lens-composer-pop { box-shadow: inset 0 0 0 1px var(--lens-border-subtle), 0 24px 50px -20px color-mix(in srgb, var(--lens-sink-ink) 50%, transparent); }
+  .lens-composer-model-menu.lens-composer-pop {
+    width: min(350px, calc(100vw - 28px));
+
+    .lens-composer-model-search { height: 40px; margin: 2px 2px 6px; padding: 0 13px; border: 0; border-radius: 13px; background: var(--lens-surface-inset); box-shadow: inset 0 0 0 1px var(--lens-border-subtle); }
+    .lens-composer-model-list { padding: 0; }
+    .lens-composer-model-row.lens-menu-item { min-height: 38px; padding: 0 34px 0 11px; border-radius: var(--lens-radius-xl); font-size: calc(var(--lens-text-sm) * 1.03); }
+    .lens-composer-model-options { gap: 0; padding: 0; border: 0; }
+    .lens-composer-model-opt { grid-template-columns: 74px minmax(0, 1fr); padding: 5px 11px; }
+    .lens-composer-model-opt-label { padding: 0; font-size: var(--lens-text-xs); }
+    .lens-composer-model-option-item.lens-menu-item { min-height: 38px; padding: 4px 34px 4px 11px; }
+    .lens-composer-model-option-copy { flex: 1; flex-flow: row wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; }
+    .lens-composer-model-option-copy small { color: var(--lens-text-faint); font-size: var(--lens-text-xs); }
+    .lens-composer-model-plan.lens-menu-item { flex-direction: row-reverse; justify-content: space-between; min-height: 38px; padding: 4px 11px; color: var(--lens-text-secondary); font-size: calc(var(--lens-text-sm) * 1.03); }
+  }
+  .lens-composer-usage-popover.lens-composer-pop { padding: 14px 16px; outline: 0; }
+  .lens-composer-limits-anchor { width: 0; height: 30px; }
+
+  @container (max-width: 560px) {
+    /* In the plus menu until it has something to say: it records, it asks, or it failed. */
+    .lens-composer-line .lens-composer-voice:not(:has([role="status"])) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .lens-composer-strip { padding-left: 12px; }
+    .lens-composer-strip .lens-composer-count > span, .lens-composer-running { display: none; }
+    .lens-composer-strip .lens-composer-word { padding: 0 7px; }
+    .lens-composer-frame-above .lens-composer-plan-bar .lens-aux-notice-strip-detail { visibility: hidden; }
+    .lens-composer-under :is(.lens-composer-chip-effort, .lens-composer-icon-sm, .lens-composer-chip-dot) { display: none; }
+    /* The row's tools go under its words instead of over them. */
+    .lens-composer-drawer-body .lens-composer-queue-row { flex-wrap: wrap; }
+    .lens-composer-drawer-body .lens-composer-queue-text { flex: 1 0 calc(100% - 7rem); max-width: calc(100% - 7rem); }
+    .lens-composer-drawer-body .lens-composer-queue-row:not(:hover, :focus-within) > [aria-label^="Waiting "] { display: none; }
+    .lens-composer-drawer-body .lens-composer-queue-row > button:not(.lens-icon-button) { order: -1; }
+    .lens-composer-drawer-body .lens-composer-queue-row > :is(svg, .lens-composer-queue-text) { order: -2; }
+    /* Out of sight until the row is touched, and still in reach of the keyboard. */
+    .lens-composer-drawer-body .lens-composer-queue-row:not(:hover, :focus-within, [data-state="failed"]) .lens-icon-button { position: absolute; clip-path: inset(50%); }
+  }
+  @container (max-width: 600px) {
+    .lens-composer-under { flex-wrap: wrap; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lens-composer-status > i, .lens-composer-drawer-body { animation: none; }
+  }
+}

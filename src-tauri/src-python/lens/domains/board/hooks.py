@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Callable
 
@@ -25,7 +26,76 @@ from lens.stores.scaffold_cache import _connect_ui_cache_db
 logger = logging.getLogger(__name__)
 
 SenderFn = Callable[..., str]
+ReviewMessageEnricher = Callable[[dict[str, Any]], str | None]
+ReviewStateObserver = Callable[[dict[str, Any]], None]
+_REVIEW_HOOKS_LOCK = threading.RLock()
+_REVIEW_MESSAGE_ENRICHERS: dict[str, ReviewMessageEnricher] = {}
+_REVIEW_STATE_OBSERVERS: dict[str, ReviewStateObserver] = {}
 _TERMINAL_STATUSES = frozenset({"done", "dropped", "cancelled", "decided", "withdrawn"})
+
+
+def register_review_message_enricher(
+    plugin_id: str, enricher: ReviewMessageEnricher
+) -> Callable[[], None]:
+    """Register a plugin callback that appends plugin-owned guidance to the review message."""
+    with _REVIEW_HOOKS_LOCK:
+        _REVIEW_MESSAGE_ENRICHERS[plugin_id] = enricher
+
+    def _unregister() -> None:
+        unregister_review_message_enricher(plugin_id)
+
+    return _unregister
+
+
+def unregister_review_message_enricher(plugin_id: str) -> None:
+    with _REVIEW_HOOKS_LOCK:
+        _REVIEW_MESSAGE_ENRICHERS.pop(plugin_id, None)
+
+
+def register_review_state_observer(
+    plugin_id: str, observer: ReviewStateObserver
+) -> Callable[[], None]:
+    """Register a plugin callback notified when a ticket's review state or reviewer changes."""
+    with _REVIEW_HOOKS_LOCK:
+        _REVIEW_STATE_OBSERVERS[plugin_id] = observer
+
+    def _unregister() -> None:
+        unregister_review_state_observer(plugin_id)
+
+    return _unregister
+
+
+def unregister_review_state_observer(plugin_id: str) -> None:
+    with _REVIEW_HOOKS_LOCK:
+        _REVIEW_STATE_OBSERVERS.pop(plugin_id, None)
+
+
+def _enrich_review_message(context: dict[str, Any]) -> list[str]:
+    with _REVIEW_HOOKS_LOCK:
+        enrichers = list(_REVIEW_MESSAGE_ENRICHERS.items())
+    additions: list[str] = []
+    for plugin_id, enricher in enrichers:
+        try:
+            extra = enricher(context)
+        except Exception:
+            logger.debug("review message enricher failed for %s", plugin_id, exc_info=True)
+            continue
+        if isinstance(extra, str) and extra.strip():
+            additions.append(extra.strip())
+    return additions
+
+
+def _notify_review_state_observers(context: dict[str, Any]) -> None:
+    with _REVIEW_HOOKS_LOCK:
+        observers = list(_REVIEW_STATE_OBSERVERS.items())
+    for plugin_id, observer in observers:
+        try:
+            observer(context)
+        except Exception:
+            logger.debug("review state observer failed for %s", plugin_id, exc_info=True)
+_DROPPED_STATUSES = frozenset({"dropped", "cancelled"})
+# How the store names the person at the screen; an agent's own change carries its id.
+_PERSON_ACTORS = frozenset({"user", "operator"})
 
 
 def _delivery_key(event_id: str, recipient_id: str, rule: str) -> str:
@@ -53,6 +123,8 @@ _RULE_TOPIC_LABELS: dict[str, str] = {
     "done": "Done",
     "raised_urgent": "Urgent",
     "mention": "Mentioned",
+    "closed_by_person": "Closed",
+    "reopened_by_person": "Reopened",
 }
 
 
@@ -194,6 +266,7 @@ def _enqueue_signal(
     event_id: str,
     item_id: str,
     actor: str,
+    actor_id: str = "",
     recipient_id: str | None,
     rule: str,
     priority: str,
@@ -223,14 +296,19 @@ def _enqueue_signal(
 
     target = recipient_id.strip()
     # Hard revision 2 rule: NEVER notify the actor of their own change!
-    if actor:
-        clean_actor = actor.strip()
-        if target == clean_actor:
-            return
-        resolved_target = _resolve_agent_label_conn(conn, "", target)
-        resolved_actor = _resolve_agent_label_conn(conn, "", clean_actor)
-        if resolved_target and resolved_actor and resolved_target.casefold() == resolved_actor.casefold():
-            return
+    # Compare strictly by ID via the shared identity comparison so two distinct
+    # agents sharing a display name never silence each other.
+    from lens.domains.projects._agent_identity import same_agent_identity
+
+    clean_actor_id = (actor_id or "").strip()
+    clean_actor = (actor or "").strip()
+    if (clean_actor_id or clean_actor) and same_agent_identity(
+        target,
+        clean_actor_id or clean_actor,
+        right_name=clean_actor if clean_actor_id else None,
+        conn=conn,
+    ):
+        return
 
     if immediate:
         state = "pending"
@@ -238,8 +316,32 @@ def _enqueue_signal(
     else:
         roles = _member_roles(policy, target)
         window_sec = role_policies.effective_coalesce_window_sec(roles, policy)
+        if rule in ("hold", "pass"):
+            window_sec = max(window_sec, 1)
         state = "coalescing" if window_sec > 0 else "pending"
         send_after = now_ms + (window_sec * 1000)
+        if state == "coalescing":
+            # Align all unsent coalescing intents for this (recipient, item) so rapid bursts
+            # (such as several verdicts within a second) always flush together as one message.
+            existing = conn.execute(
+                """
+                SELECT MIN(created_at_ms), MAX(send_after_ms)
+                FROM board_hook_intents
+                WHERE recipient_id = ? AND item_id = ? AND state = 'coalescing'
+                """,
+                (target, item_id),
+            ).fetchone()
+            if existing and existing[0] is not None and existing[1] is not None:
+                cap_ms = int(existing[0]) + max(window_sec * 2000, 10_000)
+                send_after = min(cap_ms, max(int(existing[1]), send_after))
+                conn.execute(
+                    """
+                    UPDATE board_hook_intents
+                    SET send_after_ms = ?, updated_at_ms = ?
+                    WHERE recipient_id = ? AND item_id = ? AND state = 'coalescing'
+                    """,
+                    (send_after, now_ms, target, item_id),
+                )
 
     _record_intent(
         conn,
@@ -254,6 +356,36 @@ def _enqueue_signal(
         send_after_ms=send_after,
         now_ms=now_ms,
     )
+
+
+def _dedupe_agent_recipients(
+    conn: Any,
+    project_id: str | None,
+    candidates: list[str | None],
+) -> list[str]:
+    """Deduplicate non-empty, non-person agent recipients by ID without collapsing distinct IDs that share a name."""
+    from lens.domains.projects._agent_identity import is_durable_agent_id
+
+    out: list[str] = []
+    seen_ids: set[str] = set()
+    seen_plain_names: set[str] = set()
+    for raw in candidates:
+        target = str(raw or "").strip()
+        if not target or target.casefold() == "unassigned" or board_store.is_person(target):
+            continue
+        low = target.casefold()
+        if low in seen_ids:
+            continue
+        if is_durable_agent_id(target):
+            seen_ids.add(low)
+            out.append(target)
+            continue
+        if low in seen_plain_names:
+            continue
+        seen_plain_names.add(low)
+        seen_ids.add(low)
+        out.append(target)
+    return out
 
 
 def _has_active_blocker(conn: Any, item_id: str) -> bool:
@@ -435,6 +567,7 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
         return
 
     actor = str(payload.get("actor") or "")
+    actor_id = str(payload.get("actorId") or "")
     project_id = payload.get("projectId")
     before = payload.get("before") if isinstance(payload.get("before"), dict) else {}
     after = payload.get("after") if isinstance(payload.get("after"), dict) else {}
@@ -505,82 +638,171 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
         # 2. Enters review (status -> in_review OR review.started)
         before_status = str(before.get("status") or "")
         after_status = str(after.get("status") or "")
+        review_state_changed = ev_type in ("review.started", "review.verdict") or (
+            ev_type == "item.status_changed" and (after_status == "in_review" or before_status == "in_review")
+        )
         if ev_type == "review.started" or (ev_type == "item.status_changed" and after_status == "in_review" and before_status != "in_review"):
+            active_rev = board_store.project_active_review_conn(conn, item_id)
             reviewer_id = payload.get("reviewerId")
             if not reviewer_id:
-                active_rev = board_store.project_active_review_conn(conn, item_id)
                 reviewer_id = active_rev.get("reviewerId") if active_rev else None
             builder_id = str(payload.get("builderId") or after_owner or before_owner or "")
             builder_label = _resolve_agent_label_conn(conn, project_id, builder_id) if builder_id else ""
-            pin = _short_sha(payload.get("pin") or "")
+            raw_pin = payload.get("pin") or (active_rev.get("pin") if active_rev else "") or ""
+            pin = _short_sha(raw_pin)
             review_body = f"Ready for review: {item_label}"
             if builder_label:
                 review_body += f" (builder: {builder_label})"
             if pin:
                 review_body += f" [pin: {pin}]"
-            _enqueue_signal(
-                conn,
-                event_id=ev_id,
-                item_id=item_id,
-                actor=actor,
-                recipient_id=str(reviewer_id) if reviewer_id else None,
-                rule="enters_review",
-                priority="normal",
-                body=review_body,
-                policy=policy,
-                now_ms=ts_ms,
-                missing_label="reviewer",
-                extra={"topic": f"Ready for review: {item_label}"},
-            )
-
-        # 3. Review verdicts: HOLD (Urgent to builder with repro) vs PASS (PM only + auto-assign)
-        if ev_type == "review.verdict":
-            verdict = str(payload.get("verdict") or "").upper()
-            builder_id = str(payload.get("builderId") or "").strip()
-            round_ref = str(payload.get("roundRef") or "")
-            if verdict == "HOLD":
-                repro = str(payload.get("repro") or "").strip()
-                hold_body = f"HOLD on {item_label}: {payload.get('body') or 'Review held.'}"
-                if repro:
-                    hold_body += f" Repro: {repro}"
-                hold_extra: dict[str, Any] = {"topic": f"Review held: {item_label}"}
-                if repro:
-                    hold_extra["repro"] = repro
+            # The person sees it on the board and is sent no message meant for agents.
+            if not board_store.is_person(reviewer_id):
+                if reviewer_id:
+                    enrich_ctx = {
+                        "projectId": project_id,
+                        "itemId": item_id,
+                        "itemRef": str(payload.get("itemRef") or ""),
+                        "title": str(payload.get("title") or ""),
+                        "reviewerId": str(reviewer_id),
+                        "builderId": builder_id,
+                        "pin": str(raw_pin or ""),
+                    }
+                    for addition in _enrich_review_message(enrich_ctx):
+                        review_body = f"{review_body}\n{addition}"
                 _enqueue_signal(
                     conn,
                     event_id=ev_id,
                     item_id=item_id,
                     actor=actor,
-                    recipient_id=builder_id or None,
-                    rule="hold",
-                    priority="urgent",
-                    body=hold_body,
+                    actor_id=actor_id,
+                    recipient_id=str(reviewer_id) if reviewer_id else None,
+                    rule="enters_review",
+                    priority="normal",
+                    body=review_body,
                     policy=policy,
                     now_ms=ts_ms,
-                    missing_label="builder",
-                    extra=hold_extra,
+                    missing_label="reviewer",
+                    extra={"topic": f"Ready for review: {item_label}"},
                 )
+
+        # 3. Review verdicts:
+        #    HOLD -> Urgent to the change builder and the ticket owner (if different), with reasons and change link.
+        #    PASS -> Normal to the builder and the project's merger (falling back to PM), plus auto-assign.
+        #    WITHDRAWN -> Cancel still-coalescing verdict notices for that round.
+        if ev_type == "review.verdict":
+            verdict = str(payload.get("verdict") or "").upper()
+            change_builder_id = str(payload.get("changeBuilderId") or "").strip()
+            owner_id = str(payload.get("ownerId") or payload.get("builderId") or "").strip()
+            builder_id = change_builder_id or owner_id
+            change_link = str(payload.get("changeLink") or "").strip()
+            round_ref = str(payload.get("roundRef") or "")
+            if verdict == "HOLD":
+                repro = str(payload.get("repro") or "").strip()
+                raw_body = str(payload.get("body") or "").strip()
+                hold_reasons = [
+                    str(tag).strip()
+                    for tag in (payload.get("holdReasons") or [])
+                    if str(tag or "").strip()
+                ]
+                reason_text = raw_body
+                if hold_reasons:
+                    extra_tags = [tag for tag in hold_reasons if tag not in reason_text]
+                    if extra_tags:
+                        joined = ", ".join(extra_tags)
+                        reason_text = f"{reason_text} ({joined})" if reason_text else joined
+                hold_body = f"HOLD on {item_label}: {reason_text or 'Review held.'}"
+                if repro:
+                    hold_body += f" Repro: {repro}"
+                if change_link:
+                    hold_body += f"\nChange: {change_link}"
+                hold_extra: dict[str, Any] = {
+                    "topic": f"Review held: {item_label}",
+                    "roundRef": round_ref,
+                }
+                if repro:
+                    hold_extra["repro"] = repro
+                if change_link:
+                    hold_extra["changeLink"] = change_link
+                recipients = _dedupe_agent_recipients(conn, project_id, [change_builder_id, owner_id])
+                if not recipients:
+                    _enqueue_signal(
+                        conn,
+                        event_id=ev_id,
+                        item_id=item_id,
+                        actor=actor,
+                        recipient_id=None,
+                        rule="hold",
+                        priority="urgent",
+                        body=hold_body,
+                        policy=policy,
+                        now_ms=ts_ms,
+                        missing_label="builder",
+                        extra=hold_extra,
+                    )
+                else:
+                    for recipient in recipients:
+                        _enqueue_signal(
+                            conn,
+                            event_id=ev_id,
+                            item_id=item_id,
+                            actor=actor,
+                            actor_id=actor_id,
+                            recipient_id=recipient,
+                            rule="hold",
+                            priority="urgent",
+                            body=hold_body,
+                            policy=policy,
+                            now_ms=ts_ms,
+                            extra=hold_extra,
+                        )
             elif verdict == "PASS":
                 receipt = _short_sha(payload.get("receipt") or "")
                 actor_label = _resolve_agent_label_conn(conn, project_id, actor) if actor else ""
                 pass_body = f"PASS on {item_label} by {actor_label or 'reviewer'}"
                 if receipt:
                     pass_body += f" (receipt: {receipt})"
-                # PM ONLY — never notify the builder of PASS!
-                _enqueue_signal(
-                    conn,
-                    event_id=ev_id,
-                    item_id=item_id,
-                    actor=actor,
-                    recipient_id=pm_id,
-                    rule="pass",
-                    priority="normal",
-                    body=pass_body,
-                    policy=policy,
-                    now_ms=ts_ms,
-                    missing_label="pm",
-                    extra={"topic": f"Review passed: {item_label}"},
+                if change_link:
+                    pass_body += f"\nChange: {change_link}"
+                pass_extra: dict[str, Any] = {
+                    "topic": f"Review passed: {item_label}",
+                    "roundRef": round_ref,
+                }
+                if change_link:
+                    pass_extra["changeLink"] = change_link
+                merger_id = role_policies.resolve_merger_id(policy)
+                recipients = _dedupe_agent_recipients(
+                    conn, project_id, [change_builder_id, owner_id, merger_id]
                 )
+                if not merger_id:
+                    _enqueue_signal(
+                        conn,
+                        event_id=ev_id,
+                        item_id=item_id,
+                        actor=actor,
+                        recipient_id=None,
+                        rule="pass",
+                        priority="normal",
+                        body=pass_body,
+                        policy=policy,
+                        now_ms=ts_ms,
+                        missing_label="pm",
+                        extra=pass_extra,
+                    )
+                for recipient in recipients:
+                    _enqueue_signal(
+                        conn,
+                        event_id=ev_id,
+                        item_id=item_id,
+                        actor=actor,
+                        actor_id=actor_id,
+                        recipient_id=recipient,
+                        rule="pass",
+                        priority="normal",
+                        body=pass_body,
+                        policy=policy,
+                        now_ms=ts_ms,
+                        extra=pass_extra,
+                    )
                 follow_up_event = _maybe_auto_assign_on_pass(
                     conn,
                     pass_event_id=ev_id,
@@ -589,6 +811,15 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     builder_id=builder_id,
                     project_id=project_id,
                     policy=policy,
+                )
+            elif verdict == "WITHDRAWN" and round_ref:
+                conn.execute(
+                    """
+                    DELETE FROM board_hook_intents
+                    WHERE item_id = ? AND rule IN ('hold', 'pass') AND state = 'coalescing'
+                      AND json_extract(payload_json, '$.roundRef') = ?
+                    """,
+                    (item_id, round_ref),
                 )
 
         # 4. Done -> PM ONLY (never notifies builder; never auto-assigns work!)
@@ -608,6 +839,34 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                 missing_label="pm",
                 extra={"topic": f"Done: {item_label}"},
             )
+
+        # The person closed or reopened a ticket -> its owner, as a quiet notice that never
+        # starts a turn (``inbox.QUIET_RULES``). The words are the board's, never the person's.
+        if ev_type == "item.status_changed" and actor.strip().lower() in _PERSON_ACTORS and before_status != after_status:
+            was_closed = before_status == "done" or before_status in _DROPPED_STATUSES
+            is_closed = after_status == "done" or after_status in _DROPPED_STATUSES
+            change = ""
+            if is_closed:
+                change = "closed as Done" if after_status == "done" else "abandoned"
+            elif was_closed:
+                change = "reopened"
+            owner_id = after_owner or before_owner
+            told_as_pm = after_status == "done" and owner_id == pm_id
+            if change and owner_id and not told_as_pm:
+                notice = f"{item_label} was {change} by the user. No answer needed."
+                _enqueue_signal(
+                    conn,
+                    event_id=ev_id,
+                    item_id=item_id,
+                    actor=actor,
+                    recipient_id=owner_id,
+                    rule="closed_by_person" if is_closed else "reopened_by_person",
+                    priority="normal",
+                    body=notice,
+                    policy=policy,
+                    now_ms=ts_ms,
+                    extra={"topic": notice},
+                )
 
         # 5. Raised to urgent -> Assignee (Urgent, distinct from Assigned)
         before_prio = str(before.get("priority") or "").lower()
@@ -662,6 +921,13 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
         board_lane.committed()
         # Process the separate caused item.assigned event immediately so builder receives D3 notice.
         process_event(follow_up_event, now_ms=ts_ms)
+
+    if review_state_changed:
+        _notify_review_state_observers({
+            "projectId": project_id,
+            "itemId": item_id,
+            "eventType": ev_type,
+        })
 
 
 def flush_due_intents(
@@ -1103,9 +1369,11 @@ def evaluate_reminders(
             # Situation 2: In review -> Current linked reviewer
             if st == "in_review" and active_rev and active_rev.get("reviewerId"):
                 rev_id = str(active_rev["reviewerId"])
-                busy_agents.add(rev_id)
                 if own:
                     busy_agents.add(own)
+                if board_store.is_person(rev_id):
+                    continue
+                busy_agents.add(rev_id)
                 roles = _member_roles(policy, rev_id)
                 thresh_ms = role_policies.effective_idle_threshold_sec(roles, policy) * 1000
                 pin = _short_sha(active_rev.get("pin") or "")

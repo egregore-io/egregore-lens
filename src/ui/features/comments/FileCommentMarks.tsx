@@ -613,6 +613,8 @@ export function FileCommentMarks({
   // else, and none grants a placement it could not prove.
   const focusRef = useRef(focus);
   focusRef.current = focus;
+  // A thread asked for by name (the list, the change log) is opened when it is asked for.
+  const asked = focus?.kind === "thread" ? focus : null;
   useEffect(() => {
     prove();
     const current = focusRef.current;
@@ -726,12 +728,12 @@ export function FileCommentMarks({
     // Not proved, lost, or unknown here: kept as chosen; the panel asks to choose again.
     if (sameBlocks && current.choice.proved === false && current.choice.provedOn === contents) return;
     onFocus({ ...current, blocks, choice: { provedOn: contents, id: current.choice.id, proved: false } });
-  }, [blocks, contentHash, contents, domRevision, expectedRevision, focusFor, followSection, layout.length, layout, lines, marks, onFocus, path, prove, store]);
+  }, [asked, blocks, contentHash, contents, domRevision, expectedRevision, focusFor, followSection, layout.length, layout, lines, marks, onFocus, path, prove, store]);
 
   /** The person opened a section (a mark, an add mark, highlighted words): their pick. */
   const open = (section: MeasuredBlock, threadAlias?: string) => {
     const next = focusFor(pickSection(section), threadAlias);
-    if (next) onFocus(next);
+    if (next) onFocus(threadAlias ? next : { ...next, begun: {} });
   };
 
   /** Comment on rows `first`..`last` of one table: their exact lines, as one choice. */
@@ -749,7 +751,7 @@ export function FileCommentMarks({
       ...(rows[0].table ? { table: rows[0].table } : {}),
     });
     const next = focusFor(picked);
-    if (next) onFocus(next);
+    if (next) onFocus({ ...next, begun: {} });
   };
 
   /** A row's mark or add mark: Shift extends the rows being commented on to it. */
@@ -940,7 +942,7 @@ export function FileCommentMarks({
         ...(quoted ? { quote: quoted } : {}), ...(row?.table ? { table: row.table } : {}),
       });
       const next = focusFor(picked);
-      if (next) onFocus(next);
+      if (next) onFocus({ ...next, begun: {} });
     } else {
       const placement = selectionPlacement(lines, selection.block, selection.text, selection.before);
       const picked = placement.quote
@@ -951,7 +953,7 @@ export function FileCommentMarks({
         })
         : null;
       const next = picked ? focusFor(picked) : null;
-      onFocus(next ?? { kind: "place", path, block: selection.block, blocks, placement });
+      onFocus({ ...(next ?? { kind: "place", path, block: selection.block, blocks, placement }), begun: {} });
     }
     window.getSelection()?.removeAllRanges();
     setSelection(null);

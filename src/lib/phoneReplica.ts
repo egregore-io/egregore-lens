@@ -14,12 +14,17 @@ export type ReplicaRequest = { v: 1; base: string | null };
 type Replica = { v: number; base?: string; revision: string; ops?: unknown[] };
 type Row = { revision: string; value: unknown };
 type Result<T> = LensInvokeEnvelope<T> & { replica?: Replica };
+/** The live tail of a chat: what the phone holds is one of the same chat, whatever else the call asks for. */
+const TAIL = "nexus.observe_tail";
+const held = (command: string) => commands.includes(command) || command === TAIL;
+const keyOf = (command: string, args: Record<string, unknown>) => "base:" + JSON.stringify([command, command === TAIL
+  ? [args.agentId ?? args.name, args.sessionId ?? null, args.node ?? null, args.gateway ?? args.expectedGatewayUrl ?? null] : args]);
 const pending = new Map<string, symbol>();
 subscribePhoneCacheReset(() => pending.clear());
 
 export async function readReplica<T>(command: string, args: Record<string, unknown> = {}): Promise<T | undefined> {
   if (!phoneCacheActive() || !commands.includes(command)) return;
-  const row = await phoneRead<Row>("base:" + JSON.stringify([command, args]));
+  const row = await phoneRead<Row>(keyOf(command, args));
   if (row && await digestText(JSON.stringify(row.value)) === row.revision) return row.value as T;
 }
 
@@ -56,8 +61,8 @@ export async function replicate<T>(
   command: string, args: Record<string, unknown>,
   fetch: (hint?: ReplicaRequest) => Promise<Result<T>>,
 ): Promise<LensInvokeEnvelope<T>> {
-  if (!phoneCacheActive() || !commands.includes(command)) return fetch();
-  const key = "base:" + JSON.stringify([command, args]);
+  if (!phoneCacheActive() || !held(command)) return fetch();
+  const key = keyOf(command, args);
   if (key.length > 16384) return fetch();
   const marker = Symbol();
   pending.set(key, marker);

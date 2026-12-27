@@ -186,9 +186,9 @@ export function fixtureAccess(agentId: string): RoleAgentAccessSummaryResult {
     agentId, harness: analyst ? "codex" : "claude", readOnly: true,
     enforcedNotice: "Set by the harness at launch. Lens shows it; it cannot change it.",
     folders: [
-      { path: "~/Projects/egregore-project/egregore-lens", label: "Workspace", mode: "rw", kind: "workspace", source: "runtime", locked: true },
+      { path: "~/Projects/projects/egregore-lens", label: "Workspace", mode: "rw", kind: "workspace", source: "runtime", locked: true },
       { path: `~/.nexus/agents/${agentId}/sessions`, label: "Session folder", mode: "rw", kind: "session_workdir", source: "nexus", locked: true },
-      ...(analyst ? [{ path: "~/Projects/egregore-project/egregore-nexus", label: "Extra folder", mode: "r" as const, kind: "additional_dir" as const, source: "agent_config" as const, locked: true }] : []),
+      ...(analyst ? [{ path: "~/Projects/projects/egregore-nexus", label: "Extra folder", mode: "r" as const, kind: "additional_dir" as const, source: "agent_config" as const, locked: true }] : []),
     ],
     permissions: {
       mode: analyst ? "danger-full-access" : "bypassPermissions", modeLabel: analyst ? "Full access" : "Bypass permissions",

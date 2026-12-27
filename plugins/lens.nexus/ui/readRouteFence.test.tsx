@@ -206,7 +206,7 @@ describe("read routes send the captured Gateway", () => {
     const linked = { name: "one", ...S1, gateway: A, expectedGatewayUrl: A };
     for (const args of calls(invoke, "commands")) expect(args).toEqual(linked);
     for (const args of calls(invoke, "observe_tail")) {
-      expect(args).toEqual({ ...linked, observerEpoch: expect.any(Number) });
+      expect(args).toEqual({ ...linked, observerEpoch: expect.any(Number), withSubmissions: true });
     }
   });
 
@@ -220,7 +220,7 @@ describe("read routes send the captured Gateway", () => {
     const unbound = { name: "one", ...S1 };
     for (const args of calls(invoke, "commands")) expect(args).toEqual(unbound);
     for (const args of calls(invoke, "observe_tail")) {
-      expect(args).toEqual({ ...unbound, observerEpoch: expect.any(Number) });
+      expect(args).toEqual({ ...unbound, observerEpoch: expect.any(Number), withSubmissions: true });
     }
   });
 });

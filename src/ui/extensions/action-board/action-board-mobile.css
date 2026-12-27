@@ -49,6 +49,12 @@ html[data-lens-phone] {
     font-size: 16px;
     line-height: 1.5;
   }
+  & .lens-board-phone-lean {
+    margin: 0;
+    padding-block: var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-sm);
+  }
   & .lens-board-phone-description {
     overflow-wrap: anywhere;
     color: var(--lens-text-muted);

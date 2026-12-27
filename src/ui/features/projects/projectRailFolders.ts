@@ -1,21 +1,25 @@
+import { folderOf, isAbsolutePath } from "@/files/paths";
+
 export function inferFolderPathFromFiles(files: FileList | File[]): string | null {
   const first = Array.from(files)[0];
   if (!first) return null;
   const fileWithPath = first as File & { path?: string };
   const nativePath = typeof fileWithPath.path === "string" ? fileWithPath.path : "";
+  // The browser writes the inner part with "/", also on Windows.
+  const slashed = isAbsolutePath(nativePath) && !nativePath.startsWith("/") ? nativePath.replace(/\\/g, "/") : nativePath;
   const relativePath = first.webkitRelativePath || "";
   if (nativePath && relativePath) {
     const relativeParts = relativePath.split("/").filter(Boolean);
-    if (relativeParts.length > 0 && nativePath.endsWith(relativePath)) {
+    if (relativeParts.length > 0 && slashed.endsWith(relativePath)) {
       return nativePath.slice(0, -relativePath.length) + relativeParts[0];
     }
     const fileName = relativeParts[relativeParts.length - 1] || first.name;
     if (fileName && nativePath.endsWith(fileName)) {
-      return nativePath.slice(0, -fileName.length).replace(/\/+$/, "");
+      return folderOf(nativePath);
     }
   }
   if (nativePath) {
-    return nativePath.replace(/\/[^/]*$/, "");
+    return folderOf(nativePath);
   }
   return relativePath.split("/").filter(Boolean)[0] || null;
 }

@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import type { ActionItemManualUpdateKind, ActionItemUpdateKind } from "@/runtime/types/projects";
 import { formatUpdateSummary, type ActionItem } from "./actionBoardModel";
+import { isNoteShownElsewhere } from "./ticketSeats";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 
 export interface UpdateKindSpec {
@@ -115,7 +116,7 @@ export function ActionItemLatestUpdateMark({
   // (real-app D): an owner change names the owner, never the stored id.
   const ownerDisplay = useTicketOwnerDisplay();
   const latest = item.latestUpdate;
-  if (!latest) return null;
+  if (!latest || isNoteShownElsewhere(latest)) return null;
   const spec = updateKindSpec(latest.kind);
   const age = formatRelativeTime(latest.createdAt);
   const body = formatUpdateSummary(latest.kind, latest.body.trim(), (id) => ownerDisplay(item.egregoreProjectId, id), item).text;

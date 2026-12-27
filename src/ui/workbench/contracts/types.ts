@@ -559,9 +559,21 @@ export type ChatTranscriptContract = {
     hasBefore: boolean;
     hasAfter?: boolean;
     canAutoFillBefore?: boolean;
+    /** Goes to the newest messages, however often the way is cut off. The result gives that up. */
+    returnToLatest?(byHand?: boolean): (() => void) | void;
+    /** This view's reader is further up, until the result is called. All views of a chat share its rows. */
+    readFurtherUp?(): () => void;
+    /** Another view's reader is further up: the newest messages come only when this one's reader asks. */
+    heldByReader?: boolean;
+    /** So many new messages wait for the way back to the end, and are not among the rows. */
+    waitingMessages?: number;
     loadingBefore: boolean;
     loadBefore(): Promise<void> | void;
+    loadBeforeError?: string | null;
+    retryLoadBefore?(): Promise<void> | void;
   };
+  /** Load the full body of a truncated bridge history block on demand. */
+  loadFullBlock?(blockId: string): Promise<boolean>;
   rememberViewport?(
     surface: string,
     viewport: Record<string, unknown>,
@@ -666,7 +678,8 @@ export type ChatComposerContract = {
   /** Honest adapter semantics for the immediate active-turn action. */
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   sendQueued?(ids?: string[]): Promise<void> | void;
-  stop?(): Promise<void | { alreadyIdle?: boolean }> | void;
+  /** `stopped`: confirmed. What the agent does after it is new work. */
+  stop?(): Promise<void | { alreadyIdle?: boolean; stopped?: boolean }> | void;
   focus?(): void;
   setDraft?(text: string): void;
   clearDraft?(): void;
@@ -756,10 +769,19 @@ export type ChatProfileAddOnCapability = {
     catalogWarning?: string;
     /** Safe inline feedback for a failed or uncertain pick in this lane. */
     selectionError?: string;
+    /** Stable across refreshed reports for one notice, distinct for a new attempt. */
+    selectionErrorId?: number;
+    selectionErrorStatus?: string;
+    dismissSelectionError?: () => void;
+    retrySelection?: () => Promise<void>;
     /** Why the model list is read-only. Model writability is separate from
      * option writability: a read-only model can still carry writable
      * `modelOptions`, which the picker then offers on their own. */
     readOnlyReason?: string;
+    /** Keep the picker as it always looks, and have it open to say `readOnlyReason`. */
+    explains?: boolean;
+    /** The model is still being asked for: its place is kept, and who listens is told so. */
+    pending?: boolean;
   };
   /** Options of the current model shown beside the model list: reasoning
    * levels first, then other agent options such as a mode. */
@@ -929,6 +951,14 @@ export type ChatComposerCommand = {
  * optional `usageVendor` lets the composer popover surface Lens's signed-in account-wide
  * allowance (explicitly labelled account-wide, never per-agent) when canonical quota has
  * no observed windows. Percentages are source-supplied display values, not inferred token budgets. */
+/** Which account a session runs on, in words. */
+export type ChatUsageAccount = Readonly<{
+  label: string;
+  /** The runtime does not say which login it uses. */
+  unreported?: boolean;
+  note?: string;
+  warning?: string;
+}>;
 export type ChatTelemetryAddOnCapability = {
   context: {
     state: string;
@@ -950,6 +980,8 @@ export type ChatTelemetryAddOnCapability = {
       summary?: string;
     }[];
   };
+  /** Display-only account context, subscribed only while the usage popover is open. */
+  subscribeAccountLabel?: (publish: (account: ChatUsageAccount) => void) => () => void;
   /** Known vendor/harness of an exact live session for account-wide quota fallback only. */
   usageVendor?: "claude" | "codex" | "agy" | "opencode-go" | "glm";
 };

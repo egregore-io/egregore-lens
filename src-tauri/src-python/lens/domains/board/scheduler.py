@@ -3,7 +3,7 @@
 Guarantees:
 - Owned strictly by the Lens Python backend process (never renderer windows).
 - Single owner across both multiple windows (in-process singleton) and multiple
-  processes (non-blocking ``fcntl.flock`` on ``<ui-cache-dir>/board-scheduler.lock``),
+  processes (non-blocking process lock on ``<ui-cache-dir>/board-scheduler.lock``),
   so ticks never double-fire even if an MCP server or CLI helper loads services.
 - Immediate wake on board events (``wake_board_scheduler()``) so immediate
   assignments and urgent HOLDs flush right away, plus periodic polling for the
@@ -19,10 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX fallback
-    fcntl = None  # type: ignore[assignment]
+from lens.platform_support import lock_file, unlock_file
 
 logger = logging.getLogger(__name__)
 
@@ -127,12 +124,11 @@ class BoardScheduler:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
-            if fcntl is not None:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
-                    os.close(fd)
-                    return False
+            try:
+                lock_file(fd)
+            except OSError:
+                os.close(fd)
+                return False
             try:
                 os.ftruncate(fd, 0)
                 os.write(fd, f"{os.getpid()}\n".encode("ascii"))
@@ -152,8 +148,7 @@ class BoardScheduler:
         if fd is None:
             return
         try:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+            unlock_file(fd)
         except OSError:
             pass
         try:
@@ -250,6 +245,36 @@ class BoardScheduler:
                 facts = {}
 
         flushed = board_hooks.flush_due_intents(sender=sender, now_ms=ts_ms)
+        try:
+            from lens.domains.comments import lifecycle as comment_lifecycle
+
+            comment_lifecycle.flush_due_closes(app_handle=None, now=ts_ms / 1000.0)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[board.discussion_closes.flush_failed] deferred discussion close error: %s", exc)
+        try:
+            from lens.domains.projects import action_decision_outcomes
+
+            source_senders: dict[str, Any] = {}
+            if self._sender_factory is not None:
+                import inspect
+
+                takes_source = len(inspect.signature(self._sender_factory).parameters) > 0
+
+                def _sender_for_source(source: str) -> Any:
+                    if source not in source_senders:
+                        source_senders[source] = (
+                            self._sender_factory(source) if takes_source else self._sender_factory()
+                        )
+                    return source_senders[source]
+            else:
+                def _sender_for_source(source: str) -> Any:
+                    if source not in source_senders:
+                        source_senders[source] = board_delivery.make_nexus_sender(None, gateway_url=source)
+                    return source_senders[source]
+
+            action_decision_outcomes.flush_pending_outcomes(sender_for_source=_sender_for_source)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[board.decision_outcomes.flush_failed] decision outcome flush error: %s", exc)
         reminders = board_hooks.evaluate_reminders(runtime_facts=facts, sender=sender, now_ms=ts_ms)
         digest_sec = (
             self._digest_interval_sec

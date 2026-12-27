@@ -1,0 +1,358 @@
+/* Menus stand outside the pane, so they carry their own tones. */
+.files-bar,
+.files-menu,
+.files-start {
+  --files-raised: var(--lens-plate-top-light, none), var(--lens-surface-raised);
+  --files-current: var(--lens-plate-top-light, none), var(--lens-surface-current, var(--lens-surface-raised));
+  --files-raised-edge: var(--lens-rim, inset 0 1px var(--lens-border-strong)), 0 1px 2px color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+  --files-pick: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  --files-ring: 0 0 0 1.5px var(--lens-border-focus);
+}
+
+/* One bar: where the file is, its name, the one button for editing, more. */
+.files-bar {
+  position: relative;
+  z-index: 13;
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--pane-bar);
+  padding-inline: calc(var(--pane-m) - 0.5625rem);
+  border-block-end: var(--lens-border-width) solid var(--lens-border-subtle);
+  color: var(--lens-text-muted);
+  font-size: 0.875rem;
+
+  & :where(button:not(.files-bar-key)) {
+    flex: none;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  & button:focus-visible, & .files-bar-lock:focus-visible { box-shadow: var(--files-ring); outline: 0; }
+  & button:disabled { opacity: 0.5; cursor: default; }
+  &[data-wide] { gap: 0.25rem; }
+}
+.files-bar .files-bar-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4375rem;
+  min-width: 2.125rem;
+  height: 2.125rem;
+  padding: 0 0.5625rem;
+  border-radius: var(--lens-radius-lg);
+
+  & svg { width: 1rem; height: 1rem; }
+  & small { font-size: 0.78125rem; }
+  &:is(:hover, [aria-expanded="true"], [aria-pressed="true"]):not(:disabled) { color: var(--lens-text-primary); background: var(--files-pick); }
+}
+.files-bar-where { display: flex; flex: 1; align-self: stretch; align-items: center; min-width: 0; white-space: nowrap; }
+.files-bar[data-open] .files-bar-where { cursor: text; }
+.files-bar-where > i { flex: none; color: var(--lens-text-faint); font-style: normal; }
+.files-bar .files-bar-folder,
+.files-bar .files-bar-name {
+  flex: 0 1 auto;
+  min-width: 1.125rem;
+  height: 1.875rem;
+  padding-inline: 0.4375rem;
+  overflow: hidden;
+  border-radius: var(--lens-radius-md);
+  text-overflow: ellipsis;
+}
+.files-bar .files-bar-folder { flex-shrink: 4; color: var(--lens-text-faint); }
+.files-bar strong.files-bar-name { padding-inline: 0.5625rem; }
+.files-bar .files-bar-name {
+  display: flex;
+  align-items: center;
+  gap: 0.3125rem;
+  min-width: 3.75rem;
+  color: var(--lens-text-primary);
+  font-size: 0.9375rem;
+  font-weight: 540;
+
+  & > span { overflow: hidden; text-overflow: ellipsis; }
+  & > svg { flex: none; width: 0.75rem; height: 0.75rem; color: var(--lens-text-faint); }
+}
+.files-bar button:is(.files-bar-folder, .files-bar-name):is(:hover, [aria-expanded="true"]) {
+  background: var(--files-pick);
+  color: var(--lens-text-primary);
+}
+.files-bar .files-bar-link {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  padding: 0;
+  border-radius: var(--lens-radius-lg);
+  color: var(--lens-text-faint);
+
+  & svg { width: 0.9375rem; height: 0.9375rem; }
+  &:hover { color: var(--lens-text-primary); background: var(--files-pick); }
+}
+.files-bar-tools { display: flex; flex: none; align-items: center; }
+.files-bar-tools:empty { display: none; }
+
+/* The one raised key of the pane: Done, Save, Open a file. */
+button.files-bar-key {
+  flex: none;
+  height: 2rem;
+  margin-inline: 0.1875rem;
+  padding: 0 0.8125rem;
+  border: 0;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-key-light, linear-gradient(color-mix(in srgb, var(--lens-text-primary) 96%, var(--lens-bg-primary)), color-mix(in srgb, var(--lens-text-primary) 82%, var(--lens-bg-primary))));
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--lens-bg-primary) 60%, transparent);
+  color: var(--lens-bg-primary);
+  font-weight: 560;
+  cursor: pointer;
+
+  &:hover:not(:disabled) { background: var(--lens-text-primary); }
+  &:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 2px; }
+}
+.files-bar .files-bar-word {
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  border-radius: var(--lens-radius-lg);
+  &:hover:not(:disabled) { color: var(--lens-text-primary); background: var(--files-pick); }
+}
+.files-bar-lock {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.4375rem;
+  height: 2.125rem;
+  padding: 0 0.5625rem;
+  border-radius: var(--lens-radius-lg);
+  & svg { width: 0.875rem; height: 0.875rem; }
+}
+.files-bar-path {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin-inline: 0.125rem 0.25rem;
+
+  & input {
+    width: 100%;
+    height: 2.125rem;
+    padding: 0 0.625rem;
+    border: 0;
+    border-radius: var(--lens-radius-lg);
+    outline: 0;
+    background: var(--lens-surface-inset);
+    box-shadow: var(--pane-well);
+    color: var(--lens-text-primary);
+    font: 0.8125rem var(--lens-font-code);
+  }
+  & input[aria-invalid] { box-shadow: 0 0 0 1.5px var(--lens-danger); }
+  & [role="alert"] {
+    position: absolute;
+    inset: calc(100% + 0.25rem) auto auto 0;
+    padding: 0.25rem 0.625rem;
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-raised);
+    box-shadow: var(--lens-shadow-elevated);
+    color: var(--lens-danger);
+    font-size: 0.8125rem;
+  }
+}
+
+.files-menu.lens-popover-content {
+  display: block;
+  width: max-content;
+  min-width: 14.5rem;
+  max-width: min(20rem, calc(100vw - 1rem));
+  max-height: min(27rem, var(--radix-popover-content-available-height));
+  padding: 0.375rem;
+  overflow: auto;
+  scrollbar-width: thin;
+  border-radius: var(--lens-radius-xl);
+  color: var(--lens-text-muted);
+  font-size: 0.875rem;
+
+  & hr { height: 1px; margin: 0.375rem 0.5rem; border: 0; background: var(--lens-border-subtle); }
+  & p { margin: 0; padding: 0.375rem 0.75rem 0.5rem; color: var(--lens-text-faint); font-size: 0.78125rem; }
+  & [data-files-menu-row] {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    min-width: 0;
+    min-height: 2.125rem;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: var(--lens-radius-lg);
+    outline: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  & [data-files-menu-row] > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & [data-files-menu-row] > small { flex: none; color: var(--lens-text-faint); font-size: 0.78125rem; }
+  & [data-files-menu-row] > svg { flex: none; width: 1rem; height: 1rem; color: var(--lens-text-faint); }
+  & [data-files-menu-row]:is(:hover, :focus-visible):not(:disabled) { color: var(--lens-text-primary); background: var(--files-pick); }
+  & [data-files-menu-row]:is([aria-current], [aria-pressed="true"], [aria-checked="true"]) {
+    color: var(--lens-text-primary);
+    background: var(--files-current);
+    box-shadow: var(--files-raised-edge);
+  }
+  & [data-files-menu-row]:disabled { opacity: 0.5; cursor: default; }
+}
+.files-menu-file { display: flex; align-items: center; border-radius: var(--lens-radius-lg); }
+.files-menu-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-inline: 0.125rem 0.375rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  outline: 0;
+  background: none;
+  color: inherit;
+  opacity: 0;
+  cursor: pointer;
+
+  & svg { width: 0.8125rem; height: 0.8125rem; }
+  &:hover { background: var(--files-pick); color: var(--lens-text-primary); }
+  &:focus-visible { box-shadow: var(--files-ring); }
+}
+.files-menu-file:is(:hover, :has(:focus-visible)) .files-menu-close { opacity: 1; }
+.files-menu .files-menu-file:has([aria-current]) {
+  background: var(--files-current);
+  box-shadow: var(--files-raised-edge);
+  color: var(--lens-text-primary);
+
+  & > [data-files-menu-row] { background: none; box-shadow: none; }
+}
+.files-menu-owner { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 2.125rem; padding-inline: 0.75rem; }
+.files-menu-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem;
+  padding: 0 0.375rem 0.25rem;
+
+  & > span { width: 100%; padding: 0.25rem 0.375rem; color: var(--lens-text-faint); font-size: 0.8125rem; }
+  & button { height: 1.875rem; padding: 0 0.625rem; border: 0; border-radius: var(--lens-radius-lg); outline: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+  & button:is(:hover, :focus-visible) { color: var(--lens-text-primary); background: var(--files-pick); }
+  & button[aria-checked="true"] { color: var(--lens-text-primary); background: var(--files-current); box-shadow: var(--files-raised-edge); }
+}
+
+.files-cursor {
+  position: absolute;
+  z-index: 3;
+  inset: auto 1rem 0.75rem auto;
+  padding: 0.3125rem 0.6875rem;
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-surface-raised);
+  box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-strong)), var(--lens-plate-lift);
+  color: var(--lens-text-muted);
+  font-size: 0.78125rem;
+  pointer-events: none;
+}
+.file-preview-main:has(> .files-cursor) { position: relative; }
+
+/* A picture, a page or notes on them, with the tools floating over the foot. */
+.file-viewer[data-files-bar] {
+  & .file-preview-main:has(> .pane-dock), & .review-viewer { position: relative; }
+  & .file-image-preview-stage {
+    padding: 1.625rem 1.625rem 5.25rem;
+    place-items: safe center;
+    background: var(--lens-surface-inset);
+    box-shadow: inset 0 2px 8px color-mix(in srgb, var(--lens-bg-primary) 60%, transparent);
+  }
+  & .file-image-preview-image { max-height: 100%; border: 0; border-radius: var(--lens-radius-md); box-shadow: var(--lens-plate-lift); }
+  & .review-send-island { bottom: 4.25rem; }
+}
+.list-pane:not([data-wide]) .file-viewer[data-files-bar] .file-image-preview-stage { padding: 1rem 0.875rem 4.875rem; }
+.file-page-stage {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 1rem 1rem 4.875rem;
+  background: var(--lens-surface-inset);
+
+  & .html-file-preview { border-radius: var(--lens-radius-lg); box-shadow: var(--lens-plate-lift); }
+  &[data-phone-width] .html-file-preview { width: min(24.375rem, 100%); }
+}
+
+/* A question about unsaved text is read whole, however narrow the pane. */
+@container file-viewer (width <= 520px) {
+  .file-viewer[data-files-bar] .file-edit-label { flex-wrap: wrap; gap: 0 var(--lens-space-2); }
+  .file-viewer[data-files-bar] .file-edit-label :is(strong, span) { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* Nothing open. */
+.files-start {
+  max-width: 38rem;
+  padding: min(12vh, 5.625rem) var(--pane-m) 2.5rem var(--pane-text);
+  overflow: auto;
+  color: var(--lens-text-muted);
+  font-size: 0.875rem;
+
+  & h2 { margin: 0 0 0.25rem; color: var(--lens-text-primary); font-size: 1.4375rem; font-weight: 570; }
+  & p { margin: 0 0 1.25rem; }
+  & ul { margin: 0 -0.75rem; padding: 0; list-style: none; }
+  & li button {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    min-height: 2.625rem;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: var(--lens-radius-lg);
+    outline: 0;
+    background: none;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  & li button:is(:hover, :focus-visible) { color: var(--lens-text-primary); background: var(--files-pick); }
+  & li button:focus-visible { box-shadow: var(--files-ring); }
+  & li svg { flex: none; width: 1rem; height: 1rem; color: var(--lens-text-faint); }
+  & li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & li small { flex: none; color: var(--lens-text-faint); font-size: 0.8125rem; }
+  & li small:last-child { margin-inline-start: auto; }
+}
+.files-start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-end: 1.625rem;
+
+  & button:not(.files-bar-key) {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2.125rem;
+    padding: 0 0.875rem;
+    border: 0;
+    border-radius: var(--lens-radius-lg);
+    background: var(--files-raised);
+    box-shadow: var(--files-raised-edge);
+    color: var(--lens-text-secondary);
+    font: inherit;
+    cursor: pointer;
+  }
+  & button:not(.files-bar-key):hover:not(:disabled) { color: var(--lens-text-primary); }
+  & svg { width: 0.9375rem; height: 0.9375rem; }
+  & button.files-bar-key { margin-inline: 0; }
+}
+
+/* The row is called Owner already. */
+.files-menu-owner .lens-file-owner-prefix { display: none; }

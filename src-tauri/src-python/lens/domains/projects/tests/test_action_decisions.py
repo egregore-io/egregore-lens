@@ -26,6 +26,7 @@ from lens.domains.projects.tests import board_lane_support as lane_support
 from lens.runtime.command import _REGISTRY
 
 DECISION_WIRES = {
+    "projects.action_decision_get",
     "projects.action_decisions_list",
     "projects.action_decision_create",
     "projects.action_decision_answer",
@@ -206,7 +207,7 @@ def _race(workers: int, target: Any) -> list[BaseException]:
 
 
 # ---------------------------------------------------------------------------
-# Registration: exactly six verbs, no edit, delete or import door
+# Registration: exact wire set, no edit, delete or import door
 # ---------------------------------------------------------------------------
 
 def test_service_registers_exactly_the_decision_verbs() -> None:
@@ -214,7 +215,30 @@ def test_service_registers_exactly_the_decision_verbs() -> None:
 
     ProjectsService()
     registered = {wire for wire in _REGISTRY if wire.startswith("projects.") and "decision" in wire}
-    assert registered == DECISION_WIRES | {"projects.project_decision_backlinks", "projects.action_decision_metadata_update", "projects.action_decision_outcome_prepare", "projects.action_decision_outcome_receipt"}
+    assert registered == DECISION_WIRES | {
+        "projects.project_decision_backlinks",
+        "projects.action_decision_metadata_update",
+        "projects.action_decision_outcome_prepare",
+        "projects.action_decision_outcome_receipt",
+        "projects.action_decisions_get",
+    }
+
+
+def test_get_decision_by_id_returns_current_answer_without_writes(events: list) -> None:
+    wire = "projects.action_decision_get"
+    _create()
+    target = _create()
+    assert _dispatch(wire, {"id": target.id}) == target
+    answered = _answer(target.id, 1, "change", text="Ship it").decision
+    events.clear()
+    assert _dispatch(wire, {"id": target.id}) == answered
+    with pytest.raises(RuntimeError, match="action decision not found"):
+        _dispatch(wire, {"id": "missing"})
+    with pytest.raises(pydantic.ValidationError):
+        _dispatch(wire, {"id": target.id, "project_id": "other"})
+    with pytest.raises(pydantic.ValidationError):
+        _dispatch(wire, {"id": 1})
+    assert events == []
 
 
 def test_no_function_of_the_module_takes_authority_fields() -> None:
@@ -737,25 +761,31 @@ def test_answering_sends_nothing_and_creates_no_comment(tmp_path, events, monkey
 def test_writes_go_on_the_board_lane_after_commit(tmp_path, events):
     project = _project()
     decision = _create(project_id=project.id, options=_options("A"), recommended_key="a")
-    assert events[-1] == (
-        f"decision:{decision.id}",
-        {"kind": "decision", "change": "created", "decisionId": decision.id, "projectId": project.id, "revision": 1},
-        (1, 0, 1),
-    )
+    key, payload, counts = events[-1]
+    assert key == f"decision:{decision.id}" and counts == (1, 0, 1)
+    assert {k: payload[k] for k in ("kind", "change", "decisionId", "ref", "projectId", "revision")} == {
+        "kind": "decision", "change": "created", "decisionId": decision.id, "ref": decision.ref,
+        "projectId": project.id, "revision": 1,
+    }
+    assert payload["decision"]["id"] == decision.id and payload["decision"]["revision"] == 1
     _answer(decision.id, 1, "approve")
-    assert events[-1] == (
-        f"decision:{decision.id}",
-        {"kind": "decision", "change": "answered", "decisionId": decision.id, "projectId": project.id, "revision": 2},
-        (1, 1, 2),
-    )
+    key, payload, counts = events[-1]
+    assert key == f"decision:{decision.id}" and counts == (1, 1, 2)
+    assert {k: payload[k] for k in ("kind", "change", "decisionId", "ref", "projectId", "revision")} == {
+        "kind": "decision", "change": "answered", "decisionId": decision.id, "ref": decision.ref,
+        "projectId": project.id, "revision": 2,
+    }
+    assert payload["decision"]["state"] == "decided" and payload["decision"]["revision"] == 2
     _reopen(decision.id, 2)
     assert events[-1][1]["change"] == "reopened" and events[-1][2] == (1, 2, 3)
     _withdraw(decision.id, 3)
     assert events[-1][1]["change"] == "withdrawn" and events[-1][2] == (1, 3, 4)
     loose = _create(title="loose")
-    assert events[-1][1] == {
-        "kind": "decision", "change": "created", "decisionId": loose.id, "projectId": None, "revision": 1,
+    assert {k: events[-1][1][k] for k in ("kind", "change", "decisionId", "ref", "projectId", "revision")} == {
+        "kind": "decision", "change": "created", "decisionId": loose.id, "ref": loose.ref,
+        "projectId": None, "revision": 1,
     }
+    assert events[-1][1]["decision"]["id"] == loose.id
 
     emitted = len(events)
     with pytest.raises(RuntimeError):
@@ -1192,8 +1222,15 @@ def test_every_decision_write_queues_one_board_event_and_sets_last_seq(tmp_path,
         assert len(lane["events"]) == count, change
         event = lane["events"][-1]
         assert (event.type, event.key) == ("board.changed", f"decision:{decision.id}")
-        assert event.payload == {"kind": "decision", "change": change, "decisionId": decision.id,
-                                 "projectId": project.id, "revision": count}
+        assert event.payload["kind"] == "decision"
+        assert event.payload["change"] == change
+        assert event.payload["decisionId"] == decision.id
+        assert event.payload["ref"] == decision.ref
+        assert event.payload["projectId"] == project.id
+        assert event.payload["revision"] == count
+        assert isinstance(event.payload.get("decision"), dict)
+        assert event.payload["decision"]["id"] == decision.id
+        assert event.payload["decision"]["revision"] == count
         assert lane_support.last_seq(lane["db"], "action_decisions", decision.id) == event.seq
 
 

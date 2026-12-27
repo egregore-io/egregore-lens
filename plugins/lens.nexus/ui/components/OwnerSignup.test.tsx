@@ -752,7 +752,7 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     const first = render(<DevicesRemoteAccessView ui={signupHarness.ui} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByTestId("devices-add-passkey"));
     const signupPage = await screen.findByTestId("owner-signup-modal");
-    expect(signupPage.closest(".lens-modal-overlay")).toBeNull();
+    expect(signupPage.closest(".lens-dialog-frame-overlay")).toBeNull();
     expect(signupPage.closest('[data-testid="nexus-devices-view"]')?.getAttribute("data-page")).toBe("signup");
     first.unmount();
 
@@ -765,7 +765,7 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     await waitFor(() => expect((pairBtn as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(pairBtn);
     const pairPage = await screen.findByTestId("pair-device-modal");
-    expect(pairPage.closest(".lens-modal-overlay")).toBeNull();
+    expect(pairPage.closest(".lens-dialog-frame-overlay")).toBeNull();
     expect(pairPage.closest('[data-testid="nexus-devices-view"]')?.getAttribute("data-page")).toBe("pair");
   });
 

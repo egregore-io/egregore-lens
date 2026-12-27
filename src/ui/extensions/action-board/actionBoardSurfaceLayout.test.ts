@@ -39,7 +39,7 @@ describe("Action Board surface layout", () => {
     const layer = cssRule(".lens-ticket-popup-layer", listCss);
     expect(layer).toContain("z-index: var(--lens-z-modal)");
     expect(layer).toContain("padding: var(--lens-space-4)");
-    expect(layer).toContain("background: color-mix(in srgb, var(--lens-bg-primary) 58%, transparent)");
+    expect(layer).toContain("background: var(--lens-dialog-behind)");
     const popup = cssRule(".lens-ticket-popup", listCss);
     expect(popup).toContain("container: rt / inline-size");
     expect(popup).toContain("inline-size: min(860px, 100%)");
@@ -81,7 +81,7 @@ describe("Action Board surface layout", () => {
 
   it("uses the selected fill and keeps the neutral Kanban card border", () => {
     const selected = cssRule('.lens-board-kanban-card[data-selected="true"]');
-    expect(selected).toContain("background: var(--lens-bg-hover)");
+    expect(selected).toContain("var(--lens-bg-hover)");
     expect(selected).not.toMatch(/(?:box-shadow|outline|border-color):/);
     expect(cssRule(".lens-board-kanban-card")).toMatch(/border: 1px solid color-mix\(in srgb, var\(--lens-border-subtle\)/);
   });

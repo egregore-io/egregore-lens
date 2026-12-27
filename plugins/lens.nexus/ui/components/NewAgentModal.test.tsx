@@ -67,6 +67,7 @@ describe("NewAgentModal — per-harness launches", () => {
   for (const harness of [
     "claude",
     "codex",
+    "agy",
     "opencode",
     "hermes",
   ] as const) {
@@ -91,7 +92,38 @@ describe("NewAgentModal — per-harness launches", () => {
 });
 
 describe("NewAgentModal — launch option contract", () => {
-  for (const kind of ["claude", "codex", "opencode", "hermes"] as const) {
+  it("keeps OpenCode on ACP in first chat Advanced", async () => {
+    const { ui, invoke } = makeUi();
+    render(<NewAgentModal ui={ui} onLaunched={vi.fn()} onClose={vi.fn()}
+      availability={[{kind: "opencode", launchable: { headed: false, headless: true }}]}
+      initialRole={null} initialName="sender" initialKind="opencode" initialPrompt="Hello" />);
+    expect(screen.queryByRole("button", { name: /Headed PTY/ })).toBeNull();
+    expect(screen.getByText(/OpenCode 2 cannot run in a terminal here yet\./)).toBeTruthy();
+    fireEvent.click(launchButton());
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_launch", {
+      kind: "opencode", name: "sender", initialPrompt: "Hello", headless: true,
+    }));
+  });
+
+  it("carries the draft into advanced setup and submits the edited instruction once", async () => {
+    const { ui, invoke } = makeUi();
+    render(<NewAgentModal ui={ui} onLaunched={vi.fn()} onClose={vi.fn()}
+      initialRole={null} initialName="sender" initialKind="agy" initialPrompt="Read the plan" />);
+    const selected = screen.getByRole("radio", { name: "agy" });
+    expect(selected.getAttribute("aria-checked")).toBe("true");
+    expect(selected.querySelector('[data-harness="agy"] img')).not.toBeNull();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("sender");
+    const prompt = screen.getByLabelText("Initial prompt") as HTMLTextAreaElement;
+    expect(prompt.value).toBe("Read the plan");
+    fireEvent.change(prompt, { target: { value: "Revise the plan" } });
+    fireEvent.click(launchButton());
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    expect(invoke).toHaveBeenCalledWith("agent_launch", {
+      kind: "agy", name: "sender", headless: true, initialPrompt: "Revise the plan",
+    });
+  });
+
+  for (const kind of ["claude", "codex", "agy", "opencode", "hermes"] as const) {
     for (const headless of [false, true]) {
       for (const withPrompt of [false, true]) {
         it(`${kind} headless=${headless} prompt=${withPrompt} submits once`, async () => {

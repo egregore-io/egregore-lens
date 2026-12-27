@@ -11,11 +11,12 @@ import type {
 import type { ChatPaneBinding } from "@/ui/workbench/protocol/chatPaneBinding";
 import type { ExtensionCapabilityRegistry } from "./ExtensionPort";
 
-export type ProjectIntegrationId = "action-board" | "nexus";
+export type ProjectIntegrationId = "action-board" | "nexus" | "changes";
 
 export type ProjectIntegrationContractId =
   | "lens.project-action-board"
-  | "lens.project-nexus";
+  | "lens.project-nexus"
+  | "lens.project-changes";
 
 export type ProjectIntegrationRuntimeLink = Readonly<ProjectRuntimeLink>;
 
@@ -486,6 +487,15 @@ export type ProjectOperatorSource = {
   subscribe(listener: () => void): () => void;
 };
 
+/**
+ * Read-only badge count for a manifest-declared `projectTab` on one project.
+ * Returns a non-negative integer when known, or `null` when unavailable.
+ */
+export type ProjectTabBadgeSource = {
+  getCount(projectId: string): number | null;
+  subscribe(projectId: string, listener: () => void): () => void;
+};
+
 export type ProjectIntegrationContribution = {
   id: ProjectIntegrationId;
   contract: ProjectIntegrationContractId;
@@ -514,7 +524,13 @@ export type ProjectIntegrationContribution = {
     };
     save(
       id: string, patch: Partial<Pick<PersistedActionItem, "status" | "assignee" | "scheduledStart" | "scheduledEnd" | "metadata">>,
-      options: { expectedProjectId: string; expectedUpdatedAt: number; updateNote?: string },
+      options: {
+        expectedProjectId: string;
+        expectedUpdatedAt: number;
+        updateNote?: string;
+        deferDiscussionCloseMs?: number;
+        requirePendingDiscussionClose?: boolean;
+      },
       visit: number,
     ): Promise<PersistedActionItem>;
   };
@@ -540,6 +556,11 @@ export type ProjectIntegrationContribution = {
    * and failure isolation. A binding can never add or widen it.
    */
   projectTab?: Readonly<{ label: string }>;
+  /**
+   * Host-adapted badge count for a manifest-declared `projectTab`. Present
+   * only when the manifest declares `projectTab`.
+   */
+  readonly projectTabBadge?: ProjectTabBadgeSource;
   /** Set by the host from the manifest; absent means read-only. */
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */

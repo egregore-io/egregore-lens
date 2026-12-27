@@ -88,8 +88,8 @@ it("shows the ticket's tags beside its metadata and keeps the story and comment 
   expect(screen.getByRole("heading", { name: "Story" })).toBeTruthy();
   const field = await screen.findByRole("textbox", { name: "Start a comment thread" });
   fireEvent.change(field, {target: {value:"Keep my draft"}});
-  const tabs = screen.getByRole("navigation", {name:"Ticket sections"});
-  for (const tab of ["Review","Activity"]) {
+  const tabs = screen.getByRole("navigation", {name:"Task sections"});
+  for (const tab of ["Review","Updates"]) {
     fireEvent.click(within(tabs).getByText(tab));
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(within(tabs).getByText(tab).getAttribute("aria-pressed")).toBe("true");
@@ -115,7 +115,7 @@ it("keeps the popped ticket and its source on the same live board theme", async 
   backend.table.set(task.id, { ...task, egregoreProjectId: projectId });
   render(<OverlayHost />);
   taskTab(undefined, undefined, "main");
-  await screen.findByRole("group", { name: "Task details" });
+  await screen.findByRole("group", { name: "Ticket details" });
   act(() => readSurfaceHeader("ticket-test")!.popOut!());
   const dialog = await screen.findByRole("dialog", { name: task.ref });
   const tickets = () => [...document.querySelectorAll<HTMLElement>(".lens-board-detail-aside")];
@@ -168,9 +168,9 @@ it("the ticket pop-out shows its window × in the header, apart from Close ticke
   const windowClose = within(capsule).getByRole("button", { name: "Close" });
   // Close ticket (the status) lives under ••• in the body, with its own words.
   const more = dialog.querySelector<HTMLElement>("details.ticket-more")!;
-  expect(more.querySelector("summary")!.getAttribute("aria-label")).toBe("More ticket actions");
-  const closeTicket = within(more).getByRole("button", { name: "Close ticket" });
-  expect(closeTicket.textContent).toContain("Close ticket");
+  expect(more.querySelector("summary")!.getAttribute("aria-label")).toBe("More task actions");
+  const closeTicket = within(more).getByRole("button", { name: "Close task" });
+  expect(closeTicket.textContent).toContain("Close task");
   expect(row.contains(closeTicket)).toBe(false);
   expect(more.contains(windowClose)).toBe(false);
   fireEvent.click(windowClose);
@@ -190,7 +190,7 @@ it("in the ticket pop-out an unsaved edit takes Esc first (Discard asks), and th
   await screen.findByRole("group", { name: "Task details" });
   act(() => readSurfaceHeader("ticket-test")!.popOut!());
   const dialog = await screen.findByRole("dialog", { name: task.ref });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Edit ticket" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Edit task" }));
   const title = await within(dialog).findByDisplayValue(task.title);
   fireEvent.change(title, { target: { value: "Changed title" } });
   fireEvent.keyDown(title, { key: "Escape" });
@@ -306,8 +306,8 @@ it("keeps frame controls, status in the header, owner byline and ticket details"
   expect(body.getByText("navigator")).toBeTruthy();
   expect(body.queryByText("Urgent")).toBeNull();
   expect(body.queryByTitle(/Updated/)).toBeNull();
-  const details = within(screen.getByRole("complementary", { name: "Ticket details" }));
-  expect(details.getByText("Kind").nextElementSibling?.textContent).toBe("Ticket · Bug");
+  const details = within(screen.getByRole("complementary", { name: "Task details" }));
+  expect(details.getByText("Kind").nextElementSibling?.textContent).toBe("Task · Bug");
   expect(details.getByText("Priority").nextElementSibling?.textContent).toBe("Urgent");
   const header = within(document.querySelector<HTMLElement>(".lens-board-detail-header-row")!);
   expect(header.getByRole("button", { name: /Change status/ })).toBeTruthy();
@@ -316,7 +316,7 @@ it("keeps frame controls, status in the header, owner byline and ticket details"
   fireEvent.keyDown(row.getByRole("button", { name: "Change owner: navigator" }), { key: "ArrowDown" });
   expect(await screen.findByRole("menuitem", { name: "No owner" })).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-  fireEvent.click(row.getByRole("button", { name: "Edit ticket" }));
+  fireEvent.click(row.getByRole("button", { name: "Edit task" }));
   expect(screen.getByRole("button", { name: "More fields" })).toBeTruthy();
 });
 

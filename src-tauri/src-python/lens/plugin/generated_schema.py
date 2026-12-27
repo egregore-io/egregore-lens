@@ -31,12 +31,13 @@ SURFACE_HEADER_INSETS = ("offset", "under")
 SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
 SURFACE_HEADERS = ("descriptor",)
 RAIL_BEHAVIORS = ("available", "follow", "dedicated")
+SURFACE_SEATS = ("ticket-tab", "ticket-mark", "ticket-card", "commit-window")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "requires", "data", "uses", "lanes", "laneUses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker", "referenceKinds", "fileEditors", "peeks"))
-SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "railBehavior", "regionClaim", "companionOf", "cardinality", "initialState"))
+SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "seat", "showsNotes", "railBehavior", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
 PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "projectManagerKind", "fleet", "pageComponents", "projectTab"))
@@ -81,6 +82,7 @@ BACKEND_PROCESS_FIELDS = frozenset(("kind", "command"))
 SIDECAR_FIELDS = frozenset(("id", "command", "health", "restart", "env"))
 HEALTH_FIELDS = frozenset(("kind", "url"))
 FRONTEND_FIELDS = frozenset(("entry",))
+PROVIDED_LIBRARIES = frozenset(("pact", "threads"))
 DATA_FIELDS = frozenset(("stores", "extensions", "files"))
 DATA_STORE_FIELDS = frozenset(("slug", "durability", "storageClass", "retention", "schemaVersion", "sharedAccess", "collections", "tables", "exports"))
 DATA_COLLECTION_FIELDS = frozenset(("name", "base", "extensible", "retention", "vectorDim", "indexes", "writableBy", "immutableDeleteKinds"))
@@ -197,6 +199,14 @@ GATE_FIXES = {
   "surfaceListedInvalid": {
     "violation": "listed must be a boolean",
     "fix": "Use true or false"
+  },
+  "surfaceSeatInvalid": {
+    "violation": "seat is not one of the known places",
+    "fix": "Use \"ticket-tab\", \"ticket-mark\", \"ticket-card\" or \"commit-window\", with \"listed\": false"
+  },
+  "surfaceShowsNotesInvalid": {
+    "violation": "showsNotes must be an array of strings",
+    "fix": "Use a JSON array of note forms, with * for any text"
   },
   "surfaceCompanionInvalid": {
     "violation": "companionOf must be a string",
@@ -352,8 +362,8 @@ GATE_FIXES = {
     "fix": "Add a label"
   },
   "railPlacementInvalid": {
-    "violation": "must be \"section\", \"takeover\", or \"footer\"",
-    "fix": "Use \"placement\": \"section\", \"takeover\", or \"footer\""
+    "violation": "must be \"section\", \"takeover\", \"footer\", or \"workspace\"",
+    "fix": "Use \"placement\": \"section\", \"takeover\", \"footer\", or \"workspace\""
   },
   "railDefaultCollapsedInvalid": {
     "violation": "defaultCollapsed must be a boolean",
@@ -377,7 +387,7 @@ GATE_FIXES = {
   },
   "projectIntegrationIdInvalid": {
     "violation": "project integration id is invalid",
-    "fix": "Use \"action-board\" or \"nexus\""
+    "fix": "Use \"action-board\", \"nexus\", or \"changes\""
   },
   "projectIntegrationContractInvalid": {
     "violation": "project integration contract is invalid",
@@ -620,6 +630,10 @@ GATE_FIXES = {
     "violation": "activation must be an array of strings",
     "fix": "Use activation event strings"
   },
+  "usesInvalid": {
+    "violation": "uses must be an array of provided library names",
+    "fix": "List only libraries supplied by Lens in uses"
+  },
   "requiresArray": {
     "violation": "requires must be an array of plugin ids",
     "fix": "Use a JSON array of reverse-DNS plugin ids, e.g. [\"lens.action-board\"]"
@@ -828,6 +842,8 @@ class SurfaceContribution(_Model):
     )
     companion_of: str | None = Field(default=None, alias="companionOf")
     listed: bool = True
+    seat: Literal["ticket-tab", "ticket-mark", "ticket-card", "commit-window"] | None = None
+    shows_notes: list[str] | None = Field(default=None, alias="showsNotes")
     restorable_params: list[str] | None = Field(
         default=None, alias="restorableParams"
     )
@@ -837,7 +853,7 @@ class SurfaceContribution(_Model):
 
 class RailContribution(_Model):
     id: str
-    placement: Literal["section", "takeover", "footer"] = "section"
+    placement: Literal["section", "takeover", "footer", "workspace"] = "section"
     label: str
     default_collapsed: bool | None = Field(default=None, alias="defaultCollapsed")
 
@@ -867,8 +883,8 @@ class ProjectIntegrationProjectTab(_Model):
 
 
 class ProjectIntegrationContribution(_Model):
-    id: Literal["action-board", "nexus"]
-    contract: Literal["lens.project-action-board", "lens.project-nexus"]
+    id: Literal["action-board", "nexus", "changes"]
+    contract: Literal["lens.project-action-board", "lens.project-nexus", "lens.project-changes"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
@@ -1266,6 +1282,13 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             listed = surface_record.get("listed")
             if listed is not None and not isinstance(listed, bool):
                 return _gate(folder, f"{locus}.listed", "surfaceListedInvalid")
+            if "seat" in surface_record and (
+                surface_record["seat"] not in SURFACE_SEATS or listed is not False
+            ):
+                return _gate(folder, f"{locus}.seat", "surfaceSeatInvalid")
+            shows_notes = surface_record.get("showsNotes")
+            if shows_notes is not None and not _string_list(shows_notes):
+                return _gate(folder, f"{locus}.showsNotes", "surfaceShowsNotesInvalid")
             companion_of = surface_record.get("companionOf")
             if companion_of is not None and not isinstance(companion_of, str):
                 return _gate(folder, f"{locus}.companionOf", "surfaceCompanionInvalid")
@@ -1473,7 +1496,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, locus, "railIdMissing")
             if not _string(rail_record.get("label")):
                 return _gate(folder, locus, "railLabelMissing")
-            if rail_record.get("placement") not in ("section", "takeover", "footer"):
+            if rail_record.get("placement") not in ("section", "takeover", "footer", "workspace"):
                 return _gate(folder, f"{locus}.placement", "railPlacementInvalid")
             default_collapsed = rail_record.get("defaultCollapsed")
             if default_collapsed is not None and not isinstance(default_collapsed, bool):
@@ -1507,7 +1530,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
             integration_id = integration_record.get("id")
-            if integration_id not in ("action-board", "nexus"):
+            if integration_id not in ("action-board", "nexus", "changes"):
                 return _gate(folder, f"{locus}.id", "projectIntegrationIdInvalid")
             if integration_id in seen_project_integration_ids:
                 return _gate(
@@ -1517,11 +1540,11 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     f'duplicate project integration id "{integration_id}"',
                 )
             seen_project_integration_ids.add(integration_id)
-            expected_contract = (
-                "lens.project-action-board"
-                if integration_id == "action-board"
-                else "lens.project-nexus"
-            )
+            expected_contract = {
+                "action-board": "lens.project-action-board",
+                "nexus": "lens.project-nexus",
+                "changes": "lens.project-changes",
+            }[integration_id]
             if integration_record.get("contract") != expected_contract:
                 return _gate(folder, f"{locus}.contract", "projectIntegrationContractInvalid")
             version = integration_record.get("version")
@@ -1877,6 +1900,11 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
     activation = raw.get("activation")
     if activation is not None and not _string_list(activation):
         return _gate(folder, "lens-plugin.json#activation", "activationArray")
+
+    if "uses" in raw:
+        uses = raw["uses"]
+        if not _string_list(uses) or any(name not in PROVIDED_LIBRARIES for name in uses):
+            return _gate(folder, "lens-plugin.json#uses", "usesInvalid")
 
     requires_list: list[str] = []
     if "requires" in raw:

@@ -1,14 +1,14 @@
 import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
+import { ProjectLandscape } from "@lens/plugin";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope } from "@/ui/features/references/references";
 import { Check, ChevronDown, Ellipsis, MessageSquare, Plus, Search, Users, UserRoundCheck } from "lucide-react";
-import { Button, Input } from "@/ui/design/primitives/controls";
-import { IconButton } from "@/ui/design/primitives/controls/IconButton";
-import { ConfirmDialog } from "@/ui/design/patterns/frames";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
-import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
+import { Button, Input } from "@lens/plugin";
+import { IconButton } from "@lens/plugin";
+import { ConfirmDialog } from "@lens/plugin";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@lens/plugin";
+import { useProjectWidgetSlots } from "@lens/plugin";
 import {
   alsoInText,
   LINK_PICKER_FOOT,
@@ -78,6 +78,7 @@ import {
   isRuntimeCompactionLive,
   waitingMessagesTooltip,
 } from "./components/CompactingStrip";
+import { openMachineInSettingsCommand } from "./nexusSettingsCommands";
 import {
   isOwnerPeerLink,
   peerLinksLookupScopeKey,
@@ -91,6 +92,7 @@ import {
   isSignInRequiredPresence,
   isUnreachablePresence,
   memberIdentity,
+  remoteMachineUnreachableLabel,
   remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeForMember,
@@ -163,6 +165,15 @@ export type ProjectNexusUi = {
     getSnapshot(): NexusSnapshot;
     subscribe(listener: () => void): () => void;
     refresh(): Promise<void>;
+    seedStartingMember?(input: {
+      name: string;
+      agentId: string;
+      sessionId: string;
+      agent: string;
+      project?: string | null;
+      role?: string | null;
+      gatewayUrl?: string | null;
+    }): void;
     readonly replacingPublishedAuthority?: boolean;
     readonly cacheAuthority?: string | null;
   };
@@ -218,6 +229,15 @@ export type ProjectNexusUi = {
     },
   ): Promise<void>;
   /** Agent context menu actions (shared with the Nexus rail). */
+  launchAgent?(
+    args: import("./model").NexusAgentLaunchArgs,
+  ): Promise<import("./model").NexusAgentLaunchResult>;
+  readAgentRuntimes?(input: {
+    agentId?: string | null;
+    name?: string | null;
+    includeStopped?: boolean;
+    expectedGatewayUrl?: string | null;
+  }): Promise<{ runtimes: NexusRuntime[] }>;
   openAgentSession?(
     target: string | undefined,
     authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
@@ -992,10 +1012,13 @@ export function createProjectNexusIntegrationBinding(
       // per-agent runtime read, never a poller or a cache.
       workdirs: async (links) => {
         const backend = ui.ctx?.backend;
-        if (!backend) return null;
+        if (!backend && typeof ui.readAgentRuntimes !== "function") return null;
         if (!ui.store.getSnapshot().status) await ui.store.refresh();
         return projectNexusAgentWorkdirs(links, ui.store.getSnapshot, async (agentId) => {
-          const result = await backend.invoke<{ runtimes?: NexusRuntime[] }>("agent_runtimes", { agentId });
+          const result =
+            typeof ui.readAgentRuntimes === "function"
+              ? await ui.readAgentRuntimes({ agentId })
+              : await backend!.invoke<{ runtimes?: NexusRuntime[] }>("agent_runtimes", { agentId });
           return result?.runtimes ?? [];
         });
       },
@@ -2663,6 +2686,8 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
     agentMenuEnabled && member && !cached ? (
       <AgentContextMenuContent
         remote={remoteMember}
+        remoteMachineNode={remoteNode}
+        onOpenMachineInSettings={(node) => openMachineInSettingsCommand(ui, node)}
         allowRemoteLifecycle={remoteMember && allowRemoteOwner}
         openMode={remoteOpenMode}
         onOpenInMain={() => onOpenAgentInMain(member, gateway)}
@@ -2797,6 +2822,27 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
           title={lifecycleError}
         >
           {lifecycleError}
+        </span>
+      ) : !cached && remoteNode && member && isUnreachablePresence(member.presence) ? (
+        <span
+          role="link"
+          tabIndex={0}
+          className="nx-project-unreachable nx-machine-link"
+          data-testid={`projects-fleet-unreachable-${member.agentId ?? link.target_id}`}
+          title={`Open ${remoteNode} in Settings`}
+          onClick={(event) => {
+            event.stopPropagation();
+            openMachineInSettingsCommand(ui, remoteNode);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              event.stopPropagation();
+              openMachineInSettingsCommand(ui, remoteNode);
+            }
+          }}
+        >
+          {remoteMachineUnreachableLabel(remoteNode)}
         </span>
       ) : signIn ? (
         <span

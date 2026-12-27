@@ -2,6 +2,7 @@ import { createContext, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight } from "lucide-react";
 import { ModalDialog } from "@/ui/design/patterns/frames";
+import { Button } from "@/ui/design/primitives/controls";
 import { parseReplyMessage } from "@/ui/features/chat/quotes/chatReplies";
 import { stripNexusAttachmentBlock } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import type { NexusConversationRow } from "../chatContract";
@@ -34,10 +35,9 @@ export function ConversationReplies({ rows, brief, land, children }: {
   return <ConversationTools.Provider value={tools}>
     {children}
     {parent && createPortal(<ModalDialog title="Replies" closeOnOverlayMouseDown onClose={() => setParent(null)}
-      overlayClassName="nx-modal-overlay" panelClassName="nx-modal-panel nx-reply-dialog" titlebarClassName="nx-modal-titlebar"
       bodyClassName="nx-reply-body"
-      footer={parent.reply && <div className="nx-modal-actions"><button type="button" className="nx-btn nx-btn-primary"
-        onClick={() => { setParent(null); parent.reply?.(); }}>Reply to {parent.author}</button></div>}>
+      footer={parent.reply && <Button variant="primary"
+        onClick={() => { setParent(null); parent.reply?.(); }}>Reply to {parent.author}</Button>}>
       <article><Identicon name={parent.author}/><strong>{parent.author}</strong><p>{parent.text}</p></article>
       <h4>{Math.max(parent.count, replies.length)} {Math.max(parent.count, replies.length) === 1 ? "reply" : "replies"}</h4>
       {replies.map(({row, body}) => <article key={row.key}>

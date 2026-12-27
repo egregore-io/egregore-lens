@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from lens.domains.analytics import cache, engine, harness_sources, sources
+from lens.domains.analytics import cache, engine, harness_sources, rollups, sources
 from lens.domains.analytics.schemas import (
     AnalyticsConfig,
     AnalyticsSetConfigArgs,
@@ -220,6 +220,22 @@ def test_cache_security_perms_symlink_refusal_and_self_heal(tmp_path: Path) -> N
         )
         == {}
     )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="folder modes")
+def test_the_files_are_private_and_a_shared_data_home_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    monkeypatch.setenv("LENS_DATA_HOME", str(shared))
+    for open_file, name in ((cache._open_cache_rw, "cache.sqlite3"), (rollups._open_rollup_rw, "rollups.sqlite3")):
+        conn = open_file(shared / name)
+        assert conn is not None
+        conn.close()
+        assert stat.S_IMODE((shared / name).stat().st_mode) == 0o600
+        assert stat.S_IMODE(shared.stat().st_mode) == 0o775
 
 
 def test_codex_rollout_cache_narrower_window_reuse_and_append_only_tail_resume(
@@ -454,7 +470,7 @@ def test_pact_day_utc_in_index_and_cache_invalidation_on_write(tmp_path: Path) -
     pact_db = tmp_path / "pact" / "memory.sqlite"
     cache_db = tmp_path / "analytics-cache.sqlite3"
     now_ms = int(time.time() * 1000)
-    _seed_pact_db(pact_db, ts_ms=now_ms - 60_000, session_id="s-1", ticket_ref="T-1780")
+    _seed_pact_db(pact_db, ts_ms=now_ms - 60_000, session_id="s-1", ticket_ref="T-80")
 
     sources._PACT_DB_CACHE.clear()
     eps1, turns1, avail1 = sources.read_pact_activity(
@@ -465,7 +481,7 @@ def test_pact_day_utc_in_index_and_cache_invalidation_on_write(tmp_path: Path) -
     )
     assert avail1 is True
     assert len(eps1) == 1 and eps1[0].session_ids == {"s-1"}
-    assert len(turns1) == 1 and turns1[0].ticket_refs == ["T-1780"]
+    assert len(turns1) == 1 and turns1[0].ticket_refs == ["T-80"]
 
     # Clear RAM cache and verify disk hit returns exact same episodes & turns.
     sources._PACT_DB_CACHE.clear()
@@ -476,14 +492,14 @@ def test_pact_day_utc_in_index_and_cache_invalidation_on_write(tmp_path: Path) -
         cache_db_path=cache_db,
     )
     assert len(eps2) == 1 and eps2[0].episode_id == "ep-1"
-    assert len(turns2) == 1 and turns2[0].ticket_refs == ["T-1780"]
+    assert len(turns2) == 1 and turns2[0].ticket_refs == ["T-80"]
 
     # Mutate PACT DB -> fingerprint changes -> cache invalidates automatically and sees new turn.
     conn = sqlite3.connect(str(pact_db))
     day_utc = time.strftime("%Y-%m-%d", time.gmtime((now_ms - 30_000) / 1000.0))
     conn.execute(
         "INSERT INTO memory_records (node_id, day_utc, session_id, who_name, timestamp_ms, ticket_refs, project, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ("node-2", day_utc, "s-1", "validator", now_ms - 30_000, "T-1781", "proj-lens", "claude-sonnet-4-6"),
+        ("node-2", day_utc, "s-1", "validator", now_ms - 30_000, "T-81", "proj-lens", "claude-sonnet-4-6"),
     )
     conn.commit()
     conn.close()
@@ -523,7 +539,7 @@ def test_request_log_unfiltered_fast_path_matches_filtered_results(tmp_path: Pat
         for i in range(10)
     ]
     _seed_logs_db(logs_db, log_rows)
-    _seed_pact_db(pact_db, ts_ms=now_ms - 10_000, session_id="s-1", ticket_ref="T-1780")
+    _seed_pact_db(pact_db, ts_ms=now_ms - 10_000, session_id="s-1", ticket_ref="T-80")
 
     fast = engine.compute_request_log(
         window="24h",
@@ -538,7 +554,7 @@ def test_request_log_unfiltered_fast_path_matches_filtered_results(tmp_path: Pat
     assert fast.total_count == 10
     assert fast.has_more is True
     assert len(fast.rows) == 3
-    assert fast.rows[0].ticket_ref == "T-1780"
+    assert fast.rows[0].ticket_ref == "T-80"
     assert fast.rows[0].project_id == "proj-lens"
 
     # Second page with offset=3

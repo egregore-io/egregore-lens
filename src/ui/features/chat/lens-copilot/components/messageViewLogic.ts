@@ -13,36 +13,59 @@ export const SCREENFUL_OVERSCAN_RATIO = 1.35;
 
 type TurnHeightSample = {
   kind: string;
+  /** Many rows that are drawn as one line. */
+  work?: unknown;
+  /** Consecutive event rows collapsed into one EventLine. */
+  events?: boolean;
   items?: ReadonlyArray<{
     kind: string;
     item?: unknown;
   }>;
 };
 
+export type EstimateTurnHeightOptions = {
+  /** Versioned chats clamp long user messages to 12 lines until expanded. */
+  clampLongUser?: boolean;
+};
+
 /**
- * Conservative height estimate for one turn used ONLY to choose how many turns
- * belong in the single-commit initial screenful (never for absolute layout).
+ * How high one turn will be, about. The first screenful is counted with short
+ * ones, so that it never has too few turns; a list that draws only a part needs
+ * the whole height (`mostPx` without a limit).
  */
 export function estimateTurnHeightPx(
   turn: TurnHeightSample,
   contentWidthPx: number,
+  mostPx = 640,
+  options?: EstimateTurnHeightOptions,
 ): number {
   if (turn.kind !== "turn" || !turn.items?.length) return 72;
+  if (turn.work || turn.events) return 52;
   const charsPerLine = Math.max(32, Math.floor((Math.max(260, contentWidthPx) - 32) / 8.2));
   let total = 16; // turn gap/margin
   for (const entry of turn.items) {
-    const raw = entry.item as { role?: unknown; content?: unknown; calls?: readonly unknown[] } | undefined;
+    const raw = entry.item as
+      | { role?: unknown; content?: unknown; renderKind?: unknown; calls?: readonly unknown[] }
+      | undefined;
     if (entry.kind === "message") {
+      if (raw?.renderKind === "provider_reasoning" || raw?.renderKind === "provider_reasoning_opaque") {
+        total += 36;
+        continue;
+      }
       const content = typeof raw?.content === "string" ? raw.content : "";
       const rawLines = content ? content.split("\n") : [""];
+      const isUser = raw?.role === "user";
+      if (isUser && options?.clampLongUser && (content.length > 1800 || rawLines.length > 24)) {
+        total += 28 + 12 * 24 + 28;
+        continue;
+      }
       let visualLines = 0;
       for (const line of rawLines) {
         visualLines += Math.max(1, Math.ceil(line.length / charsPerLine));
       }
-      const isUser = raw?.role === "user";
       const baseChrome = isUser ? 28 : 34;
       const lineHeight = 24;
-      const clampedLines = Math.min(visualLines, 24);
+      const clampedLines = mostPx === 640 ? Math.min(visualLines, 24) : visualLines;
       total += baseChrome + clampedLines * lineHeight;
     } else if (entry.kind === "tool-call-group") {
       const count = Array.isArray(raw?.calls) ? raw.calls.length : 1;
@@ -51,7 +74,7 @@ export function estimateTurnHeightPx(
       total += 48;
     }
   }
-  return Math.max(52, Math.min(total, 640));
+  return Math.max(52, Math.min(total, mostPx));
 }
 
 /**
@@ -65,6 +88,7 @@ export function computeInitialScreenfulTurnCount(
   turns: readonly TurnHeightSample[],
   viewportHeightPx: number,
   contentWidthPx: number,
+  options?: EstimateTurnHeightOptions,
 ): number {
   if (turns.length === 0) return INITIAL_BOTTOM_UP_TURNS;
   if (!Number.isFinite(viewportHeightPx) || viewportHeightPx <= 0) {
@@ -75,7 +99,7 @@ export function computeInitialScreenfulTurnCount(
   let needed = 0;
   const maxInitial = Math.min(turns.length, INITIAL_BOTTOM_UP_TURNS);
   for (let i = turns.length - 1; i >= turns.length - maxInitial; i -= 1) {
-    accumulated += estimateTurnHeightPx(turns[i]!, contentWidthPx);
+    accumulated += estimateTurnHeightPx(turns[i]!, contentWidthPx, 640, options);
     needed += 1;
     if (accumulated >= targetHeight) break;
   }

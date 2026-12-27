@@ -49,7 +49,7 @@ it("uses the latest active typed work links instead of stale metadata, with no p
 
 it("never promotes a stored epic or story marker to a ticket type", () => {
   const view = render(<BoardMarks item={{ ...ticket, kind:"epic", labels:["type:story"] }} />);
-  expect(screen.getByText("Ticket")).toBeTruthy();
+  expect(screen.getByText("Issue")).toBeTruthy();
   view.rerender(<BoardMarks item={{ ...ticket, kind:"story", labels:["type:epic", "type:bug"] }} />);
   expect(screen.getByText("Bug")).toBeTruthy();
 });

@@ -30,7 +30,7 @@ html[data-lens-phone] {
   }
   & .lens-phone-sheet-overlay {
     position: fixed; inset: 0; z-index: var(--lens-z-modal);
-    background: color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
+    background: var(--lens-dialog-behind);
   }
   & .lens-phone-sheet {
     /* A keyboard or landscape screen still needs room for the fixed composer. */
@@ -46,9 +46,9 @@ html[data-lens-phone] {
     display: flex; flex-direction: column;
     overflow: auto; overscroll-behavior: contain;
     padding: 0 16px var(--sheet-padding);
-    border-block-start: 1px solid var(--lens-border-strong);
-    border-radius: calc(2 * var(--lens-radius-xl)) calc(2 * var(--lens-radius-xl)) 0 0;
-    background: var(--lens-bg-tertiary); color: var(--lens-text-primary);
+    border-block-start: 1px solid var(--lens-dialog-edge);
+    border-radius: var(--lens-dialog-corner) var(--lens-dialog-corner) 0 0;
+    background: var(--lens-dialog-ground); color: var(--lens-text-primary);
     font: 14px/1.4 var(--lens-font-ui);
   }
   & .lens-phone-sheet[data-tall] {

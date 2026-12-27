@@ -312,7 +312,7 @@
     z-index: var(--lens-z-popover);
     min-width: 8rem;
     overflow: hidden;
-    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border: var(--lens-border-width) solid var(--lens-ring, var(--lens-border-subtle));
     border-radius: var(--lens-radius-lg);
     background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
     color: var(--lens-text-primary);
@@ -341,7 +341,7 @@
   .lens-tooltip-content {
     z-index: var(--lens-z-tooltip, 60);
     max-width: 20rem;
-    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border: var(--lens-border-width) solid var(--lens-ring, var(--lens-border-subtle));
     border-radius: var(--lens-radius-md);
     background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
     color: var(--lens-text-secondary);

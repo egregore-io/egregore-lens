@@ -2,11 +2,11 @@
 
     python3 -I lens_thread.py list T-63                     # a ticket's discussions
     python3 -I lens_thread.py open T-63 "Rollout plan"      # start one; prints T-63/TH-4
-    python3 -I lens_thread.py history T-63/TH-1
-    python3 -I lens_thread.py --home /path/to/data reply T-63/TH-1 --who reader < reply.txt
+    lens-cmd thread history T-63/TH-1
+    lens-cmd --home /path/to/data thread reply T-63/TH-1 --who reader < reply.txt
     python3 -I lens_thread.py list D-12                     # a decision's discussions
-    python3 -I lens_thread.py history D-12/TH-9             # a discussion of a decision
-    python3 -I lens_thread.py history TH-7                  # a comment made in the file reader
+    lens-cmd thread history D-12/TH-9             # a discussion of a decision
+    lens-cmd thread history TH-7                  # a comment made in the file reader
 
 ``list`` prints one tab-separated line per discussion: its id, its state
 (``closed (ticket done)`` when its ticket closed it), its title, its number
@@ -36,6 +36,7 @@ import socket
 import sqlite3
 import stat
 import struct
+import subprocess
 import sys
 import time
 from contextlib import closing
@@ -53,6 +54,7 @@ from lens.stores import comment_lifecycle as lifecycle
 from lens.stores import file_reviews, standalone_sqlite
 from lens.stores.comment_replies import SCRIPT_PROVIDER_ID, append_agent_reply
 from lens.stores.comment_threads_migration import recognise_state
+from lens.stores.comments_moved import refuse_moved
 
 MAX_BODY_CHARS = 8000
 MAX_TITLE_CHARS = 200
@@ -60,11 +62,51 @@ TASK_SOURCE = "action-board"
 FILE_SOURCE = "file-reader"
 #: What a file comment's reply may echo of what it points at (never stored):
 #: ``at`` from today's messages, the rest from messages sent before.
-FILE_LOCATION_FIELDS = ("at", "path", "start_line", "end_line", "block", "anchor", "quote", "drifted")
+FILE_LOCATION_FIELDS = ("at", "path", "start_line", "end_line", "block", "anchor", "quote", "drifted", "revision")
 
 
 def source_for(subject_type: str) -> str:
     return FILE_SOURCE if subject_type in ("file", "file_mark") else TASK_SOURCE
+
+
+def _short_quote(text: str, most: int = 60) -> str:
+    flat = " ".join(text.split()).replace('"', "'")
+    return flat[: most - 1] + "…" if len(flat) > most else flat
+
+
+def _worktree_for_branch(path: str, branch: str) -> str | None:
+    """Resolve a linked worktree currently holding ``branch``, read-only at send time."""
+    if not path.startswith("/") or not branch:
+        return None
+    cur = Path(path).parent
+    while cur != cur.parent and not cur.exists():
+        cur = cur.parent
+    if not cur.exists():
+        return None
+    try:
+        top = subprocess.run(["git", "-C", str(cur), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=2, check=False)
+        if top.returncode != 0 or not top.stdout.strip():
+            return None
+        repo_root = os.path.realpath(top.stdout.strip())
+        rel = os.path.relpath(os.path.realpath(path), repo_root)
+        if rel.startswith(".."):
+            return None
+        wt = subprocess.run(["git", "-C", repo_root, "worktree", "list", "--porcelain"],
+                            capture_output=True, text=True, timeout=2, check=False)
+        if wt.returncode != 0:
+            return None
+    except Exception:
+        return None
+    want, wt_root = f"refs/heads/{branch}", None
+    for raw in wt.stdout.splitlines():
+        if raw.startswith("worktree "):
+            wt_root = raw[9:].strip()
+        elif raw == f"branch {want}" and wt_root:
+            return str(Path(wt_root) / rel)
+        elif not raw.strip():
+            wt_root = None
+    return None
 
 
 def pointer(location: dict[str, object]) -> str:
@@ -73,15 +115,42 @@ def pointer(location: dict[str, object]) -> str:
         return f"{location['path']} · v{location['version']} · p{location['page']} · mark {location['number']}"
     start, end = location["start_line"], location["end_line"]
     lines = f"{start}" if start == end else f"{start}-{end}"
+    rev = location.get("revision")
+    if isinstance(rev, dict) and isinstance(rev.get("commit"), str):
+        short = rev["commit"][:9]
+        branch = rev.get("branch") if isinstance(rev.get("branch"), str) and rev.get("branch") else None
+        tag = f"{branch} @ {short}" if branch else short
+        wt_path = _worktree_for_branch(str(location["path"]), branch) if branch else None
+        if wt_path:
+            return f"{wt_path}:{lines} ({tag})"
+        excerpt = str(location.get("quote") or location.get("anchor") or "").strip()
+        quote = f' — "{_short_quote(excerpt)}"' if excerpt else ""
+        return f"{location['path']}:{lines} ({tag}){quote}"
     return f"{location['path']}:{lines}" + (" (drifted)" if location.get("drifted") else "")
 
 
-def commands(discussion_id: str, home: Path) -> dict[str, str]:
-    """The exact reply and history command lines for one discussion."""
-    command = ["python3", "-I", str(Path(__file__).resolve()), "--home", str(home.resolve())]
+def _default_lens_data_home() -> Path:
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg:
+        return (Path(xdg).expanduser() / "egregore-lens").resolve()
+    return (Path.home() / ".local" / "share" / "egregore-lens").resolve()
+
+
+def commands(discussion_id: str, home: Path | None = None) -> dict[str, str]:
+    """The exact reply and history command lines for one discussion.
+
+    Uses the first-class ``lens-cmd`` SDK CLI directly (never a raw script or
+    interpreter path). Includes ``--home`` only when targeting a non-default
+    Lens data home.
+    """
+    command = ["lens-cmd"]
+    if home is not None:
+        resolved = home.resolve()
+        if resolved != _default_lens_data_home():
+            command.extend(["--home", str(resolved)])
     return {
-        "reply": shlex.join([*command, "reply", discussion_id]) + ' "<your reply>"',
-        "history": shlex.join([*command, "history", discussion_id]),
+        "reply": shlex.join([*command, "thread", "reply", discussion_id]) + ' "<your reply>"',
+        "history": shlex.join([*command, "thread", "history", discussion_id]),
     }
 
 
@@ -140,7 +209,7 @@ def lookup_thread(conn: sqlite3.Connection, discussion_id: str) -> tuple[str, st
     if not file_ref:
         return None
     return conn.execute(
-        "SELECT id, subject_kind FROM comment_threads WHERE ref_number = ? AND subject_kind IN ('file','file_mark')",
+        "SELECT id, subject_kind FROM comment_threads WHERE ref_number = ? AND subject_kind IN ('file','file_mark','file_range')",
         file_ref.groups(),
     ).fetchone()
 
@@ -150,7 +219,7 @@ def file_location(conn: sqlite3.Connection, thread_id: str) -> dict[str, object]
     row = conn.execute(
         """SELECT t.subject_json, a.start_line, a.end_line, a.state FROM comment_threads t
            LEFT JOIN file_comment_anchors a ON a.thread_id = t.id
-           WHERE t.id = ? AND t.subject_kind IN ('file','file_mark')""",
+           WHERE t.id = ? AND t.subject_kind IN ('file','file_mark','file_range')""",
         (thread_id,),
     ).fetchone()
     try:
@@ -161,6 +230,16 @@ def file_location(conn: sqlite3.Connection, thread_id: str) -> dict[str, object]
         return None
     if subject.get("kind") == "file_mark":
         return {k:subject[k] for k in ("path","version","number","page","rect","key","quote","contentHash")}
+    if subject.get("kind") == "file_range":
+        span = subject.get("range") if isinstance(subject.get("range"), dict) else {}
+        location: dict[str, object] = {
+            "path": subject["path"],
+            "start_line": int(span.get("startLine", 1)),
+            "end_line": int(span.get("endLine", span.get("startLine", 1))),
+        }
+        if "quote" in subject:
+            location["quote"] = subject["quote"]
+        return location
     location: dict[str, object] = {
         "path": subject["path"],
         "start_line": int(row[1] if row[1] is not None else subject["startLine"]),
@@ -170,6 +249,8 @@ def file_location(conn: sqlite3.Connection, thread_id: str) -> dict[str, object]
     }
     if "quote" in subject:
         location["quote"] = subject["quote"]
+    if isinstance(subject.get("revision"), dict):
+        location["revision"] = subject["revision"]
     if row[3] == "drifted":
         location["drifted"] = True
     return location
@@ -577,20 +658,8 @@ def _prepare(args: argparse.Namespace, parser: _Parser) -> None:
 
 
 def _send_reply_via_lens(home: Path, args: argparse.Namespace) -> int:
-    """Send a reply to the running Lens over its local 0600 Unix socket.
+    """Send a reply to the running Lens over its local peer socket or Windows named pipe.
     Never opens ui-cache.sqlite3 directly."""
-    sock_path = Path(os.path.abspath(home)) / "comment-reply" / "reply.sock"
-    try:
-        st = os.lstat(sock_path)
-    except FileNotFoundError:
-        print(
-            "Lens is not running for this profile; start Lens to reply (lens_thread.py never writes Lens SQLite directly).",
-            file=sys.stderr,
-        )
-        return 1
-    if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077):
-        print("Lens reply endpoint has unsafe ownership or permissions.", file=sys.stderr)
-        return 1
     payload: dict[str, object] = {
         "v": 1,
         "kind": "thread_reply",
@@ -610,31 +679,66 @@ def _send_reply_via_lens(home: Path, args: argparse.Namespace) -> int:
 
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     frame = struct.pack(">I", len(encoded)) + encoded
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(15.0)
-            sock.connect(str(sock_path))
-            sock.sendall(frame)
-            header = _recv_exact(sock, 4)
-            (length,) = struct.unpack(">I", header)
-            if length == 0 or length > 512 * 1024:
-                print("Invalid response from Lens reply endpoint.", file=sys.stderr)
-                return 1
-            raw = _recv_exact(sock, length)
-    except (FileNotFoundError, ConnectionRefusedError):
-        print(
-            "Lens is not running for this profile; start Lens to reply (lens_thread.py never writes Lens SQLite directly).",
-            file=sys.stderr,
+    if os.name == "nt":
+        from lens.domains.comments.win32_peer_pipe import (
+            pipe_name_for_home,
+            win32_named_pipe_round_trip,
         )
-        return 1
-    except OSError:
-        print("Could not reach the running Lens reply endpoint.", file=sys.stderr)
-        return 1
-    try:
-        response = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        print("Invalid JSON response from Lens reply endpoint.", file=sys.stderr)
-        return 1
+
+        try:
+            response = win32_named_pipe_round_trip(
+                pipe_name_for_home(home),
+                frame,
+                timeout=15.0,
+                max_response=512 * 1024,
+            )
+        except FileNotFoundError:
+            print(
+                "Lens is not running for this profile; start Lens to reply (lens_thread.py never writes Lens SQLite directly).",
+                file=sys.stderr,
+            )
+            return 1
+        except (EOFError, TimeoutError, OSError, ValueError):
+            print("Could not reach the running Lens reply endpoint.", file=sys.stderr)
+            return 1
+    else:
+        sock_path = Path(os.path.abspath(home)) / "comment-reply" / "reply.sock"
+        try:
+            st = os.lstat(sock_path)
+        except FileNotFoundError:
+            print(
+                "Lens is not running for this profile; start Lens to reply (lens_thread.py never writes Lens SQLite directly).",
+                file=sys.stderr,
+            )
+            return 1
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077):
+            print("Lens reply endpoint has unsafe ownership or permissions.", file=sys.stderr)
+            return 1
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(15.0)
+                sock.connect(str(sock_path))
+                sock.sendall(frame)
+                header = _recv_exact(sock, 4)
+                (length,) = struct.unpack(">I", header)
+                if length == 0 or length > 512 * 1024:
+                    print("Invalid response from Lens reply endpoint.", file=sys.stderr)
+                    return 1
+                raw = _recv_exact(sock, length)
+        except (FileNotFoundError, ConnectionRefusedError):
+            print(
+                "Lens is not running for this profile; start Lens to reply (lens_thread.py never writes Lens SQLite directly).",
+                file=sys.stderr,
+            )
+            return 1
+        except OSError:
+            print("Could not reach the running Lens reply endpoint.", file=sys.stderr)
+            return 1
+        try:
+            response = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            print("Invalid JSON response from Lens reply endpoint.", file=sys.stderr)
+            return 1
     if not isinstance(response, dict) or not response.get("ok"):
         message = response.get("message") if isinstance(response, dict) else None
         print(str(message or "Lens refused the reply."), file=sys.stderr)
@@ -660,6 +764,8 @@ def main(argv: list[str] | None = None) -> int:
     args, parser = _parse(argv)
     handler, writes = VERBS[args.command]
     try:
+        if args.command == "reply" and os.name != "nt" and (not hasattr(os, "geteuid") or not hasattr(socket, "AF_UNIX")):
+            raise ValueError("Local replies require Linux peer credentials.")
         _prepare(args, parser)
         home = (args.home or resolve_lens_data_home()).expanduser()
         if args.command == "reply":
@@ -672,6 +778,8 @@ def main(argv: list[str] | None = None) -> int:
             with conn:
                 # Match projects.action_items._write_transaction; lock before resolving refs/number.
                 conn.execute("BEGIN IMMEDIATE" if writes else "BEGIN")
+                # Neither written nor read here any more: what stands here is from before.
+                refuse_moved(conn)
                 result = handler(conn, args, home)
                 if getattr(args, "export_path", None):
                     conn.commit()

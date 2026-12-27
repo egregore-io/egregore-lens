@@ -19,8 +19,63 @@ export type InjectedSystemNotice = {
   summary: string;
 };
 
+export type RowOriginMarks = {
+  turnOrigin?: string | null;
+  isMeta?: boolean | null;
+  wakeupSource?: string | null;
+};
+
+const HUMAN_TURN_ORIGINS = new Set(["prompt", "user", "human", "operator", "typed"]);
+const REMINDER_ORIGIN_RE = /(?:schedule|scheduled|cron|remind|reminder|loop|timer|wakeup)/i;
+
+export function hasNonOperatorOriginMarks(marks?: RowOriginMarks | null): boolean {
+  if (!marks) return false;
+  if (marks.isMeta === true) return true;
+  if (typeof marks.wakeupSource === "string" && marks.wakeupSource.trim().length > 0) {
+    return true;
+  }
+  if (typeof marks.turnOrigin === "string") {
+    const normalized = marks.turnOrigin.trim().toLowerCase();
+    if (normalized.length > 0 && !HUMAN_TURN_ORIGINS.has(normalized)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function classifyMarkedSystemRow(
+  raw: string,
+  marks?: RowOriginMarks | null,
+): InjectedSystemNotice | null {
+  if (!hasNonOperatorOriginMarks(marks)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = parseInjectedSystemNotice(trimmed);
+  if (parsed) return parsed;
+
+  const wakeup = typeof marks?.wakeupSource === "string" ? marks.wakeupSource.trim() : "";
+  const origin = typeof marks?.turnOrigin === "string" ? marks.turnOrigin.trim() : "";
+  const isReminder =
+    (wakeup.length > 0 && REMINDER_ORIGIN_RE.test(wakeup)) ||
+    (origin.length > 0 && REMINDER_ORIGIN_RE.test(origin)) ||
+    wakeup.length > 0;
+  const sender = isReminder
+    ? "scheduled reminder"
+    : origin && origin.toLowerCase() !== "by_itself"
+      ? origin
+      : "system";
+  const jobKind: JobNoticeKind = isReminder ? "reminder" : "notice";
+  return {
+    sender,
+    kind: "system",
+    jobKind,
+    body: trimmed,
+    summary: summarize(trimmed, sender),
+  };
+}
+
 const KNOWN_SYSTEM_PREFIX =
-  "stuck-watch|pm-notice|review-check-reminder|build-queue|auto-continue|buildbox-watch|mockup-comments|lens\\.action-board|script\\s+ok";
+  "stuck-watch|pm-notice|review-check-reminder|build-queue|auto-continue|mockup-comments|lens\\.action-board|script\\s+ok";
 
 const GENERIC_JOB_SENDER =
   "[a-z0-9][a-z0-9._-]{0,48}(?:-(?:watch|watcher|reminder|notice|cron|routine|monitor|queue|comments|alert))";

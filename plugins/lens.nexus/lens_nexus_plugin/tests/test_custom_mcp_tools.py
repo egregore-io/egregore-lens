@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from lens_nexus_plugin.backend import NexusBackend
 from lens_nexus_plugin.bridge_models import NexusAgentConfigLibraryArgs
@@ -286,3 +287,36 @@ def test_agent_config_library_reports_custom_mcp_tools_locally_and_skips_remote(
     )
     remote_dumped = res_remote.model_dump(by_alias=True)
     assert remote_dumped["customMcpServers"][0]["tools"] == []
+
+
+def test_a_person_can_have_one_mcp_asked_again_at_once(tmp_path: Path, monkeypatch: Any) -> None:
+    backend = NexusBackend(_FakeHost(tmp_path))  # type: ignore[arg-type]
+    store = backend._require_agent_config_store()
+    for name in ("docs", "other"):
+        store.set_scope("defaults", mcp_servers={name: {"enabled": True, "spec": {"type": "http", "url": f"https://{name}.example"}}})
+    asked: list[str] = []
+
+    async def _probe(spec: dict[str, Any], **_: Any) -> None:
+        asked.append(spec["url"])
+
+    async def _no_live_hub(**_: Any):
+        return {}, False
+
+    monkeypatch.setattr("lens_nexus_plugin.custom_mcp_tools.probe_custom_mcp_server_tools", _probe)
+    monkeypatch.setattr(backend, "_discover_live_hub_providers", _no_live_hub)
+    monkeypatch.setattr(backend, "_configured_gateway", lambda: "http://127.0.0.1:43123")
+    for again in (None, None, "docs", "unknown"):
+        _run(backend.agent_config_library(NexusAgentConfigLibraryArgs(askAgain=again), None))  # type: ignore[arg-type]
+    assert sorted(asked[:2]) == ["https://docs.example", "https://other.example"]
+    assert asked[2:] == ["https://docs.example"]
+
+
+def test_a_skill_keeps_where_it_came_from_and_agents_never_get_it(tmp_path: Path) -> None:
+    store = NexusBackend(_FakeHost(tmp_path))._require_agent_config_store()  # type: ignore[arg-type]
+    store.set_scope("defaults", skills={"letters": {"enabled": True, "content": "Say thanks.", "from": "https://github.com/some/skills"}})
+    store.set_scope("defaults", skills={"letters": {"enabled": True, "content": "Say thanks twice."}})
+    assert store.snapshot()["scopes"]["defaults"]["skills"]["letters"]["from"] == "https://github.com/some/skills"
+    assert store.resolve_effective_view(harness="claude")["launchConfig"]["skills"] == [{"name": "letters", "content": "Say thanks twice."}]
+    for wrong in ("", "two\nlines", 7):
+        with pytest.raises(ValueError):
+            store.set_scope("defaults", skills={"letters": {"from": wrong}})

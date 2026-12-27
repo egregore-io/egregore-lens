@@ -53,7 +53,24 @@ def route_fleet_event(lanes: Any, gateway: str, event: dict[str, Any]) -> None:
         return
     kind = event.get("kind")
     try:
-        if kind == "loops_changed":
+        if kind == "harness.installation" or event.get("topic") == "sys.harness.installation":
+            from .bridge_models import NexusHarnessInstallJob
+
+            raw = event.get("job", event.get("data", event))
+            if not isinstance(raw, dict):
+                return
+            # This lane is mirrored to phones. Never include sign-in URLs, codes,
+            # diagnostics, or arbitrary fields even if the server returns them.
+            fields = ("jobId", "kind", "revision", "state", "doneBytes", "totalBytes")
+            try:
+                job = NexusHarnessInstallJob.model_validate({k: raw[k] for k in fields if k in raw})
+            except ValueError:
+                return
+            lanes.set_now(LANE_AGENTS, "fleet.event", f"install|{gateway}|{job.kind}", {
+                "kind": "harness.installation", "gatewayUrl": gateway,
+                "job": job.model_dump(by_alias=True, exclude_none=False, exclude={"sign_in", "details", "reason"}),
+            })
+        elif kind == "loops_changed":
             lanes.set_now(LANE_AGENTS, "loops.changed", "loops", event)
         elif kind == "roster_changed":
             # audit B7: the Gateway's members/events stream.

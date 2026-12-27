@@ -41,7 +41,7 @@ describe("Go to source", () => {
   });
 
   it("routes file links through the supplied substitute runtime.projects.readDoc", async () => {
-    const projectId = "a1e99d5f62ff425297dff6ae99a220c3";
+    const projectId = "00000000000000000000000000000002";
     const slug = "t1721-runtime-check";
     const path = `/home/user/.local/state/lens-projects-dev/projects/${projectId}/docs/${slug}.md`;
     const to = vi.fn();

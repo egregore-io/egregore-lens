@@ -16,6 +16,7 @@ import {
   splitSurface,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
+import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { TiledRegion } from "../TiledRegion";
 import { RegionFrame } from "../RegionFrame";
 import { FloatingSurfaceLayer } from "../FloatingSurfaceLayer";
@@ -228,7 +229,7 @@ test("right expanded surface wears the same frame, offering Restore", () => {
   };
   const chrome = buildChromeContract({ layout: maximized });
 
-  const markup = renderToStaticMarkup(
+  const pane = renderToStaticMarkup(
     <RegionFrame
       chrome={regionChromeForWorkbenchChrome(chrome, "right", "tile-frame")}
       header={chrome.header}
@@ -237,12 +238,13 @@ test("right expanded surface wears the same frame, offering Restore", () => {
       renderSurface={() => <div>Files body</div>}
     />,
   );
-
-  assert.ok(markup.includes("lens-tile-maximized-layer"));
-  assert.ok(markup.includes('data-surface-frame-row="rail"'));
-  assert.ok(markup.includes('aria-label="Restore"'));
-  assert.ok(markup.includes("lens-header-offset"));
-  assert.ok(markup.includes("Files body"));
+  // Its one row is at the end of the rail's tab strip.
+  assert.ok(pane.includes("lens-tile-maximized-layer"));
+  assert.ok(!pane.includes("data-surface-frame-row"));
+  const strip = renderToStaticMarkup(<RailStripSeat port={mockPort(maximized)} />);
+  assert.ok(strip.includes('data-surface-frame-row="rail"'));
+  assert.ok(strip.includes('aria-label="Restore"'));
+  assert.ok(pane.includes("Files body"));
 });
 
 test("floating surface layer passes floating frame render context", () => {

@@ -20,13 +20,13 @@ nexus daemon install
 - **Packaged release (recommended):** launch the Egregore Lens AppImage (Linux) or prealpha bundle directly.
 - **Zero-config local connection:** on startup, Lens automatically discovers the local Nexus Gateway (`~/.nexus/gateway.json`) and authenticates via daemon-issued operator tokens (`daemon-ipc.sock`, `SO_PEERCRED` UID-verified) — no manual password or token configuration is required on loopback.
 
-### 3. CLI (`lens-cli`)
+### 3. CLI (`lens-cmd`)
 
 Lens exposes a local CLI for project tickets, agent messaging, and Needs-you attention items:
 
 ```bash
-lens-cli projects ticket list
-lens-cli attention list
+lens-cmd projects ticket list
+lens-cmd attention list
 ```
 
 ## Mobile workbench (`/lens/`)
@@ -66,7 +66,7 @@ npm run electron:dev
 electron/                 Electron main process, preload, and bundled Python resolution
 src/                      React frontend
 plugins/lens.nexus/       Nexus agents, threads, jobs, accounts, and analytics surfaces
-src-tauri/src-python/     Python host (`lens` package + `lens-cli`)
+src-tauri/src-python/     Python host (`lens` package + `lens-cmd`)
 scripts/                  Build, packaging, and test scripts
 ```
 

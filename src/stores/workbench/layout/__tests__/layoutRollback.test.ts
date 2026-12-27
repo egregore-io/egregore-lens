@@ -65,7 +65,7 @@ function newModelLayout(): WorkbenchLayoutState {
   let state = createDefaultLayout(ids);
   state = openTab(state, chat, ids).state;
   state = openTab(state, { kind: "files", title: "Editor", params: { filesMode: "edit" } }, ids).state;
-  state = openTab(state, ticket("T-1010"), ids).state;
+  state = openTab(state, ticket("T-10"), ids).state;
   state = openTab(state, { kind: "page", title: "Agents", params: { contributionId: "agents" } }, ids).state;
   state = openTab(state, { kind: "browser", title: "Browser" }, ids).state;
   state = openTab(state, {
@@ -74,7 +74,7 @@ function newModelLayout(): WorkbenchLayoutState {
     terminalBinding: { endpoint: { providerId: "lens.plugins.test.terminal", endpointId: "main" } },
   }, ids).state;
   state = restoreRegion(state, "right", ids);
-  const rail = openSurface(state, { ...ticket("T-1129"), placement: "tab", regionAffinity: "right" }, ids);
+  const rail = openSurface(state, { ...ticket("T-29"), placement: "tab", regionAffinity: "right" }, ids);
   state = rail.state;
   const topLeaf = treeLeaves(state.regions.main.tree)[0]!;
   state = moveTab(state, rail.surfaceId, { kind: "split", leafId: topLeaf.id, edge: "right" }, ids);

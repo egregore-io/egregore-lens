@@ -1,0 +1,1063 @@
+{
+  "agentId": "a_designer",
+  "discovered": [
+    {
+      "allowedTools": [
+        "mcp__graph__delete"
+      ],
+      "description": "",
+      "name": "graph-user",
+      "requiredMcpServers": []
+    }
+  ],
+  "reads": {
+    "p1": {
+      "agentDefaultProject": {
+        "a_designer": "p1"
+      },
+      "agentGroups": {},
+      "effective": {
+        "cascade": [
+          "defaults",
+          "role:designer",
+          "project:p1/role:designer",
+          "agent:a_designer",
+          "project:p1",
+          "project:p1/agent:a_designer"
+        ],
+        "harness": "codex",
+        "launchConfig": null,
+        "projectId": "p1",
+        "provenance": {
+          "mcpServers": {},
+          "skills": {
+            "agent-wide": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "agent:a_designer",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "inherited"
+            },
+            "default-muted": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "defaults",
+                  "scope": "defaults"
+                },
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "defaults",
+              "overridden": false,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "agent_off"
+            },
+            "default-on": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "defaults",
+                  "scope": "defaults"
+                }
+              ],
+              "originSource": "defaults",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "defaults",
+              "source": "defaults",
+              "sourceKind": "defaults",
+              "state": "inherited"
+            },
+            "graph-user": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/agent:a_designer",
+              "overridden": true,
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "added_here"
+            },
+            "off-here": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                },
+                {
+                  "enabled": false,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "agent:a_designer",
+              "overridden": true,
+              "preProjectEnabled": true,
+              "preProjectSource": "agent:a_designer",
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "removed_here"
+            },
+            "project-only": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/agent:a_designer",
+              "overridden": true,
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "added_here"
+            },
+            "role-muted": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_role",
+                  "scope": "project:p1/role:designer"
+                },
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/role:designer",
+              "overridden": false,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "agent_off"
+            },
+            "role-owned": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_role",
+                  "scope": "project:p1/role:designer"
+                }
+              ],
+              "originSource": "project:p1/role:designer",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "project:p1/role:designer",
+              "source": "project:p1/role:designer",
+              "sourceKind": "project_role",
+              "state": "inherited"
+            },
+            "role-restored": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_role",
+                  "scope": "project:p1/role:designer"
+                },
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                },
+                {
+                  "enabled": true,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/role:designer",
+              "overridden": true,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "reEnabledHere": true,
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "added_here"
+            },
+            "whole-project": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project",
+                  "scope": "project:p1"
+                }
+              ],
+              "originSource": "project:p1",
+              "overridden": false,
+              "source": "project:p1",
+              "sourceKind": "project",
+              "state": "added_here"
+            },
+            "written-here": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/agent:a_designer",
+              "overridden": true,
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "added_here"
+            }
+          }
+        },
+        "roleBundle": {
+          "baseSkills": [
+            "nexus-bus",
+            "lens-commands"
+          ],
+          "disabledSkills": [],
+          "effectiveSkills": [],
+          "globalSkills": [],
+          "jobs": [],
+          "projectSkills": []
+        },
+        "roleId": "designer"
+      },
+      "groups": {},
+      "multiGroupMode": false,
+      "projectMembers": {
+        "p1": {
+          "a_designer": {
+            "joinedAt": 1000,
+            "roleId": "designer"
+          }
+        },
+        "p2": {
+          "a_designer": {
+            "joinedAt": 1000,
+            "roleId": "reviewer"
+          }
+        }
+      },
+      "scopes": {
+        "agent:a_designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "agent-wide": {
+              "enabled": true
+            },
+            "default-muted": {
+              "enabled": false
+            },
+            "off-here": {
+              "enabled": true
+            },
+            "role-muted": {
+              "enabled": false
+            },
+            "role-restored": {
+              "enabled": false
+            }
+          }
+        },
+        "defaults": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "default-muted": {
+              "enabled": true
+            },
+            "default-on": {
+              "enabled": true
+            }
+          }
+        },
+        "project:p1": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "whole-project": {
+              "enabled": true
+            }
+          }
+        },
+        "project:p1/agent:a_designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "graph-user": {
+              "enabled": true
+            },
+            "off-here": {
+              "enabled": false
+            },
+            "project-only": {
+              "enabled": true
+            },
+            "role-restored": {
+              "enabled": true
+            },
+            "written-here": {
+              "content": "Follow the house style.",
+              "enabled": true
+            }
+          }
+        },
+        "project:p1/role:designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "role-muted": {
+              "enabled": true
+            },
+            "role-owned": {
+              "enabled": true
+            },
+            "role-restored": {
+              "enabled": true
+            }
+          }
+        }
+      },
+      "version": 2
+    },
+    "p2": {
+      "agentDefaultProject": {
+        "a_designer": "p1"
+      },
+      "agentGroups": {},
+      "effective": {
+        "cascade": [
+          "defaults",
+          "role:reviewer",
+          "agent:a_designer",
+          "project:p2",
+          "project:p2/agent:a_designer"
+        ],
+        "harness": "codex",
+        "launchConfig": null,
+        "projectId": "p2",
+        "provenance": {
+          "mcpServers": {},
+          "skills": {
+            "agent-wide": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "agent:a_designer",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "inherited"
+            },
+            "default-muted": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "defaults",
+                  "scope": "defaults"
+                },
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "defaults",
+              "overridden": false,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "agent_off"
+            },
+            "default-on": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "defaults",
+                  "scope": "defaults"
+                }
+              ],
+              "originSource": "defaults",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "defaults",
+              "source": "defaults",
+              "sourceKind": "defaults",
+              "state": "inherited"
+            },
+            "off-here": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "agent:a_designer",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "inherited"
+            },
+            "role-muted": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "agent:a_designer",
+              "overridden": false,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "disabled"
+            },
+            "role-restored": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "agent:a_designer",
+              "overridden": false,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "disabled"
+            }
+          }
+        },
+        "roleBundle": {
+          "baseSkills": [
+            "nexus-bus",
+            "lens-commands"
+          ],
+          "disabledSkills": [],
+          "effectiveSkills": [],
+          "globalSkills": [],
+          "jobs": [],
+          "projectSkills": []
+        },
+        "roleId": "reviewer"
+      },
+      "groups": {},
+      "multiGroupMode": false,
+      "projectMembers": {
+        "p1": {
+          "a_designer": {
+            "joinedAt": 1000,
+            "roleId": "designer"
+          }
+        },
+        "p2": {
+          "a_designer": {
+            "joinedAt": 1000,
+            "roleId": "reviewer"
+          }
+        }
+      },
+      "scopes": {
+        "agent:a_designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "agent-wide": {
+              "enabled": true
+            },
+            "default-muted": {
+              "enabled": false
+            },
+            "off-here": {
+              "enabled": true
+            },
+            "role-muted": {
+              "enabled": false
+            },
+            "role-restored": {
+              "enabled": false
+            }
+          }
+        },
+        "defaults": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "default-muted": {
+              "enabled": true
+            },
+            "default-on": {
+              "enabled": true
+            }
+          }
+        },
+        "project:p1": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "whole-project": {
+              "enabled": true
+            }
+          }
+        },
+        "project:p1/agent:a_designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "graph-user": {
+              "enabled": true
+            },
+            "off-here": {
+              "enabled": false
+            },
+            "project-only": {
+              "enabled": true
+            },
+            "role-restored": {
+              "enabled": true
+            },
+            "written-here": {
+              "content": "Follow the house style.",
+              "enabled": true
+            }
+          }
+        },
+        "project:p1/role:designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "role-muted": {
+              "enabled": true
+            },
+            "role-owned": {
+              "enabled": true
+            },
+            "role-restored": {
+              "enabled": true
+            }
+          }
+        }
+      },
+      "version": 2
+    },
+    "unscoped": {
+      "agentDefaultProject": {
+        "a_designer": "p1"
+      },
+      "agentGroups": {},
+      "effective": {
+        "cascade": [
+          "defaults",
+          "role:designer",
+          "project:p1/role:designer",
+          "agent:a_designer",
+          "project:p1",
+          "project:p1/agent:a_designer"
+        ],
+        "harness": "codex",
+        "launchConfig": null,
+        "projectId": "p1",
+        "provenance": {
+          "mcpServers": {},
+          "skills": {
+            "agent-wide": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "agent:a_designer",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "inherited"
+            },
+            "default-muted": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "defaults",
+                  "scope": "defaults"
+                },
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "defaults",
+              "overridden": false,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "agent_off"
+            },
+            "default-on": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "defaults",
+                  "scope": "defaults"
+                }
+              ],
+              "originSource": "defaults",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "defaults",
+              "source": "defaults",
+              "sourceKind": "defaults",
+              "state": "inherited"
+            },
+            "graph-user": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/agent:a_designer",
+              "overridden": true,
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "added_here"
+            },
+            "off-here": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                },
+                {
+                  "enabled": false,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "agent:a_designer",
+              "overridden": true,
+              "preProjectEnabled": true,
+              "preProjectSource": "agent:a_designer",
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "removed_here"
+            },
+            "project-only": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/agent:a_designer",
+              "overridden": true,
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "added_here"
+            },
+            "role-muted": {
+              "enabled": false,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_role",
+                  "scope": "project:p1/role:designer"
+                },
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/role:designer",
+              "overridden": false,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "source": "agent:a_designer",
+              "sourceKind": "agent",
+              "state": "agent_off"
+            },
+            "role-owned": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_role",
+                  "scope": "project:p1/role:designer"
+                }
+              ],
+              "originSource": "project:p1/role:designer",
+              "overridden": false,
+              "preProjectEnabled": true,
+              "preProjectSource": "project:p1/role:designer",
+              "source": "project:p1/role:designer",
+              "sourceKind": "project_role",
+              "state": "inherited"
+            },
+            "role-restored": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_role",
+                  "scope": "project:p1/role:designer"
+                },
+                {
+                  "enabled": false,
+                  "kind": "agent",
+                  "scope": "agent:a_designer"
+                },
+                {
+                  "enabled": true,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/role:designer",
+              "overridden": true,
+              "preProjectEnabled": false,
+              "preProjectSource": "agent:a_designer",
+              "reEnabledHere": true,
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "added_here"
+            },
+            "whole-project": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project",
+                  "scope": "project:p1"
+                }
+              ],
+              "originSource": "project:p1",
+              "overridden": false,
+              "source": "project:p1",
+              "sourceKind": "project",
+              "state": "added_here"
+            },
+            "written-here": {
+              "enabled": true,
+              "layers": [
+                {
+                  "enabled": true,
+                  "kind": "project_agent",
+                  "scope": "project:p1/agent:a_designer"
+                }
+              ],
+              "originSource": "project:p1/agent:a_designer",
+              "overridden": true,
+              "source": "project:p1/agent:a_designer",
+              "sourceKind": "project_agent",
+              "state": "added_here"
+            }
+          }
+        },
+        "roleBundle": {
+          "baseSkills": [
+            "nexus-bus",
+            "lens-commands"
+          ],
+          "disabledSkills": [],
+          "effectiveSkills": [],
+          "globalSkills": [],
+          "jobs": [],
+          "projectSkills": []
+        },
+        "roleId": "designer"
+      },
+      "groups": {},
+      "multiGroupMode": false,
+      "projectMembers": {
+        "p1": {
+          "a_designer": {
+            "joinedAt": 1000,
+            "roleId": "designer"
+          }
+        },
+        "p2": {
+          "a_designer": {
+            "joinedAt": 1000,
+            "roleId": "reviewer"
+          }
+        }
+      },
+      "scopes": {
+        "agent:a_designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "agent-wide": {
+              "enabled": true
+            },
+            "default-muted": {
+              "enabled": false
+            },
+            "off-here": {
+              "enabled": true
+            },
+            "role-muted": {
+              "enabled": false
+            },
+            "role-restored": {
+              "enabled": false
+            }
+          }
+        },
+        "defaults": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "default-muted": {
+              "enabled": true
+            },
+            "default-on": {
+              "enabled": true
+            }
+          }
+        },
+        "project:p1": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "whole-project": {
+              "enabled": true
+            }
+          }
+        },
+        "project:p1/agent:a_designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "graph-user": {
+              "enabled": true
+            },
+            "off-here": {
+              "enabled": false
+            },
+            "project-only": {
+              "enabled": true
+            },
+            "role-restored": {
+              "enabled": true
+            },
+            "written-here": {
+              "content": "Follow the house style.",
+              "enabled": true
+            }
+          }
+        },
+        "project:p1/role:designer": {
+          "hubGrants": {},
+          "mcpServers": {},
+          "settings": {},
+          "skills": {
+            "role-muted": {
+              "enabled": true
+            },
+            "role-owned": {
+              "enabled": true
+            },
+            "role-restored": {
+              "enabled": true
+            }
+          }
+        }
+      },
+      "version": 2
+    }
+  },
+  "requirements": {
+    "p1": {
+      "agentId": "a_designer",
+      "requirements": [
+        {
+          "providerId": "graph",
+          "sources": [
+            {
+              "id": "graph-user",
+              "kind": "skill",
+              "label": "graph-user"
+            }
+          ],
+          "target": "graph/delete",
+          "toolId": "delete"
+        }
+      ]
+    },
+    "p2": {
+      "agentId": "a_designer",
+      "requirements": []
+    }
+  },
+  "writes": [
+    {
+      "after": [
+        false,
+        false
+      ],
+      "name": "project-only",
+      "next": false,
+      "scope": "project:p1/agent:a_designer",
+      "value": null
+    },
+    {
+      "after": [
+        false,
+        false
+      ],
+      "name": "agent-wide",
+      "next": false,
+      "scope": "agent:a_designer",
+      "value": null
+    },
+    {
+      "after": [
+        false,
+        false
+      ],
+      "name": "role-owned",
+      "next": false,
+      "scope": "project:p1/agent:a_designer",
+      "value": {
+        "enabled": false
+      }
+    },
+    {
+      "after": [
+        true,
+        true
+      ],
+      "name": "role-restored",
+      "next": true,
+      "scope": "agent:a_designer",
+      "value": {
+        "enabled": true
+      }
+    },
+    {
+      "after": [
+        true,
+        true
+      ],
+      "name": "off-here",
+      "next": true,
+      "scope": "project:p1/agent:a_designer",
+      "value": {
+        "enabled": true
+      }
+    },
+    {
+      "after": [
+        true,
+        true
+      ],
+      "name": "default-muted",
+      "next": true,
+      "scope": "agent:a_designer",
+      "value": null
+    },
+    {
+      "after": [
+        false,
+        false
+      ],
+      "name": "default-on",
+      "next": false,
+      "scope": "agent:a_designer",
+      "value": {
+        "enabled": false
+      }
+    },
+    {
+      "after": [
+        false,
+        false
+      ],
+      "name": "written-here",
+      "next": false,
+      "scope": "project:p1/agent:a_designer",
+      "value": {
+        "enabled": false
+      }
+    }
+  ]
+}

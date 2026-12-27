@@ -2,13 +2,11 @@ import {
   ArrowLeft,
   Blocks,
   Bot,
-  Network,
   Pin,
   PinOff,
   Plug,
   Search,
   Sparkles,
-  Wrench,
 } from "lucide-react";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { buildRailNestingContract } from "@/ui/workbench/contracts";
@@ -30,7 +28,7 @@ function SurfacePinButton({
         onToggle();
       }}
       title={pinned ? "Unpin" : "Pin"}
-      aria-label={pinned ? "Unpin extension" : "Pin extension"}
+      aria-label={pinned ? "Unpin plugin" : "Pin plugin"}
       className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
     >
       {pinned ? (
@@ -142,21 +140,9 @@ export function ContributedSurfacesNavGroup({
               />
             );
           })}
-          <ComingSoonNavItem
-            icon={<Wrench className="lens-rail-icon" />}
-            label="Tools"
-            nested
-            depth={1}
-          />
-          <ComingSoonNavItem
-            icon={<Network className="lens-rail-icon" />}
-            label="MCPs"
-            nested
-            depth={1}
-          />
           <NavItem
             icon={<Blocks className="lens-rail-icon" />}
-            label="Open Extensions"
+            label="Open Plugins"
             onClick={onOpenCatalog}
             nested
             depth={1}
@@ -339,36 +325,5 @@ function NavItem({
       </Button>
       {right ? <span className="lens-rail-item-trail">{right}</span> : null}
     </div>
-  );
-}
-
-function ComingSoonNavItem({
-  icon,
-  label,
-  nested = false,
-  depth = 0,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  nested?: boolean;
-  depth?: number;
-}) {
-  const nesting = depth > 0 ? buildRailNestingContract({ depth }) : null;
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      disabled
-      title={`${label} coming soon`}
-      style={nesting?.style}
-      className={`lens-rail-label lens-rail-coming-soon ${nesting?.className ?? ""}`.trim()}
-      data-nested={nested ? "true" : "false"}
-    >
-      <span className="lens-rail-item-lead">{icon}</span>
-      <span className="lens-rail-item-mid">{label}</span>
-      <span className="lens-rail-item-trail lens-rail-coming-soon-tag">
-        coming soon
-      </span>
-    </Button>
   );
 }

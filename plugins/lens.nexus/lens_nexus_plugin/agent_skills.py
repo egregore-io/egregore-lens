@@ -87,11 +87,11 @@ def normalize_harness(harness: str | None) -> str | None:
 
 
 def is_local_gateway_url(gateway_url: str | None) -> bool:
-    """True only when ``gateway_url`` is None/empty or a loopback URL."""
+    """True only when ``gateway_url`` is None/empty, ``bridge://local``, or a loopback URL."""
     if gateway_url is None:
         return True
     stripped = gateway_url.strip()
-    if not stripped:
+    if not stripped or stripped == "bridge://local":
         return True
     try:
         parsed = urlsplit(stripped)

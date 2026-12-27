@@ -1,0 +1,33 @@
+/* "Copy" has a line of its own over the table, in the space that is there
+   anyway. It never lies on a heading, however wide the table is. */
+.markdown-file-preview .lens-chat-table {
+  margin-block-start: -0.875rem;
+  padding-block-start: 0.875rem;
+}
+.markdown-file-preview .lens-chat-table > .lens-chat-table__copy {
+  position: static;
+  display: flex;
+  width: max-content;
+  height: 1.25rem;
+  margin: -0.625rem 0 0.125rem auto;
+}
+
+/* The same table as while writing, as wide as there: with little room the
+   text is narrower here, for the marks of the comments beside it. */
+.markdown-file-preview .lens-chat-table.lens-md-table {
+  overflow: visible;
+  max-width: calc(100% + 0.75rem);
+  margin-block-end: 0.75rem;
+  margin-inline-end: -0.75rem;
+  padding-block-end: 0;
+  padding-inline-end: 0;
+
+  & > .lens-md-table-scroll:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 2px; }
+  & :is(td, th) { cursor: auto; }
+}
+.list-pane[data-wide] .markdown-file-preview .lens-chat-table.lens-md-table { max-width: 100%; margin-inline-end: 0; padding-inline-end: 1.625rem; }
+
+.markdown-file-preview mark { border-radius: var(--lens-radius-xs); background: color-mix(in srgb, var(--lens-warning) 26%, transparent); color: var(--lens-text-primary); }
+
+.markdown-file-preview li > input[type="checkbox"]:not(:disabled) { cursor: pointer; }
+.markdown-file-preview li > input[type="checkbox"]:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 2px; }

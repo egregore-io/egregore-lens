@@ -13,7 +13,7 @@ const TOKEN_DEFINITION_PATTERN = new RegExp(
 );
 const TOKEN_VAR_READ_PATTERN = new RegExp(`var\\(\\s*(${DESIGN_TOKEN_NAME})(?![a-zA-Z0-9_-])`, "g");
 const TOKEN_WRITE_PATTERN = new RegExp(
-  `(?:["'](${DESIGN_TOKEN_NAME})["']\\s*[:,]|setProperty\\(\\s*["'](${DESIGN_TOKEN_NAME})["'])`,
+  `(?:=\\s*["'](${DESIGN_TOKEN_NAME})["']\\s*;|["'](${DESIGN_TOKEN_NAME})["']\\s*[:,]|setProperty\\(\\s*["'](${DESIGN_TOKEN_NAME})["'])`,
   "g",
 );
 
@@ -237,7 +237,7 @@ export function runStyleAudit(repoRoot = process.cwd(), options = {}) {
     if (!existsSync(fullRoot)) continue;
     for (const file of walk(fullRoot)) {
       const relativeFile = normalize(relative(repoRoot, file));
-      if (isInsideAny(relativeFile, foundationRoots)) continue;
+      if (isInsideAny(relativeFile, [...foundationRoots, "src/ui/design/tokens/tokenRegistry.ts"])) continue;
       const ext = extensionOf(relativeFile);
       const lines = readFileSync(file, "utf8").split(/\r?\n/);
       for (let index = 0; index < lines.length; index += 1) {
@@ -332,7 +332,7 @@ export function runStyleAudit(repoRoot = process.cwd(), options = {}) {
         }
       } else {
         for (const match of source.matchAll(TOKEN_WRITE_PATTERN)) {
-          const name = match[1] || match[2];
+          const name = match[1] || match[2] || match[3];
           if (!name) continue;
           if (!runtimeWritesByToken.has(name)) runtimeWritesByToken.set(name, new Set());
           runtimeWritesByToken.get(name).add(relativeFile);
@@ -378,7 +378,7 @@ export function runStyleAudit(repoRoot = process.cwd(), options = {}) {
   if (existsSync(appearancePath)) {
     const appearanceSource = readFileSync(appearancePath, "utf8");
     for (const match of appearanceSource.matchAll(TOKEN_WRITE_PATTERN)) {
-      const name = match[1] || match[2];
+      const name = match[1] || match[2] || match[3];
       if (!name) continue;
       const token = registeredTokens.get(name);
       if (!token) {
@@ -569,6 +569,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       : process.cwd();
 
   const result = runStyleAudit(root, { updateBaseline });
+  // The list of tokens: what is written from it is fresh, and every name that is read is set.
+  if (root === process.cwd()) {
+    const { tokenFindings } = await import("./write-tokens.mjs");
+    for (const message of tokenFindings()) result.productionFindings.push({ scope: "production", category: "token list", file: message.split(":")[0], line: null, message });
+  }
   const failed =
     result.productionFindings.length > 0 ||
     (strictTests && result.testFindings.length > 0);

@@ -532,6 +532,11 @@ _ACTION_BOARD_OBJECTS = (
         )
     ),
     *_ARCHIVE_AND_DEDUPE_OBJECTS,
+    ("trigger", "action_reserve_deleted_ticket", """
+        CREATE TRIGGER IF NOT EXISTS action_reserve_deleted_ticket BEFORE INSERT ON action_items
+        WHEN EXISTS (SELECT 1 FROM board_deleted_tickets WHERE id=NEW.id)
+        BEGIN SELECT RAISE(ABORT, 'Deleted ticket ID is reserved'); END
+    """),
     # Decision steps stay last: they follow the shared counter table.
     *_DECISION_OBJECTS,
 )
@@ -544,7 +549,12 @@ def ensure_action_board_schema(conn: Any) -> None:
     work runs inside ``BEGIN IMMEDIATE`` and re-checks under that lock. Any
     error rolls the whole step set back and propagates.
     """
+    before = conn.execute("PRAGMA schema_version").fetchone()[0]
     ensure_steps(conn, _ACTION_BOARD_OBJECTS)
     if _ACTION_BOARD_OBJECTS:
-        from lens.stores.board_schema import ensure_board_schema
+        from lens.stores.board_schema import ensure_board_schema, _ensure_perf_indexes
+        # A partial Board may already have the unified migration marker even
+        # though the columns required by its indexes only just arrived.
+        if conn.execute("PRAGMA schema_version").fetchone()[0] != before:
+            _ensure_perf_indexes(conn)
         ensure_board_schema(conn)

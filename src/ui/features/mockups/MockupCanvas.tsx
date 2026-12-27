@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { anchorStyle } from "@/ui/features/explorer/review/reviewGeometry";
 import { ReviewFloatingCardSlot } from "@/ui/features/explorer/review/ReviewFloatingCardSlot";
 import { TextRunEditor } from "@/ui/features/explorer/review/TextRunEditor";
-import type { ReviewAnchor, ReviewCanvasRenderProps } from "@/ui/features/explorer/review/reviewTypes";
+import type { ReviewAnchor, ReviewCanvasRenderProps, ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
 import "@/ui/features/explorer/review/ReviewPages.css";
 import { MobileMockupFrame, type MockupEditSpec } from "./MobileMockupFrame";
 import type { ElementInfo } from "./elementEdit/elementEditModel";
@@ -84,7 +84,7 @@ export function MockupCanvas(props: MockupCanvasProps) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [jumpSeq, setJumpSeq] = useState(0);
   const lastJump = useRef("");
-  const [geometry, setGeometry] = useState<{key:string; rect:number[] | null}[]>([]);
+  const [geometry, setGeometry] = useState<{key:string; rect:number[] | null; hidden?: boolean}[]>([]);
   const reveal = props.reveal ?? null;
   const focus = notes.find(note => note.id === (reveal?.id ?? jumpTo?.id));
   const focusKey = focus?.anchor.key;
@@ -101,8 +101,10 @@ export function MockupCanvas(props: MockupCanvasProps) {
   // or interrupt its own scroll unless actual targets changed.
   const targets = useMemo<{key:string;quote?:string}[]>(() => JSON.parse(targetSpec), [targetSpec]);
   const measured = useMemo(() => new Map(geometry.map(({key, rect}) => [key, rect])), [geometry]);
-  const missing = useMemo(() => notes.filter(n => n.anchor.key && measured.get(n.anchor.key) === null)
-    .map(n => n.id), [notes, measured]);
+  // Out of sight in the page (scrolled away, cut off, folded) is not missing: only its frame hides.
+  const hidden = useMemo(() => new Set(geometry.filter(a => a.hidden).map(a => a.key)), [geometry]);
+  const missing = useMemo(() => notes.filter(n => n.anchor.key && measured.get(n.anchor.key) === null && !hidden.has(n.anchor.key))
+    .map(n => n.id), [notes, measured, hidden]);
   useEffect(() => { props.onMissingNotes?.(missing); }, [missing, props.onMissingNotes]);
   const positioned = notes.flatMap(note => {
     const rect = note.anchor.key ? measured.get(note.anchor.key) : undefined;
@@ -346,7 +348,12 @@ export function MockupCanvas(props: MockupCanvasProps) {
     setJumpSeq(n => n + 1);
   }, [jumpTo, selected, measured, focusKey, mobile, width, height, marksWidth]);
 
-  const activeNote = positioned.find(n => n.id === props.activeNoteId);
+  // The open comment stays where it was while its element is out of sight.
+  const lastSeen = useRef<ReviewNote | null>(null);
+  const inSight = positioned.find(n => n.id === props.activeNoteId);
+  if (inSight) lastSeen.current = inSight;
+  const waiting = notes.find(n => n.id === props.activeNoteId && n.anchor.key && hidden.has(n.anchor.key));
+  const activeNote = inSight ?? (waiting && (lastSeen.current?.id === waiting.id ? lastSeen.current : waiting));
   const draft = props.draftAnchor;
   const anchor = draft ?? activeNote?.anchor ?? null;
   const visibleHeight = scroll.current?.clientHeight || 0;

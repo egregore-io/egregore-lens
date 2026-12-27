@@ -7,7 +7,7 @@
 // the real drain. A held (failed) client row is the user's own input: it is
 // never dismissed on a timer, and only an explicit Retry or Remove ends it.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   backend,
   driver,
@@ -49,6 +49,8 @@ vi.mock("./ProjectScopeBar", () => ({
 }));
 
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
+import { ComposerInput } from "./ComposerInput";
+import { describeDesigns, showWaiting } from "@/testing/composerDesigns";
 
 function contractFor(pane: Pane): ChatContract {
   const unavailable = createUnavailableChatAddOns("not available");
@@ -108,7 +110,7 @@ function mountStrip(api: Backend) {
     };
     return (
       <ChatContractProvider contract={contractFor(pane)}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>
     );
   }
@@ -116,8 +118,15 @@ function mountStrip(api: Backend) {
   return driver(api, () => current);
 }
 
-const rowFor = (text: string) =>
-  screen.getByText(text).closest(".lens-composer-queue-row") as HTMLElement;
+const rowFor = (text: string) => {
+  showWaiting();
+  return screen.getByText(text).closest(".lens-composer-queue-row") as HTMLElement;
+};
+const sendAll = async () => {
+  showWaiting();
+  const button = screen.getByRole("button", { name: /Send all/ });
+  await act(async () => { fireEvent.click(button); });
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -129,7 +138,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("native composer queue strip over the session queue", () => {
+describeDesigns("native composer queue strip over the session queue", () => {
   async function heldQ1(api: Backend) {
     const h = mountStrip(api);
     await h.open("sess-a");
@@ -206,7 +215,7 @@ describe("native composer queue strip over the session queue", () => {
   });
 });
 
-describe("a lost reply is delivery-unknown: shown, held, never retried", () => {
+describeDesigns("a lost reply is delivery-unknown: shown, held, never retried", () => {
   const states = (h: ReturnType<typeof mountStrip>) =>
     h.queueOf("sess-a").map((row) => [row.content, row.state ?? "queued", row.deliveryEvidence ?? null]);
 
@@ -258,9 +267,7 @@ describe("a lost reply is delivery-unknown: shown, held, never retried", () => {
     await h.send("q2");
     // The runtime enqueues q1; its reply is lost (main's invoke timeout).
     api.injectNext.push("lose");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Send all/ }));
-    });
+    await sendAll();
     await h.settle(400);
     expect(api.injects.map((inject) => inject.text)).toEqual(["q1"]);
     expect(states(h)).toEqual([
@@ -269,9 +276,7 @@ describe("a lost reply is delivery-unknown: shown, held, never retried", () => {
     ]);
     expect(within(rowFor("q1")).queryByRole("button", { name: "Retry" })).toBeNull();
     // Send all again: the delivery-unknown head is a barrier.
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Send all/ }));
-    });
+    await sendAll();
     await h.settle(400);
     await h.finish("sess-a");
     await h.open("sess-b");
@@ -293,9 +298,7 @@ describe("a lost reply is delivery-unknown: shown, held, never retried", () => {
     api.refuseNext.count = 1;
     await h.finish("sess-a");
     expect(states(h).map((row) => row[1])).toEqual(["failed", "queued", "queued"]);
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Send all/ }));
-    });
+    await sendAll();
     await h.settle(2000);
     expect(api.runtime.chat.injectMessage).not.toHaveBeenCalled();
     expect(h.sentTo("sess-a")).toEqual(["a1"]);
@@ -312,9 +315,7 @@ describe("a lost reply is delivery-unknown: shown, held, never retried", () => {
       void h.pane().turn.send("look at this", undefined, [image]).catch(() => undefined);
     });
     await h.send("q2");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Send all/ }));
-    });
+    await sendAll();
     await h.settle(400);
     expect(api.runtime.chat.injectMessage).not.toHaveBeenCalled();
     const queued = h.queueOf("sess-a");
@@ -330,7 +331,7 @@ describe("a lost reply is delivery-unknown: shown, held, never retried", () => {
   });
 });
 
-describe("only the backend's typed refusal, carried by the transport, proves non-admission", () => {
+describeDesigns("only the backend's typed refusal, carried by the transport, proves non-admission", () => {
   const states = (h: ReturnType<typeof mountStrip>) =>
     h.queueOf("sess-a").map((row) => [row.content, row.state ?? "queued", row.deliveryEvidence ?? null]);
 
@@ -368,9 +369,7 @@ describe("only the backend's typed refusal, carried by the transport, proves non
     await h.send("q1");
     await h.send("q2");
     api.injectNext.push("ordinary");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Send all/ }));
-    });
+    await sendAll();
     await h.settle(400);
     expect(api.injects.map((inject) => inject.text)).toEqual(["q1"]);
     expect(states(h)).toEqual([
@@ -378,9 +377,7 @@ describe("only the backend's typed refusal, carried by the transport, proves non
       ["q2", "queued", null],
     ]);
     expect(within(rowFor("q1")).queryByRole("button", { name: "Retry" })).toBeNull();
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Send all/ }));
-    });
+    await sendAll();
     await h.finish("sess-a");
     await h.settle(2000);
     expect(api.injects.map((inject) => inject.text)).toEqual(["q1"]);
@@ -395,9 +392,7 @@ describe("only the backend's typed refusal, carried by the transport, proves non
     await h.send("q1");
     await h.send("q2");
     api.injectNext.push("refuse");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Send all/ }));
-    });
+    await sendAll();
     await h.settle(400);
     expect(api.injects).toEqual([]);
     expect(states(h)).toEqual([

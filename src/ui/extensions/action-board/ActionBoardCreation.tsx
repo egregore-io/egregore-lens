@@ -16,9 +16,10 @@ import { BoardLinkPicker } from "./BoardLinkPicker";
 import type { CreateLink } from "./actionBoardModel";
 import { openTicket } from "./actionBoardTicketOpen";
 import "./action-board-creation.css";
+import { said, wordOf, type BoardWord } from "@/lib/boardWord";
 
-type TicketFields = Pick<DraftAction, "title"> & Partial<Pick<DraftAction,
-  "description" | "status" | "priority" | "labels" | "assignee" | "parent_id" | "trackId" | "kind" | "idea" | "metadata" | "acceptance_criteria">>;
+type TicketFields = Pick<DraftAction, "title" | "metadata"> & Partial<Pick<DraftAction,
+  "source" | "description" | "status" | "priority" | "labels" | "assignee" | "parent_id" | "trackId" | "kind" | "idea" | "acceptance_criteria">>;
 
 export function createBoardTicket(
   intent: BoardIntent,
@@ -101,7 +102,8 @@ function TicketForm({ initial, close }: {
   const { projects } = useActionBoardProjects();
   const project = projects.find(p => p.id === scope)?.name ?? (scope === seed("projectId") ? seed("project") : "");
   const phone = usePhoneBoard();
-  const [items] = usePersistentActionItems();
+  const [rows] = usePersistentActionItems();
+  const items = useMemo(() => rows.filter(item => item.metadata?.workShape !== "general"), [rows]);
   const { tracks } = useActionBoardTracks(Boolean(scope));
   const columns = useActionColumns(scope);
   const delivery = useProjectCommentDelivery({ projectId: scope || null, assigneeId: null });
@@ -151,6 +153,7 @@ function TicketForm({ initial, close }: {
     sources={story.match(/(?:https?:\/\/|\/)[^\s<>()]+/gi) ?? []}
     onAdd={link => setLinks(list => [...list, link])}
     onRemove={link => setLinks(list => list.filter(row => row !== link))}/>;
+  const needsProject = !decision && !projects.some(p => p.id === scope && p.name.trim());
   const typedTitle = title.replace(/^idea:\s*/i, "").trim();
   const finalTitle = idea ? "Idea: " + typedTitle : title.trim();
   const lint = titleProblem(idea && !typedTitle ? "" : finalTitle);
@@ -215,7 +218,7 @@ function TicketForm({ initial, close }: {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const value = (key: string) => String(data.get(key) ?? "").trim();
-    if (saving.current || lint) return;
+    if (saving.current || lint || needsProject) return;
     const backendMatches = dedupeCheck?.matches ?? [];
     const hasStrongBlock = Boolean(dedupeCheck?.blocked);
     let dedupeResolution: ActionItemDedupeResolution | null = null;
@@ -249,7 +252,7 @@ function TicketForm({ initial, close }: {
     if (trackId && !projectTracks(tracks, scope).some(t => t.id === trackId))
       return setError("Choose a current track or remove the selection.");
     if (!decision && links.some(link => link.kind === "sub_task_of" && !parents.some(p => p.id === link.toRef)))
-      return setError("Choose a current parent ticket.");
+      return setError(said(scope, "Choose a current parent ticket."));
     saving.current = true;
     setBusy(true);
     setError("");
@@ -259,7 +262,7 @@ function TicketForm({ initial, close }: {
         const options = Array.from({ length: optionCount }, (_, i) => ({ label: value("option" + i) }));
         if (!linked || !value("question") || options.some(o => !o.label) ||
             new Set(options.map(o => o.label.toLowerCase())).size !== options.length)
-          return setError("Enter a question, distinct options and a ticket this decision settles.");
+          return setError(said(scope, "Enter a question, distinct options and a ticket this decision settles."));
         await dispatchBoardGesture(intent, () => gestureVisit(intent).door.createDecision({
           project_id: scope || undefined, track_id: trackId || undefined, title: finalTitle,
           context: [value("question"), value("duplicate_reason") && "Filed separately: " + value("duplicate_reason")].filter(Boolean).join("\n\n"),
@@ -268,7 +271,7 @@ function TicketForm({ initial, close }: {
         if (mounted.current && boardIntentCurrent(intent)) close();
         return;
       }
-      const metadata: DraftAction["metadata"] = {};
+      const metadata: DraftAction["metadata"] = { ticketType: type.toLowerCase() };
       for (const key of ["duplicate_reason", "asked_for", "out_of_scope", "steps_to_reproduce",
         "expected", "actual", "build", "regression", "last_good_build", "workaround"]) {
         if (value(key)) metadata[key] = value(key);
@@ -276,7 +279,7 @@ function TicketForm({ initial, close }: {
       if (idea) metadata.idea_stage = "Idea";
       else metadata.ui_part = ui;
       const ticket = await createBoardTicket(intent, project, {
-        title: finalTitle, status: plannedStatus, trackId: trackId || null, metadata,
+        title: finalTitle, source: seed("source") === "linear" ? "linear" : "lens", status: plannedStatus, trackId: trackId || null, metadata,
         ...(idea ? { idea: true, description: value("words"), priority: "none" as const } : {
           description: story, priority, acceptance_criteria: acceptance,
           labels: [`type:${type.toLowerCase()}`, ...chosenTags], assignee: assignees.get(value("assignee")) ?? EMPTY_DRAFT.assignee,
@@ -318,15 +321,15 @@ function TicketForm({ initial, close }: {
     </header>
     <fieldset className="lens-new-fields" disabled={busy}>
       <div className="lens-new-bar">
-        {(scope || projects.length > 0) && <div className="lens-new-scope">
-          <select aria-label="Project" value={scope} onChange={event => {
+        {(!decision || scope || projects.length > 0) && <div className="lens-new-scope">
+          <select required={!decision} aria-label="Project" value={scope} onChange={event => {
             setScope(event.target.value);
             setLinks(list => list.filter(link => link.kind !== "sub_task_of"));
             setTrackId("");
             setStatus("");
             setChosenTags([]);
           }}>
-            <option value="">No project</option>
+            <option value="">{decision ? "No project" : "Choose a project"}</option>
             {scope && !projects.some(p => p.id === scope) && <option value={scope}>{project}</option>}
             {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
@@ -349,7 +352,7 @@ function TicketForm({ initial, close }: {
       {!idea && !decision && dedupeCheck && dedupeCheck.matches.length > 0 ? (
         <details open={dedupeCheck.blocked} ref={near}>
           <summary>
-            {dedupeCheck.blocked ? "Likely duplicate" : "Similar tickets"} ({dedupeCheck.matches.length})
+            {dedupeCheck.blocked ? "Likely duplicate" : said(scope, "Similar tickets")} ({dedupeCheck.matches.length})
             {dedupeCheck.mode === "hybrid" ? " · semantic + lexical" : " · lexical"}
           </summary>
           <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
@@ -406,7 +409,7 @@ function TicketForm({ initial, close }: {
           </div>
         </details>
       ) : similar.length > 0 && <details key={similar.map(item => item.id).join(",")} ref={near}>
-        <summary>Similar ticket{similar.length > 1 ? "s" : ""} {similar.map(item =>
+        <summary>Similar {wordOf(scope)}{similar.length > 1 ? "s" : ""} {similar.map(item =>
           <span key={item.id}>{item.ref && <span className="lens-new-match">{item.ref}</span>} {item.title} </span>)}</summary>
         <label>Why file separately?<input ref={reason} name="duplicate_reason" placeholder="Describe what’s different" /></label>
       </details>}
@@ -424,7 +427,7 @@ function TicketForm({ initial, close }: {
             <Plus aria-hidden /> Add option
           </Button>}
           <label>Decides<select key={scope} name="decides" required>
-            <option value="">Choose a ticket</option>
+            <option value="">{said(scope, "Choose a ticket")}</option>
             {projectItems.filter(t => !t.idea).map(t => <option key={t.id} value={t.id}>{t.ref} {t.title}</option>)}
           </select></label>
         </section> : <>
@@ -481,7 +484,8 @@ function TicketForm({ initial, close }: {
       <div className="lens-board-new-actions">
         <span role="status">{busy ? "Creating…" : "Draft"}</span>
         <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
-        <Button type="submit" variant="primary" disabled={!typedTitle}>Create item</Button>
+        {needsProject && <span role="status">Select a named project to create a ticket.</span>}
+        <Button type="submit" variant="primary" disabled={!typedTitle || needsProject}>Create item</Button>
       </div>
     </fieldset>
   </form>;
@@ -489,9 +493,9 @@ function TicketForm({ initial, close }: {
 
 export type QuickCreate = (title: string, intent: BoardIntent) => Promise<unknown>;
 
-export function QuickAddButton({ name, label, open, onToggle }: { name: string; label?: string; open: boolean; onToggle(): void }) {
-  return <button type="button" className="lens-board-quick-add-btn" aria-label={`Add a ticket to ${name}`}
-    aria-expanded={open} title={`Add a ticket to ${name}`} onClick={event => { event.stopPropagation(); onToggle(); }}>
+export function QuickAddButton({ word = "ticket", name, label, open, onToggle }: { word?: BoardWord; name: string; label?: string; open: boolean; onToggle(): void }) {
+  return <button type="button" className="lens-board-quick-add-btn" aria-label={`Add a ${word} to ${name}`}
+    aria-expanded={open} title={`Add a ${word} to ${name}`} onClick={event => { event.stopPropagation(); onToggle(); }}>
     <Plus aria-hidden="true" size={14} />{label}
   </button>;
 }
@@ -519,7 +523,7 @@ export function QuickAddForm({ intent, create, onClose }: { intent: BoardIntent;
       setBusy(false);
     }
   }}>
-    <Input ref={input} aria-label="New ticket title" placeholder="Ticket title" autoFocus readOnly={busy} value={title}
+    <Input ref={input} aria-label={said(intent.scope, "New ticket title")} placeholder="Issue title" autoFocus readOnly={busy} value={title}
       onChange={event => setTitle(event.target.value)}
       onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }} />
     <small>Enter adds · Esc cancels</small>

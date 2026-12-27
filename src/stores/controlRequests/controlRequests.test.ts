@@ -26,7 +26,7 @@ describe("upsertControlRequest", () => {
     expect(entries).toHaveLength(1);
     const entry = entries[0]!;
     expect(entry.requestId).toBe("req-1");
-    expect(entry.key).toBe("task_wait:task-1");
+    expect(entry.key).toBe(JSON.stringify(["session-1", "task_wait", "task-1"]));
     expect(entry.allowedActions).toEqual(["wait", "read", "background", "cancel"]);
     expect(entry.sessionId).toBe("session-1");
     expect(entry.resolution).toBeNull();

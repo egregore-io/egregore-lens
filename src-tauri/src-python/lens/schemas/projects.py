@@ -202,6 +202,8 @@ class ProjectDocSummary(BaseModel):
     # Markdown task boxes in the body: a progress that cannot go stale.
     checklist_done: int = 0
     checklist_total: int = 0
+    lead: str | None = None
+    word_count: int | None = None
     # Iteration 6: the section the page belongs to (its ``section:``
     # header, else plans/reports by folder; None for an unsectioned doc), the
     # SHA-256 of the file's bytes as read (the base for a guarded write), and
@@ -217,6 +219,7 @@ class ProjectDocSummary(BaseModel):
     page_owner: str | None = None
     page_owner_source: str | None = None
     redirected_from: str | None = None
+    renamed_from_path: str | None = None
 
 
 class ProjectDoc(BaseModel):
@@ -245,12 +248,15 @@ class ProjectDoc(BaseModel):
     header: dict[str, Any] = {}
     checklist_done: int = 0
     checklist_total: int = 0
+    lead: str | None = None
+    word_count: int | None = None
     section: str | None = None
     sha256: str = ""
     decision_refs: list[str] = []
     page_owner: str | None = None
     page_owner_source: str | None = None
     redirected_from: str | None = None
+    renamed_from_path: str | None = None
 
 
 class ProjectDocsListArgs(BaseModel):
@@ -966,6 +972,9 @@ class ActionItemOrigin(BaseModel):
     id: str = ""
 
 
+NoteForm = Annotated[str, Field(min_length=8, max_length=200, pattern=r"^[^\[\]?]+$")]
+
+
 class ActionItemLatestUpdate(BaseModel):
     id: str
     kind: str
@@ -989,10 +998,32 @@ class ActionItemUpdate(BaseModel):
 
 
 class ActionItemUpdatesListArgs(BaseModel):
+    include_done_check: bool = False
     item_id: str
+    # Forms of notes that something else on the page shows, with * for any text.
+    without: list[NoteForm] = Field(default=[], max_length=16)
+
+
+class ActionItemNotesMatchingArgs(BaseModel):
+    forms: list[NoteForm] = Field(min_length=1, max_length=16)
+    # Of one ticket, or of all of them.
+    item_id: str | None = None
+
+
+class ActionItemNote(BaseModel):
+    id: str
+    itemId: str
+    author: str
+    body: str
+    createdAt: int
+
+
+class ActionItemNotesResult(BaseModel):
+    notes: list[ActionItemNote] = []
 
 
 class ActionItemUpdatesListResult(BaseModel):
+    doneCheck: dict[str, Any] | None = None
     updates: list[ActionItemUpdate] = []
 
 
@@ -1090,6 +1121,9 @@ class ActionItem(BaseModel):
     archiveReason: str = ""
     canonicalItemId: str | None = None
     canonicalItemRef: str | None = None
+    # Output only: max board-lane sequence number across action_items/board_items
+    # so live stores order reads and pushed events monotonically.
+    boardSeq: int | None = None
 
 
 ActionItemDocumentKind = Literal["file", "url"]
@@ -1415,6 +1449,8 @@ class ActionItemUpdateArgs(BaseModel):
     update_note: str | None = None
     update_author: str | None = None
     update_source: str | None = None
+    defer_discussion_close_ms: int | None = None
+    require_pending_discussion_close: bool = False
 
 
 class ActionItemLabelArgs(BaseModel):
@@ -1719,6 +1755,25 @@ class ActionDecisionCounts(BaseModel):
     open: int = 0
     decided: int = 0
     withdrawn: int = 0
+
+
+class ActionDecisionGetArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr
+
+
+class ActionDecisionsGetArgs(BaseModel):
+    """Fetch multiple decisions by ID or D-<n> ref in one snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[StrictStr] = []
+    refs: list[StrictStr] = []
+
+
+class ActionDecisionsGetResult(BaseModel):
+    decisions: list[ActionDecision] = []
 
 
 class ActionDecisionsListArgs(BaseModel):
@@ -2714,3 +2769,37 @@ class NeedsYouPushUnsubscribeResult(BaseModel):
     ok: bool = True
     removed: bool = False
     subscription_count: int = 0
+
+
+class _TicketCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item_id: str
+    expected_updated_at: int
+    expected_project_id: str
+    note: str = Field(default="", max_length=200)
+
+
+class TicketDoneCheckArgs(_TicketCommand):
+    request_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    answer: Literal["yes", "no"]
+    reviewer_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class TicketReviewArgs(_TicketCommand):
+    verdict: Literal["pass", "reject", "merge"]
+    round_ref: str | None = None
+    merge_commit: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
+class TicketNudgeArgs(_TicketCommand):
+    reviewer_id: str | None = Field(default=None, min_length=1, max_length=128)
+    request_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    operation: Literal["ask", "expire", "sent", "escalate"] = "ask"
+    assignee: str
+    note: str = Field(min_length=1, max_length=500)
+
+
+class TicketWorkLinkArgs(_TicketCommand):
+    kind: Literal["branch", "worktree"]
+    target: StrictStr = Field(min_length=1, max_length=4096)
+    author: StrictStr = Field(min_length=1, max_length=128)

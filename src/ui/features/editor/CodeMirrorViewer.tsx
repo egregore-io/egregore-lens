@@ -28,6 +28,7 @@ import { EditorContextMenu } from "./features/menu";
 import { commentOnSelectedLines, lineCommentsAvailable, lineCommentsBlocked, setLineComments, type LineComments, type LineRange } from "./features/lineComments";
 import { VimMode, type VimRecovery } from "./features/vimMode";
 import { compositionKeysStayWithTheIme } from "./features/composition";
+import { goToPlace, readSeat, writeHere, type EditorSeat, type Place } from "./place";
 import { effectiveVim } from "./vimSettings";
 import { EDITOR_SCOPE_ATTRIBUTE } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 import {
@@ -56,6 +57,17 @@ function bufferAccess(path: string, editable: boolean, savePending: boolean): Ex
   ];
 }
 
+/** Another look than code, over the same text, keys, history and save. */
+export type EditorLook = Readonly<{
+  /** Read for the whole document, whichever look it has now. */
+  language: Extension;
+  look: Extension;
+  /** Line numbers, folding marks and the current line, as code has them. */
+  asCode: boolean;
+}>;
+
+const codeFrame: Extension = [lineNumbers(), foldGutter(), highlightActiveLine(), bracketMatching()];
+
 export default function CodeMirrorViewer({
   contents,
   editable = false,
@@ -71,6 +83,10 @@ export default function CodeMirrorViewer({
   focusFrom,
   focusLine = null,
   path,
+  look = null,
+  takeFocus = 0,
+  freshHistory = 0,
+  seat,
   lineComments,
   onLineRangeComment,
 }: {
@@ -91,6 +107,13 @@ export default function CodeMirrorViewer({
   /** Hosts with a separate confirmed writer handle the whole Ex command. */
   onVimWrite?: (contents: string, closeAfter: boolean) => void | Promise<void>;
   path: string;
+  look?: EditorLook | null;
+  /** Each new number puts the cursor into the text. */
+  takeFocus?: number;
+  /** Each new number forgets the steps so far: what was discarded cannot be undone piece by piece. */
+  freshHistory?: number;
+  /** The place in this text, for an editor that comes after another view of it. */
+  seat?: RefObject<EditorSeat>;
   /** Comment threads drawn on their lines, and why new ones are off now (absent: comments off). */
   lineComments?: LineComments;
   /** Comments on line ranges from the gutter or the selected text (`quote`): off while absent. */
@@ -116,7 +139,14 @@ export default function CodeMirrorViewer({
   const editableCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
   const languageCompartment = useMemo(() => new Compartment(), []);
+  const frameCompartment = useMemo(() => new Compartment(), []);
+  const lookCompartment = useMemo(() => new Compartment(), []);
+  const historyCompartment = useMemo(() => new Compartment(), []);
+  const lookRef = useRef(look);
+  lookRef.current = look;
   const languageEpochRef = useRef(0);
+  /** The place another view of this text had, until this one is laid out. */
+  const placeWanted = useRef<Place | null>(null);
   // The file's own line break. The editor always holds canonical lines;
   // this separator is applied only when text leaves it (onChange, save).
   const fileLineBreakRef = useRef("\n");
@@ -175,20 +205,20 @@ export default function CodeMirrorViewer({
     localDirtyRef.current = false;
     // A new file starts with its own separator; only same-file refreshes inherit it.
     fileLineBreakRef.current = fileLineBreakFor(contents, "\n");
-    const initialLanguage = cachedLanguageSupport(languageId);
+    const initialLanguage = lookRef.current?.language ?? cachedLanguageSupport(languageId);
     const extensions: Extension[] = [
       editableCompartment.of(bufferAccess(path, editable, savePending)),
       compositionKeysStayWithTheIme,
       appearanceCompartment.of(
         EditorView.darkTheme.of(document.documentElement.dataset.theme !== "light"),
       ),
-      lineNumbers(),
-      foldGutter(),
+      frameCompartment.of(lookRef.current && !lookRef.current.asCode ? [] : codeFrame),
       drawSelection(),
-      history(),
+      historyCompartment.of(history()),
       // Vim first, so it can take keys (Ctrl-F page-forward in Normal mode)
       // before Find and the default keymap.
       vimMode.extension(),
+      lookCompartment.of(lookRef.current?.look ?? []),
       ...editorFeatures({
         lineComments: {
           enabled: () => Boolean(onLineRangeCommentRef.current),
@@ -196,9 +226,7 @@ export default function CodeMirrorViewer({
         },
       }),
       keymap.of([...defaultKeymap, ...historyKeymap]),
-      highlightActiveLine(),
       indentOnInput(),
-      bracketMatching(),
       syntaxHighlighting(lensHighlightStyle, { fallback: true }),
       lensCodeTheme,
       EditorView.lineWrapping,
@@ -226,14 +254,23 @@ export default function CodeMirrorViewer({
     };
     host.addEventListener("keydown", handleKeyDown);
 
+    const held = seat?.current;
+    const kept = held?.path === path ? held : null;
+    const start = Text.of(splitLines(contents));
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
         doc: contents,
         extensions,
+        ...(kept?.cursor ? { selection: { anchor: Math.min(kept.cursor, start.length) } } : {}),
       }),
     });
     viewRef.current = view;
+    if (kept) {
+      placeWanted.current = kept.top;
+      kept.top = null;
+      kept.read = () => readSeat(view);
+    }
     const selectionAction = (event: Event) => {
       if (event.defaultPrevented || !view.hasFocus || view.state.selection.main.empty ||
           !lineCommentsAvailable(view) || lineCommentsBlocked(view.state)) return;
@@ -280,6 +317,7 @@ export default function CodeMirrorViewer({
       onFindReady?.(null);
       onUndoReady?.(null);
       host.removeEventListener("keydown", handleKeyDown);
+      if (kept) kept.read = null;
       vimMode.detach(view);
       viewRef.current = null;
       window.removeEventListener("lens:can-comment", selectionAction);
@@ -289,13 +327,32 @@ export default function CodeMirrorViewer({
   }, [
     appearanceCompartment,
     editableCompartment,
+    frameCompartment,
+    historyCompartment,
     languageCompartment,
+    lookCompartment,
     languageId,
     onFindReady,
     onUndoReady,
     path,
     vimMode,
   ]);
+
+  // One text through every look: the cursor, the history and the place stay.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !look || lookCompartment.get(view.state) === look.look) return;
+    const { top, cursor } = readSeat(view);
+    view.dispatch({
+      effects: [
+        frameCompartment.reconfigure(look.asCode ? codeFrame : []),
+        lookCompartment.reconfigure(look.look),
+      ],
+      // From a cell of a table the cursor goes on in the text.
+      ...(cursor === view.state.selection.main.head ? {} : { selection: { anchor: cursor } }),
+    });
+    placeWanted.current = top;
+  }, [frameCompartment, look, lookCompartment, path]);
 
   useEffect(() => {
     vimMode.setEditable(editable);
@@ -388,6 +445,15 @@ export default function CodeMirrorViewer({
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
   }, [contents]);
 
+  const historySeen = useRef(freshHistory);
+  useEffect(() => {
+    const view = viewRef.current;
+    if (historySeen.current === freshHistory) return;
+    historySeen.current = freshHistory;
+    view?.dispatch({ effects: historyCompartment.reconfigure([]) });
+    view?.dispatch({ effects: historyCompartment.reconfigure(history()) });
+  }, [freshHistory, historyCompartment]);
+
   // Threads go in as data; the view is never remounted for them.
   useEffect(() => {
     viewRef.current?.dispatch({ effects: setLineComments.of(lineComments ?? null) });
@@ -403,6 +469,19 @@ export default function CodeMirrorViewer({
       if (trigger && trigger.ownerDocument.activeElement === trigger) view.focus();
     }
   }, [editable, editableCompartment, focusFrom, path, savePending]);
+
+  // Only now is everything beside the text there or gone, and the lines have their width.
+  useEffect(() => {
+    const place = placeWanted.current;
+    placeWanted.current = null;
+    if (place !== null && viewRef.current) goToPlace(viewRef.current, place);
+  });
+
+  useEffect(() => {
+    if (!takeFocus || !viewRef.current) return;
+    if (seat) writeHere(viewRef.current);
+    else viewRef.current.focus();
+  }, [seat, takeFocus]);
 
   useEffect(() => {
     const view = viewRef.current;

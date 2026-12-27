@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import {
   createUserActionId,
@@ -18,6 +18,7 @@ import {
   registerInFlightTextSave,
   saveRelocatedTextEditSnapshot,
   settleInFlightTextSave,
+  subscribeCarriedTextDrafts,
   type InFlightTextSaveRecord,
 } from "./previewPlacement";
 
@@ -116,9 +117,19 @@ function fileNameOf(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-function withoutBom(text: string): string {
+/** The mark some files begin with. It is the file's, never part of what one writes. */
+export function withoutBom(text: string): string {
   return text.startsWith("\uFEFF") ? text.slice(1) : text;
 }
+
+const bomOf = (text: string) => (text.startsWith("\uFEFF") ? "\uFEFF" : "");
+
+/**
+ * What was typed in a file nobody pressed Edit for. It is shown and kept from
+ * the first letter on, while the edit it begins is still being admitted, and
+ * after that was refused.
+ */
+type Typed = Readonly<{ path: string; text: string; owner: string | null }>;
 
 export function useFileEditing({
   surfaceId,
@@ -227,6 +238,16 @@ export function useFileEditing({
   const [keptDrafts, setKeptDrafts] = useState<RetiredDraft[]>(
     () => initial?.keptDrafts ?? [],
   );
+  const [typed, setTyped] = useState<Typed | null>(null);
+  const typedRef = useRef<Typed | null>(null);
+  /** The edit for it was asked for: a refusal is not asked again by every letter. */
+  const typedAsked = useRef(false);
+  const [typedAnswered, setTypedAnswered] = useState(false);
+  const saveOnceOpen = useRef(false);
+  const keepTyped = useCallback((next: Typed | null) => {
+    typedRef.current = next;
+    setTyped(next);
+  }, []);
   const [attemptId, setAttemptId] = useState(0);
   const actionIdRef = useRef<string | null>(
     initial?.actionId ?? initialInFlight?.actionId ?? null,
@@ -252,6 +273,13 @@ export function useFileEditing({
   const staleRef = useRef(stale);
   staleRef.current = stale;
   const editing = Boolean(editingPath && editingPath === filePath && binding && canEdit && !stale);
+  // The base of the edit that is open, known before the page is drawn with it:
+  // a letter typed in between belongs to the edit. Never set while rendering:
+  // a letter is drawn ahead of the edit it came after.
+  const openBase = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    openBase.current = editing ? baseContents : null;
+  }, [baseContents, editing]);
   // A retired edit never blocks: it is not a pending edit of this owner.
   const staleDraft = Boolean(editingPath && binding && stale);
   const staleDirty = staleDraft && draft !== baseContents;
@@ -273,8 +301,24 @@ export function useFileEditing({
     draft,
     confirmingSave,
     error,
-    keptDrafts,
+    keptDrafts: typed
+      ? [...keptDrafts, { id: `typed:${typed.path}`, path: typed.path, name: fileNameOf(typed.path), text: typed.text, pending: false }]
+      : keptDrafts,
   };
+
+  // Deliver moved drafts into an already-mounted editor immediately so they
+  // appear for Copy / Discard without a remount and survive the next key press.
+  useEffect(() => {
+    if (!surfaceId) return undefined;
+    return subscribeCarriedTextDrafts(surfaceId, (incoming) => {
+      if (incoming.length === 0) return;
+      setKeptDrafts((current) => {
+        const seenIds = new Set(current.map((entry) => entry.id));
+        const added = incoming.filter((entry) => !seenIds.has(entry.id));
+        return added.length > 0 ? [...current, ...added] : current;
+      });
+    });
+  }, [surfaceId]);
 
   // Keep the host-owned text-edit handoff snapshot up to date whenever an edit
   // or retired draft is active so relayout remounts and background-tab hides
@@ -334,6 +378,7 @@ export function useFileEditing({
     editGenRef.current += 1;
     setAttemptId(editGenRef.current);
     actionIdRef.current = null;
+    openBase.current = null;
     setEditingPath(null);
     setBinding(null);
     setDraftState("");
@@ -470,6 +515,7 @@ export function useFileEditing({
           target: { kind: "file", id: target.path },
         });
         setOpenFailure({ path: target.path, message, owner: ownerRef.current });
+        saveOnceOpen.current = false;
         return;
       } finally {
         openingRef.current = false;
@@ -483,16 +529,19 @@ export function useFileEditing({
       ) {
         return;
       }
+      const begun = typedRef.current?.path === target.path ? typedRef.current : null;
       setAttemptId(gen);
       setBinding(opened);
       setEditingPath(target.path);
-      setDraftState(opened.baseContents);
+      openBase.current = opened.baseContents;
+      setDraftState(begun ? bomOf(opened.baseContents) + withoutBom(begun.text) : opened.baseContents);
+      keepTyped(null);
       setConfirmingSave(false);
       setSavePending(false);
       setError(null);
       beginAttempt(target.path, opened, origin === "disk-choice" ? "writer-choice" : undefined);
     },
-    [baseContents, beginAttempt, canEdit, draft, editingPath, emit, file, openWorkspaceEdit, reset, saveFile],
+    [baseContents, beginAttempt, canEdit, draft, editingPath, emit, file, keepTyped, openWorkspaceEdit, reset, saveFile],
   );
 
   const begin = useCallback(() => startEdit(openEdit, "edit"), [openEdit, startEdit]);
@@ -500,6 +549,69 @@ export function useFileEditing({
     () => startEdit(openWorkspaceEdit, "disk-choice"),
     [openWorkspaceEdit, startEdit],
   );
+
+  /**
+   * Text written without pressing Edit first. The first of it begins the
+   * edit; what follows while that is answered is kept with it. A refusal
+   * leaves it standing and is not asked again by every letter.
+   */
+  const write = useCallback((text: string) => {
+    if (openBase.current !== null && !savePendingRef.current) {
+      setDraftState(bomOf(openBase.current) + withoutBom(text));
+      return;
+    }
+    if (!file || !canEdit) return;
+    const first = typedRef.current?.path !== file.path;
+    // While a save runs its text is fixed: what follows begins the next edit.
+    if (!savePendingRef.current && withoutBom(text) === withoutBom(file.contents) && !openingRef.current) {
+      // Back to what the file says: there is nothing to keep.
+      if (!first) keepTyped(null);
+      return;
+    }
+    if (first) {
+      typedAsked.current = false;
+      setTypedAnswered(false);
+    }
+    keepTyped({ path: file.path, text: withoutBom(text), owner: ownerRef.current });
+  }, [canEdit, file, keepTyped]);
+
+  const typedHere = typed && typed.path === filePath && typed.owner === (owner ?? null) ? typed.text : null;
+
+  useEffect(() => {
+    if (typedHere === null || opening || editing || typedAsked.current) return;
+    typedAsked.current = true;
+    void startEdit(openEdit, "edit").finally(() => setTypedAnswered(true));
+  }, [editing, openEdit, opening, startEdit, typedHere]);
+
+  // The pane went on to another file, or to another chat: what is not in an
+  // edit yet stays with the other kept texts.
+  const setTypedAside = useCallback(() => {
+    const left = typedRef.current;
+    if (!left) return;
+    editGenRef.current += 1;
+    setKeptDrafts((current) => [...current, {
+      id: createUserActionId(), path: left.path, name: fileNameOf(left.path), text: left.text, pending: false,
+    }]);
+    saveOnceOpen.current = false;
+    keepTyped(null);
+  }, [keepTyped]);
+  useEffect(() => {
+    const left = typedRef.current;
+    if (left && (left.path !== filePath || left.owner !== (owner ?? null))) setTypedAside();
+  }, [filePath, owner, setTypedAside]);
+
+  const dropTyped = useCallback(() => {
+    // An edit being admitted for it must not come back with it.
+    editGenRef.current += 1;
+    saveOnceOpen.current = false;
+    keepTyped(null);
+    setOpenFailure(null);
+    setDiskOffer(null);
+  }, [keepTyped]);
+
+  const retryTyped = useCallback(() => {
+    if (typedRef.current && !openingRef.current) void startEdit(openEdit, "edit");
+  }, [openEdit, startEdit]);
 
   const cancel = useCallback(
     (reason = "discarded") => {
@@ -652,10 +764,62 @@ export function useFileEditing({
       savePendingRef.current = false;
       setSavePending(false);
       setConfirmingSave(false);
+      if (typedRef.current?.path === editingPath) {
+        // Written while it ran: still one text, in the edit that is still open.
+        setDraftState(bomOf(baseContents) + typedRef.current.text);
+        keepTyped(null);
+      }
       return "failed";
     },
-    [baseContents, beginAttempt, binding, draft, editingPath, openEdit, openWorkspaceEdit, reset, saveFile],
+    [baseContents, beginAttempt, binding, draft, editingPath, keepTyped, openEdit, openWorkspaceEdit, reset, saveFile],
   );
+
+  // Known only when the shown file was read again under the open edit. A change
+  // nobody saw yet is found by the save's own compare-and-set.
+  const changedOnDisk = Boolean(
+    editing && file && file.path === editingPath && withoutBom(file.contents) !== withoutBom(baseContents),
+  );
+
+  /** Save, pressed beside the file's name: the press is the confirmation, and the
+   * edit goes on. It asks first where the press cannot carry the answer. */
+  const savePressed = useCallback(async (nextDraft?: string) => {
+    if (openingRef.current || changedOnDisk) {
+      requestSave(nextDraft);
+      return;
+    }
+    if (nextDraft !== undefined) setDraft(nextDraft);
+    await runSave(true, nextDraft, true);
+  }, [changedOnDisk, requestSave, runSave, setDraft]);
+
+  /** Save, pressed over text whose edit is not open yet: it is saved as soon as it is. */
+  const saveTyped = useCallback(() => {
+    saveOnceOpen.current = true;
+    retryTyped();
+  }, [retryTyped]);
+  useEffect(() => {
+    if (!saveOnceOpen.current || opening || typedRef.current) return;
+    saveOnceOpen.current = false;
+    if (editing && dirty) void saveWritten();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirty, editing, opening]);
+
+  /**
+   * One press on Save where one writes without Edit: the edit ends with the
+   * save, so the file is read again when it changes elsewhere, and the next
+   * letter begins another.
+   */
+  const saveWritten = useCallback(async (text?: string): Promise<FileSaveOutcome> => {
+    if (typedRef.current || (openBase.current !== null && !editing)) {
+      saveTyped();
+      return "skipped";
+    }
+    const contents = text === undefined ? undefined : bomOf(baseContents) + withoutBom(text);
+    if (openingRef.current || changedOnDisk) {
+      requestSave(contents);
+      return "skipped";
+    }
+    return runSave(true, contents);
+  }, [baseContents, changedOnDisk, editing, requestSave, runSave, saveTyped]);
 
   const confirmSave = useCallback(async () => {
     await runSave(false);
@@ -808,8 +972,19 @@ export function useFileEditing({
       pendingPath: pendingHere ? editingPath : null,
       requestSave,
       saveAndConfirm,
+      savePressed,
+      changedOnDisk,
       savePending,
       setDraft,
+      typed: typedHere,
+      /** The edit for it was asked for and did not open. */
+      typedRefused: typedHere !== null && typedAnswered && !opening && !editing,
+      write,
+      dropTyped,
+      setTypedAside,
+      retryTyped,
+      saveTyped,
+      saveWritten,
       writer: binding?.writer ?? null,
     }),
     [
@@ -836,9 +1011,19 @@ export function useFileEditing({
       retiredDrafts,
       discardRetired,
       saveAndConfirm,
+      savePressed,
+      changedOnDisk,
       savePending,
       setDraft,
       staleDraft,
+      typedAnswered,
+      typedHere,
+      write,
+      dropTyped,
+      setTypedAside,
+      retryTyped,
+      saveTyped,
+      saveWritten,
     ],
   );
 }

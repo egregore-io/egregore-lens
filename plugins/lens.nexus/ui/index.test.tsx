@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { showWaiting } from "@/testing/composerDesigns";
 import { fleetLanesFrom } from "./nexusLanes.testShim";
 import {
   act,
@@ -88,7 +89,7 @@ function fakeCtx(
     identity?: { name: string } | null;
     chatPlane?: PluginContext["chatPlane"] | null;
     runtimeListenerReady?: boolean;
-    hookListenerReady?: boolean;
+    hookListenerReady?: boolean | Promise<void>;
   } = {},
 ) {
   const bound = {
@@ -157,7 +158,7 @@ function fakeCtx(
         eventUnsubscribers.push(unsubscribe);
         if ((stream === "runtime-snapshot" && overrides.runtimeListenerReady) ||
             (stream === "hook-requests" && overrides.hookListenerReady)) {
-          Object.assign(unsubscribe, { ready: Promise.resolve() });
+          Object.assign(unsubscribe, { ready: stream === "hook-requests" && overrides.hookListenerReady instanceof Promise ? overrides.hookListenerReady : Promise.resolve() });
         }
         return unsubscribe;
       },
@@ -333,6 +334,30 @@ describe("activate", () => {
     ).toBe(true);
   });
 
+  it("loads the desktop roster while hook registration is pending but waits to publish permissions", async () => {
+    let ready!: () => void;
+    const { ctx, invoke } = fakeCtx({
+      hookListenerReady: new Promise<void>(resolve => { ready = resolve; }),
+      responses: {
+        status: { configured: true, connected: true, gatewayUrl: "http://g", writeAuthenticated: true },
+        members: { members: [] }, threads: { threads: [] }, hook_requests_global: { items: [] },
+      },
+    });
+    vi.stubGlobal("lensElectron", {});
+    try {
+      plugin.activate(ctx);
+      const calls = () => invoke.mock.calls.map(([verb]) => verb);
+      await waitFor(() => expect(calls()).toContain("members"));
+      expect(calls()).not.toContain("hook_requests_global");
+      ready();
+      await waitFor(() => expect(calls()).toContain("hook_requests_global"));
+      expect(calls().filter(verb => verb === "status")).toHaveLength(1);
+    } finally {
+      plugin.deactivate?.();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("observes an active agy lane at startup before any Nexus surface opens", async () => {
     const { ctx, invoke, emitEvent } = fakeCtx({
       hookListenerReady: true,
@@ -382,12 +407,16 @@ describe("activate", () => {
       [
         "nexus",
         "nexus-agent-brief",
+        "nexus-agents",
         "nexus-archived-threads",
         "nexus-context",
         "nexus-conversation",
+        "nexus-jobs",
+        "nexus-mcps",
         "nexus-pane",
         // Settings › Nexus (Memory, Devices, Gateway, Voice).
         "nexus-settings",
+        "nexus-skills",
         "nexus-thread-brief",
       ].sort(),
     );
@@ -732,7 +761,7 @@ describe("rail", () => {
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "filters" }, { title: "Nexus" });
     const Dashboard = bound.surfaces.get("nexus")!;
     const page = render(<Dashboard params={{ view: "filters" }} updateParams={() => {}} active />);
-    fireEvent.change(within(page.container).getByLabelText("Harness"), { target: { value: "codex" } });
+    fireEvent.change(await within(page.container).findByLabelText("Harness"), { target: { value: "codex" } });
     page.unmount();
 
     expect(screen.queryByText("integrator")).toBeNull();
@@ -1075,10 +1104,25 @@ describe("dashboard", () => {
     expect(await screen.findByTestId("nexus-dashboard")).toBeTruthy();
   });
 
-  it("launches an agent from the Agents view and opens its terminal", async () => {
+  it("launches an agent from the Agents view and opens its chat", async () => {
+    let launched = false;
     const responses = {
       ...CONNECTED,
-      agent_launch: { name: "sender", sessionId: "s_sender" },
+      status: { ...CONNECTED.status, sourceGeneration: "first-chat" },
+      harness_availability: {
+        checkedAtMs: 1,
+        harnesses: ["claude", "codex"].map(kind => ({
+          kind, installed: true, version: null, signedInState: "unknown",
+          launchable: { headed: true, headless: true },
+        })),
+      },
+      members: () => launched ? { members: [...CONNECTED.members.members, {
+        agentId: "a_sender", name: "sender", sessionId: "s_sender", agent: "codex", presence: "online",
+      }] } : CONNECTED.members,
+      agent_launch: () => {
+        launched = true;
+        return { name: "sender", sessionId: "s_sender" };
+      },
     };
     const { ctx, bound, invoke } = fakeCtx({
       responses,
@@ -1101,21 +1145,24 @@ describe("dashboard", () => {
     view.rerender(
       <Dashboard params={{ view: "new-agent" }} updateParams={() => {}} active />,
     );
-    await screen.findByTestId("nexus-new-agent");
-    fireEvent.change(screen.getByLabelText("Harness"), {
-      target: { value: "codex" },
-    });
-    fireEvent.change(screen.getByLabelText("Agent name"), {
-      target: { value: "sender" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+    const message = await screen.findByLabelText("Message");
+    fireEvent.keyDown(screen.getByLabelText("Harness"), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Codex/ }));
+    fireEvent.click(screen.getByLabelText(/^Edit agent name/));
+    const name = screen.getByLabelText("Agent name");
+    fireEvent.change(name, { target: { value: "sender" } });
+    fireEvent.blur(name);
+    fireEvent.change(message, { target: { value: "Hello, sender!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "codex",
         name: "sender",
-        initialPrompt: "Load skills: lens-projects, nexus-bus, lens-commands",
+        initialPrompt: "Hello, sender!",
         headless: true,
+        expectedGatewayUrl: CONNECTED.status.gatewayUrl,
+        expectedSourceGeneration: "first-chat",
       }),
     );
     await waitFor(() =>
@@ -1123,19 +1170,19 @@ describe("dashboard", () => {
         invoke.mock.calls.filter(([verb]) => verb === "members"),
       ).toHaveLength(2),
     );
-    // New agent opens the launched agent's conversation (the Brief rail comes with it).
-    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+    await waitFor(() => expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
       expect.objectContaining({ target: "sender" }),
       expect.objectContaining({ moveToRegion: true }),
       expect.anything(),
-    );
+    ));
   });
 
   it("renders launch errors loudly in the Agents view", async () => {
     const { ctx, bound } = fakeCtx({
       responses: {
         ...CONNECTED,
+        harness_availability: null,
         agent_launch: new Error("name already taken"),
       },
       identity: { name: "Principal One" },
@@ -1151,14 +1198,17 @@ describe("dashboard", () => {
     view.rerender(
       <Dashboard params={{ view: "new-agent" }} updateParams={() => {}} active />,
     );
-    await screen.findByTestId("nexus-new-agent");
-    fireEvent.change(screen.getByLabelText("Agent name"), {
-      target: { value: "sender" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+    const message = await screen.findByLabelText("Message");
+    fireEvent.click(screen.getByLabelText(/^Edit agent name/));
+    const name = screen.getByLabelText("Agent name");
+    fireEvent.change(name, { target: { value: "sender" } });
+    fireEvent.blur(name);
+    fireEvent.change(message, { target: { value: "Hello, sender!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("name already taken");
+    expect((message as HTMLTextAreaElement).value).toBe("Hello, sender!");
     expect(ctx.fail).toHaveBeenCalledWith(
       "nexus.agent_launch",
       expect.any(Error),
@@ -1399,7 +1449,7 @@ describe("conversation", () => {
 
     await screen.findByTestId("nexus-signin");
     const input = screen.getByPlaceholderText(
-      "Prompt session — injects a turn into integrator's session… · / for commands",
+      "Message integrator… · / for commands",
     ) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "hello candidate" } });
 
@@ -1412,7 +1462,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into integrator's session… · / for commands",
+          "Message integrator… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("hello candidate");
@@ -1442,7 +1492,7 @@ describe("conversation", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByTestId("nexus-signin")).toBeNull();
     const after = screen.getByPlaceholderText(
-      "Prompt session — injects a turn into integrator's session… · / for commands",
+      "Message integrator… · / for commands",
     ) as HTMLTextAreaElement;
     expect(after.value).toBe("hello candidate");
 
@@ -1495,7 +1545,7 @@ describe("conversation", () => {
     );
 
     const input = (await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into integrator's session… · / for commands",
+      "Message integrator… · / for commands",
     )) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "racing send" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1507,7 +1557,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into integrator's session… · / for commands",
+          "Message integrator… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("racing send");
@@ -1548,7 +1598,7 @@ describe("conversation", () => {
     );
 
     const input = (await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into integrator's session… · / for commands",
+      "Message integrator… · / for commands",
     )) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "stale ready" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1562,7 +1612,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into integrator's session… · / for commands",
+          "Message integrator… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("stale ready");
@@ -1773,14 +1823,8 @@ describe("conversation", () => {
     ]);
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(0);
 
-    // Repeat Stop while cancel is pending is strictly idempotent (no duplicate interrupt).
-    await waitFor(() =>
-      expect((stop as HTMLButtonElement).disabled).toBe(false),
-    );
-    fireEvent.click(await composerStop());
-    expect(
-      invoke.mock.calls.filter(([verb]) => verb === "interrupt"),
-    ).toHaveLength(1);
+    // Confirmed: there is nothing more to stop, also before the turn's end is reported.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
 
     // Once the stopped turn ends and a brand-new turn starts, Stop sends a fresh clientMessageId.
     emitEvent(
@@ -1812,6 +1856,12 @@ describe("conversation", () => {
       .filter(([verb]) => verb === "interrupt")
       .map(([, args]) => (args as { clientMessageId: string }).clientMessageId);
     expect(new Set(stopIds).size).toBe(2);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({ op: "turn_active", turnActive: true, sourceEventId: "ws-turn-active-3" }),
+    );
+    await composerStop();
 
     // Typing a draft switches the single slot from Stop to Send (no second button).
     fireEvent.change(input, { target: { value: "pasted next input" } });
@@ -3042,7 +3092,7 @@ describe("conversation", () => {
       );
 
       const input = screen.getByPlaceholderText(
-        "Prompt session — injects a turn into integrator's session… · / for commands",
+        "Message integrator… · / for commands",
       );
       emitEvent(
         "session-stream",
@@ -3081,7 +3131,7 @@ describe("conversation", () => {
 
       const firstClientId = first.clientMessageId as string;
       fireEvent.change(input, { target: { value: "newer unrelated text" } });
-      fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      fireEvent.change(screen.getByLabelText("Choose attachment"), {
         target: {
           files: [new File(["new image"], "newer.png", { type: "image/png" })],
         },
@@ -3495,7 +3545,7 @@ describe("conversation", () => {
     expect(initialChatId).toBe(restored?.chatId);
     fireEvent.change(
       screen.getByPlaceholderText(
-        "Prompt session — injects a turn into integrator's session… · / for commands",
+        "Message integrator… · / for commands",
       ),
       { target: { value: "gateway-a draft" } },
     );
@@ -3528,7 +3578,7 @@ describe("conversation", () => {
     expect(
       (
         screen.getByPlaceholderText(
-          "Prompt session — injects a turn into integrator's session… · / for commands",
+          "Message integrator… · / for commands",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("");
@@ -3550,6 +3600,10 @@ describe("conversation", () => {
     const { ctx, bound, invoke, emitEvent } = fakeCtx({
       runtimeListenerReady: true,
       responses: { ...CONNECTED, observe_tail: { events: [], live: true }, observe_stop: { ok: true },
+        accounts_list: { providerAvailable: true, accounts: [{
+          id: "acc_work", harness: "codex", label: "work", expectedHandle: "hello@example.org",
+          status: "active", attachedIdentities: [{ agentId: "a1" }],
+        }] },
         runtime_watch: { ok: true }, runtime_unwatch: { ok: true } },
     });
     plugin.activate(ctx);
@@ -3568,11 +3622,37 @@ describe("conversation", () => {
     expect(document.getElementById(usageLimits.getAttribute("aria-describedby")!)?.textContent).toContain(
       "Account limits · opaque/provider · non-secret/account",
     );
+    expect(await screen.findByText("Set to work · hello@example.org")).toBeTruthy();
+    expect(screen.getByText("Running account not reported")).toBeTruthy();
     expect(screen.getByText("89.5%")).toBeTruthy();
     expect(screen.queryByText("120 tokens · session cumulative")).toBeNull();
+    act(() => emitEvent("runtime-snapshot", { ...base, kind: "frame", frame: {
+      t: "runtime.snapshot", subscriptionId: "telemetry", agentId: "a1", sequence: 2,
+      runtimes: [{ ...runtime, accountLoginHandle: "personal@example.org" }],
+    } }));
+    expect(await screen.findByText("Running as personal@example.org")).toBeTruthy();
+    expect(await screen.findByText("Set to work, running as personal@example.org")).toBeTruthy();
+    // A successful switch arrives on the existing watch while the popover stays open.
+    const switched = { ...structuredClone(runtime), accountLoginHandle: "hello@example.org" };
+    switched.modelReport.reportRevision++;
+    const { context, quota } = switched.modelReport.telemetry;
+    context.observation.remainingPercent.value = 65;
+    quota.observation.accountId = "acc_work";
+    quota.observation.windows[0]!.usedPercent = 30;
+    act(() => emitEvent("runtime-snapshot", { ...base, kind: "frame", frame: {
+      t: "runtime.snapshot", subscriptionId: "telemetry", agentId: "a1", sequence: 3,
+      runtimes: [switched],
+    } }));
+    expect(await screen.findByText("Running as work · hello@example.org")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Context remaining · 65% · Live" })).toBeTruthy();
+    expect(screen.getByText("70%")).toBeTruthy();
+    expect(screen.queryByText(/personal@example.org|89.5%/)).toBeNull();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "runtime_watch")).toHaveLength(1);
     act(() => emitEvent("runtime-snapshot", { ...base, kind: "disconnected" }));
     expect(screen.getByRole("button", { name: "Context remaining · Disconnected" })).toBeTruthy();
     expect(screen.queryByText("89.5%")).toBeNull();
+    expect(screen.queryByText(/hello@example.org|personal@example.org/)).toBeNull();
+    expect(screen.queryByText("Running account not reported")).toBeNull();
     view.unmount();
     // story 2 r2: the lane's shared watch lingers briefly for the next
     // consumer, then stops and unwatches.
@@ -3620,7 +3700,7 @@ describe("conversation", () => {
     expect(document.querySelector(".lens-composer-custom-chip")).toBeNull();
     fireEvent.change(
       screen.getByPlaceholderText(
-        "Prompt session — injects a turn into integrator's session… · / for commands",
+        "Message integrator… · / for commands",
       ),
       { target: { value: "carry on" } },
     );
@@ -3736,9 +3816,21 @@ describe("conversation", () => {
         expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
           0,
         );
+        showWaiting();
         if (timer) {
+          // Confirmed-failed rows with a Retry action stay visible past the
+          // auto-dismiss window so the operator can retry, and still never
+          // expose the withheld canonical unsent input until explicitly dismissed.
           await act(async () => vi.advanceTimersByTimeAsync(5_000));
           await act(async () => vi.advanceTimersByTimeAsync(180));
+          expect(screen.getByTestId("durable-command-queue")).toBeTruthy();
+          expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+          expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
+            0,
+          );
+          await act(async () => fireEvent.click(
+            screen.getByRole("button", { name: "Dismiss queue message" }),
+          ));
         } else
           await act(async () => fireEvent.click(
             screen.getByRole("button", { name: "Dismiss queue message" }),
@@ -3877,7 +3969,7 @@ describe("conversation", () => {
       />,
     );
     const input = await screen.findByPlaceholderText(
-      "Prompt session — injects a turn into integrator's session… · / for commands",
+      "Message integrator… · / for commands",
     );
     if (activity === "busy") {
       await act(async () => emitEvent("session-stream", exactIntegratorStreamMutation({
@@ -4066,7 +4158,7 @@ describe("conversation", () => {
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(<Conversation params={{ mode: "session", target: "integrator", view: "chat" }} updateParams={() => {}} active />);
-    const input = await screen.findByPlaceholderText(/Prompt session.*integrator/u);
+    const input = await screen.findByPlaceholderText(/Message integrator/u);
     fireEvent.change(input, { target: { value: "original message" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     const retry = await screen.findByRole("button", { name: "Retry" });
@@ -4097,7 +4189,7 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(<Conversation params={{ mode: "session", target: "integrator", view: "chat" }}
       updateParams={() => {}} active />);
-    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
+    await screen.findByPlaceholderText(/Message integrator/u);
 
     const clientMessageId = "native-queue-client";
     emitEvent("session-stream", exactIntegratorStreamMutation({
@@ -4168,7 +4260,7 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(<Conversation params={{ mode: "session", target: "integrator", view: "chat" }}
       updateParams={() => {}} active />);
-    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
+    await screen.findByPlaceholderText(/Message integrator/u);
 
     const commands = ["first native message", "second native message"].map((text, index) => ({
       commandId: `native-send-now-command-${index}`,
@@ -4194,6 +4286,7 @@ describe("conversation", () => {
     expect(await screen.findAllByLabelText("Queue state: Queued")).toHaveLength(2);
     expect(screen.getAllByLabelText(/^Waiting \d+s$/u)).toHaveLength(2);
 
+    showWaiting();
     fireEvent.click(screen.getByRole("button", { name: "Send queued now" }));
     await screen.findByRole("button", { name: "Sending…" });
     const calls = invoke.mock.calls.filter(([verb]) => verb === "send_now");
@@ -4242,7 +4335,7 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(<Conversation params={{ mode: "session", target: "integrator", view: "chat" }}
       updateParams={() => {}} active />);
-    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
+    await screen.findByPlaceholderText(/Message integrator/u);
     emitEvent("session-stream", exactIntegratorStreamMutation({
       op: "queue_snapshot",
       sourceGeneration: "fixture-source",
@@ -4262,6 +4355,8 @@ describe("conversation", () => {
         sequence: 4,
       }],
     }));
+    await screen.findByLabelText("Queue state: Queued");
+    showWaiting();
     const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Send queued now" });
     if (!daemonAvailable) {
       expect(button.disabled).toBe(true);
@@ -4518,9 +4613,6 @@ describe("conversation", () => {
   it("keeps native steering acknowledgement reconciling without submit-time activity polling", async () => {
     const chatPlane = createChatPlaneContract();
     const builds = vi.spyOn(chatPlane, "buildConversation");
-    let steerClientId = "";
-    let resolveRecovery!: (value: unknown) => void;
-    const recovery = new Promise((resolve) => { resolveRecovery = resolve; });
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       chatPlane,
       responses: {
@@ -4541,13 +4633,7 @@ describe("conversation", () => {
             commands: [],
           },
         },
-        steer: (args: unknown) => {
-          steerClientId = (args as { clientMessageId: string }).clientMessageId;
-          return { accepted: true, delivery: "native_steer", turnId: "turn_1", sessionId: "s_475" };
-        },
-        submission_recovery: () => steerClientId ? recovery : {
-          sessionId: "s_475", sourceGeneration: "fixture-source", entries: [],
-        },
+        steer: { accepted: true, delivery: "native_steer", turnId: "turn_1", sessionId: "s_475" },
       },
       identity: { name: "Principal One" },
     });
@@ -4628,29 +4714,19 @@ describe("conversation", () => {
     );
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
-    await act(async () => resolveRecovery({
-      sessionId: "s_475",
-      sourceGeneration: "fixture-source",
-      entries: [{
-        clientMessageId,
-        operation: "steer",
-        status: "accepted",
-        text: "look here next",
-        lookupSequence: 4,
-        lookupRevision: 4,
-        command: {
-          commandId: "cmd-steer-1", clientMessageId, sessionId: "s_475",
-          state: "completed", mode: "redirect", text: "look here next", createdAt: 1,
-          sequence: 4, revision: 4, correlationOwned: true,
-        },
-      }],
-    }));
+    // Nexus's own event settles it. Nobody asks.
+    emitEvent("session-stream", exactIntegratorStreamMutation({ op: "queue_transition", sourceGeneration: "fixture-source", queueSequence: 4, command: {
+      commandId: "cmd-steer-1", clientMessageId, sessionId: "s_475",
+      state: "completed", mode: "redirect", text: "look here next", createdAt: 1,
+      sequence: 4, revision: 4, correlationOwned: true,
+    } }));
     await waitFor(() =>
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "look here next",
       ),
     );
     expect(invoke.mock.calls.filter(([verb]) => verb === "steer")).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "submission_recovery")).toEqual([]);
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt" || verb === "interrupt")).toEqual([]);
     expect(invoke.mock.calls.filter(([verb]) => verb === "observe_tail")).toHaveLength(observeCallsBefore);
     expect(invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot")).toHaveLength(queueReadsBefore);
@@ -4680,10 +4756,9 @@ describe("conversation", () => {
         },
         steer: proved
           ? (args: unknown) => ({
-              disposition: "rejected_before_submission",
+              disposition: "refused_no_turn",
               clientMessageId: (args as { clientMessageId: string }).clientMessageId,
               sessionId: "s_475",
-              error: "nexus.steer: no active turn to steer",
             })
           : new Error("nexus.steer: no active turn to steer"),
         queue_snapshot: {
@@ -4774,7 +4849,7 @@ describe("conversation", () => {
     ]);
     expect(
       (promptCall?.[1] as { clientMessageId: string }).clientMessageId,
-    ).not.toBe((steerCall?.[1] as { clientMessageId: string }).clientMessageId);
+    ).toBe(`${(steerCall?.[1] as { clientMessageId: string }).clientMessageId}:prompt`);
   });
 
   it("does not let a queue-only busy bit turn an idle composer into Steer", async () => {
@@ -5055,7 +5130,7 @@ describe("session inspect claims (thread lane)", () => {
         active
       />,
     );
-    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
+    await screen.findByPlaceholderText(/Message integrator/u);
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,
@@ -5086,22 +5161,22 @@ describe("session inspect claims (thread lane)", () => {
           members: [
             ...CONNECTED.members.members,
             {
-              name: "BuildboxCodex@buildbox-1",
+              name: "RemoteAgent@builder-1",
               agentId: "a_codex",
               sessionId: "s_codex",
               agent: "codex",
               kind: "trusted.agent",
               presence: "online",
               remote: true,
-              node: "buildbox-1",
-              remoteName: "BuildboxCodex",
+              node: "builder-1",
+              remoteName: "RemoteAgent",
             },
           ],
         },
         links_list: {
           links: [
             {
-              node: "buildbox-1",
+              node: "builder-1",
               status: "connected",
               mode: "owner",
             },
@@ -5117,17 +5192,17 @@ describe("session inspect claims (thread lane)", () => {
       <Conversation
         params={{
           mode: "session",
-          target: "BuildboxCodex@buildbox-1",
+          target: "RemoteAgent@builder-1",
           agentId: "a_codex",
           sessionId: "s_codex",
-          node: "buildbox-1",
+          node: "builder-1",
           gatewayUrl: "http://g",
         }}
         updateParams={() => {}}
         active
       />,
     );
-    await screen.findByPlaceholderText(/Prompt session.*BuildboxCodex@buildbox-1/u);
+    await screen.findByPlaceholderText(/Message RemoteAgent@builder-1/u);
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,
@@ -5137,10 +5212,10 @@ describe("session inspect claims (thread lane)", () => {
           mainSurfaceId: "main-codex",
           mainSurfaceParams: {
             mode: "session",
-            target: "BuildboxCodex@buildbox-1",
+            target: "RemoteAgent@builder-1",
             agentId: "a_codex",
             sessionId: "s_codex",
-            node: "buildbox-1",
+            node: "builder-1",
             gatewayUrl: "http://g",
           },
         },
@@ -5154,13 +5229,13 @@ describe("session inspect claims (thread lane)", () => {
     ).toHaveBeenCalledWith(
       "nexus-agent-brief",
       {
-        target: "BuildboxCodex@buildbox-1",
+        target: "RemoteAgent@builder-1",
         gatewayUrl: "http://g",
         agentId: "a_codex",
         sessionId: "s_codex",
-        node: "buildbox-1",
+        node: "builder-1",
       },
-      { title: "BuildboxCodex@buildbox-1" },
+      { title: "RemoteAgent@builder-1" },
     );
   });
 
@@ -5171,7 +5246,7 @@ describe("session inspect claims (thread lane)", () => {
       <Conversation params={{ mode: "thread", target: "core-leads" }} updateParams={() => {}} active={false} />
       <Conversation params={{ mode: "session", target: "integrator" }} updateParams={() => {}} active />
     </>);
-    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
+    await screen.findByPlaceholderText(/Message integrator/u);
     // The kernel stamps the MAIN pane's identity (AppHeader); the focused side
     // chat (integrator) must not answer for it.
     const event = new CustomEvent("lens:session-inspect", {
@@ -5194,7 +5269,7 @@ describe("session inspect claims (thread lane)", () => {
     const { ctx, bound } = activateWithThread();
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(<Conversation params={{ mode: "session", target: "integrator" }} updateParams={() => {}} active />);
-    await screen.findByPlaceholderText(/Prompt session.*integrator/u);
+    await screen.findByPlaceholderText(/Message integrator/u);
     const event = new CustomEvent("lens:session-inspect", {
       cancelable: true,
       detail: { mainContributionId: "nexus-conversation" },

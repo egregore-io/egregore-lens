@@ -69,6 +69,9 @@ from lens.schemas import (
     ActionDecisionOption,
     ActionDecisionOptionInput,
     ActionDecisionReopenArgs,
+    ActionDecisionGetArgs,
+    ActionDecisionsGetArgs,
+    ActionDecisionsGetResult,
     ActionDecisionsListArgs,
     ActionDecisionsListResult,
     ActionDecisionWithdrawArgs,
@@ -345,8 +348,10 @@ def _change_event(change: str, decision: ActionDecision) -> dict[str, Any]:
         "kind": "decision",
         "change": change,
         "decisionId": decision.id,
+        "ref": decision.ref,
         "projectId": decision.project_id,
         "revision": decision.revision,
+        "decision": decision.model_dump(mode="json"),
     }
 
 
@@ -433,7 +438,7 @@ def _transition(
                 from lens.domains.projects.action_dedupe_sweep import execute_dedupe_decision_in_tx
                 freeze_outcome(conn, updated, live_snapshot=live_snapshot)
                 words = f"({change.option_key}) {change.option_label}" if change.option_key else change.text or ""
-                append_system_outcome(conn, decision_id, updated.ref, words + (f". Note: {change.note}" if change.note else ""))
+                append_system_outcome(conn, updated, words + (f". Note: {change.note}" if change.note else ""), event_id, now)
                 execute_dedupe_decision_in_tx(conn, updated)
             # Decided or withdrawn closes the decision's open discussions in this write.
             closed = lifecycle.Closed()
@@ -456,6 +461,85 @@ def _refuse_transition(verb: str, decision: ActionDecision) -> None:
 # ---------------------------------------------------------------------------
 # Command implementations
 # ---------------------------------------------------------------------------
+
+async def action_decision_get_impl(
+    body: ActionDecisionGetArgs,
+    app_handle: "AppHandle",
+) -> ActionDecision:
+    """Read a decision and its current answer by immutable ID."""
+    decision_id = _decision_id(body.id)
+    with _read_connection() as conn:
+        row = _read_row(conn, decision_id)
+        if row is None:
+            raise RuntimeError(f"action decision not found: {decision_id}")
+        return _decision_from_row(row)
+
+
+_BATCH_DECISION_LIMIT = 200
+
+
+async def action_decisions_get_impl(
+    body: ActionDecisionsGetArgs,
+    app_handle: "AppHandle",
+) -> ActionDecisionsGetResult:
+    """Read multiple decisions by ID and/or ``D-<n>`` ref in one snapshot."""
+    raw_ids = [s.strip() for s in (body.ids or []) if isinstance(s, str) and s.strip()]
+    raw_refs = [s.strip().upper() for s in (body.refs or []) if isinstance(s, str) and s.strip()]
+    if len(raw_ids) + len(raw_refs) > _BATCH_DECISION_LIMIT:
+        raise ValueError(
+            f"too many decisions requested ({len(raw_ids) + len(raw_refs)} > {_BATCH_DECISION_LIMIT})"
+        )
+    ref_nums: list[int] = []
+    for ref in raw_refs:
+        if ref.startswith("D-") and ref[2:].isdigit():
+            num = int(ref[2:])
+            if num > 0:
+                ref_nums.append(num)
+    if not raw_ids and not ref_nums:
+        return ActionDecisionsGetResult(decisions=[])
+
+    found_by_id: dict[str, ActionDecision] = {}
+    found_by_ref: dict[str, ActionDecision] = {}
+    with _read_connection() as conn:
+        conn.execute("BEGIN")
+        try:
+            if raw_ids:
+                unique_ids = list(dict.fromkeys(raw_ids))
+                placeholders = ",".join("?" for _ in unique_ids)
+                for row in conn.execute(
+                    f"{_SELECT_DECISIONS} WHERE d.id IN ({placeholders})",
+                    unique_ids,
+                ).fetchall():
+                    dec = _decision_from_row(row)
+                    found_by_id[dec.id] = dec
+                    found_by_ref[dec.ref.upper()] = dec
+            if ref_nums:
+                unique_nums = list(dict.fromkeys(ref_nums))
+                placeholders = ",".join("?" for _ in unique_nums)
+                for row in conn.execute(
+                    f"{_SELECT_DECISIONS} WHERE d.ref_number IN ({placeholders})",
+                    unique_nums,
+                ).fetchall():
+                    dec = _decision_from_row(row)
+                    found_by_id[dec.id] = dec
+                    found_by_ref[dec.ref.upper()] = dec
+        finally:
+            conn.rollback()
+
+    ordered: list[ActionDecision] = []
+    seen: set[str] = set()
+    for did in raw_ids:
+        dec = found_by_id.get(did)
+        if dec is not None and dec.id not in seen:
+            seen.add(dec.id)
+            ordered.append(dec)
+    for ref in raw_refs:
+        dec = found_by_ref.get(ref)
+        if dec is not None and dec.id not in seen:
+            seen.add(dec.id)
+            ordered.append(dec)
+    return ActionDecisionsGetResult(decisions=ordered)
+
 
 async def action_decisions_list_impl(
     body: ActionDecisionsListArgs,

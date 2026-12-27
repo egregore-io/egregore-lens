@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib import error as urllib_error
 
 from lens import electron_bridge
-from lens.domains.board.attribution import ensure_board_schema, evaluate_r1_branch_naming_conn
+from lens.domains.board.attribution import ensure_board_schema, evaluate_branch_naming_conn
 from lens.domains.logs.service import LogsService
 from lens.schemas.logs import (
     LogAppendInteractionsArgs,
@@ -292,23 +292,23 @@ def test_branch_naming_routes_to_log_bridge_and_deduplicates_inbox_dms(tmp_path:
         return kwargs
 
     with patch("lens.trace_context.emit_lens_nexus_event", side_effect=fake_emit):
-        first = evaluate_r1_branch_naming_conn(
+        first = evaluate_branch_naming_conn(
             conn,
             branch="int/lens-batch-v11-researcher",
             session_id="s_1",
             ticket_id="item_1",
-            ticket_ref="T-586",
+            ticket_ref="T-86",
             agent_id="researcher",
             agent_name="researcher",
             now_ms=1_000_000,
         )
         # Advance past reminder rate-limit window (e.g. +24h) for the same non-conforming branch.
-        second = evaluate_r1_branch_naming_conn(
+        second = evaluate_branch_naming_conn(
             conn,
             branch="int/lens-batch-v11-researcher",
             session_id="s_1",
             ticket_id="item_1",
-            ticket_ref="T-586",
+            ticket_ref="T-86",
             agent_id="researcher",
             agent_name="researcher",
             now_ms=1_000_000 + 86_400_000,

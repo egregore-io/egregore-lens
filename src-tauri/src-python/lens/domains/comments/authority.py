@@ -15,6 +15,7 @@ never honoured or transferred in the new location.
 """
 from __future__ import annotations
 
+import getpass
 import hashlib
 import os
 import stat
@@ -47,10 +48,18 @@ def profile_binding_for_home(home: Path) -> str:
         st = os.lstat(real)
     except OSError as exc:
         raise ProfileBindingUnavailable("the data home does not exist") from exc
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
-        raise ProfileBindingUnavailable("the data home is not a directory owned by this user")
+    if hasattr(os, "geteuid"):
+        uid = os.geteuid()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+            raise ProfileBindingUnavailable("the data home is not a directory owned by this user")
+        owner_tag = str(uid).encode()
+    else:
+        if not stat.S_ISDIR(st.st_mode):
+            raise ProfileBindingUnavailable("the data home is not a directory")
+        username = os.environ.get("USERNAME") or getpass.getuser()
+        owner_tag = (os.environ.get("USERDOMAIN", "") + "\\" + username).lower().encode("utf-8")
     digest = hashlib.sha256(
-        b"lens.profile-binding.v1\0" + os.fsencode(real) + b"\0" + str(os.geteuid()).encode()
+        b"lens.profile-binding.v1\0" + os.fsencode(real) + b"\0" + owner_tag
     ).hexdigest()
     return f"pb1:{digest}"
 
@@ -124,6 +133,8 @@ def check_authority(conn: Any, authority: object) -> None:
         raise RuntimeError("admission needs a host-constructed authority")
     if authority.kind not in SUPPORTED_AUTHORITY_KINDS:
         raise RuntimeError("unsupported authority kind")
+    if not hasattr(os, "geteuid"):
+        raise RuntimeError("Local comment admission requires a verified Unix user.")
     if authority.account_uid != os.geteuid():
         raise RuntimeError("the authority account does not match this process")
     if authority.store_identity_id != read_store_identity(conn):
@@ -138,7 +149,7 @@ def peer_problem(peer: object) -> str | None:
     """Pre-transaction peer checks (uid and profile binding)."""
     if not isinstance(peer, ReplyPeer) or peer.transport != "unix_socket":
         return "peer"
-    if peer.uid != os.geteuid():
+    if not hasattr(os, "geteuid") or peer.uid != os.geteuid():
         return "peer"
     try:
         if peer.profile_binding != profile_binding():

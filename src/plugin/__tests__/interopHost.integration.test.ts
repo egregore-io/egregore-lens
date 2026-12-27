@@ -12,7 +12,14 @@ import type { InteropJson, PluginInteropHandler } from "../interopTypes";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const fixture = fileURLToPath(new URL("./fixtures/interop_host.py", import.meta.url));
 const python = process.env.LENS_INTEROP_TEST_PYTHON
-  ?? [resolve(root, ".venv/bin/python"), resolve(root, "../egregore-lens/.venv/bin/python")].find(existsSync)
+  ?? process.env.LENS_TEST_PYTHON
+  ?? [
+    process.env.VIRTUAL_ENV ? resolve(process.env.VIRTUAL_ENV, "bin/python") : "",
+    resolve(root, ".venv/bin/python"),
+    resolve(root, "src-tauri/src-python/.venv/bin/python"),
+    resolve(root, "../egregore-lens/.venv/bin/python"),
+    resolve(root, "../egregore-lens/src-tauri/src-python/.venv/bin/python"),
+  ].filter(Boolean).find(existsSync)
   ?? "python3";
 
 function deferred<T>() {

@@ -1,5 +1,6 @@
 """a plain mock-up folder opens in the Mock-ups design, derived at read time, never written."""
 
+import json
 import os
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def test_versions_and_an_edit_derive_from_filenames(versions):
     m = read["manifest"]
     assert read["derived"] is True and read["root"] == str(versions)
     # Pages in filename order: board before peek; letters follow.
-    assert [(d["letter"], d["name"]) for d in m["directions"]] == [("A", "board"), ("B", "Shared peeks")]
+    assert [(d["letter"], d["name"]) for d in m["directions"]] == [("A", "Board"), ("B", "Shared peeks")]
     assert m["order"] == ["board-v1", "peek", "peek-v2", "peek-v2-edit-1", "peek-v3"]
     revs = _revs(read)
     # an edit sits under the version it came from ("edit 1", B2e1); revision 3 keeps its number.
@@ -52,9 +53,9 @@ def test_versions_and_an_edit_derive_from_filenames(versions):
     # Lineage only from suffixes: revision 2 after the plain page, the edit from revision 2, revision 3 after revision 2 (not the edit).
     assert {r: revs[r]["parent"] for r in m["order"]} == {
         "board-v1": None, "peek": None, "peek-v2": "peek", "peek-v2-edit-1": "peek-v2", "peek-v3": "peek-v2"}
-    # Labels: the page's <title>, else the filename.
+    # Titles: the page's <title>, else its version.
     assert revs["peek-v3"]["title"] == "Shared peeks · Quiet rail"
-    assert revs["peek-v2"]["title"] == "peek-v2"
+    assert revs["peek-v2"]["title"] == "v2"
     # Each board is the folder's own file (review and approval keys are the file path), at both sizes.
     assert {b["entry"] for b in revs["peek-v2"]["boards"]} == {"peek-v2.html"}
     assert {b["viewport"] for b in revs["peek-v2"]["boards"]} == {"desktop", "phone"}
@@ -184,3 +185,85 @@ def test_a_saved_edit_reads_its_change_set_and_sits_under_its_version(tmp_path):
     runs.validate(m, root, folder=True)
     # Reading writes nothing.
     assert _snapshot(root) == before
+
+
+def _listed(root: Path, value) -> None:
+    (root / "versions.json").write_text(value if isinstance(value, str) else json.dumps(value), "utf-8")
+
+
+@pytest.fixture
+def openings(tmp_path):
+    root = tmp_path / "opening-mockups"
+    root.mkdir()
+    for name in ("opening-lines", "opening-lines-v2", "opening-camera", "opening-camera-v2", "opening-camera-light"):
+        _page(root / f"{name}.html", "Start without a terminal")
+    return root
+
+
+def _read(root: Path):
+    m = folder.derive(root)["manifest"]
+    return {d["name"] for d in m["directions"]}, {r["id"]: r for r in m["revisions"]}
+
+
+def test_directions_that_share_a_title_are_named_by_their_files(openings):
+    names, revs = _read(openings)
+    assert names == {"Opening camera", "Opening camera light", "Opening lines"}
+    assert (revs["opening-lines"]["title"], revs["opening-lines-v2"]["title"]) == ("v1", "v2")
+    assert revs["opening-camera-light"]["title"] == "Opening camera light"
+
+
+def test_the_folders_list_says_names_changes_and_origins(openings):
+    before = folder.derive(openings)["manifest"]["generation"]
+    _listed(openings, {
+        "directions": {"opening-camera": "Camera"},
+        "versions": {
+            "opening-camera.html": {"says": "A snap <b>like</b> a camera.", "from": "opening-lines-v2.html"},
+            "opening-camera-light.html": {"from": "opening-camera-v2.html"},
+        },
+    })
+    names, revs = _read(openings)
+    assert names == {"Camera", "Opening camera light", "Opening lines"}
+    assert revs["opening-camera"]["title"] == "A snap like a camera."
+    assert revs["opening-camera"]["parent"] == "opening-lines-v2"
+    assert revs["opening-camera-v2"]["parent"] == "opening-camera"
+    assert revs["opening-camera-light"]["parent"] == "opening-camera-v2"
+    assert folder.derive(openings)["manifest"]["generation"] != before
+
+
+def test_letters_follow_what_grew_from_what(openings):
+    _page(openings / "a-later-idea.html", "Start without a terminal")
+    _listed(openings, {"versions": {
+        "a-later-idea.html": {"from": "opening-camera-v2.html"},
+        "opening-camera.html": {"from": "opening-lines-v2.html"},
+    }})
+    m = folder.derive(openings)["manifest"]
+    assert [(d["letter"], d["name"]) for d in m["directions"]] == [
+        ("A", "Opening camera light"), ("B", "Opening lines"), ("C", "Opening camera"), ("D", "A later idea"),
+    ]
+
+
+def test_an_origin_that_is_missing_or_a_loop_is_left_out(openings):
+    _listed(openings, {"versions": {
+        "opening-lines.html": {"from": "opening-camera-v2.html"},
+        "opening-camera.html": {"from": "opening-lines-v2.html"},
+        "opening-camera-light.html": {"from": "../elsewhere.html", "says": 7},
+        "gone.html": {"from": "opening-lines.html"},
+    }})
+    _, revs = _read(openings)
+    assert revs["opening-lines"]["parent"] == "opening-camera-v2"
+    assert revs["opening-camera"]["parent"] is None
+    assert revs["opening-camera-light"]["parent"] is None
+
+
+@pytest.mark.parametrize("value", ["{", "[]", '{"directions": 3, "versions": ["x"]}', '{"versions": {"opening-lines.html": "x"}}', "[" * 100_000])
+def test_a_list_that_cannot_be_read_changes_nothing(openings, value):
+    plain = _read(openings)
+    _listed(openings, value)
+    assert _read(openings) == plain
+
+
+def test_a_linked_list_is_not_followed(openings, tmp_path):
+    outside = tmp_path / "other.json"
+    outside.write_text(json.dumps({"directions": {"opening-camera": "Elsewhere"}}), "utf-8")
+    (openings / "versions.json").symlink_to(outside)
+    assert "Elsewhere" not in _read(openings)[0]

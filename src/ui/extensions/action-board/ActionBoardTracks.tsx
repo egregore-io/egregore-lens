@@ -12,6 +12,7 @@ import type { ActionBoardTracks } from "./actionBoardStore";
 import { itemKind } from "./actionBoardColumns";
 import { Pill } from "./ActionBoardShared";
 import { keepActiveTabInView, markEdges } from "./actionBoardTrackStrip";
+import { wordOf, type BoardWord } from "@/lib/boardWord";
 
 type TracksApi = Pick<ActionBoardTracks, "create" | "update" | "reorder" | "remove" | "status">;
 
@@ -27,8 +28,8 @@ function ownsEditor(current: EditorVisit | null, submitted: EditorVisit): boolea
   return current !== null && current.visit === submitted.visit && current.lastSubmit === submitted.lastSubmit;
 }
 
-function taskCount(count: number): string {
-  return count === 1 ? "1 task" : `${count} tasks`;
+function taskCount(count: number, word: BoardWord): string {
+  return count === 1 ? `1 ${word}` : `${count} ${word}s`;
 }
 
 function progressText(items: readonly ActionItem[], trackId: string) {
@@ -63,6 +64,7 @@ export function ActionBoardTrackBar({
   onNotice: (text: string | null) => void;
   onError: (text: string | null) => void;
 }) {
+  const word = wordOf(projectId);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   // Counts edits to the name; a write settles the form only if none came after it.
@@ -128,7 +130,7 @@ export function ActionBoardTrackBar({
         activeId={activeTab}
         onSelect={(id) => onSelectTab(id)}
         items={[
-          allTasksFirst ? { id: "all", label: "All tasks" } : { id: "overview", label: "Overview" },
+          allTasksFirst ? { id: "all", label: `All ${word}s` } : { id: "overview", label: "Overview" },
           ...visible.map((track) => ({
             id: track.id,
             label: <span className="lens-board-track-label">{track.state === "archived" ? `${track.name} (archived)` : track.name}</span>,
@@ -136,7 +138,7 @@ export function ActionBoardTrackBar({
             title: track.ref ? `${track.ref}: ${track.name}` : track.name,
           })),
           { id: "none", label: "No track" },
-          allTasksFirst ? { id: "overview", label: "Overview" } : { id: "all", label: "All tasks" },
+          allTasksFirst ? { id: "overview", label: "Overview" } : { id: "all", label: `All ${word}s` },
         ]}
         trailingAction={
           adding ? null : (
@@ -216,6 +218,7 @@ export function ActionBoardTrackOverview({
   onNotice: (text: string | null) => void;
   onError: (text: string | null) => void;
 }) {
+  const word = wordOf(projectId);
   const [deleting, setDeleting] = useState<ActionTrack | null>(null);
   const active = tracks.filter((track) => track.state === "active");
   const archived = tracks.filter((track) => track.state === "archived");
@@ -317,9 +320,9 @@ export function ActionBoardTrackOverview({
       {active.length ? (
         <ol className="lens-board-track-list">{active.map(row)}</ol>
       ) : (
-        <p className="lens-board-track-note">No tracks yet. Add one to group this project's tasks.</p>
+        <p className="lens-board-track-note">No tracks yet. Add one to group this project's {word}s.</p>
       )}
-      <p className="lens-board-track-note">No track: {taskCount(loose)}</p>
+      <p className="lens-board-track-note">No track: {taskCount(loose, word)}</p>
       {archived.length ? (
         <Disclosure label="Archived tracks" meta={archived.length} defaultOpen={false}>
           <ol className="lens-board-track-list">{archived.map(row)}</ol>
@@ -557,6 +560,7 @@ function DeleteTrackDialog({
   onDeleted: (text: string) => void;
   onError: (text: string | null) => void;
 }) {
+  const word = wordOf(track?.project_id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const count = track ? items.filter((item) => item.trackId === track.id).length : 0;
@@ -564,7 +568,7 @@ function DeleteTrackDialog({
     <ConfirmDialog
       open={track !== null}
       title={`Delete track ${track?.name ?? ""}?`}
-      description={`Its ${taskCount(count)} stay in ${projectName || "the project"} without a track. The track itself cannot be restored.`}
+      description={`Its ${taskCount(count, word)} stay in ${projectName || "the project"} without a track. The track itself cannot be restored.`}
       confirmLabel="Delete track"
       destructive
       busy={busy}
@@ -583,7 +587,7 @@ function DeleteTrackDialog({
             setBusy(false);
             onClose();
             onDeleted(
-              `Track ${track.name} deleted. ${taskCount(result.cleared_task_count)} no longer ${
+              `Track ${track.name} deleted. ${taskCount(result.cleared_task_count, word)} no longer ${
                 result.cleared_task_count === 1 ? "has" : "have"
               } a track.`,
             );

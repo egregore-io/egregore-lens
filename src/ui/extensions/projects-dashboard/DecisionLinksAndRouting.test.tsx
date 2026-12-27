@@ -11,7 +11,7 @@ vi.mock("@/stores/workbench/navigation/NavigationProvider", async (importOrigina
 import { DecisionAnswerCard } from "./DecisionAnswerCard";
 import type { AdmittedDecision, DecisionNotice } from "./projectDecisions";
 
-const PROJECT_ID = "58838ccc278b435c9cb1a7142f505dad";
+const PROJECT_ID = "00000000000000000000000000000001";
 
 function makeDecision(overrides: Partial<AdmittedDecision> = {}): AdmittedDecision {
   return {
@@ -19,8 +19,8 @@ function makeDecision(overrides: Partial<AdmittedDecision> = {}): AdmittedDecisi
     ref: "D-81",
     projectId: PROJECT_ID,
     title: "How long should Lens wait before flipping to failed?",
-    context: "Review questions in plans/t1422-tiered-delivery-confirmation.md",
-    recommendation: "Use 30s per lens://project/58838ccc278b435c9cb1a7142f505dad/docs/delivery-spec",
+    context: "Review questions in plans/tiered-delivery-confirmation.md",
+    recommendation: "Use 30s per lens://project/00000000000000000000000000000001/docs/delivery-spec",
     options: [{ key: "a", label: "30 seconds", description: "", recommended: true }],
     askedBy: { type: "agent", id: "scout", label: "scout" },
     asker: { kind: "agent", id: "scout" },
@@ -42,17 +42,17 @@ describe("Decision card links and non-silent outcome notice", () => {
     render(
       <DecisionAnswerCard
         decision={decision}
-        baseId="t1438"
+        baseId="decision-sample"
         answer={vi.fn(async () => ({ ok: true as const }))}
         sender={null}
       />,
     );
 
     const planLink = document.querySelector<HTMLAnchorElement>(
-      `a[data-lens-project-page-link="lens://project/${PROJECT_ID}/plans/t1422-tiered-delivery-confirmation"]`,
+      `a[data-lens-project-page-link="lens://project/${PROJECT_ID}/plans/tiered-delivery-confirmation"]`,
     );
     expect(planLink).not.toBeNull();
-    expect(planLink!.textContent).toContain("plans/t1422-tiered-delivery-confirmation.md");
+    expect(planLink!.textContent).toContain("plans/tiered-delivery-confirmation.md");
 
     fireEvent.click(planLink!);
     expect(navMock.to).toHaveBeenCalledTimes(1);
@@ -62,7 +62,7 @@ describe("Decision card links and non-silent outcome notice", () => {
       subView: {
         tab: "nerve-center",
         section: "plans",
-        page: "plans:t1422-tiered-delivery-confirmation",
+        page: "plans:tiered-delivery-confirmation",
       },
     });
 
@@ -85,21 +85,21 @@ describe("Decision card links and non-silent outcome notice", () => {
 
   it("linkifies Markdown lens:// links and backticked project paths in decision text", () => {
     const decision = makeDecision({
-      context: "See [Tiered Delivery](lens://project/58838ccc278b435c9cb1a7142f505dad/plans/t1422-plan) and `reports/audit.md`.",
+      context: "See [Tiered Delivery](lens://project/00000000000000000000000000000001/plans/tiered-delivery-plan) and `reports/audit.md`.",
       recommendation: "",
     });
 
     render(
       <DecisionAnswerCard
         decision={decision}
-        baseId="t1438-md"
+        baseId="decision-md"
         answer={vi.fn(async () => ({ ok: true as const }))}
         sender={null}
       />,
     );
 
     const mdLink = document.querySelector<HTMLAnchorElement>(
-      `a[data-lens-project-page-link="lens://project/${PROJECT_ID}/plans/t1422-plan"]`,
+      `a[data-lens-project-page-link="lens://project/${PROJECT_ID}/plans/tiered-delivery-plan"]`,
     );
     expect(mdLink).not.toBeNull();
     expect(mdLink!.textContent).toContain("Tiered Delivery");
@@ -122,7 +122,7 @@ describe("Decision card links and non-silent outcome notice", () => {
     render(
       <DecisionAnswerCard
         decision={decision}
-        baseId="t1438-unreachable"
+        baseId="decision-unreachable"
         answer={answer}
         onRecorded={onRecorded}
         sender={{

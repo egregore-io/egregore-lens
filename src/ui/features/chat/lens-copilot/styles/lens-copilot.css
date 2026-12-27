@@ -35,6 +35,11 @@
   margin-inline: auto;
 }
 
+/* A chat opened by its first message starts at the top: the answer goes in below. */
+[data-opening-exchange] .lens-copilot__column {
+  margin-block-start: var(--lens-space-6);
+}
+
 .lens-copilot__turn {
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -47,15 +52,9 @@
 
 /* Hold unmeasured virtualized rows invisible until their real height is
    measured so tall adjacent turns never paint clumped at estimate offsets. */
-.lens-copilot__virtual-row {
-  opacity: 1;
-  transition: opacity var(--lens-duration-fast, 120ms) var(--lens-easing-standard, cubic-bezier(0.2, 0, 0, 1));
-}
-
 .lens-copilot__virtual-row[data-virtual-unmeasured="true"] {
   opacity: 0;
   pointer-events: none;
-  transition: none;
 }
 
 /* Gentle entrance for newly arriving live turns (coordinated with phone motion spec). */
@@ -64,8 +63,8 @@
 }
 
 /* Soft opacity-only reveal when settled rows replace a loading skeleton (zero layout shift). */
-.lens-copilot[data-transcript-reveal="true"] .lens-copilot__column {
-  animation: lens-transcript-reveal 150ms cubic-bezier(0.2, 0, 0, 1) both;
+.lens-copilot[data-transcript-reveal="true"] > [data-lens-copilot-messages] > .lens-copilot__column {
+  animation: lens-transcript-reveal 110ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 @keyframes lens-transcript-reveal {
@@ -89,12 +88,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lens-copilot__virtual-row {
-    transition: none;
-  }
-
   .lens-copilot__turn[data-turn-enter="true"],
-  .lens-copilot[data-transcript-reveal="true"] .lens-copilot__column {
+  .lens-copilot[data-transcript-reveal="true"] > [data-lens-copilot-messages] > .lens-copilot__column {
     animation: none;
   }
 }

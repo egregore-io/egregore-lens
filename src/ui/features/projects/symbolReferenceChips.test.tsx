@@ -34,7 +34,7 @@ vi.mock("@/ui/workbench/routing", async (importOriginal) => ({
   requestPaneActivation: explorerOpenMock.requestPaneActivation,
 }));
 
-const PROJECT_ID = "a1e99d5f62ff425297dff6ae99a220c3";
+const PROJECT_ID = "00000000000000000000000000000002";
 const SYMBOL_URI = `lens://project/${PROJECT_ID}/symbol/openFileInApp`;
 const REPO_SYMBOL_URI = `lens://project/${PROJECT_ID}/symbol/egregore-lens/openFileInApp`;
 const PATH_SYMBOL_URI = `lens://project/${PROJECT_ID}/symbol/src/ui/referenceSource.ts#openFileInApp`;

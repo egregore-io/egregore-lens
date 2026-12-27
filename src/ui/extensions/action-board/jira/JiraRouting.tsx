@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { ConfirmDialog } from "@/ui/design/patterns";
+import { InnerHead, OneOf, RowButton, RowGroup, SaveLine, SettingLine, StateWord, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import type { JiraProjectSummary, JiraStatusMappingError, JiraWorkflowStatus } from "@/runtime/types/projects";
 import { statusLabel } from "../actionBoardModel";
 import {
@@ -29,6 +30,13 @@ export function JiraRouting({ projectId, door: explicit, manageConnections = ope
   const door = resolveJiraDoor(explicit);
   const board = useJiraBoard(door);
   const link = board.links.find(row => row.projectId === projectId) ?? null;
+  const look = useSettingsLook();
+  if (look) return <>
+    <InnerHead back="Jira" onBack={() => manageConnections()} title={`${link?.projectName ?? "This project"} in Jira`} say="Where this project’s tickets go." />
+    {board.phase === "ready" ? <Routing key={`${projectId}:${link?.connectionId ?? ""}:${link?.jiraProjectKey ?? ""}`} projectId={projectId} door={door}
+      connections={board.connections} links={board.links} link={link} reload={board.reload} manageConnections={manageConnections} />
+      : board.phase === "loading" ? null : <p className="lens-rows-none" role="alert">{board.error}</p>}
+  </>;
   if (board.phase === "unavailable") return <p className="lens-jira-empty">{board.error}</p>;
   if (board.phase === "loading") return <p className="lens-jira-empty" role="status">Checking…</p>;
   if (board.phase === "error") return <div className="lens-jira-alert" data-tone="bad" role="alert">
@@ -44,6 +52,7 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
   projectId: string; door: JiraBoardDoor | undefined; connections: JiraConnectionView[]; links: JiraLinkView[];
   link: JiraLinkView | null; reload(): Promise<void>; manageConnections(connectionId?: string): void;
 }) {
+  const look = useSettingsLook();
   const [connectionId, setConnectionId] = useState(link?.connectionId ?? "");
   const [key, setKey] = useState(link?.jiraProjectKey ?? "");
   const [projects, setProjects] = useState<{ forId: string; list: JiraProjectSummary[] | null; error: string | null }>();
@@ -114,6 +123,37 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
     : connection?.tokenRejected ? null
       : projects?.forId === connectionId && projects.error ? shortJiraReason(projects.error).text
         : connection ? `Connected · ${connection.email}` : null;
+  const removal = <ConfirmDialog open={confirmRemove} destructive title="Remove routing?"
+    description={`Sync stops for ${name(projectId)}. Existing tickets and the shared Jira connection stay in place.`}
+    confirmLabel="Remove routing" busy={busy === "remove"} error={null}
+    onCancel={() => setConfirmRemove(false)} onConfirm={() => void remove()} />;
+  const undo = () => { setConnectionId(link?.connectionId ?? ""); setKey(link?.jiraProjectKey ?? ""); setError(null); };
+  if (look) {
+    const leaves = Boolean(link?.jiraProjectKey) && !connectionId;
+    return <>
+      <RowGroup>
+        <SettingLine label="Connection" rowId={ROUTING_ROWS.connection} hint={connectionId ? connection?.email : "Tickets stay in Lens."} stacked>
+          <OneOf label="Connection" value={connectionId || "none"} disabled={busy !== null}
+            options={[{ value: "none", label: "Nowhere" }, ...connections.map(c => ({ value: c.connectionId, label: siteHost(c.siteUrl) }))]}
+            onChange={id => { setConnectionId(id === "none" ? "" : id); setKey(id === link?.connectionId ? link.jiraProjectKey ?? "" : ""); setError(null); setSharedAfterSave(null); }} />
+        </SettingLine>
+        {connection?.tokenRejected && <div className="lens-row-save"><p role="status"><StateWord tone="warn">This connection needs a new token first.</StateWord></p>
+          <RowButton onClick={() => manageConnections(connection.connectionId)}>Open it</RowButton></div>}
+        {usable && <SettingLine label="Jira project" rowId={ROUTING_ROWS.project} stacked
+          hint={projects?.forId === connectionId && projects.error ? shortJiraReason(projects.error).text
+            : isSaved && link ? `Last synced ${syncedAgo(link.lastSyncAt, now)}${link.linkedCount ? `, ${link.linkedCount} linked` : ""}.` : undefined}>
+          <OneOf label="Jira project" value={key} disabled={busy !== null || !options.length} shown={list && !options.length ? "None found" : "Choose one"}
+            options={options.map(p => ({ value: p.key, label: `${p.name} (${p.key})` }))}
+            onChange={next => { setKey(next); setError(null); setSharedAfterSave(null); }} />
+        </SettingLine>}
+      </RowGroup>
+      {sharedNow.length > 0 && <p className="lens-rows-after">{key} also gets the tickets from {sharedNow.map(name).join(", ")}.</p>}
+      <SaveLine changed={dirty || leaves} saving={busy !== null} error={error} canSave={leaves || Boolean(picked && usable)}
+        onUndo={undo} onSave={() => (leaves ? setConfirmRemove(true) : void save())} />
+      {isSaved && link && !connection?.tokenRejected && <StatusMapping projectId={projectId} door={door} link={link} reload={reload} />}
+      {removal}
+    </>;
+  }
   return <div className="lens-jira-routing">
     <div className="lens-jira-top">
       <h2>Destination</h2>
@@ -158,14 +198,11 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
       {link?.jiraProjectKey && <button type="button" className="lens-jira-btn" data-variant="danger-text"
         disabled={busy !== null} onClick={() => setConfirmRemove(true)}>Remove routing</button>}
       <button type="button" className="lens-jira-btn" data-variant="quiet" disabled={!dirty || busy !== null}
-        onClick={() => { setConnectionId(link?.connectionId ?? ""); setKey(link?.jiraProjectKey ?? ""); setError(null); }}>Reset</button>
+        onClick={undo}>Reset</button>
       <button type="button" className="lens-jira-btn" data-variant="primary" disabled={!dirty || !picked || !usable || busy !== null}
         onClick={() => void save()}>{busy === "save" ? <><span className="lens-jira-spin" aria-hidden="true" />Saving…</> : "Save routing"}</button>
     </div>
-    <ConfirmDialog open={confirmRemove} destructive title="Remove routing?"
-      description={`Sync stops for ${name(projectId)}. Existing tickets and the shared Jira connection stay in place.`}
-      confirmLabel="Remove routing" busy={busy === "remove"} error={null}
-      onCancel={() => setConfirmRemove(false)} onConfirm={() => void remove()} />
+    {removal}
   </div>;
 }
 
@@ -211,6 +248,26 @@ function StatusMapping({ projectId, door, link, reload }: {
     setMessage({ tone: "good", text: "Status mapping saved." });
     void reload();
   }
+  function choose(stage: string, id: string) {
+    const next = { ...draft };
+    if (id === AUTO) delete next[stage];
+    else next[stage] = id;
+    setDraft(next);
+    setMessage(null);
+  }
+  if (useSettingsLook()) return <RowGroup title="Stages" rowId={ROUTING_ROWS.statusMapping} say="What each stage in Lens is called in Jira." aria-busy={statuses === null || undefined}>
+    {loadError && <p role="alert" data-tone="bad">{loadError}</p>}
+    {LENS_STAGES.map(stage => {
+      const label = statusLabel(stage, { egregoreProjectId: projectId });
+      return <SettingLine key={stage} label={label} hint={broken.has(stage) ? "Jira no longer has the chosen one." : undefined}>
+        <OneOf label={`${label} in Jira`} value={draft[stage] ?? "auto"} disabled={busy || statuses === null} shown={statuses ? "Missing" : ""}
+          options={[{ value: "auto", label: "Automatic" }, ...(statuses ?? []).map(s => ({ value: s.id, label: s.name }))]}
+          onChange={id => choose(stage, id === "auto" ? AUTO : id)} />
+      </SettingLine>;
+    })}
+    <SaveLine changed={dirty} saving={busy} error={message?.tone === "bad" ? message.text : null} note={message?.text}
+      onUndo={() => { setDraft(link.statusMapping); setMessage(null); }} onSave={() => void save()} />
+  </RowGroup>;
   return <>
     <div className="lens-jira-top">
       <h2 data-settings-row={ROUTING_ROWS.statusMapping}>Status mapping</h2>
@@ -229,13 +286,7 @@ function StatusMapping({ projectId, door, link, reload }: {
           <ArrowRight aria-hidden="true" />
           <select className="lens-jira-input" aria-label={`Jira status for ${label}`} value={value}
             disabled={busy || statuses === null}
-            onChange={event => {
-              const next = { ...draft };
-              if (event.target.value === AUTO) delete next[stage];
-              else next[stage] = event.target.value;
-              setDraft(next);
-              setMessage(null);
-            }}>
+            onChange={event => choose(stage, event.target.value)}>
             <option value={AUTO}>Auto</option>
             {value && !known.has(value) && <option value={value}>{statuses === null ? "Loading…" : `Missing status (${value})`}</option>}
             {(statuses ?? []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}

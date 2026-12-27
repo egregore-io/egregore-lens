@@ -166,7 +166,7 @@ async def test_peer_links_backend_commands_cover_full_api_and_501():
                     "links": [
                         {
                             "node": "laptop",
-                            "url": "http://100.64.0.2:8795",
+                            "url": "http://192.0.2.2:8795",
                             "direction": "outbound",
                             "mode": "owner",
                             "generation": 1,
@@ -253,7 +253,7 @@ async def test_peer_links_backend_commands_cover_full_api_and_501():
                     "localNode": "workstation",
                     "link": {
                         "node": "peerbox",
-                        "url": "http://100.64.0.9:8795",
+                        "url": "http://192.0.2.9:8795",
                         "direction": "outbound",
                         "mode": "owner",
                         "generation": 1,
@@ -510,7 +510,7 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
                     "owner": "Overseer",
                     "mode": "talk",
                     "fingerprint": "nxk_112233445566",
-                    "url": "http://100.64.0.1:8795",
+                    "url": "http://192.0.2.1:8795",
                     "expiresAt": 9999999999999,
                     "timeLeftMs": 3480000,
                     "status": "valid",

@@ -160,7 +160,7 @@ describe("usage strip account_ref-only runtime quota merge & multi-account invar
       accountRef: "acc_01CLAUDE_A",
       observedAtMs: nowMs,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       windows: [{ windowId: "five_hour", remainingPercent: 31, windowSeconds: 18_000 }],
     });
     const wrongProviderRuntime = makeObservedRuntime({

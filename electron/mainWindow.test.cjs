@@ -23,8 +23,9 @@ function host(production = false, showOpenDialog = async () => {
     resolveLoad = resolve;
     rejectLoad = reject;
   });
-  class BrowserWindow {
+  class BrowserWindow extends EventEmitter {
     constructor(options = {}) {
+      super();
       this.icon = options.icon;
       this.ctorOptions = options;
       this.backgroundColor = options.backgroundColor;
@@ -57,6 +58,7 @@ function host(production = false, showOpenDialog = async () => {
       this.loadCalls = (this.loadCalls || 0) + 1;
       return loading.then(() => this.commitDocument(pathToFileURL(file).href));
     }
+    maximize() { this.maximizedBeforeLoad = !this.loadCalls; }
     isDestroyed() {
       return this.destroyed;
     }
@@ -68,19 +70,28 @@ function host(production = false, showOpenDialog = async () => {
       this.destroyed = true;
     }
   }
+  const display = { workArea: { x: -1600, y: 0, width: 1600, height: 1000 } };
   const electron = {
+    screen: {
+      getAllDisplays: () => [display],
+      getCursorScreenPoint: () => ({ x: -400, y: 100 }),
+      getDisplayNearestPoint: () => display,
+    },
     app: {
+      getPath: () => path.join(__dirname, "fixtures", "unused-profile"),
       whenReady: () => ({
         then(cb) {
           readyCallback = cb;
         },
       }),
       on() {},
+      quit() { opts.began?.push("quit"); },
     },
     BrowserWindow,
     nativeTheme: { shouldUseDarkColors: opts.shouldUseDarkColors ?? true },
-    ipcMain: { handle: (id, handler) => handlers.set(id, handler) },
-    dialog: { showOpenDialog, showSaveDialog },
+    ipcMain: { on: (id, handler) => handlers.set(id, handler), handle: (id, handler) => handlers.set(id, handler) },
+    dialog: { showOpenDialog, showSaveDialog, showErrorBox: (title, text) => opts.boxes?.push({ title, text }),
+      showMessageBox: async ({ message }) => { opts.boxes?.push({ text: message }); } },
     session: {},
     shell: {
       openExternal: async (url) => {
@@ -102,6 +113,9 @@ function host(production = false, showOpenDialog = async () => {
     "./mockupHost.cjs": {
       installMockupHost: () => ({ isPartition: () => false, guardGuest() {} }),
     },
+    "./sharedDiscussions.cjs": require("./__tests__/quietDiscussions.cjs"),
+    "./sharedProjects.cjs": require("./__tests__/quietProjects.cjs"),
+    "./coreSettings.cjs": require("./__tests__/quietSettings.cjs"),
     "./terminalPtyHost.cjs": {
       createTerminalPtyHost() {
         throw new Error("must not create terminal");
@@ -112,9 +126,10 @@ function host(production = false, showOpenDialog = async () => {
         throw new Error("must not export slides");
       },
     },
+    "./dataHome.cjs": { ...require("./dataHome.cjs"), prepareDataHome: opts.prepareDataHome ?? (() => {}) },
     "./nexusSupervisor.cjs": {
       createNexusSupervisor: () => ({
-        start: async () => ({ state: "disabled", ownership: "none" }),
+        start: async () => { opts.began?.push("nexus"); return { state: "disabled", ownership: "none" }; },
         stop: async () => ({ forced: false, alreadyExited: true }),
         restart: async () => ({ state: "disabled", ownership: "none" }),
         checkHealth: async () => ({ state: "disabled", ownership: "none" }),
@@ -124,10 +139,11 @@ function host(production = false, showOpenDialog = async () => {
     },
     "node:child_process": {
       spawn() {
+        opts.began?.push("bridge");
         return {
           stdout: { on() {}, pipe() {}, setEncoding() {} },
           stderr: { on() {} },
-          stdin: { write() {} },
+          stdin: { write(line) { opts.sent?.push(String(line)); } },
           on() {},
           kill() {},
         };
@@ -144,6 +160,10 @@ function host(production = false, showOpenDialog = async () => {
       URL,
       URLSearchParams,
       Buffer,
+      setImmediate,
+      clearImmediate,
+      setTimeout,
+      clearTimeout,
       console: { ...console, error() {} },
       process: {
         env: { NODE_ENV: production ? "production" : "development" },
@@ -187,6 +207,50 @@ for (const production of [false, true]) {
     assert.equal(win.destroyed, false);
   });
 }
+
+test("the data folder is made ready before anything of Lens starts", async () => {
+  const began = [];
+  const h = host(false, undefined, undefined, { began, prepareDataHome: () => { began.push("data folder"); } });
+  h.triggerReady();
+  await Promise.resolve();
+  assert.deepEqual(began.slice(0, 3), ["data folder", "nexus", "bridge"]);
+  h.resolveLoad();
+});
+
+test("a data folder of somebody else is said in plain words, and nothing starts", async () => {
+  const began = [];
+  const boxes = [];
+  const h = host(false, undefined, undefined, { began, boxes, prepareDataHome() {
+    throw Object.assign(new Error("that folder belongs to another user"), { refused: true });
+  } });
+  h.triggerReady();
+  await Promise.resolve();
+  assert.deepEqual(boxes, [{ title: "Egregore Lens cannot start", text: "that folder belongs to another user" }]);
+  assert.deepEqual(began, ["quit"]);
+  assert.equal(h.windows.length, 0);
+});
+
+test("Lens starts in a shared data folder and says that agents cannot answer", async () => {
+  const boxes = [];
+  const h = host(false, undefined, undefined, { boxes, prepareDataHome: () => "Agents cannot answer comments" });
+  h.triggerReady();
+  await Promise.resolve();
+  assert.deepEqual(boxes, [{ text: "Agents cannot answer comments" }]);
+  assert.equal(h.windows.length, 1);
+  h.resolveLoad();
+});
+
+test("a disk that cannot make the data folder private does not stop Lens", async () => {
+  const boxes = [];
+  const h = host(false, undefined, undefined, { boxes, prepareDataHome() {
+    throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+  } });
+  h.triggerReady();
+  await Promise.resolve();
+  assert.equal(boxes.length, 0);
+  assert.equal(h.windows.length, 1);
+  h.resolveLoad();
+});
 
 test("main Lens window destroys provisional window on failed load", async () => {
   const h = host(false);
@@ -253,6 +317,25 @@ test("Open file refuses subframes and does not return a path across a document c
   win.commitDocument(url);
   choose({ canceled: false, filePaths: ["/workspace/notes.md"] });
   assert.equal(await pending, null);
+});
+
+test("a file window is noted when it opens and when it closes, without what was chosen", async () => {
+  let choose;
+  const sent = [];
+  const h = host(true, () => new Promise((resolve) => { choose = resolve; }), undefined, { sent });
+  h.triggerReady();
+  h.resolveLoad();
+  await new Promise((resolve) => setImmediate(resolve));
+  const contents = h.windows[0].webContents;
+  const noted = () => sent.join("").match(/lens\.file_window\.\w+/g) ?? [];
+  const pending = h.handlers.get("lens:pick-file-path")({ sender: contents, senderFrame: contents.mainFrame });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(noted(), ["lens.file_window.opened"]);
+  choose({ canceled: false, filePaths: ["/workspace/private.md"] });
+  assert.equal(await pending, "/workspace/private.md");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(noted(), ["lens.file_window.opened", "lens.file_window.closed"]);
+  assert.ok(!sent.join("").includes("private.md"));
 });
 
 test("New file creates only the confirmed path, never overwrites, and cancel has no side effect", async (t) => {
@@ -338,17 +421,17 @@ for (const production of [false, true]) {
     };
 
     if (!production) {
-      const devLocal = emitNav("will-navigate", "http://localhost:1421/home/operator/repo/tickets.md");
+      const devLocal = emitNav("will-navigate", "http://localhost:1421/home/user/repo/tickets.md");
       assert.equal(devLocal.defaultPrevented, true);
 
-      const frameLocal = emitNav("will-frame-navigate", "http://localhost:1421/home/operator/repo/tickets.md", true);
+      const frameLocal = emitNav("will-frame-navigate", "http://localhost:1421/home/user/repo/tickets.md", true);
       assert.equal(frameLocal.defaultPrevented, true);
     }
 
-    const fileLocal = emitNav("will-navigate", "file:///home/operator/repo/tickets.md");
+    const fileLocal = emitNav("will-navigate", "file:///home/user/repo/tickets.md");
     assert.equal(fileLocal.defaultPrevented, true);
 
-    const fileFrameLocal = emitNav("will-frame-navigate", "file:///home/operator/repo/tickets.md", true);
+    const fileFrameLocal = emitNav("will-frame-navigate", "file:///home/user/repo/tickets.md", true);
     assert.equal(fileFrameLocal.defaultPrevented, true);
 
     const extNav = emitNav("will-navigate", "https://example.com/docs");
@@ -384,11 +467,19 @@ for (const production of [false, true]) {
     for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(h.windows.length, 2);
     const popout = h.windows[1];
+    assert.equal(takeOpening(h, popout), false);
+    assert.equal(takeOpening(h, main), true);
     assert.deepEqual(popout.ctorOptions.webPreferences, main.ctorOptions.webPreferences);
     assert.equal(popout.ctorOptions.webPreferences.contextIsolation, true);
     assert.equal(popout.ctorOptions.webPreferences.nodeIntegration, false);
     assert.equal(popout.ctorOptions.webPreferences.preload, path.join(__dirname, "preload.cjs"));
     assert.equal(popout.ctorOptions.frame, false);
+    // Neither window lets the window manager put its own menu over everything.
+    for (const win of [main, popout]) {
+      let refused = false;
+      win.emit("system-context-menu", { preventDefault() { refused = true; } }, { x: 600, y: 40 });
+      assert.equal(refused, process.platform === "linux");
+    }
     assert.equal(typeof popout.windowOpenHandler, "function");
     assert.deepEqual(popout.windowOpenHandler({ url: "file:///etc/passwd" }), { action: "deny" });
     assert.deepEqual(h.guestGuarded, [main, popout]);
@@ -411,12 +502,12 @@ for (const production of [false, true]) {
   });
 }
 
-test("initial Electron window follows system light/dark fallback and syncs via lens:set-window-appearance", async () => {
+test("main Electron window starts black and syncs via lens:set-window-appearance", async () => {
   const lightHost = host(false, undefined, undefined, { shouldUseDarkColors: false });
   lightHost.triggerReady();
   lightHost.resolveLoad();
   await Promise.resolve();
-  assert.equal(lightHost.windows[0].ctorOptions.backgroundColor, "#f6f3ec");
+  assert.equal(lightHost.windows[0].ctorOptions.backgroundColor, "#000000");
 
   const darkHost = host(false, undefined, undefined, { shouldUseDarkColors: true });
   darkHost.triggerReady();
@@ -453,24 +544,84 @@ test("render-process-gone auto-reloads crashed windows with crash-loop guard and
 
   // clean-exit must NOT trigger an auto-reload.
   win.webContents.emit("render-process-gone", {}, { reason: "clean-exit", exitCode: 0 });
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(win.loadCalls, 1);
 
-  // Up to 3 crashes in the window trigger auto-reload of the pinned app entry.
+  // Up to 3 crashes in the window trigger auto-reload out of band (never synchronously inside the event).
   win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 134 });
-  await Promise.resolve();
+  assert.equal(win.loadCalls, 1, "must not call loadURL synchronously inside render-process-gone");
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(win.loadCalls, 2);
 
   win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
-  await Promise.resolve();
+  assert.equal(win.loadCalls, 2);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(win.loadCalls, 3);
 
   win.webContents.emit("render-process-gone", {}, { reason: "killed", exitCode: 9 });
-  await Promise.resolve();
+  assert.equal(win.loadCalls, 3);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(win.loadCalls, 4);
 
   // 4th crash within 60s is suppressed to prevent an infinite reload loop.
   win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 134 });
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(win.loadCalls, 4);
+});
+
+test("first main window maximizes before showing and focusing the painted page", () => {
+  const h = host(true);
+  h.triggerReady();
+  const [win] = h.windows;
+  assert.equal(win.ctorOptions.show, false);
+  assert.equal(win.ctorOptions.x, process.platform === "linux" ? -1600 : -1456);
+  win.isMaximized = () => true;
+  assert.equal(win.maximizedBeforeLoad, true);
+  const actions = [];
+  for (const key of ["show", "focus"]) win[key] = () => actions.push(key);
+  win.emit("ready-to-show");
+  win.emit("ready-to-show");
+  assert.deepEqual(actions, ["show", "focus"]);
+  h.resolveLoad();
+});
+
+function takeOpening(h, win) {
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
+  h.handlers.get("lens:take-opening")(event);
+  return event.returnValue;
+}
+
+for (const cause of ["Ctrl+R", "reload command", "renderer crash"]) {
+  test(`only the first document gets the opening across ${cause}`, async () => {
+    const h = host(true);
+    h.triggerReady();
+    h.resolveLoad();
+    await new Promise(resolve => setImmediate(resolve));
+    const win = h.windows[0];
+    assert.equal(takeOpening(h, win), true);
+    if (cause === "renderer crash") {
+      win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+      await new Promise(resolve => setImmediate(resolve));
+    } else {
+      win.commitDocument(win.webContents.mainFrame.url);
+    }
+    assert.equal(takeOpening(h, win), false);
+  });
+}
+
+test("everything the window waits for while it loads is answered with every switch off", async () => {
+  const h = host(true);
+  h.triggerReady();
+  h.resolveLoad();
+  await new Promise(resolve => setImmediate(resolve));
+  const { webContents } = h.windows[0];
+  // A question nobody answers leaves the window frozen for good.
+  const { CHANNELS: PROJECTS } = require("./sharedProjects.cjs");
+  const { CHANNELS: SETTINGS } = require("./coreSettings.cjs");
+  for (const channel of [PROJECTS.ON, SETTINGS.ON, "lens:plugins-on"]) {
+    const event = { sender: webContents, senderFrame: webContents.mainFrame, returnValue: "no answer" };
+    assert.ok(h.handlers.has(channel), channel);
+    h.handlers.get(channel)(event);
+    assert.ok(event.returnValue === null || event.returnValue === false, `${channel} is off`);
+  }
 });

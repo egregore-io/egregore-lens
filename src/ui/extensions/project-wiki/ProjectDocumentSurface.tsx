@@ -4,6 +4,7 @@ import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 // another document from here, or from the Documents index, adds another tab.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import {
   addProjectPlanComment,
   useDocumentNoteMentions,
@@ -328,7 +329,7 @@ export function ProjectDocumentPane({
     const onProjectChanged = (event: Event) => {
       const detail = (event as CustomEvent<Record<string, unknown>>).detail;
       if (!detail || typeof detail !== "object") return;
-      if (detail.resync) {
+      if (missedEvents(detail)) {
         setReadCount((count) => count + 1);
         return;
       }

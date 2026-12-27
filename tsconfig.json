@@ -26,7 +26,8 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
-      "@lens/plugin": ["./src/plugin/index.ts"]
+      "@lens/plugin": ["./src/plugin/index.ts"],
+      "lucide-stock": ["./node_modules/lucide-react"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.tsx", "plugins/**/*.ts", "plugins/**/*.tsx"],

@@ -3,6 +3,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { FileTreeNode } from "@/lib/types";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import { useLensRuntimeOptional } from "@/runtime";
+import {
+  ensureProjectSurfaceLinks,
+  getProjectLinksVersion,
+  getTicketByIdOrRef,
+  subscribeProjectLinks,
+  upsertTicketEntities,
+} from "@/stores/entities/boardEntityStore";
 import type { ActionItemDocument, PersistedActionItem, ProjectMeta, ProjectResource } from "@/runtime/types/projects";
 import {
   deriveMockupState,
@@ -515,8 +522,37 @@ export function useProjectMockups(
     ticketSource?.getSnapshot ?? readEmptyTickets,
     readEmptyTickets,
   );
-  const tickets = showTickets ? cachedTickets : EMPTY_TICKETS;
+  const rawTickets = showTickets ? cachedTickets : EMPTY_TICKETS;
   const selectedProjectId = manualProjectId ?? activeProjectId ?? projects[0]?.id ?? null;
+  const hasLeanProjectTickets = useMemo(
+    () =>
+      Boolean(
+        selectedProjectId &&
+          rawTickets.some((item) => item.egregoreProjectId === selectedProjectId && item.lean),
+      ),
+    [rawTickets, selectedProjectId],
+  );
+  const subscribeLinks = useCallback(
+    (listener: () => void) =>
+      selectedProjectId ? subscribeProjectLinks(selectedProjectId, listener) : () => undefined,
+    [selectedProjectId],
+  );
+  const linksVersion = useSyncExternalStore(subscribeLinks, getProjectLinksVersion, getProjectLinksVersion);
+  useEffect(() => {
+    if (!selectedProjectId || !hasLeanProjectTickets) return;
+    upsertTicketEntities(rawTickets);
+    void ensureProjectSurfaceLinks(
+      selectedProjectId,
+      "mockups",
+      ["documented_by", "documents", "mockup", "approved_mockup"],
+      runtime?.actionItems ?? null,
+    );
+  }, [selectedProjectId, hasLeanProjectTickets, rawTickets, runtime]);
+  const tickets = useMemo(() => {
+    void linksVersion;
+    if (!hasLeanProjectTickets) return rawTickets;
+    return rawTickets.map((item) => getTicketByIdOrRef(item.id) ?? item);
+  }, [rawTickets, hasLeanProjectTickets, linksVersion]);
   const initialMockups = getCachedMockupDiscovery(projectsSource, selectedProjectId);
   const [files, setFiles] = useState<readonly string[]>(() => initialMockups?.files ?? []);
   const [rootPaths, setRootPaths] = useState<readonly string[]>(() => initialMockups?.rootPaths ?? []);

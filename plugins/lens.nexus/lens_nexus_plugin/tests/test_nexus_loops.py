@@ -248,7 +248,12 @@ def reminder(**fields):
 
 
 @pytest.fixture
-def managed(tmp_path):
+def managed(tmp_path, monkeypatch):
+    fake_nexus = tmp_path / "bin" / "nexus"
+    fake_nexus.parent.mkdir(parents=True)
+    fake_nexus.write_text("#!/bin/sh\nexit 0\n")
+    fake_nexus.chmod(0o700)
+    monkeypatch.setenv("NEXUS_BIN", str(fake_nexus))
     units = tmp_path / "systemd/user"
     units.mkdir(parents=True)
     runner = ManagedMachine()

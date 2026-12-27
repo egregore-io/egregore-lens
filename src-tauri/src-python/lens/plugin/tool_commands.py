@@ -78,6 +78,10 @@ class ToolsAuditListArgs(_Wire):
     limit: int = Field(default=50, ge=1, le=200)
 
 
+class PluginsOffArgs(_Wire):
+    pluginIds: list[str] = Field(max_length=256)
+
+
 class PluginToolsService(CommandService):
     name = "plugins"
 
@@ -112,6 +116,12 @@ class PluginToolsService(CommandService):
                 "error": str(err),
                 "tool": body.tool,
             }
+
+    @register_command
+    async def off_set(self, body: PluginsOffArgs, app_handle: Any) -> dict[str, Any]:
+        """The window says which plugins the person switched off. Their tools answer as if they were not there."""
+        self.registry.set_plugins_off(body.pluginIds)
+        return {"ok": True}
 
     @register_command
     async def tools_focus_list(self, body: ToolsFocusListArgs, app_handle: Any) -> dict[str, Any]:

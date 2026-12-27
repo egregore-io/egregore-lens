@@ -145,14 +145,14 @@ def test_agent_launch_accepts_every_daemon_harness(monkeypatch):
 
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
 
-    for kind in ("claude", "codex", "opencode", "hermes"):
+    for kind in ("claude", "codex", "agy", "opencode", "hermes"):
         _run(
             backend.agent_launch(
                 NexusAgentLaunchArgs(kind=kind, name=f"t-{kind}"), object()
             )
         )
     assert [call["kind"] for call in calls] == [
-        "claude", "codex", "opencode", "hermes",
+        "claude", "codex", "agy", "opencode", "hermes",
     ]
 
 
@@ -223,6 +223,78 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
     assert "project" not in spawns[-1]
     assert "role" not in spawns[-1]
     assert len(metadata_requests) == 2  # no project/role → no metadata tag
+
+
+@pytest.mark.parametrize("given, sent", [(None, None), ("", None), (" \n", None), ("Read the plan.", "Read the plan.")])
+def test_agent_launch_without_a_first_message_sends_none(monkeypatch, given, sent):
+    host = _Host()
+    host.storage.set = host.storage.values.__setitem__
+    backend = NexusBackend(host)
+    requests = []
+
+    async def launch(request):
+        requests.append(request)
+        return {"sessionId": "s_willa", "agentId": "a_willa"}
+
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", launch)
+    _run(backend.agent_launch(NexusAgentLaunchArgs(kind="claude", initialPrompt=given), object()))
+    assert [request["initialPrompt"] for request in requests] == [sent]
+
+
+@pytest.mark.parametrize("project", [None, "workbench"])
+@pytest.mark.parametrize("display_only", [True, False])
+def test_agent_launch_display_role_is_not_an_assignment(monkeypatch, project, display_only):
+    host = _Host()
+    host.storage.set = host.storage.values.__setitem__
+    backend = NexusBackend(host)
+    resolved = []
+    tags = []
+
+    def config(**kwargs):
+        resolved.append(kwargs)
+        return None
+
+    async def launch(request):
+        assert "role" not in request
+        assert "displayRoleOnly" not in request
+        return {"sessionId": "s_willa", "agentId": "a_willa"}
+
+    async def patch(name, values):
+        tags.append((name, values))
+
+    monkeypatch.setattr(backend, "resolve_agent_launch_config", config)
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", launch)
+    monkeypatch.setattr(backend, "_patch_lens_agent_affordances", patch)
+    args = NexusAgentLaunchArgs(
+        kind="claude", name="Willa", project=project, role="reviewer",
+        **({"displayRoleOnly": True} if display_only else {}),
+    )
+    _run(backend.agent_launch(args, object()))
+    effective = None if display_only else "reviewer"
+    assert resolved[0]["role"] == effective
+    assert resolved[0]["project"] == project
+    assert tags == [("Willa", {"role": "reviewer", **({"project": project} if project else {})})]
+    store = backend._require_agent_config_store()
+    saved = store.snapshot()
+    assert saved["agentRoles"].get("a_willa") == effective
+    if project:
+        assert saved["agentDefaultProject"]["a_willa"] == project
+        assert saved["projectMembers"][project]["a_willa"]["roleId"] == effective
+    else:
+        assert "a_willa" not in saved["agentDefaultProject"]
+    if display_only:
+        # A launch receipt for an existing agent must not clear its previous role.
+        store.set_project_member("workbench", "a_willa", role_id="designer", set_default_project=True)
+        _run(backend.agent_launch(args, object()))
+        saved = store.snapshot()
+        assert saved["agentRoles"]["a_willa"] == "designer"
+        assert saved["projectMembers"]["workbench"]["a_willa"]["roleId"] == "designer"
+
+
+@pytest.mark.parametrize("role", [None, "", "  "])
+def test_agent_launch_display_only_requires_role(role):
+    with pytest.raises(ValidationError, match="displayRoleOnly requires a role"):
+        NexusAgentLaunchArgs(kind="claude", role=role, displayRoleOnly=True)
 
 
 def test_agent_launch_uses_implicit_identity_without_name(monkeypatch):
@@ -313,9 +385,23 @@ def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
                 "cwd": "/repo",
                 "headless": False,
             },
-            backend_module._LAUNCH_TIMEOUT_S,
+            100.0,
         )
     ]
+
+
+@pytest.mark.parametrize("chosen", [{}, {"model": "opencode/big-pickle"}, {"model": "gpt-6.2-sol", "effort": "high"}])
+def test_launch_sends_a_model_and_effort_only_when_chosen(monkeypatch, chosen):
+    backend = NexusBackend(_Host({"gatewayUrl": "http://localhost:4100"}))
+    sent = []
+
+    async def post_json(_path, body, **_kwargs):
+        sent.append(body)
+        return {"sessionId": "s_analyst"}
+
+    monkeypatch.setattr(backend, "_post_json", post_json)
+    _run(backend.agent_launch(NexusAgentLaunchArgs(kind="opencode", name="analyst", headless=True, **chosen), None))
+    assert {key: sent[0][key] for key in ("model", "effort") if key in sent[0]} == chosen
 
 
 def test_agent_show_accepts_gateway_envelope_and_reads_affordances_from_metadata(
@@ -366,7 +452,7 @@ def test_agent_show_accepts_gateway_envelope_and_reads_affordances_from_metadata
     }
 
 
-@pytest.mark.parametrize("kind", ["claude", "codex", "opencode", "hermes"])
+@pytest.mark.parametrize("kind", ["claude", "codex", "agy", "opencode", "hermes"])
 @pytest.mark.parametrize("headless", [False, True])
 @pytest.mark.parametrize("prompt", [None, "  Read <var.cwd>.\nKeep Unicode: λ  "])
 def test_agent_launch_options_reach_gateway_unchanged(
@@ -399,7 +485,7 @@ def test_agent_launch_options_reach_gateway_unchanged(
             "version": 1,
             "settings": {"promptSuggestionEnabled": False},
         }
-    assert calls == [("/api/v1/agents", expected, backend_module._LAUNCH_TIMEOUT_S)]
+    assert calls == [("/api/v1/agents", expected, 100.0)]
     assert result.name == "analyst"
     assert result.session_id == "s_analyst"
 
@@ -448,7 +534,8 @@ def test_agent_launch_omitted_options_keep_headed_without_initial_prompt(monkeyp
     assert calls == [{"kind": "codex", "name": "analyst", "headless": False}]
 
 
-def test_agent_launch_preserves_explicit_empty_prompt(monkeypatch):
+def test_agent_launch_leaves_out_an_empty_first_message(monkeypatch):
+    """Nexus answers an empty one with "initial prompt rendered empty" and starts nobody."""
     backend = NexusBackend(_Host({"project": "lens"}))
     calls = []
 
@@ -460,8 +547,7 @@ def test_agent_launch_preserves_explicit_empty_prompt(monkeypatch):
     _run(backend.agent_launch(
         NexusAgentLaunchArgs(kind="codex", name="analyst", initialPrompt=""), object(),
     ))
-    assert calls == [{"kind": "codex", "name": "analyst", "headless": False,
-                      "initialPrompt": ""}]
+    assert calls == [{"kind": "codex", "name": "analyst", "headless": False}]
 
 
 def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):
@@ -632,3 +718,149 @@ def test_project_launch_keeps_reviewed_gateway_through_metadata_write(monkeypatc
         ("/api/v1/agents", ("https://gateway.example", marker)),
         ("/api/v1/agents/Analyst/metadata", ("https://gateway.example", marker)),
     ]
+
+
+def test_a_refusal_that_repeats_a_key_is_cleaned_before_it_is_kept(monkeypatch):
+    """None of these is a real key. The error is what Lens shows and logs."""
+    import httpx
+
+    from lens_nexus_plugin.backend import _gateway_http_error
+
+    for said in (
+        "Incorrect API key provided: sk-madeupmadeup1234",
+        "Incorrect API key provided: sk-mad\u20261234",
+        "Authorization: Bearer madeup.madeup-1234",
+        "x" * 120 + " token: madeupmadeup1234madeupmadeup1234madeupmadeup1234",
+    ):
+        response = httpx.Response(502, json={"error": {"code": "internal_error", "message": said}})
+        error = _gateway_http_error("/api/v1/agents", response)
+        for kept in (str(error), error.gateway_text, error.error_message or ""):
+            assert "1234" not in kept and "madeup" not in kept, kept
+        assert "[key removed]" in str(error)
+    ordinary = httpx.Response(502, json={"error": {"message": "Your account needs a phone number"}})
+    assert "Your account needs a phone number" in str(_gateway_http_error("/api/v1/agents", ordinary))
+    # Ordinary words after "key:" stay, and what the answer says about itself is read before it is cleaned.
+    worded = httpx.Response(401, json={"error": {"code": "provider_invalid_key", "message": "Invalid API key: authentication_failed"}})
+    error = _gateway_http_error("/api/v1/agents", worded)
+    assert error.error_message == "Invalid API key: authentication_failed"
+    named = httpx.Response(409, json={"error": {"code": "provider_invalid_key", "token": "made12up34made", "message": "refused"}})
+    error = _gateway_http_error("/api/v1/agents", named)
+    assert (error.error_code, error.error_message) == ("provider_invalid_key", "refused")
+    assert "made12up34made" not in str(error) and json.loads(str(error).split(": ", 1)[1])["error"]["code"] == "provider_invalid_key"
+
+
+def test_launch_via_cli_parity_ingress_only_sends_return_when_starting_when_true(monkeypatch):
+    backend = NexusBackend(_Host())
+    posted = []
+
+    async def fake_post(path, body, **_kwargs):
+        posted.append((path, dict(body)))
+        return {"sessionId": "s_fast", "agentId": "a_fast", "state": "starting"}
+
+    monkeypatch.setattr(backend, "_post_json", fake_post)
+
+    _run(
+        backend._launch_via_cli_parity_ingress(
+            {"kind": "claude", "name": "fast", "headless": True, "returnWhenStarting": False}
+        )
+    )
+    _run(
+        backend._launch_via_cli_parity_ingress(
+            {"kind": "claude", "name": "fast", "headless": True, "returnWhenStarting": None}
+        )
+    )
+    _run(
+        backend._launch_via_cli_parity_ingress(
+            {"kind": "claude", "name": "fast", "headless": True, "returnWhenStarting": True}
+        )
+    )
+
+    assert "returnWhenStarting" not in posted[0][1]
+    assert "returnWhenStarting" not in posted[1][1]
+    assert posted[2][1]["returnWhenStarting"] is True
+
+
+@pytest.mark.parametrize(
+    "capabilities, headless, requested, expected_forwarded",
+    [
+        ({"version": 7, "features": {"returnWhenStarting": True}}, True, True, True),
+        ({"version": 7, "features": {"returnWhenStarting": False}}, True, True, False),
+        ({"version": 7, "features": {}}, True, True, False),
+        ({"version": 7, "features": {"returnWhenStarting": True}}, False, True, False),
+        ({"version": 7, "features": {"returnWhenStarting": True}}, True, False, False),
+        ({"version": 7, "features": {"returnWhenStarting": True}}, True, None, False),
+    ],
+)
+def test_agent_launch_gates_return_when_starting_on_headless_and_capability(
+    monkeypatch, capabilities, headless, requested, expected_forwarded
+):
+    backend = NexusBackend(_Host())
+    posted = []
+
+    async def fake_get(path, **_kwargs):
+        assert path == "/api/v1/capabilities"
+        return capabilities
+
+    async def fake_post(path, body, **_kwargs):
+        posted.append((path, dict(body)))
+        if body.get("returnWhenStarting") is True:
+            return {
+                "name": "willa",
+                "sessionId": "s_willa",
+                "agentId": "a_willa",
+                "state": "starting",
+            }
+        return {"name": "willa", "sessionId": "s_willa"}
+
+    monkeypatch.setattr(backend, "_get", fake_get)
+    monkeypatch.setattr(backend, "_post_json", fake_post)
+
+    kwargs = {"kind": "claude", "name": "willa", "headless": headless}
+    if requested is not None:
+        kwargs["returnWhenStarting"] = requested
+
+    result = _run(backend.agent_launch(NexusAgentLaunchArgs(**kwargs), object()))
+
+    assert len(posted) == 1
+    assert ("returnWhenStarting" in posted[0][1]) is expected_forwarded
+    dumped = result.model_dump(by_alias=True)
+    if expected_forwarded:
+        assert posted[0][1]["returnWhenStarting"] is True
+        assert dumped == {
+            "name": "willa",
+            "sessionId": "s_willa",
+            "agentId": "a_willa",
+            "state": "starting",
+        }
+    else:
+        assert dumped == {"name": "willa", "sessionId": "s_willa"}
+
+
+def test_agent_launch_omits_return_when_starting_when_capabilities_probe_fails(monkeypatch):
+    backend = NexusBackend(_Host())
+    posted = []
+
+    async def failing_get(_path, **_kwargs):
+        raise RuntimeError("capabilities unavailable")
+
+    async def fake_post(_path, body, **_kwargs):
+        posted.append(dict(body))
+        return {"name": "willa", "sessionId": "s_willa"}
+
+    monkeypatch.setattr(backend, "_get", failing_get)
+    monkeypatch.setattr(backend, "_post_json", fake_post)
+
+    _run(
+        backend.agent_launch(
+            NexusAgentLaunchArgs(
+                kind="claude",
+                name="willa",
+                headless=True,
+                returnWhenStarting=True,
+            ),
+            object(),
+        )
+    )
+
+    assert len(posted) == 1
+    assert "returnWhenStarting" not in posted[0]

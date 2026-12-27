@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // opening an agent session IN THE RAIL keeps that CHAT in the rail;
 // the Session Brief opens only when asked for (Details / the peek's or rail's
-// brief action). Opening in MAIN still pairs the Brief in the rail.
+// brief action). Opening in main leaves the right rail alone.
 //
 // Mounted with the REAL lens.nexus manifest and activation, the REAL host
 // adapter (PluginNavBridge, layout store, navigation), the tiled layout and
@@ -22,6 +22,7 @@ import {
 } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { deserializeLayout, serializeLayout } from "@/stores/workbench/layout/persistence";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -372,7 +373,7 @@ async function openFromMenu(row: HTMLElement, item: string) {
 
 async function openInMainFromRail(current: () => Probe) {
   fireEvent.click(railRow());
-  await waitFor(() => expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1));
+  await waitFor(() => expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1));
   await settle();
 }
 
@@ -407,6 +408,7 @@ describe("opening an agent session in the rail keeps its chat there", () => {
   it("rail row menu after opening in main: the chat moves into the rail and the paired Brief stays behind it", async () => {
     const { current } = await mountWorkbench();
     await openInMainFromRail(current);
+    await openFromMenu(railRow(), "Details");
     await openFromMenu(railRow(), "Open agent session in rail");
     expectRailShowsAgentAChat(current);
     // No second Brief; the existing one did not come forward.
@@ -422,19 +424,19 @@ describe("opening an agent session in the rail keeps its chat there", () => {
     expectRailShowsAgentAChat(current);
     expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
 
-    // Back to main (pairs the Brief), then rail again from the Fleet row.
+    // Back to main (no Brief), then rail again from the Fleet row.
     await openFromMenu(fleetRow(), "Open agent session in main");
-    await waitFor(() => expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1));
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
     await openFromMenu(fleetRow(), "Open agent session in rail");
     expectRailShowsAgentAChat(current);
-    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1);
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
     expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
   });
 
   it("the agent peek's 'Open in right rail' moves a chat open in main into the rail instead of leaving the Brief showing", async () => {
     const { current } = await mountWorkbench();
     await openInMainFromRail(current);
-    // Opening in main pairs the Brief: it is the rail's active tab now.
+    await openFromMenu(railRow(), "Details");
     const briefId = surfacesOf(current, "nexus-agent-brief")[0]!.id;
     expect(current().layout.state.regions.right.activeSurfaceId).toBe(briefId);
 
@@ -449,7 +451,7 @@ describe("opening an agent session in the rail keeps its chat there", () => {
     expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
   });
 
-  it("opening in main still pairs the Brief in the rail", async () => {
+  it("opening in main leaves a closed right rail closed", async () => {
     const { current } = await mountWorkbench();
     await openInMainFromRail(current);
     const state = current().layout.state;
@@ -457,9 +459,73 @@ describe("opening an agent session in the rail keeps its chat there", () => {
       extensionSurfaceId: "nexus-conversation",
       params: AGENT_A_SESSION,
     });
-    const briefId = surfacesOf(current, "nexus-agent-brief")[0]!.id;
-    expect(state.regions.right.activeSurfaceId).toBe(briefId);
-    expect(within(rightRegionEl()).getByTestId("nexus-agent-brief")).toBeTruthy();
+    expect(state.regions.right.mode).toBe("closed");
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
+  });
+
+  it("the side toggle restores the last regular tab after closing and restarting, even behind a Brief", async () => {
+    const { current } = await mountWorkbench();
+    await openInMainFromRail(current);
+    const layout = () => current().layout;
+    let first = "", second = "";
+    act(() => {
+      first = layout().openSurface({ kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" });
+      second = layout().openSurface({ kind: "events", title: "Events", regionAffinity: "right", placement: "tab" });
+      layout().focusSurface(first);
+    });
+    for (const selected of [first, second]) {
+      if (selected === second) {
+        act(() => layout().focusSurface(second));
+        await openFromMenu(railRow(), "Details");
+        expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1);
+      }
+      fireEvent.click(screen.getByTitle("Hide side panel"));
+      expect(layout().state.regions.right.mode).toBe("closed");
+      const saved = serializeLayout(layout().state);
+      act(() => layout().restoreLayout(deserializeLayout(saved)!));
+      fireEvent.click(screen.getByTitle("Show side panel"));
+      expect(layout().state.regions.right.activeSurfaceId).toBe(selected);
+      expect(surfaceIdsInTree(layout().state.regions.right.tree)).toEqual(expect.arrayContaining([first, second]));
+      expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(selected === first ? 0 : 1);
+    }
+  });
+
+  it("an empty side toggle opens the current Brief, even after changing agents while closed", async () => {
+    fake.members.push({ name: "implementer", agentId: "a_implementer", sessionId: "s_2", identity: "identity-implementer", agent: "claude", presence: "online" });
+    const { current } = await mountWorkbench();
+    await openInMainFromRail(current);
+    fireEvent.click(screen.getByTitle("Show side panel"));
+    await waitFor(() => expect(surfacesOf(current, "nexus-agent-brief")[0]?.params?.agentId).toBe("a_sender"));
+    fireEvent.click(screen.getByTitle("Hide side panel"));
+    fireEvent.click(within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^implementer/i }));
+    await settle();
+    expect(current().layout.state.regions.right.mode).toBe("closed");
+    fireEvent.click(screen.getByTitle("Show side panel"));
+    await waitFor(() => expect(surfacesOf(current, "nexus-agent-brief")[0]?.params?.agentId).toBe("a_implementer"));
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1);
+  });
+
+  it("a visible Brief follows the main agent while a side chat keeps its place", async () => {
+    fake.members.push({ name: "implementer", agentId: "a_implementer", sessionId: "s_2", identity: "identity-implementer", agent: "claude", presence: "online" });
+    fake.members.push({ name: "third", agentId: "a_third", sessionId: "s_3", identity: "identity-third", agent: "claude", presence: "online" });
+    const { current } = await mountWorkbench();
+    await openInMainFromRail(current);
+    await openFromMenu(railRow(), "Details");
+    const brief = current().layout.state.regions.right.activeSurfaceId!;
+    const other = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^implementer/i });
+    fireEvent.click(other);
+    await waitFor(() => expect(current().layout.state.surfaces[brief]?.params).toMatchObject({
+      target: "implementer", agentId: "a_implementer", sessionId: "s_2", gatewayUrl: A,
+    }));
+    expect(current().layout.state.regions.right.activeSurfaceId).toBe(brief);
+    await openFromMenu(railRow(), "Open agent session in rail");
+    const sideChat = current().layout.state.regions.right.activeSurfaceId;
+    const third = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^third/i });
+    await openFromMenu(third, "Open agent session in main");
+    expect(current().layout.state.regions.right.activeSurfaceId).toBe(sideChat);
+    expectRailShowsAgentAChat(current);
+    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+    await waitFor(() => expect(current().layout.state.surfaces[brief]?.params?.agentId).toBe("a_third"));
   });
 
   it("the explicit Details action still opens the Brief over the rail chat", async () => {

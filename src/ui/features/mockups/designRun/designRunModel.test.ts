@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   boardTitle,
-  canvasLayout,
   compareOther,
   comparePair,
   nextDirectionLetter,
@@ -45,38 +44,6 @@ describe("selection rule", () => {
     expect(selectRevision(sampleRun, sel, "a1")).toEqual({ ...sel, revision: "a1" });
     expect(selectRevision(sampleRun, { ...sel, screen: "home", state: "default" }, "c3").screen).toBe("agents");
     expect(selectBoard(sampleRun, sel, { screen: "agents" })).toEqual({ ...sel, screen: "agents", state: "default" });
-  });
-});
-
-describe("canvas layout", () => {
-  const input = {
-    revisions: sampleRun.order,
-    parents: { a1: null, b1: null, c1: null, c2: "c1", c3: "c2" },
-    board: { width: 1360, height: 850 },
-    phone: false,
-    compact: false,
-    zoom: 1,
-  };
-  it("reproduces V2's three-column grid with the summary under A1", () => {
-    const layout = canvasLayout({ ...input, width: 911, height: 799 });
-    expect(layout.cols).toBe(3);
-    expect(layout.tiles.map((t) => [t.revision, t.col, t.row])).toEqual([
-      ["a1", 0, 0], ["b1", 1, 0], ["c1", 2, 0], ["c2", 1, 1], ["c3", 2, 1],
-    ]);
-    expect([layout.summary.col, layout.summary.row]).toEqual([0, 1]);
-    expect(layout.wires.map((w) => [w.from, w.to, w.d.includes(" V ")])).toEqual([["c1", "c2", true], ["c2", "c3", false]]);
-  });
-  it("uses two columns in a narrow pane and places a new branch without moving the others", () => {
-    const narrow = canvasLayout({ ...input, width: 560, height: 700, compact: false });
-    expect(narrow.tiles.map((t) => [t.col, t.row])).toEqual([[0, 0], [1, 0], [0, 1], [1, 1], [1, 2]]);
-    const before = canvasLayout({ ...input, width: 911, height: 799 });
-    const after = canvasLayout({ ...input, revisions: [...input.revisions, "d1"], parents: { ...input.parents, d1: "c3" }, width: 911, height: 799 });
-    expect(after.tiles.slice(0, 5)).toEqual(before.tiles);
-    expect(after.tileWidth).toBe(before.tileWidth);
-    expect(after.tiles[5]).toMatchObject({ revision: "d1", col: 0, row: 2 });
-  });
-  it("is deterministic", () => {
-    expect(canvasLayout({ ...input, width: 1200, height: 800 })).toEqual(canvasLayout({ ...input, width: 1200, height: 800 }));
   });
 });
 

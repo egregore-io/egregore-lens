@@ -9,8 +9,7 @@ a band can move or vanish and nothing fails.
 > 🟩 ENFORCED — WorkspaceRail and WorkspaceDock, plus legacy band-order gates
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
-## Workspace rail (T-1470)
-
+## Workspace rail
 The approved E4 v3 left rail belongs to the workbench. `ProjectsRail` collects
 available contributions. `WorkspaceRail` owns selection and the active heading.
 `WorkspaceDock` renders icon-only tabs along the bottom with accessible names,
@@ -18,6 +17,17 @@ keyboard controls and a More menu. The current tab stays identifiable even
 when it falls into More. Selection changes only the rail body. Plugin launchers,
 window placement, session authority and the right rail keep their existing
 contracts.
+
+New session opens only the main page from every entry point. It leaves the
+right rail as it is. Opening Nexus itself still offers its roster.
+
+Opening an agent session in main, including the first Send, leaves the right
+rail alone. A visible Brief follows the active main chat. The side-panel
+toggle hides the rail with its tabs intact. On an agent session it restores
+the last selected regular tab, even if a Brief was in front when the user
+closed the rail. The layout remembers this tab across restarts. With no
+regular tabs the toggle opens the current agent's Brief. The Brief button
+always requests the current chat directly.
 
 ### Selection
 
@@ -124,6 +134,62 @@ Rail REGION chrome/nesting/placement (already enforced —
 band-internal row anatomy (owned per feature/plugin); the right rail (header
 sideStrip contract).
 
+## Workspace rail
+
+One list serves the open and the folded rail (`rail/WorkspaceRail.tsx`). Every
+row has a strip, `--rail-strip` wide, for its face or icon, then its words.
+Folding takes the words away: the saved sections keep their order, the agents
+stay as faces, and the other sections show their icon and count. Pressing one
+opens the rail at that section. The dock of places and Settings close the list
+in both.
+
+Agents (`plugins/lens.nexus/ui/components/RailSection.tsx`):
+
+- The height of the window sets the number of seats: five at 768 px, eight at
+  1080, twelve at 1440, never fewer than three. The open agent and those waiting
+  on the operator always come first, then the ones online last talked to. With
+  nobody online the seats go to the ones last talked to. Names keep their roster
+  order, so opening an agent moves nothing.
+- Pinned agents come first, in the order the person drags them or moves them from
+  the menu, and stay when they are offline. The plugin's storage keeps them.
+- **All agents** takes the middle of the rail while the places stay: a search
+  field, everyone online, then the offline ones, and **Manage agents**. Opening
+  an agent, Back or Escape returns to the seats. From the folded rail it also
+  opens the rail.
+- The magnifier in the Agents heading opens All agents with the cursor in its
+  search field. The full Nexus roster shows the field at the top. Both search
+  linked machines too. A section offers search with `useWorkspaceSectionSearch`.
+- The program's logo sits in the corner cut out of the face. The colour of both
+  is the state (`data-vigor`): `vivid` while the agent works or needs the
+  operator, `rest` while it is idle, `off` while it is offline. Themes own the
+  three looks: `--lens-agent-vivid`, `--lens-agent-rest`, `--lens-agent-off`.
+- Words appear only for what needs the operator (Question, Sign in) and for a
+  start, stop or failure under way.
+
+One highlight marks the open row and glides to the next one. `rail/FoldMotion.tsx`
+moves the faces and icons when the rail folds or opens. Neither moves when the
+system asks for reduced motion.
+
+### Blocks from plugins
+
+A plugin offers a block with a `contributes.rail` entry whose `placement` is
+`"workspace"`. Each entry is one block, known by `<plugin id>/<entry id>`.
+
+- A block is offered under Add section with its plugin's name. It never enters the
+  rail by itself.
+- The person adds, moves and hides it like Lens's own sections. Its place is kept
+  while the plugin is off or removed.
+- It gets the same heading, fold and icon. Its body reports a count with
+  `useWorkspaceSectionCount` and offers search with `useWorkspaceSectionSearch`.
+- A block that fails says so in its own place, with Try again. The rest of the rail
+  goes on.
+
+The other places (Nexus, Action Board, Projects, Plugins) use the same strip, row
+height and quiet headings (`rail/WorkspaceTheme.css`).
+
+Colours come from theme tokens. A theme's own material, such as the depth of the
+dock (`--lens-rail-dock-depth`), belongs in that theme's `theme.css`.
+
 ## Projects Center
 
 With the Projects tab selected and the all-projects dashboard in Main,
@@ -149,8 +215,10 @@ The scoped project and default session rail keep their own navigation and
 Fleet controls. Behaviour is exercised by `ProjectsRail.composition.test.tsx`,
 `rail/projectDashboardReturn.test.tsx` and `rail/useProjectRailData.test.tsx`.
 
-T-480 seats one Projects shortcut in the spine while Projects is available.
-Its badge follows the [combined Needs you count](./project-runtime-link-port.md#agents-waiting-t-480)
+The first launch without a saved layout or legacy rail mode shows the folded rail. Restoring a layout preserves the saved rail mode.
+
+ seats one Projects shortcut in the folded rail while Projects is available.
+Its badge follows the [combined Needs you count](./project-runtime-link-port.md#agents-waiting)
 even when the dashboard is closed. The Nexus roster and linked agent rows
 mark waiting offers from the same exact-lane attention subscription as the
 conversation header. The mark follows that offer's settlement independently

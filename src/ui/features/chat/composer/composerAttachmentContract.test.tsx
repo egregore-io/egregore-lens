@@ -167,7 +167,7 @@ function discoverComposerSurfaceFiles(): string[] {
     const repoPath = path.relative(REPO_ROOT, file);
     if (!/\.(tsx)$/.test(repoPath)) continue;
     if (repoPath.includes(".test.")) continue;
-    if (repoPath.includes("__tests__")) continue;
+    if (repoPath.includes("__tests__") || repoPath.startsWith("src/testing/")) continue;
     const source = readFileSync(file, "utf8");
     if (composerSurfacePattern.test(source)) discovered.add(repoPath);
   }

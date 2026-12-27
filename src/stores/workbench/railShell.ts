@@ -191,7 +191,52 @@ export function setRailDomain(domain: RailDomain) {
   setState({ mode: state.mode, domain });
 }
 
+let moving = false;
+const whenStill = new Set<() => void>();
+
+/** The rail says when its edge sets out, and when everything stands again. */
+export function setRailMoving(next: boolean): void {
+  moving = next;
+  if (moving) return;
+  const waiting = [...whenStill];
+  whenStill.clear();
+  for (const run of waiting) run();
+}
+
+/** Runs once the rail stands still: work for the whole window must not hold up its edge. */
+export function onceRailStill(run: () => void): () => void {
+  if (!moving) run();
+  else whenStill.add(run);
+  return () => { whenStill.delete(run); };
+}
+
+/** What has to leave the rail before it changes: how long that takes, and the way back. */
+export type RailLeave = Readonly<{ ms: number; back(): void }>;
+let leave: ((mode: RailShellMode) => RailLeave | null) | null = null;
+let leaving: Readonly<{ timer: ReturnType<typeof setTimeout>; back(): void }> | null = null;
+
+/** The rail on screen says goodbye to its words first. Without it a change is made at once. */
+export function onRailLeave(next: (mode: RailShellMode) => RailLeave | null): () => void {
+  leave = next;
+  return () => { if (leave === next) leave = null; };
+}
+
 export function setRailShellMode(mode: RailShellMode) {
+  // Pressed again while the words leave: they come back, and nothing has changed.
+  if (leaving) {
+    clearTimeout(leaving.timer);
+    leaving.back();
+    leaving = null;
+    return;
+  }
+  const first = !narrow && mode !== state.mode ? leave?.(mode) : null;
+  if (first) {
+    leaving = { back: first.back, timer: setTimeout(() => {
+      leaving = null;
+      setState({ ...state, mode });
+    }, first.ms) };
+    return;
+  }
   if (narrow) {
     const nextPeek = mode === "expanded";
     if (nextPeek === peek) return;
@@ -216,6 +261,10 @@ export function useRailShell(): RailShellState {
 /** Test hook: reset in-memory state (jsdom storage is per-test anyway). */
 export function resetRailShellForTests(next?: Partial<RailShellState>) {
   layoutSink = null;
+  if (leaving) clearTimeout(leaving.timer);
+  leaving = null;
+  moving = false;
+  whenStill.clear();
   state = {
     mode: next?.mode ?? "expanded",
     domain: next?.domain ?? "sessions",

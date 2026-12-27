@@ -3,7 +3,7 @@
 // run log. On a phone it takes the list's place.
 import { useEffect, useRef } from "react";
 import { ScrollText, X } from "lucide-react";
-import { Button } from "@/ui/design/primitives/controls";
+import { Button } from "@lens/plugin";
 import { KeyValueRow, StatePanel } from "./components/kit";
 import { dayStamp, type Job } from "./JobParts";
 import { emptyHistory, runWords, runsIn, useRunHistory } from "./LoopInspector";

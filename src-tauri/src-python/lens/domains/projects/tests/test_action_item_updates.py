@@ -83,6 +83,17 @@ def _create_item(title: str = "Fix sends", **fields: Any) -> Any:
         "updatedAt": now,
     }
     base.update(fields)
+    if base.get("egregoreProjectId"):
+        from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+        # A ticket is only made in a project that is there.
+        conn = _connect_ui_cache_db()
+        try:
+            conn.execute("INSERT OR IGNORE INTO projects (id, name, created_at, updated_at, status) VALUES (?, ?, 1, 1, 'active')",
+                         (base["egregoreProjectId"],) * 2)
+            conn.commit()
+        finally:
+            conn.close()
     return _run(action_item_create_impl(ActionItemCreateArgs(item=ActionItem(**base)), _FakeHandle()))
 
 

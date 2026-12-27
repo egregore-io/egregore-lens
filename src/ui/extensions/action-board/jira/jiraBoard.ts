@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { currentActionItemsDoor } from "@/ui/extensions/host";
 import type {
   JiraAuthState,
@@ -177,7 +178,7 @@ export function resolveJiraDoor(explicit?: JiraBoardDoor): JiraBoardDoor | undef
 function isJiraChange(event: Event): boolean {
   const detail = (event as CustomEvent).detail as Record<string, unknown> | null | undefined;
   if (!detail || typeof detail !== "object") return true;
-  return detail.kind === "jira" || detail.jira === true || detail.resync === true;
+  return detail.kind === "jira" || detail.jira === true || missedEvents(detail);
 }
 
 const JIRA_BOARD_OPEN_PULL_COOLDOWN_MS = 5_000;

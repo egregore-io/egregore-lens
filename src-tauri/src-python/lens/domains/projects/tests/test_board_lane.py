@@ -314,3 +314,25 @@ def test_a_column_change_is_keyed_and_stamped_within_its_scope(board):
     assert board["events"][-1].key == "column:p_a|todo"
     assert rows == {"p_a": seq, "p_b": None}
     assert {"kind": "column", "id": "p_a|todo", "lastSeq": seq} in changes_since(seq - 1)["changed"]
+
+
+def test_discussion_mode_changes_once_after_commit_and_never_on_rollback(board):
+    from lens.domains.board.deleted_tickets import enable_shared_discussions
+    from lens.domains.board.service import BoardService, _AnyArgs
+    from lens.domains.projects.action_items import _write_transaction
+
+    def enabled():
+        return _run(BoardService().shared_discussions_enabled(_AnyArgs(), _FakeHandle()))
+
+    assert enabled() is False
+    with pytest.raises(RuntimeError, match="abort"):
+        with _write_transaction() as conn:
+            enable_shared_discussions(conn)
+            raise RuntimeError("abort")
+    assert enabled() is False and board["events"] == []
+    with _write_transaction() as conn:
+        enable_shared_discussions(conn)
+        assert board["events"] == []
+        enable_shared_discussions(conn)
+    assert enabled() is True
+    assert [(e.type, e.payload) for e in board["events"]] == [("board.changed", {"sharedDiscussions": True})]

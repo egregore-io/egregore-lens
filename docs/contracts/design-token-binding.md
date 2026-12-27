@@ -24,6 +24,17 @@ This contract does not choose palette values. It binds names, ownership,
 runtime writers, aliases, and audit coverage so app code cannot style against
 a token that the design system does not define.
 
+### Where the list is
+
+`src/ui/design/tokens/tokenRegistry.ts` is the one list: every token with its name, kind, purpose,
+how it is worked out, its level and the broader token it follows. The levels go from the top down:
+whole, basic, group, component, part, state. From the third level on a token also has its place in
+the structure, `rail.row.chosen.ground`: component, part, state, and what it colours.
+
+`npm run tokens` writes the token blocks in `src/ui/design/foundations/` and
+`designTokenRegistry.json` from it. `npm run check:tokens`, part of the style check, refuses a stale
+file, a token that follows nothing broader, and a name that is read but set nowhere.
+
 ## 1. The derived record
 
 ```ts
@@ -196,9 +207,8 @@ design system or runtime appearance model.
   docs/contracts/door-symmetry.md or
   other plugin-host contracts.
 
-### Shared project widget presentation (T-348 / T-360)
-
-Project pages use the portable T-360 presentation API: `SectionHeaderCount`
+### Shared project widget presentation
+Project pages use the portable  presentation API: `SectionHeaderCount`
 `variant="widget"`, `PanelSurface` `variant="flush"`, and `Button`
 `variant="quiet"`. The `lens-metrics-row` and `lens-metadata-signal` pattern
 classes own type and semantic metadata paint. Feature CSS keeps layout.

@@ -70,7 +70,7 @@ the current daemon name used only for a legacy roster row lacking an agent id.
 14. Historical PACT files are not renamed, deleted, or rewritten by any
     context action. Live identity deletion does not claim to erase external
     durable history.
-15. Job role assignment (T-646) targets the member's durable `agentId` (never a
+15. Job role assignment targets the member's durable `agentId` (never a
     mutable display name). The role is stored at the neutral key
     `metadata.role`, which the Gateway's MCP ACL reads: Lens writes a narrow
     recursive merge patch `{"metadata": {"role": "<id>"}}` (or
@@ -83,7 +83,7 @@ the current daemon name used only for a legacy roster row lacking an agent id.
     fallback so recreating a label never silently reassigns agents holding a
     retired role ID. In Details Peek, `Tab` from a focused rail row enters the
     inline Job role picker and `Escape` returns focus cleanly.
-16. Operator Restart, Stop, and Resume (T-795) are gated strictly on a
+16. Operator Restart, Stop, and Resume are gated strictly on a
     backend-verified human Admin principal with `agent:lifecycle` (or covering
     `admin:*`) scope (`status.agentLifecycleAuthorized === true`);
     `status.writeAuthenticated` alone is insufficient and agent credentials with

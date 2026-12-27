@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { reviewEntry } from "./reviewEntryTestKit";
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -34,8 +35,8 @@ function renderPdfReview(initialVersion: 1 | 2) {
     version: 1,
     anchor: { page: 2, x: 0.2, y: 0.2, width: 0.3, height: 0.1 },
     entries: [
-      { author: "Host", body: "Remove the appendix", time: "1m ago" },
-      { author: "Triage", body: "Removed page 2 appendix.", time: "just now" },
+      reviewEntry({ author: "Host", body: "Remove the appendix", time: "1m ago" }),
+      reviewEntry({ author: "Triage", body: "Removed page 2 appendix.", time: "just now" }),
     ],
     resolved: false,
     state: "ready",
@@ -94,6 +95,6 @@ it("opens a page-two discussion from the rail on v1 and on a shorter one-page v2
   const reply = within(dialog).getByRole("textbox", { name: "Reply" });
   await waitFor(() => expect((reply as HTMLInputElement).readOnly).toBe(false));
   fireEvent.change(reply, { target: { value: "Looks clean" } });
-  fireEvent.submit(reply.closest("form")!);
-  await waitFor(() => expect(onReply).toHaveBeenCalledWith("n-appendix", "Looks clean"));
+  fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(onReply).toHaveBeenCalledWith("n-appendix", "Looks clean", []));
 });

@@ -210,7 +210,7 @@ describe("ticket close helpers & owner resolution", () => {
   it("sanitizes closing notes to single line and produces C35-valid idempotency keys", () => {
     expect(sanitizeTicketCloseNote("   \n\t  ")).toBeUndefined();
     expect(sanitizeTicketCloseNote("Shipped\nin\tr5\x07  ")).toBe("Shipped in r5");
-    const key = ticketLifecycleIdempotencyKey("close", "task with spaces / #1 " + "x".repeat(120), 1700000100000, "abandoned");
+    const key = ticketLifecycleIdempotencyKey("task with spaces / #1 " + "x".repeat(120), 1700000100000, "abandoned");
     expect(key).toMatch(C35_KEY_RE);
   });
 
@@ -301,9 +301,17 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     const sent = deliveryMocks.send.mock.calls[0][0];
     expect(sent.link.target_id).toBe("a_bot");
     expect(sent.idempotencyKey).toMatch(C35_KEY_RE);
-    expect(sent.message).toContain("T-42");
-    expect(sent.message).toContain("Done");
-    expect(sent.message).toContain("Merged and verified in r5");
+    expect(sent.message).toBe("T-42: Merged and verified in r5");
+  });
+
+  it("sends the agent nothing in the person's name when no note was typed", async () => {
+    renderCard(makeTicket());
+    fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
+    await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Close as Done" }));
+    await waitFor(() => expect(closeMock).toHaveBeenCalledTimes(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(deliveryMocks.send).not.toHaveBeenCalled();
   });
 
   it("abandons an open ticket (status cancelled) with a note and notifies the owner agent", async () => {
@@ -332,12 +340,10 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     );
 
     await waitFor(() => expect(deliveryMocks.send).toHaveBeenCalledTimes(1));
-    expect(deliveryMocks.send.mock.calls[0][0].message).toContain("abandoned T-42");
-    expect(deliveryMocks.send.mock.calls[0][0].message).toContain("cancelled");
-    expect(deliveryMocks.send.mock.calls[0][0].message).toContain("Superseded by T-99");
+    expect(deliveryMocks.send.mock.calls[0][0].message).toBe("T-42: Superseded by T-99");
   });
 
-  it("shows Reopen on closed tickets, restores fallback open column, and notifies owner", async () => {
+  it("shows Reopen on closed tickets, restores fallback open column, and writes nothing in the person's name", async () => {
     const closed = makeTicket({ status: "cancelled" });
     storedTickets["t-42"] = closed as PersistedActionItem;
     renderCard(closed);
@@ -360,8 +366,8 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
         expectedUpdatedAt: closed.updatedAt,
       },
     );
-    await waitFor(() => expect(deliveryMocks.send).toHaveBeenCalledTimes(1));
-    expect(deliveryMocks.send.mock.calls[0][0].message).toContain("reopened T-42");
+    await act(async () => { await Promise.resolve(); });
+    expect(deliveryMocks.send).not.toHaveBeenCalled();
   });
 
   it("refuses notification when update fails, and offers idempotent Retry notify when DM is refused", async () => {
@@ -384,6 +390,7 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
     renderCard(item);
     fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
     await waitFor(() => expect(screen.getByText("Notifies Bot")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Closing note (optional)"), { target: { value: "Thanks" } });
     fireEvent.click(screen.getByRole("button", { name: "Close as Done" }));
 
     const retry = await screen.findByRole("button", { name: /Retry notify/i });
@@ -494,7 +501,8 @@ describe("Seat 2: Board Row Menu (ActionBoardList & TickTickActionList)", () => 
       expect.objectContaining({ status: "todo", completedAt: null }),
       expect.objectContaining({ expectedProjectId: "p1", expectedUpdatedAt: doneItem.updatedAt }),
     );
-    await waitFor(() => expect(deliveryMocks.send).toHaveBeenCalledTimes(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(deliveryMocks.send).not.toHaveBeenCalled();
     unmount();
 
     // Global board TickTickActionList row also exposes the menu
@@ -599,7 +607,8 @@ describe("Seat 3: Ticket Peek (ReferenceText -> TicketPeek)", () => {
       expect.objectContaining({ status: "todo", completedAt: null }),
       expect.objectContaining({ expectedProjectId: "p1" }),
     );
-    await waitFor(() => expect(deliveryMocks.send).toHaveBeenCalledTimes(2));
+    await act(async () => { await Promise.resolve(); });
+    expect(deliveryMocks.send).toHaveBeenCalledTimes(1);
     expect(await within(peek).findByRole("button", { name: "Close ticket" })).toBeTruthy();
   });
 

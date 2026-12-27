@@ -42,11 +42,6 @@ export type DesignRunManifest = {
 };
 
 export const RUN_MANIFEST = "design-run.json";
-// Direction letters follow the theme's project palette in direction order (Operator: the token wins).
-const DIRECTION_TOKENS = [
-  "var(--lens-project-purple)", "var(--lens-project-blue)", "var(--lens-project-green)", "var(--lens-project-amber)",
-  "var(--lens-project-pink)", "var(--lens-project-indigo)", "var(--lens-project-orange)", "var(--lens-project-red)",
-];
 
 export function runRevision(run: DesignRunManifest, id: string): DesignRunRevision | undefined {
   return run.revisions.find((rev) => rev.id === id);
@@ -54,10 +49,6 @@ export function runRevision(run: DesignRunManifest, id: string): DesignRunRevisi
 
 export function runDirection(run: DesignRunManifest, rev: DesignRunRevision): DesignRunDirection {
   return run.directions.find((d) => d.id === rev.direction)!;
-}
-
-export function directionColor(run: DesignRunManifest, direction: DesignRunDirection): string {
-  return DIRECTION_TOKENS[run.directions.indexOf(direction) % DIRECTION_TOKENS.length]!;
 }
 
 /** Revisions in the manifest's deterministic display order. */
@@ -167,106 +158,6 @@ export function selectBoard(run: DesignRunManifest, sel: DesignRunSelection, cha
 /** Lineage parent: the revision's own parent (a branch's parent lives in another direction). */
 export function revisionParent(run: DesignRunManifest, rev: DesignRunRevision): string | null {
   return rev.parent ?? runDirection(run, rev).from?.revision ?? null;
-}
-
-export type CanvasTile = { revision: string; col: number; row: number };
-export type CanvasLayout = {
-  cols: number;
-  rows: number;
-  tileWidth: number;
-  tileHeight: number;
-  gap: number;
-  pitch: number;
-  originX: number;
-  originY: number;
-  tiles: (CanvasTile & { x: number; y: number })[];
-  summary: { col: number; row: number; x: number; y: number };
-  wires: { from: string; to: string; d: string }[];
-  scale: number;
-};
-
-/**
- * 's deterministic canvas: boards in display order (lineage, then publish order) fill a grid of
- * two or three columns, reserving the cell that starts the base block's last row for the summary card.
- * The base block is sized for at most five boards, so arriving boards extend it without
- * shrinking or moving the others (the camera is kept).
- */
-export function canvasLayout(input: {
-  revisions: string[];
-  parents: Record<string, string | null>;
-  width: number;
-  height: number;
-  /** The board's natural size (1360×850 desktop, 390×844 phone). */
-  board: { width: number; height: number };
-  phone: boolean;
-  /** Pane ≤540 px. */
-  compact: boolean;
-  zoom: number;
-}): CanvasLayout {
-  const { width: w, height: h, board, phone, compact, zoom } = input;
-  const ratio = board.width / board.height;
-  const n = input.revisions.length;
-  const cols = w < 575 || (!phone && w < 790 && h > w * 0.94) ? 2 : 3;
-  const gap = cols === 2 ? 20 : Math.min(35, w * 0.04);
-  const pitch = cols === 2 ? 53 : 70;
-  const rows = Math.max(1, Math.ceil((Math.min(n, 5) + 1) / cols));
-  const ideal = Math.min(514, (w - (cols + 1) * gap) / cols, ((h - (compact ? 155 : 130) - (rows - 1) * pitch) * ratio) / rows);
-  const tileWidth = Math.round(Math.max(phone ? 135 : 156, ideal) * zoom);
-  const tileHeight = Math.round(tileWidth / ratio);
-  const gw = cols * tileWidth + (cols - 1) * gap;
-  const gh = rows * tileHeight + (rows - 1) * pitch;
-  const originX = Math.max(16, (w - gw) / 2);
-  const originY = Math.max(65, (h - gh - (compact ? 30 : 0)) / 2);
-  const summaryCell = cols * (rows - 1);
-  const at = (cell: number) => ({ col: cell % cols, row: Math.floor(cell / cols) });
-  const tiles: CanvasLayout["tiles"] = [];
-  let cell = 0;
-  for (const revision of input.revisions) {
-    if (cell === summaryCell) cell += 1;
-    const { col, row } = at(cell);
-    tiles.push({ revision, col, row, x: col * (tileWidth + gap), y: row * (tileHeight + pitch) });
-    cell += 1;
-  }
-  const s = at(summaryCell);
-  const where = new Map(tiles.map((t) => [t.revision, t]));
-  const wires: CanvasLayout["wires"] = [];
-  for (const tile of tiles) {
-    const parent = input.parents[tile.revision];
-    const a = parent ? where.get(parent) : undefined;
-    if (!a) continue;
-    const d = a.y === tile.y
-      ? `M ${a.x + tileWidth} ${a.y + tileHeight / 2} H ${tile.x}`
-      : `M ${a.x + tileWidth / 2} ${a.y + tileHeight} V ${tile.y - pitch + 12} H ${tile.x + tileWidth / 2} V ${tile.y - 35}`;
-    wires.push({ from: a.revision, to: tile.revision, d });
-  }
-  return {
-    cols, rows, tileWidth, tileHeight, gap, pitch, originX, originY, tiles, wires,
-    summary: { ...s, x: s.col * (tileWidth + gap), y: s.row * (tileHeight + pitch) },
-    scale: tileWidth / board.width,
-  };
-}
-
-/**
- * the camera that keeps the board point under `point` (stage pixels) in place when the
- * canvas changes from `before` to `after` (a zoom). Tiles scale; the gaps between them do not, so
- * a point inside a tile keeps its fraction of the tile and a point in a gap keeps its offset.
- */
-export function canvasZoomCamera(
-  before: Pick<CanvasLayout, "tileWidth" | "tileHeight" | "gap" | "pitch" | "originX" | "originY">,
-  after: Pick<CanvasLayout, "tileWidth" | "tileHeight" | "gap" | "pitch" | "originX" | "originY">,
-  camera: { dx: number; dy: number },
-  point: { x: number; y: number },
-): { dx: number; dy: number } {
-  const axis = (at: number, size: number, space: number, next: number) => {
-    const cell = Math.floor(at / (size + space));
-    const offset = at - cell * (size + space);
-    return cell * (next + space) + (offset <= size ? (offset * next) / size : next + offset - size);
-  };
-  const x = point.x - before.originX - camera.dx;
-  const y = point.y - before.originY - camera.dy;
-  const nx = axis(x, before.tileWidth, before.gap, after.tileWidth);
-  const ny = axis(y, before.tileHeight, before.pitch, after.tileHeight);
-  return { dx: point.x - after.originX - nx, dy: point.y - after.originY - ny };
 }
 
 /** 's single and compare boards: fit width, two side by side from 630 px, capped at natural size. */

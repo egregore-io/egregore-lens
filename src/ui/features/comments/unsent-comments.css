@@ -1,0 +1,43 @@
+/* A saved comment that nobody has yet, and the question before its discussion is resolved (UnsentComments.tsx). */
+@layer lens-features {
+  .unsent-note {
+    margin: 0.25rem 0 0;
+    color: var(--lens-warning);
+    font-size: var(--lens-text-note);
+  }
+
+  .resolve-choice button {
+    min-height: 1.75rem;
+    padding: 0 0.6875rem;
+    border: 0;
+    border-radius: var(--lens-radius-pill);
+    outline: 0;
+    background: var(--lens-plate-top-light, none), var(--lens-surface-raised);
+    box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-strong));
+    color: var(--lens-text-secondary);
+    font: inherit;
+    cursor: pointer;
+
+    &:hover:not(:disabled) { color: var(--lens-text-primary); }
+    &:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 1px; }
+    &:disabled { opacity: 0.55; cursor: default; }
+  }
+
+  .resolve-choice {
+    margin-block: 0.5rem;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--lens-radius-lg);
+    outline: 0;
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-note);
+
+    & > p { margin: 0 0 0.5rem; }
+    & > p[role="alert"] { color: var(--lens-warning); }
+    & > div { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+  }
+
+  @media (pointer: coarse) {
+    .resolve-choice button { min-height: 2.75rem; }
+  }
+}

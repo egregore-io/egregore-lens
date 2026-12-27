@@ -280,6 +280,13 @@ describe("useLocalShellCwd", () => {
     expect(mocks.getProject).not.toHaveBeenCalled();
   });
 
+  it("a linked project folder as Windows writes it is the Shell's folder", async () => {
+    const folder = "C:\\Users\\Ana\\My Projects\\shop";
+    mocks.getProject.mockResolvedValueOnce({ project: { id: "p1" }, resources: [resource("shop", folder)] });
+    const { result } = renderHook(() => useOperatorShellCwd(null, "p1"));
+    await waitFor(() => expect(result.current).toMatchObject(ready(folder)));
+  });
+
   it("only a proved project with no linked folder can use the exact-session fallback", async () => {
     mocks.getProject.mockResolvedValueOnce({ project: { id: "p1" }, resources: [] });
     const empty = renderHook(() => useOperatorShellCwd(null, "p1", "/session"));

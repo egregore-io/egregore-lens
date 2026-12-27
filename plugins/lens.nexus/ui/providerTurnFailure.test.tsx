@@ -98,4 +98,145 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
     fireEvent.click(screen.getByRole("button", { name: "Dismiss turn failure" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
+
+  it("ignores retryable 429 and local contention events that do not end the turn (live session fixture)", () => {
+    const store = new NexusSessionStreamStore();
+
+    // Exact live headed-session event fixture where the CLI retried and completed the turn
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "proxy_error",
+        stage: "failed",
+        tier: "proxy",
+        state: "failed",
+        sessionId: "s_drafter",
+        harness: "claude",
+        provider: "anthropic",
+        status: 429,
+        errorKind: "rate_limit",
+        retryAfterMs: 1_000,
+        retryCount: 0,
+        waitMs: 30_000,
+        midStream: false,
+        retriesExhausted: false,
+        reason: "anthropic rate limited (429); retry in 1s",
+        ts: 5_000,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    // Local slot contention event must also never raise the failed-turn banner
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "delivery_status",
+      delivery: {
+        kind: "rate_limit_wait",
+        tier: "proxy",
+        state: "waiting",
+        sessionId: "s_drafter",
+        harness: "claude",
+        provider: "anthropic",
+        errorKind: "local_contention",
+        localContention: true,
+        retryAfterMs: 1_000,
+        retryCount: 0,
+        waitMs: 30_000,
+        reason: "local account concurrency slot busy; retry in 1s",
+        ts: 5_500,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+    store.dispose();
+  });
+
+  it("clears providerTurnFailure automatically on any later assistant progress", () => {
+    const store = new NexusSessionStreamStore();
+    const recordExhaustedError = (ts: number) => {
+      store.apply({
+        session: LANE,
+        runtimeSessionId: "s_drafter",
+        op: "delivery_status",
+        delivery: {
+          kind: "proxy_error",
+          stage: "failed",
+          tier: "proxy",
+          state: "failed",
+          sessionId: "s_drafter",
+          provider: "openai",
+          errorKind: "network",
+          midStream: false,
+          retriesExhausted: true,
+          reason: "openai connection error",
+          ts,
+        },
+      });
+      expect(store.getSnapshot(LANE).providerTurnFailure).not.toBeNull();
+    };
+
+    // 1. Streaming text delta clears the failure banner
+    recordExhaustedError(10_000);
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "append_text",
+      rowId: "msg:assistant_1",
+      delta: "Continuing answer",
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    // 2. New assistant row upsert clears the failure banner
+    recordExhaustedError(11_000);
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "upsert",
+      row: {
+        id: "msg:assistant_2",
+        role: "assistant",
+        text: "Recovered reply",
+        when: 11_500,
+        settled: true,
+      },
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    // 3. Tool args delta clears the failure banner
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "upsert",
+      row: {
+        id: "tool:call_1",
+        role: "assistant",
+        text: "",
+        when: 11_600,
+        tool: { id: "call_1", name: "read_file", args: "", result: "", status: "running" },
+      },
+    });
+    recordExhaustedError(12_000);
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "append_tool_args",
+      rowId: "tool:call_1",
+      delta: '{"path":"a.ts"}',
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    // 4. Settling an open assistant row clears the failure banner
+    recordExhaustedError(13_000);
+    store.apply({
+      session: LANE,
+      runtimeSessionId: "s_drafter",
+      op: "settle",
+      rowId: "tool:call_1",
+    });
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+
+    store.dispose();
+  });
 });

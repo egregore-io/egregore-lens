@@ -20,6 +20,64 @@ carries the complementary single-instance semantics.
 This is the reference pattern for EVERY discovered-service seam (any plugin
 that finds a daemon/gateway rather than owning one).
 
+## Bundled desktop startup
+
+On first launch Electron opens the main window maximized on the display
+under the pointer, with centered restore bounds inside the work area.
+The native main window starts black and requests maximization before
+loading the renderer so the camera starts on the full work area.
+On Linux the initial native bounds already cover that work area while
+the window manager handles maximization. The first restore uses the
+saved or centered normal rectangle.
+If the pointer is unavailable it uses the primary display. Later launches
+restore the normal bounds and maximized state saved in the desktop profile.
+If no screen has a usable intersection, first-launch placement applies.
+Pop-outs keep their own geometry. The main window comes forward at first
+paint and the greeting gives initial keyboard focus to the message box.
+
+Linux x64 packaging verifies the staged source commit and every copied
+runtime file against the release inventory pinned in the Lens version lock.
+The copied ACP manifest must also occur byte for byte in the Nexus binary.
+A mismatch stops packaging before Nexus runs. Update the lock and stage
+the complete runtime together when changing Nexus builds.
+
+On Linux the AppImage installs a per-user menu entry and a 512 px icon in
+the XDG data directory. A move updates only a regular desktop file marked
+`X-Egregore-Lens-Managed=true` in its Desktop Entry section. With no
+`APPIMAGE` path, startup leaves the user's menu untouched. A launcher
+installation failure does not prevent startup.
+
+When Lens owns the daemon, it waits for local IPC and verifies that Nexus
+registered the default plugins before starting the packaged API Gateway
+with Electron's Node runtime on loopback. Supervised plugin hooks resolve
+the bundled Node ahead of any older host installation. Gateway publishes its own address.
+Only its current PID and a healthy endpoint establish readiness. A Gateway
+failure restarts that child with bounded backoff. A daemon restart drains
+its Gateway first. An explicit Gateway URL, existing daemon or service
+manager keeps authority over its own Gateway. Lens never stops an adopted
+process or changes its plugin choices. The supervised healthy event requests
+an immediate status and roster refresh. A negative health probe can be
+retried after its two-second cache expires. During the first twenty seconds,
+a restored pane bound to the last verified bundled origin waits through
+ownership changes. The supervisor saves only the healthy child’s numeric
+loopback origin, daemon boot ID and, on shutdown, its child process IDs and stop time.
+A replacement waits a bounded time for these processes to drain before
+normal adoption checks. When IPC confirms the same bundled boot and no
+live Gateway record remains, Lens can launch and supervise only a replacement
+Gateway. Explicit settings, services and adoption-only mode exclude repair.
+This record never selects a Gateway or grants
+connection, viewer, daemon control or session authority.
+
+Nexus registers missing defaults on first boot. The bundle requires identities,
+MCP Hub, proxy, accounts, recorder and memory. Memory uses the plugin ID
+`pact`. Its source pin travels with the runtime. The Python build checks the
+pactree bindings. After Nexus reports all six registered, Lens supplies an
+empty defaults directory for future boots of that home. It never re-enables
+a disabled registration or restores a subsequent removal. Python looks for
+the packaged CLI before searching the host PATH. The supervised Linux
+daemon includes the user’s OpenCode binary directory on PATH from startup,
+even if the desktop installer has yet to create it.
+
 ## 1. The derived record
 
 ```
@@ -101,3 +159,21 @@ self-heals on failure.
 Bearer/auth resolution (unchanged); the daemon's own lock implementation
 (nexus repo); multi-gateway selection policy (single-gateway world until
 editor says otherwise).
+
+## Desktop Python portability
+
+The desktop host and bundled plugins must import without Unix user IDs,
+process groups, PTYs, file locks or resource limits. The cold import test in
+`lens/tests/test_windows_imports.py` removes those APIs before loading Lens.
+
+On Windows the local recording reader checks the Gateway manifest and
+rejects reparse points. It runs the verified recorder read-only with a
+limited environment and no console. Private files created exclusively in
+the profile inherit directory permissions. The scheduler and design
+publisher require a process lock on both platforms.
+
+Unix-only install reminders stay off. Operations that require peer
+credentials, directory locks or file metadata preservation must explain
+when the host cannot provide those guarantees. This includes local reply
+keys, project history and protected workspace edits. A display profile
+binding alone cannot authorize a local reply.

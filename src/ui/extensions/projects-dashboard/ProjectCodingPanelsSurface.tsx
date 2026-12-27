@@ -46,6 +46,7 @@ import {
   type ProjectPlanCommentsResult,
   type ProjectResource,
   isActionItemDone,
+  readWholeTicket,
 } from "@/ui/extensions/host";
 import {
   codingChangeStats,
@@ -571,7 +572,7 @@ export function ProjectCodingPanelsSurface({
       try {
         mirroredTaskId = await addCompletedTaskToScaffold(
           item.title,
-          item.acceptance_criteria || item.description,
+          item.acceptance_criteria || (item.lean ? await readWholeTicket(item.id) : item).description,
         );
         const now = actionItemsRef.current.find((candidate) => candidate.id === item.id);
         if (!now || (now.egregoreProjectId || "") !== scope) throw new Error(MOVED_AWAY);

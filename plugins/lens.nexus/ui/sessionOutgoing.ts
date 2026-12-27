@@ -62,6 +62,12 @@ type Submission = {
   reason?: string;
   retryAfterMs?: number;
   retryable: boolean;
+  /** Nexus's answer to a steer is out: what fails now may still go as a prompt. */
+  undecided?: boolean;
+  /** No record of it came in time. That does not prove that it never arrived, and neither does a refused retry. */
+  unrecorded?: boolean;
+  /** Known, not guessed: it never got as far as the computer. */
+  neverCame?: boolean;
   /** True while an async pre-retry delivery check or retry dispatch is in flight (prevents double-tap resends). */
   retrying?: boolean;
   settleTimer?: ReturnType<typeof setTimeout>;
@@ -75,6 +81,8 @@ type Submission = {
     context?: OutgoingDeliveryCheckContext,
   ) => Promise<OutgoingDeliveryCheckResult>;
   activityState?: () => "idle" | "busy" | "compacting";
+  /** Nothing has been heard of this chat since the line broke: silence says nothing about the message. */
+  unheard?: () => boolean;
   isCurrent(): boolean;
 };
 
@@ -235,6 +243,10 @@ export class SessionOutgoingRows {
     row.settleTimer = setTimeout(() => {
       row.settleTimer = undefined;
       if (row.status !== "sent" || row.liveReplyObserved || row.harnessQueued) return;
+      if (row.unheard?.()) {
+        this.armSettleTimer(row);
+        return;
+      }
       // while the agent is actively compacting or busy on a turn,
       // PACT cannot record the queued prompt yet — defer the watchdog and
       // show a neutral waiting state instead of falsely failing the message.
@@ -257,6 +269,7 @@ export class SessionOutgoingRows {
       row.waitingState = undefined;
       row.status = "failed";
       row.reason = `Not recorded in agent context after ${secs}s`;
+      row.unrecorded = true;
       row.retryable = row.retry !== undefined;
       logDeliveryTransition(row, from, "failed", row.tier, { reason: row.reason });
       this.change();
@@ -274,6 +287,7 @@ export class SessionOutgoingRows {
     clientMessageId: string; traceId?: string; gateway: string; agentId: string; sessionId: string; text: string;
     canonical: readonly NexusConversationRow[]; isCurrent(): boolean;
     activityState?: () => "idle" | "busy" | "compacting";
+    unheard?: () => boolean;
     retry?: (clientId: string) => Promise<void>;
     retryAfterRestart?: (clientId: string) => Promise<void>;
     checkDelivered?: (
@@ -312,6 +326,7 @@ export class SessionOutgoingRows {
       retryAfterRestart: options.retryAfterRestart,
       checkDelivered: options.checkDelivered,
       activityState: options.activityState,
+      unheard: options.unheard,
       isCurrent: options.isCurrent,
     };
     this.rows.set(key, { lane, row });
@@ -395,6 +410,60 @@ export class SessionOutgoingRows {
     logDeliveryTransition(row, from, "failed", row.tier, error);
     this.change();
     return true;
+  }
+
+  /** While a steer is undecided its row stays "sending", whatever arrives first. */
+  setUndecided(lane: string, clientMessageId: string, undecided: boolean): void {
+    for (const { lane: key, row } of this.rows.values()) {
+      if (key === lane && row.clientMessageId === clientMessageId) row.undecided = undecided || undefined;
+    }
+  }
+
+  /** The same message goes out once more under `nextId`: one row, not two. */
+  resendAs(lane: string, clientMessageId: string, nextId: string, retry: (clientId: string) => Promise<void>): void {
+    const row = [...this.rows.values()].find((item) => item.lane === lane &&
+      item.row.clientMessageId === clientMessageId)?.row;
+    if (!row || isSettled(row.status)) return;
+    this.clearTimer(row);
+    row.retiredClients.add(clientMessageId);
+    row.clientMessageId = nextId;
+    row.undecided = undefined;
+    row.status = "sending";
+    row.tier = undefined;
+    row.reason = undefined;
+    row.retryAfterMs = undefined;
+    row.retryable = false;
+    row.retry = retry;
+    this.change();
+  }
+
+  rowOf(lane: string, rowId: string): Readonly<Pick<Submission, "clientMessageId" | "text" | "unrecorded" | "restartedFromSessionId">> | undefined {
+    const item = this.rows.get(rowId);
+    return item?.lane === lane ? item.row : undefined;
+  }
+
+  /** The computer never got it. It may be offered again, and goes under the same ID: it can never arrive twice.
+   * The break that lost it also ended what the row was bound to; `isCurrent` is the same chat after it. */
+  neverArrived(lane: string, clientMessageId: string, isCurrent: () => boolean): boolean {
+    const row = [...this.rows.values()].find((item) => item.lane === lane && item.row.clientMessageId === clientMessageId)?.row;
+    if (!row || isSettled(row.status)) return false;
+    row.isCurrent = isCurrent;
+    if (!this.refuse(lane, clientMessageId, "It did not reach your computer", true)) return false;
+    row.unrecorded = true;
+    row.neverCame = true;
+    return true;
+  }
+
+  /** Nobody can say whether it arrived. It is not sent again until Nexus says that it did not. */
+  markUnknown(lane: string, clientMessageId: string): void {
+    const row = [...this.rows.values()].find((item) => item.lane === lane &&
+      item.row.clientMessageId === clientMessageId)?.row;
+    if (!row || isSettled(row.status)) return;
+    this.clearTimer(row);
+    row.status = UNKNOWN;
+    row.reason = "It is not known whether this message arrived";
+    row.retryable = false;
+    this.change();
   }
 
   /** Remove a local outgoing bubble when a pre-submission rejection restores the draft
@@ -566,14 +635,15 @@ export class SessionOutgoingRows {
     return marked;
   }
 
-  async retry(lane: string, rowId: string, nextClientMessageId?: () => string) {
+  async retry(lane: string, rowId: string, nextClientMessageId?: (current: string) => string,
+    send?: (clientId: string) => Promise<void>) {
     const item = this.rows.get(rowId);
     const isRestartedRetry = Boolean(item?.row.restartedFromSessionId);
-    const retryFn = isRestartedRetry
+    const retryFn = send ?? (isRestartedRetry
       ? (item?.row.retryAfterRestart ?? item?.row.retry)
-      : item?.row.retry;
+      : item?.row.retry);
     if (!item || item.lane !== lane || (!isRestartedRetry && !item.row.isCurrent()) ||
-        item.row.status !== "failed" || !item.row.retryable || !retryFn ||
+        (item.row.status !== "failed" && item.row.status !== UNKNOWN) || !item.row.retryable || !retryFn ||
         item.row.retrying) {
       throw new Error("This message can no longer be retried in this conversation.");
     }
@@ -587,7 +657,9 @@ export class SessionOutgoingRows {
       // (current and any retired prior attempts) whether Nexus delivery status,
       // live transcript, in-flight queue, or PACT already recorded it.
       // Skip checking the dead pre-restart session when explicitly resending after restart.
-      if (!isRestartedRetry && row.checkDelivered) {
+      const neverCame = row.neverCame;
+      row.neverCame = undefined;
+      if (!isRestartedRetry && !neverCame && row.checkDelivered) {
         const candidateIds = [row.clientMessageId, ...row.retiredClients];
         let proof: OutgoingDeliveryCheckResult = { delivered: false };
         try {
@@ -614,10 +686,11 @@ export class SessionOutgoingRows {
       // post-capture retries (e.g. HTTP 429/500 or verified-absent 30s drop)
       // dispatch cleanly past SubmissionJournal, while keeping the prior ID in
       // retiredClients so late PACT/delivery proof still reconciles this row.
-      const nextId = nextClientMessageId ? nextClientMessageId() : row.clientMessageId;
+      const nextId = nextClientMessageId ? nextClientMessageId(row.clientMessageId) : row.clientMessageId;
       if (nextId !== row.clientMessageId) {
         row.retiredClients.add(row.clientMessageId);
         row.clientMessageId = nextId;
+        row.unrecorded = undefined;
       }
       const id = row.clientMessageId;
       row.status = "sending";
@@ -827,8 +900,8 @@ export class SessionOutgoingRows {
         // (with busy/compacting deferral) remains the bounded fallback.
 
         const confirmed = isNexusDeliveryConfirmed(exactEvent);
-        const uncertain = !confirmed && !row.harnessQueued && Boolean(exact?.deliveryEvidence);
-        const failed = !confirmed && (exact?.state === "failed" || exact?.state === "cancelled");
+        const uncertain = !confirmed && !row.undecided && !row.harnessQueued && Boolean(exact?.deliveryEvidence);
+        const failed = !confirmed && !row.undecided && (exact?.state === "failed" || exact?.state === "cancelled");
         const delivered = Boolean(exact && exact.state === "completed");
         const next = uncertain ? UNKNOWN : failed ? "failed"
           : delivered && row.status === "sending" ? "sent" : row.status;
@@ -879,6 +952,72 @@ export class SessionOutgoingRows {
     if (changed) this.change();
   }
 
+  /** Record a live assistant/tool piece received over the local bridge for `lane`
+   * so already-answered prompts never flip to "Waiting for agent…" or fail after 30s
+   * while `sessionStream.rows` is empty in bridge mode. */
+  observeBridgeReply(lane: string, when: number): void {
+    let changed = false;
+    const replyAt = Number.isFinite(when) ? when : this.now();
+    for (const item of this.rows.values()) {
+      if (item.lane !== lane) continue;
+      const row = item.row;
+      if (isSettled(row.status) || row.status === "failed") continue;
+      if (replyAt < row.when - 5_000) continue;
+      if (row.status === "sending" || row.status === UNKNOWN) {
+        const from = row.status;
+        row.status = "sent";
+        row.sentAt = row.sentAt ?? this.now();
+        if (!row.tier) row.tier = "hook";
+        row.reason = undefined;
+        row.retryable = false;
+        logDeliveryTransition(row, from, "sent", row.tier, { reason: "bridge_live_reply" });
+        changed = true;
+      }
+      if (!row.liveReplyObserved) {
+        row.liveReplyObserved = true;
+        this.clearTimer(row);
+        changed = true;
+      }
+      if (row.harnessQueued) {
+        row.harnessQueued = false;
+        changed = true;
+      }
+      if (row.waitingState !== undefined) {
+        row.waitingState = undefined;
+        changed = true;
+      }
+    }
+    if (changed) this.change();
+  }
+
+  /** Settle confirmed outgoing rows on `lane` when Core reports `live.turn_recorded`
+   * (durable write to `agent_session_turns` / `agent_session_messages`), retiring the
+   * 30s settle watchdog permanently without relying on Gateway PACT projection.
+   * Only settles rows that already observed a live reply after send, so a trailing
+   * `turn_recorded` from a prior turn never retires a newly sent prompt. */
+  observeBridgeTurnRecorded(lane: string): void {
+    let changed = false;
+    for (const item of this.rows.values()) {
+      if (item.lane !== lane) continue;
+      const row = item.row;
+      if (isSettled(row.status) || row.status === "failed") continue;
+      if (!row.liveReplyObserved) continue;
+      const from = row.status;
+      this.clearTimer(row);
+      row.harnessQueued = false;
+      row.waitingState = undefined;
+      row.liveReplyObserved = true;
+      row.status = "in_context";
+      row.tier = "pact";
+      row.reason = undefined;
+      row.retryAfterMs = undefined;
+      row.retryable = false;
+      logDeliveryTransition(row, from, "in_context", "pact", { reason: "bridge_turn_recorded" });
+      changed = true;
+    }
+    if (changed) this.change();
+  }
+
   /** True while this lane currently projects a local outgoing bubble for `id`. */
   hasProjected(lane: string, id: string | undefined | null): boolean {
     const clean = typeof id === "string" ? id.trim() : "";
@@ -895,7 +1034,7 @@ export class SessionOutgoingRows {
     return clientMessageId !== undefined && clientMessageId !== null &&
       [...this.rows.values()].some((item) => item.lane === lane &&
         ((item.row.clientMessageId === clientMessageId &&
-        (isSettled(item.row.status) || (item.row.retryable && state === "failed"))) ||
+        (item.row.undecided || isSettled(item.row.status) || (item.row.retryable && state === "failed"))) ||
         (state === "failed" && item.row.retiredClients.has(clientMessageId))));
   }
 

@@ -932,6 +932,12 @@ export function useBinaryFileEditing({
     [commitBinarySave],
   );
 
+  /** Save, pressed beside the file's name: checked first, then written; the edit goes on. */
+  const savePressed = useCallback(
+    () => commitBinarySave({ keepEditing: true, validateFirst: true }),
+    [commitBinarySave],
+  );
+
   const saveAndLeave = useCallback(
     () => commitBinarySave({ keepEditing: false, validateFirst: true }),
     [commitBinarySave],
@@ -964,6 +970,7 @@ export function useBinaryFileEditing({
       requestSave,
       retryValidate,
       saveAndLeave,
+      savePressed,
       saveError: editing ? saveError : null,
       savePending: editing && savePending,
       validating: editing && validating,
@@ -990,6 +997,7 @@ export function useBinaryFileEditing({
       requestSave,
       retryValidate,
       saveAndLeave,
+      savePressed,
       saveError,
       savePending,
       validatedClean,

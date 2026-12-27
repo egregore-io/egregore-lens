@@ -88,13 +88,33 @@ async function readMockupVersion(file, review, invoke, dataHome) {
         createHash("sha256").update(bytes).digest("hex") !== review.sourceHash) {
       throw Error("Stored mock-up failed its integrity check.");
     }
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      throw Error("This mock-up is not valid UTF-8. Save it as UTF-8 and reopen it.");
-    }
+    return decodeMockup(bytes);
   } finally {
     await handle.close();
+  }
+}
+
+// The same for the shared reviews, by file ID. `content` is the command of the review store in the main
+// process: it reads review-files/versions/<sha256> and checks the bytes. No path comes from the renderer.
+async function readSharedMockupVersion(file, review, content) {
+  const { fileId, projectId, version, sourceHash } = review ?? {};
+  if (!Number.isSafeInteger(version) || version < 1 || typeof sourceHash !== "string" || !/^[a-f0-9]{64}$/.test(sourceHash) ||
+      typeof fileId !== "string" || !/^file_[0-9a-f]{32}$/.test(fileId) ||
+      (projectId !== null && typeof projectId !== "string") || !isHtmlPath(file)) {
+    throw Error("Invalid mock-up version.");
+  }
+  const stored = await content({ fileId, projectId }, version);
+  if (await fsp.realpath(stored.path).catch(() => null) !== file) throw Error("This mock-up was moved. Reopen it.");
+  if (stored.sha256 !== sourceHash) throw Error("This mock-up version changed. Reopen it.");
+  if (stored.bytes.byteLength > MAX_FILE_BYTES) throw Error("Mock-up snapshots must be at most 16 MiB.");
+  return decodeMockup(stored.bytes);
+}
+
+function decodeMockup(bytes) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw Error("This mock-up is not valid UTF-8. Save it as UTF-8 and reopen it.");
   }
 }
 
@@ -211,6 +231,7 @@ module.exports = {
   createMockupHost,
   resolveMockupRoot,
   readMockupVersion,
+  readSharedMockupVersion,
   isMockupFolder,
   isAllowedMockupRequest,
   hardenMockupWebviewPreferences,

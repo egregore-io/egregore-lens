@@ -6,6 +6,7 @@ import {
   type Page,
 } from "@playwright/test";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import os from "node:os";
 import fs from "node:fs";
 
@@ -61,6 +62,11 @@ test.beforeAll(async () => {
       LENS_PYTHON,
     },
   });
+  const stderr = app.process().stderr;
+  if (!stderr) throw new Error("Renderer budget monitor requires Electron stderr");
+  createInterface({ input: stderr }).on("line", line => {
+    if (line.startsWith("[lens:heap-budget]")) consoleLines.push("[lens:heap-budget]");
+  });
   page = await app.firstWindow();
   page.on("console", (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
   page.on("pageerror", (e) => consoleLines.push(`[pageerror] ${e.message}`));
@@ -71,6 +77,7 @@ test.afterAll(async () => {
   fs.mkdirSync(ARTIFACTS, { recursive: true });
   fs.writeFileSync(path.join(ARTIFACTS, "e2e-console.log"), consoleLines.join("\n"));
   await app?.close().catch(() => {});
+  expect(consoleLines, "Renderer exceeded 512 MiB during chat").not.toContain("[lens:heap-budget]");
 });
 
 test("boots: window renders without a crash", async () => {

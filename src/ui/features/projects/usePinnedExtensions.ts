@@ -1,11 +1,11 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 const PIN_STORAGE_KEY = "lens.pinned-extensions";
 const PIN_STORAGE_VERSION_KEY = "lens.pinned-extensions.version";
 const CURRENT_PIN_STORAGE_VERSION = "2";
 
 /**
- * Only Projects Center, Action Board, and Nexus are pinned on the spine by
+ * Only Projects Center, Action Board, and Nexus are pinned on the folded rail by
  * default. Every other plugin (including standalone extensions) stays
  * unpinned under Plugins/Extensions until the user explicitly pins it.
  */
@@ -66,6 +66,9 @@ function readPins(): Set<string> {
   }
 }
 
+/** Every place that shows pins follows a change made in another one. */
+const places = new Set<(pins: Set<string>) => void>();
+
 export function usePinnedExtensions(): {
   pinned: Set<string>;
   isPinned: (id: string) => boolean;
@@ -73,32 +76,31 @@ export function usePinnedExtensions(): {
   removePin: (id: string) => void;
 } {
   const [pinned, setPinned] = useState<Set<string>>(() => readPins());
+  useEffect(() => {
+    places.add(setPinned);
+    return () => { places.delete(setPinned); };
+  }, []);
   const persistPins = useCallback((next: Set<string>) => {
     writePins(next);
+    for (const place of places) place(next);
   }, []);
   const togglePin = useCallback(
     (id: string) => {
-      setPinned((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-        persistPins(next);
-        return next;
-      });
+      const next = new Set(pinned);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      persistPins(next);
     },
-    [persistPins],
+    [persistPins, pinned],
   );
   const removePin = useCallback(
     (id: string) => {
-      setPinned((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        persistPins(next);
-        return next;
-      });
+      if (!pinned.has(id)) return;
+      const next = new Set(pinned);
+      next.delete(id);
+      persistPins(next);
     },
-    [persistPins],
+    [persistPins, pinned],
   );
   const isPinned = useCallback((id: string) => pinned.has(id), [pinned]);
   return { pinned, isPinned, togglePin, removePin };

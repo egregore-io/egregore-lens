@@ -1,7 +1,7 @@
 import { Children, createContext, isValidElement, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronRight, GitCommitHorizontal } from "lucide-react";
 import { Tooltip, TooltipProvider } from "@/ui/design/primitives";
-import { resolveProjectCommits, type AssistantMarkdownComponents, type ProjectCommit } from "@/ui/extensions/host";
+import { openReferenceOverlay, resolveProjectCommits, type AssistantMarkdownComponents, type ProjectCommit } from "@/ui/extensions/host";
 import { CommitPreview } from "./CommitPreview";
 import "./ProjectCommits.css";
 
@@ -96,8 +96,24 @@ export function ProjectCommitScope({ projectId, source, children }: {
   const index = useMemo(() => createIndex(projectId), [projectId, source]);
   const [visit, setVisit] = useState<(Selection & { index: Index }) | null>(null);
   const context = useMemo(() => ({
-    index, show: (selection: Selection) => setVisit({ ...selection, index }),
-  }), [index]);
+    index,
+    show: (selection: Selection) => {
+      const first = selection.rows[0];
+      if (
+        first &&
+        openReferenceOverlay({
+          kind: "commit",
+          target: { projectId, repo: first.repo, sha: first.oid },
+          projectId,
+          commits: selection.rows,
+          from: selection.trigger,
+        })
+      ) {
+        return;
+      }
+      setVisit({ ...selection, index });
+    },
+  }), [index, projectId]);
   return <Commits.Provider value={context}>
     <TooltipProvider>{children}</TooltipProvider>
     {visit?.index === index && <CommitPreview projectId={projectId} rows={visit.rows}

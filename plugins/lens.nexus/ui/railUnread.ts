@@ -21,6 +21,19 @@
 import type { NexusSnapshot } from "./store";
 import type { NexusSessionStreamMutation } from "./sessionStreamStore";
 import { PhoneRailUnread } from "./phoneRailUnread";
+import { isBridgeOnlyAuthority } from "./bridgeAgents";
+import type { BridgeUnreadPushEvent } from "./bridgeChannels";
+
+export type BridgeUnreadAdapter = Readonly<{
+  isActive(): boolean;
+  markSeen(input: {
+    scope: "thread" | "dm" | "agent" | "topic";
+    target: string;
+    threadId?: string | null;
+    lastMessageId?: string | null;
+    lastAt?: number | null;
+  }): Promise<unknown>;
+}>;
 
 export type RailConversation =
   | { kind: "thread"; name: string }
@@ -160,6 +173,11 @@ export class RailUnreadTracker {
    * refreshes channels (cached on the backend) and only re-checks agents that
    * have not been checked yet or whose signal changed. */
   private readonly checkedAgents = new Set<string>();
+  private bridgeUnread: BridgeUnreadAdapter | null = null;
+  private readonly bridgeThreadHeads = new Map<
+    string,
+    { threadId: string | null; lastMessageId: string | null; lastAt: number | null }
+  >();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private seenTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = false;
@@ -213,6 +231,52 @@ export class RailUnreadTracker {
     // Released by every rail view (its forgetting is only deferred): no mark.
     if ((this.tracked.get(key)?.count ?? 0) <= 0) return null;
     return this.phone ? this.phone.mark(conversation) : this.marks.get(key) ?? null;
+  }
+
+  attachBridgeUnread(adapter: BridgeUnreadAdapter | null): void {
+    this.bridgeUnread = adapter;
+  }
+
+  /** Apply a live pushed `live.unread` event from the local Nexus bridge (zero polling). */
+  applyBridgeUnreadEvent(event: BridgeUnreadPushEvent): void {
+    if (this.disposed || this.phone) return;
+    if (event.scope !== "thread") return;
+    const threadName = event.thread ?? event.target;
+    if (!threadName) return;
+    const snapshot = this.snapshotForUnread();
+    const localOperator = snapshot.status?.localOperatorName?.trim().toLowerCase() ?? "";
+    const key = railConversationKey({ kind: "thread", name: threadName });
+    if (event.action === "seen") {
+      if (this.marks.delete(key)) this.emit();
+      return;
+    }
+    this.bridgeThreadHeads.set(threadName, {
+      threadId: event.threadId,
+      lastMessageId: event.messageId,
+      lastAt: event.createdAt,
+    });
+    if (localOperator && event.from?.trim().toLowerCase() === localOperator) {
+      return;
+    }
+    if (this.isLooking(key)) {
+      if (this.marks.delete(key)) this.emit();
+      if (this.bridgeUnread?.isActive()) {
+        void this.bridgeUnread
+          .markSeen({
+            scope: "thread",
+            target: threadName,
+            threadId: event.threadId,
+            lastMessageId: event.messageId,
+            lastAt: event.createdAt,
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+    const existing = this.marks.get(key);
+    const nextCount = existing?.kind === "count" ? existing.count + 1 : 1;
+    this.marks.set(key, { kind: "count", count: nextCount });
+    this.emit();
   }
 
   pushMessage(event: Parameters<PhoneRailUnread["pushMessage"]>[0]): void {
@@ -286,7 +350,23 @@ export class RailUnreadTracker {
     const scoped = lookingKey(source.key, key);
     this.lookingAt.set(scoped, (this.lookingAt.get(scoped) ?? 0) + 1);
     this.bumpSeen(key);
-    this.marks.delete(key);
+    const hadMark = this.marks.delete(key);
+    if (
+      conversation.kind === "thread" &&
+      this.bridgeUnread?.isActive() &&
+      (hadMark || this.bridgeThreadHeads.has(conversation.name))
+    ) {
+      const head = this.bridgeThreadHeads.get(conversation.name);
+      void this.bridgeUnread
+        .markSeen({
+          scope: "thread",
+          target: conversation.name,
+          threadId: head?.threadId ?? null,
+          lastMessageId: head?.lastMessageId ?? null,
+          lastAt: head?.lastAt ?? null,
+        })
+        .catch(() => {});
+    }
     this.emit();
     let released = false;
     return () => {
@@ -384,7 +464,9 @@ export class RailUnreadTracker {
 
   private forget(key: string): void {
     this.tracked.delete(key);
-    this.marks.delete(key);
+    if (!this.bridgeUnread?.isActive()) {
+      this.marks.delete(key);
+    }
     this.checkedAgents.delete(key);
     this.signals.delete(key);
     this.pending.delete(key);
@@ -472,6 +554,10 @@ export class RailUnreadTracker {
   private async flush(): Promise<void> {
     const source = this.source;
     if (this.disposed || !source || this.inFlight || this.pending.size === 0) return;
+    if (isBridgeOnlyAuthority(source.gateway) || this.bridgeUnread?.isActive()) {
+      this.pending.clear();
+      return;
+    }
     const asked = [...this.pending].flatMap((key) => {
       const entry = this.tracked.get(key);
       return entry && entry.gateway === source.gateway ? [[key, entry.conversation] as const] : [];
@@ -531,6 +617,23 @@ export class RailUnreadTracker {
         ? { kind: "agent", agentId: conversation.agentId, sessionId: conversation.sessionId, atHead: true }
         : anchor ? anchorArgs(anchor) : null;
       if (!args) continue;
+      if (isBridgeOnlyAuthority(gateway) || this.bridgeUnread?.isActive()) {
+        if (conversation.kind === "thread" && this.bridgeUnread?.isActive()) {
+          const head = this.bridgeThreadHeads.get(conversation.name);
+          try {
+            await this.bridgeUnread.markSeen({
+              scope: "thread",
+              target: conversation.name,
+              threadId: head?.threadId ?? null,
+              lastMessageId: anchor?.kind === "thread" ? anchor.messageId : (head?.lastMessageId ?? null),
+              lastAt: anchor?.kind === "thread" ? anchor.when : (head?.lastAt ?? null),
+            });
+          } catch {
+            // Keep cleared locally; next snapshot reconciles if needed.
+          }
+        }
+        continue;
+      }
       try {
         await this.deps.invoke("rail_seen", { expectedGatewayUrl: gateway, ...args });
       } catch {

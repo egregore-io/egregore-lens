@@ -217,6 +217,8 @@ export function SurfaceTabStripMenu({
     menuSurfaceId && !disabled && port
       ? (surfaces.find((candidate) => candidate.id === menuSurfaceId) ?? null)
       : null;
+  // The tab left while its menu was open: should it come back, its menu does not.
+  if (menuSurfaceId && !menuSurface) setMenuSurfaceId(null);
 
   const trigger = isValidElement(children)
     ? cloneElement(children, {

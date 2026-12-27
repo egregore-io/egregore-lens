@@ -83,16 +83,18 @@ it("checks the current clean Read tab, retires pending refresh on Edit, and keep
         openPaths={[file.path]} onOpenFileEdit={workspaceOpen} onSaveFile={async () => file}
         onRefreshCleanPreview={refresh} />));
     });
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_750); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(attempts[0]?.()).toBe(true);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit file" })); });
     expect(attempts[0]?.()).toBe(false);
     expect(screen.getByRole("button", { name: "Edit file" }).getAttribute("aria-pressed")).toBe("true");
-    await act(async () => { finish(); await vi.advanceTimersByTimeAsync(2_500); });
+    await act(async () => { finish(); window.dispatchEvent(new Event("focus")); });
     const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
     act(() => { view.dispatch({ changes: { from: 3, insert: " draft" }, userEvent: "input" }); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(container.querySelector(".cm-content")?.textContent).toBe("old draft");
     expect(refresh).toHaveBeenCalledTimes(1);
   } finally {
@@ -667,7 +669,7 @@ describe("FileViewer visible Read | Edit switch", () => {
   });
 
   it("edits and saves a file outside any project-linked folder and clears dirty state", async () => {
-    const outsideFile = fileOf("/home/operator/Downloads/scratch.md", "# Scratch\n");
+    const outsideFile = fileOf("/home/user/Downloads/scratch.md", "# Scratch\n");
     const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({
       ...outsideFile,
       contents,
@@ -693,7 +695,7 @@ describe("FileViewer visible Read | Edit switch", () => {
     await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
     expect(saveFile.mock.calls[0]?.[0]).toMatchObject({
       writer: "workspace",
-      path: "/home/operator/Downloads/scratch.md",
+      path: "/home/user/Downloads/scratch.md",
     });
     expect(saveFile.mock.calls[0]?.[1]).toContain("Updated outside project");
     await waitFor(() => {

@@ -5,6 +5,7 @@
  * tab's right-click menu and the keyboard all run the same code.
  */
 import type { LayoutPort } from "@/ports";
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   getPreviewPlacement,
@@ -264,16 +265,20 @@ export function surfaceFramePolicyFor({
       if (isExpanded) port.restoreMaximizedSurface();
       else port.maximizeSurface(surface.id);
     },
-    "split-right": () => {
-      restoreHiddenOwner();
-      if (regionId === "right") railSplit(port, surface.id, "row");
-      else port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface));
-    },
-    "split-down": () => {
-      restoreHiddenOwner();
-      if (regionId === "right") railSplit(port, surface.id, "column");
-      else port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface));
-    },
+    ...(paneSplittingEnabled
+      ? {
+          "split-right": () => {
+            restoreHiddenOwner();
+            if (regionId === "right") railSplit(port, surface.id, "row");
+            else port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface));
+          },
+          "split-down": () => {
+            restoreHiddenOwner();
+            if (regionId === "right") railSplit(port, surface.id, "column");
+            else port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface));
+          },
+        }
+      : {}),
     "move-to-main": () => {
       restoreHiddenOwner();
       if (!locked && !moveToMainReason) syncFilesPreviewPlacement("center");
@@ -293,10 +298,14 @@ export function surfaceFramePolicyFor({
     },
     ...(overlay
       ? {
-          "dock-left": () => {
-            if (!dockMainReason) syncFilesPreviewPlacement("left");
-            port.dockFloatingSurface(overlay.id, "left");
-          },
+          ...(paneSplittingEnabled
+            ? {
+                "dock-left": () => {
+                  if (!dockMainReason) syncFilesPreviewPlacement("left");
+                  port.dockFloatingSurface(overlay.id, "left");
+                },
+              }
+            : {}),
           "dock-right": () => {
             if (!dockRightReason) syncFilesPreviewPlacement("right");
             port.dockFloatingSurface(overlay.id, "right");

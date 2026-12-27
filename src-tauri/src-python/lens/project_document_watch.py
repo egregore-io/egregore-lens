@@ -20,12 +20,13 @@ from lens.project_document_rules import Issue, _LIMIT, check_page
 _FOLDERS = ("plans", "docs", "reports", "templates")
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*\.md")
 _SETTLE = 2.0
-_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 @contextmanager
 def _directory(name, parent=None):
-    fd = os.open(name, _DIR, dir_fd=parent)
+    if not all(hasattr(os, flag) for flag in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK")):
+        raise OSError("Safe project folder checks are unavailable on this platform.")
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         yield fd
     finally:
@@ -67,7 +68,7 @@ def check_saved_page(path: str, content: str, *, sources=None) -> list[Issue]:
 def _guide(issue: Issue) -> dict[str, str]:
     if issue.rule == "decision_links":
         return {"guide_ref": "docs/nerve-center/README.md#link-review-questions",
-                "example": "scripts/lens-cli projects page link-decisions PROJECT SLUG --expected-sha256 HASH --who AGENT"}
+                "example": "lens-cmd projects page link-decisions PROJECT SLUG --expected-sha256 HASH --who AGENT"}
     if issue.rule in {"reference", "plugins"}:
         return {"guide_ref": "docs/nerve-center/README.md#write-the-source",
                 "example": '---\nplugins: [action-board]\n---\n# References\n\n<Ticket id="T-12" />\n<Decision id="D-7" />'}

@@ -25,6 +25,7 @@ import {
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
 import { humanAgentStatusLabel } from "@/lib/humanLabels";
+import { useDecoTheme } from "@/lib/lensTheme";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -44,7 +45,7 @@ import {
   memberIdentity,
   remoteNodeOf,
   resolveAgentLiveSubagents,
-  runtimeCapabilities,
+  offersAgentTerminal,
   shortSession,
   SIGN_IN_REQUIRED_LABEL,
 } from "./model";
@@ -73,8 +74,11 @@ import {
 } from "./briefLiveFacts";
 import type { AutoApproveScope } from "./components/AgentAutoApprove";
 import { AgentBriefView } from "./components/AgentBriefView";
+import { AgentBriefRail } from "./AgentBriefRail";
+import type { AgentChatTarget } from "./agentSessionFacts";
 import { useDmPreview } from "./dmPreview";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
+import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
@@ -175,15 +179,7 @@ export function selectRuntime(
   return best;
 }
 
-export function AgentBrief({
-  ui,
-  name,
-  authority,
-  gatewayUrl,
-  backLabel,
-  onBack,
-  initialTab,
-}: {
+type AgentBriefProps = {
   ui: NexusUi;
   name: string;
   authority?: NexusSessionLaneAuthority;
@@ -191,7 +187,71 @@ export function AgentBrief({
   backLabel?: string;
   onBack?: () => void;
   initialTab?: "drilldown" | "tasks" | "session" | "details";
-}) {
+};
+
+export function AgentBrief(props: AgentBriefProps) {
+  const deco = useDecoTheme();
+  if (deco) {
+    return <DecoAgentBrief {...props} />;
+  }
+  return <ClassicAgentBrief {...props} />;
+}
+
+function DecoAgentBrief({
+  ui,
+  name,
+  authority,
+  gatewayUrl,
+  backLabel,
+  onBack,
+  initialTab,
+}: AgentBriefProps) {
+  const laneKey =
+    typeof ui.sessionLaneKey === "function"
+      ? (ui.sessionLaneKey(name, authority) ?? name)
+      : name;
+  const target = useMemo<AgentChatTarget>(
+    () => ({
+      laneKey,
+      agentId: authority?.agentId ?? null,
+      sessionId: authority?.sessionId ?? null,
+      node: authority?.node ?? null,
+      name,
+      gatewayUrl: gatewayUrl ?? authority?.gatewayUrl ?? null,
+    }),
+    [
+      laneKey,
+      authority?.agentId,
+      authority?.sessionId,
+      authority?.node,
+      authority?.gatewayUrl,
+      name,
+      gatewayUrl,
+    ],
+  );
+  const railKey = authority?.agentId || authority?.sessionId || name;
+  return (
+    <AgentBriefRail
+      key={railKey}
+      ui={ui}
+      target={target}
+      isPinned={Boolean(authority?.sessionId?.trim())}
+      initialTab={initialTab}
+      backLabel={backLabel}
+      onBack={onBack}
+    />
+  );
+}
+
+function ClassicAgentBrief({
+  ui,
+  name,
+  authority,
+  gatewayUrl,
+  backLabel,
+  onBack,
+  initialTab,
+}: AgentBriefProps) {
   const snapshot = useNexusAgentSnapshot(ui.store, {
     agentId: authority?.agentId,
     sessionId: authority?.sessionId,
@@ -268,6 +328,23 @@ export function AgentBrief({
     readonly NexusRuntime[]
   > => {
     if (!liveSource || isRemoteBrief) return [];
+    if (isBridgeOnlyAuthority(briefGatewayUrl)) {
+      if (typeof ui.readAgentRuntimes !== "function") return [];
+      try {
+        const result = await ui.readAgentRuntimes({
+          agentId: authority?.agentId ?? undefined,
+          name,
+          expectedGatewayUrl: briefGatewayUrl,
+        });
+        return authority
+          ? result.runtimes.filter(
+              (row) => row.agentId === authority.agentId && row.runtimeId === authority.sessionId,
+            )
+          : result.runtimes;
+      } catch {
+        return [];
+      }
+    }
     try {
       const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>(
         "agent_runtimes",
@@ -277,7 +354,7 @@ export function AgentBrief({
     } catch {
       return [];
     }
-  }, [name, authority?.agentId, authority?.sessionId, isRemoteBrief, liveSource, ui.ctx.backend, readBinding]);
+  }, [name, authority?.agentId, authority?.sessionId, briefGatewayUrl, isRemoteBrief, liveSource, ui, readBinding]);
 
   useEffect(() => {
     let cancelled = false;
@@ -749,6 +826,11 @@ export async function dispatchAgentBriefLifecycle({
         boundMember.agentId ?? name,
         boundNode ? { node: boundNode } : undefined,
       );
+    } else if (verb === "evict_agent" && typeof ui.evictAgent === "function") {
+      await ui.evictAgent(boundMember.agentId ?? name, {
+        name,
+        ...(boundNode ? { node: boundNode } : {}),
+      });
     } else {
       await ui.ctx.backend.invoke(verb, {
         name,
@@ -913,7 +995,7 @@ function buildAgentBriefContract({
   const attachAction =
     onAttach &&
     factRuntime &&
-    runtimeCapabilities(factRuntime).includes("attach") &&
+    offersAgentTerminal(factRuntime, isRemoteBrief, ui.store.getSnapshot().status) &&
     (!isPinnedBrief || isUniqueLivePinnedMember(member, ui.store.getSnapshot().members))
       ? {
           label: "Open terminal",

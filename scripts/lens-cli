@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Packaged Lens CLI launcher (T-1297 / T-1171).
+# Packaged Lens CLI launcher.
 # Resolves symlinks so this script can be symlinked onto PATH (e.g. ~/.local/bin/lens-cli).
 # Uses the Lens runtime's own Python when present; falls back to system python3 -I
 # (which supports `inbox list|read` and `msg` via pure stdlib over Lens's 0600 Unix socket).
@@ -18,7 +18,7 @@ ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 CLI_PY="$ROOT_DIR/src-tauri/src-python/lens/cli.py"
 
 if [ ! -f "$CLI_PY" ]; then
-  echo "lens: CLI module not found at $CLI_PY" >&2
+  echo "lens-cmd: CLI module not found at $CLI_PY" >&2
   exit 2
 fi
 
@@ -29,7 +29,12 @@ fi
 for CANDIDATE in \
   "$ROOT_DIR/.venv/bin/python" \
   "$ROOT_DIR/src-tauri/src-python/.venv/bin/python" \
-  "$ROOT_DIR/python/bin/python3"
+  "$ROOT_DIR/python/bin/python3" \
+  "$ROOT_DIR/../python/bin/python3" \
+  "$ROOT_DIR/../python/python.exe" \
+  "$ROOT_DIR/python/python.exe" \
+  "$ROOT_DIR/.venv/Scripts/python.exe" \
+  "$ROOT_DIR/src-tauri/src-python/.venv/Scripts/python.exe"
 do
   if [ -x "$CANDIDATE" ]; then
     exec "$CANDIDATE" -I "$CLI_PY" "$@"

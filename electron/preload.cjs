@@ -12,9 +12,128 @@ ipcRenderer.on("lens:event", (_ipcEvent, message) => {
   }
 });
 
+const discussionWatches = new Map();
+let discussionWatch = 0;
+ipcRenderer.on("lens:discussions-changed", (_event, id) => discussionWatches.get(id)?.());
+
+const pluginRegistryListeners = new Set();
+ipcRenderer.on("lens:plugins-changed", (_event, snapshot) => {
+  for (const listener of [...pluginRegistryListeners]) {
+    try { listener(snapshot); } catch {}
+  }
+});
+
+const bridgeLiveListeners = new Set();
+ipcRenderer.on("lens:bridge-live-event", (_event, payload) => {
+  for (const listener of [...bridgeLiveListeners]) {
+    try { listener(payload); } catch {}
+  }
+});
+
+const discussionOperations = process.isMainFrame ? ipcRenderer.sendSync("lens:discussions-on") : null;
+
+const projectWatches = new Map();
+let projectWatch = 0;
+ipcRenderer.on("lens:projects-changed", (_event, id, change) => projectWatches.get(id)?.(change));
+const projectOperations = process.isMainFrame ? ipcRenderer.sendSync("lens:projects-on") : null;
+const coreSettingsWatches = new Map();
+let coreSettingsWatch = 0;
+ipcRenderer.on("lens:core-settings-changed", (_event, id, payload) => coreSettingsWatches.get(id)?.(payload));
+
+const coreSettingsOperations = process.isMainFrame ? ipcRenderer.sendSync("lens:core-settings-on") : null;
+const pluginRegistryEnabled = process.isMainFrame && ipcRenderer.sendSync("lens:plugins-on") === true;
+
 contextBridge.exposeInMainWorld("lensElectron", {
+  // Only there when the shared discussions are on (electron/sharedDiscussions.cjs).
+  discussions: Array.isArray(discussionOperations) ? {
+    localAgentRepliesOnly: process.platform === "win32",
+    deliveryStates: false,
+    operations: discussionOperations,
+    call: (operation, args) => ipcRenderer.invoke("lens:discussions", operation, args),
+    watch(subject, changed) {
+      const id = ++discussionWatch;
+      discussionWatches.set(id, changed);
+      ipcRenderer.send("lens:discussions-watch", id, subject);
+      return () => {
+        if (discussionWatches.delete(id)) ipcRenderer.send("lens:discussions-unwatch", id);
+      };
+    },
+    boardChanged: id => ipcRenderer.send("lens:discussions-board", id),
+    setReplyInstruction: config => ipcRenderer.send("lens:discussions-reply-instruction-set", config),
+  } : undefined,
+  commentFiles: Array.isArray(discussionOperations) ? {
+    limits: ipcRenderer.sendSync("lens:comment-files-limits"),
+    call: (operation, args) => ipcRenderer.invoke("lens:comment-files", operation, args),
+    onState(told) {
+      ipcRenderer.on("lens:comment-files-state", (_event, { id, state }) => told(id, state));
+    },
+  } : undefined,
+  // Only there when core projects over the bridge are active (electron/sharedProjects.cjs).
+  projects: Array.isArray(projectOperations) ? {
+    operations: projectOperations,
+    call: (operation, args) => ipcRenderer.invoke("lens:projects", operation, args),
+    watch(projectId, changed) {
+      const id = ++projectWatch;
+      projectWatches.set(id, changed);
+      ipcRenderer.send("lens:projects-watch", id, projectId ?? null);
+      return () => {
+        if (projectWatches.delete(id)) ipcRenderer.send("lens:projects-unwatch", id);
+      };
+    },
+  } : undefined,
+  // Only there when core settings & profiles bridge is active (electron/coreSettings.cjs).
+  coreSettings: Array.isArray(coreSettingsOperations) ? {
+    operations: coreSettingsOperations,
+    call: (operation, args) => ipcRenderer.invoke("lens:core-settings", operation, args),
+    watch(scope, changed) {
+      const id = `settings:${++coreSettingsWatch}`;
+      coreSettingsWatches.set(id, changed);
+      ipcRenderer.send("lens:core-settings-watch", id, scope ?? null);
+      return () => {
+        if (coreSettingsWatches.delete(id)) ipcRenderer.send("lens:core-settings-unwatch", id);
+      };
+    },
+  } : undefined,
+  // Core plugin registry over the bridge (electron/pluginRegistry.cjs).
+  plugins: pluginRegistryEnabled ? {
+    snapshot: () => ipcRenderer.invoke("lens:plugins-snapshot"),
+    list: () => ipcRenderer.invoke("lens:plugins-list"),
+    get: (pluginId) => ipcRenderer.invoke("lens:plugins-get", pluginId),
+    enable: (pluginId, opts) => ipcRenderer.invoke("lens:plugins-enable", pluginId, opts),
+    disable: (pluginId, opts) => ipcRenderer.invoke("lens:plugins-disable", pluginId, opts),
+    forProject: (enabledPlugins) => ipcRenderer.invoke("lens:plugins-for-project", enabledPlugins),
+    grantAccess: (args) => ipcRenderer.invoke("lens:plugins-grant-access", args),
+    revokeAccess: (args) => ipcRenderer.invoke("lens:plugins-revoke-access", args),
+    canAccess: (args) => ipcRenderer.invoke("lens:plugins-can-access", args),
+    listGrants: (pluginId) => ipcRenderer.invoke("lens:plugins-list-grants", pluginId),
+    onChanged(listener) {
+      if (typeof listener !== "function") return () => {};
+      pluginRegistryListeners.add(listener);
+      return () => { pluginRegistryListeners.delete(listener); };
+    },
+  } : undefined,
+  // Bridge live stream over the local bridge socket (electron/bridgeLiveHost.cjs).
+  bridgeLive: process.isMainFrame ? {
+    status: () => ipcRenderer.invoke("lens:bridge-live-status"),
+    request: (method, params) => ipcRenderer.invoke("lens:bridge-live-request", { method, params }),
+    resetOffsets: (sessionId) => ipcRenderer.send("lens:bridge-live-reset-offsets", sessionId),
+    onEvent(listener) {
+      if (typeof listener !== "function") return () => {};
+      const wasEmpty = bridgeLiveListeners.size === 0;
+      bridgeLiveListeners.add(listener);
+      if (wasEmpty) ipcRenderer.send("lens:bridge-live-subscribe");
+      return () => {
+        bridgeLiveListeners.delete(listener);
+        if (bridgeLiveListeners.size === 0) ipcRenderer.send("lens:bridge-live-unsubscribe");
+      };
+    },
+  } : undefined,
+  initialAppLoad: process.isMainFrame && ipcRenderer.sendSync("lens:take-opening") === true,
   draftUnsafe(key, unsafe) {
     ipcRenderer.send("lens:draft-unsafe", key, unsafe);
+  },
+  durableDraftUnsafe(unsafe) {
+    ipcRenderer.send("lens:durable-draft-unsafe", Boolean(unsafe));
   },
   // Plain-data transport envelope: Electron's contextBridge strips custom
   // Error properties (such as `.code`) when copying rejected promises across
@@ -129,6 +248,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:window-close-requested", wrapped);
     return () => ipcRenderer.removeListener("lens:window-close-requested", wrapped);
   },
+  ackWindowClose() {
+    ipcRenderer.send("lens:window-close-ack");
+  },
   pickFolderPath() {
     return ipcRenderer.invoke("lens:pick-folder-path");
   },
@@ -204,6 +326,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   listArtifactRoots(scope) {
     return ipcRenderer.invoke("lens:artifact-server-list-roots", scope);
   },
+  watchFile(filePath, on) {
+    ipcRenderer.send("lens:file-watch", filePath, on === true);
+  },
   registerLocalhost(entry) {
     return ipcRenderer.invoke("lens:localhost-tracker-register", entry || {});
   },
@@ -213,6 +338,8 @@ contextBridge.exposeInMainWorld("lensElectron", {
   listLocalhost() {
     return ipcRenderer.invoke("lens:localhost-tracker-list");
   },
+  // Whether this computer can start the person's own shell (electron/terminalPtyHost.cjs).
+  localShells: process.isMainFrame ? ipcRenderer.sendSync("lens:terminal-local-shells") : false,
   terminalAttach(input) {
     // Main resolves the program, argv and env from the profile; nothing else is forwarded.
     const request = input || {};
@@ -267,12 +394,31 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:browser-address-shortcut", wrapped);
     return () => ipcRenderer.removeListener("lens:browser-address-shortcut", wrapped);
   },
+  onBrowserWalkShortcut(callback) {
+    const wrapped = (_event, guestId, direction) => callback(guestId, direction);
+    ipcRenderer.on("lens:browser-walk-shortcut", wrapped);
+    return () => ipcRenderer.removeListener("lens:browser-walk-shortcut", wrapped);
+  },
   browserResolveGuest(input) {
     return ipcRenderer.invoke("lens:browser-resolve-guest", input || {});
+  },
+  browserTypedAddress(input) {
+    return ipcRenderer.invoke("lens:browser-typed-address", input || {});
   },
   browserDisposeGuest(input) {
     return ipcRenderer.invoke("lens:browser-dispose-guest", input || {});
   },
+  openVendorView(input) { return ipcRenderer.invoke("lens:vendor-view-open", input); },
+  resizeVendorView(input) { return ipcRenderer.invoke("lens:vendor-view-bounds", input); },
+  closeVendorView(id) { return ipcRenderer.invoke("lens:vendor-view-close", id); },
+  onVendorViewStatus(callback) {
+    const wrapped = (_event, { id, state }) => callback({ id, state });
+    ipcRenderer.on("lens:vendor-view-status", wrapped);
+    return () => ipcRenderer.removeListener("lens:vendor-view-status", wrapped);
+  },
+  ...(process.platform === "linux" || process.platform === "win32" ? {
+    firstPrograms: () => ipcRenderer.invoke("lens:first-programs"),
+  } : {}),
   getNexusStatus() {
     return ipcRenderer.invoke("lens:nexus-status");
   },
@@ -296,7 +442,22 @@ contextBridge.exposeInMainWorld("lensElectron", {
 
 // Heartbeats run on the renderer thread, independently of Python IPC.
 if (process.isMainFrame) {
-  const beat = () => ipcRenderer.send("lens:renderer-heartbeat", document.visibilityState === "visible");
+  let beats = 0;
+  const beat = () => {
+    let sample;
+    // Electron exposes this isolate's statistics in KiB, including in sandboxed preloads.
+    // Sample every two seconds. Diagnostics must never interrupt the watchdog.
+    if (beats++ % 4 === 0) {
+      try {
+        const frame = document.activeElement?.closest(".lens-tile-frame") ??
+          document.querySelector(".lens-tile-frame-active[data-surface-kind]");
+        const pane = frame?.querySelector(".mockups-stage") ? "mockups" : frame?.dataset.surfaceKind;
+        const { usedHeapSize, totalHeapSize, heapSizeLimit } = process.getHeapStatistics?.() ?? {};
+        sample = { pane, usedHeapSize, totalHeapSize, heapSizeLimit };
+      } catch {}
+    }
+    ipcRenderer.send("lens:renderer-heartbeat", document.visibilityState === "visible", sample);
+  };
   document.addEventListener("visibilitychange", beat);
   beat();
   const timer = setInterval(beat, 500);

@@ -78,7 +78,7 @@ function ToolCallGroupRowImpl({
           title={canOpen ? summary.detail : `${summary.detail} Complete before opening.`}
         >
           <StatusIcon running={hasRunning} error={allErrored} unknown={hasUnknown} auxiliary={isAuxiliaryGroup} />
-          <span className="lens-tool-group-label u-shrink-0">{summary.label}</span>
+          <span className="lens-tool-group-label u-min-w-0 u-truncate">{summary.label}</span>
           <span className="lens-tool-group-names u-min-w-0 u-truncate">
             · {summary.detail}
           </span>
@@ -197,7 +197,14 @@ function summarizeToolCalls(calls: ToolCallChip[]): ToolCallSummary {
     other: 0,
   };
 
+  const words = new Set<string>();
   for (const call of calls) {
+    if (call.words) {
+      words.add(call.words.title);
+      if (call.status === "error") counts.errors += 1;
+      if (call.status === "running") counts.running += 1;
+      continue;
+    }
     const kind = classifyToolCall(call);
     if (call.status === "unknown") {
       counts.unknown += 1;
@@ -214,7 +221,7 @@ function summarizeToolCalls(calls: ToolCallChip[]): ToolCallSummary {
     else counts.other += 1;
   }
 
-  const parts: string[] = [];
+  const parts: string[] = [...words].map((title) => title.charAt(0).toLowerCase() + title.slice(1));
   if (counts.unknown > 0) parts.push("Result unavailable");
   if (counts.edits.size > 0) {
     parts.push(`edited ${formatCount(counts.edits.size, "file")}`);
@@ -250,7 +257,7 @@ function summarizeToolCalls(calls: ToolCallChip[]): ToolCallSummary {
     label,
     // Unique tool names only — "shell_execute, shell_execute, …" five times
     // says nothing the count in the label doesn't.
-    detail: [...new Set(calls.map((call) => call.name))].join(", "),
+    detail: [...new Set(calls.flatMap((call) => (call.words ? [] : [call.name])))].join(", "),
   };
 }
 

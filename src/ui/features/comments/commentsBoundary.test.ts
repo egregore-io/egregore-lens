@@ -8,6 +8,8 @@ import { describe, expect, it } from "vitest";
 const ROOT = process.cwd();
 const CORE_ROOTS = ["src/ui/features/comments", "src/ports/comments"];
 const ADAPTER = "src/ports/comments/runtimeCommentsPort.ts";
+/** What a stored comment is for the views: a part of the adapter. */
+const ENTRIES = "src/ports/comments/commentEntries.ts";
 
 function* walk(path: string, tests: boolean): Generator<string> {
   for (const entry of readdirSync(path)) {
@@ -54,6 +56,8 @@ describe("core comments boundary", () => {
       "TaskDiscussionMark",
       "TaskDiscussionSummaries",
       "useDecisionNoteSender",
+      // The card for what needs you: own words go to who asked, about a decision or a ticket.
+      "useSubjectNoteSender",
       // The Decisions panel's outcome notice (C35), through the same door as its note sender.
       "useDecisionOutcomeSender",
       // The Action Board list's talk column and Needs you: read-only summaries and seen state.
@@ -65,6 +69,10 @@ describe("core comments boundary", () => {
       "resolveCommentRecipients",
       "allTargetsOf",
       "CommentRecipientPicker",
+      "DiscussionBox",
+      "DiscussionEntries",
+      "saveComment",
+      "useDiscussionDraft",
       "useCommentMentions",
       "mentionTargetsOf",
       "FileChangeLog",
@@ -82,7 +90,12 @@ describe("core comments boundary", () => {
       "sourceLines",
       "threadInBlock",
       "useCommentVoice",
+      "CommentMic",
       "useRuntimeCommentsPort",
+      // A ticket keeps a comment being written when its last view closes.
+      "CommentPanelStateProvider",
+      // A ticket's or decision's thread, with its button and last comment, wherever it is named.
+      "SubjectThread",
       "type CommentMentionControl",
       "type CommentRange",
       "type CommentSubjectInput",
@@ -129,13 +142,35 @@ describe("core comments boundary", () => {
 
   it("names wire fields only in the runtime adapter", () => {
     const offenders = coreFiles()
-      .filter((file) => file !== ADAPTER)
+      .filter((file) => file !== ADAPTER && file !== ENTRIES)
       .filter((file) => WIRE_FIELD.test(read(file)));
     expect(offenders).toEqual([]);
     expect(WIRE_FIELD.test(read(ADAPTER))).toBe(true);
-    const adapter = read(ADAPTER);
+    const adapter = read(ADAPTER) + read(ENTRIES);
     expect(ADAPTER_PROVENANCE_FIELDS.filter((name) => !new RegExp(`\\b${name}\\b`).test(adapter))).toEqual(
       [],
     );
+  });
+
+  // Discussion.tsx and the parts below it draw what was said and the box to write in, for every surface.
+  // A surface that draws its own looks different, and lacks names, files or voice sooner or later.
+  it("is the only place that draws a comment or a box for one", () => {
+    const surfaces = ["src/ui", "src/plugin", "plugins"].flatMap((root) =>
+      [...walk(join(ROOT, root), false)].map((file) => relative(ROOT, file).split("\\").join("/")))
+      .filter((file) => !file.startsWith("src/ui/features/comments/"));
+    const found = (pattern: RegExp) => surfaces.filter((file) => pattern.test(read(file))).sort();
+    // These keep their comments in a store of their own, not with the discussions. They go when that moves.
+    const ownStore = [
+      "plugins/lens.video/ui/VideoEditor.tsx",
+      "src/ui/extensions/project-wiki/ProjectDocumentView.tsx",
+      "src/ui/extensions/projects-dashboard/ProjectCodingPanelsSurface.tsx",
+    ];
+    expect(found(/<(?:p|div|span|strong)>\s*\{(?:entry|comment|reply|note)\.body\}|^\s*\{note\.body\}$/m)).toEqual(ownStore);
+    // Saving goes through `saveComment`. These two write a line of their own accord, without a box.
+    expect(found(/\.appendComment\(/)).toEqual([
+      "src/ui/features/explorer/PdfFileViewer.tsx",
+      "src/ui/features/mockups/designRun/DesignRunView.tsx",
+    ]);
+    expect(found(/\b(?:CommentComposer|CommentReplyLine|CommentCardEntry|CommentEntryRow)\b/)).toEqual([]);
   });
 });

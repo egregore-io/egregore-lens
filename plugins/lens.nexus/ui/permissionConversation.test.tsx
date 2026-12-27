@@ -144,3 +144,57 @@ it("shows an agy edit in Agents waiting and routes exact-lane approvals through 
   expect(replies()[1][1]).toMatchObject({ ...authority, requestId: "r3", outcome: { outcome: "cancelled" } });
   expect(invoke.mock.calls.filter(([verb]) => verb === "post" || verb === "prompt")).toHaveLength(0);
 });
+
+it("says in the chat of an agent at work that its requests cannot be read, and stops saying it", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const gatewayUrl = "http://gateway";
+  const authority = { agentId: "a_one", sessionId: "s_one" };
+  const stopped = { agentId: "a_two", sessionId: "s_two" };
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const surfaces = new Map<string, SurfaceRender>();
+  let readable = false;
+  const invoke = vi.fn(async (verb: string) => {
+    switch (verb) {
+      case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway" };
+      case "members": return { members: [{ name: "coordinator", ...authority, agent: "agy", presence: "waiting" },
+        { name: "resting", ...stopped, agent: "agy", presence: "offline" }] };
+      case "threads": return { threads: [] };
+      case "session_transcript": return { events: [] };
+      case "observe_tail": return { turnActive: false, events: [] };
+      case "queue_snapshot": return { ...authority, target: "coordinator", commands: [], seq: 0, revision: 0 };
+      case "hook_requests_global": if (readable) return { items: [] }; throw new Error("Gateway refused permissions (503)");
+      default: return { ok: true };
+    }
+  });
+  const ctx = {
+    manifest: { id: "lens.nexus", version: "0.0.1" },
+    backend: { invoke },
+    surfaces: { bind: (key: string, surface: SurfaceRender) => surfaces.set(key, surface) },
+    commands: { bind: vi.fn() }, rail: { bind: vi.fn() }, projectIntegrations: { bind: vi.fn() },
+    plugins: { bind: vi.fn() }, nav: { openSurface: vi.fn() },
+    events: { on: (name: string, handler: (event: unknown) => void) => {
+      const subscribers = listeners.get(name) ?? new Set<(event: unknown) => void>();
+      listeners.set(name, subscribers.add(handler));
+      return Object.assign(() => { subscribers.delete(handler); }, { ready: Promise.resolve() });
+    } },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: vi.fn() },
+    chatPlane: createChatPlaneContract(), fail: vi.fn(), waitingAgentRequests: { bind: vi.fn() },
+  } as unknown as PluginContext;
+  await plugin.activate(ctx);
+  const Conversation = surfaces.get("nexus-conversation")!;
+  const chat = (target: string, agent: typeof authority) =>
+    <Conversation params={{ mode: "session", target, ...agent, gatewayUrl }} active updateParams={() => {}} />;
+  const words = /Permission requests cannot be read right now\. If the agent waits, it may be waiting for you\./;
+  const view = render(chat("coordinator", authority));
+  await waitFor(() => expect(invoke.mock.calls.some(([verb]) => verb === "hook_requests_watch")).toBe(true));
+  const [, watch] = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch") as unknown as [string, object];
+  const lose = () => act(() => listeners.get("hook-requests")!.forEach(handler => handler({ ...watch, kind: "disconnected" })));
+  lose();
+  await screen.findByText(words, undefined, { timeout: 4_000 });
+  view.rerender(chat("resting", stopped));
+  expect(screen.queryByText(words)).toBeNull();
+  view.rerender(chat("coordinator", authority));
+  await screen.findByText(words, undefined, { timeout: 4_000 });
+  readable = true;
+  await waitFor(() => expect(screen.queryByText(words)).toBeNull(), { timeout: 12_000 });
+}, 25_000);

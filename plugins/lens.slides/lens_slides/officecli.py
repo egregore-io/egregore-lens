@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import os
-import pwd
+try:
+    import pwd
+except ImportError:  # Windows
+    pwd = None  # type: ignore[assignment]
 import re
 import shutil
 import subprocess
@@ -83,13 +86,14 @@ def resolve_officecli_path() -> Path | None:
         if _is_executable_file(found_path):
             return found_path
 
-    try:
-        pw_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        pw_candidate = pw_home / ".local" / "bin" / "officecli"
-        if _is_executable_file(pw_candidate):
-            return pw_candidate
-    except (KeyError, OSError):
-        pass
+    if pwd is not None and hasattr(os, "getuid"):
+        try:
+            pw_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            pw_candidate = pw_home / ".local" / "bin" / "officecli"
+            if _is_executable_file(pw_candidate):
+                return pw_candidate
+        except (KeyError, OSError):
+            pass
 
     return None
 

@@ -140,7 +140,7 @@ describe("chat render registry contract", () => {
       "utf8",
     );
     expect(messageViewSource).toContain(
-      "measureElement: (el) => el?.getBoundingClientRect().height ?? 0",
+      "entry.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height",
     );
     expect(messageViewSource).toContain("ref={virtualizer.measureElement}");
   });

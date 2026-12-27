@@ -15,8 +15,8 @@ describe("FormField adoption", () => {
         path: "src/ui/design/patterns/frames/PromptDialog.tsx",
         minUses: 1,
         oldSnippets: [
-          '<label className="lens-prompt-dialog-field">',
-          '<p className="lens-prompt-dialog-error">{error}</p>',
+          '<label className="lens-dialog-field">',
+          '<p className="lens-dialog-error">{error}</p>',
         ],
       },
       {

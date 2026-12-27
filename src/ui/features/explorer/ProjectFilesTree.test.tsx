@@ -58,6 +58,19 @@ describe("Editor project files", () => {
     }
   });
 
+  it("lists a linked folder and the working folder of a Windows disk", async () => {
+    get.mockResolvedValue({ project: { id: "alpha" }, resources: [resource("alpha", "", "C:\\work")] });
+    readTree.mockImplementation(async (path: string) => tree(path, child(`${path}\\a.md`, false, "a.md")));
+    const onOpenFile = vi.fn();
+    render(<ProjectFilesTree onOpenFile={onOpenFile} workingFolder={{ path: "D:\\jobs\\today", home: false, error: null }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Alpha" }));
+    expect(await screen.findByRole("button", { name: "work" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "today" })).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "a.md" })).toHaveLength(2));
+    fireEvent.click(screen.getAllByRole("button", { name: "a.md" })[0]!);
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith("C:\\work\\a.md");
+  });
+
   it("reads only an expanded project and each expanded directory, then opens the selected file", async () => {
     const onOpenFile = vi.fn();
     get.mockResolvedValue({ project: { id: "alpha" }, resources: [resource("alpha", "Alpha folder", "/alpha")] });

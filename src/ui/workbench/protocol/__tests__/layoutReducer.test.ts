@@ -458,6 +458,46 @@ test("maximize snapshots the region and restore clears it", () => {
   assert.deepEqual(logicalKindsInRegion(restored, "right").sort(), ["context", "files"]);
 });
 
+test("choosing another tab of the group hands the large size over to it", () => {
+  const { state, ids } = mkStateWithRight();
+  const files = firstKind(state, "files");
+  const context = firstKind(state, "context");
+  const large = focusSurface(maximizeSurface(state, files), context);
+  assert.equal(large.maximized?.surfaceId, context);
+  assert.equal(large.regions.right.activeSurfaceId, context);
+  assert.equal(restoreMaximizedSurface(large).regions.right.activeSurfaceId, context);
+  // The last one closed gives the small size back, on the next tab.
+  const closed = closeSurface(large, context, ids);
+  assert.equal(closed.maximized, null);
+  assert.equal(closed.regions.right.activeSurfaceId, files);
+});
+
+test("a pane made large is the chosen tab, and choosing in another region leaves it alone", () => {
+  const { state } = mkStateWithRight();
+  const files = firstKind(state, "files");
+  const context = firstKind(state, "context");
+  const large = maximizeSurface(focusSurface(state, context), files);
+  assert.equal(large.regions.right.activeSurfaceId, files);
+  const main = state.regions.main.activeSurfaceId!;
+  assert.equal(focusSurface(large, main).maximized?.surfaceId, files);
+});
+
+test("whatever opens or chooses a side pane ends the large size of a centre pane, which would hide it", () => {
+  const { state, ids } = mkStateWithRight();
+  const context = firstKind(state, "context");
+  const large = maximizeSurface(state, state.regions.main.activeSurfaceId!);
+  assert.ok(large.maximized);
+  const chosen = focusSurface(large, context);
+  assert.equal(chosen.maximized, null);
+  assert.equal(chosen.activeSurfaceId, context);
+  const opened = openSurface(large, { kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" }, ids);
+  assert.equal(opened.state.maximized, null);
+  assert.equal(opened.state.activeSurfaceId, opened.surfaceId);
+  const shown = restoreRegion(maximizeSurface(closeRegion(state, "right"), state.regions.main.activeSurfaceId!), "right", ids);
+  assert.equal(shown.maximized, null);
+  assert.equal(shown.regions.right.mode, "open");
+});
+
 test("splitting an expanded surface reveals the newly focused sibling", () => {
   const { state, ids } = mkState();
   const root = state.activeSurfaceId;

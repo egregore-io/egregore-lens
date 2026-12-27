@@ -13,6 +13,7 @@ import {
   Panel,
   StatusPill,
 } from "./kit";
+import { OneOf, RowButton, RowGroup, SaveLine, SettingLine, StateWord, TextField, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import "./nexusManager.css";
 
 type Probe = {
@@ -68,6 +69,8 @@ export function GatewaySettings({
   const [test, setTest] = useState<TestState>({ kind: "idle" });
   const [latency, setLatency] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+  // Nexus does not say whether its address was given or found, so a choice made here can be saved either way.
+  const [touched, setTouched] = useState(false);
   const [notice, setNotice] = useState<{ tone: "good" | "error"; text: string } | null>(null);
   useEffect(() => {
     setAddress((prev) => (prev ? prev : current ?? ""));
@@ -95,6 +98,7 @@ export function GatewaySettings({
     setNotice(null);
     try {
       await onSetGateway(mode === "auto" ? null : address.trim());
+      setTouched(false);
       setNotice({
         tone: "good",
         text: mode === "auto" ? "Lens finds the Gateway automatically." : "Gateway address saved.",
@@ -111,6 +115,46 @@ export function GatewaySettings({
         latency !== null ? ` Last response ${Math.round(latency)} ms ago.` : ""
       }`
     : "Lens keeps trying. Check the address below.";
+  const openLinks = () => ui.ctx.nav.openSurface("nexus", { view: "links" }, { title: "Nexus" });
+  const signIn = () => ui.ctx.nav.openSurface("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" });
+  if (useSettingsLook()) {
+    const said = test.kind === "done"
+      ? !test.probe.reachable ? `No answer.${test.probe.error ? ` ${test.probe.error.trim()}` : ""}`
+        : `${test.probe.status === "degraded" ? "It answers, but something is wrong with it." : "It works."}${typeof test.probe.latencyMs === "number" ? ` Nexus answered in ${Math.round(test.probe.latencyMs)} ms.` : ""}`
+      : test.kind === "unavailable" ? "This Nexus can not be tested yet. Save tries the address before it is used."
+        : test.kind === "failed" ? test.message : "Nothing changes when you test.";
+    return (
+      <div data-testid="nexus-settings-gateway">
+        <RowGroup title="Now">
+          <SettingLine label={local ? "This computer" : machine} lead={<Monitor />}
+            hint={connected ? (local ? "Lens and Nexus run on the same computer." : `Reached at ${machine}.`) : "Lens keeps trying. Check the address below."}>
+            <StateWord tone={connected ? "good" : "warn"}>{connected ? "Connected" : snapshot.loading ? "Connecting" : "Offline"}</StateWord>
+          </SettingLine>
+        </RowGroup>
+        <RowGroup title="Connection">
+          <SettingLine label="Find Nexus" rowId="connection" hint={mode === "auto" ? "Lens finds it by itself." : "Lens uses the address you give."}>
+            <OneOf label="Find Nexus" value={mode} disabled={saving} options={[{ value: "auto", label: "Automatic" }, { value: "custom", label: "Own address" }]}
+              onChange={(next) => { setMode(next); setTouched(true); setTest({ kind: "idle" }); setNotice(null); }} />
+          </SettingLine>
+          <SettingLine label="Address" stacked>
+            {mode === "auto" ? current ?? "None" : <TextField aria-label="Address of Nexus" placeholder="http://" value={address} disabled={saving}
+              onChange={(event) => { setAddress(event.currentTarget.value); setTouched(true); setTest({ kind: "idle" }); }} />}
+          </SettingLine>
+          <SettingLine label="Test the connection" rowId="test-connection" hint={<span role={test.kind === "failed" ? "alert" : "status"}>{said}</span>}>
+            <RowButton disabled={!target || test.kind === "testing"} onClick={() => void runTest()}>Test</RowButton>
+          </SettingLine>
+        </RowGroup>
+        <SaveLine changed={touched} saving={saving} canSave={mode === "auto" || Boolean(address.trim())}
+          error={notice?.tone === "error" ? notice.text : null} note={notice?.tone === "good" ? "Saved" : null}
+          onUndo={() => { setMode("auto"); setTouched(false); setNotice(null); setTest({ kind: "idle" }); }} onSave={() => void save()} />
+        <RowGroup title="Also here" rowId="options">
+          <SettingLine label="Remote access" hint="Phones and browsers." lead={<Smartphone />} onOpen={onDevices} />
+          <SettingLine label="Linked computers" hint="Other computers that run Nexus." lead={<Network />} onOpen={openLinks} />
+          <SettingLine label="Sign in again" hint="If Lens can’t send messages." lead={<LogIn />} onOpen={signIn} />
+        </RowGroup>
+      </div>
+    );
+  }
   return (
     <div className="nx-settings-stack" data-testid="nexus-settings-gateway">
       <AccessLead
@@ -230,16 +274,14 @@ export function GatewaySettings({
             title="Linked machines"
             subtitle="Manage other Gateways"
             chevron
-            onClick={() => ui.ctx.nav.openSurface("nexus", { view: "links" }, { title: "Nexus" })}
+            onClick={openLinks}
           />
           <ListRow
             leading={<LogIn size={17} aria-hidden="true" />}
             title="Reconnect"
             subtitle="Sign in to send messages"
             chevron
-            onClick={() =>
-              ui.ctx.nav.openSurface("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" })
-            }
+            onClick={signIn}
           />
         </Panel>
       </div>

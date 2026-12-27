@@ -32,7 +32,7 @@ const width = Number(new URLSearchParams(location.search).get("width") ?? "630")
 const ALL: SurfaceFrameActionId[] = ["expand", "split-right", "split-down", "move-to-main", "pop-out", "copy-link", "keep-open", "close", "close-others"];
 const handlers = Object.fromEntries(ALL.map((id) => [id, () => { document.body.dataset.ran = id; }]));
 
-const folder = "/home/operator/.nexus/agents/a_s_2222222200025865b5f9a91c2944b4f4/sessions/s_2222222200025865b5f9a91c2944b4f4";
+const folder = "/home/user/.nexus/agents/a_s_2222222200025865b5f9a91c2944b4f4/sessions/s_2222222200025865b5f9a91c2944b4f4";
 
 function laneDecl(): SurfaceHeaderDeclaration {
   const member = { agentId: "a_triage", name: "triage", sessionId: "s_22222222", agent: "claude", role: null, presence: "online", currentWork: null };
@@ -60,7 +60,7 @@ function ticketDecl(): SurfaceHeaderDeclaration {
 
 function fileDecl(): SurfaceHeaderDeclaration {
   return fileFrameDeclaration({
-    path: "/home/operator/Projects/egregore-project/egregore-lens/internal/research/2026-11-25-surface-architecture-review.md",
+    path: "/home/user/Projects/projects/egregore-lens/internal/research/2026-11-25-surface-architecture-review.md",
     editing: true, dirty: true, busy: false, findAvailable: true, editDisabledReason: null,
     onFind: () => {}, onRead: () => {}, onEdit: () => {},
   });

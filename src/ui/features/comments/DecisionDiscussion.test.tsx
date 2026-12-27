@@ -17,6 +17,7 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
+import { commentsOverNexus } from "@/runtime/agui/__tests__/fakeCommentsStore";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { DecisionDiscussion } from "./DecisionDiscussion";
 
@@ -170,7 +171,8 @@ describe("DecisionDiscussion: the Discuss control", () => {
     ));
   });
 
-  it("an \"addressed\" change (who a comment went to) is quiet; a new comment re-reads the summary", async () => {
+  // The shared store says that a discussion changed, not how. Reading again is right there.
+  it.skipIf(commentsOverNexus.use)("an \"addressed\" change (who a comment went to) is quiet; a new comment re-reads the summary", async () => {
     const decision = seed();
     const thread = await openCommentThread({ kind: "decision", v: 1, decisionId: decision.id });
     render(<DecisionDiscussion decisionId={decision.id} decisionRef={decision.ref} projectId="p1" />);

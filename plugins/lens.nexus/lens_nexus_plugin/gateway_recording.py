@@ -764,12 +764,34 @@ def _recording_warning(status: dict, binding: dict) -> str | None:
     return None if state == "recording" and error is None else f"Gateway recording {state or 'unavailable'}" + (f": {error}" if error else "")
 
 
+def _history_sdk():
+    """Load the bundled reader, or the original package on older installations."""
+    import importlib.util
+    import sys
+    from importlib.machinery import PathFinder
+
+    # Looking up a dotted name through find_spec would run the framework's
+    # initializer (including its logging setup) even when only the old SDK exists.
+    modern = "egregore.nexus"
+    if modern in sys.modules:
+        available = sys.modules[modern] is not None
+    else:
+        parent = importlib.util.find_spec("egregore")
+        paths = parent and parent.submodule_search_locations
+        available = paths is not None and PathFinder.find_spec(modern, paths) is not None
+    try:
+        if available:
+            from egregore.nexus import BufferLimitError, Client, GatewayError
+        else:
+            from egregore_nexus import BufferLimitError, Client, GatewayError
+    except ImportError as error:
+        raise RuntimeError("Gateway recording unavailable: cannot load the egregore.nexus SDK") from error
+    return BufferLimitError, Client, GatewayError
+
+
 async def read_history(binding: dict, bearer: str, *, cursor: str | None, direction: str,
                        limit: int, with_status: bool = True) -> dict:
-    try:
-        from egregore_nexus import BufferLimitError, Client, GatewayError
-    except ImportError as error:
-        raise RuntimeError("Gateway recording unavailable: optional egregore_nexus SDK is not installed") from error
+    BufferLimitError, Client, GatewayError = _history_sdk()
     captured_size_error: list[tuple[int, str]] = []
     captured_http_error: list[tuple[int, str | None]] = []
 

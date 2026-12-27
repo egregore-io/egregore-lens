@@ -1,0 +1,225 @@
+.nx-first-chat {
+  --ink: var(--lens-text-primary, #f4f3ef);
+  --focus: var(--lens-border-focus, #c2d4d1);
+  --gutter: clamp(28px, 6%, 84px);
+  --line: color-mix(in srgb, var(--ink) 14%, transparent);
+  container-type: size;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  color: var(--lens-text-muted, #a5aaaf);
+  background: var(--lens-plate-light, var(--lens-plate-top-light, linear-gradient(112deg,#f4f3ef0f,transparent 36%))), var(--lens-plate-center,#090a0b);
+  box-shadow: var(--lens-plate-rim, inset 0 1px #f4f3ef1f, inset 0 0 0 1px #f4f3ef12);
+}
+.nx-first-chat > * { position: relative; flex: none; }
+.nx-first-chat > canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+:is(.nx-first-chat:where(:not([data-chat])), .nx-first-signin-actions) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+:is(.nx-first-chat:where(:not([data-chat])), .nx-first-signin-actions) button:disabled { cursor: default; }
+.nx-first-chat:not([data-pointer]) .nx-first-choice:focus-visible [data-active=true] { box-shadow: 0 1.5px currentColor; }
+:is(.nx-first-chat:where(:not([data-chat])), .nx-first-signin-actions) button:focus-visible { outline: 1px solid var(--focus); outline-offset: 3px; }
+:is(.nx-first-chat:where(:not([data-chat])), .nx-first-signin-actions) button:enabled:hover { color: var(--ink); }
+.nx-first-chat .nx-first-settings {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+/* Beside the controls of the pane, on one line with them. */
+.lens-surface-frame:has(> [data-corner]) .nx-first-chat .nx-first-settings { top: 10px; right: var(--lens-corner-room); }
+.nx-first-mark {
+  --stamp: url(./lens-mark-stamped.svg);
+  --dull: #272727;
+  --glint: #fff;
+  height: clamp(38px, 6.4cqh, 54px);
+  aspect-ratio: 4.625;
+  align-self: flex-start;
+  max-width: calc(100% - 90px);
+  margin: clamp(30px, 6.5cqh, 58px) 0 12px var(--gutter);
+  background: var(--stamp) left center / contain no-repeat;
+}
+.nx-first-talk {
+  width: min(560px, calc(100% - 2 * var(--gutter)));
+  margin: 0 0 clamp(34px,8cqh,72px) var(--gutter);
+  overflow-wrap: anywhere;
+}
+.nx-first-mark + .nx-first-talk { margin-top: auto; }
+.nx-first-greeting {
+  font-size: clamp(21px,3cqw,30px);
+  font-weight: 420;
+  letter-spacing: -.015em;
+  line-height: 1.42;
+  margin-bottom: clamp(20px,3.6cqh,32px);
+}
+.nx-first-greeting .nx-first-name, .nx-first-greeting input, .nx-first-greeting .nx-first-choice {
+  color: var(--ink);
+  font: inherit;
+  font-weight: 560;
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+.nx-first-greeting input { background: transparent; border: 1px solid var(--focus); border-radius: 8px; }
+.nx-first-greeting .nx-first-name { border-bottom: 1.5px dashed color-mix(in srgb,var(--ink) 40%,transparent); }
+.nx-first-name svg { position: absolute; left: calc(100% + .45em); top: .4em; opacity: 0; }
+.nx-first-name:is(:hover,:focus-visible) svg { opacity: 1; }
+.nx-first-word { display: inline-block; position: relative; }
+.nx-first-word > span { display: inline-flex; align-items: baseline; gap: .34em; white-space: nowrap; }
+.nx-first-word .nx-harness-glyph { align-self: center; }
+.nx-first-word > span[data-active=false] { opacity: 0; position: absolute; left: 0; top: 0; pointer-events: none; }
+.nx-first-choice:is(:hover,[aria-expanded=true]) [data-active=true] { box-shadow: 0 1.5px currentColor; }
+.nx-first-talk .nx-harness-glyph { width: .84em !important; height: .84em !important; }
+.nx-first-talk .nx-harness-glyph :is(svg,img,span) { width: 100%; height: 100%; }
+.nx-first-seat { position: relative; z-index: 2; }
+.nx-first-well, .nx-first-install { display: flex; align-items: center; gap: 8px; }
+.nx-first-well {
+  padding: 9px 10px 9px 12px;
+  border-radius: 25px;
+  background: var(--lens-surface-inset,#060708);
+  border: 1px solid var(--line);
+  box-shadow: var(--lens-top-edge, inset 0 2px 5px #000c,0 1px #f4f3ef0d);
+}
+.nx-first-well textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 154px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+.nx-first-well textarea::placeholder { color: var(--lens-text-faint,#959b9f); }
+.nx-first-well button { width: 32px; height: 32px; border-radius: 50%; }
+.nx-first-well .nx-first-send:disabled { color: #646464; }
+.nx-first-well button.nx-first-send:enabled {
+  background: var(--lens-key-light, linear-gradient(#fbfaf6,#d9d9d4));
+  color: #101517;
+  box-shadow: var(--lens-top-edge, inset 0 1px #fff),0 1px 2px #000;
+}
+.nx-first-install { flex-wrap: wrap; }
+.nx-first-install button {
+  padding: 0 14px;
+  height: 44px;
+  font-size: 0.875rem;
+  border-radius: 22px;
+  gap: 8px;
+  background: var(--lens-key-dark, linear-gradient(#292929,#1d1d1d));
+  color: var(--ink);
+  box-shadow: var(--lens-rim, inset 0 1px #f4f3ef2e),0 1px 2px #000;
+}
+.nx-first-chat .nx-first-login { text-decoration: underline; text-underline-offset: 3px; color: var(--ink); }
+.nx-first-signin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  margin-top: 18px;
+  font-size: 0.875rem;
+}
+.nx-first-signin-actions button { min-height: 42px; }
+:is(.nx-first-chat, .nx-session-chat) .nx-first-signin-actions button.nx-first-signin-primary {
+  padding: 0 20px;
+  border-radius: 21px;
+  font-weight: 560;
+  color: var(--lens-plate-center, #090a0b);
+  background: var(--ink);
+}
+.nx-first-signin-other { text-decoration: underline; text-underline-offset: 3px; }
+/* In the opened chat it stands on the message box: keep it off the box. */
+.nx-first-refused { --ink: var(--lens-text-primary); --focus: var(--lens-border-focus); margin: 6px 0 14px; padding-inline: 8px; }
+.nx-first-refused > [role=alert] { flex: 0 1 auto; margin-inline-end: 4px; color: var(--ink); }
+.nx-first-refused button.nx-first-signin-other { color: var(--lens-text-muted); }
+.nx-first-refused button[data-placed]:focus-visible { outline: none; }
+.nx-first-talk p { font-size: 0.875rem; margin: 12px 0 0; }
+.nx-first-chat [role=alert] { color: var(--lens-danger-ink); }
+[data-theme=light] .nx-first-chat { --line: color-mix(in srgb,var(--ink) 22%,transparent); }
+[data-theme=light] .nx-first-mark { --stamp: url(./lens-mark-stamped-light.svg); --dull: #d3d2cc; --glint: #0b0c0d; }
+[data-theme=light] .nx-first-well { box-shadow: inset 0 2px 4px #191b1d26,0 1px #fff; }
+[data-theme=light] .nx-first-well button.nx-first-send:enabled { background: linear-gradient(#3b4043,#191b1d); color: white; }
+[data-theme=light] .nx-first-install button { background: linear-gradient(#fff,#f6f5f1); box-shadow: 0 0 0 1px #191b1d1f; }
+/* Give the pending session the whole pane from the first frame. */
+.nx-first-chat > .nx-first-opening { position: absolute; inset: 0; z-index: 1; display: flex; }
+.nx-first-opening > * { flex: 1; min-width: 0; height: 100%; }
+.nx-first-chat[data-chat] { overflow: hidden; color: var(--lens-text-normal, #ddd); font-size: var(--lens-font-ui-size); }
+.nx-first-well { box-sizing: border-box; }
+@container (width <= 520px) {
+  .nx-first-chat .nx-first-roles { display: none; }
+  .nx-first-talk { margin-block: auto; }
+  /* Balance the space above the greeting, retaining scroll on short screens. */
+  .nx-first-talk::after {
+    content: "";
+    display: block;
+    height: calc(clamp(30px, 6.5cqh, 58px) + clamp(38px, 6.4cqh, 54px) + 12px);
+  }
+}
+@container (width < 420px) {
+  .nx-first-talk { --gutter: 16px; }
+  .nx-first-mark { margin-left: 16px; }
+  .nx-first-well { gap: 4px; padding-left: 6px; }
+}
+@property --nx-first-pass {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 80%;
+}
+@keyframes nx-first-light-pass {
+  from { --nx-first-pass: 80%; }
+  to { --nx-first-pass: 20%; }
+}
+/* One animation moves both masks. Removing the span immediately reveals the stamp. */
+@media (prefers-reduced-motion: no-preference) {
+  .nx-first-mark:has(> span) {
+    background: var(--dull);
+    mask: var(--stamp) left center / contain no-repeat;
+  }
+  .nx-first-mark > span {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    animation: nx-first-light-pass 1350ms cubic-bezier(.45,.05,.25,1) 250ms both;
+  }
+  .nx-first-mark > span::before, .nx-first-mark > span::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    mask-position: var(--nx-first-pass) 0;
+    mask-size: 300% 100%;
+    mask-repeat: no-repeat;
+  }
+  .nx-first-mark > span::before {
+    background: var(--stamp) left center / contain no-repeat;
+    mask-image: linear-gradient(105deg, #000 46%, transparent 52%);
+  }
+  .nx-first-mark > span::after {
+    background: var(--glint);
+    mask-image: linear-gradient(105deg, transparent 45%, #000 50%, transparent 55%);
+  }
+}
+
+/* The canvas carries the mark to this exact spot. Preserve its layout until handoff. */
+body:has(> [data-lens-opening="first"][data-moving]) [data-lens-opening-ready] [data-lens-opening-mark] {
+  visibility: hidden;
+}

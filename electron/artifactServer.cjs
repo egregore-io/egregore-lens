@@ -71,6 +71,7 @@ function normalizeMode(options) {
 }
 
 function createArtifactServerRegistry(options = {}) {
+  const { onLocalhostChange } = options;
   const requestedPorts = {
     lens: options.lensPort ?? 0,
     project: options.projectPort ?? 0,
@@ -260,11 +261,12 @@ function createArtifactServerRegistry(options = {}) {
   function registerLocalhost(entry) {
     const normalized = normalizeLocalhostEntry(entry);
     localhost.set(normalized.port, normalized);
+    onLocalhostChange?.();
     return normalized;
   }
 
   function unregisterLocalhost(port) {
-    localhost.delete(Number(port));
+    if (localhost.delete(Number(port))) onLocalhostChange?.();
   }
 
   function listLocalhost() {

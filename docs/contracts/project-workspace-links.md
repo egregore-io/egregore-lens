@@ -404,8 +404,7 @@ mounted by one marked line in `projectWorkspaces.tsx`; styles in
   failing provider, `worktree_of`, re-read on a changed card, mounted only
   under repos.
 
-## First visit and creation (T-1138)
-
+## First visit and creation
 Desktop Projects may run `projects.discover_project_setup` on a first visit
 or when asked. Results are suggestions only. The host checks for a short
 fixed list of launchers on PATH, without executing them or inspecting
@@ -421,8 +420,7 @@ chosen at creation are linked individually after creation by the link verb
 above. A retry keeps the returned project ID and skips successful links.
 The internal project library stays separate from the attached sources.
 
-## Workspace Projects preferences (T-1785)
-
+## Workspace Projects preferences
 The bundled Projects extension registers its workspace page through
 [C15](./settings.md). General edits the same device pins as Projects home
 and opens the chosen project's Settings through the existing dashboard
@@ -432,21 +430,20 @@ only. Neither a selected project nor an Action Board sync configuration
 is required to identify the target. Project roles, theme overrides and Jira
 routing remain project-specific. The page does not write proposed defaults.
 
-## Center themes (T-1138)
-
+## Center themes
 Settings stores each tab’s selection in the current project's
 `metadata.appearance`. Control Center defaults to Horizon, Nerve Center
 to Horizon, Threads to Conversation and both Action Board and Jobs to Comfortable. Each
 selection has a named layout, accent and card finish. Lens default uses
 the current global theme tokens. Reset applies to the selected tab alone.
 
-T-1740 adds optional `appearance.defaults` for accent and finish. Each tab's
+ adds optional `appearance.defaults` for accent and finish. Each tab's
 `Inherit` fields follow the corresponding project default, falling back to Lens
 Default and Solid. Existing explicit choices, including Default and Solid, remain
 explicit. New and reset tabs inherit both fields. Layout and widget order stay
 local to each tab. Imports and exports use the same validated names.
 
-T-1748 adds optional `design` to `appearance.defaults` and each tab in v1
+ adds optional `design` to `appearance.defaults` and each tab in v1
 bundles. A tab overrides its project, which otherwise follows the loaded
 Lens theme. Use `deco` for Obsidian Deco and `starlight` for Obsidian Starlight.
 An omitted key inherits. Only global `obsidian-deco` opts into Deco by
@@ -466,7 +463,7 @@ A confirmed ticket uses Board, a project document uses Nerve Center, a
 discussion uses Threads and a decision uses the project default. A standalone
 surface reads saved appearance through the owning runtime, isolated by project
 ID. Preview changes stay in the dashboard. A project change refreshes live
-visits without remounting them. Follow the [overlay scope contract](./overlay-host.md#theme-inheritance-across-placements-t-1740).
+visits without remounting them. Follow the [overlay scope contract](./overlay-host.md#theme-inheritance-across-placements).
 
 The board layout changes the presentation of the existing Action Board
 project view. Jobs styles the project-scoped Nexus schedule independently.

@@ -4,7 +4,7 @@
   isolation: isolate;
   align-items: center;
   padding: var(--lens-space-4);
-  background: linear-gradient(110deg, var(--lens-surface-raised), var(--lens-bg-secondary));
+  background: var(--lens-cover, linear-gradient(110deg, var(--lens-surface-raised), var(--lens-bg-secondary)));
 }
 
 .lens-peek-wave {

@@ -132,13 +132,13 @@ def test_repo_symbols_timeout_with_empty_candidates_not_negatively_cached(
     monkeypatch.setattr(repo_symbols, "_candidate_files_rg", _rg_none)
     monkeypatch.setattr(repo_symbols, "_walk_code_files", _walk_timeout)
 
-    cache_key = ("proj-t1549-timeout", "MissingSymbol", "", "")
+    cache_key = ("proj-timeout", "MissingSymbol", "", "")
     with repo_symbols._CACHE_LOCK:
         repo_symbols._CACHE.pop(cache_key, None)
 
     with caplog.at_level(logging.WARNING):
         res = repo_symbols._resolve_one(
-            "proj-t1549-timeout",
+            "proj-timeout",
             [ws],
             ProjectSymbolQuery(name="MissingSymbol"),
             deadline=101.0,

@@ -1,0 +1,20 @@
+{
+  "name": "valid-surface-seat",
+  "folder": "lens.seated",
+  "valid": true,
+  "raw": {
+    "id": "lens.seated",
+    "name": "Seated",
+    "version": "0.1.0",
+    "requires": ["lens.action-board"],
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "tab", "label": "Seated", "slot": "main", "chrome": "main", "headerInset": "offset",
+          "listed": false, "seat": "ticket-tab", "showsNotes": ["Import done: * rows."]
+        },
+        { "id": "strip", "label": "Seated", "slot": "main", "chrome": "main", "headerInset": "offset", "listed": false, "seat": "ticket-card" }
+      ]
+    }
+  }
+}

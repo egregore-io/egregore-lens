@@ -35,6 +35,6 @@ describe("BoardProgress missing metadata guard", () => {
       </>,
     );
 
-    expect(screen.getByText("Ticket")).toBeTruthy();
+    expect(screen.getByText("Issue")).toBeTruthy();
   });
 });

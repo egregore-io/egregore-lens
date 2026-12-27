@@ -1,7 +1,4 @@
 /* Add account / Sign in again dialog and the proxy fields (lens tokens only). */
-.nx-signin-dialog {
-  width: min(27rem, 100%);
-}
 .nx-signin-form,
 .nx-signin-flow {
   display: flex;
@@ -81,13 +78,7 @@ p.nx-signin-result[data-state="succeeded"] {
   gap: var(--lens-space-2);
 }
 p.nx-signin-result[data-state="succeeded"] svg {
-  color: var(--lens-status-good);
-}
-.nx-signin-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--lens-space-2);
+  color: var(--lens-good);
 }
 .nx-signin-agent-proxy {
   display: flex;

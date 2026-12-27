@@ -1,6 +1,5 @@
 import type {
   ProjectIntegrationContribution,
-  ProjectIntegrationId,
   RegisteredExtension,
 } from "@/ports";
 
@@ -48,14 +47,16 @@ const OFFICIAL = {
   },
 } as const;
 
+export type OfficialProjectIntegrationId = keyof typeof OFFICIAL;
+
 /** Every official project integration slot, in a stable order. */
 export const OFFICIAL_PROJECT_INTEGRATION_IDS = Object.freeze(
-  Object.keys(OFFICIAL) as ProjectIntegrationId[],
+  Object.keys(OFFICIAL) as OfficialProjectIntegrationId[],
 );
 
 export function officialProjectIntegration(
   registered: readonly OwnedProjectIntegration[],
-  id: ProjectIntegrationId,
+  id: OfficialProjectIntegrationId,
 ): OwnedProjectIntegration | undefined {
   const expected = OFFICIAL[id];
   return registered.find(
@@ -64,13 +65,13 @@ export function officialProjectIntegration(
   );
 }
 
-export function officialProjectPluginId(id: ProjectIntegrationId): string {
+export function officialProjectPluginId(id: OfficialProjectIntegrationId): string {
   return OFFICIAL[id].pluginId;
 }
 
 export function resolveProjectDependency(
   registered: readonly OwnedProjectIntegration[],
-  id: ProjectIntegrationId,
+  id: OfficialProjectIntegrationId,
   lifecycle: ProjectDependencyLifecycleState = { status: "ready" },
 ): ProjectDependencyState {
   const expected = OFFICIAL[id];

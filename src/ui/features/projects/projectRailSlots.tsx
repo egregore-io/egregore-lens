@@ -176,7 +176,8 @@ export function resolveExtensionRailSlot(
       extension.id === activePane.extensionId &&
       !registeredExtensionIsDisabled(extension.id) &&
       rail.placement !== "section" &&
-      rail.placement !== "footer",
+      rail.placement !== "footer" &&
+      rail.placement !== "workspace",
   );
   // Exact surface match wins; a SINGLE-rail extension's section follows the
   // whole extension (nexus: channels/agents stay while a conversation is
@@ -352,6 +353,15 @@ export function listFooterRailSections(): ExtensionRailEntry[] {
   return listExtensionRailContributions().filter(
     ({ extension, rail }) =>
       rail.placement === "footer" && !registeredExtensionIsDisabled(extension.id),
+  );
+}
+
+/** Workspace-placement rail contributions: blocks a plugin offers for the
+ * Workspace. The person adds, moves and hides them like Lens's own sections. */
+export function listWorkspaceRailBlocks(): ExtensionRailEntry[] {
+  return listExtensionRailContributions().filter(
+    ({ extension, rail }) =>
+      rail.placement === "workspace" && !registeredExtensionIsDisabled(extension.id),
   );
 }
 

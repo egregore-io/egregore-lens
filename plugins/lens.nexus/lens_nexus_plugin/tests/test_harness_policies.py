@@ -5,9 +5,11 @@ from lens_nexus_plugin import harnesses
 from lens_nexus_plugin.terminal import subprocess_env
 
 
-def test_codex_terminal_is_hosted_nexus_attach():
+def test_codex_terminal_is_hosted_nexus_attach(monkeypatch):
+    from lens_nexus_plugin.harnesses import codex as codex_harness
+    monkeypatch.setattr(codex_harness, "resolve_nexus_executable", lambda **_kw: "/opt/nexus/bin/nexus")
     assert harnesses.terminal_attach_command("codex", "codey3") == [
-        "nexus", "attach", "codey3",
+        "/opt/nexus/bin/nexus", "attach", "codey3",
     ]
 
 

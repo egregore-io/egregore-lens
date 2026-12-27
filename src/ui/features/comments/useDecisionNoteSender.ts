@@ -10,13 +10,13 @@ import { useEffect, useMemo, useRef } from "react";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { notLiveAgent, notOneLiveAgent } from "@/threads/recipients";
 import { withOwnerLead } from "./CommentMentions";
 import { ownerOf } from "./recipientDecision";
 import {
   canSend,
   isLiveTarget,
-  notLiveAgent,
-  notOneLiveAgent,
+  newEntryOwnerPolicy,
   ownerUnreachable,
   resolveCommentRecipients,
   type CommentSendOutcome,
@@ -113,15 +113,29 @@ export function decisionNoteOutcome(threadRef: string, outcomes: readonly Commen
 export function useDecisionNoteSender({
   decisionId, decisionRef, projectId, delivery,
 }: DecisionNoteSenderInput): DecisionNoteSender {
-  const port = useRuntimeCommentsPort();
   const subject = useMemo<CommentSubjectInput>(
     () => ({ kind: "decision", decisionId, alias: decisionRef, projectId }),
     [decisionId, decisionRef, projectId],
   );
+  return useSubjectNoteSender({ subject, name: decisionRef, projectId, delivery });
+}
+
+/** The same send for any subject people discuss: a decision, or a ticket. */
+export function useSubjectNoteSender({ subject, name, projectId, delivery, threadId }: {
+  subject: CommentSubjectInput;
+  /** How the subject is called in what a refusal says. */
+  name: string;
+  projectId: string | null;
+  delivery: CommentDelivery | null;
+  /** The open thread that is answered; absent: the most recent open one. */
+  threadId?: string;
+}): DecisionNoteSender {
+  const noun = subject.kind === "decision" ? "decision" : "ticket";
+  const port = useRuntimeCommentsPort();
   const threads = useCommentThreads(port, subject);
   const { state, loadOlderThreads } = threads;
   // The most recent open thread (the panel's reply thread); an older page may hold it.
-  const open = state.threads.find((entry) => entry.thread.state === "open") ?? null;
+  const open = state.threads.find((entry) => entry.thread.state === "open" && (!threadId || entry.thread.id === threadId)) ?? null;
   const searching = !open && state.olderThreads !== null;
   useEffect(() => {
     if (searching && state.phase === "ready" && !state.loadingOlderThreads && !state.loadError && !state.storeUnavailable) {
@@ -134,19 +148,19 @@ export function useDecisionNoteSender({
   const owner = ownerOf(delivery);
   const liveOwner = owner && isLiveTarget(owner) ? owner : null;
   const note = state.storeUnavailable?.reason
-    ?? (state.unavailable ? "This decision is no longer available." : null)
+    ?? (state.unavailable ? `This ${noun} is no longer available.` : null)
     ?? (state.loadError ? words(state.loadError) : null)
     ?? (ready && !liveOwner ? delivery?.unavailableReason ?? null : null);
 
-  // The host's delivery, read at Send (the latest render's value), never a copy from typing.
+  // The host's delivery at the click (the latest render's value), never a copy from typing.
   const deliveryRef = useRef<CommentDelivery | null>(delivery);
   deliveryRef.current = delivery;
-  const shownRef = useRef({ threads, ready, open, note, port, projectId, decisionRef });
-  shownRef.current = { threads, ready, open, note, port, projectId, decisionRef };
+  const shownRef = useRef({ threads, ready, open, note, port, projectId, name, noun, kind: subject.kind });
+  shownRef.current = { threads, ready, open, note, port, projectId, name, noun, kind: subject.kind };
   const sending = useRef(false);
 
   const audience = useMemo(() => (text: string): DecisionNoteAudience => {
-    const now = resolveCommentRecipients(deliveryRef.current, text);
+    const now = resolveCommentRecipients(deliveryRef.current, text, undefined, newEntryOwnerPolicy(shownRef.current.kind));
     return {
       labels: now.recipients.map(({ target }) => target.label),
       unreachable: now.unreachable.map(({ name }) => name),
@@ -157,22 +171,21 @@ export function useDecisionNoteSender({
     const shown = shownRef.current;
     if (!text.trim()) return { ok: false, saved: false, message: "Not saved: the note is empty." };
     if (!shown.ready) {
-      return { ok: false, saved: false, message: shown.note ?? "Not sent: Lens is still reading this decision's thread. Try again." };
+      return { ok: false, saved: false, message: shown.note ?? `Not sent: Lens is still reading this ${shown.noun}'s thread. Try again.` };
     }
     const thread = shown.open?.thread ?? null;
-    // A decision's threads are in its own project, which never changes.
+    // A subject's threads are in its own project.
     if (thread && shown.projectId && thread.projectId !== undefined && thread.projectId !== shown.projectId) {
-      return { ok: false, saved: false, message: `Not saved: ${shown.decisionRef} belongs to another project.` };
+      return { ok: false, saved: false, message: `Not saved: ${shown.name} belongs to another project.` };
     }
-    if (sending.current) return { ok: false, saved: false, message: "A note on this decision is already being sent." };
+    if (sending.current) return { ok: false, saved: false, message: `A note on this ${shown.noun} is already being sent.` };
     sending.current = true;
     try {
       const current = deliveryRef.current;
       const tracked: { sent: Promise<CommentSendOutcome[]> | null } = { sent: null };
       const intent: CommentSendIntent | undefined = current && canSend(shown.port)
         ? {
-            // Read again at Send (after the save): whoever is live then is who it goes to.
-            delivery: () => deliveryRef.current,
+            delivery: current,
             typed: text,
             onSent: (sent) => {
               tracked.sent = sent;
@@ -181,21 +194,20 @@ export function useDecisionNoteSender({
         : undefined;
       // The owner leads the saved text ("@manager …") when it is a live agent now.
       const lead = ownerOf(current);
-      const body = intent ? withOwnerLead(text, lead && isLiveTarget(lead) ? lead : null) : text;
+      const body = intent && lead && resolveCommentRecipients(current, text, undefined, newEntryOwnerPolicy(shownRef.current.kind))
+        .recipients.some(r => r.target === lead) ? withOwnerLead(text, lead) : text;
       let result: CommentWriteResult;
       if (thread) {
         result = await shown.threads.appendTo(thread.id, body, intent);
       } else {
-        // The click's authority, taken before any await (as the panel's new thread).
-        const click = shown.threads.captureClick();
-        result = await shown.threads.startThread(body, intent, click);
+        result = await shown.threads.startThread(body, intent);
       }
       if (!result.ok) return { ok: false, saved: false, message: words(result.error) };
       const alias = result.entry?.alias ?? null;
       const saved = alias ? `Saved as ${alias}.` : "Saved.";
       const threadRef = alias ? threadAliasOf(alias) : thread?.alias ?? "";
       const notSaying = (): DecisionNoteSendResult => {
-        const reason = deliveryRef.current?.unavailableReason ?? null;
+        const reason = current?.unavailableReason ?? null;
         return { ok: false, saved: true, message: `${saved} Not sent to an agent${reason ? `: ${reason}` : " yet."}` };
       };
       if (!intent || !tracked.sent) return notSaying();

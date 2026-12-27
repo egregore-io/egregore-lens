@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ProjectCoverageDoor, PersonChip, DecisionChip, FileChip, MarkdownPathLink, ReferenceText, TicketChip, TicketAnalyticsLink } from "@/ui/extensions/host";
 import { ReportAction } from "../ReportAction";
@@ -19,12 +19,13 @@ import { TicketActivityRows } from "./TicketActivity";
 import { TicketReview } from "./TicketReview";
 import { TicketLifecycle } from "./TicketLifecycle";
 import { AgentNudges } from "./AgentNudges";
-import { TicketBuildLink, TicketBuilds, useTicketBuilds } from "./TicketBuilds";
+import { useTicketTabs } from "./ticketSeats";
 import { useBoardActivity, useBoardLinks } from "./ticketHistory";
 import { activeBoardLinks, boardDocumentKind, updateLine } from "./actionBoardListModel";
 import { JiraChip } from "./jira/JiraChip";
 import "./ticketPage.css";
 import "./ticketConversation.css";
+import { said } from "@/lib/boardWord";
 
 type Props = {
   item: ActionItem;
@@ -127,7 +128,7 @@ function formatWorkProvenance(meta: Record<string, unknown>): string {
   return parts.join(" · ");
 }
 
-function LinkedWork({ item, related, buildsLink }: {item: ActionItem; related: ReactNode; buildsLink: ReactNode}) {
+function LinkedWork({ item, related }: {item: ActionItem; related: ReactNode}) {
   const { rows, error, refresh } = useBoardLinks(item.id);
   const actionItems = useLensRuntimeOptional()?.actionItems;
   const remove = actionItems?.removeBoardLink;
@@ -210,7 +211,7 @@ function LinkedWork({ item, related, buildsLink }: {item: ActionItem; related: R
         row.toType === "url" ? <MarkdownPathLink href={ref}>{label}</MarkdownPathLink> :
         ["file","document","path","mockup","doc"].includes(row.toType) ? <FileChip path={ref} written={ref} label={label}
           documentKind={documentKind(docKind)}/> :
-        unresolvedBoardId ? <span>{typeof meta.label === "string" && meta.label.trim() ? meta.label.trim() : "Linked ticket"}</span> :
+        unresolvedBoardId ? <span>{typeof meta.label === "string" && meta.label.trim() ? meta.label.trim() : said(item.egregoreProjectId, "Linked ticket")}</span> :
         <code title={displayRef !== ref ? ref : undefined}>{displayRef}</code>}
       {displayVersion && <small title={displayVersion !== row.toVersion ? row.toVersion ?? undefined : undefined}>@ {displayVersion}</small>}
       {provenance && <small className="ticket-link-provenance">{provenance}</small>}
@@ -219,8 +220,8 @@ function LinkedWork({ item, related, buildsLink }: {item: ActionItem; related: R
       {state && <small>{state}</small>}
       {canMove && movingLinkId !== row.id &&
         <button type="button" className="ticket-reattribute-btn" disabled={!!pending}
-          aria-label={"Move " + ref + " to another ticket"}
-          title="Move this git work link to another ticket"
+          aria-label={"Move " + ref + said(item.egregoreProjectId, " to another ticket")}
+          title={said(item.egregoreProjectId, "Move this git work link to another ticket")}
           onClick={() => { setMovingLinkId(row.id); setMoveTargetRef(""); setMoveError(null); }}>Move…</button>}
       {remove && outgoing && (row.removable ?? meta.removable) === true &&
         <button type="button" className="ticket-unlink" disabled={!!pending}
@@ -230,7 +231,7 @@ function LinkedWork({ item, related, buildsLink }: {item: ActionItem; related: R
       {canMove && movingLinkId === row.id &&
         <form className="ticket-reattribute-form" onSubmit={(ev) => { ev.preventDefault(); void submitReattribute(row.id); }}>
           <input type="text" value={moveTargetRef} placeholder="T-1234"
-            aria-label={"Target ticket for " + ref}
+            aria-label={said(item.egregoreProjectId, "Target ticket for ") + ref}
             onChange={(ev) => setMoveTargetRef(ev.target.value)} />
           <button type="submit" disabled={!!pending || !moveTargetRef.trim()}>{pending === row.id ? "…" : "Move"}</button>
           <button type="button" disabled={!!pending}
@@ -248,7 +249,6 @@ function LinkedWork({ item, related, buildsLink }: {item: ActionItem; related: R
       {decisions.length ? decisions.map(renderLink) : <p>No linked decisions</p>}
     </details>
     <details className="ticket-work"><summary>Work &amp; tests</summary>
-      {buildsLink}
       {item.egregoreProjectId && <ProjectCoverageDoor scope={{ project_id: item.egregoreProjectId, ticket_id: item.id }} />}
       {facts.map(([label,value]) => <div key={label} className="ticket-link"><span>{label}</span><code>{value}</code></div>)}
       {item.linkedFile && <FileChip path={item.linkedFile} written={item.linkedFile} label={item.linkedFile.split("/").pop() || item.linkedFile}/>}
@@ -263,32 +263,25 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
   const [section, setSection] = useState({ id: item.id, tab: "Brief" });
   const tab = section.id === item.id ? section.tab : "Brief";
   const select = (tab: string) => setSection({ id: item.id, tab });
-  const builds = useTicketBuilds(item.ref);
-  const buildsButton = useRef<HTMLButtonElement>(null);
-  const hasBuilds = builds !== null;
-  const tabs = ["Brief","Review","Activity"];
+  const added = useTicketTabs(item);
+  const tabs = [...["Brief","Review","Updates"].map(name => ({ id: name, label: name, mark: null as ReactNode })), ...added];
   const activity = useBoardActivity(item.id);
   useEffect(() => { select("Brief"); }, [item.id, threadRequest, editing]);
-  useEffect(() => {
-    if (tab === "Builds" && !hasBuilds) select("Brief");
-  }, [tab, hasBuilds]);
-  useEffect(() => {
-    if (tab === "Builds") {
-      buildsButton.current?.focus();
-      buildsButton.current?.scrollIntoView?.({ block: "start", inline: "nearest" });
-    }
-  }, [tab]);
-  const current = editing || (tab === "Builds" ? !hasBuilds : !tabs.includes(tab)) ? "Brief" : tab;
+  // A plug-in that goes takes its tab along.
+  const known = tabs.some(({ id }) => id === tab);
+  useEffect(() => { if (!known) select("Brief"); }, [known]);
+  const current = editing || !known ? "Brief" : tab;
+  const addedTab = added.find(({ id }) => id === current);
   const review = item.activeReview;
   const latest = updateLine(item, { keepLinks: true });
   const person = (name: string) => <PersonChip name={name} projectId={item.egregoreProjectId || null} />;
-  const type = taskType(item) ?? item.labels.find(label => /^(bug|feature|improvement|chore)$/i.test(label));
+  const type = taskType(item);
   const owner = ownerName || assigneeLabel(item.assignee);
-  const kind = item.idea ? "Idea" : item.parent_id ? "Sub-task" : hasChildren ? "Story" : "Ticket";
+  const kind = item.idea ? "Idea" : item.parent_id ? "Sub-task" : hasChildren ? "Story" : said(item.egregoreProjectId, "Ticket");
   const fields: [string, ReactNode][] = [
     ["Owner", owner ? person(owner) : "Unassigned"],
     ["Reviewed by", review?.reviewerId ? person(review.reviewerId) : "—"],
-    ["Kind", type ? kind + " · " + type[0].toUpperCase() + type.slice(1) : kind],
+    ["Kind", type === "general" ? "General" : kind.toLowerCase() === type ? kind : kind + " · " + type[0].toUpperCase() + type.slice(1)],
     ["Priority", PRIORITY_LABEL[item.priority]],
     ["UI part", humanUiPartLabel(item.metadata.ui_part)],
     ["Project", (project ?? item.project) || "—"],
@@ -299,9 +292,9 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
   return <div className="ticket-page">
     <div className="ticket-layout">
       <div className="ticket-main">
-        <nav className="ticket-tabs" aria-label="Ticket sections">
-          {tabs.map(name => <button type="button" key={name} aria-pressed={(current === "Builds" ? "Activity" : current) === name}
-            disabled={editing && name!=="Brief"} onClick={()=>select(name)}>{name}</button>)}
+        <nav className="ticket-tabs" aria-label={said(item.egregoreProjectId, "Ticket sections")}>
+          {tabs.map(({ id, label, mark }) => <button type="button" key={id} aria-pressed={current === id}
+            disabled={editing && id!=="Brief"} onClick={()=>select(id)}>{label}{mark}</button>)}
         </nav>
         <div className="ticket-brief" hidden={current!=="Brief"}>
           <section className="ticket-story"><h3>Story</h3>{story}<StoryParts item={item} activity={activity}/></section>
@@ -309,19 +302,16 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
           {comments}
         </div>
         {current==="Review" && <TicketReview item={item}/>}
-        {current==="Builds" && hasBuilds &&
-          <button type="button" ref={buildsButton} aria-pressed={true}
-            onClick={() => select("Activity")}>Builds</button>}
-        {current==="Activity" && <TicketActivityRows item={item} activity={activity}/>}
-        <div hidden={current!=="Activity"}>
+        {addedTab && <div role="region" aria-label={addedTab.label}>{addedTab.body}</div>}
+        {current==="Updates" && <TicketActivityRows item={item} activity={activity}/>}
+        <div hidden={current!=="Updates"}>
           {!editing && <ReportAction key={item.id} target={{ itemId: item.id }} />}
-          {!editing && <TicketLifecycle key={JSON.stringify([item.id, item.updatedAt, item.status, item.assignee.id, item.egregoreProjectId])} item={item}/>}
+          {!editing && <TicketLifecycle key={item.id} item={item}/>}
           {extensions}
         </div>
-        {current==="Builds" && builds !== null && <TicketBuilds builds={builds}/>}
       </div>
-      <aside className="ticket-aside" aria-label="Ticket details">
-        <section><h3>Ticket details</h3>
+      <aside className="ticket-aside" aria-label={said(item.egregoreProjectId, "Ticket details")}>
+        <section><h3>{said(item.egregoreProjectId, "Ticket details")}</h3>
           <TicketStage item={item}/>
           <dl>{fields.map(([key,val]) => val ? <div key={String(key)}><dt>{key}</dt><dd>{val}</dd></div> : null)}</dl>
           {latest && item.latestUpdate && <small>Latest update · <ReferenceText text={latest} projectId={item.egregoreProjectId || null} /> · {formatRelativeTime(item.latestUpdate.createdAt)}</small>}
@@ -335,10 +325,7 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
               onClick={onLinkProject}>Link to project</button>}
           </p>}
         </section>
-        <LinkedWork key={item.id} item={item} related={related} buildsLink={
-          builds && !editing && current !== "Builds" &&
-            <TicketBuildLink builds={builds} open={() => select("Builds")} />
-        } />
+        <LinkedWork key={item.id} item={item} related={related} />
       </aside>
     </div>
   </div>;

@@ -60,6 +60,9 @@ export function foldLevelForWidth(width: number): FoldLevel {
   return 0;
 }
 
+/** A whole toolbar folds at twice the width, so that its size button never leaves the row. */
+export const toolbarFoldLevel = (width: number): FoldLevel => foldLevelForWidth(width / 2);
+
 
 /** Items still in the row at this fold level, and those moved into ⋯. */
 export function splitFoldedItems(
@@ -393,12 +396,20 @@ export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & 
   /** Double-clicking the title expands. */
   onTitleDoubleClick?: () => void;
   /** rail strip seat: the tab already names the pane, so the row draws
-   *  only its items and the corner capsule. */
-  showIdentity?: boolean;
+   *  only its items and the corner capsule. "leading": and the control
+   *  before the name. */
+  showIdentity?: boolean | "leading";
+  /** The row holds the surface's whole toolbar on one line with its tabs. */
+  toolbar?: boolean;
+  /** The size button stays in the row at rest, whatever the surface declares. */
+  sizeInSight?: boolean;
   /** Controls drawn just before the corner capsule (the main chat's ⓘ Brief). */
   beforeCapsule?: ReactNode;
   /** rail pair: the companion's Swap and ×, drawn just before the capsule. */
   companionControls?: ReactNode;
+  /** A page alone, whose name stands above it and on it: without anything of its own
+   *  the row takes no line, and only its controls stand in the page's corner. */
+  quiet?: boolean;
 };
 
 export function SurfaceFrameRow({
@@ -415,13 +426,16 @@ export function SurfaceFrameRow({
   generalAlwaysVisible = false,
   onTitleDoubleClick,
   showIdentity = true,
+  toolbar = false,
+  sizeInSight = false,
   beforeCapsule,
   companionControls,
+  quiet = false,
   className,
   ...rowProps
 }: SurfaceFrameRowProps) {
   const [rowElement, setRowElement] = useState<HTMLElement | null>(null);
-  const level = useWidthFoldLevel(rowElement, foldLevelForWidth);
+  const level = useWidthFoldLevel(rowElement, toolbar ? toolbarFoldLevel : foldLevelForWidth);
   const [menuOpen, setMenuOpen] = useState(false);
   const phone = usePhoneLayout();
   const identity = decl?.identity;
@@ -448,12 +462,16 @@ export function SurfaceFrameRow({
   // and focus rules; a pop-out keeps its × beside it.
   const rowOrder = surfaceFramePolicy(placement).row;
   const foldRow = (phone || level >= 2) && menuActions.length > 0;
+  const sizeAction = !phone && (sizeInSight || decl?.growsInPlace)
+    ? actions.find((action) => action.id === "expand" && action.inRow) : undefined;
   const rowActions = actions
-    .filter((action) => action.inRow && (!foldRow || (popOut && action.id === "close")))
+    .filter((action) => action !== sizeAction && action.inRow && (!foldRow || (popOut && action.id === "close")))
     .sort((a, b) => rowOrder.indexOf(a.id) - rowOrder.indexOf(b.id));
   const onMenuOpenChange = useCallback((next: boolean) => setMenuOpen(next), []);
   const useFallback = identity === undefined && identityFallback !== undefined;
   const hasCenter = centerItems.length > 0;
+  // What a surface or a tab puts into the row needs the row.
+  const corner = quiet && !decl && !tabStrip && !identityFallback;
 
   const identityNode = tabStrip ? (
     <>
@@ -465,7 +483,9 @@ export function SurfaceFrameRow({
         <IdentityTitle key={surfaceId} compact title={title} card={identity.card} />
       ) : null}
     </>
-  ) : showIdentity ? (
+  ) : showIdentity === "leading" ? (
+    identity?.leading ? <span className="lens-surface-frame-leading" data-frame-leading>{identity.leading}</span> : null
+  ) : showIdentity && !corner ? (
     <div className="lens-surface-frame-identity" data-frame-identity>
       {useFallback ? (
         identityFallback
@@ -518,6 +538,11 @@ export function SurfaceFrameRow({
           {companionControls}
         </div>
       ) : null}
+      {sizeAction ? (
+        <span className="lens-surface-frame-size" data-frame-size>
+          <GeneralButton action={keepsKeyboard(sizeAction, surfaceId)} />
+        </span>
+      ) : null}
       {rowActions.length > 0 || hasMenu ? (
         <div
           className="lens-surface-frame-general"
@@ -528,7 +553,7 @@ export function SurfaceFrameRow({
           {rowActions
             .filter((action) => action.id !== "close")
             .map((action) => (
-              <GeneralButton key={action.id} action={action} />
+              <GeneralButton key={action.id} action={action.id === "expand" ? keepsKeyboard(action, surfaceId) : action} />
             ))}
           {hasMenu ? (
             <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
@@ -571,6 +596,7 @@ export function SurfaceFrameRow({
       data-frame-shortcut-owner={surfaceId}
       data-placement={placement}
       data-frame-tabbed={tabStrip ? "true" : undefined}
+      data-corner={corner ? "" : undefined}
       data-fold-level={level}
       data-has-center={hasCenter ? "true" : undefined}
       data-general-visible={alwaysVisible ? "true" : undefined}
@@ -601,6 +627,20 @@ export function SurfaceFrameRow({
       )}
     </header>
   );
+}
+
+/** The size button moves with its row between the pane and the rail's strip: the
+ *  keyboard goes along, unless something else took it. */
+function keepsKeyboard(action: SurfaceFrameAction, surfaceId: string | undefined): SurfaceFrameAction {
+  const follow = (tries: number) => {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const button = document.querySelector<HTMLElement>(
+      `[data-surface-frame-row][data-frame-shortcut-owner=${JSON.stringify(surfaceId)}] [data-frame-action="expand"]`,
+    );
+    if (button) button.focus({ preventScroll: true });
+    else if (tries) window.setTimeout(() => follow(tries - 1), 50);
+  };
+  return { ...action, run: () => { action.run(); window.setTimeout(() => follow(4)); } };
 }
 
 function GeneralButton({ action }: { action: SurfaceFrameAction }) {

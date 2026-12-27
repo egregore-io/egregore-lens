@@ -42,22 +42,6 @@ function rulesFor(css: string, classes: readonly string[]): string {
   return rules.join("}\n");
 }
 
-// Undefined tokens that predate the Devices redesign and sit in rules it does
-// not use. Listed so nothing new joins them; fix them where they live.
-const KNOWN_UNDEFINED_ELSEWHERE = new Set([
-  "--lens-accent-text",
-  "--lens-bg-base",
-  "--lens-bg-elevated",
-  "--lens-bg-surface",
-  "--lens-shadow-md",
-  "--lens-shadow-sm",
-  "--lens-success",
-  "--lens-surface-base",
-  "--lens-text-2xl",
-  "--lens-text-lg",
-  "--lens-warn",
-]);
-
 describe("nexus.css design tokens", () => {
   it("the Devices page rules (and the switch it uses) read only defined tokens", () => {
     const defined = definedLensTokens();
@@ -66,10 +50,9 @@ describe("nexus.css design tokens", () => {
     expect(missing).toEqual([]);
   });
 
-  it("adds no undefined tokens beyond the known pre-existing list", () => {
+  it("reads only defined tokens", () => {
     const defined = definedLensTokens();
-    const missing = [...new Set(tokensRead(nexusCss))].filter((t) => !defined.has(t));
-    expect(missing.filter((t) => !KNOWN_UNDEFINED_ELSEWHERE.has(t))).toEqual([]);
+    expect([...new Set(tokensRead(nexusCss))].filter((t) => !defined.has(t))).toEqual([]);
   });
 
   it("draws the on switch as the mock-up: green track, light knob", () => {

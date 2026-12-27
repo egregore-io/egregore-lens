@@ -5,7 +5,6 @@ import {
   Files, History, ListTree, PanelLeftClose, Search,
 } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns/frames";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import type { Chapter } from "./pageFormat/chapters";
 import "./DocumentContents.css";
 
@@ -38,7 +37,6 @@ export function DocumentContents({ entries, selected, onSelect, onSource, onHist
     if (!trigger) return;
     setQuery("");
     if (trigger.dataset.search) field.current?.focus();
-    return bindModalEscapeDismissal(() => setTrigger(null));
   }, [trigger]);
 
   useEffect(() => {
@@ -123,8 +121,8 @@ export function DocumentContents({ entries, selected, onSelect, onSource, onHist
       <button type="button" aria-label="Next section" disabled={!after} onClick={() => select(after)}><ChevronRight size={17} aria-hidden /></button>
     </div>
     {trigger && createPortal(<DialogFrame title="Contents" returnFocusTo={trigger} closeOnOverlayMouseDown
-      onClose={() => setTrigger(null)} overlayClassName="nerve-nav-overlay" panelClassName="nerve-nav-search">
-      <input type="search" placeholder="Find a heading" aria-label="Find a heading" ref={field}
+      onClose={() => setTrigger(null)} overlayClassName="nerve-nav-overlay" panelClassName="nerve-nav-search" placement="top">
+      <input type="search" placeholder="Find a heading" aria-label="Find a heading" className="lens-input" ref={field}
         value={query} onChange={event => setQuery(event.target.value)} />
       <div className="nerve-nav-results">{headings(query)}</div>
     </DialogFrame>, document.body)}

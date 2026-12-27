@@ -1,0 +1,1211 @@
+/* A ticket in two halves: what it is on the left, what happened on the right. The page's own
+   width decides, not the window's: with less room it is one column with one scroll. */
+.lens-task-open:has(> .ticket-halves-host) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+}
+
+.ticket-halves-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ticket-halves-host[hidden] {
+  display: none;
+}
+
+/* Its window: one plate, without lines inside it but the one between the halves. */
+.lens-ticket-popup:has(.ticket-halves) {
+  inline-size: min(1000px, 100%);
+  block-size: min(860px, 100%);
+  max-block-size: none;
+  border: 0;
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-plate-top-light), var(--lens-bg-secondary);
+  box-shadow: var(--lens-plate-rim), var(--lens-plate-lift);
+}
+
+.lens-ticket-popup-frame:has(.ticket-halves),
+.lens-ticket-popup-frame:has(.ticket-halves) > .lens-surface-frame-body {
+  flex: 1;
+}
+
+.lens-surface-frame:has(.ticket-halves) > .lens-surface-frame-row {
+  height: 3.125rem;
+  padding-inline: 1.75rem 0.625rem;
+  border-bottom: 0;
+  background: none;
+}
+
+.lens-ticket-popup-frame .lens-task-open:has(> .ticket-halves-host) {
+  flex: 1;
+}
+
+.lens-task-open:has(> .ticket-halves-host) {
+  border: 0;
+  background: none;
+}
+
+.ticket-halves {
+  --ticket-side: 1.75rem;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container: ticket-halves / inline-size;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  line-height: 1.45;
+}
+
+/* Markers, keys and comments bring their own look. */
+.ticket-halves button:not(:where(.lens-refchip, .lens-button, .lens-comments *, .lens-ticket-close-panel *, .lens-ticket-close-notice *)) {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ticket-halves button:disabled {
+  cursor: default;
+}
+
+/* Written text keeps its own lists and spaces. */
+.ticket-halves :is(p, ul, ol, dl, dd, h2, h3, h4):not(:where(.lens-task-text *, .markdown-body *)) {
+  margin: 0;
+  padding: 0;
+}
+
+.ticket-halves :is(ul, ol):not(:where(.lens-task-text *, .markdown-body *)) {
+  list-style: none;
+}
+
+.ticket-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 3.125rem;
+  padding: 0 0.625rem 0 calc(var(--ticket-side) - 0.5rem);
+}
+
+.ticket-top > span:empty {
+  flex: 1;
+}
+
+.ticket-top > .lens-board-status-ring {
+  flex: none;
+  width: 0.95rem;
+  height: 0.95rem;
+  margin-inline-end: 0.35rem;
+}
+
+.ticket-halves-in {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(330px, 1fr);
+}
+
+.ticket-what {
+  min-height: 0;
+  overflow: auto;
+  padding: 0.6rem var(--ticket-side) 2.5rem;
+}
+
+.ticket-what > .lens-comments-mention-field {
+  display: block;
+  width: 100%;
+}
+
+.ticket-what > h2,
+.ticket-what > .lens-task-title-field,
+.ticket-what > .lens-comments-mention-field > .lens-task-title-field {
+  color: var(--lens-text-primary);
+  font-size: 1.5625rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.24;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.ticket-part {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: calc(100% + 0.5rem);
+  height: 1.75rem;
+  margin: 0 0 0.5rem -0.5rem;
+  padding: 0 0.55rem 0 0.5rem;
+  border-radius: var(--lens-radius-row);
+  white-space: nowrap;
+}
+
+.ticket-halves .ticket-part {
+  color: var(--lens-text-faint);
+  font-size: 0.845rem;
+}
+
+.ticket-part > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ticket-part > svg {
+  flex: none;
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.ticket-part > small {
+  flex: none;
+  font-size: inherit;
+}
+
+/* The one line that says how it stands. */
+.ticket-standing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin: 0.75rem -0.56rem 0;
+}
+
+.ticket-standing-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.44rem;
+  min-height: 1.875rem;
+  padding: 0 0.56rem;
+  border-radius: var(--lens-radius-row);
+}
+
+.ticket-halves .ticket-standing-word[data-strong] {
+  color: var(--lens-text-primary);
+  font-weight: 540;
+}
+
+.ticket-halves .ticket-standing-word[data-none] {
+  color: var(--lens-text-faint);
+}
+
+.ticket-standing-word > .lens-board-status-ring,
+.ticket-strip > .lens-board-status-ring,
+.ticket-parts .lens-board-status-ring {
+  flex: none;
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.ticket-standing-word > .lens-task-owner-mark {
+  width: 1rem;
+  height: 1rem;
+}
+
+.ticket-halves :is(.ticket-part, .ticket-standing-word, .ticket-quiet-action, .ticket-tool, .ticket-word, .ticket-parts button, .ticket-unset button, button.ticket-field):is(:hover, :focus-visible, [data-state="open"], [data-pressed]):not(:disabled) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
+/* The one key of a place: start, send, add. */
+.ticket-key.lens-button {
+  min-height: 1.875rem;
+  padding-inline: 0.95rem;
+  border-radius: var(--lens-radius-card);
+  background: var(--lens-key-light, linear-gradient(var(--lens-text-primary), color-mix(in srgb, var(--lens-text-primary) 86%, var(--lens-bg-primary))));
+  color: var(--lens-bg-primary);
+  font-size: var(--lens-text-xs);
+  font-weight: 540;
+}
+
+.ticket-key.lens-button:is(:disabled, [data-blocked]) {
+  opacity: 0.38;
+}
+
+.ticket-standing > .ticket-key.lens-button {
+  margin-inline: auto 0.56rem;
+}
+
+/* Only when something stands in the way. */
+.ticket-strip,
+.ticket-what > :is([role="alert"], .lens-board-detail-section, .lens-board-detail-notice, .lens-board-detail-error, .lens-ticket-close-notice, .lens-ticket-close-panel) {
+  margin-top: 1rem;
+}
+
+.ticket-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  padding: 0.7rem 0.875rem;
+  border-radius: var(--lens-radius-xl);
+}
+
+.ticket-halves .ticket-strip {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-secondary);
+}
+
+.ticket-halves .ticket-strip[data-tone="stop"] {
+  background: color-mix(in srgb, var(--lens-status-danger) 11%, transparent);
+}
+
+/* Somebody else changed the text: their words have the whole width. */
+.ticket-what > .lens-board-detail-section {
+  border: 0;
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-bg-active);
+}
+
+.ticket-what > .lens-board-detail-section > div {
+  flex-wrap: wrap;
+}
+
+/* Yellow words cannot be read on the light plate. */
+.ticket-what > .lens-board-detail-section .lens-board-pill {
+  color: var(--lens-text-primary);
+}
+
+.ticket-what > .lens-board-detail-section > div > .u-flex-1 {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ticket-strip > span:not(.ticket-face) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ticket-strip > span[data-cut] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* The words of a review come a moment after its verdict: their room is there already. */
+.ticket-strip > span[data-coming] {
+  min-height: 2lh;
+}
+
+/* Comments that come at once are not announced. */
+.ticket-halves .lens-comments-plates > .lens-comments-empty[role="status"] {
+  animation: ticket-still-loading 0.2s 0.6s both;
+}
+
+@keyframes ticket-still-loading {
+  from { opacity: 0 }
+}
+
+.ticket-strip b {
+  color: var(--lens-text-primary);
+  font-weight: 540;
+}
+
+.ticket-strip > svg:last-child {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--lens-text-faint);
+}
+
+.ticket-face {
+  display: block;
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.ticket-face > * {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* What it is about. */
+.ticket-what .lens-task-text {
+  max-inline-size: none;
+  margin-top: 1.375rem;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-sm);
+  line-height: 1.62;
+}
+
+.ticket-what > section > h3 {
+  margin-top: 1.375rem;
+  color: var(--lens-text-primary);
+  font-size: 0.97rem;
+  font-weight: 570;
+}
+
+.ticket-what > section > h3 + .lens-task-text {
+  margin-top: 0.44rem;
+}
+
+.ticket-criteria {
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-sm);
+  line-height: 1.62;
+}
+
+.ticket-criteria > li {
+  position: relative;
+  margin-top: 0.4rem;
+  padding-inline-start: 1.125rem;
+  overflow-wrap: anywhere;
+}
+
+.ticket-criteria > li::before {
+  position: absolute;
+  inset-block-start: 0.68em;
+  inset-inline-start: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--lens-text-faint);
+  content: "";
+}
+
+.ticket-criteria > li[data-done]::before {
+  background: var(--lens-success);
+}
+
+.ticket-what :is(.lens-task-text-field, .lens-task-title-field) {
+  width: calc(100% + 1.5rem);
+  max-inline-size: none;
+  margin: 1rem -0.75rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: var(--lens-radius-xl);
+  outline: 0;
+  background: var(--lens-surface-inset);
+  box-shadow: var(--lens-rail-dock-depth);
+  field-sizing: content;
+  resize: none;
+}
+
+.ticket-what .lens-task-text-field {
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-sm);
+  line-height: 1.62;
+}
+
+.ticket-what .lens-task-title-field {
+  height: auto;
+  margin-top: -0.5rem;
+  overflow: hidden;
+}
+
+.ticket-edit-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 1.45em;
+  margin-top: 0.5rem;
+  color: var(--lens-text-faint);
+}
+
+/* Closing it, with a word to its owner. */
+.ticket-halves .lens-ticket-close-panel {
+  border: 0;
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-bg-active);
+}
+
+.ticket-halves .lens-ticket-close-note {
+  border: 0;
+  background: var(--lens-surface-inset);
+  box-shadow: var(--lens-rail-dock-depth);
+}
+
+/* What belongs to it. */
+.ticket-parts,
+.ticket-belongings > dl {
+  margin-top: 1.625rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--lens-border-subtle);
+}
+
+.ticket-belongings > dl {
+  padding-top: 0.5rem;
+}
+
+.ticket-parts > small {
+  color: var(--lens-text-faint);
+  font-size: inherit;
+}
+
+.ticket-parts li {
+  display: flex;
+  align-items: center;
+  margin-inline: -0.56rem;
+}
+
+.ticket-parts li > button {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+  height: 2.125rem;
+  padding: 0 0.56rem;
+  border-radius: var(--lens-radius-row);
+}
+
+.ticket-halves .ticket-parts li > button {
+  color: var(--lens-text-secondary);
+}
+
+.ticket-parts li > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ticket-parts .lens-task-owner-mark {
+  width: 1rem;
+  height: 1rem;
+  margin-inline: 0.4rem 0.56rem;
+}
+
+.ticket-belongings > dl > div {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  padding: 0.6rem 0;
+}
+
+.ticket-belongings dt {
+  color: var(--lens-text-faint);
+}
+
+.ticket-belongings dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.44rem;
+  min-width: 0;
+  color: var(--lens-text-secondary);
+}
+
+.ticket-belongings dd > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.44rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ticket-belongings dd small {
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-note);
+}
+
+.ticket-marker {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ticket-word {
+  padding: 0 0.44rem;
+  border-radius: 0.4rem;
+}
+
+.ticket-picture {
+  overflow: hidden;
+  width: 5.5rem;
+  height: 3.5rem;
+  padding: 0;
+  border-radius: var(--lens-radius-control);
+}
+
+.ticket-picture > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ticket-picture-large {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+}
+
+.ticket-quiet-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.44rem;
+  min-height: 2rem;
+  padding: 0 0.7rem 0 0.56rem;
+  border-radius: var(--lens-radius-lg);
+}
+
+.ticket-halves .ticket-quiet-action {
+  color: var(--lens-text-faint);
+}
+
+.ticket-what > .ticket-quiet-action,
+.ticket-belongings > .ticket-quiet-action {
+  margin: 0.75rem 0 0 -0.56rem;
+}
+
+.ticket-quiet-action > svg,
+.ticket-tool > svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+
+.ticket-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+
+.ticket-add > :is(input, select) {
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: 0.7rem;
+  background: var(--lens-surface-inset);
+  box-shadow: var(--lens-rail-dock-depth);
+  outline: 0;
+  color: var(--lens-text-primary);
+  font: inherit;
+}
+
+.ticket-add > input {
+  flex: 1 1 6.5rem;
+  min-width: 0;
+}
+
+.ticket-add > ul {
+  flex: 1 0 100%;
+}
+
+.ticket-add > ul button {
+  width: 100%;
+  overflow: hidden;
+  padding: 0.35rem 0.75rem;
+  border-radius: var(--lens-radius-row);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ticket-add > ul button:is(:hover, :focus-visible) {
+  background: var(--lens-bg-active);
+}
+
+.ticket-add > ul b {
+  color: var(--lens-text-primary);
+  font-weight: 540;
+}
+
+.ticket-belongings > p {
+  margin-top: 0.75rem;
+}
+
+.ticket-halves :is(p, span) > button:not([class]) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.ticket-halves [role="alert"] {
+  color: color-mix(in srgb, var(--lens-status-danger) 75%, var(--lens-text-primary));
+}
+
+/* What happened. */
+.ticket-story-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-inline-start: 1px solid var(--lens-border-subtle);
+}
+
+.ticket-story-side > nav {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 2.75rem;
+  padding: 0 0.625rem 0 0.875rem;
+}
+
+.ticket-story-side > nav > span {
+  flex: 1;
+}
+
+.ticket-story-side > nav > button {
+  height: 1.875rem;
+  padding: 0 0.625rem;
+  border-radius: var(--lens-radius-row);
+}
+
+.ticket-halves .ticket-story-side > nav > button[aria-pressed] {
+  color: var(--lens-text-faint);
+  font-weight: 500;
+}
+
+.ticket-halves .ticket-story-side > nav > button[aria-pressed]:is(:hover, [aria-pressed="true"]) {
+  color: var(--lens-text-primary);
+}
+
+.ticket-story-side > nav > button[aria-pressed="true"] {
+  background: var(--lens-surface-current, var(--lens-bg-active));
+}
+
+.ticket-story-side > nav small {
+  margin-inline-start: 0.44rem;
+  color: var(--lens-text-faint);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+.ticket-side-part {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ticket-side-part[hidden] {
+  display: none;
+}
+
+.ticket-side-part > .lens-comments {
+  flex: 1;
+}
+
+.ticket-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.44rem;
+  min-height: 1.875rem;
+  padding: 0 0.5rem;
+  border-radius: var(--lens-radius-lg);
+}
+
+.ticket-happened {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.25rem 1.25rem 1.125rem 1.375rem;
+}
+
+.ticket-happened h4,
+.ticket-fields h4 {
+  margin: 1.125rem 0 0.5rem;
+  color: var(--lens-text-faint);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+.ticket-happened .ticket-happened-day:first-child h4 {
+  margin-top: 0.25rem;
+}
+
+.ticket-happened article {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  gap: 0 0.75rem;
+  padding: 0.56rem 0;
+  border-radius: var(--lens-radius-row);
+  color: var(--lens-text-secondary);
+  line-height: 1.52;
+}
+
+.ticket-happened article:focus {
+  outline: 0;
+}
+
+.ticket-happened article:focus > div {
+  color: var(--lens-text-primary);
+}
+
+.ticket-happened article > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ticket-happened article > .lens-board-status-ring {
+  width: 0.95rem;
+  height: 0.95rem;
+  margin-top: 0.15rem;
+  justify-self: center;
+}
+
+.ticket-happened header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5rem;
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-note);
+}
+
+.ticket-happened header > b {
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-xs);
+  font-weight: 540;
+}
+
+.ticket-happened header > strong {
+  font-weight: 540;
+}
+
+.ticket-happened [data-passed="true"] {
+  color: color-mix(in srgb, var(--lens-success) 72%, var(--lens-text-primary));
+}
+
+.ticket-happened [data-passed="false"] {
+  color: color-mix(in srgb, var(--lens-status-danger) 72%, var(--lens-text-primary));
+}
+
+.ticket-happened time {
+  margin-inline-start: auto;
+  color: var(--lens-text-faint);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-happened .lens-task-cut {
+  line-height: inherit;
+}
+
+.ticket-happened .lens-task-cut[data-cut] {
+  max-block-size: 3lh;
+}
+
+.ticket-happened .lens-task-show-all {
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-note);
+  text-decoration: none;
+}
+
+.ticket-happened article li {
+  margin-top: 0.2rem;
+}
+
+.ticket-happened-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.44rem;
+  margin-top: 0.3rem;
+}
+
+.ticket-happened-sources > button {
+  padding: 0;
+  color: var(--lens-text-faint);
+}
+
+.ticket-happened-sources > button:is(:hover, :focus-visible) {
+  color: var(--lens-text-primary);
+}
+
+.ticket-happened .lens-ticket-event-followup {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-note);
+  opacity: 0;
+}
+
+.ticket-happened article:is(:hover, :focus-within) .lens-ticket-event-followup {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .ticket-happened .lens-ticket-event-followup {
+    opacity: 1;
+  }
+}
+
+.ticket-happened article:is([data-kind="line"], [data-kind="work"]) {
+  padding: 0.3rem 0;
+  color: var(--lens-text-faint);
+  font-size: 0.845rem;
+}
+
+.ticket-happened article > i {
+  place-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lens-border-strong);
+}
+
+.ticket-happened article[data-kind="work"] > i {
+  align-self: start;
+  margin-top: 0.5rem;
+}
+
+.ticket-happened :is(article[data-kind="line"] > p, article[data-kind="work"] > div > p) {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.ticket-happened article p > span > button[aria-expanded] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0;
+  text-decoration: none;
+}
+
+.ticket-happened article p > span > button svg {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+
+.ticket-happened article[data-kind="work"] li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+}
+
+.ticket-nothing {
+  padding: 0.6rem 0;
+  color: var(--lens-text-faint);
+}
+
+/* Writing. */
+.ticket-say {
+  flex: none;
+  padding: 0 0.875rem 0.875rem;
+}
+
+.ticket-say-box {
+  padding: 0.7rem 0.625rem 0.56rem 0.875rem;
+  border-radius: var(--lens-radius-card);
+  background: var(--lens-surface-inset);
+  box-shadow: var(--lens-rail-dock-depth);
+}
+
+.ticket-say-box > .lens-comments-mention-field {
+  display: block;
+  width: 100%;
+}
+
+.ticket-say-box > :is(textarea, input),
+.ticket-say-box > .lens-comments-mention-field > textarea {
+  display: block;
+  width: 100%;
+  max-height: 10rem;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--lens-text-primary);
+  font: inherit;
+  line-height: 1.55;
+  resize: none;
+  field-sizing: content;
+}
+
+.ticket-say-box > input {
+  margin-top: 0.4rem;
+}
+
+.ticket-say-box ::placeholder {
+  color: var(--lens-text-faint);
+}
+
+.ticket-say-box > footer {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0.56rem 0 0 -0.44rem;
+}
+
+.ticket-say-box > footer > span:empty {
+  flex: 1;
+}
+
+/* Every field. */
+.ticket-fields {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.25rem 1.375rem 1.5rem;
+}
+
+.ticket-field {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  align-items: center;
+  width: calc(100% + 1.25rem);
+  min-height: 2.125rem;
+  margin: 0 -0.625rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: var(--lens-radius-row);
+}
+
+.ticket-halves .ticket-field {
+  color: var(--lens-text-secondary);
+}
+
+.ticket-halves .ticket-field > :first-child {
+  padding: 0;
+  color: var(--lens-text-faint);
+  text-decoration: none;
+}
+
+.ticket-field:has(> button:first-child):hover {
+  background: var(--lens-bg-active);
+  cursor: pointer;
+}
+
+.ticket-field > :last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ticket-field .ticket-standing-word {
+  margin-inline-start: -0.56rem;
+}
+
+.ticket-field-edit > .lens-comments-mention-field {
+  display: block;
+  width: 100%;
+}
+
+.ticket-field-edit > :is(input, textarea),
+.ticket-field-edit > .lens-comments-mention-field > textarea {
+  width: 100%;
+  min-height: 1.875rem;
+  padding: 0.2rem 0.56rem;
+  border: 0;
+  border-radius: var(--lens-radius-row);
+  outline: 0;
+  background: var(--lens-surface-inset);
+  box-shadow: var(--lens-rail-dock-depth);
+  color: var(--lens-text-primary);
+  font: inherit;
+}
+
+.ticket-unset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.ticket-unset > button {
+  min-height: 1.875rem;
+  padding: 0 0.625rem;
+  border-radius: var(--lens-radius-row);
+}
+
+.ticket-halves .ticket-unset > button {
+  background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
+}
+
+.ticket-menu-note {
+  max-width: 15rem;
+  color: var(--lens-text-faint);
+  font-weight: 400;
+  white-space: normal;
+}
+
+/* Less room: one column, one scroll, and the box to write in stays at the foot. */
+@container ticket-halves (max-width: 819px) {
+  .ticket-halves-in {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    scrollbar-width: none;
+  }
+
+  .ticket-halves-in > .ticket-what,
+  .ticket-story-side > nav {
+    flex: none;
+  }
+
+  .ticket-halves :is(.ticket-happened, .ticket-fields, .lens-comments-plates) {
+    flex: 1 0 auto;
+  }
+
+  .ticket-what {
+    overflow: visible;
+    padding-bottom: 1.125rem;
+  }
+
+  .ticket-story-side,
+  .ticket-side-part:not([hidden]),
+  .ticket-side-part > .lens-comments[data-presentation="cards"] {
+    display: contents;
+  }
+
+  .ticket-story-side > nav {
+    height: 3rem;
+    padding-top: 0.25rem;
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .ticket-halves :is(.ticket-happened, .ticket-fields, .lens-comments-plates) {
+    overflow: visible;
+  }
+
+  .ticket-happened,
+  .ticket-halves .lens-comments-plates {
+    padding-bottom: 0.5rem;
+  }
+
+  .ticket-halves :is(.ticket-say, .lens-comments-foot) {
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 1;
+    padding-top: 0.625rem;
+    background: linear-gradient(transparent, var(--lens-bg-secondary) 0.875rem);
+  }
+
+  /* At rest the box is one line. */
+  .ticket-say-box:not(:focus-within, [data-written], :has([data-state="open"])) {
+    padding-block: 0.7rem;
+  }
+
+  .ticket-say-box:not(:focus-within, [data-written], :has([data-state="open"])) > :is(footer, input) {
+    display: none;
+  }
+
+  .ticket-halves .lens-comments-foot .lens-comments-reply-row:not(:focus-within, :has(textarea:not(:placeholder-shown), [aria-expanded="true"])) > :not(.lens-comments-field) {
+    display: none;
+  }
+}
+
+@container ticket-halves (max-width: 560px) {
+  .ticket-halves-in,
+  .ticket-top {
+    --ticket-side: 1.125rem;
+  }
+
+  .ticket-what > :is(h2, .lens-task-title-field),
+  .ticket-what > .lens-comments-mention-field > .lens-task-title-field {
+    font-size: var(--lens-text-title);
+  }
+
+  .ticket-happened {
+    padding-inline: 1rem 0.875rem;
+  }
+
+  .ticket-fields {
+    padding-inline: 1.125rem;
+  }
+
+  .ticket-halves :is(.ticket-say, .lens-comments-foot) {
+    padding-inline: 0.625rem;
+  }
+
+  .ticket-belongings > dl > div {
+    grid-template-columns: 5.375rem minmax(0, 1fr);
+  }
+}
+
+/* Written text: air between its parts, and quiet marks before the items of a list. */
+.ticket-what .lens-task-text :is(p, ul, ol, pre, blockquote, table) + :is(p, ul, ol, pre, blockquote, table) {
+  margin-top: 0.75rem;
+}
+
+.ticket-what .lens-task-text :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.375rem 0 0.44rem;
+  color: var(--lens-text-primary);
+  font-size: 0.97rem;
+  font-weight: 570;
+}
+
+.ticket-what .lens-task-text :is(ul, ol) {
+  padding-inline-start: 1.125rem;
+}
+
+.ticket-what .lens-task-text li + li {
+  margin-top: 0.3rem;
+}
+
+.ticket-what .lens-task-text li::marker {
+  color: var(--lens-text-faint);
+}
+
+.lens-surface-frame:has(.ticket-halves) > .lens-surface-frame-row:not([data-fold-level="0"]) {
+  padding-inline: 1.125rem 0.375rem;
+}
+
+.lens-surface-frame:has(.ticket-halves) > .lens-surface-frame-row .lens-surface-frame-general {
+  background: none;
+  box-shadow: none;
+}
+
+/* A door to somewhere else, not a thing that belongs to it. */
+.ticket-belongings dd .lens-button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-note);
+}
+
+.ticket-belongings dd .lens-button:is(:hover, :focus-visible) {
+  color: var(--lens-text-primary);
+}
+
+/* The frame's row is lower than the page's own. */
+.lens-surface-frame-row .ticket-key.lens-button {
+  min-height: 1.5rem;
+}
+
+.ticket-marker > :is(.lens-refchip, a, button) {
+  vertical-align: middle;
+}
+
+.ticket-happened-day,
+.ticket-happened article {
+  scroll-margin-block: 1rem 6rem;
+}
+
+/* Room for a finger. */
+@media (hover: none) {
+  .ticket-halves :is(.ticket-standing-word, .ticket-quiet-action, .ticket-tool, .ticket-parts li > button, .ticket-unset button, .ticket-field, .ticket-story-side > nav > button) {
+    min-height: 2.5rem;
+  }
+}
+
+.ticket-belongings dd > span:first-child > .ticket-word {
+  margin-inline-start: -0.44rem;
+}
+
+.ticket-field .lens-button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+/* A marker stands on the line of its text. */
+.ticket-halves .lens-task-text .lens-refchip {
+  vertical-align: -0.12em;
+}
+
+.ticket-halves .lens-ticket-close-notice {
+  border: 0;
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-bg-active);
+}

@@ -1,0 +1,31 @@
+[
+[
+  {"t": "session.bound", "agentId": "agent", "sessionId": "session"},
+  {"t": "queue.snapshot", "target": "one", "sessionId": "session", "seq": 4, "revision": 4, "commands": [{"commandId": "cmd_1", "sessionId": "session", "text": "Please write a file garden.txt with twelve short lines, a plan for a small garden.", "state": "completed", "mode": "queue", "revision": 4, "seq": 4, "createdAt": 1798096661641, "claimedAt": 1798096661646, "startedAt": 1798096661647, "completedAt": 1798096661649, "correlationOwned": true}], "observation": {"sessionId": "session", "state": "nativeOpen", "owner": "owner", "revision": 2, "steerCapability": "interrupt_and_send"}, "steerCapability": "interrupt_and_send", "turnActive": true},
+  {"type": "RUN_STARTED", "threadId": "session:session", "runId": "turn_session_1", "streamEventId": 1},
+  {"type": "TEXT_MESSAGE_START", "messageId": "message_1", "role": "user", "createdAt": 1798096662241, "streamEventId": 1},
+  {"type": "TEXT_MESSAGE_CONTENT", "messageId": "message_1", "delta": "Please write a file garden.txt with twelve short lines, a plan for a small garden.", "createdAt": 1798096662241, "streamEventId": 1},
+  {"type": "TEXT_MESSAGE_END", "messageId": "message_1", "createdAt": 1798096662241, "streamEventId": 1},
+  {"type": "CUSTOM", "name": "nexus.delivery_status", "value": {"sessionId": "session", "agentId": "agent", "kind": "pact_recorded", "tier": "pact", "state": "in_context", "clientMessageId": "message_1", "ts": 1798096662283}, "streamEventId": 2},
+  {"type": "RUN_ERROR", "message": "Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.", "code": -32603, "threadId": "session:session", "runId": "turn_session_1", "streamEventId": 3},
+  {"t": "queue.snapshot", "target": "one", "sessionId": "session", "seq": 4, "revision": 4, "commands": [{"commandId": "cmd_1", "sessionId": "session", "text": "Please write a file garden.txt with twelve short lines, a plan for a small garden.", "state": "completed", "mode": "queue", "revision": 4, "seq": 4, "createdAt": 1798096661641, "claimedAt": 1798096661646, "startedAt": 1798096661647, "completedAt": 1798096661649, "correlationOwned": true}], "observation": {"sessionId": "session", "state": "unknown", "owner": "owner", "revision": 3, "steerCapability": "interrupt_and_send"}, "steerCapability": "interrupt_and_send", "turnActive": true}
+],
+[
+  {"t": "queue.snapshot", "target": "one", "sessionId": "session", "seq": 8, "revision": 8, "commands": [{"commandId": "cmd_2", "sessionId": "session", "text": "Second try please", "state": "completed", "mode": "queue", "revision": 8, "seq": 8, "createdAt": 1798096708372, "claimedAt": 1798096708377, "startedAt": 1798096708378, "completedAt": 1798096708380, "correlationOwned": true}], "observation": {"sessionId": "session", "state": "nativeOpen", "owner": "owner", "revision": 5, "steerCapability": "interrupt_and_send"}, "steerCapability": "interrupt_and_send", "turnActive": true},
+  {"type": "RUN_STARTED", "threadId": "session:session", "runId": "turn_session_11", "streamEventId": 11},
+  {"type": "TEXT_MESSAGE_START", "messageId": "message_2", "role": "user", "createdAt": 1798096708972, "streamEventId": 11},
+  {"type": "TEXT_MESSAGE_CONTENT", "messageId": "message_2", "delta": "Second try please", "createdAt": 1798096708972, "streamEventId": 11},
+  {"type": "TEXT_MESSAGE_END", "messageId": "message_2", "createdAt": 1798096708972, "streamEventId": 11},
+  {"type": "RUN_ERROR", "message": "Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.", "code": -32603, "threadId": "session:session", "runId": "turn_session_11", "streamEventId": 12},
+  {"type": "CUSTOM", "name": "nexus.delivery_status", "value": {"sessionId": "session", "agentId": "agent", "kind": "pact_recorded", "tier": "pact", "state": "in_context", "clientMessageId": "message_2", "ts": 1798096708997}, "streamEventId": 13}
+],
+[
+  {"t": "queue.snapshot", "target": "one", "sessionId": "session", "seq": 12, "revision": 12, "commands": [{"commandId": "cmd_3", "sessionId": "session", "text": "Third try please", "state": "completed", "mode": "queue", "revision": 12, "seq": 12, "createdAt": 1798096724878, "claimedAt": 1798096724883, "startedAt": 1798096724884, "completedAt": 1798096724886, "correlationOwned": true}], "observation": {"sessionId": "session", "state": "nativeOpen", "owner": "owner", "revision": 8, "steerCapability": "interrupt_and_send"}, "steerCapability": "interrupt_and_send", "turnActive": true},
+  {"type": "RUN_STARTED", "threadId": "session:session", "runId": "turn_session_21", "streamEventId": 21},
+  {"type": "TEXT_MESSAGE_START", "messageId": "message_3", "role": "user", "createdAt": 1798096725478, "streamEventId": 21},
+  {"type": "TEXT_MESSAGE_CONTENT", "messageId": "message_3", "delta": "Third try please", "createdAt": 1798096725478, "streamEventId": 21},
+  {"type": "TEXT_MESSAGE_END", "messageId": "message_3", "createdAt": 1798096725478, "streamEventId": 21},
+  {"type": "RUN_ERROR", "message": "Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.", "code": -32603, "threadId": "session:session", "runId": "turn_session_21", "streamEventId": 22},
+  {"type": "CUSTOM", "name": "nexus.delivery_status", "value": {"sessionId": "session", "agentId": "agent", "kind": "pact_recorded", "tier": "pact", "state": "in_context", "clientMessageId": "message_3", "ts": 1798096725503}, "streamEventId": 23}
+]
+]

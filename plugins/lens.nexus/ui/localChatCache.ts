@@ -23,6 +23,7 @@
  */
 
 import { phoneCacheActive, phoneRead, phoneWrite } from "@/lib/phoneCache";
+import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import type { NexusConversationRow } from "./chatContract";
 import {
   LOCAL_CHAT_CACHE_LIMIT,
@@ -93,7 +94,9 @@ export type LocalChatCacheBackend = {
 };
 
 export function normalizeLocalCacheGateway(url: string | null | undefined): string {
-  return (url ?? "").trim().replace(/\/+$/, "");
+  const trimmed = (url ?? "").trim().replace(/\/+$/, "");
+  if (isBridgeOnlyAuthority(trimmed)) return "";
+  return trimmed;
 }
 
 export function localChatViewerSignature(viewer: LocalChatCacheViewer | null | undefined): string | null {

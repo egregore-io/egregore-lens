@@ -16,9 +16,29 @@ let installedRuntime: LensRuntimeContract | null = null;
 // column moves and the assistant's capture; board split (a)).
 let installs = 0;
 
+type RuntimeInstallListener = (runtime: LensRuntimeContract, visit: number) => void;
+const runtimeInstallListeners = new Set<RuntimeInstallListener>();
+
 export function installLensRuntime(runtime: LensRuntimeContract): void {
   installs += 1;
   installedRuntime = runtime;
+  for (const listener of [...runtimeInstallListeners]) {
+    listener(runtime, installs);
+  }
+}
+
+export function getInstalledLensRuntimeOptional(): LensRuntimeContract | null {
+  return installedRuntime;
+}
+
+export function onLensRuntimeInstalled(listener: RuntimeInstallListener): () => void {
+  runtimeInstallListeners.add(listener);
+  if (installedRuntime) {
+    listener(installedRuntime, installs);
+  }
+  return () => {
+    runtimeInstallListeners.delete(listener);
+  };
 }
 
 /** The current runtime installation's number: a new visit on every install. */

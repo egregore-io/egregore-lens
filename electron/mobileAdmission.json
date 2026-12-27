@@ -32,6 +32,7 @@
     "sessions.get_ui_hydration",
     "sessions.get_session_ui_hydration",
     "sessions.list_events",
+    "sessions.open_controls",
     "profiles.list",
     "profile.get_active_profile",
     "profile.list",
@@ -104,6 +105,8 @@
     "logs.window"
   ],
   "ticketReads": [
+    "projects.action_decision_get",
+    "board.shared_discussions_enabled",
     "projects.action_decisions_list",
     "projects.action_item_associations_list",
     "projects.action_item_updates_list",
@@ -111,7 +114,10 @@
     "board.links_list",
     "board.review_rounds_list",
     "board.events_list",
-    "board.activity_list"
+    "board.activity_list",
+    "activity.strips",
+    "activity.entries",
+    "activity.commits"
   ],
   "maxSends": 16,
   "sendControls": [

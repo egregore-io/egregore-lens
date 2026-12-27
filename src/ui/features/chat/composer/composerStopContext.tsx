@@ -11,6 +11,7 @@ import {
 import type { ChatContract } from "@/ui/workbench/contracts";
 import { surfaceUserActionError } from "@/stores/userActions";
 
+type StopResult = { alreadyIdle?: boolean; stopped?: boolean };
 export type StopFeedbackPhase = "idle" | "stopping" | "stopped" | "failed";
 
 /** How long Lens waits for Nexus to confirm turn end after Stop before surfacing Retry. */
@@ -30,7 +31,7 @@ export type ComposerStopCoordinator = {
   dismissStopFeedback: () => void;
   requestStop: (options?: {
     disabled?: boolean;
-    stopHandler?: (() => Promise<void | { alreadyIdle?: boolean }> | void) | undefined;
+    stopHandler?: (() => Promise<void | StopResult> | void) | undefined;
   }) => Promise<void>;
 };
 
@@ -55,7 +56,7 @@ const IDLE_FEEDBACK: LaneFeedbackState = { phase: "idle", error: null };
 
 export function useComposerStopCoordinator(
   contract: ChatContract,
-  fallbackStop?: (() => Promise<void | { alreadyIdle?: boolean }> | void) | undefined,
+  fallbackStop?: (() => Promise<void | StopResult> | void) | undefined,
   options?: {
     confirmationTimeoutMs?: number;
     stoppedLingerMs?: number;
@@ -194,7 +195,7 @@ export function useComposerStopCoordinator(
   const requestStop = useCallback(
     async (options?: {
       disabled?: boolean;
-      stopHandler?: (() => Promise<void | { alreadyIdle?: boolean }> | void) | undefined;
+      stopHandler?: (() => Promise<void | StopResult> | void) | undefined;
     }) => {
       const handler = options?.stopHandler ?? stopHandler;
       if (
@@ -219,7 +220,7 @@ export function useComposerStopCoordinator(
       // optimistic "Stopping…" immediately on click.
       setLaneFeedback(laneKey, { phase: "stopping", error: null });
 
-      let rpcResult: void | { alreadyIdle?: boolean } = undefined;
+      let rpcResult: void | StopResult = undefined;
       let rpcError: unknown = null;
       let rpcErrorText: string | null = null;
       let settledIdleOnError = false;
@@ -261,14 +262,14 @@ export function useComposerStopCoordinator(
         return;
       }
 
-      const alreadyIdle =
+      const confirmed =
         Boolean(
           rpcResult &&
             typeof rpcResult === "object" &&
-            rpcResult.alreadyIdle === true,
+            (rpcResult.alreadyIdle === true || rpcResult.stopped === true),
         ) || laneInFlightRef.current.get(laneKey) === false;
 
-      if (alreadyIdle) {
+      if (confirmed) {
         markConfirmedStopped(laneKey);
         return;
       }
@@ -353,7 +354,7 @@ export function ComposerStopProvider({
 
 export function useSharedComposerStop(
   contract: ChatContract,
-  fallbackStop?: (() => Promise<void | { alreadyIdle?: boolean }> | void) | undefined,
+  fallbackStop?: (() => Promise<void | StopResult> | void) | undefined,
 ): ComposerStopCoordinator {
   const shared = useContext(ComposerStopContext);
   const local = useComposerStopCoordinator(contract, fallbackStop);

@@ -21,6 +21,7 @@ from typing import Any
 from lens.appspace import CACHE_ROOT, LENS_DATA_HOME
 from lens.json_patch import _apply_json_patch, _make_json_patch
 from lens.stores.action_board_schema import ensure_action_board_schema
+from lens.stores.additive_schema import ensure_steps
 from lens.stores.comment_threads_schema import (
     CommentStoreSchemaRefused,
     ensure_comment_threads_schema,
@@ -547,7 +548,9 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
                             return conn
             except sqlite3.Error:
                 pass
-    conn.execute("PRAGMA journal_mode=WAL")
+    # SQLite can return BUSY immediately when two first opens switch to WAL.
+    with _UI_CACHE_SCHEMA_LOCK:
+        conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
         """
@@ -639,24 +642,6 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         )
         """
     )
-    session_ui_columns = {
-        str(row[1])
-        for row in conn.execute("PRAGMA table_info(session_ui)").fetchall()
-    }
-    if "title" not in session_ui_columns:
-        conn.execute("ALTER TABLE session_ui ADD COLUMN title TEXT")
-    if "title_source" not in session_ui_columns:
-        conn.execute(
-            "ALTER TABLE session_ui ADD COLUMN title_source TEXT NOT NULL DEFAULT 'placeholder'"
-        )
-    if "project_id" not in session_ui_columns:
-        conn.execute("ALTER TABLE session_ui ADD COLUMN project_id TEXT")
-    if "archived_at" not in session_ui_columns:
-        conn.execute("ALTER TABLE session_ui ADD COLUMN archived_at REAL")
-    if "created_at" not in session_ui_columns:
-        conn.execute("ALTER TABLE session_ui ADD COLUMN created_at REAL NOT NULL DEFAULT 0")
-    if "updated_at" not in session_ui_columns:
-        conn.execute("ALTER TABLE session_ui ADD COLUMN updated_at REAL NOT NULL DEFAULT 0")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS projects (
@@ -667,9 +652,13 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         )
         """
     )
-    project_columns = {
-        str(row[1])
-        for row in conn.execute("PRAGMA table_info(projects)").fetchall()
+    session_column_specs = {
+        "title": "TEXT",
+        "title_source": "TEXT NOT NULL DEFAULT 'placeholder'",
+        "project_id": "TEXT",
+        "archived_at": "REAL",
+        "created_at": "REAL NOT NULL DEFAULT 0",
+        "updated_at": "REAL NOT NULL DEFAULT 0",
     }
     project_column_specs = {
         "description": "TEXT NOT NULL DEFAULT ''",
@@ -684,9 +673,13 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         "trust_policy_json": "TEXT NOT NULL DEFAULT '{}'",
         "metadata_json": "TEXT NOT NULL DEFAULT '{}'",
     }
-    for column, spec in project_column_specs.items():
-        if column not in project_columns:
-            conn.execute(f"ALTER TABLE projects ADD COLUMN {column} {spec}")
+    # Concurrent callers can both observe a missing column. Recheck under
+    # the SQLite writer lock before adding any columns on either table.
+    ensure_steps(conn, (
+        ("column", f"{table}.{column}", f"ALTER TABLE {table} ADD COLUMN {column} {spec}")
+        for table, specs in (("session_ui", session_column_specs), ("projects", project_column_specs))
+        for column, spec in specs.items()
+    ))
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS project_resources (

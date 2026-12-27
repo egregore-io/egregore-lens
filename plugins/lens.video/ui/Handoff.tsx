@@ -12,14 +12,14 @@ import {
   type EditorAgent,
   type PreparedEditor,
 } from "./dispatch";
+import { VIDEO_SKILLS, type VideoSkill } from "./skills";
+import { useEffect, useRef, useState } from "react";
 import {
   mentionedIn,
   type CommentMentionControl,
   type MentionCandidate,
-} from "@/ui/features/comments/CommentMentions";
-import { VIDEO_SKILLS, type VideoSkill } from "./skills";
-import { useEffect, useRef, useState } from "react";
-import type { PluginInteropAPI } from "@lens/plugin";
+  type PluginInteropAPI,
+} from "@lens/plugin";
 import { contains, FPS, type Note } from "./cut";
 
 const ALLOWED_KEYS = new Set([
@@ -44,7 +44,8 @@ const CAPTION_KEYS = ["caption", "captionStart", "captionEnd", "preset", "captio
 const SOUND_KEYS = ["volume", "fadeIn", "fadeOut", "duck", "reduceNoise", "beats", "track"];
 const EDIT_KEYS = ["title", "cue", "refusal", ...PICTURE_KEYS, ...CAPTION_KEYS, ...SOUND_KEYS];
 
-export function Access({ plugins, suggestedName }: { plugins?: PluginInteropAPI; suggestedName?: string }) {
+/** Asks for a conversation, or opens what this plugin may do. */
+export function useAccess(plugins?: PluginInteropAPI, suggestedName?: string) {
   const [status, message] = useState("");
   const controller = useRef<AbortController>();
   useEffect(() => () => controller.current?.abort(), []);
@@ -61,6 +62,11 @@ export function Access({ plugins, suggestedName }: { plugins?: PluginInteropAPI;
       message("Could not confirm access. Check the conversation plugin and its permissions.");
     } finally { controller.current = undefined; }
   }
+  return { status, request };
+}
+
+export function Access({ plugins, suggestedName }: { plugins?: PluginInteropAPI; suggestedName?: string }) {
+  const { status, request } = useAccess(plugins, suggestedName);
   return <>
     <div className="lv-actions">
       <button disabled={!plugins} onClick={() => request(false)}>Choose conversation</button>

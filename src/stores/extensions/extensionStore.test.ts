@@ -54,9 +54,9 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
     expect(input?.cardinality).toBe(1);
   });
 
-  it("plans declared right-rail companions when opening their owner surface", () => {
+  it("opens the roster with Nexus but sends only a main request for New session", () => {
     const ext = registerBundledExtension(
-      { ...baseMeta, id: "lens.test.companion" },
+      { ...baseMeta, id: "lens.nexus" },
       (host) => {
         host.surfaces.register({
           id: "nexus",
@@ -82,29 +82,41 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
     );
     registered.push(ext);
 
+    const session = buildExtensionSurfaceOpenInputs({
+      extensionId: ext.id,
+      surfaceId: "nexus",
+      params: { view: "new-agent" },
+    });
+    expect(session).toHaveLength(1);
+    expect(session[0]).toMatchObject({
+      extensionSurfaceId: "nexus",
+      regionAffinity: "main",
+      params: { view: "new-agent" },
+    });
+
     const inputs = buildExtensionSurfaceOpenInputs({
-      extensionId: "lens.test.companion",
+      extensionId: "lens.nexus",
       surfaceId: "nexus",
       params: { view: "dashboard" },
     });
 
     expect(inputs).toHaveLength(2);
     expect(inputs[0]).toMatchObject({
-      extensionId: "lens.test.companion",
+      extensionId: "lens.nexus",
       extensionSurfaceId: "nexus",
       regionAffinity: "main",
-      surfaceId: "extension:lens.test.companion:nexus:main",
+      surfaceId: "extension:lens.nexus:nexus:main",
     });
     expect(inputs[1]).toMatchObject({
-      extensionId: "lens.test.companion",
+      extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-pane",
       regionAffinity: "right",
       regionClaim: "exclusive",
       companionOf: {
-        extensionId: "lens.test.companion",
+        extensionId: "lens.nexus",
         extensionSurfaceId: "nexus",
       },
-      surfaceId: "extension:lens.test.companion:nexus-pane:right",
+      surfaceId: "extension:lens.nexus:nexus-pane:right",
     });
   });
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { makeConversation } from "./components/Conversation";
@@ -73,7 +73,10 @@ it("paints the exact kept lane via explicit restoreKeptSession while status is d
   // Explicit non-authoritative restoreKeptSession still enforces exact viewer/Gateway fencing.
   await act(async () => { await ui.restoreKeptSession(target, authority); });
   expect(await screen.findByText(older.text)).toBeTruthy();
-  expect(screen.queryByRole("textbox")).toBeNull();
+  // One can write already. What is sent is held here, and nothing goes out before the source is known.
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "held here" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("held here")).toBeTruthy();
   expect(invoke.mock.calls.find(([verb]) => verb === "session_transcript_cached")?.[1]).toMatchObject({
     expectedGatewayUrl: gateway, agentId: authority.agentId, sessionId: authority.sessionId,
   });
@@ -81,6 +84,7 @@ it("paints the exact kept lane via explicit restoreKeptSession while status is d
   // A later mismatched Gateway immediately hides the old lane.
   await act(async () => remote.resolve({ ...status, gatewayUrl: "http://other" }));
   await waitFor(() => expect(screen.queryByText(older.text)).toBeNull());
+  expect(invoke.mock.calls.some(([verb]) => verb === "prompt")).toBe(false);
 });
 
 it("desktop opens directly from PACT (skipping SQLite cache) and then reconciles incremental deltas with anchorRootId", async () => {
@@ -137,7 +141,7 @@ it("on a first visit draws readable recorded hook text and keeps an unresolved r
   expect(rows[2]?.gapBefore).toBeFalsy();
 });
 
-it("joins native and live rows at a shared tool and resets cleanly to a disjoint newest tail without a gap divider", async () => {
+it("joins native and live rows at a shared tool and goes on to a disjoint newest tail, with only a row above it that nobody knows to be saved", async () => {
   const history = fixture.transcript.events;
   const [uncertain, anchor, afterAnchor] = history;
   const latest = history[27]!;
@@ -174,14 +178,14 @@ it("joins native and live rows at a shared tool and resets cleanly to a disjoint
   expect(overlapRows.filter(row => row.tool?.id === id)).toHaveLength(1);
 
   // When a disjoint newest page arrives, tail-first reset replaces the stale
-  // older window (and stale cached live rows) with only the newest page, with
-  // no "Earlier history not loaded here" divider and a valid beforeCursor.
+  // older window and its live copies with the newest page and a valid
+  // beforeCursor. The live row without a saved copy stays, above the divider.
   mode = "disjoint";
   await ui.refreshSessionDelta(target, authority);
   const tailRows = ui.sessionConversationRows(target, "me", authority);
-  expect(tailRows.map(row => row.key)).toEqual([latest.id]);
-  expect(tailRows[0]?.body).toBe(latest.evidence.entry.record.payload.event.document.data.text);
-  expect(tailRows[0]?.gapBefore).toBeFalsy();
+  expect(tailRows.map(row => row.key)).toEqual(["before-observed-tool", latest.id]);
+  expect(tailRows[1]?.body).toBe(latest.evidence.entry.record.payload.event.document.data.text);
+  expect(tailRows.map(row => Boolean(row.gapBefore))).toEqual([false, true]);
   expect(ui.sessionStream.getSnapshot(ui.sessionLaneKey(target, authority)).beforeCursor?.rowId).toBe("before-latest");
   expect(ui.sessionStream.getSnapshot(ui.sessionLaneKey(target, authority)).hasBefore).toBe(true);
 });

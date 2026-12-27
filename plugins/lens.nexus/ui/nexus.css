@@ -150,7 +150,7 @@
   font-size: calc(var(--lens-font-ui-size) * 0.85);
   color: #e8926f;
 }
-.nx-banner button {
+.nx-banner > button {
   margin-left: auto;
 }
 .nx-session-gone {
@@ -160,7 +160,7 @@
   margin: 18px;
   border: 1px solid var(--lens-border-default);
   border-radius: 10px;
-  background: var(--lens-bg-elevated, rgba(255, 255, 255, 0.03));
+  background: var(--lens-bg-active);
   padding: 12px 16px;
   font-size: calc(var(--lens-font-ui-size) * 0.88);
   color: var(--lens-text-secondary, #a1a1aa);
@@ -456,7 +456,7 @@
 }
 .nx-hero-copy h1 {
   margin: 0;
-  font-size: var(--lens-text-2xl);
+  font-size: var(--lens-text-page);
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--lens-text-primary);
@@ -683,7 +683,7 @@
 }
 .nx-settings-head h2 {
   margin: 0;
-  font-size: var(--lens-text-lg);
+  font-size: var(--lens-text-heading);
   font-weight: 600;
   color: var(--lens-text-primary);
 }
@@ -708,93 +708,6 @@
   gap: var(--lens-space-2);
   font-size: var(--lens-text-xs);
   color: var(--lens-text-secondary);
-}
-.nx-agent-modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--lens-z-modal);
-  background: color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
-}
-.nx-agent-modal {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: calc(var(--lens-z-modal) + 1);
-  width: min(34rem, calc(100vw - 2rem));
-  max-height: calc(100vh - 2rem);
-  overflow: auto;
-  border: var(--lens-border-width) solid var(--lens-border-strong);
-  border-radius: var(--lens-radius-xl);
-  background: var(--lens-bg-secondary);
-  color: var(--lens-text-secondary);
-  box-shadow: var(--lens-shadow-popover);
-}
-.nx-agent-modal-titlebar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--lens-space-3);
-  padding: var(--lens-space-4) var(--lens-space-5) var(--lens-space-2);
-}
-.nx-agent-modal-titlebar h2 {
-  margin: 0;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.nx-agent-modal-content {
-  padding: 0 var(--lens-space-5) var(--lens-space-5);
-}
-.nx-agent-modal-head {
-  display: flex;
-  align-items: center;
-  gap: var(--lens-space-2);
-  min-width: 0;
-}
-.nx-agent-modal-name {
-  font-size: var(--lens-text-base);
-  font-weight: 600;
-  color: var(--lens-text-primary);
-}
-.nx-agent-modal-meta {
-  font-size: var(--lens-text-xs);
-  color: var(--lens-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.nx-agent-modal-tabs {
-  display: flex;
-  gap: var(--lens-space-4);
-  border-bottom: 1px solid var(--lens-border-subtle);
-  margin-bottom: var(--lens-space-4);
-}
-.nx-agent-modal-tab {
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  padding: var(--lens-space-2) 0;
-  color: var(--lens-text-muted);
-  font: 500 var(--lens-text-sm) / 1.2 var(--lens-font-ui);
-  cursor: pointer;
-}
-.nx-agent-modal-tab:hover {
-  color: var(--lens-text-normal);
-}
-.nx-agent-modal-tab.is-active {
-  color: var(--lens-text-primary);
-  border-bottom-color: var(--lens-accent);
-}
-.nx-agent-modal-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--lens-space-4);
-}
-.nx-agent-modal-acts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--lens-space-2);
 }
 .nx-agent-restarts-sect {
   display: flex;
@@ -901,9 +814,9 @@
   color: var(--lens-text-primary);
 }
 .nx-seg-btn.is-active {
-  background: var(--lens-surface-raised);
+  background: var(--lens-surface-current, var(--lens-surface-raised));
   color: var(--lens-text-primary);
-  box-shadow: var(--lens-shadow-sm);
+  box-shadow: var(--lens-rim, inset 0 0 0 1px var(--lens-border-default));
 }
 .nx-disclosure {
   font-size: var(--lens-text-xs);
@@ -1308,6 +1221,52 @@
 .nx-main[data-standalone="true"] {
   box-sizing: border-box;
   padding-top: var(--lens-header-height, 48px);
+}
+/* Measure against the pane so a transcript scrollbar never shifts the text. */
+html:not([data-lens-phone]) .nx-session-chat .lens-copilot__messages {
+  scrollbar-gutter: stable both-edges;
+  padding-inline: 0;
+}
+/* The text grows with its pane, never past the Chat width chosen in Appearance.
+   The message box keeps its own width, centred under it. */
+html:not([data-lens-phone]) .nx-session-chat .lens-copilot__column {
+  max-inline-size: min(var(--lens-chat-max-width), max(42rem, 26rem + 26cqi), calc(100cqi - 2 * var(--lens-space-6) - 2.75rem));
+}
+html:not([data-lens-phone]) .nx-session-chat .lens-composer-auxbar {
+  max-inline-size: min(var(--lens-chat-max-width), 42rem, calc(100cqi - 2 * var(--lens-space-6) - 2.75rem));
+}
+/* What the person wrote ends where the message box ends; answers keep the wide
+   text. A percentage is the text's width here, so nothing moves while both are equal. */
+html:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user {
+  padding-inline-end: max(0px, (100% - min(var(--lens-chat-max-width), 42rem)) / 2);
+}
+/* Under Obsidian Deco it ends where the text ends, like code, tables and steps. */
+html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user {
+  padding-inline-end: 0;
+}
+/* Under Obsidian Deco what a chat has to say about itself is a card of the theme, as wide as the text. */
+html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .nx-conversation-banners {
+  /* The room of the scrollbar, which the text has on both sides. */
+  padding-inline-start: calc(var(--lens-space-4) + var(--lens-scrollbar-gutter));
+}
+html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .nx-banner {
+  inline-size: 100%;
+  max-inline-size: min(var(--lens-chat-max-width), max(42rem, 26rem + 26cqi), calc(100cqi - 2 * var(--lens-space-6) - 2.75rem));
+  margin-inline: auto;
+  border-color: var(--lens-border-subtle);
+  border-radius: var(--lens-radius-card);
+  background: var(--lens-plate-top-light), var(--lens-surface-raised);
+  font-family: var(--lens-font-ui);
+  color: var(--lens-text-secondary);
+}
+/* Reserve the same space before and after the live turn gains hover
+   controls. Let controls wrap in narrow panes instead of reflowing the text. */
+html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions {
+  flex: 0 0 min(34%, 10rem);
+  min-inline-size: 0;
+}
+html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions .lens-chat-action-row {
+  flex-wrap: wrap;
 }
 .nx-chat-plane .lens-chat-panel-header {
   display: flex;
@@ -1919,234 +1878,15 @@
 /* Workspace owns the section headings and the scroll viewport. Keep the
    existing conversation buttons, peek anchors and menu triggers intact.
    Tide rows, tiles and the agent search follow the mock. */
-.nx-rail-block[data-workspace-section] {
-  min-width: 0;
-  padding: 0;
-  flex: none;
-
-  & .nx-rail-section-body { min-width: 0; }
-  & .nx-rail-scroll {
-    overflow: visible;
-    padding: 0;
-  }
-  & .nx-sess-row {
-    display: flex;
-    align-items: center;
-    gap: 0;
-    min-height: 2.125rem;
-    border-radius: var(--rail-radius, 11px);
-  }
-  & .nx-sess-row:hover,
-  & .nx-sess-row[data-selected] {
-    background: var(--lens-ws-hover);
-  }
-  & .nx-sess-row[data-selected] {
-    background: linear-gradient(120deg, var(--lens-ws-selected-from), var(--lens-ws-selected-to));
-    box-shadow: inset 0 0 0 1px var(--lens-ws-selected-ring);
-  }
-  & .nx-sess-open {
-    flex: 1;
-    align-items: center;
-    min-width: 0;
-    min-height: 2rem;
-    padding: 0.3125rem 0.625rem;
-    gap: 0.625rem;
-    border-radius: var(--rail-radius, 11px);
-    font-size: 0.875rem;
-    font-weight: 500;
-    line-height: 1.4;
-  }
-  & .nx-sess-open:hover { background: none; }
-  & .nx-agent-ident {
-    width: 1.375rem;
-    height: 1.375rem;
-    border-radius: var(--rail-radius-control, 6px);
-  }
-  & .nx-av-mark.nx-rail-harness {
-    background: var(--lens-ws-badge-bg);
-    box-shadow: 0 0 0 1px var(--lens-ws-badge-bg);
-    color: var(--lens-ws-entry);
-  }
-  & .nx-sess-title {
-    font-size: 0.875rem;
-    font-weight: 500;
-    gap: 0.5625rem;
-    color: var(--lens-ws-ink);
-  }
-  & .nx-row-kebab {
-    flex: none;
-    width: 1.875rem;
-    height: 2rem;
-    margin: 0;
-    opacity: 1;
-    color: var(--lens-ws-sub);
-  }
-  & .nx-row-kebab svg {
-    width: 1rem;
-    height: 1rem;
-  }
-  & .nx-workspace-role {
-    color: var(--lens-ws-sub);
-    font-size: 0.75rem;
-    max-width: 38%;
-    text-overflow: ellipsis;
-    overflow: hidden;
-    white-space: nowrap;
-  }
-  & .nx-rail-unread-pill {
-    display: grid;
-    place-items: center;
-    color: var(--lens-ws-ink);
-    background: var(--lens-ws-unread-bg);
-    font-family: inherit;
-    font-size: 0.6875rem;
-    min-width: 1.25rem;
-    height: 1.25rem;
-    border-radius: var(--lens-radius-full);
-  }
-  /* Channels read like the mock's plain entries: #, name, then count or unread. */
-  & .nx-chan-item { display: flex; align-items: center; border-radius: var(--rail-radius-entry, 8px); }
-  & .nx-chan-item:hover { background: var(--lens-ws-hover); }
-  & .nx-chan-item:has(.nx-chan-row[data-active="true"]) {
-    background: linear-gradient(120deg, var(--lens-ws-selected-from), var(--lens-ws-selected-to));
-    box-shadow: inset 0 0 0 1px var(--lens-ws-selected-ring);
-  }
-  & .nx-chan-row {
-    flex: 1;
-    min-width: 0;
-    min-height: 1.875rem;
-    padding: 0.3125rem;
-    gap: 0.625rem;
-    font-size: 0.8125rem;
-    letter-spacing: -0.00625rem;
-    line-height: 1.35;
-    color: var(--lens-ws-entry);
-    border-radius: var(--rail-radius-entry, 8px);
-  }
-  & .nx-chan-row:hover,
-  & .nx-chan-row[data-active="true"] { background: none; }
-  & .nx-chan-row .nx-hash {
-    flex: none;
-    width: 0.9375rem;
-    text-align: center;
-    color: var(--lens-ws-entry-icon);
-  }
-  & .nx-chan-row .nx-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  & .nx-rail-count {
-    font-size: 0.6875rem;
-    color: var(--lens-ws-sub);
-  }
-  & .nx-chan-item .nx-row-kebab { width: 1.5rem; height: 1.75rem; }
-  & .nx-workspace-more {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3125rem;
-    min-height: 1.5rem;
-    padding: 0 0.25rem;
-    white-space: nowrap;
-    border: 0;
-    border-radius: var(--rail-radius-entry, 8px);
-    background: transparent;
-    color: var(--lens-ws-sub);
-    font-size: 0.75rem;
-    text-align: left;
-    cursor: pointer;
-  }
-  & .nx-workspace-more:hover { color: var(--lens-ws-ink); background: var(--lens-ws-hover); }
-  & .nx-workspace-more svg { width: 0.8125rem; height: 0.8125rem; }
-  /* A narrow rail or larger text drops Manage agents to its own line
-     instead of breaking either label. */
-  & .nx-ws-roster-end {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.25rem;
-    margin: 0.1875rem 0;
-  }
-  & .nx-rail-empty { padding: 0.5rem 0.25rem; font-size: 0.75rem; color: var(--lens-ws-sub); }
-
-  /* Featured agents: three tiles above the roster. */
-  & .nx-ws-people {
-    display: flex;
-    gap: 0.4375rem;
-    padding: 0.3125rem 0;
-  }
-  & .nx-ws-person-slot {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-  }
-  & .nx-ws-person-slot > :not([hidden]) {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-  }
-  & .nx-ws-person .nx-agent-ident-wrap { position: relative; display: inline-flex; }
-  & .nx-ws-person-unread {
-    position: absolute;
-    top: 0.25rem;
-    right: 0.25rem;
-  }
-  & .nx-ws-person {
-    position: relative;
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.3125rem;
-    min-width: 0;
-    min-height: 1.875rem;
-    padding: 0.5rem 0.125rem;
-    border: 0;
-    border-radius: var(--rail-radius-tile, 9px);
-    background: linear-gradient(155deg, var(--lens-ws-tile-from), var(--lens-ws-tile-to));
-    box-shadow: inset 0 0 0 1px var(--lens-ws-tile-ring);
-    color: var(--lens-ws-ink);
-    font-size: 0.75rem;
-    cursor: pointer;
-  }
-  & .nx-ws-person:hover,
-  & .nx-ws-person[aria-current] {
-    background: var(--lens-ws-tile-active);
-  }
-  & .nx-ws-person .nx-agent-ident {
-    width: 1.625rem;
-    height: 1.625rem;
-    margin: 0;
-    border-radius: var(--rail-radius-avatar, 7px);
-  }
-  & .nx-ws-person-name {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  & .nx-ws-person em {
-    display: flex;
-    align-items: center;
-    font-style: normal;
-    font-size: 0.625rem;
-    color: var(--lens-ws-sub);
-    white-space: nowrap;
-  }
-  & .nx-ws-dot {
-    width: 5px;
-    height: 5px;
-    margin-right: 0.25rem;
-    border-radius: 50%;
-    background: var(--lens-ws-dot-active);
-  }
-  & .nx-ws-dot:not([data-state="working"]) { background: var(--lens-ws-dot-idle); }
-
+/* Agents in the rail, in the Workspace and in the full roster. */
+.lens-ws-body .nx-rail-block {
   /* Agent search. */
   & .nx-ws-find {
     display: flex;
     align-items: center;
     gap: 0.5rem;
     height: 2rem;
-    margin: 0.375rem 0;
+    margin: 0.375rem 0.875rem;
     padding: 0 0.5625rem;
     border: 1px solid var(--lens-ws-field-border);
     border-radius: var(--rail-radius-entry, 8px);
@@ -2179,34 +1919,252 @@
     color: inherit;
     cursor: pointer;
   }
-  & :is(.nx-ws-person, .nx-workspace-more, .nx-ws-find button, .nx-sess-open, .nx-chan-row, .nx-row-kebab):focus-visible {
+  /* The face sits on the rail's strip; the program's logo sits in the corner
+     cut out of it. */
+  & .nx-agent-ident-wrap {
+    position: relative;
+    flex: none;
+    width: 1.6875rem;
+    height: 1.6875rem;
+    margin-inline: calc((var(--rail-strip, 3.5rem) - 1.6875rem) / 2) calc((var(--rail-strip, 3.5rem) - 1.6875rem) / 2 + 0.5rem);
+  }
+  & .nx-agent-ident {
+    display: block;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    border-radius: var(--rail-radius-avatar, 8px);
+  }
+  & .nx-agent-ident-wrap:has(> .nx-rail-harness) > .nx-agent-ident {
+    mask: radial-gradient(circle at 1.53125rem 1.46875rem, transparent 0.5625rem, var(--lens-text-primary) 0.59375rem);
+  }
+  & .nx-av-mark.nx-rail-harness {
+    right: -0.25rem;
+    bottom: -0.1875rem;
+    width: 0.8125rem;
+    height: 0.8125rem;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--lens-ws-ink);
+  }
+  /* The colour is the state, on the face and the logo together. */
+  & [data-vigor] > .nx-agent-ident,
+  & [data-vigor] .nx-harness-glyph {
+    opacity: 1;
+    filter: var(--lens-agent-rest);
+    animation: none;
+    transition: filter 0.7s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  & [data-vigor="vivid"] > .nx-agent-ident,
+  & [data-vigor="vivid"] .nx-harness-glyph { filter: var(--lens-agent-vivid); }
+  & [data-vigor="off"] > .nx-agent-ident,
+  & [data-vigor="off"] .nx-harness-glyph { filter: var(--lens-agent-off); }
+}
+.nx-rail-block[data-workspace-section] {
+  min-width: 0;
+  padding: 0;
+  flex: none;
+
+  & .nx-rail-section-body { min-width: 0; }
+  & .nx-rail-scroll {
+    overflow: visible;
+    padding: 0;
+  }
+  & .nx-sess-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0;
+    min-height: 2.625rem;
+    padding-inline-end: 1rem;
+  }
+  & .nx-sess-open {
+    flex: 1;
+    align-items: center;
+    min-width: 0;
+    min-height: 2.625rem;
+    padding: 0;
+    gap: 0;
+    border-radius: var(--rail-radius, 11px);
+    font-size: 0.90625rem;
+    line-height: 1.4;
+  }
+  & .nx-sess-open:hover { background: none; }
+  & .nx-sess-open:has([data-vigor="off"]) .nx-sess-title { color: var(--lens-ws-glyph); }
+  & .nx-agent-waiting-dot { display: none; }
+  & .nx-sess-stack { flex-direction: row; align-items: center; gap: 0.5rem; }
+  & :is(.nx-sess-stack, .nx-workspace-role, .nx-ws-word, .nx-ws-all span) { transition: opacity 0.3s ease-out; }
+  & .nx-sess-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.90625rem;
+    font-weight: 450;
+    gap: 0.5625rem;
+    color: var(--lens-ws-ink);
+  }
+  & .nx-sess-title-name { overflow: hidden; text-overflow: ellipsis; }
+  & .nx-row-kebab {
+    flex: none;
+    width: 0;
+    height: 2rem;
+    margin: 0;
+    overflow: hidden;
+    opacity: 0;
+    color: var(--lens-ws-sub);
+  }
+  & :is(.nx-sess-row, .nx-chan-item):is(:hover, :focus-within) .nx-row-kebab { width: 1.625rem; opacity: 1; }
+  & .nx-row-kebab svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  & :is(.nx-sess-row, .nx-chan-item):not(:hover, :focus-within) .nx-row-kebab svg { display: none; }
+  /* Words are for what needs you; the colour says the rest. */
+  & :is(.nx-workspace-role, .nx-ws-word, .nx-sess-sign-in, .nx-rail-lifecycle-badge) {
+    flex: none;
+    max-width: 45%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: none;
+    font-size: 0.78125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & :is(.nx-workspace-role, .nx-rail-lifecycle-badge) { color: var(--lens-ws-sub); }
+  & :is(.nx-ws-word, .nx-sess-sign-in) { color: var(--lens-warning); }
+  & .nx-sess-sign-in svg { display: none; }
+  & .nx-rail-lifecycle-badge--error { color: var(--lens-danger, var(--lens-ws-ink)); }
+  & .nx-rail-unread { margin-inline: 0.375rem; }
+  & .nx-rail-unread-pill {
+    display: grid;
+    place-items: center;
+    color: var(--lens-ws-ink);
+    background: var(--lens-ws-unread-bg);
+    font-family: inherit;
+    font-size: 0.6875rem;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    border-radius: var(--lens-radius-full);
+  }
+  /* Channels read like the mock's plain entries: #, name, then count or unread. */
+  & .nx-chan-item { position: relative; display: flex; align-items: center; padding-inline-end: 1rem; }
+  & .nx-chan-row {
+    flex: 1;
+    min-width: 0;
+    min-height: 2.125rem;
+    padding: 0;
+    gap: 0.5rem;
+    font-size: 0.875rem;
+    line-height: 1.35;
+    color: var(--lens-ws-entry);
+    border-radius: var(--rail-radius-entry, 8px);
+  }
+  & .nx-chan-row:hover,
+  & .nx-chan-row[data-active="true"] { background: none; color: var(--lens-ws-ink); }
+  & .nx-chan-row .nx-hash {
+    flex: none;
+    width: var(--rail-strip, 3.5rem);
+    text-align: center;
+    color: var(--lens-ws-entry-icon);
+  }
+  & .nx-chan-row .nx-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & .nx-rail-count {
+    font-size: 0.78125rem;
+    color: var(--lens-ws-sub);
+  }
+  & .nx-workspace-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    min-height: 2rem;
+    padding: 0 0.25rem;
+    white-space: nowrap;
+    border: 0;
+    border-radius: var(--rail-radius-entry, 8px);
+    background: transparent;
+    color: var(--lens-ws-sub);
+    font-size: 0.8125rem;
+    text-align: left;
+    cursor: pointer;
+  }
+  & .nx-workspace-more:hover { color: var(--lens-ws-ink); background: var(--lens-ws-hover); }
+  & .nx-workspace-more svg { width: 0.8125rem; height: 0.8125rem; }
+  /* A narrow rail or larger text drops Manage agents to its own line
+     instead of breaking either label. */
+  & .nx-ws-roster-end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+    padding: 0 0.625rem 0 calc(var(--rail-strip, 3.5rem) + 0.25rem);
+  }
+  &[data-workspace-section="channels"] .nx-workspace-more { margin-inline-start: calc(var(--rail-strip, 3.5rem) + 0.25rem); }
+  /* Pinned agents first, then a fine line. */
+  & .nx-ws-pinned[data-followed] {
+    margin-block-end: 0.25rem;
+    padding-block-end: 0.25rem;
+    background: linear-gradient(var(--lens-ws-line), var(--lens-ws-line)) no-repeat 50% 100% / calc(100% - 2rem) 1px;
+  }
+  & .nx-ws-everyone { display: flex; align-items: center; }
+  & .nx-ws-everyone .nx-ws-find { flex: 1; min-width: 0; margin-inline: 0 0.875rem; }
+  & .nx-ws-back {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: var(--rail-strip, 3.5rem);
+    height: 2.75rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-ws-sub);
+    cursor: pointer;
+  }
+  & .nx-ws-back:hover { color: var(--lens-ws-ink); }
+  & .nx-ws-away {
+    padding: 0.625rem 1rem 0.25rem calc(var(--rail-strip, 3.5rem) + 0.5rem);
+    color: var(--lens-ws-glyph);
+    font-size: 0.78125rem;
+  }
+  & .nx-ws-all {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 2.25rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-ws-sub);
+    font-size: 0.84375rem;
+    text-align: start;
+    cursor: pointer;
+  }
+  & .nx-ws-all:hover { color: var(--lens-ws-ink); }
+  & .nx-ws-all b {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: var(--rail-strip, 3.5rem);
+    margin-inline-end: 0.5rem;
+    font-weight: 500;
+  }
+  & .nx-ws-all svg { width: 0.9375rem; height: 0.9375rem; }
+  & .nx-rail-empty {
+    padding: 0.375rem 1rem 0.375rem calc(var(--rail-strip, 3.5rem) + 0.5rem);
+    font-size: 0.84375rem;
+    line-height: 1.5;
+    color: var(--lens-ws-sub);
+  }
+
+  & :is(.nx-ws-all, .nx-ws-back, .nx-workspace-more, .nx-ws-find button, .nx-sess-open, .nx-chan-row, .nx-row-kebab):focus-visible {
     outline: 2px solid var(--lens-ws-pressed);
     outline-offset: -2px;
   }
 }
-/* Channels and Projects at half width: smaller rows, no member counts. */
-.lens-ws-section[data-half] .nx-rail-block[data-workspace-section] {
-  & .nx-chan-row { min-height: 1.625rem; gap: 0.4375rem; padding-inline: 0.25rem; font-size: 0.75rem; }
-  & .nx-chan-row .nx-rail-count { display: none; }
-  & .nx-chan-row .nx-hash { width: 0.8125rem; opacity: 0.75; }
-  /* Half rows keep their menu, shown on hover or keyboard focus. */
-  & .nx-chan-item .nx-row-kebab { opacity: 0; }
-  & .nx-chan-item:is(:hover, :focus-within) .nx-row-kebab { opacity: 1; }
-}
-@container (max-width: 22.5rem) {
-  .lens-ws-section[data-half] .nx-rail-block[data-workspace-section] {
-    & .nx-chan-row { gap: 0.25rem; padding-inline: 0.125rem; }
-    & .nx-chan-row .nx-hash { display: none; }
-  }
-}
-@container (max-width: 18.8125rem) {
-  .lens-ws-section[data-half] .nx-rail-block[data-workspace-section] {
-    & .nx-chan-row { gap: 0.4375rem; }
-    & .nx-chan-row .nx-hash { display: inline; }
-  }
-}
 @media (pointer: coarse) {
-  .lens-ws-section[data-half] .nx-rail-block[data-workspace-section] .nx-chan-item .nx-row-kebab { opacity: 1; }
+  .nx-rail-block[data-workspace-section] .nx-row-kebab { opacity: 1; }
+  .nx-rail-block[data-workspace-section] :is(.nx-sess-row, .nx-chan-item) .nx-row-kebab svg { display: block; }
   .nx-rail-block[data-workspace-section] :is(.nx-row-kebab, .nx-workspace-more, .nx-sess-open, .nx-chan-row) {
     min-width: 2.5rem;
     min-height: 2.75rem;
@@ -2447,6 +2405,32 @@
     animation: nx-av-pulse 1.8s ease-in-out infinite;
   }
 }
+
+/* Folded, the same rows show their strip: the names wait beyond the edge. */
+.lens-rail-merged[data-folded] .nx-rail-block[data-workspace-section] {
+  & :is(.nx-sess-row, .nx-ws-all) { overflow: clip; padding: 0; }
+  & :is(.nx-sess-stack, .nx-workspace-role, .nx-ws-word, .nx-ws-all span) { opacity: 0; }
+  & :is(.nx-row-kebab, .nx-rail-subagents-badge) { display: none; }
+  & .nx-agent-waiting-dot,
+  & .nx-sess-open > :is(.nx-rail-unread, .nx-rail-unread-pill) {
+    position: absolute;
+    display: block;
+    inset: 0.25rem auto auto calc(var(--rail-strip, 3.5rem) / 2 + 0.6875rem);
+    width: 0.4375rem;
+    min-width: 0;
+    height: 0.4375rem;
+    margin: 0;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--lens-accent);
+    box-shadow: none;
+    color: transparent;
+  }
+  & .nx-agent-waiting-dot {
+    inset: -0.1875rem -0.1875rem auto auto;
+    background: var(--lens-ws-ink);
+  }
+}
 .nx-rail-count { margin-left: auto; font-size: 0.8125rem; color: var(--lens-text-muted); }
 .nx-sess-row { min-width: 0; }
 .nx-sess-open { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 4px 10px 4px 12px; border-radius: 6px; cursor: pointer; min-width: 0; transition: background 150ms cubic-bezier(.25,1,.5,1); }
@@ -2595,7 +2579,7 @@
 .nxw-hdr-gap { flex: 1 1 auto; min-width: 0; }
 .nxw-hdr-status {
   flex: none; width: 7px; height: 7px; margin-left: -2px; border-radius: 50%;
-  background: var(--lens-success, #34d399);
+  background: var(--lens-success);
 }
 .nxw-hdr-status-quiet { background: var(--lens-text-muted, #6b6b73); }
 .nxw-hdr-members {
@@ -2624,7 +2608,7 @@
   display: inline-grid; place-items: center; flex: none;
   width: 18px; height: 18px; border-radius: 50%;
   background: var(--lens-surface-raised, #141414);
-  box-shadow: 0 0 0 1.5px var(--lens-surface-base, #000);
+  box-shadow: 0 0 0 1.5px var(--lens-shade);
   overflow: hidden;
 }
 .nxw-hdr-more { margin-left: 5px; }
@@ -2776,101 +2760,6 @@
   text-overflow: ellipsis;
 }
 
-/* -- first-boot wizard --------------------------------------------------------- */
-.nx-wizard-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(8, 8, 10, 0.6);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 220;
-}
-.nx-wizard {
-  position: relative;
-  width: 440px;
-  max-width: calc(100% - 32px);
-  border: 1px solid var(--lens-border-subtle, #2c2c31);
-  border-radius: 16px;
-  background: var(--lens-bg-tertiary, #121212);
-  padding: 22px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  font-size: var(--lens-font-ui-size);
-  color: var(--lens-text-normal, #ddd);
-  box-shadow: var(--lens-shadow-elevated, 0 16px 48px rgba(0, 0, 0, 0.85));
-}
-.nx-wizard-close {
-  position: absolute;
-  top: 10px;
-  right: 12px;
-  border: 0;
-  background: none;
-  color: var(--lens-text-muted);
-  font-size: calc(var(--lens-font-ui-size) * 1.3);
-  line-height: 1;
-  padding: 2px 6px;
-  cursor: pointer;
-}
-.nx-wizard-close:hover {
-  color: var(--lens-text-normal, #ddd);
-}
-.nx-wizard-step {
-  font-size: calc(var(--lens-font-ui-size) * 0.72);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--lens-text-muted);
-}
-.nx-wizard h2 {
-  font-size: calc(var(--lens-font-ui-size) * 1.2);
-  font-weight: 650;
-  margin: 0;
-}
-.nx-wizard-sub {
-  color: var(--lens-text-secondary);
-  line-height: 1.55;
-  margin: 0;
-}
-.nx-wizard-label {
-  font-size: calc(var(--lens-font-ui-size) * 0.78);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--lens-text-secondary);
-  margin-top: 6px;
-}
-.nx-wizard input {
-  border: 1px solid var(--lens-border-strong, #34343a);
-  border-radius: 8px;
-  background: var(--lens-surface-inset, #040404);
-  padding: 9px 12px;
-  font-size: var(--lens-text-xs);
-  color: var(--lens-text-normal, #fff);
-  outline: none;
-}
-.nx-wizard input:focus-visible {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.16);
-}
-.nx-wizard-preview {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--lens-text-secondary);
-  font-size: calc(var(--lens-font-ui-size) * 0.85);
-  padding: 4px 2px;
-}
-.nx-wizard-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 8px;
-}
-.nx-wizard-note {
-  font-size: calc(var(--lens-font-ui-size) * 0.85);
-  color: var(--lens-text-muted);
-  flex: 1;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .nx-card,
   .nx-member,
@@ -2881,12 +2770,6 @@
   .nx-banner-actions button {
     transition: none;
   }
-}
-
-.nx-wizard-error {
-  font-size: calc(var(--lens-font-ui-size) * 0.78);
-  color: var(--lens-danger, #e5484d);
-  padding: 2px 0;
 }
 
 .nx-rail-add {
@@ -3049,53 +2932,23 @@
   color: var(--lens-text-muted);
   font: 400 var(--lens-text-sm) / 1.45 var(--lens-font-ui);
 }
+/* What a person fills in, inside a dialog window */
+.nx-dialog-form {
+  display: grid;
+  align-content: start;
+  gap: var(--lens-space-3);
+}
+.nx-dialog-form .lens-dialog-error {
+  margin: 0;
+}
+.nx-dialog-form .nx-field-error {
+  margin-top: var(--lens-space-1);
+}
+.nx-people-empty {
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+}
 
-/* New-channel modal — Obsidian Void DS, using the APP's real token names
-   (the DS PACKAGE names diverge: --lens-radius-pill/-fs-ui/-focus-halo/
-   -status-danger/-text-readable don't exist in-app — flagged to reviewer/editor).
-   White primary per the DS Button spec; the app's --lens-accent is blue, so
-   the white CTA uses --lens-text-primary (#fff) / black until the accent
-   token is reconciled app-wide. */
-.nx-modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--lens-z-modal, 400);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--lens-space-6, 32px);
-  background: color-mix(in srgb, #000 66%, transparent);
-  backdrop-filter: blur(3px);
-}
-.nx-modal-panel {
-  /* Background comes from the app-wide .lens-modal-panel rule (pure black).
-     Its border is border-strong (invisible on black) via layered-!important;
-     redefine that var on our panel so the border reads as a visible light
-     hairline — channel-modal only (Operator). */
-  --lens-border-strong: color-mix(
-    in srgb,
-    var(--lens-text-primary) 30%,
-    transparent
-  );
-  width: 420px;
-  max-width: calc(100vw - 64px);
-  border-radius: var(--lens-radius-lg);
-  box-shadow: var(--lens-shadow-elevated, 0 16px 48px rgba(0, 0, 0, 0.85));
-  padding: var(--lens-space-5, 24px);
-  display: flex;
-  flex-direction: column;
-  gap: var(--lens-space-3, 12px);
-}
-.nx-modal-titlebar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.nx-modal-titlebar h2 {
-  font: 600 var(--lens-font-ui-size, 17px) / 1.3 var(--lens-font-ui);
-  color: var(--lens-text-primary);
-  letter-spacing: -0.01em;
-}
 .nx-field-label {
   display: block;
   margin-bottom: var(--lens-space-1, 4px);
@@ -3195,9 +3048,7 @@
   flex-direction: column;
   max-height: 216px;
   overflow-y: auto;
-  border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-md);
-  background: var(--lens-surface-inset);
+  margin-inline: calc(-1 * var(--lens-space-3));
 }
 .nx-person-row {
   display: flex;
@@ -3206,23 +3057,21 @@
   width: 100%;
   padding: 7px var(--lens-space-3, 12px);
   border: 0;
+  border-radius: var(--lens-dialog-row-corner);
   background: transparent;
   cursor: pointer;
   text-align: left;
   color: var(--lens-text-secondary);
-  border-bottom: 1px solid var(--lens-border-subtle);
   transition:
     background 0.12s,
     color 0.12s;
-}
-.nx-person-row:last-child {
-  border-bottom: 0;
 }
 .nx-person-row:hover {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
 }
 .nx-person-row[data-on="true"] {
+  background: var(--lens-surface-selected);
   color: var(--lens-text-primary);
 }
 .nx-person-name {
@@ -3262,18 +3111,6 @@
   border-bottom: 1.6px solid var(--lens-text-on-accent);
   transform: rotate(45deg);
 }
-.nx-modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--lens-space-2, 8px);
-  margin-top: var(--lens-space-2, 8px);
-}
-.nx-modal-x {
-  border: 0; background: none; color: var(--lens-text-muted);
-  font-size: var(--lens-text-xs); cursor: pointer; padding: 4px 6px;
-  border-radius: 6px; line-height: 1;
-}
-.nx-modal-x:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
 .nx-edit-members { display: flex; flex-wrap: wrap; gap: 6px; max-height: 98px; overflow-y: auto; }
 .nx-chip {
   font-size: calc(var(--lens-font-ui-size) * 0.78);
@@ -3284,77 +3121,6 @@
 .nx-chip code {
   font-family: var(--lens-font-mono, ui-monospace, monospace);
   font-size: calc(var(--lens-font-ui-size) * 0.74);
-}
-/* Nexus dialog buttons — follow Lens accent and surface tokens cleanly. */
-.nx-modal-panel button.nx-hc-btn,
-.nx-modal-panel button.nx-btn.nx-btn-ghost,
-.nx-modal-panel button.nx-btn.nx-btn-primary,
-.nx-modal-panel button.nx-btn.nx-btn-danger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
-  padding: 0 16px;
-  border-radius: var(--lens-radius-full);
-  font: 600 var(--lens-text-xs, 14px) / 1 var(--lens-font-ui);
-  cursor: pointer;
-  transition:
-    background 0.12s,
-    color 0.12s,
-    border-color 0.12s;
-}
-.nx-modal-panel button.nx-hc-btn-ghost,
-.nx-modal-panel button.nx-btn.nx-btn-ghost {
-  background: transparent;
-  color: var(--lens-text-secondary);
-  border: 1px solid transparent;
-}
-.nx-modal-panel button.nx-hc-btn-ghost:hover,
-.nx-modal-panel button.nx-btn.nx-btn-ghost:hover {
-  background: var(--lens-bg-hover);
-  color: var(--lens-text-primary);
-}
-.nx-modal-panel button.nx-hc-btn-primary,
-.nx-modal-panel button.nx-btn.nx-btn-primary {
-  background: var(--lens-accent);
-  color: var(--lens-text-on-accent);
-  border: 1px solid transparent;
-}
-.nx-modal-panel button.nx-hc-btn-primary:hover:not(:disabled),
-.nx-modal-panel button.nx-btn.nx-btn-primary:hover:not(:disabled) {
-  background: var(--lens-accent-hover);
-  color: var(--lens-text-on-accent);
-}
-.nx-modal-panel button.nx-hc-btn-primary:active:not(:disabled),
-.nx-modal-panel button.nx-btn.nx-btn-primary:active:not(:disabled) {
-  background: color-mix(in srgb, var(--lens-accent) 85%, var(--lens-bg-primary));
-  color: var(--lens-text-on-accent);
-}
-.nx-modal-panel button.nx-hc-btn-primary:disabled,
-.nx-modal-panel button.nx-btn.nx-btn-primary:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-.nx-modal-panel button.nx-btn.nx-btn-danger {
-  background: color-mix(in srgb, var(--lens-danger) 18%, transparent);
-  color: var(--lens-danger);
-  border: 1px solid color-mix(in srgb, var(--lens-danger) 42%, transparent);
-}
-.nx-modal-panel button.nx-btn.nx-btn-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--lens-danger) 28%, transparent);
-}
-.nx-modal-panel button.nx-btn.nx-btn-danger:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-.nx-delete-copy {
-  margin: 0;
-  color: var(--lens-text-secondary);
-  font: 400 var(--lens-text-sm, 13px) / 1.45 var(--lens-font-ui);
-}
-.nx-modal-error {
-  font: 400 var(--lens-text-xs, 14px) / 1.4 var(--lens-font-ui);
-  color: var(--lens-danger);
 }
 
 .nx-channel-avatar {
@@ -3482,40 +3248,6 @@
   border-radius: 999px;
   font-size: calc(var(--lens-font-ui-size) * 0.78);
 }
-.nx-hc-btn {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border-radius: 8px;
-  padding: 7px 10px;
-  font: inherit;
-  font-size: calc(var(--lens-font-ui-size) * 0.82);
-  font-weight: 600;
-  cursor: pointer;
-  border: 1px solid transparent;
-  transition:
-    background 0.13s,
-    border-color 0.13s,
-    color 0.13s;
-}
-.nx-hc-btn-primary {
-  background: var(--lens-accent);
-  color: var(--lens-text-on-accent);
-}
-.nx-hc-btn-primary:hover:not(:disabled) {
-  background: var(--lens-accent-hover);
-}
-.nx-hc-btn-ghost {
-  background: transparent;
-  border-color: var(--lens-border-strong);
-  color: var(--lens-text-secondary);
-}
-.nx-hc-btn-ghost:hover {
-  background: var(--lens-bg-hover);
-  color: var(--lens-text-primary);
-}
 
 /* ------------------------------------------------------------------ */
 /* D5 signal tile — <nexus …> bus blocks in AGENT SESSION lanes only   */
@@ -3526,6 +3258,11 @@
 /* Chip anatomy (Operator: "make it resemble the chip") — same bones as
    .lens-tool-call-row: hairline border + 2px tinted left edge, header row
    of [square badge · mono name · KIND tag · time], bordered body below. */
+.nx-setup-step {
+  margin: 0;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-sm);
+}
 .nx-signal-turn {
   gap: var(--lens-space-2, 8px);
 }
@@ -3678,10 +3415,7 @@
 
 /* Keyboard focus — muted white halo (DESIGN focus-halo), never a saturated ring. */
 .nx-person-row:focus-visible,
-.nx-search-btn:focus-visible,
-.nx-modal-panel button.nx-hc-btn:focus-visible,
-.nx-modal-panel button.nx-btn.nx-btn-ghost:focus-visible,
-.nx-modal-panel button.nx-btn.nx-btn-primary:focus-visible {
+.nx-search-btn:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px
     color-mix(in srgb, var(--lens-text-primary) 45%, transparent) !important;
@@ -3690,9 +3424,7 @@
   .nx-person-row,
   .nx-person-check,
   .nx-search-btn,
-  .nx-input,
-  .nx-modal-panel button.nx-btn,
-  .nx-modal-panel button.nx-hc-btn {
+  .nx-input {
     transition: none !important;
   }
 }
@@ -4233,10 +3965,6 @@ button.nx-project-link-main:focus-visible {
   height: 12px;
 }
 
-.nx-terminal-confirm-dialog {
-  max-width: 420px;
-}
-
 .nx-terminal-confirm-check {
   display: inline-flex;
   align-items: center;
@@ -4457,7 +4185,7 @@ button.nx-project-link-main:focus-visible {
   gap: var(--lens-space-2);
   min-width: 0;
   padding: var(--lens-space-4);
-  background: linear-gradient(110deg, var(--lens-surface-raised), var(--lens-bg-secondary));
+  background: var(--lens-cover, linear-gradient(110deg, var(--lens-surface-raised), var(--lens-bg-secondary)));
 }
 
 :is(.nx-adp-head, .nx-inbox-peek-head) .nx-wave {
@@ -4782,11 +4510,11 @@ button.nx-project-link-main:focus-visible {
 
 .nx-rail-lifecycle-badge--active,
 .nx-rail-lifecycle-badge--waiting {
-  color: var(--lens-accent-text, var(--lens-text-primary));
+  color: var(--lens-text-primary);
 }
 
 .nx-rail-lifecycle-badge--warn {
-  color: var(--lens-warn, var(--lens-text-secondary));
+  color: var(--lens-warning-ink);
 }
 
 .nx-rail-lifecycle-badge--error {
@@ -4796,10 +4524,43 @@ button.nx-project-link-main:focus-visible {
 .nx-session-lifecycle-banner {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--lens-space-2, 8px);
   min-width: 0;
+}
+
+.nx-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1);
+  min-width: 0;
+  flex: 1 1 16rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.nx-banner-details {
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-secondary);
+}
+
+.nx-banner-details > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.nx-banner-details-text {
+  margin: var(--lens-space-1) 0 0;
+  padding: var(--lens-space-1) var(--lens-space-2);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-surface-inset);
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 8.5rem;
+  overflow: auto;
 }
 
 /* -- remote agents, unreachable state, and Machines UI (Visitor revision 1) --- */
@@ -4839,7 +4600,7 @@ button.nx-project-link-main:focus-visible {
   width: 12px;
   height: 12px;
   border-radius: var(--lens-radius-xs, 3px);
-  background: var(--lens-bg-base);
+  background: var(--lens-surface-inset);
   border: 1px solid var(--lens-border-subtle);
   color: var(--lens-text-secondary);
   display: inline-grid;
@@ -4873,6 +4634,35 @@ button.nx-project-link-main:focus-visible {
   color: var(--lens-text-muted);
 }
 
+.nx-machine-link {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.nx-banner .nx-machine-link {
+  margin-left: 0;
+}
+
+.nx-machine-link:hover,
+.nx-machine-link:focus-visible {
+  color: var(--lens-text-primary);
+}
+
+.nx-project-unreachable {
+  color: var(--lens-text-muted);
+  font-size: calc(var(--lens-font-ui-size) * 0.78);
+  white-space: nowrap;
+}
+
 /* Presence for a sign-in-required agent: the Needs-you key mark, not a dot. */
 .nx-presence-sign-in {
   display: inline-flex;
@@ -4904,7 +4694,7 @@ button.nx-project-link-main:focus-visible {
   border-radius: var(--lens-radius-sm, 4px);
   border: 1px solid var(--lens-border-subtle);
   background: var(--lens-bg-hover);
-  color: var(--lens-warn, var(--lens-text-secondary));
+  color: var(--lens-warning-ink);
   font-size: calc(var(--lens-font-ui-size) * 0.72);
   line-height: 1.45;
 }
@@ -5003,7 +4793,7 @@ button.nx-project-link-main:focus-visible {
 .nx-machines-list {
   border: 1px solid var(--lens-border-subtle);
   border-radius: var(--lens-radius-md, 8px);
-  background: var(--lens-bg-surface);
+  background: var(--lens-surface-raised);
   overflow: hidden;
 }
 
@@ -5034,7 +4824,7 @@ button.nx-project-link-main:focus-visible {
 }
 
 .nx-machine-status[data-tone="warn"] {
-  color: var(--lens-warn, var(--lens-text-secondary));
+  color: var(--lens-warning-ink);
 }
 
 .nx-link-status-dot {
@@ -5046,13 +4836,13 @@ button.nx-project-link-main:focus-visible {
 }
 
 .nx-link-status-dot[data-status="connected"] {
-  background: var(--lens-success, var(--lens-accent-text));
+  background: var(--lens-success);
 }
 
 .nx-link-status-dot[data-status="connecting"],
 .nx-link-status-dot[data-status="disconnected"],
 .nx-link-status-dot[data-status="error"] {
-  background: var(--lens-warn, var(--lens-text-secondary));
+  background: var(--lens-warning);
 }
 
 .nx-grant-row {
@@ -5150,7 +4940,7 @@ button.nx-project-link-main:focus-visible {
 }
 
 .nx-seg button[data-on="true"] {
-  background: var(--lens-surface-raised);
+  background: var(--lens-surface-current, var(--lens-surface-raised));
   color: var(--lens-text-primary);
   font-weight: 500;
 }
@@ -5189,7 +4979,7 @@ button.nx-project-link-main:focus-visible {
   padding: var(--lens-space-1, 6px) var(--lens-space-2, 8px);
   border-radius: var(--lens-radius-sm, 6px);
   border: 1px solid var(--lens-border-subtle);
-  background: var(--lens-bg-base);
+  background: var(--lens-surface-inset);
   color: var(--lens-text-primary);
   font: inherit;
 }
@@ -5203,7 +4993,7 @@ button.nx-project-link-main:focus-visible {
   padding: var(--lens-space-2, 10px);
   border-radius: var(--lens-radius-md, 8px);
   border: 1px dashed var(--lens-border-strong, var(--lens-border-subtle));
-  background: var(--lens-bg-base);
+  background: var(--lens-surface-inset);
   color: var(--lens-text-primary);
   font-family: var(--lens-font-mono);
   font-size: calc(var(--lens-font-ui-size) * 0.82);
@@ -5224,7 +5014,7 @@ button.nx-project-link-main:focus-visible {
 }
 
 .nx-links-note--warn {
-  color: var(--lens-warn, var(--lens-text-primary));
+  color: var(--lens-warning-ink);
 }
 
 .nx-links-note--bad {
@@ -5249,10 +5039,6 @@ button.nx-project-link-main:focus-visible {
   margin-top: var(--lens-space-4, 16px);
 }
 
-.nx-btn-danger-text {
-  color: var(--lens-danger, var(--lens-text-primary));
-}
-
 .nx-machine-status[data-tone="bad"] {
   color: var(--lens-danger, var(--lens-text-secondary));
 }
@@ -5273,7 +5059,7 @@ button.nx-project-link-main:focus-visible {
   border-radius: var(--lens-radius-sm, 6px);
   border: 1px solid var(--lens-border-subtle);
   background: var(--lens-bg-hover);
-  color: var(--lens-success, var(--lens-text-primary));
+  color: var(--lens-success);
   font-size: calc(var(--lens-font-ui-size) * 0.74);
   white-space: nowrap;
 }
@@ -5420,7 +5206,7 @@ button.nx-session-presence-chip {
 
 button.nx-remote-mode-chip:hover,
 button.nx-session-presence-chip:hover {
-  background: var(--lens-bg-surface);
+  background: var(--lens-surface-raised);
   color: var(--lens-text-primary);
 }
 
@@ -5428,7 +5214,7 @@ button.nx-session-presence-chip:hover {
   width: 6px;
   height: 6px;
   border-radius: var(--lens-radius-full, 999px);
-  background: var(--lens-success, var(--lens-accent-text));
+  background: var(--lens-success);
   flex: none;
 }
 
@@ -5927,18 +5713,6 @@ button.nx-session-presence-chip:hover {
   flex: none;
 }
 
-/* Pair a device & Owner signup windows */
-.nx-dev-modal-panel {
-  width: 440px;
-  max-width: calc(100vw - 32px);
-}
-
-.nx-dev-modal-title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--lens-space-3, 12px);
-}
-
 .nx-dev-steps {
   display: inline-flex;
   gap: 6px;
@@ -5957,59 +5731,6 @@ button.nx-session-presence-chip:hover {
 
 .nx-dev-steps i[data-state="done"] {
   background: var(--lens-good);
-}
-
-.nx-dev-modal-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--lens-space-3, 12px);
-  min-width: 0;
-}
-
-.nx-dev-modal-center {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--lens-space-2, 8px);
-  text-align: center;
-  font-size: var(--lens-text-xs);
-  min-width: 0;
-}
-
-.nx-dev-modal-center > strong {
-  color: var(--lens-text-primary);
-  font-size: var(--lens-text-sm);
-  font-weight: 500;
-}
-
-.nx-dev-modal-center > p {
-  margin: 0;
-}
-
-.nx-dev-modal-device {
-  display: flex;
-  align-items: center;
-  gap: var(--lens-space-3, 12px);
-  max-width: 100%;
-  padding: var(--lens-space-2, 8px) var(--lens-space-3, 12px);
-  border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-md);
-}
-
-.nx-dev-modal-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: var(--lens-space-3, 12px);
-}
-
-.nx-dev-modal-wait {
-  flex: 1 1 auto;
-  align-self: center;
-  color: var(--lens-text-faint);
-  font-size: var(--lens-text-xs);
-  text-align: left;
 }
 
 .nx-dev-qr {
@@ -6486,15 +6207,6 @@ button.nx-session-presence-chip:hover {
   .nx-project-team .nx-project > .nx-project-manager-card { grid-area: 2 / 2; }
   .nx-project-team .nx-project > .nx-project-section:last-of-type { grid-area: 3 / 2; }
 }
-.nx-modal-panel.nx-project-launch {
-  width: min(32rem, 100%);
-  max-width: 100%;
-  max-height: 100%;
-  overflow: auto;
-  overscroll-behavior: contain;
-  font-size: var(--lens-text-sm);
-  overflow-wrap: anywhere;
-}
 .nx-project-launch label:not(.nx-project-check),
 .nx-project-launch fieldset,
 .nx-project-launch dl {
@@ -6527,10 +6239,6 @@ button.nx-session-presence-chip:hover {
   font: inherit;
 }
 .nx-project-launch [role="alert"] { color: var(--lens-text-primary); }
-@media (max-width: 32rem) {
-  .nx-modal-overlay:has(.nx-project-launch) { padding: var(--lens-space-2); }
-  .nx-project-launch .nx-modal-actions { flex-wrap: wrap; }
-}
 
 /* Project workspace only. The rail and compact integration retain their sizing. */
 .nx-project-team .nx-project[data-mode="expanded"] {
@@ -6604,8 +6312,8 @@ button.nx-session-presence-chip:hover {
 /* -- Nexus Manager & Rail Usage Strip ----------------------------- */
 
 /* Rail footer usage strip & quick-view popover */
-/* Share the shell's rhythm between the full roster, preview and project fleet. */
-.lens-ws-body .nx-rail-block {
+/* The full roster keeps the shell's rhythm; the Workspace has its own rows. */
+.lens-ws-body .nx-rail-block:not([data-workspace-section]) {
   & .nx-rail-glabel {
     min-height: 34px;
     padding: 0 8px;
@@ -6674,7 +6382,6 @@ button.nx-session-presence-chip:hover {
 .lens-nexus-usage-strip .usage-allowance-layer[data-last-known] { opacity: .45; }
 .lens-nexus-usage-strip [data-tone="warn"] .usage-allowance-layer:last-child { --usage-series-color: var(--lens-warning); }
 .lens-nexus-usage-strip [data-tone="danger"] .usage-allowance-layer:last-child { --usage-series-color: var(--lens-danger); }
-.nx-usage-modal .lens-usage-modal-head { flex-wrap: wrap; padding-block: 7px; }
 .nx-usage-modal .lens-usage-modal-actions { flex-wrap: wrap; }
 .nx-usage-modal .lens-usage-quick-account {
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);

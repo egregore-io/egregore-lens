@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createSurfaceStateStore } from "@/stores/workbench/engine";
 import type { JsonObject } from "@/ui/workbench/contracts/surfaceInstanceState";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectIntegrationContribution, RegisteredExtension } from "@/ports";
@@ -11,10 +11,10 @@ import { registerBundledExtension } from "@/ui/extensions/host";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { PhoneDrawerContext } from "@/ui/workbench/layout/PhoneDrawerContext";
-import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
+import { resetSurfaceHeadersForTest, useSurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { requestMockupOpen } from "@/stores/workbench/mockups";
 import { mockupHeaderDeclaration, type MockupHeaderState } from "./mockupHeader";
-import { MockupsSurface, TICKET_LOOKUP_TIMEOUT_MS, mockupFolder, mockupName } from "./MockupsSurface";
+import { MockupsSurface, TICKET_LOOKUP_TIMEOUT_MS, mockupFolder, mockupName } from "./MockupsSurfaceView";
 import { folderRoot, folderRun, sampleRun } from "./designRun/designRunTestRun";
 import { DEFAULT_EXPERIMENTAL_SETTINGS, writeExperimentalSettings } from "@/stores/workbench/appChrome/experimentalSettings";
 
@@ -454,6 +454,40 @@ describe("MockupsSurface (C47)", () => {
       // Branching and approval scopes write into the folder; a plain folder never calls them.
       expect(review.branchRun).not.toHaveBeenCalled();
       expect(review.runScope).not.toHaveBeenCalled();
+    });
+
+    it("hands Lens a new header only when something in it changed", async () => {
+      const approved = ticket([{
+        id: "l", fromId: "uuid-1040", kind: "documented_by", toType: "document", state: "active", createdAt: 1, updatedAt: 1,
+        toRef: secondRevision, toVersion: "v2", metadata: { docType: "mockup", docKind: "mockup", approved: true, sourceHash: "h2", approvedAt: "2026-12-16T00:00:00.000Z" },
+      }]);
+      folderFixture(approved);
+      const store = createSurfaceStateStore();
+      const id = contract.identity.surfaceId;
+      store.setState({ records: {
+        [id]: { surfaceKey: "native:mockups", definition: null, initial: {}, snapshot: { doc: { path: secondRevision, ticketId: approved.ref ?? approved.id } } },
+      } });
+      const patch = (changes: JsonObject) => store.getState().patch(id, changes);
+      const headers = new Set<unknown>();
+      let redraw: () => void = () => {};
+      function Restored() {
+        // Lens can draw the pane again whenever a header changes.
+        headers.add(useSurfaceHeaderDeclaration(id));
+        const [, again] = useState(0);
+        redraw = () => again((n) => n + 1);
+        const snapshot = useSyncExternalStore(store.subscribe, () => store.getState().records[id]!.snapshot);
+        const instanceState = useMemo(() => ({ snapshot, patch, reset: vi.fn() }), [snapshot]);
+        return <MockupsSurface active contract={{ ...contract, instanceState }} />;
+      }
+      render(<SurfaceFrame frameKey={id} placement="rail" title="Mock-ups"
+        policy={() => ({ placement: "rail", title: "Mock-ups", handlers: {} })}><Restored /></SurfaceFrame>);
+      await screen.findByTestId("design-run");
+      await screen.findByRole("button", { name: "Approved" });
+      const settled = headers.size;
+      act(() => redraw());
+      act(() => redraw());
+      expect(headers.size).toBe(settled);
+      expect(screen.getByTestId("design-run")).toBeTruthy();
     });
 
     it("shows the single-page viewer's existing approval of the file on its board", async () => {

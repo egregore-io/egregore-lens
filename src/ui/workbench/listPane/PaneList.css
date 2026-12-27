@@ -1,0 +1,170 @@
+/* The list of a two-size pane and its rows (PaneList.tsx, ListRow.tsx). The
+   measures and tones come from .list-pane around it. */
+.pane-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  color: var(--lens-text-muted);
+  font-size: 0.875rem;
+  outline: 0;
+
+  & h2 {
+    display: flex;
+    align-items: center;
+    min-height: 1.875rem;
+    margin: 0.625rem 0 0;
+    padding-inline: var(--pane-m);
+    color: var(--lens-text-faint);
+    font-size: 0.8125rem;
+    font-weight: 400;
+  }
+  & .pane-list-scroll > :first-child h2 { margin-block-start: 0.25rem; }
+  & .pane-list-scroll p {
+    margin: 0.25rem var(--pane-m);
+    color: var(--lens-text-faint);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+  & > footer {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.125rem;
+    padding: 0.375rem calc(var(--pane-m) - 0.5rem);
+    border-block-start: var(--lens-border-width) solid var(--lens-border-subtle);
+  }
+  & > footer:empty { display: none; }
+  & > footer button {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.125rem;
+    padding: 0 0.625rem 0 0.5rem;
+    border: 0;
+    border-radius: var(--lens-radius-lg);
+    background: none;
+    color: var(--lens-text-muted);
+    font: inherit;
+    cursor: pointer;
+  }
+  & > footer button:hover:not(:disabled) { color: var(--lens-text-primary); background: var(--pane-pick); }
+  & > footer button:disabled { opacity: 0.5; cursor: default; }
+  & > footer svg { width: 0.9375rem; height: 0.9375rem; }
+  & > footer [role="alert"] { padding-inline: 0.5rem; color: var(--lens-danger); font-size: 0.8125rem; }
+}
+
+.pane-list-find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.625rem;
+  height: 2.25rem;
+  margin: var(--pane-m) var(--pane-m) 0.25rem;
+  padding: 0 0.75rem 0 0.625rem;
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-surface-inset);
+  box-shadow: var(--pane-well);
+  color: var(--lens-text-faint);
+  cursor: text;
+
+  & svg { flex: none; width: 0.9375rem; height: 0.9375rem; }
+  & input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--lens-text-primary);
+    font: inherit;
+  }
+  & input::placeholder { color: var(--lens-text-faint); }
+  & kbd { flex: none; color: var(--lens-text-faint); font: inherit; font-size: 0.78125rem; }
+}
+
+.pane-list-scroll {
+  flex: 1;
+  min-height: 0;
+  padding-block: 0 0.875rem;
+  overflow: auto;
+  scrollbar-width: none;
+}
+
+/* A row takes the whole width; only its content moves in with the depth. */
+.list-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 2.375rem;
+  margin-inline: calc(var(--pane-m) - 0.625rem);
+  border-radius: var(--lens-radius-lg);
+
+  &:hover, &:has(:focus-visible) { background: var(--pane-pick); }
+  &[data-current="raised"] { background: var(--lens-plate-top-light, none), var(--lens-surface-current, var(--lens-surface-raised)); box-shadow: var(--pane-raised-edge); }
+}
+.list-row-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+  height: 100%;
+  padding: 0 0.625rem 0 calc(0.625rem + var(--depth, 0) * 1rem);
+  border: 0;
+  border-radius: inherit;
+  outline: 0;
+  background: none;
+  color: var(--lens-text-muted);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+
+  & > svg { flex: none; width: 1rem; height: 1rem; color: var(--lens-text-faint); }
+  & > small, & > em { flex: none; max-width: 40%; overflow: hidden; color: var(--lens-text-faint); font-size: 0.78125rem; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+  &:focus-visible { box-shadow: var(--pane-ring); }
+}
+.list-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row:hover .list-row-main,
+.list-row[data-current] .list-row-main,
+.list-row[data-current] .list-row-main > svg { color: var(--lens-text-primary); }
+
+.list-row--group .list-row-main { color: var(--lens-text-secondary); }
+.list-row--group .list-row-main > svg { width: 0.75rem; height: 0.75rem; margin-inline: 0.125rem; transition: rotate 0.2s; }
+.list-row--group .list-row-main[aria-expanded="true"] > svg { rotate: 90deg; }
+
+/* Close or the row's menu: seen when the row is under the pointer or has the focus. */
+.list-row-end {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 0;
+  height: 1.5rem;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  outline: 0;
+  background: none;
+  color: var(--lens-text-muted);
+  opacity: 0;
+  cursor: pointer;
+
+  & svg { width: 0.8125rem; height: 0.8125rem; }
+  &:hover { background: var(--pane-pick); color: var(--lens-text-primary); }
+  &:focus-visible { box-shadow: var(--pane-ring); }
+}
+.list-row:is(:hover, :has(:focus-visible)) .list-row-end,
+.list-row[data-current] .list-row-end[data-always] {
+  width: 1.5rem;
+  margin-inline-end: 0.375rem;
+  opacity: 1;
+}
+
+.list-pane[data-wide] .list-row { height: 2rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  .list-row--group .list-row-main > svg { transition: none !important; }
+}

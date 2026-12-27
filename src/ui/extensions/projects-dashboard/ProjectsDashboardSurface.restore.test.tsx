@@ -17,7 +17,7 @@ vi.mock("@/ports/usage/UsagePort", () => ({
   useUsage: () => ({ accounts: [], warn: 40, alert: 15, loading: false, error: null }),
 }));
 
-vi.mock("@/lib/buildFeatures", () => ({ egregoreChatEnabled: true }));
+vi.mock("@/lib/buildFeatures", () => ({ egregoreChatEnabled: true, paneSplittingEnabled: true }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => null }));
 
 const {
@@ -249,7 +249,7 @@ const PLAN_ALPHA_CONTENT = makePlanMarkdown(
 const SAVED_PLAN_DOC = makeDoc(
   "proj-lens",
   "plans",
-  "t-605-video-editing-plugin-plan",
+  "video-editing-plugin-plan",
   "T-605 Video editing plugin plan",
   SAVED_PLAN_CONTENT,
 );
@@ -439,7 +439,7 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
   it("restores multiple panes independently across restart (two Control Center panes + standalone document tab)", async () => {
     const dashLens = makeDashboardSurface("dash-lens", "proj-lens", "main");
     const dashNexus = makeDashboardSurface("dash-nexus", "proj-nexus", "right");
-    const docTab = makeDocSurface("doc-t605", "proj-lens", "plans", SAVED_PLAN_DOC.slug);
+    const docTab = makeDocSurface("doc-plan-tab", "proj-lens", "plans", SAVED_PLAN_DOC.slug);
 
     const storeBefore = createSurfaceStateStore();
     storeBefore.getState().reconcile(layoutWith(dashLens, dashNexus, docTab), () => null);
@@ -480,7 +480,7 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
     expect(within(pane2).getByText(/Alpha specific decision points/)).toBeTruthy();
 
     // Pane 3 (standalone doc-tab): Sectioned mode at Section 3.
-    const pane3 = screen.getByRole("region", { name: "doc-t605" });
+    const pane3 = screen.getByRole("region", { name: "doc-plan-tab" });
     const toc3 = await within(pane3).findByRole("navigation", { name: "Table of Contents" });
     fireEvent.click(within(toc3).getByTitle("3. Architecture"));
     expect(await within(pane3).findByText(/Architecture details for section three/)).toBeTruthy();
@@ -517,7 +517,7 @@ describe("Restore open Nerve Center document and section after Lens restart", ()
         .getAttribute("aria-current"),
     ).toBe("location");
 
-    const restored3 = screen.getByRole("region", { name: "doc-t605" });
+    const restored3 = screen.getByRole("region", { name: "doc-plan-tab" });
     expect(await within(restored3).findByText(/Architecture details for section three/)).toBeTruthy();
     expect(within(restored3).queryByText(/Decisions awaiting Host on video timeline architecture/)).toBeNull();
   });

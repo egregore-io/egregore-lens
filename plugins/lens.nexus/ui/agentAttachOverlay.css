@@ -1,0 +1,1061 @@
+/* Obsidian Deco Attach Skills, Tools, and Projects pages — tokens only, compositor-only motion. */
+
+.nx-att {
+  --att-tone: var(--lens-accent);
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr) minmax(330px, 410px);
+  grid-template-rows: auto minmax(0, 1fr);
+  border-radius: var(--lens-attach-frame-corner);
+  overflow: hidden;
+  background: linear-gradient(
+    150deg,
+    color-mix(in srgb, var(--att-tone) 7%, var(--lens-attach-ground)),
+    var(--lens-attach-ground) 32%
+  );
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-line);
+  color: var(--lens-attach-text);
+  font-family: var(--lens-font-ui);
+  animation: nx-att-enter var(--lens-duration-standard) var(--lens-easing-emphasized) both;
+}
+
+.nx-att.is-projects {
+  grid-template-columns: 300px minmax(0, 1fr);
+}
+
+@keyframes nx-att-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ── Header + proportional tick bar ────────────────────────────────────── */
+
+.nx-att-head-wrap {
+  grid-column: 1 / -1;
+  border-bottom: var(--lens-border-width) solid var(--lens-attach-line);
+}
+
+.nx-att-head {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  padding: 0.875rem max(1.25rem, calc(var(--lens-corner-room, 0px) + 0.5rem)) 0.75rem 0.75rem;
+}
+
+.nx-att-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lens-radius-pill);
+  background: transparent;
+  color: var(--lens-attach-muted);
+  cursor: pointer;
+  transition:
+    background var(--lens-duration-fast) var(--lens-easing-standard),
+    color var(--lens-duration-fast) var(--lens-easing-standard),
+    transform var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-back:hover {
+  background: var(--lens-attach-hover);
+  color: var(--lens-attach-title);
+}
+
+.nx-att-back:active {
+  transform: scale(0.95);
+}
+
+.nx-att-back:focus-visible {
+  outline: 2px solid var(--lens-attach-title);
+  outline-offset: 2px;
+}
+
+.nx-att-face {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--lens-radius-xl);
+  overflow: hidden;
+  display: block;
+}
+
+.nx-att-face svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.nx-att-title {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0.8125rem;
+  font-family: var(--lens-font-display);
+  font-weight: 560;
+  font-size: var(--lens-text-xl);
+  letter-spacing: -0.035em;
+  color: var(--lens-attach-title);
+  white-space: nowrap;
+}
+
+.nx-att-title small {
+  font-family: var(--lens-font-ui);
+  font-weight: 420;
+  font-size: var(--lens-text-sm);
+  letter-spacing: 0;
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-title small b {
+  font-weight: 560;
+  color: var(--lens-attach-title);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-att-find {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 250px;
+  min-height: 2.25rem;
+  padding: 0 0.75rem;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-attach-well);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-line);
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-find:focus-within {
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-edge);
+}
+
+.nx-att-find input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--lens-attach-title);
+  font: inherit;
+  font-size: var(--lens-text-xs);
+}
+
+.nx-att-find input::placeholder {
+  color: var(--lens-attach-faint);
+}
+
+.nx-att-seg {
+  display: inline-flex;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-attach-well);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-line);
+}
+
+.nx-att-seg button {
+  padding: 0.25rem 0.6875rem;
+  border: 0;
+  border-radius: var(--lens-radius-pill);
+  background: transparent;
+  color: var(--lens-attach-muted);
+  font: inherit;
+  font-size: var(--lens-text-micro);
+  cursor: pointer;
+  transition:
+    background var(--lens-duration-fast) var(--lens-easing-standard),
+    color var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-seg button[aria-pressed="true"] {
+  background: var(--lens-attach-chosen);
+  color: var(--lens-attach-title);
+}
+
+/* Proportional tick strip (compositor-only scaleY, left-aligned ~5px ticks) */
+
+.nx-att-ticks {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 0.5625rem;
+  padding: 0 1.25rem 0.8125rem;
+  overflow: hidden;
+}
+
+.nx-att-tick-group {
+  display: flex;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  align-items: flex-end;
+  cursor: pointer;
+}
+
+.nx-att-tick {
+  flex: 1 1 5px;
+  width: 5px;
+  max-width: 5px;
+  min-width: 1px;
+  height: 18px;
+  border-radius: var(--lens-radius-xs);
+  background: var(--lens-attach-tick-off);
+  transform-origin: bottom;
+  transform: scaleY(0.39);
+  transition:
+    transform var(--lens-duration-standard) var(--lens-easing-emphasized),
+    background var(--lens-duration-standard) var(--lens-easing-standard);
+}
+
+.nx-att-tick.is-on {
+  background: var(--att-tone);
+  transform: scaleY(1);
+}
+
+.nx-att-tick-group:hover .nx-att-tick:not(.is-on) {
+  background: color-mix(in srgb, var(--lens-attach-title) 42%, transparent);
+}
+
+/* ── Three columns: groups, items, detail ──────────────────────────────── */
+
+.nx-att-left,
+.nx-att-mid,
+.nx-att-detail {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.nx-att-left {
+  padding: 0.75rem 0.625rem 1.25rem;
+  border-right: var(--lens-border-width) solid var(--lens-attach-line);
+}
+
+.nx-att-group-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 48px;
+  padding: 0.375rem 0.75rem;
+  border: 0;
+  border-radius: var(--lens-attach-row-corner);
+  background: transparent;
+  color: var(--lens-attach-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-group-btn:hover {
+  background: var(--lens-attach-hover);
+}
+
+.nx-att-group-btn[aria-current="true"] {
+  background: var(--lens-attach-chosen);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-edge);
+}
+
+.nx-att-group-btn:focus-visible {
+  outline: 2px solid var(--lens-attach-title);
+  outline-offset: -2px;
+}
+
+.nx-att-group-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-attach-raised);
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-group-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.nx-att-group-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+}
+
+.nx-att-group-name {
+  font-size: var(--lens-text-sm);
+  font-weight: 500;
+  color: var(--lens-attach-title);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-att-group-sub {
+  font-size: var(--lens-text-note);
+  color: var(--lens-attach-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-att-group-sub.is-warn {
+  color: var(--lens-attach-warn);
+}
+
+.nx-att-count {
+  font-style: normal;
+  font-size: var(--lens-text-micro);
+  color: var(--lens-attach-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-att-count.is-on {
+  color: var(--lens-attach-text);
+}
+
+.nx-att-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--lens-success);
+}
+
+.nx-att-more-btn {
+  margin: 0.625rem 0.125rem 0;
+}
+
+/* ── Middle list column ────────────────────────────────────────────────── */
+
+.nx-att-mid {
+  padding: 0 0.875rem 1.875rem;
+}
+
+.nx-att-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  padding: 1rem 0.75rem 0.625rem;
+  background: linear-gradient(var(--lens-attach-sticky-ground) 82%, transparent);
+}
+
+.nx-att-group-head-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.nx-att-group-head h3 {
+  margin: 0;
+  font-family: var(--lens-font-display);
+  font-weight: 560;
+  font-size: var(--lens-text-heading);
+  letter-spacing: -0.02em;
+  color: var(--lens-attach-title);
+}
+
+.nx-att-group-head h3 button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.nx-att-group-head h3 button svg {
+  color: var(--lens-attach-faint);
+  transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-group-head h3 button:hover svg {
+  transform: translateX(3px);
+  color: var(--lens-attach-title);
+}
+
+.nx-att-group-head p {
+  margin: 0.125rem 0 0;
+  font-size: var(--lens-text-note);
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-subhead {
+  margin: 0;
+  padding: 0.9375rem 0.75rem 0.3125rem;
+  font-weight: 450;
+  font-size: var(--lens-text-note);
+  color: var(--lens-attach-faint);
+}
+
+.nx-att-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  border-radius: var(--lens-attach-row-corner);
+  padding-right: 0.75rem;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 54px;
+  transition: background var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-item:hover {
+  background: var(--lens-attach-hover);
+}
+
+.nx-att-item.is-cur {
+  background: var(--lens-attach-chosen);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-edge);
+}
+
+.nx-att-item-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 0.5625rem 0 0.5625rem 0.75rem;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+}
+
+.nx-att-item-name {
+  font-size: var(--lens-text-sm);
+  font-weight: 500;
+  color: var(--lens-attach-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-att-item.is-on .nx-att-item-name,
+.nx-att-item:hover .nx-att-item-name,
+.nx-att-item.is-cur .nx-att-item-name {
+  color: var(--lens-attach-title);
+}
+
+.nx-att-item-sub {
+  font-size: var(--lens-text-note);
+  color: var(--lens-attach-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-att-item-sub.is-warn {
+  color: var(--lens-attach-warn);
+}
+
+.nx-att-always {
+  font-size: var(--lens-text-micro);
+  color: var(--lens-attach-faint);
+  white-space: nowrap;
+}
+
+.nx-att-none {
+  padding: 2.125rem 0.875rem;
+  margin: 0;
+  color: var(--lens-attach-muted);
+  font-size: var(--lens-text-sm);
+}
+
+/* ── Right detail column ───────────────────────────────────────────────── */
+
+.nx-att-detail {
+  padding: 1.375rem 1.625rem 2.25rem;
+  border-left: var(--lens-border-width) solid var(--lens-attach-line);
+}
+
+.nx-att-detail-in {
+  animation: nx-att-detail-fade var(--lens-duration-fast) var(--lens-easing-standard) both;
+}
+
+@keyframes nx-att-detail-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.nx-att-detail h2,
+.nx-att-proj h2 {
+  margin: 0;
+  font-family: var(--lens-font-display);
+  font-weight: 560;
+  font-size: var(--lens-text-xl);
+  line-height: 1.15;
+  letter-spacing: -0.034em;
+  color: var(--lens-attach-title);
+  overflow-wrap: anywhere;
+}
+
+.nx-att-detail-sec h3,
+.nx-att-proj-sec h3 {
+  margin: 0;
+  display: flex;
+  gap: 0.625rem;
+  align-items: baseline;
+  padding: 1.375rem 0 0.375rem;
+  font-size: var(--lens-text-note);
+  font-weight: 500;
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-desc {
+  margin: 0;
+  padding: 0.75rem 0 0.875rem;
+  font-size: var(--lens-text-base);
+  line-height: 1.48;
+  color: var(--lens-attach-text);
+}
+
+.nx-att-sub {
+  margin: 0.25rem 0 0;
+  font-size: var(--lens-text-note);
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-wire {
+  margin: 0.25rem 0 0;
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-micro);
+  color: var(--lens-attach-faint);
+  overflow-wrap: anywhere;
+}
+
+.nx-att-big-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.25rem;
+  padding: 0.6875rem 0.9375rem;
+  border-radius: var(--lens-attach-card-corner);
+  background: var(--lens-attach-card-ground);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-line);
+  cursor: pointer;
+  transition: background var(--lens-duration-standard) var(--lens-easing-standard);
+}
+
+.nx-att-big-toggle.is-on {
+  background: color-mix(in srgb, var(--att-tone) 15%, var(--lens-attach-card-ground));
+}
+
+.nx-att-big-toggle.is-dim {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nx-att-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 50px;
+  padding: 0.375rem 0;
+  border: 0;
+  border-bottom: var(--lens-border-width) solid var(--lens-attach-line);
+  background: transparent;
+  color: var(--lens-attach-title);
+  font: inherit;
+  text-align: left;
+}
+
+.nx-att-line:last-child {
+  border-bottom: 0;
+}
+
+button.nx-att-line {
+  cursor: pointer;
+}
+
+button.nx-att-line:hover {
+  background: var(--lens-attach-hover);
+  border-radius: var(--lens-radius-row);
+}
+
+.nx-att-line.is-dim {
+  opacity: 0.45;
+}
+
+.nx-att-line-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+}
+
+.nx-att-line-title {
+  font-size: var(--lens-text-sm);
+  font-weight: 500;
+  color: var(--lens-attach-title);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-att-line-sub {
+  font-size: var(--lens-text-note);
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-reading {
+  padding: 0.75rem 1.125rem;
+  margin-top: 0.375rem;
+  max-height: 320px;
+  overflow: auto;
+  border-radius: var(--lens-attach-card-corner);
+  background: var(--lens-attach-well);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-line);
+  font-size: var(--lens-text-xs);
+  line-height: 1.55;
+  color: var(--lens-attach-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
+.nx-att-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.375rem;
+  text-align: center;
+  color: var(--lens-attach-muted);
+  font-size: var(--lens-text-sm);
+  line-height: 1.6;
+}
+
+.nx-att-rosette {
+  width: 150px;
+  height: 150px;
+  display: block;
+}
+
+/* ── Projects 2-column detail ──────────────────────────────────────────── */
+
+.nx-att-proj {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 1.75rem 1rem;
+}
+
+.nx-att-roles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 0.5rem;
+  padding: 0.375rem 0;
+}
+
+.nx-att-role-card {
+  padding: 0.8125rem 0.9375rem;
+  border: 0;
+  border-radius: var(--lens-attach-card-corner);
+  background: var(--lens-attach-card-ground);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-line);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background var(--lens-duration-fast) var(--lens-easing-standard),
+    transform var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-role-card:hover:not(:disabled) {
+  background: var(--lens-attach-hover);
+}
+
+.nx-att-role-card:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.nx-att-role-card:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nx-att-role-card[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--att-tone) 17%, var(--lens-attach-card-ground));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--att-tone) 62%, transparent);
+}
+
+.nx-att-role-card b {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 540;
+  font-size: var(--lens-text-sm);
+  color: var(--lens-attach-title);
+}
+
+.nx-att-role-card span {
+  display: block;
+  padding-top: 0.1875rem;
+  font-size: var(--lens-text-note);
+  line-height: 1.4;
+  color: var(--lens-attach-muted);
+}
+
+/* ── Buttons, switches, notices, skeletons ─────────────────────────────── */
+
+.nx-att-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 0;
+}
+
+.nx-att-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4375rem;
+  min-height: 2.25rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-attach-raised);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-edge);
+  color: var(--lens-attach-title);
+  font: inherit;
+  font-size: var(--lens-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--lens-duration-fast) var(--lens-easing-standard),
+    transform var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-btn:hover:not(:disabled) {
+  background: var(--lens-attach-chosen);
+}
+
+.nx-att-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.nx-att-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nx-att-btn-quiet {
+  background: transparent;
+  box-shadow: none;
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-btn-quiet:hover:not(:disabled) {
+  background: var(--lens-attach-hover);
+  color: var(--lens-attach-title);
+}
+
+.nx-att-btn-key {
+  background: var(--lens-attach-key-ground);
+  box-shadow: none;
+  color: var(--lens-attach-key-text);
+  font-weight: 560;
+}
+
+.nx-att-btn-danger {
+  color: var(--lens-status-danger);
+}
+
+.nx-att-switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.nx-att-switch[data-busy="true"] {
+  opacity: 0.7;
+}
+
+.nx-att-switch input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.nx-att-switch-track {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-attach-raised);
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-attach-edge);
+  transition: background var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-switch-track::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--lens-attach-muted);
+  transition:
+    transform var(--lens-duration-fast) var(--lens-easing-standard),
+    background var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.nx-att-switch input:checked + .nx-att-switch-track {
+  background: var(--lens-attach-key-ground);
+}
+
+.nx-att-switch input:checked + .nx-att-switch-track::after {
+  transform: translateX(16px);
+  background: var(--lens-attach-key-text);
+}
+
+.nx-att-switch input:focus-visible + .nx-att-switch-track {
+  outline: 2px solid var(--lens-attach-title);
+  outline-offset: 2px;
+}
+
+.nx-att-notice {
+  margin: 0.75rem 0;
+  padding: 0.75rem 0.9375rem;
+  border-radius: var(--lens-attach-card-corner);
+  background: var(--lens-attach-notice-ground);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-attach-title);
+}
+
+.nx-att-notice p {
+  margin: 0;
+  flex: 1;
+}
+
+.nx-att-feedback {
+  margin: 0.5rem 0 0;
+  font-size: var(--lens-text-note);
+  color: var(--lens-attach-muted);
+}
+
+.nx-att-feedback[data-tone="error"] {
+  color: var(--lens-status-danger);
+}
+
+.nx-att-detail-back {
+  display: none;
+  margin: -0.5rem 0 0.625rem -0.625rem;
+}
+
+.nx-att-skel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 1rem 0.75rem;
+}
+
+.nx-att-skel {
+  display: block;
+  border-radius: var(--lens-attach-row-corner);
+  background: var(--lens-attach-raised);
+  animation: nx-att-skel-pulse 1.6s var(--lens-easing-standard) infinite;
+}
+
+.nx-att-skel-row {
+  width: 100%;
+  height: 3rem;
+}
+
+.nx-att-skel-block {
+  width: 100%;
+  height: 10rem;
+  border-radius: var(--lens-attach-card-corner);
+}
+
+@keyframes nx-att-skel-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+.nx-att-probe {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+/* ── Responsive container queries matching approved drawing ────────────── */
+
+@container agent-pane (max-width: 1130px) {
+  .nx-att {
+    grid-template-columns: 200px minmax(0, 1fr) minmax(290px, 340px);
+  }
+
+  .nx-att-group-sub {
+    display: none;
+  }
+
+  .nx-att-group-btn {
+    min-height: 42px;
+  }
+}
+
+@container agent-pane (max-width: 900px) {
+  .nx-att {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+
+  .nx-att.is-projects {
+    grid-template-columns: 200px minmax(0, 1fr);
+  }
+
+  .nx-att-detail {
+    display: none;
+  }
+
+  .nx-att.has-item .nx-att-detail {
+    display: block;
+    grid-column: 2;
+    grid-row: 2;
+    border-left: 0;
+  }
+
+  .nx-att.has-item .nx-att-mid {
+    display: none;
+  }
+
+  .nx-att-detail-back {
+    display: inline-flex;
+  }
+
+  .nx-att-head {
+    flex-wrap: wrap;
+    gap: 0.625rem 0.75rem;
+  }
+
+  .nx-att-find {
+    order: 5;
+    flex: 1;
+    width: auto;
+  }
+
+  .nx-att-seg {
+    order: 6;
+  }
+
+  .nx-att-group-head p {
+    display: none;
+  }
+}
+
+@container agent-pane (max-width: 660px) {
+  .nx-att,
+  .nx-att.is-projects {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+
+  .nx-att-left {
+    display: flex;
+    gap: 0.25rem;
+    overflow: auto hidden;
+    padding: 0.5rem 0.625rem;
+    border-right: 0;
+    border-bottom: var(--lens-border-width) solid var(--lens-attach-line);
+    scrollbar-width: none;
+  }
+
+  .nx-att-group-btn {
+    flex: none;
+    width: auto;
+    min-height: 38px;
+  }
+
+  .nx-att-group-icon,
+  .nx-att-more-btn {
+    display: none;
+  }
+
+  .nx-att-mid,
+  .nx-att.has-item .nx-att-detail {
+    grid-column: 1;
+    grid-row: 3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-att,
+  .nx-att-detail-in,
+  .nx-att-skel {
+    animation: none;
+  }
+
+  .nx-att-back,
+  .nx-att-seg button,
+  .nx-att-tick,
+  .nx-att-group-btn,
+  .nx-att-group-head h3 button svg,
+  .nx-att-item,
+  .nx-att-big-toggle,
+  .nx-att-role-card,
+  .nx-att-btn,
+  .nx-att-switch-track,
+  .nx-att-switch-track::after {
+    transition: none;
+  }
+}

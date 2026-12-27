@@ -484,17 +484,17 @@ export async function signIn(driver, runId) {
   const banner = await driver.rectByText("button", "Sign in");
   if (!banner) throw new Error("sign-in affordance not visible");
   await driver.page.click(banner.x, banner.y);
-  await driver.waitFor(`!!document.querySelector("#nx-wizard-name")`, 5000, "wizard");
-  await driver.click("#nx-wizard-name");
+  await driver.waitFor(`!!document.querySelector('[data-testid="nexus-setup"] input')`, 5000, "wizard");
+  await driver.click('[data-testid="nexus-setup"] input');
   // Clear the bus-prefilled name with REAL keyboard select-all, then type —
   // evaluate never mutates focus/selection (Maintainer, dm m_41e67781).
   await driver.page.selectAll();
   await driver.type(name);
-  await driver.click("#nx-wizard-password");
+  await driver.click('[data-testid="nexus-setup"] input[type=password]');
   await driver.type(password);
   await driver.clickText("button", "Continue");
   await driver.waitFor(
-    `!document.querySelector('[data-testid="nexus-signin"]') && !document.querySelector(".nx-wizard")`,
+    `!document.querySelector('[data-testid="nexus-signin"]') && !document.querySelector('[data-testid="nexus-setup"]')`,
     15000,
     "sign-in completes (banner + wizard retire)",
   );

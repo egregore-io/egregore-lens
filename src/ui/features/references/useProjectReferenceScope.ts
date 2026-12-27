@@ -8,6 +8,7 @@ import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime/LensRuntimeProvider";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import { evictProjectDetailCache, followedProjectDetail, followProjectDetail } from "@/stores/projects/projectReadCache";
 import type { ReferenceScope } from "./references";
 
 const NO_LINKS: readonly ProjectRuntimeLink[] = [];
@@ -36,7 +37,7 @@ function subscribe(runtime: LensRuntimeContract, projectId: string, listener: ()
       let links = NO_LINKS;
       let name: string | null = null;
       try {
-        const detail = await runtime.projects.get(projectId);
+        const detail = await followedProjectDetail(runtime.projects, projectId);
         if (detail?.project?.id === projectId) {
           name = detail.project.name?.trim() || null;
           links = (detail.runtime_links ?? []).filter((link) =>
@@ -50,10 +51,16 @@ function subscribe(runtime: LensRuntimeContract, projectId: string, listener: ()
       current.snapshot = { links, name };
       current.listeners.forEach((notify) => notify());
     };
-    const onChanged = (event: Event) => { if (concerns(event, projectId)) void load(); };
+    const unfollow = followProjectDetail(runtime.projects, projectId);
+    const onChanged = (event: Event) => {
+      if (!concerns(event, projectId)) return;
+      evictProjectDetailCache(runtime.projects, projectId, event);
+      void load();
+    };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
     current.stop = () => {
       ++sequence;
+      unfollow();
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
     };
     void load();

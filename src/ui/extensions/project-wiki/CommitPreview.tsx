@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { DialogFrame } from "@/ui/design/patterns/frames";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
-import { readProjectCommit, type ProjectCommit, type ProjectCommitPreview } from "@/ui/extensions/host";
+import { openWrittenTarget, readProjectCommit, useSeatedSurfaces, type ProjectCommit, type ProjectCommitPreview } from "@/ui/extensions/host";
 
 function Counts({ additions, deletions }: { additions: number | null; deletions: number | null }) {
   if (additions === null || deletions === null) return <small>Binary</small>;
@@ -50,16 +49,44 @@ function Detail({ projectId, row }: { projectId: string; row: ProjectCommit }) {
 export function CommitPreview({ projectId, rows, trigger, onClose }: {
   projectId: string; rows: ProjectCommit[]; trigger: HTMLElement; onClose: () => void;
 }) {
+  const commitSeats = useSeatedSurfaces("commit-window");
+  const seat = commitSeats[0];
   const [selected, select] = useState<ProjectCommit | null>(rows.length === 1 ? rows[0] : null);
-  useEffect(() => bindModalEscapeDismissal(onClose), [onClose]);
-  return createPortal(<DialogFrame overlayClassName="nerve-commit-overlay" panelClassName="nerve-commit-drawer"
+  if (seat && rows.length > 0) {
+    const closeWithFocus = (options?: { restoreFocus?: boolean }) => {
+      onClose();
+      if (options?.restoreFocus !== false && trigger?.isConnected) {
+        queueMicrotask(() => trigger.focus());
+      }
+    };
+    return createPortal(
+      <div
+        className="lens-dialog-frame-overlay lens-refoverlay-layer"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) closeWithFocus();
+        }}
+      >
+        <seat.Render
+          params={{
+            projectId,
+            target: { projectId, repo: rows[0]!.repo, sha: rows[0]!.oid },
+            commits: rows,
+            close: closeWithFocus,
+            open: openWrittenTarget,
+          }}
+        />
+      </div>,
+      document.body,
+    );
+  }
+  return createPortal(<DialogFrame placement="side" overlayClassName="nerve-commit-overlay" panelClassName="nerve-commit-drawer"
     title={selected ? "Commit " + selected.prefix : "Referenced commits"} closeLabel="Close commit preview"
     closeOnOverlayMouseDown onClose={onClose} returnFocusTo={trigger}>
     {selected ? <>
       {rows.length > 1 && <button type="button" onClick={() => select(null)}>All {rows.length} commits</button>}
       <Detail key={selected.oid} projectId={projectId} row={selected} />
-    </> : rows.map(row => <button className="nerve-commit-choice" key={row.oid} type="button" onClick={() => select(row)}>
-      <span>{row.subject}</span><code>{row.prefix}</code>
+    </> : rows.map(row => <button className="lens-dialog-row" key={row.oid} type="button" onClick={() => select(row)}>
+      <span className="u-flex-1">{row.subject}</span><code>{row.prefix}</code>
     </button>)}
   </DialogFrame>, document.body);
 }

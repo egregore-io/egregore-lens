@@ -16,14 +16,19 @@ import type {
   RoleSkillEntry,
 } from "@/stores/roles";
 import { RoleChangedElsewhereError, bootLine, readProjectRoles } from "@/stores/roles";
+import { generateMcpGrantCallId, type BridgeMcpGrantsClient } from "./bridgeMcpGrants";
 import type { SessionSkillsResult } from "./composerCommands";
 import { loopSchedule, type LoopsList } from "./loopsApi";
 import { subscribeMcpHubChanged } from "./mcpGrantsApi";
+import type { NexusAgentAvatarMetadata } from "./model";
 import type { NexusSnapshot } from "./store";
 
 export type RoleDriverUi = {
   store: { getSnapshot(): NexusSnapshot; refresh(): Promise<unknown> };
   ctx: { backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
+  bridgeMcpGrants?: BridgeMcpGrantsClient;
+  isLocalBridgeMcpGrantsReadReady?(expectedGatewayUrl?: string | null): boolean;
+  isLocalBridgeMcpGrantsWriteReady?(expectedGatewayUrl?: string | null): boolean;
   setAgentJobRole(agentRef: string, jobRole: string | null, expectedGatewayUrl?: string): Promise<void>;
   sendAgentDm(input: {
     agentId: string;
@@ -32,6 +37,19 @@ export type RoleDriverUi = {
     idempotencyKey: string;
     gatewayUrl: string;
   }): Promise<unknown>;
+  listLocalSkills?: (harness?: string, cwd?: string | null) => Promise<SessionSkillsResult>;
+  readAgentAccessSummary?: (args: {
+    agentId: string;
+    harness?: string | null;
+    cwd?: string | null;
+    project?: string | null;
+    expectedGatewayUrl?: string | null;
+  }) => Promise<RoleAgentAccessSummaryResult>;
+  setAgentAvatarOverSdk?: (args: {
+    agentRef: string;
+    avatar: NexusAgentAvatarMetadata | null;
+    expectedGatewayUrl?: string | null;
+  }) => Promise<unknown>;
 };
 
 function connectedGateway(snapshot: NexusSnapshot): string | null {
@@ -125,7 +143,10 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       return { status: "unknown", reason: last };
     },
     async listSkills(): Promise<readonly RoleSkillEntry[]> {
-      const result = await ui.ctx.backend.invoke<SessionSkillsResult>("session_skills", { harness: "claude" });
+      const result =
+        typeof ui.listLocalSkills === "function"
+          ? await ui.listLocalSkills("claude")
+          : await ui.ctx.backend.invoke<SessionSkillsResult>("session_skills", { harness: "claude" });
       const seen = new Set<string>();
       const out: RoleSkillEntry[] = [];
       for (const skill of Array.isArray(result?.skills) ? result.skills : []) {
@@ -180,6 +201,9 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       });
     },
     async readAgentAccessSummary(args): Promise<RoleAgentAccessSummaryResult> {
+      if (typeof ui.readAgentAccessSummary === "function") {
+        return ui.readAgentAccessSummary(args);
+      }
       return ui.ctx.backend.invoke<RoleAgentAccessSummaryResult>("agent_access_summary", {
         agentId: args.agentId,
         ...(args.harness ? { harness: args.harness } : {}),
@@ -207,6 +231,9 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       });
     },
     async readMcpGrantsEffective(agentId, opts): Promise<RoleMcpGrantEffectiveResult> {
+      if (ui.bridgeMcpGrants && ui.isLocalBridgeMcpGrantsReadReady?.(opts?.expectedGatewayUrl)) {
+        return (await ui.bridgeMcpGrants.effective(agentId)) as unknown as RoleMcpGrantEffectiveResult;
+      }
       return ui.ctx.backend.invoke<RoleMcpGrantEffectiveResult>("mcp_grants_effective", {
         agent: agentId,
         ...(opts?.expectedGatewayUrl?.trim()
@@ -215,6 +242,14 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       });
     },
     async grantMcpAccess(args): Promise<unknown> {
+      if (ui.bridgeMcpGrants && ui.isLocalBridgeMcpGrantsWriteReady?.(args.expectedGatewayUrl)) {
+        return ui.bridgeMcpGrants.grant(generateMcpGrantCallId("mcp-grant"), {
+          agent: args.agent,
+          target: args.target,
+          note: args.note,
+          expectedRevision: args.expectedRevision,
+        });
+      }
       return ui.ctx.backend.invoke("mcp_grants_grant", {
         agent: args.agent,
         target: args.target,
@@ -226,6 +261,14 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       });
     },
     async revokeMcpAccess(args): Promise<unknown> {
+      if (ui.bridgeMcpGrants && ui.isLocalBridgeMcpGrantsWriteReady?.(args.expectedGatewayUrl)) {
+        return ui.bridgeMcpGrants.revoke(generateMcpGrantCallId("mcp-revoke"), {
+          agent: args.agent,
+          target: args.target,
+          note: args.note,
+          expectedRevision: args.expectedRevision,
+        });
+      }
       return ui.ctx.backend.invoke("mcp_grants_revoke", {
         agent: args.agent,
         target: args.target,
@@ -237,6 +280,13 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       });
     },
     async resetMcpAccess(args): Promise<unknown> {
+      if (ui.bridgeMcpGrants && ui.isLocalBridgeMcpGrantsWriteReady?.(args.expectedGatewayUrl)) {
+        return ui.bridgeMcpGrants.reset(generateMcpGrantCallId("mcp-reset"), {
+          agent: args.agent,
+          target: args.target,
+          expectedRevision: args.expectedRevision,
+        });
+      }
       return ui.ctx.backend.invoke("mcp_grants_reset", {
         agent: args.agent,
         ...(args.target?.trim() ? { target: args.target.trim() } : {}),
@@ -293,6 +343,13 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
     async setAgentAvatar(agent, avatar): Promise<unknown> {
       const found = pinned(ui.store.getSnapshot(), agent);
       if ("refused" in found) throw new Error(found.refused);
+      if (typeof ui.setAgentAvatarOverSdk === "function") {
+        return ui.setAgentAvatarOverSdk({
+          agentRef: agent.agentId,
+          avatar,
+          expectedGatewayUrl: agent.gatewayUrl,
+        });
+      }
       const res = await ui.ctx.backend.invoke("set_agent_avatar", {
         agentRef: agent.agentId,
         avatar,
@@ -321,6 +378,5 @@ export function launchBootLine(projectId: string | null | undefined, jobRoleId?:
  * launch.
  */
 export function launchFirstPrompt(bootLineText: string, operatorPrompt: string | null | undefined): string {
-  const typed = operatorPrompt?.trim();
-  return typed ? `${bootLineText}\n\n${typed}` : bootLineText;
+  return [bootLineText.trim(), operatorPrompt?.trim()].filter(Boolean).join("\n\n");
 }

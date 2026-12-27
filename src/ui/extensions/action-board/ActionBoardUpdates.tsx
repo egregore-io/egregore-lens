@@ -1,3 +1,4 @@
+import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import "./ActionBoardUpdates.css";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -19,9 +20,10 @@ import {
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { CommentThreads, FileChip, MarkdownPathLink, PersonChip, PeekFor, ReferenceText, type CommentThreadsProps } from "@/ui/extensions/host";
-import type { ActionItemManualUpdateKind, ActionItemUpdate } from "@/runtime/types/projects";
+import type { ActionItemUpdate } from "@/runtime/types/projects";
 import { backendRefusalText, useActionItemUpdates } from "./actionBoardStore";
 import { MANUAL_UPDATE_KINDS, updateKindSpec } from "./ActionBoardLatestUpdateMark";
+import { useUpdateText } from "./useActionBoardDraft";
 import { usePhoneBoard } from "./usePhoneBoard";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { formatActorDisplay, formatUpdateSummary, isLegacyCliDuplicateNote, type ActionItem } from "./actionBoardModel";
@@ -57,7 +59,7 @@ export function formatExactTimestamp(ms: number): string {
   }
 }
 
-function parseFindingsInput(raw: string): string[] {
+export function parseFindingsInput(raw: string): string[] {
   return raw
     .split(/[;,\n]+/)
     .map((part) => part.trim())
@@ -142,7 +144,7 @@ function UpdateEntryRow({
       ) : (
         <PeekFor openOnClick person={{ name: actor.name, role: "Update author", projectId }}>
           <span className="lens-upd-avatar" title={actor.title || actor.name}>
-            <Identicon seed={entry.author} className="lens-upd-avatar-mark" />
+            <Identicon seed={agentFaceSeed(actor.name, entry.author)} className="lens-upd-avatar-mark" />
           </span>
         </PeekFor>
       )}
@@ -157,34 +159,42 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
   const phone = usePhoneBoard();
   const [showAll, setShowAll] = useState(false);
   const [expandedFindings, setExpandedFindings] = useState<Record<string, boolean>>({});
-  const [composing, setComposing] = useState(false);
+  const { text, change, posted } = useUpdateText(item.id);
+  const { kind, body, findings: findingsText } = text;
+  // Text that is waiting is in sight when the ticket opens again.
+  const [composing, setComposing] = useState(() => Boolean(body || findingsText));
+  const focusNext = useRef(false);
   const { updates: rawUpdates, loading, error, addUpdate } = useActionItemUpdates(composeOnly && !composing ? null : item.id);
   const updates = rawUpdates.filter((entry) => !isLegacyCliDuplicateNote(entry));
-  const [kind, setKind] = useState<ActionItemManualUpdateKind>("note");
-  const [body, setBody] = useState("");
-  const [findingsText, setFindingsText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const activeItemIdRef = useRef(item.id);
   const submitGenRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const waiting = useRef(false);
+  waiting.current = Boolean(body || findingsText);
 
   useEffect(() => {
     activeItemIdRef.current = item.id;
     submitGenRef.current += 1;
     setShowAll(false);
     setExpandedFindings({});
-    setComposing(false);
-    setKind("note");
-    setBody("");
-    setFindingsText("");
+    setComposing(waiting.current);
     setSubmitting(false);
     setSubmitError(null);
   }, [item.id]);
 
+  // Text from before a restart comes a moment later, and is in sight like any other that waits.
+  const typedHere = useRef(false);
+  useEffect(() => { typedHere.current = false; }, [item.id]);
   useEffect(() => {
-    if (composing) {
+    if (body && !typedHere.current) setComposing(true);
+  }, [body]);
+
+  useEffect(() => {
+    if (composing && focusNext.current) {
+      focusNext.current = false;
       inputRef.current?.focus({ preventScroll: true });
     }
   }, [composing]);
@@ -204,9 +214,8 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
         ...(findings.length > 0 ? { findings } : {}),
         source: "ui",
       });
+      posted(text);
       if (activeItemIdRef.current !== targetItemId || submitGenRef.current !== gen) return;
-      setBody("");
-      setFindingsText("");
       setComposing(false);
     } catch (err) {
       if (activeItemIdRef.current !== targetItemId || submitGenRef.current !== gen) return;
@@ -250,6 +259,7 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
           title="Write an update"
           onClick={() => {
             setSubmitError(null);
+            focusNext.current = !composing;
             setComposing((open) => !open);
           }}
         >
@@ -289,7 +299,7 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
                     <DropdownMenuItem
                       key={option}
                       className="lens-upd-kpick-item"
-                      onSelect={() => setKind(option)}
+                      onSelect={() => change({ kind: option })}
                     >
                       <span className={cn("lens-upd-mark lens-upd-mark-mini", optSpec.className)}>
                         <OptIcon aria-hidden="true" className="lens-upd-icon" />
@@ -309,7 +319,7 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
               placeholder={phone ? "Add an update…" : "Write a one-line progress update..."}
               value={body}
               disabled={submitting}
-              onChange={(event) => setBody(event.target.value)}
+              onChange={(event) => { typedHere.current = true; change({ body: event.target.value }); }}
               onKeyDown={handleKeyDown}
             />
 
@@ -332,7 +342,7 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
               placeholder="Optional findings (separate with semicolons or commas)"
               value={findingsText}
               disabled={submitting}
-              onChange={(event) => setFindingsText(event.target.value)}
+              onChange={(event) => change({ findings: event.target.value })}
               onKeyDown={handleKeyDown}
             />
           ) : null}
@@ -352,7 +362,7 @@ export function ActionBoardUpdates({ item, composeOnly }: { composeOnly?: boolea
       ) : null}
 
       {!composeOnly && visibleUpdates.length > 0 ? (
-        <ul className="lens-upd-log" aria-label="Ticket updates">
+        <ul className="lens-upd-log" aria-label="Updates">
           {visibleUpdates.map((entry) => (
             <UpdateEntryRow
               key={entry.id}
@@ -444,7 +454,7 @@ function reviewNote(review: RecordedReview | null | undefined) {
  * opened before writing.
  */
 export function ActionBoardDiscussion({ review, ...props }: CommentThreadsProps & { review?: ActionItem["activeReview"] }) {
-  const note = props.label === "Ticket comments" ? reviewNote(review) : null;
+  const note = props.onOwnPage ? reviewNote(review) : null;
   const subjectKey = props.subject.kind === "task" ? props.subject.taskId : props.subject.kind;
   const [emptyReady, setEmptyReady] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -470,7 +480,7 @@ export function ActionBoardDiscussion({ review, ...props }: CommentThreadsProps 
       {emptyReady ? (
         <section className="lens-task-section lens-upd-disc-empty" aria-label="Discussion">
           <div className="lens-upd-disc-one">
-            <span className="lens-task-section-label">{props.label === "Ticket comments" ? "Comments" : "Discussion"}</span>
+            <span className="lens-task-section-label">{props.onOwnPage ? "Comments" : "Discussion"}</span>
             <span className="lens-upd-disc-count" aria-label={note ? "One review note" : "No comments"}>{note ? 1 : 0}</span>
             {!note && <span className="lens-upd-disc-faint">No comments yet.</span>}
           </div>

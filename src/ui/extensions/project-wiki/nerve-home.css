@@ -263,7 +263,7 @@
 
   .lens-nerve-pill[aria-pressed="true"] {
     border-color: var(--lens-border-strong);
-    background: var(--lens-bg-active);
+    background: var(--lens-surface-current, var(--lens-bg-active));
     color: var(--lens-text-primary);
   }
 
@@ -446,47 +446,10 @@
     padding: var(--lens-space-2) var(--lens-space-4);
   }
 
-  /* --- Dialogs (C-039, C-040, C-041) --------------------------------- */
-
-  .lens-nerve-dialog {
-    display: grid;
-    inline-size: min(44rem, 100%);
-    max-block-size: min(46rem, 100%);
-    grid-template-rows: auto minmax(0, 1fr) auto;
-  }
-
-  .lens-nerve-dialog .lens-modal-titlebar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--lens-space-2);
-    padding: var(--lens-space-3) var(--lens-space-4);
-    border-bottom: 1px solid var(--lens-border-subtle);
-  }
-
-  .lens-nerve-dialog-title {
-    display: inline-flex;
-    align-items: baseline;
-    gap: var(--lens-space-2);
-    margin: 0;
-    color: var(--lens-text-primary);
-    font-size: var(--lens-text-sm);
-    font-weight: 500;
-  }
-
-  .lens-nerve-dialog-sub {
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-    font-weight: 400;
-  }
-
   .lens-nerve-dialog-body {
     display: grid;
     align-content: start;
     gap: var(--lens-space-3);
-    min-block-size: 0;
-    overflow: auto;
-    padding: var(--lens-space-4);
   }
 
   .lens-nerve-catalogue-row {
@@ -555,16 +518,6 @@
     margin: var(--lens-space-2) 0 0;
     padding-inline-start: var(--lens-space-5);
     line-height: var(--lens-line-relaxed);
-  }
-
-  .lens-nerve-dialog-foot {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--lens-space-2);
-    padding: var(--lens-space-3) var(--lens-space-4);
-    border-top: 1px solid var(--lens-border-subtle);
   }
 
   .lens-nerve-dialog-reason {

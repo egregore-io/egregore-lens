@@ -1,11 +1,13 @@
 import { useEffect, useRef } from "react";
 import { useChatPort } from "@/stores/session/sessions";
 import { useSessionAgentLanes } from "@/stores/session/agentLanes";
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 import { useLayoutPort } from "@/stores/workbench/layout";
 
 const LIVE_WAKE_WINDOW_MS = 20_000;
 
-/** Opens an agent lane surface when a non-main agent starts running live. */
+/** Opens an agent lane surface when a non-main agent starts running live.
+ * Where it is a tab, it opens behind what is shown. */
 export function useAgentLaneWakeAutoOpen(): void {
   const chat = useChatPort();
   const sessionId = chat.sessionId;
@@ -29,12 +31,14 @@ export function useAgentLaneWakeAutoOpen(): void {
           surface.params?.agentId === lane.agentId,
       );
       if (existing) {
-        layout.focusSurface(existing.id);
+        if (paneSplittingEnabled) layout.focusSurface(existing.id);
       } else {
         layout.openSurface({
           kind: "auxiliary",
           title: lane.agentId,
-          placement: "split",
+          ...(paneSplittingEnabled
+            ? { placement: "split" as const }
+            : { placement: "tab" as const, behind: true, dedupeParams: ["sessionId", "agentId"] }),
           regionAffinity: "right",
           sessionId,
           params: { sessionId, agentId: lane.agentId },

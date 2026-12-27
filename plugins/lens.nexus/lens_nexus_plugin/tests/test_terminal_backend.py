@@ -8,10 +8,16 @@ from types import SimpleNamespace
 
 import pytest
 
+@pytest.fixture(autouse=True)
+def _pin_resolved_nexus_cli(monkeypatch):
+    from lens_nexus_plugin.harnesses import codex as codex_harness
+    monkeypatch.setattr(codex_harness, "resolve_nexus_executable", lambda **_kw: "/opt/nexus/bin/nexus")
+
 from lens.plugin import PluginCommandError
 from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin.backend import NexusBackend
 from lens_nexus_plugin.bridge_models import (
+    NexusStatusResult,
     NexusTerminalAttachArgs,
     NexusTerminalStartArgs,
     NexusTerminalDetachArgs,
@@ -80,7 +86,7 @@ def test_exact_terminal_uses_session_only_even_for_same_name_and_refuses_stale_t
     args = dict(expectedGatewayUrl="http://gw", agentId="a_right", sessionId="s_right")
     _run(backend.terminal_attach(NexusTerminalAttachArgs(**args), _AppHandle()))
     local_read.assert_awaited_once_with("a_right")
-    assert spawn.await_args.args[0] == ["nexus", "pty-attach", "s_right"]
+    assert spawn.await_args.args[0] == ["/opt/nexus/bin/nexus", "pty-attach", "s_right"]
 
     for changes in ({"sessionId": "s_wrong"}, {"agentId": "a_wrong"}):
         with pytest.raises(PluginCommandError, match="session"):
@@ -98,6 +104,30 @@ def test_exact_terminal_uses_session_only_even_for_same_name_and_refuses_stale_t
     for key in args:
         with pytest.raises(ValidationError):
             NexusTerminalAttachArgs(name="integrator", **{k: v for k, v in args.items() if k != key})
+
+
+def test_where_no_local_terminal_opens_the_window_is_told_and_a_request_is_refused_plainly(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    def told():
+        return NexusStatusResult(configured=True, connected=True).model_dump().get("localAgentTerminals", True)
+
+    assert told() is True
+    monkeypatch.setattr("lens_nexus_plugin.terminal.terminal.local_agent_terminals_supported", lambda: False)
+    monkeypatch.setattr(backend_module, "local_agent_terminals_supported", lambda: False)
+    assert told() is False
+    backend = NexusBackend(_Host())
+    with pytest.raises(PluginCommandError, match="on this computer yet") as refused:
+        _run(backend.terminal_attach(NexusTerminalAttachArgs(name="integrator"), _AppHandle()))
+    assert refused.value.kind == "unsupported"
+
+    # An agent on a linked computer comes over the Gateway.
+    monkeypatch.setattr(backend, "_gateway_ws_auth", AsyncMock(return_value=("http://gw", {}, [], None, None, None)))
+    opened = AsyncMock(return_value=_FakeAttach())
+    monkeypatch.setattr(backend_module.RemoteTerminalAttach, "open", opened)
+    _run(backend.terminal_attach(NexusTerminalAttachArgs(
+        expectedGatewayUrl="http://gw", agentId="a_far", sessionId="s_far", node="laptop"), _AppHandle()))
+    opened.assert_awaited_once()
 
 
 def test_terminal_attach_no_manifest_raises_loud(monkeypatch, tmp_path):
@@ -206,7 +236,7 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
     result = _run(
         backend.terminal_attach(NexusTerminalAttachArgs(name="codey3"), _AppHandle())
     )
-    assert spawned == [["nexus", "pty-attach", "s_codey3"]]
+    assert spawned == [["/opt/nexus/bin/nexus", "pty-attach", "s_codey3"]]
     assert result.attach_id in backend._terminals
 
 
@@ -239,7 +269,7 @@ def test_terminal_attach_codex_forwards_optional_initial_size(monkeypatch):
             NexusTerminalAttachArgs(name="codey3", cols=118, rows=36), _AppHandle()
         )
     )
-    assert spawn.await_args.args[0] == ["nexus", "pty-attach", "s_codey3"]
+    assert spawn.await_args.args[0] == ["/opt/nexus/bin/nexus", "pty-attach", "s_codey3"]
     assert spawn.await_args.kwargs == {"cols": 118, "rows": 36}
 
 
@@ -512,7 +542,7 @@ def test_terminal_retains_local_source_proof_when_gateway_removes_discovery(monk
     monkeypatch.setattr(backend_module.SubprocessTerminalAttach, "spawn", spawn)
     args = NexusTerminalAttachArgs(expectedGatewayUrl="http://gw", agentId="a_right", sessionId="s_right")
     _run(backend.terminal_attach(args, _AppHandle()))
-    assert spawn.await_args.args[0] == ["nexus", "pty-attach", "s_right"]
+    assert spawn.await_args.args[0] == ["/opt/nexus/bin/nexus", "pty-attach", "s_right"]
     # A different Nexus home cannot inherit proof for an older home.
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "another-home"))
     with pytest.raises(PluginCommandError, match="local Nexus home"):

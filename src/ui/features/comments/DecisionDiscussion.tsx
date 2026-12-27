@@ -15,6 +15,7 @@ import type {
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { CommentThreads } from "./CommentThreads";
+import { WaitingDiscussions } from "./WaitingDiscussions";
 import { CommentAuthorAvatar } from "./CommentThreadParts";
 
 export type DecisionDiscussionProps = {
@@ -86,7 +87,7 @@ function useDecisionSummary(port: CommentsPort | null, decisionId: string): Summ
         if (!active || (subjectKind && subjectKind !== "decision") || (subjectKey && subjectKey !== id)) return;
         if (change && QUIET_CHANGES.has(change)) return;
         void refresh();
-      });
+      }, { kind: "decision", decisionId: id });
     } catch {
       // A disconnected event stream can still have a readable snapshot.
     }
@@ -168,6 +169,7 @@ export function DecisionDiscussion({
         {latest ? <CommentAuthorAvatar author={latest.author} /> : null}
         {embedded && <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />}
       </Button>
+      <WaitingDiscussions decisionId={decisionId} />
       {mounted ? (
         <div id={panelId} className="lens-comments-decision-panel" hidden={!open}>
           {!embedded && <p className="lens-comments-decision-open-cue">Discussing keeps {decisionRef} open.</p>}

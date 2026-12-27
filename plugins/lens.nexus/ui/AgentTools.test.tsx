@@ -212,3 +212,17 @@ it("adds tickets once to saved layouts and respects hiding them per session", ()
   render(tools("one"));
   expect(screen.queryByText("Current tickets")).toBeNull();
 });
+
+it("offers no Shell where Lens cannot start one, not in the list and not among the tools to add", () => {
+  vi.stubGlobal("lensElectron", { localShells: false });
+  try {
+    render(tools("no-shell"));
+    click("Session tools");
+    expect(screen.getByText("Outputs")).toBeTruthy();
+    expect(screen.queryByText("Open Shell")).toBeNull();
+    click("Edit tools");
+    expect(screen.queryByText("Shell")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -35,6 +35,7 @@ import { createNexusChannelPeekSession, type NexusChannelPeekRuntime } from "./n
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
 import { membershipThread, type NexusSnapshot } from "./store";
 import { agentAttentionEndpoint, laneAttentionOf } from "./laneAttention";
+import { readableMessage } from "./messageThread";
 
 type StoreView = {
   getSnapshot(): NexusSnapshot;
@@ -655,7 +656,7 @@ export function createNexusReferenceOwners(deps: {
         const from = row?.from;
         const text = typeof row?.summary === "string" && row.summary.trim() ? row.summary : row?.body;
         if (typeof from !== "string" || !from.trim() || typeof text !== "string" || !text.trim()) return null;
-        messages.push({ from, when: row.when, text: text.trim().slice(0, PEEK_TEXT) });
+        messages.push({ from, when: row.when, text: readableMessage(text.trim()).slice(0, PEEK_TEXT) });
       }
       return { type: "channel", name: thread.name, members: thread.members.length, messages };
     },
@@ -738,7 +739,7 @@ export function createNexusReferenceOwners(deps: {
       const where = thread ? `#${thread}` : `DM with ${row?.target ?? read?.from ?? "someone"}`;
       const alone = row?.from && row.text
         ? [{ from: row.from, when: row.when ?? null, text: row.text, focus: true }]
-        : read?.body ? [{ from: read.from || "someone", when: read.createdAt ?? null, text: read.body.slice(0, PEEK_TEXT), focus: true }] : [];
+        : read?.body ? [{ from: read.from || "someone", when: read.createdAt ?? null, text: readableMessage(read.body).slice(0, PEEK_TEXT), focus: true }] : [];
       if (!thread || !store.threadHistory) return alone.length ? { where, messages: alone } : null;
       let history: readonly { messageId?: string | null; from: string; when: number; summary: string | null; body: string }[] = [];
       try {
@@ -754,7 +755,7 @@ export function createNexusReferenceOwners(deps: {
         messages: history.slice(Math.max(0, at - 3), at + 4).map((item, index, shown) => ({
           from: item.from,
           when: item.when,
-          text: (item.body || item.summary || "").slice(0, PEEK_TEXT),
+          text: readableMessage(item.body || item.summary || "").slice(0, PEEK_TEXT),
           focus: shown[index] === history[at],
         })),
       };
@@ -772,7 +773,7 @@ export function createNexusReferenceOwners(deps: {
           from: read.from || "someone",
           where: read.thread ? `#${read.thread}` : "DM",
           when: read.createdAt ?? null,
-          text: read.body.slice(0, PEEK_TEXT),
+          text: readableMessage(read.body).slice(0, PEEK_TEXT),
         };
       }
       if (!row.from || !row.text) return null;

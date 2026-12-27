@@ -2,7 +2,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
+import { ThemeScope } from "@/ui/design/ThemeScope";
 import { parsePage } from "./pageFormat/parse";
+import { collectionTones, sectionTone } from "./directoryModel";
 import { DirectoryCover } from "./DirectoryCover";
 
 afterEach(cleanup);
@@ -40,5 +42,29 @@ describe("Directory reader cover", () => {
     expect(screen.getByText("Author unlisted").querySelector("svg")).toBeNull();
     expect(container.querySelector(".nd-cover-meta")?.textContent).toBe("Author unlisted");
     expect(container.querySelector(".lens-nerve-art rect")).toBeTruthy();
+  });
+
+  it("binds covers and every section tone to the theme's muted section tokens", () => {
+    for (const section of ["plans", "specs", "briefs", "reports", "documents", "rcas"]) {
+      expect(collectionTones[section]).toBe(`var(--lens-section-${section})`);
+      expect(sectionTone(section)).toBe(`var(--lens-section-${section})`);
+    }
+    expect(sectionTone("decisions")).toBe("var(--lens-section-decisions)");
+
+    const { container } = render(
+      <DirectoryCover doc={doc} section="reports" frontmatter={parsePage("").page.frontmatter} onOpenTicket={vi.fn()} />,
+    );
+    const cover = container.querySelector<HTMLElement>(".nd-cover");
+    expect(cover?.style.getPropertyValue("--hue")).toBe("var(--lens-section-reports)");
+  });
+
+  it("renders the large vector line drawing on page covers in Obsidian Deco", () => {
+    const { container } = render(
+      <ThemeScope value={{ "data-pc-design": "deco" }}>
+        <DirectoryCover doc={doc} section="plans" frontmatter={parsePage("").page.frontmatter} onOpenTicket={vi.fn()} />
+      </ThemeScope>,
+    );
+    expect(container.querySelector(".nd-deco-cover-art")).toBeTruthy();
+    expect(container.querySelector(".lens-nerve-art")).toBeNull();
   });
 });

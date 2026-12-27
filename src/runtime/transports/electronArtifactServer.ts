@@ -62,6 +62,11 @@ export async function unregisterLocalhost(port: number): Promise<void> {
   await window.lensElectron?.unregisterLocalhost?.(port);
 }
 
+/** Tells of every server that is added to the list or leaves it. */
+export function onLocalhostChange(changed: () => void): () => void {
+  return window.lensElectron?.on?.("lens:localhost-changed", changed) ?? (() => undefined);
+}
+
 export async function listLocalhost(): Promise<LocalhostTrackerEntry[]> {
   return window.lensElectron?.listLocalhost?.() ?? [];
 }

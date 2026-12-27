@@ -53,10 +53,35 @@ export type LoopRow = LoopDraft & {
   attention: string | null;
   changed_at: string | null;
   can_manage?: boolean;
+} & Partial<RunningFacts>;
+
+/** Whether a program runs, since when, and whether it watches and tells. */
+export type RunningFacts = {
+  running: boolean | null;
+  since: string | null;
+  /** False for an always-on program that simply runs for its own work. */
+  listens: boolean | null;
 };
 
 export type LoopCandidate = Pick<LoopRow, "id" | "name" | "kind" | "target" | "schedule" | "unit" | "enabled" | "last_run" | "next_run" | "result" | "attention" | "owner_kind" | "owner_id"> & {
   origin: "systemd" | "cron";
+} & Partial<FoundJobFacts & RunningFacts>;
+
+/** One message a job really sent. `arrived` is null when Nexus does not say. */
+export type JobMessage = { at: string; text: string; arrived: boolean | null };
+
+/** What a found job declares about itself and what it sent; missing stays null. */
+export type FoundJobFacts = {
+  description: string | null;
+  source_label: string | null;
+  condition: string | null;
+  script: string | null;
+  /** Whom it tells: its target, nobody, or somebody its program does not name. */
+  tells: "target" | "nobody" | "unknown" | null;
+  pushed_24h: number | null;
+  /** When each of them went out, newest first. */
+  pushed_at?: string[] | null;
+  messages: JobMessage[] | null;
 };
 
 export type LoopEntry = { at: string; result: string; message: string };
@@ -299,7 +324,12 @@ export function loopSchedule(schedule: string | null | undefined): string {
     return step === 1 ? "Every minute" : `Every ${step} minutes`;
   }
   const seconds = /^\*-\*-\* \*:\*:([0-5]\d)$/.exec(value);
-  if (seconds) return seconds[1] === "00" ? "Every minute" : Number(seconds[1]) + "s past each minute";
+  if (seconds) return "Every minute";
+  const everyHours = /^(?:\*-\*-\*\s+)?0{1,2}\/(\d+):([0-5]\d)(?::00)?$/.exec(value);
+  if (everyHours) {
+    const every = formatDurationUnit(Number(everyHours[1]), "hours");
+    return everyHours[2] === "00" ? every : `${every} at :${everyHours[2]}`;
+  }
   if (value === "*-*-* 00,06,12,18:00:00") return "Every 6 hours";
   if (value === "*-*-* 00,12:00:00") return "Every 12 hours";
   const daily = /^\*-\*-\* ((?:[01]\d|2[0-3])(?:,(?:[01]\d|2[0-3]))*):([0-5]\d):00$/.exec(value);
@@ -461,6 +491,9 @@ export function humanMadeBy(madeBy: string | null | undefined): string {
   return value;
 }
 
+/** Words in the name of a service that are written in their own way. */
+const SPELLED: Readonly<Record<string, string>> = { pm: "PM", pr: "PR", erp: "ERP", linkedin: "LinkedIn" };
+
 export function humanJobName(job: Pick<LoopRow | LoopCandidate, "name" | "origin" | "kind" | "target">): string {
   if (job.origin === "cron") {
     const stem = job.name.replace(/\.(?:sh|py|js|mjs)$/i, "");
@@ -478,8 +511,7 @@ export function humanJobName(job: Pick<LoopRow | LoopCandidate, "name" | "origin
   if (words.length > 1 && words[words.length - 1] === target) words.pop();
   if (words.length > 2 && (words[0] === target || words[0] === "nexus" || words[0] === "lens")) words.shift();
   if (words.length > 1 && words[words.length - 1] === job.kind) words.pop();
-  if (words[0] === "pm") words[0] = "PM";
-  const joined = words.join(" ");
+  const joined = words.map(word => SPELLED[word] ?? word).join(" ");
   return joined.charAt(0).toUpperCase() + joined.slice(1);
 }
 

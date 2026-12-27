@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import struct
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from lens_nexus_plugin import daemon_ipc
+from lens_nexus_plugin.backend import NexusBackend
+from lens_nexus_plugin.bridge_models import (
+    NexusEmptyArgs,
+    NexusLocalBridgeModeArgs,
+    NexusMembersArgs,
+)
+
+
+class _DummyStorage:
+    def __init__(self, initial: dict | None = None) -> None:
+        self._data = dict(initial or {})
+
+    def get(self, key: str, default=None):
+        return self._data.get(key, default)
+
+    def set(self, key: str, value) -> None:
+        self._data[key] = value
+
+
+class _DummyHost:
+    def __init__(self, storage: dict | None = None) -> None:
+        self.storage = _DummyStorage(storage)
+        self.lanes = None
+        self.storage_dir = None
+        self.data = None
+
+
+def test_switches_off_never_uses_local_daemon_ipc_for_status_or_members() -> None:
+    backend = NexusBackend(_DummyHost())
+
+    async def _run() -> None:
+        with (
+            patch.object(daemon_ipc, "query_whoami", new_callable=AsyncMock) as mock_whoami,
+            patch.object(daemon_ipc, "query_agents_roster", new_callable=AsyncMock) as mock_roster,
+            patch.object(
+                backend,
+                "_resolve_gateway",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("no gateway"),
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="no gateway"):
+                await backend.status(NexusEmptyArgs(), None)  # type: ignore[arg-type]
+            mock_whoami.assert_not_called()
+            mock_roster.assert_not_called()
+
+    asyncio.run(_run())
+
+
+def test_local_bridge_mode_serves_status_and_members_over_daemon_ipc() -> None:
+    backend = NexusBackend(_DummyHost())
+
+    async def _run() -> None:
+        res_toggle = await backend.set_local_bridge_mode(
+            NexusLocalBridgeModeArgs(enabled=True), None  # type: ignore[arg-type]
+        )
+        assert res_toggle.ok is True
+
+        with (
+            patch.object(
+                daemon_ipc,
+                "query_whoami",
+                new_callable=AsyncMock,
+                return_value={"name": "operator", "project": "default"},
+            ) as mock_whoami,
+            patch.object(
+                daemon_ipc,
+                "query_agents_roster",
+                new_callable=AsyncMock,
+                return_value={
+                    "agents": [
+                        {
+                            "agentId": "agt_worker",
+                            "sessionId": "s_worker",
+                            "name": "worker",
+                            "identity": "worker",
+                            "kind": "agent",
+                            "harness": "claude",
+                            "presence": "online",
+                            "project": "default",
+                            "role": "builder",
+                            "computer": "local",
+                            "turnActive": True,
+                            "backgroundTasks": 1,
+                            "subagents": [
+                                {
+                                    "id": "sub_1",
+                                    "who": "researcher",
+                                    "startedAt": 1700000000000,
+                                    "live": True,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            ) as mock_roster,
+        ):
+            status = await backend.status(NexusEmptyArgs(), None)  # type: ignore[arg-type]
+            assert status.configured is True
+            assert status.connected is True
+            assert status.gateway_url == "bridge://local"
+            assert status.recording_mode == "bridge"
+            assert status.write_authenticated is True
+            assert status.agent_lifecycle_authorized is True
+            assert status.local_operator_name == "operator"
+            assert status.local_operator_project == "default"
+            mock_whoami.assert_awaited_once()
+
+            members = await backend.members(NexusMembersArgs(), None)  # type: ignore[arg-type]
+            assert len(members.members) == 1
+            row = members.members[0]
+            assert row.agent_id == "agt_worker"
+            assert row.session_id == "s_worker"
+            assert row.name == "worker"
+            assert row.agent == "claude"
+            assert row.presence == "online"
+            assert row.turn_active is True
+            assert row.background_tasks == 1
+            assert row.subagents is not None and len(row.subagents) == 1
+            mock_roster.assert_awaited_once()
+
+    asyncio.run(_run())
+
+
+def test_explicit_bridge_authority_selector_reads_roster_even_when_mode_flag_off() -> None:
+    backend = NexusBackend(_DummyHost())
+
+    async def _run() -> None:
+        with patch.object(
+            daemon_ipc,
+            "query_agents_roster",
+            new_callable=AsyncMock,
+            return_value={
+                "agents": [
+                    {
+                        "agentId": "agt_scout",
+                        "sessionId": "s_scout",
+                        "name": "scout",
+                        "harness": "codex",
+                        "presence": "busy",
+                    }
+                ]
+            },
+        ) as mock_roster:
+            members = await backend.members(
+                NexusMembersArgs(expectedGatewayUrl="bridge://local"), None  # type: ignore[arg-type]
+            )
+            assert [m.agent_id for m in members.members] == ["agt_scout"]
+            mock_roster.assert_awaited_once()
+
+    asyncio.run(_run())
+
+
+def test_manual_remote_gateway_override_is_not_hijacked_by_local_bridge_mode() -> None:
+    backend = NexusBackend(
+        _DummyHost({"gatewayChoice": "manual", "gatewayUrl": "https://remote.example:4100"})
+    )
+
+    async def _run() -> None:
+        await backend.set_local_bridge_mode(
+            NexusLocalBridgeModeArgs(enabled=True), None  # type: ignore[arg-type]
+        )
+        with (
+            patch.object(daemon_ipc, "query_whoami", new_callable=AsyncMock) as mock_whoami,
+            patch.object(
+                backend,
+                "_resolve_gateway",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("remote gateway probed"),
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="remote gateway probed"):
+                await backend.status(NexusEmptyArgs(), None)  # type: ignore[arg-type]
+            mock_whoami.assert_not_called()
+
+    asyncio.run(_run())
+
+
+def test_daemon_ipc_query_whoami_and_agents_roster_round_trip(tmp_path: Path) -> None:
+    async def _run() -> None:
+        sock_path = tmp_path / "daemon-ipc.sock"
+        seen_methods: list[str] = []
+
+        async def handle_client(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            try:
+                header = await reader.readexactly(4)
+                (length,) = struct.unpack(">I", header)
+                payload = json.loads((await reader.readexactly(length)).decode("utf-8"))
+                method = payload["call"]["method"]
+                seen_methods.append(method)
+                result = (
+                    {"name": "operator", "project": "default"}
+                    if method == "whoami"
+                    else {"agents": [{"agentId": "agt_1", "name": "worker", "presence": "online"}]}
+                )
+                reply = {
+                    "version": 1,
+                    "requestId": payload["requestId"],
+                    "result": result,
+                    "error": None,
+                }
+                encoded = json.dumps(reply).encode("utf-8")
+                writer.write(struct.pack(">I", len(encoded)) + encoded)
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        server = await asyncio.start_unix_server(handle_client, path=str(sock_path))
+        manifest = tmp_path / "daemon-ipc-endpoint.json"
+        manifest.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "path": str(sock_path),
+                    "token": "ipc-secret-token",
+                    "daemonBootId": "boot-local-1",
+                }
+            ),
+            encoding="utf-8",
+        )
+        try:
+            whoami = await daemon_ipc.query_whoami(nexus_home=tmp_path)
+            roster = await daemon_ipc.query_agents_roster(nexus_home=tmp_path)
+            assert whoami == {"name": "operator", "project": "default"}
+            assert roster == {
+                "agents": [{"agentId": "agt_1", "name": "worker", "presence": "online"}]
+            }
+            assert seen_methods == ["whoami", "agents.roster"]
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(_run())

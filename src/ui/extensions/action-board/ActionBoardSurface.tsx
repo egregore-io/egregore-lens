@@ -1,5 +1,9 @@
 import { ThemeScope, useThemeScopeProps } from "@/ui/design/ThemeScope";
-import { ProjectThemeScope, useProjectTheme } from "../projects-dashboard/ProjectThemeScope";
+import { said, wordOf } from "@/lib/boardWord";
+import { BoardBar } from "./BoardBar";
+import { FlowingBoard } from "./FlowingBoard";
+import { useDecoTicket } from "./useDecoTicket";
+import { ProjectThemeScope, useProjectTheme } from "@/ui/extensions/host";
 import { useActionBoardProjects } from "./actionBoardProjectsSource";
 import { checkMove } from "./manualMove";
 import { FilterChips, useSavedFilters } from "./SavedFilters";
@@ -7,6 +11,7 @@ import {
   BoardGestureRefused,
   boardIntentCurrent,
   captureBoardIntent,
+  columnsState,
   countedActionItems,
   dispatchBoardGesture,
   onBoard,
@@ -20,14 +25,16 @@ import "./action-board-rail.css";
 import "./action-board.css";
 import "./projectBoard.css";
 import "./boardLibrary.css";
+import "./boardDeco.css";
 import { inLibraryStage, libraryCounts, libraryLanes, libraryScopes, type LibraryStage } from "./boardLibraryModel";
 import { usePhoneBoard } from "./usePhoneBoard";
 import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import { usePhonePage } from "@/lib/phoneHistory";
+import { usePhoneLoading } from "@/lib/phoneLoading";
 import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Archive, ArrowDownWideNarrow, Check, ChevronDown, Columns3, CalendarDays, Layers, Lightbulb, List, Plus, Search, Filter, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Input } from "@/ui/design/primitives";
+import { Button, Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
 import type {
   ExtensionHeaderControlsProps,
@@ -36,8 +43,10 @@ import type {
 } from "@/ports";
 import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import { humanErrorMessage } from "@/lib/humanErrors";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   TaskDiscussionSummaries,
+  useRuntimeCommentsPort,
   getMessages,
   isSlotStateAllowed,
   listProjects,
@@ -58,7 +67,6 @@ import {
   taskChildren,
   storyProgress,
   taskPath,
-  parseActionText,
   projectTracks,
   type ActionItem,
   type ActionSource,
@@ -72,7 +80,10 @@ import {
   backendRefusalText,
   commentThreadsBlockingDelete,
   createMemoryBoardScope,
+  boardKeepsDeleted,
   deleteActionBoardItem,
+  deleteActionBoardItemWithUndo,
+  undoUnavailable,
   cachedItemScope,
   globalActionBoardSelection,
   hideActionBoardDetail,
@@ -87,6 +98,8 @@ import {
   isBoardVisitCurrent,
   saveActionBoardItem,
   updateActionBoardItem,
+  useActionBoardItemsForDetail,
+  useCachedActionBoardItems,
   usePersistentActionItems,
   useActionBoardTask,
   useActionBoardTracks,
@@ -99,7 +112,12 @@ import {
 import type { ActionTrack } from "@/runtime/types/projects";
 import { useLensRuntimeOptional } from "@/runtime";
 import { BoardSearchResults } from "./BoardSearchResults";
-import type { PersistedActionItem, TicketUpdateFn } from "@/ui/extensions/host";
+import {
+  useBoardTicketEntity,
+  useWholeTicket,
+  type PersistedActionItem,
+  type TicketUpdateFn,
+} from "@/ui/extensions/host";
 import {
   ActionBoardTrackBar,
   ActionBoardTrackHeader,
@@ -118,6 +136,7 @@ import {
   reconcileDraftEditor,
   settleDraftSave,
   takeOtherDraftValue,
+  unacceptedEditedFields,
 } from "./actionBoardDraft";
 import { useActionBoardDraft } from "./useActionBoardDraft";
 import { ActionDetail, type ActionDeleteState, type ActionDetailPlacement } from "./ActionBoardDetail";
@@ -130,7 +149,8 @@ import {
 import { ActionBoardList, SummaryAndFilters, useListContext, listGrouping, type ListGrouping } from "./ActionBoardList";
 import { readTicketViewPrefs, useTicketViewPrefs, type DefaultGrouping } from "./settings/ticketViewPrefs";
 import { EMPTY_LIST_FILTER, decisionScope, filterListItems, LIST_SORTS, listFilterActive, statusGroups, summaryCounts, type ListFilter, type ListSort } from "./actionBoardListModel";
-import { isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPopup, publishTicketOpenCue, useHasTicketPopupHost, useOpenTicket } from "./actionBoardTicketOpen";
+import { isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPopup, openTicket as openTicketAnywhere, publishTicketOpenCue, readTicketPopup, useHasTicketPopupHost, useOpenTicket } from "./actionBoardTicketOpen";
+import { countComments, offerTicketUndo } from "./ticketUndo";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
 import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
@@ -259,7 +279,8 @@ export function ActionBoardSurface({
 }
 
 function ActionBoard({ historyOwner, active = true, params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId }: ActionBoardInstance) {
-  const [storeItems, setItems] = usePersistentActionItems();
+  const [storeItems, setItems, itemsPending] = usePersistentActionItems();
+  usePhoneLoading(active && itemsPending && storeItems.length === 0);
   // Ideas are on no board view (ruling 3): the board's items are the rest.
   const items = useMemo(() => storeItems.filter(onBoard), [storeItems]);
   // The items as last rendered, for a write that patches one of them.
@@ -276,21 +297,29 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   const [assistantMessages, setAssistantMessages] = useState<RestoredMessage[]>(
     [],
   );
+  const [projectsPending, setProjectsPending] = useState(true);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const updateSurfaceParams = setParams;
   const route = boardRoute(params, lockedProject);
-  const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
+  const { filter, routeProject, routeProjectId, routeTrack, search } = route;
+  // Embedded boards already inherit the dashboard's live preview.
+  const theme = useProjectTheme(!lockedProject && projects.some(p => p.id === routeProjectId)
+    ? routeProjectId : null, "board");
+  const phone = usePhoneBoard();
+  const deco = useDecoTicket(theme) && !phone;
+  // Deco has a list and a kanban; a remembered calendar opens the list.
+  const view = deco && route.view === "calendar" ? "list" : route.view;
   // Immediate pull-only Jira refresh when Operator opens the board (compensates for 60s fallback poll).
   useJiraPullOnBoardOpen(active, lockedProject?.id ?? routeProjectId);
   // Only navigable route fields belong in the in-memory stack, never
   // transient search text, drafts, or one-shot task-opening requests.
-  const phone = usePhoneBoard();
   const design = useThemeScopeProps();
   const stackedLanes = lockedProject && design["data-pc-design"] === "deco"
     && (design["data-pc-layout"] ?? "comfortable") === "comfortable";
   const phoneKanbanList = phone && view === "kanban" && !stackedLanes;
   const viewPrefs = useTicketViewPrefs();
-  const grouping = listGrouping(params.group ?? defaultGrouping(lockedProject, routeProjectId, viewPrefs.groupBy));
+  const grouping = listGrouping(params.group ?? (!deco ? defaultGrouping(lockedProject, routeProjectId, viewPrefs.groupBy)
+    : viewPrefs.groupBy === "auto" ? "status" : viewPrefs.groupBy));
   usePhonePage(`board:${historyOwner}`, phone && active ? JSON.stringify({
     filter, view, group: grouping, track: routeTrack,
     ...(lockedProject ? {} : { project: routeProject, projectId: routeProjectId }),
@@ -298,7 +327,11 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   // A project tab is that project's board (its own columns); "No project" is the loose tickets' board; otherwise the global board.
   const boardScope = routeProjectId ? routeProjectId : filter === "noproject" ? "" : null;
   // Every board the tickets and projects are on: the filters, the counts and the assistant read their columns (C37).
-  useActionColumnScopes(useMemo(() => [...items.map((item) => item.egregoreProjectId || ""), ...projects.map((project) => project.id), ""], [items, projects]));
+  const scopes = useMemo(() => [...new Set([
+    ...items.map((item) => item.egregoreProjectId || ""), ...projects.map((project) => project.id), "",
+  ])], [items, projects]);
+  useActionColumnScopes(scopes);
+  const columnsPending = scopes.some(scope => columnsState(scope) === "pending");
   const tracksApi = useActionBoardTracks(Boolean(routeProjectId));
   const tracksOfProject = useMemo(
     () => (routeProjectId ? projectTracks(tracksApi.tracks, routeProjectId) : []),
@@ -307,7 +340,10 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   const trackTab = resolveTrackTab(routeTrack, tracksOfProject);
   const currentTrack = tracksOfProject.find((track) => track.id === trackTab) ?? null;
   const quickCreate = lockedProject ? (title: string, intent: BoardIntent) =>
-    createBoardTicket(intent, lockedProject.name, { title, status: intent.target, trackId: currentTrack?.id ?? null, labels: ["type:task"] }) : undefined;
+    createBoardTicket(intent, lockedProject.name, {
+      title, status: intent.target, trackId: currentTrack?.id ?? null,
+      labels: ["type:issue"], metadata: { ticketType: "issue" },
+    }) : undefined;
   const quickCreateView = lockedProject && (view === "list" || view === "kanban");
 
   const projectItems = useMemo(
@@ -362,7 +398,8 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
         console.warn("Could not load projects for Action Board", error);
         if (cancelled) return;
         setProjects([]);
-      });
+      })
+      .finally(() => { if (!cancelled) setProjectsPending(false); });
     return () => {
       cancelled = true;
     };
@@ -434,40 +471,18 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   );
 
 
-  // Quick create ("New action", the empty board's create, the capture bar's
-  // manual entry): it carries the intent of the board as DISPLAYED (its
-  // visit and scope), and the ticket is created through the one dispatch and
-  // that visit's create door; the detail opens on what the store accepted. A
-  // refusal leaves no row and is said in the bar (board feature successor).
-  const createAction = useCallback(
-    (intent: BoardIntent, source: ActionSource = "lens", patch: Partial<DraftAction> = {}) => {
-      const now = Date.now();
-      const action = {
-        ...EMPTY_DRAFT,
-        ...patch,
-        ...projectDefaults,
-        id: `action-${now}`,
-        title:
-          patch.title?.trim() || "",
-        source,
-        // No literal "todo": an absent status is the board's own start column (the store applies it).
-        status: patch.status || "",
-        createdAt: now,
-        updatedAt: now,
-        metadata: {},
-      } as PersistedActionItem;
-      setCaptureMode("idle");
-      setAssistantError(null);
-      const pending = dispatchBoardGesture(intent, () => {
-        const visit = gestureVisit(intent);
-        return createActionBoardItem(action, visit.door, visit);
-      }).then((created) => {
-        if (boardIntentCurrent(intent)) openTicket(created.id);
-      });
-      reportBoardGesture(intent, pending, setAssistantError, backendRefusalText);
-    },
-    [openTicket, projectDefaults],
-  );
+  const openNewItem = useOpenTiledExtensionSurface();
+  const createAction = (source: ActionSource = "lens") => {
+    if (!openNewItem) {
+      setAssistantError(said(routeProjectId, "The new ticket form is unavailable."));
+      return;
+    }
+    setCaptureMode("idle");
+    setAssistantError(null);
+    openNewItem("lens.action-board", "action-board-new", {
+      projectId: routeProjectId, project: routeProject, trackId: currentTrack?.id ?? "", source,
+    });
+  };
 
   // A subtask under a story: its story's project and board, starting where
   // the store starts new tickets (no status: the store chooses); the story's
@@ -593,8 +608,6 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
     [],
   );
 
-  // The board as DISPLAYED (this render's visit and scope): quick create carries it.
-  const captureShown = captureBoardIntent(projectDefaults.egregoreProjectId || "", "");
   const trackItems = useMemo(() => {
     if (!lockedProject || trackTab === "all" || trackTab === "overview") return projectItems;
     return projectItems.filter((item) => trackTab === "none" ? !item.trackId : item.trackId === trackTab);
@@ -606,7 +619,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   const sortControl = view === "list" && trackTab !== "overview" ? (
     <label className="lens-board-group-select lens-board-list-sort" title={`Sort by: ${LIST_SORTS[sort]}`}>
       <ArrowDownWideNarrow aria-hidden="true" />
-      <select aria-label="Sort tickets" value={sort} onChange={event => setSort(event.currentTarget.value as ListSort)}>
+      <select aria-label={said(boardScope, "Sort tickets")} value={sort} onChange={event => setSort(event.currentTarget.value as ListSort)}>
         {Object.entries(LIST_SORTS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select>
     </label>
@@ -629,18 +642,20 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   // must also be able to reach completed work.
   const showAll = grouping !== "flat" || view !== "list" || search.trim() || openItemId || params.taskRef;
   const stage: LibraryStage = stageChoice?.scope === stageScope ? stageChoice.stage
-    : filter === "done" ? "done" : showAll ? "all" : "open";
+    : filter === "done" ? "done" : (deco ? view === "kanban" : showAll) ? "all" : "open";
 
   useTicketOpenCue();
-  // Embedded boards already inherit the dashboard's live preview.
-  const theme = useProjectTheme(!lockedProject && projects.some(p => p.id === routeProjectId)
-    ? routeProjectId : null, "board");
+  const chooseStage = (next: LibraryStage) => setStageChoice({ scope: stageScope, stage: next });
+  const word = wordOf(boardScope);
   const board = (
     <div
       {...(theme && { ...theme, "data-lens-theme-scope": "" })}
+      data-lens-opening-pending={
+        itemsPending || projectsPending || columnsPending || tracksApi.initialPending ? "" : undefined
+      }
       className={cn(
-        "lens-board-surface ab-library",
-        !lockedProject && "ab-standalone",
+        "lens-board-surface", deco ? "board-deco lens-set" : "ab-library",
+        !lockedProject && !deco && "ab-standalone",
         "u-row u-min-h-0",
       )}
       style={lockedProject ? undefined : { height: "100%" }}
@@ -649,16 +664,22 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
             <TaskDiscussionSummaries tasks={summaryTasks}>
-            <div className={cn("lens-board-scroll", !lockedProject && "u-min-h-0 u-flex-1 u-scroll-y")}>
-            <BoardToolbar phone={phone} key={stageScope} project={lockedProject} projects={projects} params={params} writeParams={setParams}
+            <div className={cn("lens-board-scroll", !lockedProject && !deco && "u-min-h-0 u-flex-1 u-scroll-y")}>
+            {deco ? <DecoBoardBar key={stageScope} project={lockedProject} projects={projects} params={params} writeParams={setParams} view={view}
+              items={lockedProject ? trackItems : filteredItems} matching={filteredItems} whole={listItems} grouping={grouping}
+              stage={stage} chooseStage={chooseStage} sort={sort} setSort={setSort} filter={listFilter} setFilter={setListFilter}
+              ideaCount={ideasOf(storeItems, ideaScope).length} onNew={() => createAction()} onAssist={() => setCaptureMode("aided")} />
+            : <BoardToolbar phone={phone} key={stageScope} project={lockedProject} projects={projects} params={params} writeParams={setParams}
               items={lockedProject ? trackItems : filteredItems} matching={filteredItems} whole={listItems}
-              grouping={grouping} stage={stage} chooseStage={next => setStageChoice({ scope: stageScope, stage: next })}
+              grouping={grouping} stage={stage} chooseStage={chooseStage}
               sortControl={sortControl} filter={listFilter} setFilter={setListFilter}
               ideaCount={ideasOf(storeItems, ideaScope).length} trackId={currentTrack?.id ?? ""}
-              quickCreate={quickCreate} onNewAction={() => setCaptureMode("chooser")} />
-            {(view === "list" || view === "kanban") && listFilterActive(listFilter) &&
+              quickCreate={quickCreate} onNewAction={() => setCaptureMode("chooser")} />}
+            {phone && storeItems.some(item => item.lean) &&
+              <p className="lens-board-phone-lean">Texts and linked files load when you open a ticket.</p>}
+            {!deco && (view === "list" || view === "kanban") && listFilterActive(listFilter) &&
               <FilterChips filter={listFilter} change={setListFilter} />}
-            {routeProjectId ? (
+            {routeProjectId && (!deco || tracksOfProject.length > 0) ? (
               <ActionBoardTrackBar
                 allTasksFirst={Boolean(lockedProject)}
                 key={routeProjectId}
@@ -700,7 +721,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                   }}
                 />
               ) : null}
-              <div className={cn(view === "kanban" && "ab-library-board",
+              <div className={deco ? "board-deco-page" : cn(view === "kanban" && "ab-library-board",
                 (view === "list" || phoneKanbanList) && "ab-library-list")}>
               <ProjectBoardFilters scope={boardScope} items={filteredItems} filter={listFilter} stage={stage}>
               {(visible, filtering) => <>
@@ -717,7 +738,43 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                     scope={ideaScope}
                     projectName={lockedProject?.name ?? routeProject}
                   />
-                ) : results && !phoneList ? results(visible) : quickCreateView && !phoneKanbanList ? (
+                ) : results && !phoneList ? results(visible) : deco && view === "list" ? (
+                  <ActionBoardList
+                    falling
+                    key={trackTab}
+                    emptyText={search.trim() || filtering ? `No ${word}s match these filters.`
+                      : currentTrack ? `No ${word}s in this track yet.`
+                      : routeProjectId && trackTab === "none" ? `Every ${word} in this project has a track.` : `No ${word}s yet.`}
+                    projectLabel={id => projectNames.get(id) ?? ""}
+                    trackLabel={id => tracksOfProject.find(t => t.id === id)?.name ?? ""}
+                    onQuickCreate={quickCreate}
+                    hideSummary
+                    hideEmptyGroups={Boolean(search.trim()) || filtering}
+                    items={visible}
+                    allItems={listItems}
+                    sort={sort}
+                    scope={boardScope}
+                    grouping={grouping}
+                    rowCap={search.trim() || filtering || stage !== "open" ? undefined : 5}
+                    openId={selectedId}
+                    onOpen={openTicket}
+                    onMove={moveAction}
+                    onCreateSubtask={createSubtask}
+                  />
+                ) : deco && view === "kanban" ? (
+                  <FlowingBoard
+                    key={trackTab}
+                    items={visible}
+                    allItems={listItems}
+                    scope={boardScope}
+                    finished={boardScope !== null || stageChoice?.scope === stageScope}
+                    projectNames={projectNames}
+                    selectedId={selectedId}
+                    onOpen={openTicket}
+                    onMove={moveAction}
+                    onQuickCreate={quickCreate}
+                  />
+                ) : quickCreateView && !phoneKanbanList ? (
                     view === "list" ? (
                       <ActionBoardList
                         library
@@ -754,17 +811,18 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                       />
                     )
                 ) : filtering && !visible.length && !phoneList ? (
-                  <p className="lens-abl-empty">No tickets match these filters.</p>
+                  <p className="lens-abl-empty">{said(boardScope, "No tickets match these filters.")}</p>
                 ) : !phoneList && !visible.length &&
                   routeProjectId &&
                   trackTab !== "all" ? (
                   <p className="lens-board-track-note lens-board-track-empty">
-                    {trackTab === "none" ? "Every task in this project has a track." : "No tasks in this track yet."}
+                    {trackTab === "none" ? said(boardScope, "Every ticket in this project has a track.") : said(boardScope, "No tickets in this track yet.")}
                   </p>
                 ) : !phoneList && !visible.length ? (
                   <EmptyActionBoard
-                    onCreate={() => createAction(captureShown)}
-                    onCreateLinear={() => createAction(captureShown, "linear")}
+                    projectId={boardScope}
+                    onCreate={() => createAction()}
+                    onCreateLinear={() => createAction("linear")}
                   />
                 ) : view === "list" || phoneKanbanList ? (
                   // Preserve the global list’s inline subtasks and detail companion.
@@ -813,15 +871,14 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
               </div>
             </div>
             {/* In Ideas the only way in is the jot box (gate 2, fix 5): no New action there. */}
-            {view === "ideas" || view === "archived" ? null : <ActionBoardAssistantBar
+            {view === "ideas" || view === "archived" || (deco && captureMode === "idle") ? null : <ActionBoardAssistantBar
+              projectId={boardScope}
               assistantMessages={assistantMessages}
               assistantSessionId={assistantSessionId}
               error={assistantError}
               mode={captureMode}
               onModeChange={setCaptureMode}
-              onManual={() =>
-                createAction(captureShown, "lens", parseActionText("", filter, projects))
-              }
+              onManual={() => createAction()}
               onRefreshHistory={refreshAssistantHistory}
               onSubmit={createActionsFromAssistant}
               running={assistantRunning}
@@ -926,7 +983,7 @@ export function ActionBoardHeaderControls({
  * External route changes still resync the input without clobbering in-flight
  * typing.
  */
-function useDeferredSearchInput(externalValue: string, onCommit: (next: string) => void) {
+export function useDeferredSearchInput(externalValue: string, onCommit: (next: string) => void) {
   const [value, setValue] = useState(externalValue);
   const externalRef = useRef(externalValue);
   externalRef.current = externalValue;
@@ -997,10 +1054,10 @@ function ActionBoardControls({ params }: { params: Record<string, unknown> }) {
 }
 
 /** The Ideas door: its count; pressed, the board shows Ideas; again, the List. */
-function IdeasDoor({ view, count, onChoose }: { view: ActionView; count: number; onChoose(view: ActionView): void }) {
+function IdeasDoor({ projectId, view, count, onChoose }: { projectId: string; view: ActionView; count: number; onChoose(view: ActionView): void }) {
   return (
     <button type="button" className="lens-board-ideas-door" aria-pressed={view === "ideas"}
-      aria-label={`Ideas: ${count}`} title="Not yet tickets. Never counted anywhere."
+      aria-label={`Ideas: ${count}`} title={said(projectId, "Not yet tickets. Never counted anywhere.")}
       onClick={() => onChoose(view === "ideas" ? "list" : "ideas")}>
       <Lightbulb aria-hidden="true" />
       <span>Ideas</span>
@@ -1010,10 +1067,10 @@ function IdeasDoor({ view, count, onChoose }: { view: ActionView; count: number;
 }
 
 /** Dedicated Archived view toggle (D-112a): hidden from active columns & counts. */
-function ArchivedDoor({ view, onChoose }: { view: ActionView; onChoose(view: ActionView): void }) {
+function ArchivedDoor({ projectId, view, onChoose }: { projectId: string; view: ActionView; onChoose(view: ActionView): void }) {
   return (
     <button type="button" className="lens-board-ideas-door" aria-pressed={view === "archived"}
-      aria-label="Archived tickets" title="Archived duplicate or superseded tickets (history preserved, restorable)."
+      aria-label={said(projectId, "Archived tickets")} title={said(projectId, "Archived duplicate or superseded tickets (history preserved, restorable).")}
       onClick={() => onChoose(view === "archived" ? "list" : "archived")}>
       <Archive aria-hidden="true" />
       <span>Archived</span>
@@ -1021,13 +1078,57 @@ function ArchivedDoor({ view, onChoose }: { view: ActionView; onChoose(view: Act
   );
 }
 
-const GROUPINGS: ReadonlyArray<{ id: ListGrouping; label: string }> = [
+export const GROUPINGS: ReadonlyArray<{ id: ListGrouping; label: string }> = [
   { id: "status", label: "Status" },
   { id: "story", label: "Stories" },
   { id: "assignee", label: "Owner" },
   { id: "priority", label: "Priority" },
   { id: "type", label: "Type" },
 ];
+
+/** Joins the board's own numbers, route and filter to the one line Deco shows over it. */
+function DecoBoardBar({ project, projects, params, writeParams, view, items, matching, whole, filter, setFilter, grouping, stage, chooseStage,
+  sort, setSort, ideaCount, onNew, onAssist }: {
+  project: LockedProject | null;
+  projects: ProjectMeta[];
+  params: Record<string, unknown>;
+  writeParams(next: Record<string, unknown>): void;
+  view: ActionView;
+  items: ActionItem[];
+  matching: ActionItem[];
+  whole: ActionItem[];
+  filter: ListFilter;
+  setFilter(next: ListFilter): void;
+  grouping: ListGrouping;
+  stage: LibraryStage;
+  chooseStage(next: LibraryStage): void;
+  sort: ListSort;
+  setSort(next: ListSort): void;
+  ideaCount: number;
+  onNew(): void;
+  onAssist(): void;
+}) {
+  const route = boardRoute(params, project);
+  const ctx = useListContext(route.routeProjectId || (route.filter === "noproject" ? "" : null));
+  const revision = useActionColumnsRevision();
+  const counts = useMemo(() => summaryCounts(items, ctx, filter), [items, ctx, filter, revision]);
+  const totals = useMemo(() => libraryCounts(filterListItems(matching, filter, ctx), whole), [matching, whole, filter, ctx, revision]);
+  const write = (patch: Record<string, unknown>) =>
+    writeParams({ filter: route.filter, q: route.search, view, group: grouping,
+      ...(!project && { project: route.routeProject, projectId: route.routeProjectId }), ...patch });
+  const offBoard = view === "ideas" || view === "archived";
+  const chooseProject = (id: string) => write({ projectId: id, project: projects.find(p => p.id === id)?.name ?? "", track: "all", filter: "all" });
+  return <BoardBar word={wordOf(route.routeProjectId)} view={view} onView={next => write(route.routeTrack === "overview" ? { view: next, track: "all" } : { view: next })}
+    query={route.search} onQuery={q => write({ q })}
+    filter={offBoard ? null : <SummaryAndFilters projectId={route.routeProjectId} counts={counts} items={items} filter={filter} setFilter={setFilter} variant="button" />}
+    chips={!offBoard && listFilterActive(filter) ? <FilterChips filter={filter} change={setFilter} /> : null}
+    projects={project ? undefined : projects} project={route.routeProjectId} onProject={chooseProject}
+    scopeName={project ? null : route.routeProject || (route.filter === "all" ? null : filterTitle(route.filter))} onClearScope={() => chooseProject("")}
+    stage={stage} onStage={next => { chooseStage(next); if (offBoard) write({ view: "list" }); }} totals={totals}
+    sort={sort} onSort={setSort} grouping={grouping} onGroup={group => write({ group })}
+    ideas={ideaCount} archived={readTicketViewPrefs().showArchived || view === "archived"}
+    onNew={offBoard ? undefined : onNew} onAssist={offBoard ? undefined : onAssist} />;
+}
 
 /** Both boards use the same visual frame. Opening stays with the host of each action. */
 function BoardToolbar({ phone, project, projects, params, writeParams, items, matching, whole, filter, setFilter,
@@ -1098,16 +1199,16 @@ function BoardToolbar({ phone, project, projects, params, writeParams, items, ma
     </div>}
     <div className="ab-cover">
       <div><h2 className="lens-board-project-heading">Action Board</h2>
-        <p>{totals.open} open {totals.open === 1 ? "ticket" : "tickets"} · {project?.name || route.routeProject || (route.filter === "all" ? projects.length + " projects" : filterTitle(route.filter))}</p>
+        <p>{totals.open} open {said(route.routeProjectId, totals.open === 1 ? "ticket" : "tickets")} · {project?.name || route.routeProject || (route.filter === "all" ? projects.length + " projects" : filterTitle(route.filter))}</p>
       </div>
       <div className="ab-actions">
-        <IdeasDoor view={overview ? "list" : route.view} count={ideaCount} onChoose={chooseView} />
+        <IdeasDoor projectId={route.routeProjectId} view={overview ? "list" : route.view} count={ideaCount} onChoose={chooseView} />
         {(readTicketViewPrefs().showArchived || archived) &&
-          <ArchivedDoor view={overview ? "list" : route.view} onChoose={chooseView} />}
-        {!offBoard && <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
+          <ArchivedDoor projectId={route.routeProjectId} view={overview ? "list" : route.view} onChoose={chooseView} />}
+        {!offBoard && <button type="button" className="lens-board-new-btn" title={said(route.routeProjectId, "New ticket")} aria-label={said(route.routeProjectId, "New ticket")}
           disabled={!!project && !openSurface}
           onClick={() => project ? openSurface?.("lens.action-board", "action-board-new", { projectId: project.id, project: project.name, trackId }) : onNewAction()}>
-          <Plus aria-hidden="true" size={16} />New ticket
+          <Plus aria-hidden="true" size={16} />{said(route.routeProjectId, "New ticket")}
         </button>}
       </div>
     </div>
@@ -1134,13 +1235,13 @@ function BoardToolbar({ phone, project, projects, params, writeParams, items, ma
         <ActionBoardViewToggles toggles={PROJECT_BOARD_VIEWS} view={route.view} onChoose={chooseView} />
         <ActionBoardViewToggles compact={!!project} className="ab-calendar" toggles={PROJECT_CALENDAR} view={route.view} onChoose={chooseView} />
       </div>
-      <ToolbarSearch query={route.search} onChange={q => write({ q })} />
+      <ToolbarSearch projectId={route.routeProjectId} query={route.search} onChange={q => write({ q })} />
       <button className="ab-options" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <Filter size={16} aria-hidden="true" />Filters
       </button>
     </div>
     <div className="ab-tray lens-board-project-toolbar" data-expanded={expanded}>
-      <SummaryAndFilters counts={counts} items={items} filter={filter} setFilter={setFilter} variant="toolbar" />
+      <SummaryAndFilters projectId={route.routeProjectId} counts={counts} items={items} filter={filter} setFilter={setFilter} variant="toolbar" />
       {sortControl}
       {route.view === "list" &&
         <div className="lens-board-segment" role="group" aria-label="Group by">
@@ -1156,7 +1257,7 @@ function BoardToolbar({ phone, project, projects, params, writeParams, items, ma
           onClick={() => select(key)}>{libraryScopes[key]} <span>{totals[key]}</span></button>)}
       {((stage !== "open" && stage !== "all" && route.filter !== "done") || route.search || listFilterActive(filter)) &&
         <button type="button" className="ab-reset" aria-label="Reset board filters" onClick={clear}>Clear <X size={13} /></button>}
-      <span aria-live="polite">{ideas ? ideaCount + " ideas" : totals[stage] + (totals[stage] === 1 ? " ticket" : " tickets")}</span>
+      <span aria-live="polite">{ideas ? ideaCount + " ideas" : totals[stage] + said(route.routeProjectId, totals[stage] === 1 ? " ticket" : " tickets")}</span>
     </div>}
   </div>;
 }
@@ -1168,14 +1269,14 @@ function BoardToolbar({ phone, project, projects, params, writeParams, items, ma
  * shows as a marked icon named "Search: <query>"; clicking it reopens the
  * field with the query; Escape empties it.
  */
-function ToolbarSearch({ query, onChange }: { query: string; onChange(next: string): void }) {
+function ToolbarSearch({ projectId, query, onChange }: { projectId: string; query: string; onChange(next: string): void }) {
   const [open, setOpen] = useState(false);
   const [value, handleChange] = useDeferredSearchInput(query, onChange);
-  const label = value ? `Search: ${value}` : "Search tickets";
+  const label = value ? `Search: ${value}` : said(projectId, "Search tickets");
   return (
     <div className="lens-board-search-wrap u-relative" data-open={open || undefined} data-query={value ? "true" : undefined} title={value ? label : undefined}>
       <Search className="lens-board-search-icon" />
-      <Input className="lens-board-search-input" aria-label={label} placeholder="Search tickets…"
+      <Input className="lens-board-search-input" aria-label={label} placeholder={said(projectId, "Search tickets…")}
         value={value} onChange={(event) => handleChange(event.target.value)}
         onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
         onKeyDown={(event) => {
@@ -1242,17 +1343,18 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   const framed = useSurfaceFramePlacement() !== null;
 
   if (!task) {
-    return <p role="status">{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
+    return <p role="status" data-lens-opening-pending={loaded ? undefined : ""}>{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
   }
   const threadId = contract.params.openThreadId;
   return (
-    <div ref={panel} className="lens-board-task-tab u-stack u-min-h-0" data-frame-owns-identity={framed ? "true" : undefined}>
+    <div ref={panel} data-lens-opening-pending={loaded ? undefined : ""} className="lens-board-task-tab u-stack u-min-h-0" data-frame-owns-identity={framed ? "true" : undefined}>
       <TicketFrameControls.Provider value={framed ? { taskId: task.id, popOut, keepOpen } : null}>
         <TaskDiscussionSummaries tasks={[]} initialCommentThread={typeof threadId === "string" ? { taskId: task.id, threadId } : undefined}>
           <ActionBoardItemDetail
             selected={task}
             selectedId={task.id}
             selection={selection}
+            outsideBoard
             initialThreadRef={threadRef}
             threadOpenRequest={typeof contract.params.threadOpenRequest === "string" ? contract.params.threadOpenRequest : undefined}
             onClose={close}
@@ -1293,7 +1395,7 @@ export function railTabTitle(task: Pick<ActionItem, "ref" | "title" | "descripti
 
 /**
  * One ticket, by id, as the rail shows it (the same component), with its own
- * selection and draft: the pop-up's content (revision 4: "both places use the same
+ * selection and the ticket's one draft: the pop-up's content (revision 4: "both places use the same
  * ticket component; headers differ only in controls").
  */
 export function ActionBoardTicketDetail({ taskId, initialTask, initialThreadRef, headerActions, showBack = true, outsideBoard = false, onClose }: {
@@ -1305,13 +1407,24 @@ export function ActionBoardTicketDetail({ taskId, initialTask, initialThreadRef,
   outsideBoard?: boolean;
   onClose(): void;
 }) {
-  const [items] = usePersistentActionItems();
+  const runtime = useLensRuntimeOptional();
+  const entityDoor = runtime?.actionItems ?? null;
+  const items = useCachedActionBoardItems();
   const authoritativeReadVersion = useSyncExternalStore(
     subscribeActionBoardAuthoritativeRead,
     readActionBoardAuthoritativeReadVersion,
     readActionBoardAuthoritativeReadVersion,
   );
-  const cachedTask = items.find((item) => item.id === taskId) ?? null;
+  const { ticket: liveEntity, missing: entityMissing } = useBoardTicketEntity(taskId, entityDoor, {
+    enabled: Boolean(entityDoor && (entityDoor.getBatch || entityDoor.get)),
+    revalidateOnMount: true,
+  });
+  const cachedFromBoard = items.find((item) => item.id === taskId) ?? null;
+  const liveTask = useMemo(
+    () => (liveEntity ? normalizeActionItem(liveEntity) : null),
+    [liveEntity],
+  );
+  const cachedTask = liveTask ?? cachedFromBoard;
   const baselineRef = useRef<{ taskId: string; readVersion: number; observedInCache: boolean }>({
     taskId,
     readVersion: authoritativeReadVersion,
@@ -1327,13 +1440,17 @@ export function ActionBoardTicketDetail({ taskId, initialTask, initialThreadRef,
     baselineRef.current.observedInCache = true;
   }
   useEffect(() => {
-    if (!cachedTask) void refreshActionBoardItems();
-  }, [cachedTask, taskId]);
+    // Only fall back to full board list on legacy runtimes without single-ticket get/getBatch.
+    if (!cachedTask && !entityDoor?.getBatch && !entityDoor?.get) {
+      void refreshActionBoardItems();
+    }
+  }, [cachedTask, entityDoor, taskId]);
   const fallbackTask = useMemo(
     () => (initialTask && initialTask.id === taskId ? normalizeActionItem(initialTask) : null),
     [initialTask, taskId],
   );
   const initialRetired =
+    entityMissing ||
     baselineRef.current.observedInCache ||
     authoritativeReadVersion > baselineRef.current.readVersion;
   const task = cachedTask ?? (initialRetired ? null : fallbackTask);
@@ -1357,6 +1474,8 @@ export function createStorySubtask(story: ActionItem, title: string, intent: Boa
   return dispatchBoardGesture(intent, () => {
     const visit = gestureVisit(intent);
     const now = Date.now();
+    if (story.metadata?.workShape === "general") throw new Error(said(story.egregoreProjectId, "Only tickets can have subtasks."));
+    if (!story.egregoreProjectId) throw new Error("Set the parent task’s project before adding a subtask.");
     const subtask = {
       ...EMPTY_DRAFT,
       id: `action-${now}`,
@@ -1367,7 +1486,7 @@ export function createStorySubtask(story: ActionItem, title: string, intent: Boa
       status: "",
       createdAt: now,
       updatedAt: now,
-      metadata: {},
+      metadata: { ticketType: "issue" },
     } as PersistedActionItem;
     return createActionBoardItem(subtask, visit.door, visit).then(() => undefined);
   }, {
@@ -1380,7 +1499,7 @@ export function createStorySubtask(story: ActionItem, title: string, intent: Boa
  * The selection a card opened inside another card reads: always its own
  * ticket. It is never the board's selection (the outer card stays the open
  * task), so a write is ignored and a clear only folds it (its `onClose`).
- * One per ticket, so its unsaved draft is kept while it is folded.
+ * One per ticket, the same through every render.
  */
 const nestedSelections = new Map<string, ActionBoardSelection>();
 
@@ -1400,10 +1519,7 @@ function nestedSelection(taskId: string): ActionBoardSelection {
 
 const NO_ANCESTORS: ReadonlySet<string> = new Set();
 
-function ActionBoardItemDetail({
-  placement = "companion", selection, selected, selectedId, initialThreadRef, threadOpenRequest, onClose, depth = 0, ancestors = NO_ANCESTORS,
-  headerActions = null, showBack = true, outsideBoard = false,
-}: DetailPanelProps & {
+type ItemDetailProps = DetailPanelProps & {
   headerActions?: ReactNode;
   showBack?: boolean;
   outsideBoard?: boolean;
@@ -1415,9 +1531,26 @@ function ActionBoardItemDetail({
   depth?: number;
   /** The tickets open above this one: never drawn again below it (a stored cycle cannot loop). */
   ancestors?: ReadonlySet<string>;
-}) {
-  // The whole board: this ticket's subtasks and parents are read from it.
-  const [items] = usePersistentActionItems();
+};
+
+/** The ticket as a whole, or that it is still being loaded: a lean ticket is never drawn, nor edited, as an empty one. */
+function ActionBoardItemDetail(props: ItemDetailProps) {
+  const { state, ticket, again } = useWholeTicket(props.selected, normalizeActionItem);
+  if (state === "whole") return <WholeItemDetail {...props} selected={ticket} />;
+  return (
+    <p role="status" className="lens-ticket-popup-status" data-lens-opening-pending={state === "loading" ? "" : undefined}>
+      {state === "loading" ? "Loading this ticket…" : <>This ticket could not be loaded. <Button size="sm" variant="outline" onClick={again}>Try again</Button></>}
+    </p>
+  );
+}
+
+function WholeItemDetail({
+  placement = "companion", selection, selected, selectedId, initialThreadRef, threadOpenRequest, onClose, depth = 0, ancestors = NO_ANCESTORS,
+  headerActions = null, showBack = true, outsideBoard = false,
+}: ItemDetailProps) {
+  // When opened outside the board (e.g. from a chip on the phone), read already-cached
+  // items for parent/subtask context without triggering a 1.8 MB `board.items_list` read.
+  const items = useActionBoardItemsForDetail(!outsideBoard);
   const openTaskTab = useOpenTaskTabOptional();
   const [changingOwner, setChangingOwner] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -1427,14 +1560,16 @@ function ActionBoardItemDetail({
   const editRevision = useRef(0);
   const editing = editingId !== null && editingId === selectedId;
   const fullTicket = placement === "page" || placement === "companion";
-  const { projects } = useActionBoardProjects(editing || (fullTicket && Boolean(selected?.egregoreProjectId)));
-  const { tracks, status: tracksStatus } = useActionBoardTracks(editing || Boolean(selected?.trackId));
+  // The page in halves changes every field where it stands, so it needs what can be chosen.
+  const inHalves = useDecoTicket() && fullTicket;
+  const { projects } = useActionBoardProjects(editing || inHalves || (fullTicket && Boolean(selected?.egregoreProjectId)));
+  const { tracks, status: tracksStatus } = useActionBoardTracks(editing || inHalves || Boolean(selected?.trackId));
   const [saveError, setSaveError] = useState<string | null>(null);
   // A quiet outcome shown on the ticket (Move to Ideas landed).
   const [notice, setNotice] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
-  const { editor, session } = useActionBoardDraft(selection, selected);
+  const { editor, session } = useActionBoardDraft(selected);
   const draft = editor.draft;
   const dirty = isDraftDirty(editor);
   const dirtyRef = useRef(dirty);
@@ -1481,6 +1616,9 @@ function ActionBoardItemDetail({
     const request = session.nextRevision();
     saveRequestRef.current = request;
     const itemId = selected.id;
+    const currentEditor = session.read();
+    const editedFields = new Set<string>(unacceptedEditedFields(currentEditor));
+    if (saved.title !== currentEditor.base.title) editedFields.add("title");
     session.update((current) => beginDraftSave(current, saved, request));
     setSaveError(null);
     const inVisit = () => visitRef.current === visit && selection.read() === itemId;
@@ -1492,8 +1630,16 @@ function ActionBoardItemDetail({
     // now against it (moved to another project since: refused).
     const intent = editOpened.current ?? openedIntentFor(selected);
     dispatchBoardGesture(intent, () => {
-      if (saved.status !== selected.status) throw new Error("Move the ticket separately from editing.");
-      return saveActionBoardItem({ ...selected, ...saved, updatedAt: now }, gestureVisit(intent));
+      if (saved.status !== selected.status) throw new Error(said(selected.egregoreProjectId, "Move the ticket separately from editing."));
+      return saveActionBoardItem(
+        { ...selected, ...saved, updatedAt: now },
+        gestureVisit(intent),
+        {
+          editedFields,
+          expectedUpdatedAt: selected.updatedAt,
+          expectedProjectId: selected.egregoreProjectId || "",
+        },
+      );
     }, { currentScope: () => cachedItemScope(itemId) }).then(
       (result) => {
         session.update((current) => settleDraftSave(current, request, "accepted", normalizeActionItem(result)));
@@ -1583,6 +1729,17 @@ function ActionBoardItemDetail({
     setNotice(`To move ${selected.ref ?? "this subtask"} to Ideas, open it on its own: here it would leave this story and close this card.`);
   };
 
+  const commentsPort = useRuntimeCommentsPort();
+  const offerUndo = useCallback((ref: string | null, deleted: { id: string; deletion: string }, intent: BoardIntent) => {
+    const popup = readTicketPopup()?.taskId === deleted.id;
+    offerTicketUndo({
+      ref, deleted, visit: gestureVisit(intent),
+      reopen: () => {
+        if (openTicketAnywhere(deleted.id, popup ? "popup" : "rail") === "fallback") selection.write(deleted.id);
+      },
+    });
+  }, [selection]);
+
   const finishDelete = useCallback(() => {
     selection.clear();
     closeDetail();
@@ -1604,10 +1761,29 @@ function ActionBoardItemDetail({
     const intent = editOpened.current ?? openedIntentFor(selected);
     const inVisit = () => visitRef.current === visit && selection.read() === taskId && boardIntentCurrent(intent);
     setDeleteState({ phase: "busy", taskId });
-    dispatchBoardGesture(intent, () => deleteActionBoardItem(taskId, {}, gestureVisit(intent)), {
-      currentScope: () => cachedItemScope(taskId),
-    }).then(
-      () => {
+    const currentScope = () => cachedItemScope(taskId);
+    dispatchBoardGesture(intent, async () => {
+      const visit = gestureVisit(intent);
+      if (!visit.door.sharedDiscussionsEnabled) return deleteActionBoardItem(taskId, {}, visit);
+      const keeps = await boardKeepsDeleted(visit);
+      if (keeps) return "ask" as const;
+      // The board did not say. It keeps the ticket if it can, and otherwise refuses before anything is deleted.
+      if (keeps === null) {
+        try {
+          return await deleteActionBoardItemWithUndo(taskId, visit);
+        } catch (error) {
+          if (!undoUnavailable(error)) throw error;
+        }
+      }
+      return deleteActionBoardItem(taskId, {}, visit);
+    }, { currentScope }).then(
+      async (answer) => {
+        if (answer === "ask") {
+          const comments = await countComments(commentsPort, taskId);
+          if (inVisit()) setDeleteState({ phase: "confirm-hide", taskId, intent, alias, comments, busy: false, error: null });
+          return;
+        }
+        if (answer) offerUndo(alias, answer, intent);
         if (inVisit()) finishDelete();
       },
       (error: unknown) => {
@@ -1620,7 +1796,44 @@ function ActionBoardItemDetail({
         );
       },
     );
-  }, [finishDelete, selected, selection]);
+  }, [commentsPort, finishDelete, offerUndo, selected, selection]);
+
+  const deleteHiding = useCallback(() => {
+    if (deleteState.phase !== "confirm-hide" || deleteState.busy) return;
+    const confirmed = deleteState;
+    const { taskId, intent, alias } = confirmed;
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && selection.read() === taskId && boardIntentCurrent(intent);
+    if (!inVisit()) {
+      setDeleteState({ phase: "idle", error: null });
+      return;
+    }
+    setDeleteState({ ...confirmed, busy: true, error: null });
+    dispatchBoardGesture(intent, () => deleteActionBoardItemWithUndo(taskId, gestureVisit(intent)), {
+      currentScope: () => cachedItemScope(taskId),
+    }).then(
+      (deleted) => {
+        offerUndo(alias, deleted, intent);
+        if (inVisit()) finishDelete();
+      },
+      (error: unknown) => {
+        if (!inVisit() || (error instanceof BoardGestureRefused && error.silent)) return;
+        setDeleteState(error instanceof BoardGestureRefused
+          ? { phase: "idle", error: `Not deleted: ${error.message}` }
+          : { ...confirmed, busy: false, error: `Not deleted: ${backendText(error)}` });
+      },
+    );
+  }, [deleteState, finishDelete, offerUndo, selection]);
+
+  // The board switched while the older question is open: it no longer says what happens.
+  useEffect(() => {
+    const changed = (event: Event) => {
+      if ((event as CustomEvent<{ sharedDiscussions?: boolean } | null>).detail?.sharedDiscussions !== true) return;
+      setDeleteState((state) => state.phase === "confirm-threads" && !state.busy ? { phase: "idle", error: null } : state);
+    };
+    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, changed);
+    return () => window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, changed);
+  }, []);
 
   // The confirmation carries the intent of the delete it answers, never the
   // visit or project current at the second click. A stale confirmation (the
@@ -1697,6 +1910,22 @@ function ActionBoardItemDetail({
     });
   };
 
+  // Single fields, changed where they stand: the board's own update, against the ticket as it was drawn.
+  const patchItem = async (patch: Partial<DraftAction>) => {
+    if (!selected) return;
+    const opened = openedIntentFor(selected);
+    const itemId = selected.id;
+    try {
+      const saved = normalizeActionItem(await dispatchBoardGesture(opened, () => updateActionBoardItem(itemId, patch, gestureVisit(opened)), {
+        currentScope: () => cachedItemScope(itemId),
+      }));
+      if (saved) session.update((current) => reconcileDraftEditor(current, saved));
+    } catch (error) {
+      if (!boardIntentCurrent(opened) || (error instanceof BoardGestureRefused && error.silent)) return;
+      throw new Error(backendText(error));
+    }
+  };
+
   const below = useMemo(() => new Set([...ancestors, ...(selectedId ? [selectedId] : [])]), [ancestors, selectedId]);
   const subtasks = useMemo(
     () => (selectedId ? taskChildren(items, selectedId, ancestors) : []),
@@ -1739,9 +1968,10 @@ function ActionBoardItemDetail({
       changingOwner={changingOwner}
       onAssign={assign}
       onLifecycleUpdate={lifecycleUpdate}
+      onPatch={patchItem}
       pathProgress={pathProgress}
       // The board adds subtasks to stories only (one level is stored today).
-      onAddSubtask={selected && !selected.parent_id ? (title, intent) => createStorySubtask(selected, title, intent) : null}
+      onAddSubtask={selected && !selected.parent_id && selected.metadata?.workShape !== "general" ? (title, intent) => createStorySubtask(selected, title, intent) : null}
       editing={editing}
       pendingSave={editor.saves.length > 0}
       changingStatus={changingStatus || movingToIdeas}
@@ -1785,6 +2015,7 @@ function ActionBoardItemDetail({
       onDelete={deleteSelected}
       onCancelDelete={() => setDeleteState({ phase: "idle", error: null })}
       onConfirmDeleteThreads={deleteSelectedWithThreads}
+      onConfirmDelete={deleteHiding}
       onClose={closeDetail}
       onSave={saveSelected}
     />
@@ -1842,7 +2073,8 @@ function ProjectTabBoard({
   // own choice win, even when switching project themes.
   const design = useThemeScopeProps();
   const deco = design["data-pc-design"] === "deco" && (design["data-pc-layout"] ?? "comfortable") === "comfortable";
-  const params = useMemo(() => deco && !saved.view ? { ...saved, view: "kanban" } : saved, [deco, saved]);
+  const phone = usePhoneBoard();
+  const params = useMemo(() => deco && phone && !saved.view ? { ...saved, view: "kanban" } : saved, [deco, phone, saved]);
   const lockedProject = useMemo<LockedProject>(() => ({ id: projectId, name: projectName, icon: projectIcon, color: projectColor }), [projectId, projectName, projectIcon, projectColor]);
   return (
     <div className="lens-board-project-view u-stack u-min-h-0">

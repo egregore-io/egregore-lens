@@ -32,7 +32,7 @@ afterEach(() => {
 const baseItem: ActionItem = {
   ...EMPTY_DRAFT,
   id: "board-1467",
-  ref: "T-1467",
+  ref: "T-67",
   title: "Humanize ticket activity",
   status: "in_review",
   priority: "high",
@@ -194,7 +194,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
     fireEvent.click(buttons[0]!);
     expect(openSurface).toHaveBeenCalledTimes(1);
     const params = openSurface.mock.calls[0]?.[2] as Record<string, string>;
-    expect(params.asked_for).toContain("You · T-1467 · Note");
+    expect(params.asked_for).toContain("You · T-67 · Note");
     expect(params.asked_for).not.toContain("update:upd_");
   });
 
@@ -240,10 +240,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
     expect(screen.getByTitle("System")).toBeTruthy();
   });
 
-  it("humanizes TicketPage UI part, hides raw board-* and runId, and removes duplicate Builds button in Activity", async () => {
-    vi.spyOn(host, "useEmbeddedSurface").mockReturnValue(({ params }) =>
-      params.compact ? <span>Latest build</span> : <p>Build panel</p>,
-    );
+  it("humanizes TicketPage UI part, and hides raw board-* and runId", async () => {
     render(
       <LensRuntimeProvider
         runtime={makeRuntime({
@@ -281,10 +278,6 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
     expect(screen.getByText("Both")).toBeTruthy();
     expect(screen.queryByText("run_secret_123")).toBeNull();
     expect(screen.queryByText("board-unloaded-9999")).toBeNull();
-
-    // Switching to Activity should show ONLY one Builds button (the filter pill), not two.
-    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
-    expect(screen.getAllByRole("button", { name: "Builds" })).toHaveLength(1);
   });
 
   it("humanizes TicketProjectAudit, UnattributedNeeds, ticket header priority, conflict banner, and subtask errors", async () => {

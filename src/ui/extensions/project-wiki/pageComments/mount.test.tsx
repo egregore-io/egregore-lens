@@ -8,12 +8,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
 import type { ProjectDoc } from "@/ui/extensions/host";
 
-const PATH = "/home/operator/project/.internal/docs/brief.md";
+const PATH = "/home/user/project/.internal/docs/brief.md";
 
 const { fakePort } = vi.hoisted(() => {
   // The backend reads the page's header author while no owner was ever set.
   const ownership = {
-    path: "/home/operator/project/.internal/docs/brief.md",
+    path: "/home/user/project/.internal/docs/brief.md",
     storageKind: "record",
     owner: { kind: "agent", id: "Planner", label: "Planner", recipient: null },
     source: "page_author",

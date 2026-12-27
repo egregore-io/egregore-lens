@@ -97,6 +97,7 @@ export function SessionSearchOverlay({
   return (
     <ModalDialog
       overlay={false}
+      layout="own"
       ariaLabel="Search conversations"
       panelClassName="lens-shell-palette lens-session-search"
       panelProps={{ "data-testid": "session-search-overlay" }}

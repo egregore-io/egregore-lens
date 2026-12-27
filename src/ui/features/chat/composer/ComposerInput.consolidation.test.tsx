@@ -9,6 +9,7 @@ import {
 import { ChatContractProvider } from "../chatContractContext";
 import { ChatPanel } from "../ChatPanel";
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
+import { describeDesigns, showWaiting } from "@/testing/composerDesigns";
 import { ComposerInput } from "./ComposerInput";
 import { ChatComposerOwnerProvider } from "./composerRouting";
 
@@ -687,7 +688,7 @@ describe("ComposerInput scoped focus and draft events", () => {
   });
 });
 
-describe("DurableQueueRow keyboard inline edit", () => {
+describeDesigns("DurableQueueRow keyboard inline edit", () => {
   it("focuses the inline input on Edit, saves on Enter, discards on Escape, restores focus, and ignores IME composing keys", async () => {
     const editQueuedMessage = vi.fn().mockResolvedValue(undefined);
     const contract = makeContract({
@@ -711,9 +712,10 @@ describe("DurableQueueRow keyboard inline edit", () => {
 
     render(
       <ChatContractProvider contract={contract}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
+    showWaiting();
 
     const editButton = screen.getByRole("button", { name: "Edit queued message" });
     editButton.focus();

@@ -4,20 +4,22 @@ import { PREVIEW_BUILD } from "@/ui/features/editor/vimSettings";
 import { useState } from "react";
 import { Input } from "@/ui/design/primitives";
 import "./nativePanels.css";
-import { SettingRow, SettingsGroup, ToggleRow } from "./controls";
+import { NumberField } from "@/ui/design/patterns/settingRows";
+import { SettingRow, SettingsGroup, ToggleRow, useRowWords } from "./controls";
 
 export function ExperimentalPage() {
   const { experimental, updateExperimental } = useSettings();
+  const words = useRowWords("external-editor-command");
 
   return (
     <div className="lens-native-panels">
       <SettingsGroup title="External tools">
-        <SettingRow label="External editor command" hint="Leave blank for your system default. Use {path} for the filename.">
+        <SettingRow stacked label="External editor command" hint="Leave blank for your system default. Use {path} for the filename.">
           <Input
             className="lens-settings-input-wide"
             aria-label="External editor command"
             value={experimental.externalEditorCommand}
-            placeholder="xdg-open {path}"
+            placeholder={words ? "Your computer’s choice" : "xdg-open {path}"}
             onChange={(event) => updateExperimental({ externalEditorCommand: event.target.value })}
           />
         </SettingRow>
@@ -49,6 +51,7 @@ export function ExperimentalPage() {
 export function ContextExplorerSettingsPage() {
   const [draft, setDraft] = useState<string | null>(null);
   const { experimental, updateExperimental } = useSettings();
+  const words = useRowWords("preview-character-limit");
 
   return (
     <div className="lens-native-panels">
@@ -62,7 +65,8 @@ export function ContextExplorerSettingsPage() {
           }
         />
         <SettingRow label="Preview character limit" hint="Characters per side · 2,000 to 100,000">
-          <Input
+          {words ? <NumberField label={words.label!} value={experimental.contextExplorerMaxChars} min={2_000} max={100_000} step={1_000}
+            onChange={(limit) => updateExperimental({ contextExplorerMaxChars: Math.trunc(limit) })} /> : <Input
             type="number"
             aria-label="Preview character limit"
             min={2000}
@@ -84,7 +88,7 @@ export function ContextExplorerSettingsPage() {
                 contextExplorerMaxChars: Math.max(2_000, Math.min(100_000, Math.trunc(limit))),
               });
             }}
-          />
+          />}
         </SettingRow>
         <ToggleRow
           label="Show request metadata"
@@ -95,12 +99,12 @@ export function ContextExplorerSettingsPage() {
           }
         />
       </SettingsGroup>
-      <SettingsGroup title="Inspector preview" rowId="inspector-preview" actions={<small>Sample</small>}>
+      <SettingsGroup title="Inspector preview" rowId="inspector-preview" actions={words ? undefined : <small>Sample</small>}>
         <div className="lens-inspector-sample">
-          {experimental.contextExplorerShowMetadata && <small>OpenAI · 10:42 AM · 8 messages · 3 tools</small>}
+          {experimental.contextExplorerShowMetadata && <small>{words ? "Sent at 10:42, 8 messages, 3 tools" : "OpenAI · 10:42 AM · 8 messages · 3 tools"}</small>}
           <div className="lens-inspector-pair">
-            {experimental.contextExplorerEnabled && <InspectorSample context />}
-            <InspectorSample />
+            {experimental.contextExplorerEnabled && <InspectorSample context title={words ? "Yours" : "Context"} />}
+            <InspectorSample title={words ? "What was sent" : "Provider request"} />
           </div>
         </div>
       </SettingsGroup>
@@ -108,10 +112,10 @@ export function ContextExplorerSettingsPage() {
   );
 }
 
-function InspectorSample({ context = false }: { context?: boolean }) {
+function InspectorSample({ context = false, title }: { context?: boolean; title: string }) {
   return (
     <div>
-      <h3>{context ? "Context" : "Provider request"}</h3>
+      <h3>{title}</h3>
       <pre>
         {"{\n  "}<span>"role"</span>: <b>"user"</b>{",\n  "}
         <span>{context ? '"text"' : '"content"'}</span>: <b>"Review the design."</b>{"\n}"}

@@ -193,7 +193,7 @@
   }
 
   .lens-header-notes-button[data-active="true"] {
-    background-color: var(--lens-bg-hover);
+    background-color: var(--lens-surface-current, var(--lens-bg-hover));
     color: var(--lens-text-primary);
   }
 
@@ -617,6 +617,21 @@
     min-width: 0;
     align-items: center;
     pointer-events: auto;
+  }
+
+  /* The toolbar of a pane that has its own row when small takes what its tabs
+     leave, at least half of the row. */
+  .lens-header-side-tab-area > :has(+ .lens-header-rail-seat > [data-seat-toolbar]) {
+    flex: 0 0 auto;
+    max-inline-size: 50%;
+  }
+
+  .lens-header-side-tab-area > :has(+ .lens-header-rail-seat > [data-seat-toolbar]) .lens-button[role="tab"] {
+    flex-shrink: 0;
+  }
+
+  .lens-header-rail-seat:has(> [data-seat-toolbar]) {
+    flex: 1 1 0;
   }
 
   .lens-header-rail-seat > .lens-surface-frame-row {

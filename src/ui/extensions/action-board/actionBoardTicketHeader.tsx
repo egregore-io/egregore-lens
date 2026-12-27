@@ -4,12 +4,15 @@
 // the priority and the actions. The title is not in this line: the ticket
 // shows it once, as its heading (gate 2 fix 7). Pop out is the frame's
 // control; the ticket supplies only what it does.
+import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { createContext, type ReactNode } from "react";
 import { ArrowUpRight, Clock, PanelRight, Pencil, User } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
+import type { ShownHere } from "@/ui/workbench/frame/shownHere";
 import type { SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { PRIORITY_LABEL, actionDisplayTitle, assigneeLabel, type ActionItem } from "./actionBoardModel";
 import { PriorityGlyph, StatusRing } from "./ActionBoardShared";
+import { wordOf } from "@/lib/boardWord";
 
 /** Only the ticket that owns this frame publishes its metadata. Subtask cards keep their own controls. */
 export const TicketFrameControls = createContext<{
@@ -20,6 +23,13 @@ export const TicketFrameControls = createContext<{
   /** The pop-up's "Dock in right rail" (C-119): back to its rail tab, or into the board's. */
   dock?: () => void;
 } | null>(null);
+
+/** What an agent is told that is written to from this ticket. */
+export const shownTicket = (task: ActionItem): ShownHere => ({
+  words: `this ${wordOf(task.egregoreProjectId)}`,
+  text: [task.ref, actionDisplayTitle(task)].filter(Boolean).join(" "),
+  agent: task.assignee.type === "user" ? null : task.assignee.id,
+});
 
 export function ticketHeaderDeclaration({
   task,
@@ -62,7 +72,7 @@ export function ticketHeaderDeclaration({
         menuContent: ownerChoices,
         display: "chip",
         fold: 4,
-        icon: owner ? <Identicon seed={owner} className="lens-ticket-frame-avatar" /> : <User aria-hidden="true" />,
+        icon: owner ? <Identicon seed={agentFaceSeed(owner, task.assignee.id)} className="lens-ticket-frame-avatar" /> : <User aria-hidden="true" />,
       },
       {
         id: "priority",
@@ -74,7 +84,7 @@ export function ticketHeaderDeclaration({
       },
       ...(age ? [{ id: "age", label: age.title, fold: 2, icon: <Clock aria-hidden="true" />,
         content: <span title={age.title}>{age.label}</span> }] : []),
-      { id: "edit", disabled: editDisabled, label: "Edit ticket", kind: "tool", display: "icon", icon: <Pencil aria-hidden="true" />, onSelect: onEdit },
+      { id: "edit", disabled: editDisabled, label: `Edit ${wordOf(task.egregoreProjectId)}`, kind: "tool", display: "icon", icon: <Pencil aria-hidden="true" />, onSelect: onEdit },
       ...(dock
         ? [{
             id: "dock",

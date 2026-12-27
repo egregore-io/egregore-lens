@@ -107,9 +107,11 @@ function rail(options: RailOptions = {}) {
     { get: (target, key: string) => (key in target ? target[key] : noop) },
   );
   const element = (
-    <ProjectsRailSections
-      {...(props as unknown as React.ComponentProps<typeof ProjectsRailSections>)}
-    />
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <ProjectsRailSections
+        {...(props as unknown as React.ComponentProps<typeof ProjectsRailSections>)}
+      />
+    </LensRuntimeProvider>
   );
   return { element, onOpenProjectDashboard };
 }

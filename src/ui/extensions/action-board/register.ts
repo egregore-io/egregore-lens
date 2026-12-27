@@ -1,6 +1,6 @@
 import { createElement, Fragment, lazy, Suspense, type ComponentProps, type ComponentType, type FC } from "react";
 import { ClipboardList, ListTodo } from "lucide-react";
-import type { ExtensionHost, ExtensionMeta, ProjectIntegrationContribution } from "@/ports";
+import type { ExtensionHost, ExtensionMeta, ProjectIntegrationContribution, RailPageFacts, RailPageSource } from "@/ports";
 import { getOverlay, registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import {
   ACTION_BOARD_SETTINGS_PAGE, BOARD_ROWS, BOARD_SECTIONS, JIRA_ROUTING_PAGE, ROUTING_ROWS, ROUTING_SECTION,
@@ -25,6 +25,24 @@ function loadActionBoardStore(): Promise<ActionBoardStoreModule> {
   }
   return actionBoardStorePromise;
 }
+
+const NO_FACTS: RailPageFacts = { count: null, waiting: false };
+let loadedFacts: RailPageSource | null = null;
+/** Counting comes with the board's own code, and only once the rail asks. */
+const boardFacts: RailPageSource = {
+  read: () => loadedFacts?.read() ?? NO_FACTS,
+  subscribe(listener) {
+    let stop: (() => void) | null = null;
+    let over = false;
+    void import("./boardPageFacts").then(({ boardPageFacts }) => {
+      if (over) return;
+      loadedFacts = boardPageFacts;
+      stop = boardPageFacts.subscribe(listener);
+      listener();
+    });
+    return () => { over = true; stop?.(); };
+  },
+};
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function lazyComponent<C extends ComponentType<any>>(
@@ -242,7 +260,7 @@ export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
   id: "lens.action-board",
   name: "Action Board",
   description:
-    "A local persisted board for human, agent, workflow, and Linear-linked action items.",
+    "A local persisted board for human, agent, workflow, and Linear-linked tasks.",
   status: "installed",
   Icon: ClipboardList,
   sources: [
@@ -261,6 +279,7 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     );
   }
   host.registerWorkspaceTicketsView?.(WorkspaceTickets);
+  host.registerRailPageFacts?.("action-board", boardFacts);
   host.dashboardWidgets.register({
     id: "actions",
     title: "Actions",
@@ -281,8 +300,9 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     railBehavior: "available",
     label: "Action Board",
     description:
-      "List, Kanban, Calendar, and Projects views over persisted action items.",
+      "List, Kanban, Calendar, and Projects views over persisted tasks.",
     HeaderControls: ActionBoardHeaderControls,
+    headerInPage: true,
     preferredChrome: "main",
     preferredSlot: "main",
     headerInset: "offset",
@@ -332,7 +352,7 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
   host.surfaces.register({
     id: "action-board-detail",
     label: "Action",
-    description: "Detail editor for the selected action item.",
+    description: "Detail editor for the selected task.",
     listed: false,
     preferredChrome: "inspector",
     preferredSlot: "right",
@@ -352,7 +372,7 @@ function registerActionBoardSettings(host: ExtensionHost): void {
   host.surfaces.register({
     id: "action-board-settings",
     label: "Action Board settings",
-    description: "Ticket views, Jira connections and Board sync.",
+    description: "Task views, Jira connections and Board sync.",
     listed: false,
     preferredChrome: "main",
     preferredSlot: "main",
@@ -373,9 +393,9 @@ function registerActionBoardSettings(host: ExtensionHost): void {
     id: ACTION_BOARD_SETTINGS_PAGE,
     owner: "plugin:lens.action-board",
     title: "Action Board",
-    description: "Manage ticket views and connected services.",
+    description: "Manage task views and connected services.",
     category: "Plugins",
-    keywords: ["Jira", "Tickets", "Board sync"],
+    keywords: ["Jira", "Tasks", "Tickets", "Board sync"],
     route: { pageId: ACTION_BOARD_SETTINGS_PAGE },
     rail: { label: "Action Board", icon: "ClipboardList", group: "Plugins", order: 210 },
     dataBoundary: { kind: "plugin" },
@@ -383,14 +403,14 @@ function registerActionBoardSettings(host: ExtensionHost): void {
     scope: "workspace",
     sectionTabs: true,
     sections: [
-      { key: BOARD_SECTIONS.views, title: "Ticket views" },
+      { key: BOARD_SECTIONS.views, title: "Task views" },
       { key: BOARD_SECTIONS.jira, title: "Jira", keywords: ["Atlassian", "Integrations"] },
       { key: BOARD_SECTIONS.sync, title: "Sync" },
     ],
     rows: [
       { id: BOARD_ROWS.defaultView, section: BOARD_SECTIONS.views, label: "Default view", keywords: ["List", "Board", "Calendar"] },
       { id: BOARD_ROWS.groupBy, section: BOARD_SECTIONS.views, label: "Group by", keywords: ["Status", "Stories", "Owner", "Priority", "Type"] },
-      { id: BOARD_ROWS.showArchived, section: BOARD_SECTIONS.views, label: "Show archived tickets", keywords: ["Archived"] },
+      { id: BOARD_ROWS.showArchived, section: BOARD_SECTIONS.views, label: "Show archived tasks", keywords: ["Archived"] },
       { id: BOARD_ROWS.jiraConnections, section: BOARD_SECTIONS.jira, label: "Jira connections",
         keywords: ["Jira", "Atlassian", "API token", "Reconnect", "Site"] },
       { id: BOARD_ROWS.boardSync, section: BOARD_SECTIONS.sync, label: "Board sync", keywords: ["Sync", "Replica"] },

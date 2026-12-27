@@ -1,6 +1,5 @@
 /* Agent profile (profile design). Lens tokens only; sizes follow the mock-up. */
-.nx-page,
-.nx-ap-dialog {
+.nx-page {
   --nx-ap-dim: color-mix(in srgb, var(--lens-text-muted) 82%, var(--lens-text-primary));
   --nx-ap-line: var(--lens-border-default);
   --nx-ap-tile: var(--lens-bg-tertiary);
@@ -16,13 +15,11 @@
 .nx-ap-notice,
 .nx-ap-pair,
 .nx-ap-bar,
-.nx-ap-issues,
-.nx-ap-dialog {
+.nx-ap-issues {
   color: var(--lens-text-secondary);
 }
 .nx-ap-hero h1,
-.nx-ap-title h2,
-.nx-ap-dialog h2 {
+.nx-ap-title h2 {
   margin: 0;
   color: var(--lens-text-primary);
   font-weight: 645;
@@ -49,7 +46,7 @@
   overflow: hidden;
   padding: clamp(1.375rem, 2.2cqi, 2.25rem);
   border-radius: var(--nx-ap-rad);
-  background: linear-gradient(118deg, var(--lens-surface-raised), var(--nx-ap-panel) 58%);
+  background: var(--lens-cover, linear-gradient(118deg, var(--lens-surface-raised), var(--nx-ap-panel) 58%));
   box-shadow: inset 0 0 0 1px var(--nx-ap-line);
 }
 .nx-ap-hero .nx-wave {
@@ -102,8 +99,7 @@
   color: var(--nx-ap-dim);
 }
 /* Muted harness marks, as in the Agents list chips. */
-.nx-ap-detail .nx-harness-glyph,
-.nx-ap-runtime .nx-harness-glyph {
+.nx-ap-detail .nx-harness-glyph {
   filter: grayscale(1) brightness(1.35);
 }
 .nx-ap-detail em {
@@ -163,8 +159,7 @@
   margin-top: 1.3125rem;
 }
 .nx-page .nx-ap-buttons .lens-button,
-.nx-page .nx-ap-notice .lens-button,
-.nx-ap-dialog-buttons .lens-button {
+.nx-page .nx-ap-notice .lens-button {
   min-height: 2.25rem;
   gap: 0.5rem;
   padding: 0.4375rem 0.875rem;
@@ -175,15 +170,13 @@
    surface, and .nx-page buttons share one text colour, so Message and
    "Use avatar" read the same as Brief and Cancel. Give the primary the
    Lens raised dark-grey fill, as the Roles dialog footer does. */
-.nx-page .nx-ap-buttons .lens-button[data-lens-variant="primary"],
-.nx-ap-dialog-buttons .lens-button[data-lens-variant="primary"] {
+.nx-page .nx-ap-buttons .lens-button[data-lens-variant="primary"] {
   border-color: color-mix(in srgb, var(--lens-text-primary) 18%, transparent);
   background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent);
   color: var(--lens-text-primary);
   font-weight: 520;
 }
-.nx-page .nx-ap-buttons .lens-button[data-lens-variant="primary"]:hover:not(:disabled),
-.nx-ap-dialog-buttons .lens-button[data-lens-variant="primary"]:hover:not(:disabled) {
+.nx-page .nx-ap-buttons .lens-button[data-lens-variant="primary"]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--lens-text-primary) 22%, transparent);
 }
 
@@ -218,7 +211,7 @@
 }
 .nx-ap-tabs button[aria-current="page"] {
   color: var(--lens-text-primary);
-  background: var(--lens-surface-raised);
+  background: var(--lens-surface-current, var(--lens-surface-raised));
 }
 .nx-ap-count {
   display: inline-flex;
@@ -314,28 +307,6 @@
 }
 
 /* Overview */
-.nx-ap-runtime {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-height: 3.875rem;
-  margin-bottom: 0.9375rem;
-}
-.nx-ap-runtime > svg,
-.nx-ap-runtime > span:first-child {
-  flex: none;
-  color: var(--lens-text-secondary);
-}
-.nx-ap-runtext {
-  display: grid;
-  min-width: 0;
-}
-.nx-ap-runtext b {
-  font-size: 1.03em;
-  font-weight: 575;
-}
-.nx-ap-runtext small,
-.nx-ap-open small,
 .nx-ap-meta {
   display: block;
   margin-top: 3px;
@@ -374,41 +345,6 @@
 .nx-ap-acctlink strong {
   color: var(--lens-text-secondary);
   font-weight: 500;
-}
-.nx-ap-session {
-  padding-top: 1.0625rem;
-  border-top: 1px solid var(--nx-ap-line);
-}
-.nx-ap-session .nx-ap-title {
-  margin-bottom: 0.25rem;
-}
-.nx-ap-open {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  width: 100%;
-  padding: 0.4375rem 0;
-  border: 0;
-  border-radius: 0.5625rem;
-  background: none;
-  color: inherit;
-  font: inherit;
-  font-weight: 520;
-  text-align: left;
-  cursor: pointer;
-}
-.nx-ap-open > svg {
-  flex: none;
-  color: var(--nx-ap-dim);
-}
-.nx-ap-open small {
-  font-weight: 400;
-}
-.nx-ap-open:hover {
-  padding-inline: 0.5rem;
-  background: var(--nx-ap-hi);
-  color: var(--lens-text-primary);
 }
 
 /* Skills and tools */
@@ -594,7 +530,7 @@ button.nx-ap-tag {
 }
 button.nx-ap-tag[aria-pressed="true"] {
   color: var(--lens-text-secondary);
-  background: var(--lens-bg-hover);
+  background: var(--lens-surface-current, var(--lens-bg-hover));
 }
 button.nx-ap-tag:hover {
   color: var(--lens-text-primary);
@@ -667,27 +603,6 @@ button.nx-ap-tag:hover {
   color: var(--nx-ap-dim);
   overflow-wrap: anywhere;
 }
-
-/* Avatar picker */
-.lens-modal-panel.nx-ap-dialog {
-  width: min(27.5rem, 94%);
-  padding: 1.3125rem;
-  border: 1px solid var(--nx-ap-line);
-  border-radius: 1.125rem;
-}
-.nx-ap-dialog .lens-modal-titlebar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5625rem;
-  margin-bottom: 0.9375rem;
-  padding: 0;
-  border: 0;
-}
-.nx-ap-dialog h2 {
-  font-size: 1.16em;
-  letter-spacing: -0.024em;
-}
 .nx-ap-options {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -718,30 +633,9 @@ button.nx-ap-tag:hover {
   aspect-ratio: 1;
   border-radius: 23%;
 }
-.nx-ap-dialog .nx-ap-caption {
-  margin-top: 0.9375rem;
-}
-.nx-ap-dialog-buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5625rem;
-  margin-top: 1.3125rem;
-}
-
-/* Phones: the avatar dialog sits outside the nx-dash container, so it
-   follows the viewport. Cancel and "Use avatar" share one wide row. */
-@media (max-width: 38.75rem) {
-  .nx-ap-dialog-buttons .lens-button {
-    flex: auto;
-    min-height: 2.375rem;
-  }
-}
 
 /* Narrower panes and phones */
 @container nx-dash (max-width: 64rem) {
-  .nx-ap-runtime {
-    flex-wrap: wrap;
-  }
   .nx-ap-acct {
     width: 100%;
     justify-content: space-between;

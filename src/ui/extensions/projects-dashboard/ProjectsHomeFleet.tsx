@@ -14,7 +14,7 @@ import { useProjectLinkedFleetAndLinks } from "./useProjectLinkedFleet";
 /** A designation only identifies today's agent when every part of its link still matches. */
 export function useProjectsHomeFleet(projectId: string, showManager = true) {
   const runtime = useLensRuntime();
-  const { detail, links, members, open, loaded, isCurrent, refreshLinks, hasFleetProvider } = useProjectLinkedFleetAndLinks(projectId);
+  const { detail, links, members, open, loaded, failed, isCurrent, refreshLinks, hasFleetProvider } = useProjectLinkedFleetAndLinks(projectId);
   const [designation, setDesignation] = useState<{
     links: readonly ProjectRuntimeLink[];
     isCurrent(): boolean;
@@ -63,8 +63,8 @@ export function useProjectsHomeFleet(projectId: string, showManager = true) {
     const unknown = !loaded || (links.length > 0 && !hasFleetProvider) || members.some(member => member.state === "unavailable" || member.state === "unresolved");
     const confirmed = loaded ? members.filter(member => member.state === "online" && member.activity === "working").length : 0;
     const working = unknown && !confirmed ? null : confirmed;
-    return { ...(detail && { detail }), members, links, open, manager, working, refreshLinks, loaded, isCurrent };
-  }, [detail, designation, hasFleetProvider, isCurrent, links, loaded, members, open, projectId, refreshLinks]);
+    return { ...(detail && { detail }), members, links, open, manager, working, refreshLinks, loaded, ...(failed ? { failed: true } : {}), isCurrent };
+  }, [detail, designation, failed, hasFleetProvider, isCurrent, links, loaded, members, open, projectId, refreshLinks]);
 }
 
 export type ProjectsHomeFleet = ReturnType<typeof useProjectsHomeFleet>;

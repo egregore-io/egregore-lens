@@ -194,8 +194,8 @@ describe("every prefix form parses; nothing else does", () => {
 
 describe("each kind and state draws its chip", () => {
   it("a ticket: the board's ring, the number; done dimmed, cancelled struck, unknown dashed", async () => {
-    records["T-244"] = task({ ref: "T-244", status: "done" });
-    records["T-243"] = task({ ref: "T-243", status: "cancelled" });
+    records["T-244"] = task({ id: "task-244", ref: "T-244", status: "done" });
+    records["T-243"] = task({ id: "task-243", ref: "T-243", status: "cancelled" });
     render(<ReferenceText text="!T-242, T-244, T-243 and T-999" />);
     await waitFor(() => expect(chips().map((element) => element.dataset.chipState)).toEqual(["ready", "done", "cancelled", "missing"]));
     const [review, done, cancelled, missing] = chips();
@@ -211,7 +211,7 @@ describe("each kind and state draws its chip", () => {
   });
 
   it("a decision: the pink diamond; withdrawn struck; unknown dashed", async () => {
-    records["D-12"] = decision({ ref: "D-12", state: "withdrawn", answer: null });
+    records["D-12"] = decision({ id: "dec-12", ref: "D-12", state: "withdrawn", answer: null });
     render(<ReferenceText text="D-45, !D-12 and D-99" />);
     await waitFor(() => expect(chips().map((element) => element.dataset.chipState)).toEqual(["ready", "withdrawn", "missing"]));
     expect(chips().every((element) => element.dataset.chip === "decision")).toBe(true);
@@ -502,7 +502,9 @@ it("recovers a ticket’s unsent reply after a temporary alias lookup failure", 
   const refresh = () => act(() => { window.dispatchEvent(new Event(LENS_ACTION_ITEMS_REFRESH_EVENT)); });
   records["T-242"] = new Error("Backend briefly offline");
   refresh();
-  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  // Held entity stays visible across transient lookup failure (never blanking chip/peek or dropping the reply).
+  await waitFor(() => expect(lookupRef.mock.calls.length).toBeGreaterThanOrEqual(2));
+  expect((screen.getByRole("textbox", { name: "Reply or ask on T-242" }) as HTMLInputElement).value).toBe("Hold until Friday, please.");
   records["T-242"] = task();
   refresh();
   const recovered = await screen.findByRole("textbox", { name: "Reply or ask on T-242" }) as HTMLInputElement;
@@ -510,8 +512,8 @@ it("recovers a ticket’s unsent reply after a temporary alias lookup failure", 
 });
 
 describe("trailing punctuation and exact-file-exists resolution", () => {
-  it("resolves Operator's real case '(note, /home/operator/Downloads/temp/x.md):' as ready with): outside the chip", async () => {
-    const path = "/home/operator/Downloads/temp/x.md";
+  it("resolves Operator's real case '(note, /home/user/Downloads/temp/x.md):' as ready with): outside the chip", async () => {
+    const path = "/home/user/Downloads/temp/x.md";
     files[path] = { contents: "# notes", size_bytes: 7 };
     const view = render(<StreamdownMarkdown content={`(note, ${path}):`} />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
@@ -677,7 +679,7 @@ describe("trailing punctuation and exact-file-exists resolution", () => {
   });
 
   it("falls back to stripped path even when an exact candidate fails with a non-missing error", async () => {
-    const path = "/home/operator/Downloads/temp/x.md";
+    const path = "/home/user/Downloads/temp/x.md";
     files[`${path}):`] = new Error("Invalid path");
     files[`${path})`] = new Error("Invalid path");
     files[path] = { contents: "# x", size_bytes: 3 };
@@ -977,7 +979,7 @@ describe("trailing punctuation and exact-file-exists resolution", () => {
   });
 
   it("linkifies bare file paths after self-closing foreign tags (<svg />, <svg/>, <math />)", async () => {
-    const operatorPath = "/home/operator/Downloads/temp/x.md";
+    const operatorPath = "/home/user/Downloads/temp/x.md";
     files[operatorPath] = { contents: "# x", size_bytes: 3 };
     files["/tmp/after-svg.md"] = { contents: "# svg", size_bytes: 5 };
     files["/tmp/after-math.md"] = { contents: "# math", size_bytes: 6 };

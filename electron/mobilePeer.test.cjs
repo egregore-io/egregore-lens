@@ -204,6 +204,8 @@ test("decision and project/nerve-center reads throttle in-flight instead of exha
     return "ok";
   }, budget);
   const commands = [
+    "projects.action_decision_get",
+    "board.shared_discussions_enabled",
     "projects.action_decisions_list",
     "projects.project_doc_read",
     "projects.get_project",
@@ -409,4 +411,14 @@ test("foreground and network recovery accept only bounded integer timings", t =>
     { code: 1006, cause: "network" },
     { code: 1006, cause: "foreground" },
   ]);
+});
+
+test("a peer without the owner binding cannot assert a role or route phone discussions", async () => {
+  const peer = setup(() => assert.fail("unexpected Python invoke"));
+  for (const command of ["comments.capabilities", "comments.discussion"]) {
+    peer.send({ type: "invoke", id: command, command, args: { role: "owner", operation: "append", args: [] } });
+    await tick();
+    assert.equal(peer.sent.at(-1).envelope.__lensInvokeResult, false);
+  }
+  peer.close();
 });

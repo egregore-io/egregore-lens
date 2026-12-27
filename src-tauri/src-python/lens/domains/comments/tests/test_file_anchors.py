@@ -2,7 +2,7 @@
 change diff recorded when a commented file changes."""
 from __future__ import annotations
 
-from lens.domains.comments.file_anchors import Placement, relocate, short_diff, split_lines
+from lens.domains.comments.file_anchors import Placement, find_quote, relocate, short_diff, split_lines
 
 DOC = """# Plan
 
@@ -169,3 +169,7 @@ def test_bullets_are_not_numbers_and_a_changed_number_inside_the_text_still_coun
     old = ["- Ship in 2 weeks", "- Then review"]
     new = ["- Ship in 3 weeks", "- Then review"]
     assert relocate("- Ship in 2 weeks", 1, 1, old, new).state == "edited"
+
+
+def test_highlighted_words_are_found_as_the_reader_shows_them():
+    assert find_quote("may be ever.", ["# Head", "", "Nothing may be ==ever==."], 1) == (3, 3)

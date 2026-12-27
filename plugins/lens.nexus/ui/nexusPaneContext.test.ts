@@ -38,26 +38,26 @@ describe("nexusPaneContextFromParams (params → context, no globals)", () => {
     expect(
       nexusPaneContextFromParams({
         mode: "session",
-        target: "BuildboxCodex@buildbox-1",
+        target: "RemoteAgent@builder-1",
         agentId: "a_af48001a",
-        node: " Buildbox-1 ",
+        node: " Builder-1 ",
       }),
     ).toEqual({
       subject: {
         kind: "lens.plugins.nexus.agent",
-        id: "a_af48001a@buildbox-1",
-        label: "BuildboxCodex@buildbox-1",
+        id: "a_af48001a@builder-1",
+        label: "RemoteAgent@builder-1",
       },
       purpose: "lens.auxiliary",
     });
     expect(
       nexusPaneContextFromParams({
         mode: "session",
-        target: "Announcer@agent-box",
-        agentId: "a_s_78fd6f5b@agent-box",
-        node: "agent-box",
+        target: "Announcer@other-computer",
+        agentId: "a_s_78fd6f5b@other-computer",
+        node: "other-computer",
       })?.subject.id,
-    ).toBe("a_s_78fd6f5b@agent-box");
+    ).toBe("a_s_78fd6f5b@other-computer");
   });
   it("follow-up: already-qualified peer id must agree with the exact chat binding", () => {
     const identity = {

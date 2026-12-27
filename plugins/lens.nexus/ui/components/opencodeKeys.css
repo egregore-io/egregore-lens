@@ -1,0 +1,80 @@
+/* API keys for OpenCode: one part, in the model menu, under Accounts and after an installation. */
+.nx-keys, .nx-key-form { min-width: 0; font-size: .875rem; line-height: 1.45; color: var(--lens-text-primary); }
+:is(.nx-keys,.nx-key-form) button { border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
+:is(.nx-keys,.nx-key-form) button:disabled { cursor: default; }
+:is(.nx-keys,.nx-key-form) button:focus-visible { outline: 1px solid var(--lens-border-focus); outline-offset: 2px; }
+.nx-keys button[data-placed]:focus-visible { outline: none; color: var(--lens-text-primary); background: color-mix(in srgb,var(--lens-text-primary) 7%,transparent); }
+.nx-key-label { display: block; margin: 6px 4px 5px; font-size: .8125rem; color: var(--lens-text-muted); }
+.nx-key-well {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  margin: 0 4px;
+  padding: 0 5px 0 12px;
+  border: 1px solid color-mix(in srgb,var(--lens-text-primary) 14%,transparent);
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-surface-inset, var(--lens-bg-primary));
+}
+.nx-key-well:focus-within { border-color: color-mix(in srgb,var(--lens-text-primary) 30%,transparent); }
+.nx-key-well input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: .04em;
+}
+.nx-key-well input::placeholder { color: var(--lens-text-faint); }
+.nx-key-well button.nx-key-go {
+  flex: none;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-text-primary);
+  color: var(--lens-bg-primary);
+  font-weight: 540;
+}
+.nx-key-well button.nx-key-go:disabled { background: color-mix(in srgb,var(--lens-text-primary) 9%,transparent); color: var(--lens-text-muted); }
+.nx-key-makers { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 4px; }
+.nx-key-makers button { min-height: 32px; padding: 0 11px; border-radius: var(--lens-radius-md); color: var(--lens-text-secondary); }
+.nx-key-makers button:hover { color: var(--lens-text-primary); background: color-mix(in srgb,var(--lens-text-primary) 7%,transparent); }
+.nx-key-makers button[aria-checked=true] { color: var(--lens-text-primary); background: color-mix(in srgb,var(--lens-text-primary) 13%,transparent); }
+.nx-key-say { min-height: 1.45em; margin: 11px 4px 2px; font-size: .84375rem; color: var(--lens-text-secondary); text-wrap: pretty; }
+/* Half the text colour, so that both read on a light page too. */
+.nx-key-say[data-tone=bad] { color: color-mix(in srgb,var(--lens-warning) 50%,var(--lens-text-primary)); }
+.nx-key-say[data-tone=good] { color: color-mix(in srgb,var(--lens-good) 50%,var(--lens-text-primary)); }
+.nx-key-say svg { display: inline-block; margin-right: 6px; vertical-align: -2px; }
+.nx-key-saved { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-height: 40px; padding: 0 0 0 6px; }
+.nx-key-saved b { font-weight: 500; }
+.nx-key-saved i { font-style: normal; font-size: .75rem; letter-spacing: .1em; color: var(--lens-text-muted); }
+.nx-key-saved p { flex: 1 1 100%; margin: 2px 0 4px; font-size: .84375rem; color: var(--lens-text-secondary); }
+.nx-key-saved > span { display: flex; align-items: center; margin-left: auto; }
+.nx-key-saved small { margin-right: 6px; font-size: .8125rem; color: var(--lens-text-secondary); }
+.nx-key-saved button { min-height: 32px; padding: 0 9px; border-radius: var(--lens-radius-md); font-size: .8125rem; color: var(--lens-text-secondary); }
+.nx-key-saved button:hover { color: var(--lens-text-primary); background: color-mix(in srgb,var(--lens-text-primary) 7%,transparent); }
+.nx-keys button.nx-key-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: var(--lens-radius-md);
+  text-align: left;
+  font-size: .84375rem;
+  color: var(--lens-text-secondary);
+}
+.nx-keys button.nx-key-row:hover { color: var(--lens-text-primary); background: color-mix(in srgb,var(--lens-text-primary) 7%,transparent); }
+.nx-key-saved + .nx-key-row { margin-top: 4px; }
+.nx-account-keys { max-width: 560px; }
+.nx-account-keys small { font-size: .8125rem; color: var(--lens-text-secondary); }
+@media (pointer: coarse) {
+  .nx-key-well { min-height: 50px; }
+  .nx-key-well button.nx-key-go, .nx-key-makers button, .nx-key-saved button, .nx-keys button.nx-key-row { min-height: 44px; }
+}
+/* The mark's frame is nearly white; the rail gives it the same backing on a light page. */
+:root[data-theme="light"] :is(.nx-connect,.nx-account-keys) .nx-harness-glyph { background: var(--lens-text-primary); border-radius: var(--lens-radius-xs, 0); }

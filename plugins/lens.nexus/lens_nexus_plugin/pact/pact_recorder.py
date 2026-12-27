@@ -13,7 +13,11 @@ an idle slot). Derived-depth file marking remains disabled.
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
 import hashlib
 import json
 import logging
@@ -188,8 +192,14 @@ class _SessionState:
         if self.writer:
             return True
         try:
-            fcntl.flock(self._lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+            if fcntl is not None:
+                fcntl.flock(self._lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                import msvcrt
+
+                self._lock_handle.seek(0)
+                msvcrt.locking(self._lock_handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except (ImportError, OSError):
             return False
         self.writer = True
         if not initial:
@@ -307,10 +317,11 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
 
     Runs niced — it is an archivist, never latency-critical.
     """
-    try:
-        os.nice(10)
-    except OSError:
-        pass
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
     durability_lock = threading.Lock()
     threading.Thread(
         target=_exit_when_parent_disappears,

@@ -15,6 +15,10 @@ import {
   orderStreamRowsMap,
 } from "./deliveryOrder";
 import { emitChatStreamLog } from "./chatStreamLog";
+import { withoutKeys } from "./keyText";
+import { helperIdOf } from "./bridgeTurnTable";
+
+export { helperIdOf };
 
 export type NexusStreamTool = {
   id: string;
@@ -24,6 +28,8 @@ export type NexusStreamTool = {
   result: string;
   summary?: string;
   detailsOmitted?: boolean;
+  /** Nexus had taken what this step sent, kept when its result was left out. */
+  accepted?: boolean;
 };
 
 export type NexusCompactionTrigger = "auto" | "manual";
@@ -83,6 +89,30 @@ export type NexusCompactionObservation =
 export function sameCompactionKey(key: NexusCompactionKey, episode: NexusCompactionKey | null | undefined): boolean {
   return episode != null && key.operationId === episode.operationId &&
     (key.source ?? "") === (episode.source ?? "");
+}
+
+const INBOX_INPUT_ROLES = new Set(["operator", "user", "human"]);
+
+function isInboxCandidateRow(row: NexusStreamRow | undefined): boolean {
+  return Boolean(
+    row &&
+      INBOX_INPUT_ROLES.has(row.role.toLowerCase()) &&
+      !row.tool &&
+      !row.evidence &&
+      row.channel !== "reasoning" &&
+      row.channel !== "compaction" &&
+      row.channel !== "command" &&
+      row.text.includes("<nexus"),
+  );
+}
+
+function isTimelineCandidateRow(row: NexusStreamRow | undefined): boolean {
+  return Boolean(
+    row &&
+      (INBOX_INPUT_ROLES.has(row.role.toLowerCase()) ||
+        row.tool ||
+        row.channel === "compaction"),
+  );
 }
 
 export const EMPTY_COMPACTION_STATE: NexusLaneCompactionState = {
@@ -150,6 +180,8 @@ export type NexusStreamRow = {
   /** Stable source occurrence identity; native messageId is provenance only. */
   occurrenceId?: string | null;
   messageId?: string | null;
+  /** Other ids of the same item, as other sources call it. */
+  aliases?: readonly string[];
   /** Native upstream turn identity (e.g. Codex turnId) when recorded on the row. */
   turnId?: string | null;
   streamEventId?: string | number | null;
@@ -172,9 +204,19 @@ export type NexusStreamRow = {
   settled?: boolean;
   /** Authoritative turn-end marker attested by ObserveReader on RUN_FINISHED. */
   turnEnded?: boolean;
+  /** The line that says why the turn failed. It is no answer. */
+  turnFailed?: boolean;
   /** Structured Claude/harness flag marking a synthetic API/transport error message. */
   isApiErrorMessage?: boolean;
+  /** Structured Claude/harness marks proving a row originated outside the operator. */
+  turnOrigin?: string | null;
+  isMeta?: boolean;
+  wakeupSource?: string | null;
 };
+
+/** The other ids a row or a record names for its item. */
+export const aliasesOf = (value: { aliases?: unknown } | null | undefined): readonly string[] =>
+  Array.isArray(value?.aliases) ? value.aliases.flatMap((id) => typeof id === "string" && id.trim() ? [id.trim()] : []) : [];
 
 /** The agent-hook document a saved Gateway record carries, if it is one. */
 export function savedHookDocument(
@@ -190,7 +232,45 @@ export function savedHookDocument(
   return { kind: document.kind, data: document.data as Record<string, unknown> };
 }
 
+/**
+ * Shared live-frame helper check: returns true when a live bridge frame (outer, inner, or
+ * payload) carries a non-empty `helperId`.
+ */
+export function isHelperLiveFrame(
+  frame: unknown,
+  inner?: unknown,
+  payload?: unknown,
+): boolean {
+  return Boolean(helperIdOf(frame) || helperIdOf(inner) || helperIdOf(payload));
+}
+
+/**
+ * Shared main-chat helper-row rule: returns true when a saved/live row, its evidence entry,
+ * or its embedded hook/evidence/processing payload carries a non-empty `helperId`.
+ */
+export function isHelperStreamRow(row: NexusStreamRow): boolean {
+  if (helperIdOf(row)) return true;
+  const entry = row.evidence?.entry as Record<string, unknown> | undefined;
+  if (helperIdOf(entry)) return true;
+  const doc = savedHookDocument(row);
+  if (doc && helperIdOf(doc.data)) return true;
+  const payload =
+    entry?.record && typeof entry.record === "object"
+      ? ((entry.record as { payload?: unknown }).payload as Record<string, unknown> | undefined)
+      : undefined;
+  if (payload?.type === "occurrence") {
+    const ev = (payload.envelope as { event?: { data?: unknown } } | undefined)?.event;
+    if (helperIdOf(ev) || helperIdOf(ev?.data)) return true;
+  }
+  const handoff = (payload?.handoff ?? entry?.processing) as
+    | { prepared?: { resolution?: { document?: { data?: unknown } } } }
+    | undefined;
+  if (helperIdOf(handoff?.prepared?.resolution?.document?.data)) return true;
+  return false;
+}
+
 export function operatorInput(row: NexusStreamRow): { clientMessageId?: string | null; text: string } | null {
+  if (isHelperStreamRow(row)) return null;
   if (row.evidence) {
     const document = savedHookDocument(row);
     if (document?.kind === "user_input" && typeof document.data.text === "string") {
@@ -266,10 +346,16 @@ export type NexusTranscriptPageMeta = {
    * contiguous page (older pages load on scroll-up via beforeCursor, without
    * inserting a gap divider above the newest page). */
   tailReset?: boolean;
+  /** With `tailReset`: what was drawn came from this computer's cache, and proves nothing. */
+  replacesCache?: boolean;
   /** True only when hydrating cached display rows from session_transcript_cached
    * so pre-reopen live rows can be causally ordered without deleting unrecorded
    * replies when fresh observe_tail proves newer saved history moved past them. */
   markLiveRowsParked?: boolean;
+  /** Somebody reads further up, and did not ask for the newest rows. */
+  keepsReader?: boolean;
+  /** Live rows of a kept copy before which others have left. */
+  liveHoles?: readonly string[];
   /** Raw observe-tail order, before canonical/live content reconciliation. */
   liveRowIds?: readonly string[];
   /** Local canonical membership, before merging a latest page with live rows. */
@@ -358,6 +444,9 @@ export type NexusTurnObservation = {
   revision?: number;
   steerCapability: NexusRedirectMode;
 };
+
+/** A turn that failed. `goesOn`: no other has started since. Until then "open" is late news of this one. */
+export type NexusTurnFailure = Readonly<{ reason: string; ts: number; goesOn?: true }>;
 
 export function normalizeTurnObservation(
   value: unknown,
@@ -690,6 +779,7 @@ export type NexusDeliveryStatusEvent = {
     | "input_seen"
     | "transcript_seen"
     | "proxy_error"
+    | "rate_limit_wait"
     | "hook_seen"
     | "turn_error"
     | "pact_recorded"
@@ -704,7 +794,7 @@ export type NexusDeliveryStatusEvent = {
     | "failed"
     | "deferred";
   tier?: "proxy" | "transcript" | "hook" | "pact" | "acp";
-  state?: "sent" | "in_context" | "failed" | "queued_in_tui" | "deferred";
+  state?: "sent" | "in_context" | "failed" | "queued_in_tui" | "deferred" | "waiting";
   transport?: string;
   harness?: string;
   confirmed?: boolean;
@@ -734,6 +824,11 @@ export type NexusDeliveryStatusEvent = {
   provider?: string;
   status?: number;
   errorKind?: string;
+  /** The system's own name for a lost connection, such as `ENOTFOUND`. */
+  errorCode?: string;
+  localContention?: boolean;
+  quotaExhausted?: boolean;
+  resetAt?: string;
   retryAfterMs?: number;
   retryCount?: number;
   waitMs?: number;
@@ -761,6 +856,7 @@ export type NexusProviderTurnFailure = Readonly<{
 }>;
 
 export type NexusSessionStreamMutation = {
+  preview?: import("./liveTextPreview").PreviewFrame;
   sourceGeneration?: string;
   /** Installed by a captured local read, never trusted from an IPC flag. */
   correlationCurrent?: boolean;
@@ -774,12 +870,16 @@ export type NexusSessionStreamMutation = {
   runtimeSessionId?: string | null;
   node?: string;
   op:
+    | "text_preview"
     | "upsert"
     | "append_text"
     | "append_tool_args"
     | "remove"
     | "settle"
     | "turn_active"
+    /** Why a turn Nexus owns failed (`turnError`), or null once that no longer stands. No word of idle follows a
+     * failure, only an "unknown", so the failure itself ends the turn. */
+    | "turn_failure"
     | "lane_state"
     | "queue_snapshot"
     | "queue_transition"
@@ -821,10 +921,14 @@ export type NexusSessionStreamMutation = {
   /** True when Nexus explicitly proved the lane is idle (e.g. interrupt reason="idle" or
    * ACTIVE_TURN_REQUIRED refusal), overriding any stale pre-restart observation owner. */
   forceClearIdle?: boolean;
+  /** This turn's own run finished; ends a turn whose owner says "unknown". */
+  turnOver?: boolean;
   /** True when a live turn ended on RUN_ERROR rather than RUN_FINISHED. */
   turnFailed?: boolean;
   /** Optional error text carried by RUN_ERROR. */
   turnError?: string | null;
+  /** With `turn_failure`: the owner of the turn has not yet said that it is over. */
+  turnGoesOn?: boolean;
   /** False for non-live / warm-retained reads that must not advance activityRevision. */
   liveTurnObserved?: boolean;
   redirectMode?: NexusRedirectMode;
@@ -916,6 +1020,12 @@ export type NexusSessionStreamState = {
   nativeTurnEvidence?: { observation: NexusTurnObservation; liveIdleRevision: number };
   /** Set while the lane draws its saved history (its live stream is stuck behind it). */
   followingHistory?: boolean;
+  /** Somebody reads further up in a view of this chat. All its views share these rows. */
+  readFurtherUp?: boolean;
+  /** A stretch between two shown rows could not be read. It is read again when a person asks. */
+  gapFailed?: boolean;
+  /** So many live messages wait for the way back to the end: the newest rows of this window made room for older ones. */
+  waitingMessages?: number;
   runtimeSessionId: string | null;
   rows: ReadonlyMap<string, NexusStreamRow>;
   hasBefore: boolean;
@@ -931,6 +1041,8 @@ export type NexusSessionStreamState = {
   turnActive: boolean;
   /** Lane revision at the latest live turn end, cleared when it loses authority. */
   turnEndRevision: number;
+  /** The last turn failed, and none has started since. A late reader learns of it from the replayed turn. */
+  turnFailure?: NexusTurnFailure | null;
   /** Visible failed-turn banner state from a mid-stream or retry-exhausted provider error. */
   providerTurnFailure?: NexusProviderTurnFailure | null;
   compaction: NexusLaneCompactionState;
@@ -1056,6 +1168,9 @@ export class NexusSessionStreamStore {
     string,
     Map<string, { beforeCursor: NexusStreamCursor | null; hasBefore: boolean }>
   >();
+  // Authentic opaque Gateway page end boundaries (keyed by lastSavedRowId of each
+  // real page) so tail eviction in prependPage always retains an exact read-on cursor.
+  private pageAfterBoundaries = new Map<string, Map<string, NexusStreamCursor>>();
   // Pre-reopen live rows snapshotted at the saved head present when a lane
   // parked/closed or hydrated from session_transcript_cached. Cleared on any
   // live WS mutation or fresh observe_tail sighting; promoted to non-destructive
@@ -1084,6 +1199,8 @@ export class NexusSessionStreamStore {
   // never lets a late duplicate downgrade or re-open an already-settled send.
   private seenInContextClientIds = new Map<string, Set<string>>();
   private artifactRevisions = new Map<string, number>();
+  private inboxRevisions = new Map<string, number>();
+  private timelineRevisions = new Map<string, number>();
   private listeners = new Set<() => void>();
   private laneListeners = new Map<string, Set<() => void>>();
   private laneActivityListeners = new Map<string, Set<() => void>>();
@@ -1108,6 +1225,17 @@ export class NexusSessionStreamStore {
   // windows it holds (record positions, exclusive). Pages that cover a
   // stretch remove it; eviction never needs to touch it (see historyBreaks).
   private historyGaps = new Map<string, HistoryGap[]>();
+  /** Chats whose newest rows made room for older ones. */
+  private readonly cutTails = new Map<string, CutTail>();
+  /** Live rows before which others have left, saved and live. */
+  private readonly liveHoles = new Map<string, Set<string>>();
+  /** Chats that are followed and in which a gap near the end was read. */
+  private readonly filled = new Set<string>();
+  /**
+   * What saved rows each chat has read, by what they are copies of. The live copy of one that is
+   * not loaded any more is not shown either: it would have no neighbours to stand between.
+   */
+  private readonly savedSeen = new Map<string, { rootId: string | null; anchors: Set<string> }>();
   /**
    * Per lane, the keys of compaction episodes that already ended here (a
    * verified completion, a keyed refusal, or the stale ceiling), newest last.
@@ -1233,6 +1361,148 @@ export class NexusSessionStreamStore {
     return historyBreakIds(this.currentState(session).rows, this.historyGaps.get(session));
   }
 
+  /**
+   * Whether saved rows may be missing around the loaded window. Nothing proves that live rows
+   * above it lead up to it until their saved copies are read; what is drawn below a window that gave its newest rows up does not follow it.
+   */
+  windowIsCut(session: string): { above: boolean; below: boolean; holes?: ReadonlySet<string> } {
+    const { hasBefore, hasAfter } = this.currentState(session);
+    return { above: hasBefore, below: hasAfter && this.cutTails.has(session), holes: this.liveHoles.get(session) };
+  }
+
+  /** Saved rows have left that no live row is a copy of. The next live row does not follow on what is shown before it. */
+  private markHoles(session: string, rows: ReadonlyMap<string, NexusStreamRow>, left: readonly NexusStreamRow[]): void {
+    const live = [...rows].filter(([, row]) => !row.evidence);
+    const heard = new Set(live.flatMap(([, row]) => liveRowAnchors(row)));
+    const holes = new Set([...(this.liveHoles.get(session) ?? [])].filter((id) => rows.has(id)));
+    for (const row of left) {
+      const anchors = savedEvidenceAnchors(row);
+      if (!anchors.length || anchors.some((anchor) => heard.has(anchor))) continue;
+      const next = live.reduce<[string, NexusStreamRow] | null>((found, entry) =>
+        entry[1].when > row.when && (!found || entry[1].when < found[1].when) ? entry : found, null);
+      if (next) holes.add(next[0]);
+    }
+    if (holes.size) this.liveHoles.set(session, holes);
+    else this.liveHoles.delete(session);
+  }
+
+  /** Live rows have left from between others, and what they are copies of is not loaded. */
+  private markLiveHoles(session: string, before: readonly (readonly [string, NexusStreamRow])[], rows: ReadonlyMap<string, NexusStreamRow>): void {
+    const loaded = new Set([...rows.values()].flatMap(savedEvidenceAnchors));
+    const holes = new Set(this.liveHoles.get(session));
+    let left = false;
+    for (const [id, row] of before) {
+      if (row.evidence) continue;
+      if (!rows.has(id)) left ||= !liveRowAnchors(row).some((anchor) => loaded.has(anchor));
+      else if (left) { holes.add(id); left = false; }
+    }
+    if (holes.size) this.liveHoles.set(session, holes);
+  }
+
+  /**
+   * Whether a page fits above the window without its newest rows having to go. A gap near the end is
+   * read for who follows the chat too: it may hold more rows from then on, until it is read anew.
+   */
+  makeRoomAbove(session: string, page: number): boolean {
+    const { rows, openRowIds } = this.currentState(session);
+    const kept = unprovenRows(rows, openRowIds);
+    const top = windowTop(rows);
+    const needed = [...rows].filter(([id, row]) => row.evidence || openRowIds.has(id) || kept.has(id) || row.when >= top).length + page;
+    if (needed <= this.rowLimit(session)) return true;
+    if (needed > FILLED_PANE_ROW_LIMIT) return false;
+    this.filled.add(session);
+    return true;
+  }
+
+  setGapFailed(session: string, gapFailed: boolean): void {
+    const current = this.currentState(session);
+    if ((current.gapFailed === true) !== gapFailed) this.commit(session, { ...current, gapFailed });
+  }
+
+  /** From where the rows after a window that gave its newest up can be read on. */
+  readOnCursor(session: string): NexusStreamCursor | null {
+    const next = this.cutTails.get(session)?.next;
+    if (next) return next;
+    const boundaries = this.pageBoundaries.get(session);
+    const afterBoundaries = this.pageAfterBoundaries.get(session);
+    let cursor: NexusStreamCursor | null = null;
+    for (const id of this.currentState(session).rows.keys()) {
+      cursor = boundaries?.get(id)?.beforeCursor ?? cursor;
+      cursor = afterBoundaries?.get(id) ?? cursor;
+    }
+    return cursor;
+  }
+
+  /** Whether this sent message has been read as a saved one. It stands where that one stands, or nowhere. */
+  sentIsSaved(session: string, clientMessageId: string): boolean {
+    return this.savedSeen.get(session)?.anchors.has(`user_input:${clientMessageId}`) === true;
+  }
+
+  private rememberSaved(session: string, rows: Iterable<NexusStreamRow>, rootId: string | null): ReadonlySet<string> {
+    let seen = this.savedSeen.get(session);
+    if (!seen || (rootId !== null && seen.rootId !== null && seen.rootId !== rootId)) seen = { rootId, anchors: new Set() };
+    seen.rootId ??= rootId;
+    this.savedSeen.set(session, seen);
+    for (const row of rows) for (const anchor of savedEvidenceAnchors(row)) {
+      seen.anchors.delete(anchor);
+      seen.anchors.add(anchor);
+    }
+    while (seen.anchors.size > SAVED_SEEN_LIMIT) seen.anchors.delete(seen.anchors.values().next().value!);
+    return seen.anchors;
+  }
+
+  /** How many rows the chat may hold now. Under somebody who reads further up nothing leaves, so it grows. */
+  rowLimit(session: string): number {
+    if (this.filled.has(session)) return FILLED_PANE_ROW_LIMIT;
+    return this.currentState(session).readFurtherUp ? LARGE_ROW_LIMIT : SESSION_STREAM_ROW_LIMIT;
+  }
+
+  /** The chat stays as it is for who reads in it. What is new waits, and is counted, until the way back to the end. */
+  holdForReader(session: string): void {
+    const current = this.currentState(session);
+    if (!this.cutTails.has(session)) this.cutTails.set(session, { waiting: new Map(), open: new Set(), messages: new Set(), next: current.afterCursor });
+    this.commit(session, { ...current, hasAfter: true });
+  }
+
+  /** What came last and does not fit any more waits, instead of what somebody reads. */
+  private keepBack(session: string, shown: ReadonlyMap<string, NexusStreamRow>, rows: Map<string, NexusStreamRow>, openRowIds: Set<string>, rowRevisions: Map<string, number>): boolean {
+    const over = [...rows].reverse().filter(([id]) => !shown.has(id)).slice(0, Math.max(0, rows.size - this.rowLimit(session)));
+    if (!over.length) return false;
+    const tail = this.cutTails.get(session) ?? { waiting: new Map(), open: new Set(), messages: new Set(), next: this.currentState(session).afterCursor };
+    this.cutTails.set(session, tail);
+    for (const [id, row] of over.reverse()) {
+      rows.delete(id);
+      if (!row.evidence) holdBack(tail, { op: "upsert", session, row }, id);
+      openRowIds.delete(id);
+      rowRevisions.delete(id);
+    }
+    return true;
+  }
+
+  /** The latest rows leave, except for a page that has just been read and what is still open. Those nobody knows to be saved wait. */
+  private giveUpLast(tail: CutTail, rows: Map<string, NexusStreamRow>, page: ReadonlySet<string>, openRowIds: ReadonlySet<string>,
+    limit: number, saved: ReadonlySet<string> | undefined, onEvict: (id: string) => void): boolean {
+    const over = rows.size - limit;
+    if (over <= 0) return false;
+    let at = 0;
+    const last = [...rows].map(([id, row], index) => ({ id, row, index, at: at = row.when > 0 ? row.when : at }))
+      .filter(({ id }) => !page.has(id) && !openRowIds.has(id))
+      .sort((a, b) => b.at - a.at || b.index - a.index);
+    const left = last.slice(0, over);
+    for (const { id, row } of left.reverse()) {
+      rows.delete(id);
+      onEvict(id);
+      if (!row.evidence && !liveRowAnchors(row).some((anchor) => saved?.has(anchor))) holdBack(tail, { op: "upsert", session: "", row }, id);
+    }
+    return left.length > 0;
+  }
+
+  /** Somebody reads further up in a view of this chat. */
+  setReadFurtherUp(session: string, readFurtherUp: boolean): void {
+    const current = this.currentState(session);
+    if ((current.readFurtherUp === true) !== readFurtherUp) this.commit(session, { ...current, readFurtherUp });
+  }
+
   /** Stable fact identities from the bounded saved window; never display row ids. */
   recordingGapIdentities(session: string): readonly string[] {
     const identities = new Set<string>();
@@ -1354,6 +1624,18 @@ export class NexusSessionStreamStore {
   getArtifactRevision = (session: string): number =>
     this.artifactRevisions.get(session) ?? 0;
 
+  /** Narrow subscription token for inbox deliveries in a session stream.
+   * Streamed agent text deltas do not change it, so inbox selectors do not
+   * rescan or re-sort a long transcript on every written token. */
+  getInboxRevision = (session: string): number =>
+    this.inboxRevisions.get(session) ?? 0;
+
+  /** Narrow subscription token for conversation timeline events (operator inputs,
+   * file tools, inbox deliveries, compaction). Streamed agent text deltas do
+   * not bump it. */
+  getTimelineRevision = (session: string): number =>
+    this.timelineRevisions.get(session) ?? 0;
+
   /** Local read freshness only, never a daemon/native activity version.
    * Object identity prevents discard/rebind from resetting a stale fence. */
   captureActivityRead(session: string): () => boolean {
@@ -1376,11 +1658,18 @@ export class NexusSessionStreamStore {
     this.canonicalRows.clear();
     this.canonicalContent.clear();
     this.pageBoundaries.clear();
+    this.pageAfterBoundaries.clear();
     this.historyGaps.clear();
+    this.cutTails.clear();
+    this.liveHoles.clear();
+    this.filled.clear();
+    this.savedSeen.clear();
     this.parkedLiveHeads.clear();
     for (const [key, current] of this.sessions) {
       if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence && !current.liveSavedCeilings.size && !current.interruptedPrompts.size) continue;
       this.bumpArtifactRevision(key);
+      this.bumpInboxRevision(key);
+      this.bumpTimelineRevision(key);
       this.commit(key, {
         ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
         settledRowRevisions: EMPTY.settledRowRevisions,
@@ -1391,7 +1680,7 @@ export class NexusSessionStreamStore {
         resolvedInterruptedReplacements: EMPTY.resolvedInterruptedReplacements,
         pendingInterruptedResends: EMPTY.pendingInterruptedResends,
         seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
-        pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
+        pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false, waitingMessages: 0,
         followingHistory: false, loadingBefore: false,
         turnEndRevision: 0,
         nativeTurnEvidence: undefined,
@@ -1477,19 +1766,26 @@ export class NexusSessionStreamStore {
     this.endedCompactions.delete(session);
     const removed = this.sessions.delete(session);
     this.historyGaps.delete(session);
+    this.cutTails.delete(session);
+    this.liveHoles.delete(session);
+    this.filled.delete(session);
+    this.savedSeen.delete(session);
     this.retiredRightAnchors.delete(session);
     this.retiredLiveRows.delete(session);
     this.seenInContextClientIds.delete(session);
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
     this.pageBoundaries.delete(session);
+    this.pageAfterBoundaries.delete(session);
     this.parkedLiveHeads.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
     this.queueActionErrors.delete(session);
     const artifactRemoved = this.artifactRevisions.delete(session);
+    const inboxRemoved = this.inboxRevisions.delete(session);
+    const timelineRemoved = this.timelineRevisions.delete(session);
     const compactionChanged = this.syncLaneCompactionSummary(session, EMPTY);
-    if (removed || artifactRemoved || compactionChanged) {
+    if (removed || artifactRemoved || inboxRemoved || timelineRemoved || compactionChanged) {
       this.notify(session, compactionChanged);
     }
   }
@@ -1504,7 +1800,12 @@ export class NexusSessionStreamStore {
     const hadCanonicalRows = this.canonicalRows.delete(session);
     const hadCanonicalContent = this.canonicalContent.delete(session);
     const hadPageBoundaries = this.pageBoundaries.delete(session);
+    this.pageAfterBoundaries.delete(session);
     const hadHistoryGaps = this.historyGaps.delete(session);
+    this.cutTails.delete(session);
+    this.liveHoles.delete(session);
+    this.filled.delete(session);
+    this.savedSeen.delete(session);
     const hadParkedLive = this.parkedLiveHeads.delete(session);
     if (!current) {
       return hadCanonicalRows || hadCanonicalContent || hadPageBoundaries || hadHistoryGaps || hadParkedLive;
@@ -1542,8 +1843,10 @@ export class NexusSessionStreamStore {
       this.queueActionErrors.delete(session);
       this.seenInContextClientIds.delete(session);
       const artifactRemoved = this.artifactRevisions.delete(session);
+      const inboxRemoved = this.inboxRevisions.delete(session);
+      const timelineRemoved = this.timelineRevisions.delete(session);
       const compactionChanged = this.syncLaneCompactionSummary(session, EMPTY);
-      if (hadTranscript || artifactRemoved || compactionChanged) {
+      if (hadTranscript || artifactRemoved || inboxRemoved || timelineRemoved || compactionChanged) {
         this.notify(session, compactionChanged);
       }
       return true;
@@ -1555,6 +1858,7 @@ export class NexusSessionStreamStore {
       rows: new Map(),
       hasBefore: false,
       hasAfter: false,
+      waitingMessages: 0,
       loadingBefore: false,
       beforeCursor: null,
       beforeCursorSynthetic: false,
@@ -1872,6 +2176,13 @@ export class NexusSessionStreamStore {
     return false;
   }
 
+  /** What the tail read says about the last turn, for a reader that was not there when it failed. */
+  noteTurnFailure(session: string, reason: string, at = Date.now()): void {
+    const current = this.currentState(session);
+    if (current.turnActive || current.turnFailure) return;
+    this.commit(session, { ...current, turnFailure: { reason: withoutKeys(reason), ts: at, goesOn: true } });
+  }
+
   /** resolve original interrupted prompt IDs once their exact replacement is positively accepted. */
   confirmInterruptedPromptReplacement(
     session: string,
@@ -2133,7 +2444,20 @@ export class NexusSessionStreamStore {
     observedOrder?: readonly string[],
     liveTurnObserved = false,
   ): void {
-    const current = this.currentState(session);
+    let current = this.currentState(session);
+    const seen = this.rememberSaved(session, rows, page?.headRootId ?? null);
+    const cutTail = this.cutTails.get(session);
+    if (cutTail && page) {
+      // The way back to the end: what waited comes after everything that is shown.
+      current = { ...current, rows: new Map([...current.rows, ...cutTail.waiting]), openRowIds: new Set([...current.openRowIds, ...cutTail.open]) };
+    } else if (cutTail) {
+      const shown = current.rows;
+      for (const row of rows) {
+        if (row.evidence || shown.has(rowIdentity(row)) || liveRowAnchors(row).some((anchor) => seen.has(anchor))) continue;
+        holdBack(cutTail, { op: "upsert", session, row }, rowIdentity(row));
+      }
+      rows = rows.filter((row) => shown.has(rowIdentity(row)));
+    }
     const nextRows = new Map<string, NexusStreamRow>();
     const rowRevisions = new Map<string, number>();
     const settledRowRevisions = new Map<string, number>();
@@ -2173,6 +2497,29 @@ export class NexusSessionStreamStore {
         }
       }
     }
+    const holes = new Set<string>();
+    if (page) {
+      let skipped = false;
+      const loaded = new Set([...rows, ...(page.tailReset ? [] : current.rows.values())].flatMap(savedEvidenceAnchors));
+      for (const [id, row] of [...nextRows]) {
+        const anchors = row.evidence || openRowIds.has(id) || (!page.tailReset && current.rows.has(id)) ? [] : liveRowAnchors(row);
+        if (!anchors.some((anchor) => seen.has(anchor)) || anchors.some((anchor) => loaded.has(anchor))) {
+          if (skipped && !row.evidence) holes.add(id);
+          if (!row.evidence) skipped = false;
+          continue;
+        }
+        skipped = true;
+        nextRows.delete(id);
+        rowRevisions.delete(id);
+        settledRowRevisions.delete(id);
+      }
+    }
+    // A new window keeps the live copies of its own rows: they tell what came after them.
+    const pageAnchors = new Set(page?.tailReset ? rows.flatMap(savedEvidenceAnchors) : []);
+    const unproven = page?.replacesCache ? new Set<string>() : page?.tailReset
+      ? unprovenRows(current.rows, current.openRowIds, seen)
+      : null;
+    let left = false;
     // Events can arrive while the one-time snapshot invoke is in flight. Live
     // content wins over an opening placeholder from the same update in either order.
     for (const [id, row] of current.rows) {
@@ -2203,12 +2550,18 @@ export class NexusSessionStreamStore {
       // Its native records cannot survive replacement of that recording, nor
       // remain above a disjoint tail-first newest page (older pages load on
       // scroll-up via beforeCursor instead of showing a gap divider). On a
-      // disjoint tailReset, stale cached live rows from the displaced window
-      // are also dropped unless they arrived live during this bootstrap or
-      // are still open/running.
+      // disjoint tailReset, the live copies of the displaced window's rows are
+      // also dropped unless they arrived live during this bootstrap or are
+      // still open/running. A live row without a known saved copy stays.
       if (!sameLedger && row.evidence) continue;
-      if (page?.tailReset && !changedDuringBootstrap && !current.openRowIds.has(id)) {
+      if (unproven && !changedDuringBootstrap && !current.openRowIds.has(id) && !unproven.has(id) &&
+          !liveRowAnchors(row).some((anchor) => pageAnchors.has(anchor))) {
+        if (!row.evidence && !nextRows.has(id)) left = true;
         continue;
+      }
+      if (left && unproven && !row.evidence && !nextRows.has(id)) {
+        holes.add(id);
+        left = false;
       }
       // Settled means native generation ended, not that recording committed.
       // Absence from a bounded/lagging page cannot delete a live-only fact.
@@ -2336,7 +2689,14 @@ export class NexusSessionStreamStore {
       );
       if (!sameLedger || resetSavedWindow) {
         this.pageBoundaries.delete(session);
+        this.pageAfterBoundaries.delete(session);
       }
+      this.rememberPageAfterBoundary(
+        session,
+        page.canonicalContent ?? rows,
+        page.afterCursor,
+        false,
+      );
       const cut = page.pageCut;
       if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
         this.rememberPageBoundary(
@@ -2400,7 +2760,31 @@ export class NexusSessionStreamStore {
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
     const liveSavedCeilings = new Map(current.liveSavedCeilings);
+    if (unproven?.size) {
+      // A kept row that the stream had before a row of the old window belongs above the new one.
+      const start = Math.min(...rows.flatMap((row) => row.evidence?.entry?.revision ?? []));
+      const oldest = Math.min(...rows.flatMap((row) => row.evidence && row.when > 0 ? row.when : []));
+      // What the stream had after a row of the new window is not above it, whatever its clock says.
+      const heardIn = [...current.rows].findIndex(([, row]) => liveRowAnchors(row).some((anchor) => pageAnchors.has(anchor)));
+      const mayStandAbove = new Set([...current.rows.keys()].slice(0, heardIn < 0 ? undefined : heardIn));
+      let above = false;
+      for (const [id, row] of [...current.rows].reverse()) {
+        const anchors = liveRowAnchors(row);
+        if (anchors.some((anchor) => pageAnchors.has(anchor))) above = false;
+        else if (anchors.some((anchor) => seen.has(anchor))) above = true;
+        else if ((above || (mayStandAbove.has(id) && row.when > 0 && row.when < oldest)) && unproven.has(id) && Number.isFinite(start)) liveSavedCeilings.set(id, { rootId: page?.headRootId ?? null, revision: start - 1 });
+      }
+    }
     let parked = this.parkedLiveHeads.get(session);
+    const waited = page ? firstAfterDropped(cutTail) : undefined;
+    if (waited && orderedRows.has(waited)) holes.add(waited);
+    for (const id of page?.liveHoles ?? []) if (orderedRows.has(id)) holes.add(id);
+    if (parked?.size && page?.markLiveRowsParked !== true) {
+      for (const id of this.liveHoles.get(session) ?? []) if (orderedRows.has(id)) holes.add(id);
+      // What is heard now follows on the kept copy only where the two share a row.
+      const first = rows.find((row) => !row.evidence);
+      if (first && !current.rows.has(rowIdentity(first)) && orderedRows.has(rowIdentity(first))) holes.add(rowIdentity(first));
+    }
     if (page?.markLiveRowsParked === true) {
       const cachedHead: NexusLiveSavedCeiling = {
         rootId: page.headRootId ?? null,
@@ -2427,11 +2811,12 @@ export class NexusSessionStreamStore {
         liveSavedCeilings.delete(id);
       }
     }
+    const keptBack = Boolean(current.readFurtherUp && (!page || page.keepsReader)) && this.keepBack(session, this.currentState(session).rows, orderedRows, openRowIds, rowRevisions);
     const seedEvictedRows: Array<[string, NexusStreamRow]> = [];
     const seedCanonical = this.canonicalRows.get(session);
     let seedEvictedSaved = false;
     let seedEvictedEvidence = false;
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted, row) => {
+    trimRows(orderedRows, rowRevisions, openRowIds, this.rowLimit(session), "front", page ? new Set(rows.map(rowIdentity)) : undefined, (evicted, row) => {
       seedEvictedRows.push([evicted, row]);
       if (row.evidence) seedEvictedEvidence = true;
       if (row.evidence || seedCanonical?.has(evicted)) seedEvictedSaved = true;
@@ -2469,13 +2854,21 @@ export class NexusSessionStreamStore {
         parked?.delete(extraEvicted);
       },
       seedHasFreshPageCursor,
-      Boolean(page && rows.some((row) => Boolean(row.evidence)) && seedHasBeforeBase),
+      Boolean(page && !current.readFurtherUp && rows.some((row) => Boolean(row.evidence)) && seedHasBeforeBase),
     );
     for (const id of [...liveSavedCeilings.keys()]) {
       if (!orderedRows.has(id) || orderedRows.get(id)?.evidence) {
         liveSavedCeilings.delete(id);
       }
     }
+    if (page && !keptBack) this.cutTails.delete(session);
+    if (page?.tailReset) {
+      this.filled.delete(session);
+      // What has just been heard comes after everything that was kept.
+      const heard = left ? rows.find((row) => !row.evidence && orderedRows.has(rowIdentity(row))) : undefined;
+      if (heard) holes.add(rowIdentity(heard));
+      this.liveHoles.set(session, holes);
+    } else if (holes.size) this.liveHoles.set(session, new Set([...(this.liveHoles.get(session) ?? []), ...holes]));
     if (parked) {
       for (const id of [...parked.keys()]) {
         if (!orderedRows.has(id) || orderedRows.get(id)?.evidence) {
@@ -2485,6 +2878,8 @@ export class NexusSessionStreamStore {
       if (parked.size === 0) this.parkedLiveHeads.delete(session);
     }
     this.bumpArtifactRevision(session);
+    this.bumpInboxRevision(session);
+    this.bumpTimelineRevision(session);
     this.commit(session, {
       ...current,
       rows: orderedRows,
@@ -2494,13 +2889,15 @@ export class NexusSessionStreamStore {
       liveSavedCeilings,
       openRowIds,
       hasBefore: seedTrimmedCursor.hasBefore,
-      hasAfter: page ? Boolean(page.hasAfter) : current.hasAfter,
+      hasAfter: keptBack || (page ? Boolean(page.hasAfter) : current.hasAfter),
       loadingBefore: false,
       beforeCursor: seedTrimmedCursor.beforeCursor,
       beforeCursorSynthetic: seedTrimmedCursor.beforeCursorSynthetic,
-      afterCursor: page ? (page.afterCursor ?? null) : current.afterCursor,
+      afterCursor: page && !keptBack ? (page.afterCursor ?? null) : current.afterCursor,
       pactRootId: page ? (page.headRootId ?? null) : current.pactRootId,
       pactRevision: page ? (page.headRevision ?? null) : current.pactRevision,
+      ...(keptBack ? { waitingMessages: this.cutTails.get(session)!.messages.size } : cutTail ? { waitingMessages: page ? 0 : cutTail.messages.size } : {}),
+      ...(page?.tailReset ? { gapFailed: false } : {}),
       turnActive:
         current.revision > startRevision ? current.turnActive : turnActive,
       ...(liveTurnObserved
@@ -2537,6 +2934,8 @@ export class NexusSessionStreamStore {
     session: string,
     rows: readonly NexusStreamRow[],
     page: NexusTranscriptPageMeta,
+    /** Fills a gap below live rows. The oldest of those make room, not the end of the chat. */
+    fillsGap = false,
   ): boolean {
     const current = this.currentState(session);
     if (
@@ -2547,6 +2946,7 @@ export class NexusSessionStreamStore {
       this.commit(session, { ...current, loadingBefore: false });
       return false;
     }
+    this.rememberSaved(session, rows, page.headRootId ?? null);
     const combined = new Map<string, NexusStreamRow>();
     const rowRevisions = new Map(current.rowRevisions);
     const settledRowRevisions = new Map(current.settledRowRevisions);
@@ -2611,6 +3011,7 @@ export class NexusSessionStreamStore {
         false,
       );
     }
+    this.rememberPageAfterBoundary(session, rows, page.afterCursor, false);
     const orderedRows = orderStreamRowsMap(
       orderRowsByIds(
         combined,
@@ -2629,13 +3030,40 @@ export class NexusSessionStreamStore {
     // newest rows (the ones being read) never drop out under the reader.
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
     let liveSavedCeilings = current.liveSavedCeilings;
+    const cutTail: CutTail = this.cutTails.get(session) ?? { waiting: new Map(), open: new Set(), messages: new Set() };
+    // "Before that saved row" says too little once earlier ones are there: from then on its own time places a row.
+    const latest = Math.max(0, ...rows.map((row) => row.evidence ? row.when : 0));
+    for (const [id] of [...liveSavedCeilings]) {
+      const when = orderedRows.get(id)?.when ?? 0;
+      if (when <= 0 || when >= latest) continue;
+      const next = new Map(liveSavedCeilings);
+      next.delete(id);
+      liveSavedCeilings = next;
+    }
+    const leftSaved: NexusStreamRow[] = [];
+    const before = [...orderedRows];
+    // Under somebody who reads further up, what stands last makes room, live or saved. Else the saved
+    // rows would leave from between the live ones, and reading one gap would open another.
+    const gaveUp = Boolean(current.readFurtherUp) && this.giveUpLast(cutTail, orderedRows, new Set(rows.map(rowIdentity)), openRowIds, this.rowLimit(session),
+      this.savedSeen.get(session)?.anchors, (evicted) => {
+        rowRevisions.delete(evicted);
+        settledRowRevisions.delete(evicted);
+        this.parkedLiveHeads.get(session)?.delete(evicted);
+        if (liveSavedCeilings.has(evicted)) {
+          liveSavedCeilings = new Map(liveSavedCeilings);
+          (liveSavedCeilings as Map<string, NexusLiveSavedCeiling>).delete(evicted);
+        }
+      });
     const evictedEvidence = trimRows(
       orderedRows,
       rowRevisions,
       openRowIds,
-      rows.some(row => Boolean(row.evidence)) &&
-        historyBreakIds(orderedRows, this.historyGaps.get(session)).size === 0,
-      (evicted) => {
+      this.rowLimit(session),
+      fillsGap ? "oldest live" : rows.some(row => Boolean(row.evidence)) &&
+        historyBreakIds(orderedRows, this.historyGaps.get(session)).size === 0 ? "newest saved" : "front",
+      undefined,
+      (evicted, row) => {
+        if (row.evidence) leftSaved.push(row);
         settledRowRevisions.delete(evicted);
         this.parkedLiveHeads.get(session)?.delete(evicted);
         if (liveSavedCeilings.has(evicted)) {
@@ -2645,6 +3073,21 @@ export class NexusSessionStreamStore {
         }
       },
     );
+    if (orderedRows.size < before.length) this.markLiveHoles(session, before, orderedRows);
+    let tailCursor: NexusStreamCursor | null = null;
+    if (evictedEvidence || gaveUp) {
+      this.markHoles(session, orderedRows, leftSaved);
+      tailCursor = this.resolveTailEvictionCursor(
+        session,
+        before,
+        orderedRows,
+        canonicalIds,
+        cutTail.next,
+        current.afterCursor,
+        page.afterCursor,
+      );
+      this.cutTails.set(session, { ...cutTail, next: tailCursor });
+    }
     this.commit(session, {
       ...current,
       rows: orderedRows,
@@ -2657,7 +3100,8 @@ export class NexusSessionStreamStore {
       loadingBefore: false,
       beforeCursor: page.beforeCursor,
       beforeCursorSynthetic: false,
-      ...(evictedEvidence ? { hasAfter: true, afterCursor: page.afterCursor ?? null } : {}),
+      ...(evictedEvidence || gaveUp ? { hasAfter: true, afterCursor: tailCursor } : {}),
+      ...(gaveUp ? { waitingMessages: cutTail.messages.size } : {}),
       pactRootId: page.headRootId ?? current.pactRootId,
       pactRevision: rows.some(row => row.evidence) && page.headRevision != null && current.pactRevision != null
         ? Math.max(page.headRevision, current.pactRevision) : page.headRevision ?? current.pactRevision,
@@ -2665,12 +3109,34 @@ export class NexusSessionStreamStore {
     return true;
   }
 
+  /** Rows that no recording holds, put to their neighbours in `order`. Pages, cursors and recorded rows stay as they are. */
+  placeLiveRows(session: string, placed: readonly NexusStreamRow[], order: readonly string[]): void {
+    const current = this.currentState(session);
+    const added = placed.filter(row => !current.rows.has(rowIdentity(row)));
+    if (!added.length || current.rows.size + added.length > SESSION_STREAM_ROW_LIMIT) return;
+    const rows = new Map(current.rows);
+    const rowRevisions = new Map(current.rowRevisions);
+    for (const row of added) {
+      rows.set(rowIdentity(row), row);
+      rowRevisions.set(rowIdentity(row), current.revision + 1);
+    }
+    if (added.some(isInboxCandidateRow)) this.bumpInboxRevision(session);
+    if (added.some(isTimelineCandidateRow)) this.bumpTimelineRevision(session);
+    this.commit(session, { ...current, rowRevisions, rows: orderStreamRowsMap(orderRowsByIds(rows,
+      mergeHistoryRowOrder([...this.canonicalRows.get(session) ?? []], [...current.rows.keys()], order)), current.deliveryEvents) });
+  }
+
   appendPage(
     session: string,
     rows: readonly NexusStreamRow[],
     page: NexusTranscriptPageMeta,
   ): boolean {
-    const current = this.currentState(session);
+    let current = this.currentState(session);
+    const cutTail = this.cutTails.get(session);
+    // The gap closes: what waited comes after the last of the page.
+    if (cutTail && !page.hasAfter) {
+      current = { ...current, rows: new Map([...current.rows, ...cutTail.waiting]), openRowIds: new Set([...current.openRowIds, ...cutTail.open]) };
+    }
     if (
       current.pactRootId &&
       page.headRootId &&
@@ -2678,13 +3144,18 @@ export class NexusSessionStreamStore {
     ) {
       return false;
     }
+    this.rememberSaved(session, rows, page.headRootId ?? null);
     const combined = new Map(current.rows);
     const rowRevisions = new Map(current.rowRevisions);
     const settledRowRevisions = new Map(current.settledRowRevisions);
     const openRowIds = new Set(current.openRowIds);
     let artifactsChanged = false;
+    let inboxChanged = false;
+    let timelineChanged = false;
     for (const row of rows) {
       const id = rowIdentity(row);
+      if (isInboxCandidateRow(row) || isInboxCandidateRow(combined.get(id))) inboxChanged = true;
+      if (isTimelineCandidateRow(row) || isTimelineCandidateRow(combined.get(id))) timelineChanged = true;
       const existing = combined.get(id);
       if (
         existing &&
@@ -2729,6 +3200,7 @@ export class NexusSessionStreamStore {
         false,
       );
     }
+    this.rememberPageAfterBoundary(session, rows, page.afterCursor, false);
     const orderedRows = orderStreamRowsMap(
       orderRowsByIds(
         combined,
@@ -2743,8 +3215,10 @@ export class NexusSessionStreamStore {
     const appendEvictedRows: Array<[string, NexusStreamRow]> = [];
     let appendEvictedSaved = false;
     let appendEvictedEvidence = false;
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted, row) => {
+    trimRows(orderedRows, rowRevisions, openRowIds, this.rowLimit(session), "front", undefined, (evicted, row) => {
       appendEvictedRows.push([evicted, row]);
+      if (isInboxCandidateRow(row)) inboxChanged = true;
+      if (isTimelineCandidateRow(row)) timelineChanged = true;
       if (row.evidence) appendEvictedEvidence = true;
       if (row.evidence || canonicalIds.has(evicted)) appendEvictedSaved = true;
       settledRowRevisions.delete(evicted);
@@ -2777,7 +3251,13 @@ export class NexusSessionStreamStore {
         }
       },
     );
+    const waited = page.hasAfter ? undefined : firstAfterDropped(cutTail);
+    if (waited && orderedRows.has(waited)) this.liveHoles.set(session, new Set([...(this.liveHoles.get(session) ?? []), waited]));
+    if (cutTail && page.hasAfter) cutTail.next = page.afterCursor;
+    else this.cutTails.delete(session);
     if (artifactsChanged) this.bumpArtifactRevision(session);
+    if (inboxChanged) this.bumpInboxRevision(session);
+    if (timelineChanged) this.bumpTimelineRevision(session);
     this.commit(session, {
       ...current,
       rows: orderedRows,
@@ -2789,6 +3269,7 @@ export class NexusSessionStreamStore {
       hasBefore: appendTrimmedCursor.hasBefore,
       beforeCursor: appendTrimmedCursor.beforeCursor,
       beforeCursorSynthetic: appendTrimmedCursor.beforeCursorSynthetic,
+      ...(cutTail && !page.hasAfter ? { waitingMessages: 0 } : {}),
       hasAfter: Boolean(page.hasAfter),
       afterCursor: page.afterCursor ?? current.afterCursor,
       pactRootId: page.headRootId ?? current.pactRootId,
@@ -2798,6 +3279,16 @@ export class NexusSessionStreamStore {
   }
 
   apply(mutation: NexusSessionStreamMutation): void {
+    this.turnCause = mutation.op + (mutation.observation ? ` ${mutation.observation.state} ${mutation.observation.revision ?? ""}` : "") +
+      (mutation.forceClearIdle ? " idle" : "");
+    try {
+      this.applyMutation(mutation);
+    } finally {
+      this.turnCause = "read";
+    }
+  }
+
+  private applyMutation(mutation: NexusSessionStreamMutation): void {
     if (!mutation.session) return;
     if (
       mutation.op === "transcript_updated" ||
@@ -2811,7 +3302,7 @@ export class NexusSessionStreamStore {
     if (laneKey !== mutation.session) {
       mutation = { ...mutation, session: laneKey, laneKey };
     }
-    const current = this.currentState(mutation.session);
+    let current = this.currentState(mutation.session);
     const dropQueueMutation = (reason: string) => {
       emitChatStreamLog({
         event: "chat.queue.mutation_dropped",
@@ -3187,8 +3678,9 @@ export class NexusSessionStreamStore {
       return;
     }
     if (mutation.op === "delivery_status") {
-      const delivery = mutation.delivery;
-      if (!delivery || typeof delivery !== "object") return;
+      const told = mutation.delivery;
+      if (!told || typeof told !== "object") return;
+      const delivery = typeof told.reason === "string" ? { ...told, reason: withoutKeys(told.reason) } : told;
       const stage = deliveryStatusStage(delivery);
       const clientIds = deliveryStatusClientIds(delivery);
       const sid = current.runtimeSessionId ?? mutation.runtimeSessionId;
@@ -3332,9 +3824,9 @@ export class NexusSessionStreamStore {
       if (
         delivery.kind === "proxy_error" &&
         delivery.errorKind !== "auth" &&
-        (delivery.midStream === true ||
-          delivery.retriesExhausted === true ||
-          stage === "failed")
+        delivery.errorKind !== "local_contention" &&
+        delivery.localContention !== true &&
+        (delivery.midStream === true || delivery.retriesExhausted === true)
       ) {
         const providerLabel = delivery.provider?.trim() || "provider";
         const fallbackReason = delivery.midStream
@@ -3394,7 +3886,9 @@ export class NexusSessionStreamStore {
           ...(key !== "__turn_latest__" ? { clientMessageId: key } : {}),
           state: normalizedState,
           ...(normalizedTier ? { tier: normalizedTier } : {}),
-          ts: normalizedTs,
+          // An event that names no time gets none: the moment it was heard, perhaps after the
+          // page was opened anew, would give the message a place it never had.
+          ts: typeof delivery.ts === "number" || key === "__turn_latest__" ? normalizedTs : existing?.ts ?? 0,
         };
         // Promote key to MRU so active deliveries rotate out least-recently-used entries.
         nextDelivery.delete(key);
@@ -3452,6 +3946,7 @@ export class NexusSessionStreamStore {
       }
       this.commit(mutation.session, {
         ...current,
+        ...(delivery.quotaExhausted === true ? { turnActive: false } : {}),
         rows: nextRows,
         deliveryEvents: nextDelivery,
         deliveryEpoch: nextDeliveryEpoch,
@@ -3469,7 +3964,11 @@ export class NexusSessionStreamStore {
       // or `ACTIVE_TURN_REQUIRED`) override any stale observation owner immediately.
       const forceIdle =
         mutation.forceClearIdle === true && mutation.turnActive === false;
-      const allowActivityMutation = !current.observation?.owner || forceIdle;
+      const turnOver = mutation.turnOver === true && mutation.turnActive === false &&
+        (current.observation?.state === "unknown" || current.observation?.state === "unavailable");
+      // A turn that failed is over, whoever owns it.
+      const failedNow = mutation.turnFailed === true && mutation.turnActive === false;
+      const allowActivityMutation = !current.observation?.owner || forceIdle || turnOver || failedNow;
       const turnActive = allowActivityMutation
         ? Boolean(mutation.turnActive)
         : current.turnActive;
@@ -3502,9 +4001,18 @@ export class NexusSessionStreamStore {
           ? { ...evidence, liveIdleRevision: 0 }
           : evidence;
       const nextProviderTurnFailure =
-        turnActive && !current.turnActive ? null : current.providerTurnFailure ?? null;
+        turnActive && (!current.turnActive || liveActivityProof)
+          ? null
+          : current.providerTurnFailure ?? null;
+      // Whoever owns the turn: that decides whether it runs, not whether it failed.
+      const nextTurnFailure = mutation.turnFailed && mutation.turnActive === false
+        ? { reason: withoutKeys(mutation.turnError ?? ""), ts: Date.now(), goesOn: true as const }
+        // That a turn is over takes nothing back of why it failed.
+        : (turnActive && !current.turnActive) || (mutation.turnActive !== undefined && mutation.turnEndObserved !== false && !turnOver)
+          ? null : current.turnFailure ?? null;
       const seenSourceEvents = commitSeen();
       if (
+        nextTurnFailure === (current.turnFailure ?? null) &&
         turnActive === current.turnActive &&
         nextObservation === current.observation &&
         nextTurnEndRevision === current.turnEndRevision &&
@@ -3531,12 +4039,36 @@ export class NexusSessionStreamStore {
         turnActive,
         observation: nextObservation,
         turnEndRevision: nextTurnEndRevision,
+        turnFailure: nextTurnFailure,
         providerTurnFailure: nextProviderTurnFailure,
         // A new live turn retires idle proof but keeps its native replay fence.
         nativeTurnEvidence: nextNativeTurnEvidence,
         ...(liveActivityProof
           ? { activityRevision: current.activityRevision + 1 }
           : {}),
+      });
+      return;
+    }
+    if (mutation.op === "turn_failure") {
+      const failed = typeof mutation.turnError === "string";
+      const observed = current.observation;
+      const turnActive = failed ? false : (observed?.state === "nativeOpen" && Boolean(observed.owner)) || current.turnActive;
+      const known = current.turnFailure;
+      // Another turn has started, and its "open" comes yet: the same failure, no new one.
+      const over = failed && !mutation.turnGoesOn && known?.goesOn && known.reason === withoutKeys(mutation.turnError!);
+      const seenSourceEvents = commitSeen();
+      if (!failed && !current.turnFailure && seenSourceEvents === current.seenSourceEvents) return;
+      this.queueOrder(mutation.session).activityRevision += 1;
+      if (turnActive !== current.turnActive) this.bumpArtifactRevision(mutation.session);
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        turnActive,
+        turnFailure: !failed ? null : {
+          reason: withoutKeys(mutation.turnError!), ts: over ? known!.ts : Date.now(),
+          ...(mutation.turnGoesOn && { goesOn: true as const }),
+        },
+        activityRevision: current.activityRevision + 1,
       });
       return;
     }
@@ -3590,6 +4122,7 @@ export class NexusSessionStreamStore {
         ...current,
         seenSourceEvents,
         turnActive: nextTurnActive,
+        turnFailure: nextTurnActive && !current.turnActive ? null : current.turnFailure ?? null,
         turnEndRevision: nextTurnEndRevision,
         redirectMode: nextRedirectMode,
         queueRevision: nextQueueRevision,
@@ -4226,9 +4759,10 @@ export class NexusSessionStreamStore {
       ordering.snapshotSequence = Math.max(ordering.snapshotSequence, sequence);
       // Queue ordering cannot prove native activity is newer. Snapshots only
       // bootstrap activity until this lane has an explicit live activity fact.
+      const turnFailure = current.turnFailure ?? null;
       const turnActive =
         observed && observation?.state === "nativeOpen"
-          ? true
+          ? current.turnActive || !turnFailure?.goesOn
           : observed && observation?.state === "verifiedIdle"
             ? false
             : mutation.liveTurnObserved === false || ordering.activityRevision > 0 || !replaceMembership
@@ -4320,6 +4854,7 @@ export class NexusSessionStreamStore {
         queueRevision === current.queueRevision &&
         queueSequence === current.queueSequence &&
         observation === current.observation &&
+        turnFailure === (current.turnFailure ?? null) &&
         nativeTurnEvidence === current.nativeTurnEvidence &&
         nextRedirectMode === current.redirectMode &&
         turnActive === current.turnActive &&
@@ -4347,6 +4882,8 @@ export class NexusSessionStreamStore {
         nativeTurnEvidence,
         redirectMode: nextRedirectMode,
         turnActive,
+        // A turn that opens leaves the failure before it behind.
+        turnFailure: turnActive && !current.turnActive ? null : turnFailure,
         turnEndRevision: nextTurnEndRevision,
         ...(bumpedActivity
           ? { activityRevision: current.activityRevision + 1 }
@@ -4823,6 +5360,28 @@ export class NexusSessionStreamStore {
       if (alreadyFinal && (fragment ||
           (mutation.op === "upsert" && !mutation.row?.settled))) return;
     }
+    if (current.readFurtherUp && !current.hasAfter && !mutation.row?.evidence &&
+        ["upsert", "append_text", "append_tool_args"].includes(mutation.op) && rowId && !retained && current.rows.size >= LARGE_ROW_LIMIT) {
+      this.holdForReader(mutation.session);
+      current = this.currentState(mutation.session);
+    }
+    const cutTail = current.hasAfter ? this.cutTails.get(mutation.session) : undefined;
+    if (cutTail && rowId && !retained && !mutation.row?.evidence &&
+        ["upsert", "append_text", "append_tool_args", "settle", "remove"].includes(mutation.op)) {
+      // No row that is shown, or being read, makes room for a new one here. It waits for the way back to the end.
+      if (mutation.op === "upsert" && mutation.row &&
+          this.isRetiredLiveReplay(mutation.session, rowId, { ...mutation.row, sourceSeq: sourceSeq ?? undefined })) return;
+      holdBack(cutTail, mutation, rowId);
+      const answers = mutation.op !== "settle" && mutation.op !== "remove" && mutation.row?.role !== "operator";
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents: commitSeen(),
+        waitingMessages: cutTail.messages.size,
+        ...(mutation.row?.role === "operator" ? { nativeSubmissions: this.observeNativeSubmissions(current, [mutation.row]) } : {}),
+        ...(answers && current.providerTurnFailure ? { providerTurnFailure: null } : {}),
+      });
+      return;
+    }
     if (mutation.op === "settle") {
       // Unstamped terminal / settle markers only close openRowIds; Markdown
       // static settlement requires an accepted final redraw carrying its own
@@ -4834,10 +5393,18 @@ export class NexusSessionStreamStore {
         nextOpen.delete(mutation.rowId);
         openRowIds = nextOpen;
       }
+      const settledRow = mutation.rowId ? current.rows.get(mutation.rowId) : undefined;
+      const clearFailureOnSettle = Boolean(
+        current.providerTurnFailure &&
+        mutation.rowId &&
+        (current.openRowIds.has(mutation.rowId) ||
+          (settledRow && settledRow.role !== "operator")),
+      );
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents: commitSeen(),
         openRowIds,
+        ...(clearFailureOnSettle ? { providerTurnFailure: null } : {}),
       });
       return;
     }
@@ -4885,9 +5452,15 @@ export class NexusSessionStreamStore {
     const openRowIds = this.writableSet(current.openRowIds);
     let nativeSubmissions = current.nativeSubmissions;
     let artifactsChanged = false;
+    let inboxChanged = false;
+    let timelineChanged = false;
+    let clearProviderTurnFailure = false;
     if (mutation.op === "remove" && mutation.rowId) {
       this.retiredRightAnchors.get(mutation.session)?.delete(mutation.rowId);
-      artifactsChanged = Boolean(rows.get(mutation.rowId)?.tool);
+      const removedRow = rows.get(mutation.rowId);
+      artifactsChanged = Boolean(removedRow?.tool);
+      inboxChanged = isInboxCandidateRow(removedRow);
+      timelineChanged = isTimelineCandidateRow(removedRow);
       rows.delete(mutation.rowId);
       rowRevisions.delete(mutation.rowId);
       openRowIds.delete(mutation.rowId);
@@ -4897,6 +5470,7 @@ export class NexusSessionStreamStore {
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
       if (!rows.has(id)) returningId = id;
+      if (!rows.has(id) && mutation.row.role === "operator") this.noteTurnSign(mutation.session, false);
       clearLiveCeiling(id);
       const incomingSourceSeq = mutation.sourceSeq ?? mutation.row.sourceSeq;
       // Upsert is an authoritative row snapshot, not a delta. Reconnect and
@@ -4918,6 +5492,19 @@ export class NexusSessionStreamStore {
       });
       if (mutation.row.role === "operator" || mutation.row.evidence) {
         nativeSubmissions = this.observeNativeSubmissions(current, [mutation.row]);
+      }
+      if (
+        current.providerTurnFailure &&
+        mutation.row.role !== "operator" &&
+        (mutation.row.when >= current.providerTurnFailure.ts ||
+          mutation.row.when === 0 ||
+          (previousRow != null &&
+            (mutation.row.text !== previousRow.text ||
+              mutation.row.tool?.status !== previousRow.tool?.status ||
+              mutation.row.tool?.args !== previousRow.tool?.args ||
+              mutation.row.tool?.result !== previousRow.tool?.result)))
+      ) {
+        clearProviderTurnFailure = true;
       }
       rowRevisions.set(id, nextRev);
       const canAttestSettled =
@@ -4942,17 +5529,26 @@ export class NexusSessionStreamStore {
         }
       }
       artifactsChanged = Boolean(mutation.row.tool);
+      inboxChanged = isInboxCandidateRow(previousRow) || isInboxCandidateRow(mutation.row);
+      timelineChanged = isTimelineCandidateRow(previousRow) || isTimelineCandidateRow(mutation.row);
     } else if (mutation.rowId && typeof mutation.delta === "string") {
       clearLiveCeiling(mutation.rowId);
       if (!rows.has(mutation.rowId)) returningId = mutation.rowId;
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
+        if (current.providerTurnFailure) clearProviderTurnFailure = true;
         const updated = {
           ...existing,
           text: existing.text + mutation.delta,
           ...(existing.settled ? { settled: false } : {}),
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
         };
+        if (isInboxCandidateRow(existing) || isInboxCandidateRow(updated)) {
+          inboxChanged = true;
+        }
+        if (isTimelineCandidateRow(existing) || isTimelineCandidateRow(updated)) {
+          timelineChanged = true;
+        }
         this.liveFragmentRows.add(updated);
         this.freezeCanonicalRowBeforeReplace(mutation.session, mutation.rowId, existing);
         rows.set(mutation.rowId, updated);
@@ -4960,6 +5556,7 @@ export class NexusSessionStreamStore {
         openRowIds.add(mutation.rowId);
         clearSettled(mutation.rowId);
       } else if (mutation.op === "append_tool_args" && existing.tool) {
+        if (current.providerTurnFailure) clearProviderTurnFailure = true;
         const updated = {
           ...existing,
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
@@ -4987,8 +5584,10 @@ export class NexusSessionStreamStore {
     }
     let applyEvictedSaved = false;
     let applyEvictedEvidence = false;
-    trimRows(rows, rowRevisions, openRowIds, false, (evicted, row) => {
+    trimRows(rows, rowRevisions, openRowIds, this.rowLimit(mutation.session), "front", undefined, (evicted, row) => {
       applyEvictedRows.push([evicted, row]);
+      if (isInboxCandidateRow(row)) inboxChanged = true;
+      if (isTimelineCandidateRow(row)) timelineChanged = true;
       if (row.evidence) applyEvictedEvidence = true;
       if (row.evidence || applyCanonical?.has(evicted)) applyEvictedSaved = true;
       clearSettled(evicted);
@@ -5021,6 +5620,8 @@ export class NexusSessionStreamStore {
       this.batchPendingRowFinalize!.add(mutation.session);
     }
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
+    if (inboxChanged) this.bumpInboxRevision(mutation.session);
+    if (timelineChanged) this.bumpTimelineRevision(mutation.session);
     this.commit(mutation.session, {
       ...current,
       seenSourceEvents: commitSeen(),
@@ -5033,6 +5634,7 @@ export class NexusSessionStreamStore {
       hasBefore: applyTrimmedCursor.hasBefore,
       beforeCursor: applyTrimmedCursor.beforeCursor,
       beforeCursorSynthetic: applyTrimmedCursor.beforeCursorSynthetic,
+      ...(clearProviderTurnFailure ? { providerTurnFailure: null } : {}),
     });
   }
 
@@ -5110,6 +5712,7 @@ export class NexusSessionStreamStore {
       }
       const entries = [...rows.entries()];
       const totalRows = entries.length;
+      const unproven = unprovenRows(rows, openRowIds, new Set([...evictedAnchors, ...(this.savedSeen.get(session)?.anchors ?? [])]));
       // Merge-from-the-bottom protection: heuristic front-eviction
       // must never bulk-retire visible rows inside the bottom viewport window
       // (e.g. collapsing 300 -> 136 live `agy` thought/occurrence rows in one
@@ -5133,6 +5736,7 @@ export class NexusSessionStreamStore {
           onExtraEvict?.(id);
           continue;
         }
+        if (unproven.has(id)) continue;
         if (heuristicRetired.size >= MAX_OFFSCREEN_HEURISTIC_RETIRE_PER_PASS) {
           continue;
         }
@@ -5216,6 +5820,8 @@ export class NexusSessionStreamStore {
         });
       }
     }
+
+    if (evictedEvidence) this.markHoles(session, rows, evictedRows.map(([, row]) => row));
 
     if (evictedRows.length === 0) {
       return {
@@ -5467,6 +6073,84 @@ export class NexusSessionStreamStore {
     this.pageBoundaries.set(session, boundaries);
   }
 
+  private rememberPageAfterBoundary(
+    session: string,
+    rows: readonly NexusStreamRow[],
+    afterCursor: NexusStreamCursor | null | undefined,
+    replace: boolean,
+  ): void {
+    if (replace) this.pageAfterBoundaries.delete(session);
+    if (!afterCursor?.rowId) return;
+    let lastSavedId: string | null = null;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (rows[i]?.evidence) {
+        lastSavedId = rowIdentity(rows[i]!);
+        break;
+      }
+    }
+    if (!lastSavedId) return;
+    const boundaries =
+      this.pageAfterBoundaries.get(session) ?? new Map<string, NexusStreamCursor>();
+    boundaries.set(lastSavedId, afterCursor);
+    this.pageAfterBoundaries.set(session, boundaries);
+  }
+
+  private resolveTailEvictionCursor(
+    session: string,
+    before: readonly (readonly [string, NexusStreamRow])[],
+    kept: ReadonlyMap<string, NexusStreamRow>,
+    canonicalIds: ReadonlySet<string>,
+    previousNext: NexusStreamCursor | null | undefined,
+    previousAfterCursor: NexusStreamCursor | null,
+    prependedAfterCursor: NexusStreamCursor | null | undefined,
+  ): NexusStreamCursor | null {
+    const isSaved = (id: string, row: NexusStreamRow) =>
+      Boolean(row.evidence) || canonicalIds.has(id);
+    let lastKeptSavedIdx = -1;
+    for (let i = before.length - 1; i >= 0; i -= 1) {
+      const [id, row] = before[i]!;
+      if (kept.has(id) && isSaved(id, row)) {
+        lastKeptSavedIdx = i;
+        break;
+      }
+    }
+    let firstTailEvictedSavedId: string | null = null;
+    for (let i = lastKeptSavedIdx + 1; i < before.length; i += 1) {
+      const [id, row] = before[i]!;
+      if (!kept.has(id) && isSaved(id, row)) {
+        firstTailEvictedSavedId = id;
+        break;
+      }
+    }
+    const beforeBoundaries = this.pageBoundaries.get(session);
+    const afterBoundaries = this.pageAfterBoundaries.get(session);
+    if (!firstTailEvictedSavedId) {
+      // Only live rows (or front-trimmed rows) left; the saved tail boundary did not move backward.
+      const keptEndCursor =
+        lastKeptSavedIdx >= 0
+          ? (afterBoundaries?.get(before[lastKeptSavedIdx]![0]) ?? null)
+          : null;
+      return previousNext ?? previousAfterCursor ?? keptEndCursor ?? prependedAfterCursor ?? null;
+    }
+    if (lastKeptSavedIdx >= 0) {
+      const exactAfterKept = afterBoundaries?.get(before[lastKeptSavedIdx]![0]);
+      if (exactAfterKept?.rowId) return exactAfterKept;
+    }
+    const exactBeforeEvicted = beforeBoundaries?.get(firstTailEvictedSavedId)?.beforeCursor;
+    if (exactBeforeEvicted?.rowId) return exactBeforeEvicted;
+    for (let i = lastKeptSavedIdx; i >= 0; i -= 1) {
+      const [id, row] = before[i]!;
+      if (!kept.has(id) || !isSaved(id, row)) continue;
+      if (i < lastKeptSavedIdx) {
+        const after = afterBoundaries?.get(id);
+        if (after?.rowId) return after;
+      }
+      const beforeCut = beforeBoundaries?.get(id)?.beforeCursor;
+      if (beforeCut?.rowId) return beforeCut;
+    }
+    return prependedAfterCursor ?? previousNext ?? previousAfterCursor ?? null;
+  }
+
   private writableMap<K, V>(source: ReadonlyMap<K, V>): Map<K, V> {
     if (this.batchOwnedCollections?.has(source)) {
       return source as Map<K, V>;
@@ -5666,8 +6350,33 @@ export class NexusSessionStreamStore {
       : state;
   }
 
+  /** What is being applied, for the log of when a chat works: states and counts only. */
+  private turnCause = "read";
+
+  private logTurn(session: string, state: NexusSessionStreamState): void {
+    emitChatStreamLog({
+      event: "chat.turn.working_changed",
+      sessionId: state.runtimeSessionId ?? session,
+      summary: `working ${state.turnActive ? "on" : "off"} (${this.turnCause})`,
+      data: { working: state.turnActive, cause: this.turnCause, failed: Boolean(state.turnFailure) },
+    });
+  }
+
+  /** Lens's clock: when the turn that runs was opened, and when anything last spoke of one, also just its message. */
+  private readonly turnSigns = new Map<string, { opened: number; last: number }>();
+
+  turnSign(session: string): Readonly<{ opened: number; last: number }> | undefined { return this.turnSigns.get(session); }
+
+  private noteTurnSign(session: string, opens: boolean): void {
+    const now = Date.now();
+    this.turnSigns.set(session, { opened: opens ? now : this.turnSigns.get(session)?.opened ?? now, last: now });
+  }
+
   private commit(session: string, state: NexusSessionStreamState): void {
     const current = this.currentState(session);
+    if (state.turnActive !== current.turnActive) this.logTurn(session, state);
+    if (state.turnActive && (!current.turnActive || (current.turnFailure && !state.turnFailure) ||
+      (state.observation !== current.observation && state.observation?.state === "nativeOpen"))) this.noteTurnSign(session, true);
     // A queue snapshot, native tray, or HTTP acknowledgement may race the
     // confirmation in either direction. Reconcile both at the publication edge.
     if (state.deliveryEvents.size && (state.deliveryEvents !== current.deliveryEvents ||
@@ -5712,6 +6421,10 @@ export class NexusSessionStreamStore {
       const boundaries = this.pageBoundaries.get(session);
       for (const id of boundaries?.keys() ?? []) {
         if (!state.rows.has(id)) boundaries!.delete(id);
+      }
+      const afterBoundaries = this.pageAfterBoundaries.get(session);
+      for (const id of afterBoundaries?.keys() ?? []) {
+        if (!state.rows.has(id)) afterBoundaries!.delete(id);
       }
     }
     const nextState: NexusSessionStreamState = { ...state, revision: state.revision + 1 };
@@ -5867,6 +6580,14 @@ export class NexusSessionStreamStore {
     this.artifactRevisions.set(session, this.getArtifactRevision(session) + 1);
   }
 
+  private bumpInboxRevision(session: string): void {
+    this.inboxRevisions.set(session, this.getInboxRevision(session) + 1);
+  }
+
+  private bumpTimelineRevision(session: string): void {
+    this.timelineRevisions.set(session, this.getTimelineRevision(session) + 1);
+  }
+
   private notifyLaneActivity(session: string): void {
     if (this.batchDepth > 0) {
       this.batchDirtyActivityLanes.add(session);
@@ -5939,6 +6660,10 @@ export class NexusSessionStreamStore {
 // instant scrollback) so 10 concurrent open chats stay well within the ~750 MB total
 // Lens memory budget; older turns page cleanly from PACT / lane-history on scroll.
 export const SESSION_STREAM_ROW_LIMIT = 300;
+/** While somebody reads further up, or once what stands right above the end had to be read. The rows are drawn a screenful at a time. */
+export const LARGE_ROW_LIMIT = 1200;
+/** What a chat may hold to fill its pane. A step counts twice here, its call and its result, and hundreds of steps are one line on the screen. */
+export const FILLED_PANE_ROW_LIMIT = 6000;
 export const SESSION_QUEUE_COMMAND_LIMIT = 128;
 export const SESSION_INTERRUPTED_PROMPT_LIMIT = 256;
 const SEEN_IN_CONTEXT_CLIENT_ID_LIMIT = 512;
@@ -6818,6 +7543,7 @@ const REAL_EPOCH_MS_FLOOR = 1_000_000_000_000;
 const STALE_LIVE_FLOOR_SLACK_MS = 5 * 60_000;
 const ANCIENT_ORPHAN_SLACK_MS = 30 * 60_000;
 const VISIBLE_TAIL_PROTECT_ROWS = 48;
+const SAVED_SEEN_LIMIT = 4_000;
 const MAX_OFFSCREEN_HEURISTIC_RETIRE_PER_PASS = 16;
 
 function nonHookOccurrenceAnchor(value: unknown): string | null {
@@ -6828,7 +7554,7 @@ function nonHookOccurrenceAnchor(value: unknown): string | null {
 }
 
 function savedEvidenceAnchors(row: NexusStreamRow): string[] {
-  if (!row.evidence) return [];
+  if (!row.evidence || isHelperStreamRow(row)) return [];
   const doc = savedHookDocument(row);
   if (!doc) return [];
   const anchors: string[] = [];
@@ -6865,6 +7591,7 @@ function savedEvidenceAnchors(row: NexusStreamRow): string[] {
       nonHookOccurrenceAnchor(doc.data.occurrence_id) ??
       nonHookOccurrenceAnchor(row.occurrenceId);
     if (occ) anchors.push(`occ:${doc.kind}:${occ}`);
+    for (const alias of aliasesOf(doc.data)) anchors.push(`${doc.kind}:${alias}`);
   }
   return anchors;
 }
@@ -6898,33 +7625,146 @@ function liveRowAnchors(row: NexusStreamRow): string[] {
       nonHookOccurrenceAnchor(row.occurrenceId) ??
       (mid.startsWith("nexus-occurrence:v1:") ? mid : null);
     if (occ) anchors.push(`occ:${kind}:${occ}`);
+    for (const alias of aliasesOf(row)) anchors.push(`${kind}:${alias}`);
   }
   return anchors;
 }
+
+/** When the oldest saved row that is loaded was written. */
+const windowTop = (rows: ReadonlyMap<string, NexusStreamRow>) =>
+  Math.min(...[...rows.values()].flatMap((row) => row.evidence && row.when > 0 ? row.when : []));
 
 function trimRows(
   rows: Map<string, NexusStreamRow>,
   rowRevisions: Map<string, number>,
   openRowIds: Set<string>,
-  newestEvidenceFirst = false,
+  limit: number,
+  from: "front" | "newest saved" | "oldest live" = "front",
+  /** What has just been read as the newest leaves last. */
+  newest?: ReadonlySet<string>,
   onEvict?: (rowId: string, row: NexusStreamRow) => void,
 ): boolean {
   let evidenceEvicted = false;
-  while (rows.size > SESSION_STREAM_ROW_LIMIT) {
-    const newestEvidence = newestEvidenceFirst
-      ? [...rows].reverse().find(([id, row]) => row.evidence && !openRowIds.has(id))?.[0]
-      : undefined;
-    const settled = [...rows.keys()].find((id) => !openRowIds.has(id));
-    const evicted = newestEvidence ?? settled ?? rows.keys().next().value;
+  if (rows.size <= limit) return evidenceEvicted;
+  const recorded = [...rows.values()].some((row) => row.evidence);
+  const unproven = recorded && from !== "newest saved" ? unprovenRows(rows, openRowIds) : new Set<string>();
+  const top = windowTop(rows);
+  const newestSaved = () => [...rows].reverse().find(([id, row]) => row.evidence && !openRowIds.has(id))?.[0];
+  // The live copy of a saved row leaves with it (reconcileBeforeCursorAfterFrontTrim).
+  // Count it as gone, or newer saved rows would have to go in its place.
+  const copies = from !== "front" || rows.size <= limit + 1 ? null : new LiveCopies(rows, openRowIds);
+  while (rows.size - (copies?.leaving.size ?? 0) > limit) {
+    const chosen = from === "front" ? undefined
+      : (from === "oldest live" ? [...rows].find(([id, row]) => !row.evidence && !openRowIds.has(id) && !unproven.has(id) && row.when < top)?.[0] : undefined) ?? newestSaved();
+    const settled = chosen ?? (newest?.size ? [...rows.keys()].find((id) => !openRowIds.has(id) && !unproven.has(id) && !newest.has(id)) ??
+      [...rows.keys()].find((id) => !openRowIds.has(id) && !newest.has(id)) : undefined) ??
+      [...rows.keys()].find((id) => !openRowIds.has(id) && !unproven.has(id));
+    const evicted = settled ?? rows.keys().next().value;
     if (typeof evicted !== "string") break;
     const evictedRow = rows.get(evicted);
     evidenceEvicted ||= Boolean(evictedRow?.evidence);
     rows.delete(evicted);
     rowRevisions.delete(evicted);
     openRowIds.delete(evicted);
-    if (evictedRow) onEvict?.(evicted, evictedRow);
+    if (evictedRow) {
+      copies?.left(evicted, evictedRow);
+      onEvict?.(evicted, evictedRow);
+    }
   }
   return evidenceEvicted;
+}
+
+/** So many live rows stay without a proof that they are saved, the newest first. Older ones leave as saved rows do. */
+const UNPROVEN_ROW_LIMIT = 50;
+
+/**
+ * Finished live rows of a recorded chat that no saved row is known to be a copy of, by their own identity.
+ * An answer may be saved late, and another clock may be wrong: a time never proves that a row can go.
+ */
+function unprovenRows(
+  rows: ReadonlyMap<string, NexusStreamRow>,
+  openRowIds: ReadonlySet<string>,
+  known?: Iterable<string>,
+): ReadonlySet<string> {
+  const saved = new Set(known);
+  for (const row of rows.values()) for (const anchor of savedEvidenceAnchors(row)) saved.add(anchor);
+  const unproven = new Set<string>();
+  for (const [id, row] of [...rows].reverse()) {
+    if (unproven.size === UNPROVEN_ROW_LIMIT) break;
+    if (row.evidence || openRowIds.has(id) || row.settled === false) continue;
+    if (liveRowAnchors(row).some((anchor) => saved.has(anchor))) continue;
+    unproven.add(id);
+  }
+  return unproven;
+}
+
+/** What a window gave up at its end to show older rows, and what came since. */
+interface CutTail {
+  /** Some that waited are not held any more. */
+  dropped?: boolean;
+  /** The newest live rows that came since, for a way back on which nothing live can be read. */
+  waiting: Map<string, NexusStreamRow>;
+  open: Set<string>;
+  messages: Set<string>;
+  /** Where the last page that filled the gap from above ended. */
+  next?: NexusStreamCursor | null;
+}
+
+/** Keeps a live row, or what is new about it, behind the gap. */
+function holdBack(tail: CutTail, mutation: NexusSessionStreamMutation, id: string): void {
+  const held = tail.waiting.get(id);
+  const sourceSeq = mutation.sourceSeq ?? mutation.row?.sourceSeq ?? held?.sourceSeq;
+  if (held && isSourceNewer(held.sourceSeq, sourceSeq)) return;
+  if (mutation.op === "settle" || mutation.op === "remove") {
+    tail.open.delete(id);
+    if (mutation.op === "remove") tail.waiting.delete(id);
+    return;
+  }
+  const before = held ?? fallbackRow(id);
+  const delta = mutation.delta ?? "";
+  const row: NexusStreamRow = mutation.op === "upsert" && mutation.row
+    ? { ...mutation.row, when: held && held.when > 0 ? held.when : mutation.row.when, sourceSeq }
+    : mutation.op === "append_text" ? { ...before, text: before.text + delta, sourceSeq }
+    : before.tool ? { ...before, tool: { ...before.tool, args: before.tool.args + delta }, sourceSeq } : before;
+  tail.waiting.set(id, row);
+  if (mutation.op !== "upsert" || row.tool?.status === "running" || row.settled === false || (row.messageId && !row.text)) tail.open.add(id);
+  else tail.open.delete(id);
+  if (!row.tool && !row.channel && tail.messages.size < SESSION_STREAM_ROW_LIMIT) tail.messages.add(id);
+  if (tail.waiting.size <= UNPROVEN_ROW_LIMIT) return;
+  const oldest = [...tail.waiting.keys()].find((waiting) => !tail.open.has(waiting)) ?? tail.waiting.keys().next().value!;
+  tail.waiting.delete(oldest);
+  tail.open.delete(oldest);
+  tail.dropped = true;
+}
+
+/** Of what waited, only the latest is there. The row before which others have left. */
+const firstAfterDropped = (tail: CutTail | undefined): string | undefined =>
+  tail?.dropped ? tail.waiting.keys().next().value : undefined;
+
+/** The finished live copies of saved rows, and which of them have lost every saved row they copy. */
+class LiveCopies {
+  readonly leaving = new Set<string>();
+  private readonly saved = new Map<string, number>();
+  private readonly live = new Map<string, string[]>();
+
+  constructor(rows: ReadonlyMap<string, NexusStreamRow>, openRowIds: ReadonlySet<string>) {
+    for (const [id, row] of rows) {
+      if (row.evidence) for (const anchor of savedEvidenceAnchors(row)) this.saved.set(anchor, (this.saved.get(anchor) ?? 0) + 1);
+      else if (!openRowIds.has(id) && row.settled !== false) {
+        for (const anchor of liveRowAnchors(row)) this.live.set(anchor, [...(this.live.get(anchor) ?? []), id]);
+      }
+    }
+  }
+
+  left(id: string, row: NexusStreamRow): void {
+    this.leaving.delete(id);
+    for (const anchor of liveRowAnchors(row)) this.live.set(anchor, (this.live.get(anchor) ?? []).filter((held) => held !== id));
+    for (const anchor of savedEvidenceAnchors(row)) {
+      const kept = (this.saved.get(anchor) ?? 1) - 1;
+      this.saved.set(anchor, kept);
+      if (kept === 0) for (const copy of this.live.get(anchor) ?? []) this.leaving.add(copy);
+    }
+  }
 }
 
 /**

@@ -18,6 +18,8 @@
  * `registerBundledExtension` (namespace uniqueness) and the per-plugin
  * capability registries (contribution-id dup-throw).
  */
+import { usePhoneLoading } from "@/lib/phoneLoading";
+import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from "react";
 import {
   listRegisteredExtensions,
@@ -28,6 +30,13 @@ import {
   subscribeRegisteredExtensions,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
+import {
+  readSeatedSurfaces,
+  registerSeatedSurfaceReader,
+  useSeatedSurfaces,
+  type SeatedSurface,
+  type SeatedSurfaceProps,
+} from "@/stores/extensions/seatedSurfaces";
 import { isCoreModuleId } from "@/stores/extensions/coreModules";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { openAsTabInMain, useLayoutPort } from "@/stores/workbench/layout";
@@ -109,6 +118,7 @@ import type {
   ProjectIntegrationSideOpenAck,
   ProjectOperatorIdentity,
   ProjectOperatorSource,
+  ProjectTabBadgeSource,
   ProjectRuntimeLinkActions,
   ProjectRuntimeLinkAddInput,
   ProjectRuntimeLinkRemoveInput,
@@ -146,7 +156,7 @@ import {
   type SeatedFileEditorProps,
 } from "@/ui/features/explorer/fileEditorRegistry";
 import type { LensPlugin } from "./plugin";
-import type { PluginManifest } from "./manifest";
+import type { PluginManifest, PluginSurfaceContribution, SurfaceSeat } from "./manifest";
 import { bindPluginAccessReviewNavigation, createPluginInteropHandle, type PluginInteropHandle } from "./interop";
 import { pluginNamespace } from "./manifest";
 import { bundledPluginLogoAssets, resolvePluginLogo, type PluginLogoAssets } from "./pluginLogo";
@@ -1400,12 +1410,29 @@ function buildCtx(
           },
         }
       : undefined,
-    fail: (action, error) =>
+    fail: (action, error) => {
+      const plain =
+        error && typeof error === "object"
+          ? (error as Record<symbol, unknown>)[Symbol.for("lens.plainActionError")] as
+              | { message?: string; technicalDetail?: string | null; actionLabel?: string; onAction?: () => void }
+              | undefined
+          : undefined;
+      if (plain && typeof plain.message === "string" && plain.message.trim()) {
+        surfaceUserActionError(error, {
+          area: "plugins",
+          action: `${manifest.id}:${action}`,
+          message: plain.message,
+          technicalDetail: plain.technicalDetail ?? null,
+          ...(plain.actionLabel ? { actionLabel: plain.actionLabel, onAction: plain.onAction } : {}),
+        });
+        return;
+      }
       surfaceUserActionError(error, {
         area: "plugins",
         action: `${manifest.id}:${action}`,
         message: `${manifest.name}: ${action} failed`,
-      }),
+      });
+    },
     __bindErrors: bindErrors,
   };
   return ctx;
@@ -1859,30 +1886,48 @@ function useActivation(
   return activation;
 }
 
-/** Embed an unlisted, read-only contribution using the same activation and
- * declared/bound checks as a pane. Ambiguous contributions get no seat. */
-export function useEmbeddedSurface(surfaceId: string) {
-  useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
-  const candidates = listRegisteredExtensions().flatMap(({ id }) => {
-    const entry = registeredManifests.get(id);
-    return !registeredExtensionIsDisabled(id) &&
-      entry?.manifest.contributes?.surfaces?.some(s => s.id === surfaceId && s.listed === false)
-      ? [entry] : [];
-  });
-  const owner = candidates.length === 1 ? candidates[0] : undefined;
-  return useMemo(() => {
-    if (!owner) return null;
-    return function EmbeddedSurface({ params }: { params: Params }) {
-      const activation = useActivation(owner.manifest, owner.entries);
-      if (activation.status === "error") {
-        return <GateErrorPanel pluginId={owner.manifest.id} error={activation.error} />;
-      }
-      if (activation.status !== "ready") return null;
-      const Render = activation.binds.surfaces.get(surfaceId)?.Render;
-      return Render ? <Render active params={params} updateParams={() => {}} /> : null;
-    };
-  }, [owner, surfaceId]);
+export { readSeatedSurfaces, useSeatedSurfaces, type SeatedSurface, type SeatedSurfaceProps };
+
+const seatedSurfaces = new WeakMap<PluginManifest, Map<string, SeatedSurface>>();
+let seatedRead: { revision: number; bySeat: Map<SurfaceSeat, readonly SeatedSurface[]> } | null = null;
+
+function seatedSurfaceOf(entry: { manifest: PluginManifest; entries: PluginEntries }, surface: PluginSurfaceContribution): SeatedSurface {
+  const { manifest, entries } = entry;
+  const known = seatedSurfaces.get(manifest) ?? new Map<string, SeatedSurface>();
+  seatedSurfaces.set(manifest, known);
+  const found = known.get(surface.id);
+  if (found) return found;
+  function Render({ params }: SeatedSurfaceProps) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status === "error") {
+      // A whole tab has room to say what is wrong. A mark or a card stays as it is without the plugin.
+      return surface.seat === "ticket-tab" ? <GateErrorPanel pluginId={manifest.id} error={activation.error} /> : null;
+    }
+    const Bound = activation.status === "ready" ? activation.binds.surfaces.get(surface.id)?.Render : undefined;
+    return Bound ? <Bound active params={params} updateParams={() => {}} /> : null;
+  }
+  const seated = { pluginId: manifest.id, surfaceId: surface.id, label: surface.label, showsNotes: surface.showsNotes ?? [], Render };
+  known.set(surface.id, seated);
+  return seated;
 }
+
+/** What plugins that are on bring to a place of another page, in the order of their ids.
+ * A plugin whose required plugin is off brings nothing. The same array until a plugin comes or goes. */
+function readManifestSeatedSurfaces(seat: SurfaceSeat): readonly SeatedSurface[] {
+  const revision = registeredExtensionsRevision();
+  if (seatedRead?.revision !== revision) seatedRead = { revision, bySeat: new Map() };
+  const read = seatedRead!.bySeat.get(seat);
+  if (read) return read;
+  const next = listRegisteredExtensions().flatMap(({ id }) => {
+    const entry = registeredManifests.get(id);
+    if (!entry || [id, ...(entry.manifest.requires ?? [])].some(registeredExtensionIsDisabled)) return [];
+    return (entry.manifest.contributes?.surfaces ?? []).filter((surface) => surface.seat === seat).map((surface) => seatedSurfaceOf(entry, surface));
+  }).sort((a, b) => a.pluginId.localeCompare(b.pluginId));
+  seatedRead!.bySeat.set(seat, next);
+  return next;
+}
+
+registerSeatedSurfaceReader(readManifestSeatedSurfaces);
 
 // --- lazy wrappers -------------------------------------------------------------
 function makeLazySurface(
@@ -1892,12 +1937,13 @@ function makeLazySurface(
 ): ComponentType<ExtensionSurfaceRenderProps> {
   return function ManifestSurface(props: ExtensionSurfaceRenderProps) {
     const activation = useActivation(manifest, entries);
+    usePhoneLoading(activation.status === "idle" || activation.status === "loading");
     if (activation.status === "error") {
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
     }
     if (activation.status !== "ready") {
       return typeof document !== "undefined" && document.documentElement.dataset.lensMobile
-        ? <div role="status">Opening {manifest.name}…</div> : null;
+        ? <div role="status">Opening {manifest.name}…</div> : <SurfacePending />;
     }
     const binding = activation.binds.surfaces.get(surfaceId);
     if (!binding) return null; // unreachable: unbound-declared fails activation
@@ -2544,7 +2590,12 @@ function makeLazyProjectIntegration(
     goToLabel: integration.goToLabel,
     ...(runtimeLinkWrite ? { runtimeLinkWrite } : {}),
     ...(projectManagerDeclaration ? { projectManagerDeclaration } : {}),
-    ...(projectTab ? { projectTab } : {}),
+    ...(projectTab
+      ? {
+          projectTab,
+          projectTabBadge: makeLazyProjectTabBadge(manifest, integration.id, entries),
+        }
+      : {}),
     activation: {
       getSnapshot: () => getPluginActivationSnapshot(manifest.id),
       subscribe: (listener) => subscribePluginActivation(manifest.id, listener),
@@ -2659,6 +2710,89 @@ function normalizeOperatorSourceUrl(raw: unknown): string | null {
   const cleaned = raw.replace(DELIVERY_CONTROL, "").trim().replace(/\/+$/, "");
   if (!cleaned || cleaned.length > MAX_OPERATOR_SOURCE_CHARS) return null;
   return cleaned;
+}
+
+function makeLazyProjectTabBadge(
+  manifest: PluginManifest,
+  integrationId: string,
+  entries: PluginEntries,
+): ProjectTabBadgeSource {
+  const pluginId = manifest.id;
+  const read = (projectId: string): number | null => {
+    try {
+      const activation = getActivation(pluginId);
+      if (activation.status !== "ready" || !isCurrentActivation(pluginId, activation)) {
+        return null;
+      }
+      const bindings = activation.binds.projectIntegrations;
+      const binding = bindings.get(integrationId);
+      const source: unknown = binding?.projectTabBadge;
+      if (!source || typeof source !== "object") return null;
+      const getCount: unknown = (source as { getCount?: unknown }).getCount;
+      if (typeof getCount !== "function") return null;
+      const raw: unknown = Reflect.apply(getCount, source, [projectId]);
+      if (!isCurrentActivation(pluginId, activation) || bindings.get(integrationId) !== binding) {
+        return null;
+      }
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > 999_999) {
+        return null;
+      }
+      return raw;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    getCount: read,
+    subscribe: (projectId, listener) => {
+      let currentSource: ProjectTabBadgeSource | undefined;
+      let unsubscribeSource: (() => void) | undefined;
+      let initialized = false;
+      const release = () => {
+        currentSource = undefined;
+        try {
+          unsubscribeSource?.();
+        } catch {
+          // A provider's cleanup failure stays inside the provider.
+        }
+        unsubscribeSource = undefined;
+      };
+      const bindSource = () => {
+        const activation = getActivation(pluginId);
+        const binding =
+          activation.status === "ready" && isCurrentActivation(pluginId, activation)
+            ? activation.binds.projectIntegrations.get(integrationId)
+            : undefined;
+        const nextSource = binding?.projectTabBadge;
+        if (nextSource === currentSource) return;
+        release();
+        currentSource = nextSource;
+        if (nextSource && typeof nextSource.subscribe === "function") {
+          try {
+            const stop = nextSource.subscribe(projectId, () => {
+              if (currentSource === nextSource && isCurrentActivation(pluginId, activation)) {
+                listener();
+              }
+            });
+            unsubscribeSource = typeof stop === "function" ? stop : undefined;
+          } catch {
+            release();
+          }
+        }
+        if (initialized) listener();
+      };
+      const unsubscribeActivation = subscribePluginActivation(pluginId, bindSource);
+      bindSource();
+      initialized = true;
+      if (getActivation(pluginId).status === "idle") {
+        void ensureActivated(manifest, entries);
+      }
+      return () => {
+        release();
+        unsubscribeActivation();
+      };
+    },
+  };
 }
 
 function makeLazyProjectOperator(

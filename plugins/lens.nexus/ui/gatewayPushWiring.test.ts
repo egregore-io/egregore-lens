@@ -346,6 +346,60 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
     release();
   });
 
+  it("reads a new head within two seconds even if an earlier observation never settles", async () => {
+    vi.useFakeTimers();
+    let first = true;
+    const { ui, invoke, emit } = createRuntimeHarness({
+      observe_tail: () => {
+        if (!first) return { events: [], live: true };
+        first = false;
+        return new Promise(() => {});
+      },
+    });
+    await ui.store.refresh();
+    const release = ui.retainSessionObserver("integrator", LANE.sessionId, LANE);
+    const push = (latestSeq: number) => emit("session-stream", {
+      session: "integrator", gateway: GATEWAY, agentId: LANE.agentId,
+      runtimeSessionId: LANE.sessionId, op: "transcript_updated", latestSeq,
+    });
+    push(1);
+    await vi.advanceTimersByTimeAsync(50);
+    push(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    push(3);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
+    release();
+  });
+
+  it("publishes slow saved pages in order under sustained pushes without overlapping reads", async () => {
+    vi.useFakeTimers();
+    let started = 0;
+    let active = 0;
+    let peak = 0;
+    const { ui, emit } = createRuntimeHarness({
+      session_transcript: async () => {
+        const revision = ++started;
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 2200));
+        active--;
+        return { events: [], head: { root_id: "file", revision }, cursors: {}, has_before: false, has_after: false };
+      },
+    });
+    await ui.store.refresh();
+    const release = ui.retainSessionObserver("integrator", LANE.sessionId, LANE);
+    const key = ui.sessionLaneKey("integrator", LANE);
+    for (let i = 0; i < 10; i++) {
+      emit("session-stream", { session: "integrator", gateway: GATEWAY, agentId: LANE.agentId,
+        runtimeSessionId: LANE.sessionId, op: "transcript_updated", latestSeq: i + 1 });
+      await vi.advanceTimersByTimeAsync(500);
+      if (i === 4) expect(ui.sessionStream.getSnapshot(key).pactRevision).toBe(1);
+    }
+    expect(peak).toBe(1);
+    expect(ui.sessionStream.getSnapshot(key).pactRevision).toBe(2);
+    release();
+  });
+
   it("3. session.model: removes 1s/5s confirmation setInterval and settles nativeSwitch on pushed session.model", async () => {
     vi.useFakeTimers();
     const requested = { bindingId: "native-owner", requestId: 1, modelId: "opus", observedAt: 100 };

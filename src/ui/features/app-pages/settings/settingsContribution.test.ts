@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   clearSettingsContributionsForTest,
   getSettingsContributionByRoute,
+  groupSettingsContributions,
+  isIndentedSettingsContribution,
   isSettingsContributionEligible,
   listSettingsContributions,
   registerSettingsContribution,
@@ -74,6 +76,80 @@ describe("settings contributions", () => {
         render: { componentId: "appearance" },
       }),
     ).toThrow(/already registered/i);
+  });
+
+  it("orders indented child contributions immediately beneath their parent", () => {
+    registerSettingsContribution({
+      id: "core.appearance",
+      owner: "core",
+      title: "Appearance",
+      category: "core",
+      route: { pageId: "appearance" },
+      rail: { label: "Appearance", order: 10 },
+      dataBoundary: { kind: "local" },
+      render: { componentId: "appearance" },
+    });
+    const nexus = registerSettingsContribution({
+      id: "plugin:lens.nexus:settings",
+      owner: "plugin:lens.nexus",
+      title: "Nexus",
+      category: "Plugins",
+      route: { pageId: "plugin:lens.nexus:settings" },
+      rail: { label: "Nexus", order: 20 },
+      dataBoundary: { kind: "plugin" },
+      render: { surfaceId: "extension:lens.nexus:nexus-settings" },
+    });
+    const providers = registerSettingsContribution({
+      id: "plugin:lens.nexus:providers",
+      owner: "plugin:lens.nexus",
+      title: "Provider Management",
+      category: "Plugins",
+      route: { pageId: "plugin:lens.nexus:providers" },
+      rail: {
+        label: "Provider Management",
+        order: 90,
+        parentId: "plugin:lens.nexus:settings",
+      },
+      dataBoundary: { kind: "plugin" },
+      render: { surfaceId: "extension:lens.nexus:nexus-providers" },
+    });
+    const machines = registerSettingsContribution({
+      id: "plugin:lens.nexus:machines-devices",
+      owner: "plugin:lens.nexus",
+      title: "Machines and Devices",
+      category: "Plugins",
+      route: { pageId: "plugin:lens.nexus:machines-devices" },
+      rail: {
+        label: "Machines and Devices",
+        order: 95,
+        parentId: "plugin:lens.nexus:settings",
+      },
+      dataBoundary: { kind: "plugin" },
+      render: { surfaceId: "extension:lens.nexus:nexus-machines-devices" },
+    });
+    registerSettingsContribution({
+      id: "core.browser",
+      owner: "core",
+      title: "Browser",
+      category: "core",
+      route: { pageId: "browser" },
+      rail: { label: "Browser", order: 30 },
+      dataBoundary: { kind: "local" },
+      render: { componentId: "browser" },
+    });
+
+    const all = listSettingsContributions();
+    const lensGroup = groupSettingsContributions(all).find((g) => g.id === "lens");
+    expect(lensGroup?.items.map((item) => item.id)).toEqual([
+      "core.appearance",
+      "plugin:lens.nexus:settings",
+      "plugin:lens.nexus:providers",
+      "plugin:lens.nexus:machines-devices",
+      "core.browser",
+    ]);
+    expect(isIndentedSettingsContribution(nexus, all)).toBe(false);
+    expect(isIndentedSettingsContribution(providers, all)).toBe(true);
+    expect(isIndentedSettingsContribution(machines, all)).toBe(true);
   });
 });
 

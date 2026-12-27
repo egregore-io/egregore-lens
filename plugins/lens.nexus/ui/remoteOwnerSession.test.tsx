@@ -14,7 +14,7 @@ import type { NexusMember, NexusRuntime } from "./model";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import { resolveSessionRuntimeMode } from "./sessionRuntimeMode";
-import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
+import { ContextMenu, ContextMenuTrigger } from "@lens/plugin";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
@@ -179,7 +179,7 @@ afterEach(() => {
 });
 
 describe("Lens remote session unlock for Owner peer links", () => {
-  it("opens Owner-linked remote agents in session mode (with node + brief) and keeps Talk-linked agents in dm mode (no brief)", async () => {
+  it("opens Owner-linked remote agents in session mode (with node, Brief on request) and keeps Talk-linked agents in dm mode (no brief)", async () => {
     const h = makeHarness();
     try {
       await h.ui.store.refresh();
@@ -187,7 +187,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
         expect(h.ui.isOwnerRemoteNode("laptop")).toBe(true),
       );
 
-      // 1. Owner-linked remote agent -> session mode in main + opens brief
+      // 1. Owner-linked remote agent -> session mode in main, then explicit Brief
       h.ui.openAgentSession("checker@laptop", {
         agentId: "a_shared",
         sessionId: "s_shared",
@@ -209,6 +209,10 @@ describe("Lens remote session unlock for Owner peer links", () => {
         }),
         expect.any(Object),
       );
+      expect(h.openSurface).toHaveBeenCalledTimes(1);
+      h.ui.openAgentBrief("checker@laptop", {
+        agentId: "a_shared", sessionId: "s_shared", node: "laptop",
+      });
       expect(h.openSurface).toHaveBeenCalledWith(
         "nexus-agent-brief",
         expect.objectContaining({
@@ -412,9 +416,9 @@ describe("Lens remote session unlock for Owner peer links", () => {
       expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
       cleanup();
 
-      // 6. agentHealth opens Owner remote alert as session, Talk remote alert as dm
-      const unhealthyOwner: NexusMember = { ...OWNER_REMOTE_MEMBER, presence: "not_responding" };
-      const unhealthyTalk: NexusMember = { ...TALK_REMOTE_APPROVER, presence: "not_responding" };
+      // 6. agentHealth opens Owner remote sign-in alert as session, Talk remote sign-in alert as dm
+      const unhealthyOwner: NexusMember = { ...OWNER_REMOTE_MEMBER, presence: "needs_setup" };
+      const unhealthyTalk: NexusMember = { ...TALK_REMOTE_APPROVER, presence: "needs_setup" };
       const h2 = makeHarness({ members: [unhealthyOwner, unhealthyTalk] });
       try {
         await h2.ui.store.refresh();

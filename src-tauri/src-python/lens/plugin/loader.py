@@ -288,7 +288,11 @@ def register_lazy_bundled_plugins(
     from lens.plugin.data.api import default_data_layer
     from lens.plugin.interop_commands import default_broker
     from lens.plugin.tools import default_tool_registry
-    from lens.runtime.command import ensure_domain_loaded, register_lazy_domain
+    from lens.runtime.command import (
+        ensure_domain_loaded,
+        normalize_domain_name,
+        register_lazy_domain,
+    )
 
     root = plugins_root or _default_plugins_root()
     interop = interop or default_broker()
@@ -310,7 +314,7 @@ def register_lazy_bundled_plugins(
                 ns = manifest.namespace
             except Exception:
                 # Let eager/warmup load surface the exact PluginGateError loudly.
-                ns = plugin_dir.name.rsplit(".", 1)[-1]
+                ns = normalize_domain_name(plugin_dir.name)
             discovered.append((ns, plugin_dir))
 
     coordinator = LazyBundledPlugins(

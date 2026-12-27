@@ -4,44 +4,42 @@
     padding: 0 0.8125rem max(0.8125rem, env(safe-area-inset-bottom));
   }
 
+  /* The places: one dock sunk into the rail. */
   .lens-dock-bar {
     display: flex;
     align-items: center;
     gap: 0.125rem;
-    font: var(--rail-row-font, 500 var(--lens-text-xs)/1.4 var(--lens-font-ui));
-    padding: calc(1em * 4 / 14) 0.3125rem;
-    border: 1px solid var(--lens-ws-dock-border);
+    padding: 0.25rem;
     border-radius: var(--lens-radius-pill);
     background: var(--lens-ws-dock-bg);
+    box-shadow: var(--lens-rail-dock-depth), inset 0 0 0 1px var(--lens-ws-dock-border);
   }
 
   .lens-dock-bar .lens-dock-tab {
     flex: 1;
     min-width: 0;
-    /* Scale with the rail label, overriding the shared icon button's 32px minimum. */
-    font-size: inherit;
-    min-height: 24px;
-    height: 2em;
+    height: 2.25rem;
+    min-height: 2.25rem;
     position: relative;
     border-radius: var(--lens-radius-pill);
-    color: var(--lens-ws-sub);
+    color: var(--lens-ws-glyph);
   }
 
   .lens-dock-bar .lens-dock-tab:hover {
     color: var(--lens-ws-ink);
-    background: var(--lens-ws-hover);
+    background: none;
   }
 
   .lens-dock-bar .lens-dock-tab[aria-pressed="true"] {
     color: var(--lens-ws-ink);
-    background: var(--lens-ws-tile-active);
-    box-shadow: inset 0 1px var(--lens-ws-dock-on-rim);
+    background: var(--lens-plate-top-light, none), var(--lens-ws-tile-active);
+    box-shadow: var(--lens-rim, inset 0 1px var(--lens-ws-dock-on-rim)), var(--lens-rail-lift);
   }
 
   .lens-dock-tab svg {
     flex: none;
-    width: 1em;
-    height: 1em;
+    width: 1.125rem;
+    height: 1.125rem;
     color: inherit;
   }
 

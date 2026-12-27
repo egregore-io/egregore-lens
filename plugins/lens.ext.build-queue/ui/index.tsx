@@ -58,7 +58,7 @@ export function Runs({ ticket, backend, compact = false }: {
 
   return <section className="bq-ticket-runs" aria-label="Build queue">
     <h3>Build queue</h3>
-    <small>bq · Local workflow extension</small>
+    <small>bq · Local workflow plugin</small>
     {failed && <p role="alert">Could not refresh builds. <button type="button" onClick={() => refresh(n => n + 1)}>Retry</button></p>}
     {!failed && !snapshot && <p role="status">Loading builds…</p>}
     {snapshot?.runs.length === 0 && <p>No recent builds linked to {ticket}.</p>}

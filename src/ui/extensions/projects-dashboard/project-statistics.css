@@ -38,7 +38,7 @@
   .project-statistics .range button,.project-statistics button.info { padding: .52em .86em; border-radius: .65em; font-size: .95em }
   .project-statistics button.info { color: var(--a); background: var(--tint); margin-left: auto }
   .project-statistics .statistics-grid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 1.12em }
-  .project-statistics article,.project-statistics aside,.project-statistics dialog { background: var(--layer); border-radius: 1.4em; padding: 1.55em; min-width: 0 }
+  .project-statistics article,.project-statistics aside { background: var(--layer); border-radius: 1.4em; padding: 1.55em; min-width: 0 }
   .project-statistics .flow { grid-column: span 8; background: linear-gradient(125deg,color-mix(in srgb,var(--lens-project-blue) 21%,var(--layer)),color-mix(in srgb,var(--lens-project-indigo) 18%,var(--layer)) 58%,color-mix(in srgb,var(--lens-project-indigo) 6%,var(--layer))) }
   .project-statistics .reviews { grid-column: span 4; display: flex; flex-direction: column }
   .project-statistics .agents { grid-column: span 5; grid-row: span 2 }
@@ -74,10 +74,8 @@
   .project-statistics .score button { padding: .8em; flex: 1; text-align: left; border-radius: .8em; background: var(--tile) }
   .project-statistics .score b { font-size: 1.26em; float: right }
   .project-statistics footer { font-size: .9em; flex-wrap: wrap; margin: 1.5em 0 }
-  .project-statistics dialog { color: var(--fg); width: min(37em,94vw); max-height: 85vh; border: 0; box-shadow: var(--lens-shadow-elevated) }
-  .project-statistics dialog::backdrop { background: color-mix(in srgb,var(--lens-bg-primary) 70%,transparent) }
-  .project-statistics dialog p { margin: 1em 0 }
-  .project-statistics dialog .row { margin: .55em 0 }
+  .statistics-details p { margin: 1em 0 }
+  .statistics-details .row { margin: .55em 0 }
   @container (max-width:1020px){
   .project-statistics .flow { grid-column: span 12 }
   .project-statistics .reviews,.project-statistics .agents { grid-column: span 6; grid-row: auto }

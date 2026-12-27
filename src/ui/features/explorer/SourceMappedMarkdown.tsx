@@ -41,6 +41,10 @@ import {
   SOURCE_TABLE_START_ATTRIBUTE,
   sourceRevision,
 } from "@/ui/features/comments/fileComments";
+import "./markdown/reading.css";
+import "@/ui/features/editor/markdown/table.css";
+import { ReadingTablesContext } from "./markdown/readingTables";
+import { ReadingChecksContext } from "./markdown/useReadingChecks";
 import { markdownSourceSpans, type MarkdownSourceSpan } from "./markdownSourceSpans";
 
 export { markdownSourceSpans } from "./markdownSourceSpans";
@@ -76,13 +80,27 @@ function rowLine(section: NonNullable<MarkdownSourceSpan> | null, node: ExtraPro
   return lines && lines.start === lines.end ? lines.start : null;
 }
 
-function SourceTable({ node, ...props }: ComponentProps<"table"> & ExtraProps) {
+const FILE_TABLE = { className: "lens-md-table", scrollClassName: "lens-md-table-scroll" };
+
+function SourceTable({ node, children, ...props }: ComponentProps<"table"> & ExtraProps) {
   const lines = sourceLines(useContext(Section), node, HTML_TABLE);
+  const tables = useContext(ReadingTablesContext);
+  const kept = tables && lines ? tables(lines.start) : null;
+  const head = node?.children.find((part) => part.type === "element" && part.tagName === "thead");
+  const row = head?.type === "element" ? head.children.find((part) => part.type === "element") : undefined;
+  const columns = row?.type === "element" ? row.children.filter((cell) => cell.type === "element").length : 0;
+  const widths = kept?.length === columns ? kept : null;
   return (
     <ChatMarkdownTable
       {...props}
+      box={tables ? FILE_TABLE : undefined}
+      data-pulled={widths ? "" : undefined}
+      style={widths ? { width: widths.reduce((sum, width) => sum + width, 0) } : undefined}
       {...(lines ? { [SOURCE_TABLE_START_ATTRIBUTE]: lines.start, [SOURCE_TABLE_END_ATTRIBUTE]: lines.end } : {})}
-    />
+    >
+      {widths ? <colgroup>{widths.map((width, at) => <col key={at} style={{ width }} />)}</colgroup> : null}
+      {children}
+    </ChatMarkdownTable>
   );
 }
 
@@ -103,13 +121,35 @@ function partAttributes(lines: { start: number; end: number } | null) {
   return lines ? { [SOURCE_PART_START_ATTRIBUTE]: lines.start, [SOURCE_PART_END_ATTRIBUTE]: lines.end } : {};
 }
 
+/** The first line of the list item being rendered, for its check box. */
+const ItemLine = createContext<number | null>(null);
+
 /** A list item with its own source lines (Streamdown's item, which styles nothing here). */
 function SourceItem({ node, children, ...props }: ComponentProps<"li"> & ExtraProps) {
   const lines = sourceLines(useContext(Section), node, HTML_ITEM);
   return (
     <li data-streamdown="list-item" {...props} {...partAttributes(lines)}>
-      {children}
+      <ItemLine.Provider value={lines?.start ?? null}>{children}</ItemLine.Provider>
     </li>
+  );
+}
+
+/** An item's check box: one that can be ticked where the pane takes it. */
+function SourceCheck({ node: _node, ...props }: ComponentProps<"input"> & ExtraProps) {
+  const checks = useContext(ReadingChecksContext);
+  const line = useContext(ItemLine);
+  const box = checks && line !== null && props.type === "checkbox" ? checks.box(line) : null;
+  if (!checks || !box || line === null) return <input {...props} />;
+  return (
+    <input
+      type="checkbox"
+      className={props.className}
+      aria-label={box.words}
+      checked={box.checked}
+      disabled={checks.reason !== null}
+      title={checks.reason ?? undefined}
+      onChange={(event) => checks.tick(line, event.currentTarget.checked)}
+    />
   );
 }
 
@@ -132,7 +172,7 @@ function SourceParagraph({ node, children, ...props }: ComponentProps<"p"> & Ext
   );
 }
 
-const ROW_COMPONENTS: AssistantMarkdownComponents = { table: SourceTable, tr: SourceRow, li: SourceItem, p: SourceParagraph };
+const ROW_COMPONENTS: AssistantMarkdownComponents = { table: SourceTable, tr: SourceRow, li: SourceItem, p: SourceParagraph, input: SourceCheck };
 
 function SourceSection(props: BlockProps) {
   const span = useContext(Spans)[props.index];
@@ -176,6 +216,7 @@ export function SourceMappedMarkdown({
           workspaceRoot={workspaceRoot}
           webLinkTarget={webLinkTarget}
           parseIncompleteMarkdown={false}
+          highlights
           BlockComponent={SourceSection}
           components={ROW_COMPONENTS}
           plugins={{ math: katexMathPlugin }}

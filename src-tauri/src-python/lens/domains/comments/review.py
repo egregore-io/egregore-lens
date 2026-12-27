@@ -99,7 +99,7 @@ def _fresh(conn, path, n):
 def _view_export(path, created=None):
     # Snapshot and sidecar bookkeeping are serialized, AFTER the substantive
     # change commits. A read-only folder cannot roll back a durable note.
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="unaffected") as conn:
         state = _view(conn, path)
         state.sidecar_error = files.export_sidecar(conn, path)
         state.created_thread_id = created
@@ -117,7 +117,7 @@ def open_review(body):
                 state = _view(conn, path)
                 state.sidecar_error = sidecar_error
                 return state
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="unaffected") as conn:
         _head(conn, path)
     return _view_export(path)
 
@@ -135,7 +135,9 @@ def content(body):
     if hashlib.sha256(data).hexdigest() != blob:
         raise ValueError("Stored rendition failed its integrity check")
     mime = files.MEDIA[Path(path).suffix.lower()]
-    return wire.ReviewContent(data_url=f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}")
+    return wire.ReviewContent(
+        data_url=f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}", source_hash=blob
+    )
 
 
 def _author(author):
@@ -152,7 +154,7 @@ def note(body, handle):
         raise ValueError("A note needs text")
     author_id, label = _author(body.author)
     now = time.time()
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="refused") as conn:
         _head(conn, path)
         _, fingerprint, _, _ = files.version(conn, path, body.version)
         project = project_for_path(conn, path)
@@ -222,7 +224,7 @@ def edit(body):
     _, label = _author(body.author)
     if files.MEDIA[Path(path).suffix.lower()].startswith("image/"):
         raise ValueError("An image has no editable text")
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="unaffected") as conn:
         _head(conn, path)
         _fresh(conn, path, body.version)
         _, _, blob, raw = files.version(conn, path)
@@ -252,7 +254,7 @@ def edit(body):
 
 def change_mark(body, remove):
     path = files.canonical(body.path)
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="refused") as conn:
         _head(conn, path)
         if remove:
             changed = conn.execute(
@@ -276,7 +278,7 @@ def change_mark(body, remove):
 def send_entry(body, handle):
     path = files.canonical(body.path)
     author_id, label = _author(body.author)
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="refused") as conn:
         row = conn.execute(
             """SELECT COALESCE(r.through_entry,0) FROM review_marks m
             LEFT JOIN review_repeat r ON r.thread_id=m.thread_id
@@ -334,7 +336,7 @@ def record_save(body):
     path = files.canonical(body.path)
     author = single_line_text(body.author, "author", max_len=120, required=True)
     summary = single_line_text(body.summary, "summary", max_len=500, required=False)
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="unaffected") as conn:
         _, conflict_ids = files.record_save_with_conflicts(
             conn,
             appspace.LENS_DATA_HOME,
@@ -363,7 +365,7 @@ def suggestion_create(body):
         else None
     )
     anchor_key = single_line_text(body.anchor_key, "anchor_key", max_len=2048, required=False)
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="refused") as conn:
         _head(conn, path)
         base_hash = (
             single_line_text(body.base_hash, "base_hash", max_len=128, required=True)
@@ -392,7 +394,7 @@ def suggestion_create(body):
 def suggestion_set_status(body):
     path = files.canonical(body.path)
     suggestion_id = single_line_text(body.suggestion_id, "suggestion_id", max_len=128, required=True)
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="refused") as conn:
         _head(conn, path)
         files.set_suggestion_status(conn, path, suggestion_id, body.status)
     _publish_review_change(path, f"suggestion_{body.status}")

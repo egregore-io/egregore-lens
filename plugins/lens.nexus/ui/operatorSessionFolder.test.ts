@@ -17,6 +17,14 @@ describe("exact local session folder", () => {
     expect(localOperatorSessionFolder(owner, member, { ...runtime, cwd: "relative" })).toBeUndefined();
   });
 
+  it("takes a folder as Windows writes it, and no folder of another computer", () => {
+    const at = (folder: string) => localOperatorSessionFolder(owner, member, { ...runtime, cwd: folder });
+    expect(at("C:\\Users\\Ana\\.nexus\\s_one")).toBe("C:\\Users\\Ana\\.nexus\\s_one");
+    expect(at("C:/Users/Ana/s_one")).toBe("C:/Users/Ana/s_one");
+    expect(at("\\\\server\\share\\s_one")).toBeUndefined();
+    expect(at("C:s_one")).toBeUndefined();
+  });
+
   it("requires the exact agent and session at both roster and runtime", () => {
     expect(localOperatorSessionFolder(owner, { ...member, sessionId: "s_two" }, runtime)).toBeUndefined();
     expect(localOperatorSessionFolder(owner, member, { ...runtime, agentId: "a_two" })).toBeUndefined();

@@ -38,6 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from lens.platform_support import private_file_mode
 from lens.domains.board import store as board_store
 from lens.domains.projects import board_lane
 
@@ -290,7 +291,7 @@ def _write_secrets_map(secrets_map: dict[str, str]) -> None:
     fd = os.open(str(tmp_path), flags, 0o600)
     try:
         try:
-            os.fchmod(fd, 0o600)
+            private_file_mode(fd)
         except OSError:
             pass
         os.write(fd, payload)

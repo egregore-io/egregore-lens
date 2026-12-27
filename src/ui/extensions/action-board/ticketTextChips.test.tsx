@@ -20,7 +20,7 @@ afterEach(cleanup);
 const item: ActionItem = {
   ...EMPTY_DRAFT,
   id: "board-1632",
-  ref: "T-1632",
+  ref: "T-32",
   title: "Wire Lens analytics UI surfaces",
   status: "in_progress",
   priority: "medium",
@@ -48,18 +48,18 @@ function runtime(updates: ActionItemUpdate[]) {
 describe("ReferenceText: one renderer for ticket text", () => {
   it("[label](absolute path) is a file chip labelled with the label that opens the path", async () => {
     const { container } = render(<ReferenceText
-      text="Build [Analytics v4](/home/operator/Downloads/temp/mocks/checker-v4.html) next." projectId={null} />);
+      text="Build [Analytics v4](/home/user/Downloads/temp/mocks/checker-v4.html) next." projectId={null} />);
     await waitFor(() => expect(container.querySelector("a.lens-refchip--file")).not.toBeNull());
     const chip = container.querySelector("a.lens-refchip--file")!;
     expect(chip.textContent).toBe("Analytics v4");
-    expect(chip.getAttribute("href")).toContain("/home/operator/Downloads/temp/mocks/checker-v4.html");
+    expect(chip.getAttribute("href")).toContain("/home/user/Downloads/temp/mocks/checker-v4.html");
     expect(container.textContent).not.toContain("](");
     expect(container.textContent).toBe("Build Analytics v4 next.");
   });
 
   it("a bare absolute path and a lens:// link are chips without a project", async () => {
     const { container } = render(<ReferenceText
-      text="See /home/operator/Downloads/temp/mocks/ and lens://project/p1/plans/rollout.md today." projectId={null} />);
+      text="See /home/user/Downloads/temp/mocks/ and lens://project/p1/plans/rollout.md today." projectId={null} />);
     const chips = () => [...container.querySelectorAll("a[class*='lens-refchip']")].map(chip => chip.textContent ?? "");
     await waitFor(() => expect(chips()).toHaveLength(2));
     expect(chips().some(text => text.includes("mocks"))).toBe(true);
@@ -138,7 +138,7 @@ describe("TicketActivity rows", () => {
 
   it("a note's Markdown link is a labelled chip", async () => {
     const { container } = render(<LensRuntimeProvider runtime={runtime([
-      update({ id: "n", body: "Host approved. Build [Analytics v4](/home/operator/Downloads/temp/mocks/checker-v4.html)." }),
+      update({ id: "n", body: "Host approved. Build [Analytics v4](/home/user/Downloads/temp/mocks/checker-v4.html)." }),
     ])}><TicketActivity item={item} /></LensRuntimeProvider>);
     await waitFor(() => expect(container.querySelector("a.lens-refchip--file")?.textContent).toBe("Analytics v4"));
     expect(container.textContent).not.toContain("](/home");
@@ -148,7 +148,7 @@ describe("TicketActivity rows", () => {
 describe("TicketPage latest update", () => {
   it("renders chips for its paths and Markdown links", async () => {
     const latestUpdate = update({ id: "l",
-      body: "Host approved ([mocks](/home/operator/Downloads/temp/mocks/)). Building /home/operator/Downloads/temp/x.html" });
+      body: "Host approved ([mocks](/home/user/Downloads/temp/mocks/)). Building /home/user/Downloads/temp/x.html" });
     const { container } = render(<LensRuntimeProvider runtime={runtime([])}>
       <TicketPage item={{ ...item, latestUpdate }} editing={false} story="Story" subtasks={null} comments={null} related={null} />
     </LensRuntimeProvider>);

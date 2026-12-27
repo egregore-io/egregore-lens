@@ -28,13 +28,13 @@ const page = browser.contexts()[0]?.pages()[0];
 if (!page) { console.error("NO_PAGE"); process.exit(2); }
 
 async function dismissWizard() {
-  if (await page.locator(".nx-wizard-backdrop").count()) {
+  if (await page.locator('[data-testid="nexus-setup"]').count()) {
     log("first-boot wizard present — dismissing");
     await page.keyboard.press("Escape").catch(() => {});
     await page.waitForTimeout(400);
     // Escape may not close it; try a Skip/Done control.
     for (const t of ["Skip", "Done", "Get started", "Close"]) {
-      const b = page.locator(`.nx-wizard-backdrop button:has-text("${t}")`);
+      const b = page.locator(`[data-testid="nexus-setup"] button:has-text("${t}")`);
       if (await b.count()) { await b.first().click().catch(() => {}); await page.waitForTimeout(400); break; }
     }
   }

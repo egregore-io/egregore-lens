@@ -10,7 +10,6 @@ import type { NexusUi } from "../runtime";
 import type { ProjectNexusUi } from "../ProjectNexusIntegration";
 import { LaunchAgentForm } from "./LaunchAgentForm";
 import { NewAgentModal } from "./NewAgentModal";
-import { NewAgentView } from "./NewAgentPage";
 import { ProjectAgentLauncher } from "./ProjectAgentLauncher";
 
 afterEach(cleanup);
@@ -197,55 +196,6 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
 });
 
 describe("Join channels on boot ordering and fault isolation", () => {
-  it("NewAgentView does not join selected channels when launch fails", async () => {
-    const { ui, invoke, addThreadMember, openAgentSession } = makeUi();
-    invoke.mockRejectedValueOnce(new Error("name taken"));
-    render(<NewAgentView ui={ui} />);
-
-    expect(screen.queryByLabelText(/Role/i)).toBeNull();
-    expect(document.body.textContent).not.toMatch(/project role/i);
-
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "sender" } });
-    fireEvent.click(screen.getByLabelText("#egregore-lens"));
-    fireEvent.click(screen.getByLabelText("#nexus-project"));
-    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("name taken");
-    expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke.mock.calls[0]![1]).not.toHaveProperty("role");
-    expect(addThreadMember).not.toHaveBeenCalled();
-    expect(openAgentSession).not.toHaveBeenCalled();
-  });
-
-  it("NewAgentView continues joining remaining channels and opens the session when one join fails", async () => {
-    const { ui, invoke, addThreadMember, openAgentSession, refresh } = makeUi();
-    addThreadMember
-      .mockRejectedValueOnce(new Error("permission denied"))
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(undefined);
-    render(<NewAgentView ui={ui} />);
-
-    fireEvent.change(screen.getByLabelText("Agent name"), { target: { value: "sender" } });
-    fireEvent.click(screen.getByLabelText("#egregore-lens"));
-    fireEvent.click(screen.getByLabelText("#nexus-project"));
-    fireEvent.click(screen.getByLabelText("#ops-alerts"));
-    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
-
-    await waitFor(() => expect(openAgentSession).toHaveBeenCalledWith("a_sender"));
-    expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke.mock.calls[0]![1]).not.toHaveProperty("role");
-    expect(addThreadMember.mock.calls).toEqual([
-      ["egregore-lens", "a_sender"],
-      ["nexus-project", "a_sender"],
-      ["ops-alerts", "a_sender"],
-    ]);
-    expect(invoke.mock.invocationCallOrder[0]!).toBeLessThan(
-      addThreadMember.mock.invocationCallOrder[0]!,
-    );
-    expect(refresh).toHaveBeenCalledTimes(1);
-  });
-
   it("NewAgentModal does not join selected channels when launch fails", async () => {
     const { ui, invoke, addThreadMember } = makeUi();
     invoke.mockRejectedValueOnce(new Error("gateway error"));
@@ -293,5 +243,60 @@ describe("Join channels on boot ordering and fault isolation", () => {
       addThreadMember.mock.invocationCallOrder[0]!,
     );
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Harness installation guidance", () => {
+  it.each([
+    ["claude", "claude executable `claude` was not found on PATH", "Claude Code"],
+    ["codex", "resolve native Codex executable: Codex executable `codex` was not found on PATH", "Codex CLI"],
+    ["agy", "agy executable `agy` was not found on PATH", "Antigravity"],
+    ["opencode", "OpenCode executable was not found on PATH", "OpenCode"],
+    ["hermes", "hermes executable `hermes` could not be resolved because PATH is unset", "Hermes Agent"],
+  ])("names the missing %s CLI on the launch form without retrying", async (kind, detail, product) => {
+    const { ui, invoke } = makeUi();
+    invoke.mockRejectedValueOnce(new Error(`nexus gateway 500 on /api/v1/agents: {"error":{"message":"${detail}"}}`));
+    render(<LaunchAgentForm ui={ui} onLaunched={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Harness"), { target: { value: kind } });
+    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(`Install ${product}`);
+    expect(alert.textContent).toContain(`run ${kind}`);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains the account prerequisite when launch stops before CLI detection", async () => {
+    const { ui, invoke } = makeUi();
+    invoke.mockRejectedValueOnce(new Error(
+      "Gateway control request unavailable: HTTP 403: codex app-server launch failed: pty spawn failed: invalid request: fail-closed plugin 'accounts' on 'session.credentials': not found: no account bound or adopted for agent 'a_fixture' harness 'codex'",
+    ));
+    render(<LaunchAgentForm ui={ui} onLaunched={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Harness"), { target: { value: "codex" } });
+    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+    const alert = await screen.findByRole("alert");
+    const primary = alert.firstElementChild?.textContent ?? "";
+    expect(primary).toContain("No account is linked");
+    expect(primary).toContain("Settings");
+    expect(primary).toContain("install Codex CLI");
+    expect(primary).not.toContain("403");
+    const details = alert.querySelector("details");
+    expect(details).toBeTruthy();
+    expect(details?.open).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not recommend installing a CLI when another file is missing", async () => {
+    const { ui, invoke } = makeUi();
+    invoke.mockRejectedValueOnce(new Error("Folder not found"));
+    render(<LaunchAgentForm ui={ui} onLaunched={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+    const alert = await screen.findByRole("alert");
+    const primary = alert.firstElementChild?.textContent ?? "";
+    expect(primary).not.toMatch(/install .*cli/i);
+    expect(primary).toContain("Could not start");
+    const details = alert.querySelector("details");
+    expect(details).toBeTruthy();
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).toContain("Folder not found");
   });
 });

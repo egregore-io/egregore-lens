@@ -1,23 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   Check, ChevronDown, ChevronRight, Copy, Eye, Folder, History, Layers, ListChecks, Lock, Minus, MoreHorizontal,
   PanelRight, Pencil, Plug, Plus, RotateCcw, Search, Shield, Shuffle, Sparkle, Terminal, User, Users,
 } from "lucide-react";
+import { Button } from "@/ui/design/primitives/controls";
 import { Identicon, identiconMark } from "@/ui/design/primitives/display";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { JobRoleIcon, jobRoleColorVar } from "@/ui/design/patterns/badges/jobRoleVisuals";
 import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   hydrateProjectRoles,
+  MentionField,
   readProjectSkillFile,
   resolveEffectiveProjectMemberRole,
   resolveProjectJobRole,
   roleSkillFile,
   syncProjectMemberRoles,
+  useDocumentNoteMentions,
   useProjectJobRoles,
   useProjectRoles,
   useRoleAgentDriver,
@@ -235,17 +237,17 @@ export function TeamView(props: TeamViewProps) {
       )}
       {switching && member ? (
         <TeamDialog title={`${props.projectName} team`} onClose={() => setSwitching(false)}>
-          {agents.map((agent) => {
+          <div className="lens-dialog-rows">{agents.map((agent) => {
             const role = roleFor(projectId, roles, agent.jobRole);
             return (
-              <button key={agent.agentId} type="button" className="tm-chooser" onClick={() => openMember(agent.agentId)}>
+              <button key={agent.agentId} type="button" className="lens-dialog-row tm-chooser" data-chosen={agent.agentId === member.agentId || undefined} onClick={() => openMember(agent.agentId)}>
                 <MemberAvatar agent={agent} />
                 <span className="tm-grow">{agent.name}<small>{role?.label ?? "No role"}</small></span>
                 <StatusMark agent={agent} />
                 {agent.agentId === member.agentId ? <Check size={16} aria-hidden="true" /> : null}
               </button>
             );
-          })}
+          })}</div>
         </TeamDialog>
       ) : null}
     </div>
@@ -255,28 +257,19 @@ export function TeamView(props: TeamViewProps) {
 // --- small pieces -------------------------------------------------------------
 
 /** The themed Lens dialog, portalled to the body, Escape closes it. */
-function TeamDialog({ title, onClose, children, footer, closeDisabled }: {
-  title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; closeDisabled?: boolean;
+function TeamDialog({ title, note, onClose, children, footer, closeDisabled }: {
+  title: string; note?: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; closeDisabled?: boolean;
 }) {
-  const close = useRef(onClose);
-  close.current = onClose;
-  const busy = useRef(closeDisabled);
-  busy.current = closeDisabled;
-  useEffect(() => bindModalEscapeDismissal(() => { if (!busy.current) close.current(); }), []);
   if (typeof document === "undefined") return null;
   return createPortal(
     <DialogFrame
-      placement="center"
       title={title}
+      note={note}
       onClose={onClose}
-      closeLabel="Close"
       closeDisabled={closeDisabled ?? false}
       closeOnOverlayMouseDown={!closeDisabled}
       overlayClassName="tm-dialog-backdrop"
       panelClassName="lens-team-dialog"
-      titlebarClassName="tm-dialog-head"
-      bodyClassName="tm-dialog-body"
-      footerClassName="tm-dialog-foot"
       footer={footer}
     >
       {children}
@@ -632,10 +625,10 @@ function MemberPage(props: MemberProps) {
       )}
       {dialog === "identity" ? <IdentityDialog member={member} identity={identity} onClose={() => setDialog(null)} /> : null}
       {dialog === "roles" ? (
-        <TeamDialog title={`Role for ${member.name}`} onClose={() => setDialog(null)}>
-          <p className="tm-caption">Choose which instructions, skills and tools this member inherits in {projectName}. Individual changes stay in place.</p>
-          {[...props.roles, null].map((to) => (
-            <button key={to?.id ?? "none"} type="button" className="tm-chooser"
+        <TeamDialog title={`Role for ${member.name}`} onClose={() => setDialog(null)}
+          note={<>Choose which instructions, skills and tools this member inherits in {projectName}. Individual changes stay in place.</>}>
+          <div className="lens-dialog-rows">{[...props.roles, null].map((to) => (
+            <button key={to?.id ?? "none"} type="button" className="lens-dialog-row tm-chooser" data-chosen={(to?.id ?? null) === (role?.id ?? null) || undefined}
               onClick={() => {
                 setDialog(null);
                 if ((to?.id ?? null) !== (role?.id ?? null)) setAsk({ agent: member, from: role, to, returnTo: null });
@@ -644,7 +637,7 @@ function MemberPage(props: MemberProps) {
               <span className="tm-grow">{to?.label ?? "No role"}<small>{to ? props.purposes[to.id] ?? "" : "Use project and agent defaults."}</small></span>
               {(to?.id ?? null) === (role?.id ?? null) ? <Check size={17} aria-hidden="true" /> : null}
             </button>
-          ))}
+          ))}</div>
         </TeamDialog>
       ) : null}
       {dialog === "edit" ? (
@@ -901,6 +894,7 @@ function EditInstructions(props: MemberProps & {
   onClose: () => void;
 }) {
   const { member, role, projectName, read } = props;
+  const mentionControl = useDocumentNoteMentions(props.projectId || null).control;
   const original = (read.state === "ready" ? memberInstructions(read.read) : null) ?? "";
   const meta = read.state === "ready" ? instructionsMeta(read.read) : undefined;
   const [draft, setDraft] = useState(original);
@@ -911,14 +905,14 @@ function EditInstructions(props: MemberProps & {
   return (
     <TeamDialog title="Extra instructions" onClose={props.onClose} closeDisabled={props.busy}
       footer={<>
-        <button type="button" className="tm-button tm-ghost" disabled={props.busy} onClick={props.onClose}>Cancel</button>
+        <Button variant="ghost" disabled={props.busy} onClick={props.onClose}>Cancel</Button>
         {props.conflict ? (
-          <button type="button" className="tm-button" onClick={props.onReload}>Reload</button>
+          <Button variant="primary" onClick={props.onReload}>Reload</Button>
         ) : (
-          <button type="button" className="tm-button" disabled={!input || props.busy}
+          <Button variant="primary" disabled={!input || props.busy}
             onClick={() => { if (input) void props.write(input).then((ok) => { if (ok) props.onClose(); }); }}>
             {props.busy ? "Saving…" : input?.clearInstructions ? "Clear instructions" : "Save"}
-          </button>
+          </Button>
         )}
       </>}>
       <div className="tm-extra-member">
@@ -927,8 +921,18 @@ function EditInstructions(props: MemberProps & {
       <p className="tm-caption">
         {role ? "This prompt follows the shared role instructions. " : ""}Only {member.name} will receive it in {projectName} at the next launch.
       </p>
-      <textarea className="tm-textarea" aria-label="Extra instructions" autoFocus value={draft}
-        placeholder={`What else should ${member.name} do in this project?`} onChange={(event) => setDraft(event.target.value)} />
+      <MentionField
+        className="tm-textarea"
+        label="Extra instructions"
+        autoFocus
+        autoGrow={false}
+        showStatus={false}
+        rows={4}
+        value={draft}
+        control={mentionControl}
+        placeholder={`What else should ${member.name} do in this project?`}
+        onChange={(next) => setDraft(next)}
+      />
       {props.conflict ? (
         <p className="tm-error" role="alert">Changed elsewhere since you opened this. Reload to see the latest before saving.</p>
       ) : props.error ? <p className="tm-error" role="alert">{props.error}</p> : null}
@@ -941,8 +945,7 @@ function EditInstructions(props: MemberProps & {
 function InstructionsHistory({ member, projectName, read, onClose }: { member: RolesAgent; projectName: string; read: Read; onClose: () => void }) {
   const versions = read.state === "ready" ? instructionsHistory(read.read) : [];
   return (
-    <TeamDialog title="Extra instruction history" onClose={onClose}>
-      <p className="tm-caption">{member.name} · {projectName}</p>
+    <TeamDialog title="Extra instruction history" note={<>{member.name} · {projectName}</>} onClose={onClose}>
       {versions.map((v, i) => (
         <details key={v.id} className="tm-history" open={i === 0} data-testid={`team-history-v${v.seq}`}>
           <summary>v{v.seq} · {v.by} · {relativeTime(v.at)}</summary>

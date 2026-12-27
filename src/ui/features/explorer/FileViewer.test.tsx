@@ -890,7 +890,7 @@ describe("FileViewer markdown preview links", () => {
         "- [Rel](./tickets.md)",
         "- [ParentAnchor](../other.md#status)",
         "- [AbsAnchor](/repo/docs/project-workflow/tickets.md#fields)",
-        "- [Mockup](/home/operator/Downloads/temp/t1164-devices-mockups/devices-v1.html)",
+        "- [Mockup](/home/user/Downloads/temp/t1164-devices-mockups/devices-v1.html)",
         "- [SameDoc](#contents)",
         "- [Web](https://example.com/docs)",
       ].join("\n"),
@@ -941,7 +941,7 @@ describe("FileViewer markdown preview links", () => {
     mockupLink.dispatchEvent(mockupClick);
     expect(mockupClick.defaultPrevented).toBe(true);
     expect(mockupSpy).toHaveBeenCalledWith(
-      "/home/operator/Downloads/temp/t1164-devices-mockups/devices-v1.html",
+      "/home/user/Downloads/temp/t1164-devices-mockups/devices-v1.html",
     );
     expect(openSpy).not.toHaveBeenCalled();
 
@@ -981,7 +981,6 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
     upLabel: "Show this file in All files",
     folderPath: "/repo",
     onSubmitFolderPath: vi.fn(),
-    treeDrawerOpen: overrides.browsing ? undefined : false,
     ...overrides,
   });
 
@@ -1203,18 +1202,6 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
     expect(allFiles.disabled).toBe(true);
     fireEvent.click(allFiles);
     expect(controls.onShowAllFiles).not.toHaveBeenCalled();
-  });
-
-  it("uses the All files drawer trigger without reserving a gutter", () => {
-    const file = fileResult("/repo/notes.md");
-    const controls = rail();
-    const { container } = render(
-      <FileViewer {...baseProps} file={file} openPaths={[file.path]} activePath={file.path} filesRail={controls} />,
-    );
-    const toggle = screen.getByRole("button", { name: "All files", expanded: false });
-    fireEvent.click(toggle);
-    expect(controls.onShowAllFiles).toHaveBeenCalledTimes(1);
-    expect(container.querySelector("[data-tree-gutter],.files-rail-tree-toggle")).toBeNull();
   });
 
   it("omits Sync to context from open-file tab context menus while keeping Remove from context and File versions", async () => {

@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CopyPathButton } from "./copyPathButton";
 
-const PATH = "/home/u/.local/state/lens/projects/58838ccc278b435c9cb1a7142f505dad";
+const PATH = "/home/u/.local/state/lens/projects/00000000000000000000000000000001";
 let writeText: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {

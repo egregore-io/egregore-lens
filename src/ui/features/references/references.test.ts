@@ -8,7 +8,7 @@ import {
   referenceFor,
   referenceFromHref,
   registerReferenceKind,
-  scanReferences,
+  shownDiscussion, scanReferences,
   type ReferenceKind,
 } from "./references";
 
@@ -17,8 +17,8 @@ const texts = (text: string, limit?: number) => scanReferences(text, limit).map(
 describe("references", () => {
   it("recognises a ticket or an absolute file path as a whole token", () => {
     expect(referenceFor("T-24")).toEqual({ kind: "ticket", text: "T-24", value: "T-24", alias: "T-24" });
-    expect(referenceFor("/home/operator/Projects/lens/src/app.ts:12")).toEqual({
-      kind: "path", text: "/home/operator/Projects/lens/src/app.ts:12", value: "/home/operator/Projects/lens/src/app.ts", path: "/home/operator/Projects/lens/src/app.ts", line: 12,
+    expect(referenceFor("/home/user/Projects/lens/src/app.ts:12")).toEqual({
+      kind: "path", text: "/home/user/Projects/lens/src/app.ts:12", value: "/home/user/Projects/lens/src/app.ts", path: "/home/user/Projects/lens/src/app.ts", line: 12,
     });
     // A decision (`D-2`) is its own kind since Operator's story.
     expect(referenceFor("D-2")).toEqual({ kind: "decision", text: "D-2", value: "D-2", alias: "D-2" });
@@ -29,8 +29,18 @@ describe("references", () => {
 
   it("finds tickets in prose, not in other kinds, word parts, URLs, paths, addresses or file names", () => {
     expect(texts("See T-24, (T-7) and T-11. Blocked by T-12: waiting.")).toEqual(["T-24", "T-7", "T-11", "T-12"]);
-    expect(texts("TR-5 TH-06 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/operator/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
+    expect(texts("TR-5 TH-06 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/user/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
     expect(scanReferences("TR-5 D-7 xD-8 D-9.md").map((span) => span.ref.kind)).toEqual(["decision"]);
+  });
+
+  it("reads one message in a discussion as one reference, and nothing else after a colon", () => {
+    for (const address of ["TH-12:003:001", "T-7/TH-12:001", "D-2/TH-12:fff"]) {
+      expect(texts(`See ${address}, then (${address}).`)).toEqual([address, address]);
+    }
+    expect(texts("TH-12:30 TH-12:zzz TH-12:003x TH-12:000 TH-12:FFF")).toEqual(Array(5).fill("TH-12"));
+    expect(texts("TH-12: see there")).toEqual(["TH-12"]);
+    expect(codeSpanReferences("TH-12:003:001").map(link => link.ref?.value)).toEqual(["TH-12:003:001"]);
+    expect(shownDiscussion("T-7/TH-12:003:001")).toBe("T-7/TH-12");
   });
 
   it("recognises a discussion as one reference in prose and inline code, including at the link limit", () => {
@@ -50,7 +60,7 @@ describe("references", () => {
     for (const value of [
       "T-0/TH-1", "T-2/TH-00", "T-2/TH-", "TH-012", "TH-12345678901234567",
       "D-12345678901234567/TH-4", "T-2/TH-3#1", "TH-3#1", "TH-4-old", "T-2/TH-4suffix",
-      "https://host/T-2/TH-4", "relative/T-2/TH-4", "/home/operator/T-2/TH-4",
+      "https://host/T-2/TH-4", "relative/T-2/TH-4", "/home/user/T-2/TH-4",
       "T-2/TH-4.md", "T-2/TH-4/more", "ops@TH-4.example", "badT-2/TH-4", "file.TH-4",
     ]) {
       expect(scanReferences(value), value).toEqual([]);
@@ -60,6 +70,7 @@ describe("references", () => {
 
   it("keeps the two discussion addresses separated by an em dash distinct", () => {
     const pair = "T-7/TH-42—D-2/TH-43";
+    expect(texts("T-7/TH-42:001—D-2/TH-43:00a:0ff")).toEqual(["T-7/TH-42:001", "D-2/TH-43:00a:0ff"]);
     expect(texts(pair)).toEqual(["T-7/TH-42", "D-2/TH-43"]);
     expect(texts(pair, 1)).toEqual(["T-7/TH-42"]);
     expect(codeSpanReferences(pair).map(link => link.ref?.value)).toEqual(["T-7/TH-42", "D-2/TH-43"]);
@@ -133,7 +144,7 @@ describe("references", () => {
 
   it("reads a rendered link back as its reference", () => {
     expect(referenceFromHref("#lens-ref:ticket:T-24")).toEqual({ kind: "ticket", text: "T-24", value: "T-24", alias: "T-24" });
-    expect(referenceFromHref("/home/operator/x/plan.md")?.kind).toBe("path");
+    expect(referenceFromHref("/home/user/x/plan.md")?.kind).toBe("path");
     expect(referenceFromHref("https://example.com")).toBeNull();
     expect(referenceFromHref(undefined)).toBeNull();
   });

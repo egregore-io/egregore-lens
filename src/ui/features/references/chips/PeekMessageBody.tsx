@@ -1,3 +1,4 @@
+import { withoutLookedAt } from "@/lib/lookedAt";
 import { useState, type ReactNode } from "react";
 import { Check, Copy, Image as ImageIcon, Paperclip } from "lucide-react";
 import {
@@ -106,7 +107,7 @@ export function PeekMessageBody({
   const caret = streaming ? <span className="lens-agent-peek-caret" aria-hidden="true" /> : null;
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(decoded).then(
+    void navigator.clipboard?.writeText(withoutLookedAt(decoded)).then(
       () => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1400);

@@ -143,24 +143,8 @@
   .lens-usage-vendor-mark.is-mono { filter: grayscale(1) brightness(1.1); }
   .lens-rl-meter[data-unavailable="true"] .lens-rl-meter-mark { opacity: 0.6; }
 
-  /* Compact centered Usage quick-view modal inside OverlayHost (B-070) */
-  .lens-usage-modal {
-    width: min(560px, calc(100vw - 32px));
-    max-height: min(460px, calc(100vh - 48px));
-    display: flex; flex-direction: column; overflow: hidden;
-    padding: 0;
-  }
-  .lens-usage-modal-head {
-    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    min-height: 44px; padding: 0 10px 0 16px;
-    border-bottom: 1px solid var(--lens-border-default);
-  }
-  .lens-usage-modal-title {
-    display: inline-flex; align-items: baseline; gap: 8px; min-width: 0;
-    color: var(--lens-text-primary);
-  }
-  .lens-usage-modal-title h2 { margin: 0; font-size: 0.84375rem; font-weight: 560; }
-  .lens-usage-modal-title small { color: var(--lens-text-faint); font-size: 0.71875rem; font-weight: 400; }
+  /* The usage of all accounts at a glance */
+  .lens-usage-modal { --dialog-width: 35rem; }
   .lens-usage-modal-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
   .lens-usage-quick-list {
     flex: 1 1 auto; min-height: 0; overflow-y: auto;

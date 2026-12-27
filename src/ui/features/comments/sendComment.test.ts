@@ -2,14 +2,12 @@
 // send them all in nexus"): who a comment goes to is resolved from live data at Send (owner
 // by exact id, then each @mention), and each recipient gets one ordinary Nexus send.
 import { describe, expect, it, vi } from "vitest";
+import { mentionedNames, notLiveAgent, notOneLiveAgent } from "@/threads/recipients";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { directAgentRecipient, type CommentsPort } from "@/ports/comments/CommentsPort";
 import {
   canSend,
   documentMentionDispatch,
-  mentionedNames,
-  notLiveAgent,
-  notOneLiveAgent,
   ownerUnreachable,
   receiptFor,
   resolveCommentRecipients,
@@ -159,13 +157,20 @@ describe("resolveCommentRecipients", () => {
   it("no delivery: nobody", () => {
     expect(resolveCommentRecipients(null, "@bot")).toEqual({ recipients: [], unreachable: [] });
   });
+
+  it("starts with a name: only to the names in it, and the owner is not missed", () => {
+    const d = delivery({ targets: [linked("bot"), linked("analyst")], ownerId: "a_gone", ownerLabel: "triage" });
+    const out = resolveCommentRecipients(d, "@bot hi, and @analyst too");
+    expect(out.recipients.map(({ target, role }) => [target.label, role])).toEqual([["bot", "mention"], ["analyst", "mention"]]);
+    expect(out.unreachable).toEqual([]);
+  });
 });
 
 describe("sendComment", () => {
   it("addresses once, then sends each recipient exactly one Nexus send of its envelope, owner first", async () => {
     const port = fakePort();
     const d = delivery({ targets: [linked("triage"), linked("bot")], ownerLinkId: "l-triage", ownerId: "a_triage" });
-    const outcomes = await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, "@bot hi") });
+    const outcomes = await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, "hi @bot") });
 
     expect(port.addressEntry).toHaveBeenCalledTimes(1);
     expect(port.addressEntry.mock.calls[0]![1].map((item: { label: string }) => item.label)).toEqual(["triage", "bot"]);
@@ -193,7 +198,7 @@ describe("sendComment", () => {
       target.label === "bot"
         ? { status: "refused", reason: "agent not found" }
         : { status: "accepted", providerId: "lens.nexus", messageId: `m_${target.label}` });
-    const outcomes = await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, "@bot @analyst") });
+    const outcomes = await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, "see @bot @analyst") });
 
     expect(d.send).toHaveBeenCalledTimes(3);
     expect(outcomes).toEqual([
@@ -208,7 +213,7 @@ describe("sendComment", () => {
   it("unreachable names follow the outcomes and nothing is sent to them", async () => {
     const port = fakePort();
     const d = delivery({ targets: [linked("bot")], ownerId: "a_gone" });
-    const outcomes = await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, "@bot @ghost") });
+    const outcomes = await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, "see @bot @ghost") });
     expect(d.send).toHaveBeenCalledTimes(1);
     expect(outcomes).toEqual([
       { label: "bot", role: "mention", ok: true, error: null },
@@ -239,12 +244,23 @@ describe("sendComment", () => {
     expect(d.send).not.toHaveBeenCalled();
   });
 
-  it("a receipt that cannot be recorded does not change Nexus's answer", async () => {
-    const port = fakePort();
-    port.recordReceipt.mockRejectedValue(new Error("disk full"));
-    const d = delivery({ targets: [linked("bot")] });
-    expect(await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, "@bot") }))
-      .toEqual([{ label: "bot", role: "mention", ok: true, error: null }]);
+  it("a receipt that cannot be recorded does not change Nexus's answer, is said and tried again until it is stored", async () => {
+    vi.useFakeTimers();
+    try {
+      const port = fakePort();
+      for (let n = 0; n < 3; n++) port.recordReceipt.mockRejectedValueOnce(new Error("disk full"));
+      const d = delivery({ targets: [linked("bot")] });
+      expect(await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, "@bot") }))
+        .toEqual([{ label: "bot", role: "mention", ok: true, error: null, unnoted: true }]);
+      expect(port.recordReceipt).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(port.recordReceipt).toHaveBeenCalledTimes(4);
+      expect(new Set(port.recordReceipt.mock.calls.map((call) => JSON.stringify(call))).size).toBe(1);
+      // Only the receipt is repeated, never the message.
+      expect(d.send).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -260,5 +276,101 @@ describe("sendThrough and receiptFor", () => {
     expect(await sendThrough(d, target, { text: "t", key: "k" })).toEqual({ status: "refused", reason: "Nexus did not send it." });
     expect(receiptFor({ status: "unknown", reason: "x" })).toEqual({ state: "unknown", detail: "x" });
     expect(receiptFor({ status: "refused", reason: "y" })).toEqual({ state: "failed", detail: "y" });
+  });
+});
+
+it("waits for the committed address, then reuses its exact message and dispatch key on recovery", async () => {
+  const port = fakePort();
+  const bot = linked("bot");
+  const host = delivery({ targets: [bot] });
+  const dispatchKey = "lens-comment:0ffaf567-6232-42ec-86c4-cc87dc9faaa5";
+  const addressed = { entryId: "e1", entryAlias: "TH-1#1", recipients: [
+    { snapshotId: "s1", recipient: bot.recipient, label: "bot", deliveryState: null, dispatchKey, message: "stored envelope" },
+  ] };
+  let acknowledge!: () => void;
+  port.addressEntry.mockImplementationOnce(() => new Promise(resolve => { acknowledge = () => resolve(addressed); }))
+    .mockResolvedValueOnce(addressed);
+  host.send.mockRejectedValueOnce(new Error("lost response"));
+  const args = { port, delivery: host, entryId: "e1", addressing: resolveCommentRecipients(host, "@bot hi") };
+  const first = sendComment(args);
+  await Promise.resolve();
+  expect(host.send).not.toHaveBeenCalled();
+  expect(port.recordReceipt).not.toHaveBeenCalled();
+  acknowledge();
+  expect(await first).toMatchObject([{ ok: false }]);
+  expect(await sendComment(args)).toMatchObject([{ ok: true }]);
+  expect(host.send.mock.calls).toEqual([
+    [bot, { text: "stored envelope", key: dispatchKey }],
+    [bot, { text: "stored envelope", key: dispatchKey }],
+  ]);
+  expect(port.recordReceipt.mock.calls).toEqual([
+    ["s1", { state: "unknown", detail: "lost response", dispatchKey }],
+    ["s1", { state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_1", dispatchKey }],
+  ]);
+});
+
+it("never substitutes a fresh provider key for an invalid stored key", async () => {
+  const port = fakePort();
+  const bot = linked("bot");
+  const host = delivery({ targets: [bot] });
+  for (const dispatchKey of ["", null, "bad\nkey"]) {
+    const saved = { snapshotId: "s1", recipient: bot.recipient, label: "bot", deliveryState: null, dispatchKey, message: "stored" };
+    port.addressEntry.mockResolvedValueOnce({ entryId: "e1", entryAlias: "TH-1#1", recipients: [saved] });
+    const result = await sendComment({ port, delivery: host, entryId: "e1", addressing: resolveCommentRecipients(host, "@bot") });
+    expect(result).toMatchObject([{ ok: false }]);
+  }
+  expect(host.send).not.toHaveBeenCalled();
+  expect(port.recordReceipt).not.toHaveBeenCalled();
+});
+
+it("warns before Send on Windows and addresses only the other recipients", async () => {
+  const { recipientsDecision } = await import("./recipientDecision");
+  const peer = roster("bot@desk");
+  peer.direct = { ...peer.direct!, node: "desk" };
+  const d = delivery({ targets: [linked("triage"), linked("local")], ownerLinkId: "l-triage", rosterTargets: [peer] });
+  const text = "see @bot@desk @local";
+  expect(recipientsDecision(d, text).targets).toContain(peer);
+  vi.stubGlobal("window", { lensElectron: { discussions: { localAgentRepliesOnly: true } } });
+  try {
+    const preview = recipientsDecision(d, text);
+    expect(preview.note).toContain("@bot@desk can’t reply");
+    expect(preview.targets?.map(t => t.label)).toEqual(["triage", "local"]);
+    const port = fakePort();
+    const outcomes = await sendComment({ port, delivery: d, entryId: "e1", addressing: resolveCommentRecipients(d, text) });
+    expect(port.addressEntry.mock.calls[0]![1].map((item: { label: string }) => item.label)).toEqual(["triage", "local"]);
+    expect(d.send).toHaveBeenCalledTimes(2);
+    expect(outcomes.at(-1)).toMatchObject({ label: "bot@desk", ok: false, error: preview.note });
+    expect(recipientsDecision(delivery({ rosterTargets: [peer] }), "@bot@desk").targets).toEqual([]);
+    expect(recipientsDecision(delivery({ rosterTargets: [{ ...peer, memberKind: "human" }] }), "@bot@desk").note).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+describe("TH-693 · answering one entry", () => {
+  const reviewer = linked("reviewer");
+  const designer = linked("Designer");
+  const host = delivery({ targets: [linked("owner"), reviewer, designer], ownerLinkId: "l-owner" });
+  const answered = {
+    author: { kind: "agent", id: "a_reviewer", label: "reviewer" }, delivery: [],
+  } as const;
+  it("shows and sends to the author and the mentioned agent, without the owner", () => {
+    expect(resolveCommentRecipients(host, "@Designer please", answered).recipients.map(r => r.target)).toEqual([reviewer, designer]);
+  });
+  it("reaches the original author by stable ID after a rename", () => {
+    const renamed = { ...reviewer, label: "New" };
+    expect(resolveCommentRecipients({ ...host, targets: [renamed, linked("reviewer", "online", "other")] }, "ok", answered)
+      .recipients.map(r => r.target)).toEqual([renamed]);
+  });
+  it("does not redirect a missing author to a namesake or owner", () => {
+    const result = resolveCommentRecipients(host, "ok", { ...answered, author: { ...answered.author, id: "gone" } });
+    expect(result.recipients).toEqual([]);
+    expect(result.unreachable[0]?.name).toBe("reviewer");
+  });
+  it("answers a local entry using its stored recipient identities", () => {
+    expect(resolveCommentRecipients(host, "@Designer", {
+      author: { kind: "user", label: "You" },
+      delivery: [{ recipient: reviewer.recipient, recipientLabel: "Old", targetId: "a_reviewer" }],
+    }).recipients.map(r => r.target)).toEqual([reviewer, designer]);
   });
 });

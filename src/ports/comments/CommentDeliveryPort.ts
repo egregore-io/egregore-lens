@@ -94,6 +94,8 @@ export type CommentDeliveryTarget = {
   shadowedByRoster?: boolean;
   /** Presence as the provider projects it. Shown; never a reason to send or not. */
   state: "online" | "offline" | "unavailable" | "unresolved";
+  /** Optional live work signal: true when the agent is currently busy on a turn. */
+  busy?: boolean;
 };
 
 /**

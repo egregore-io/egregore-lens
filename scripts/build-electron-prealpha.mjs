@@ -3,22 +3,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { bundleElectronPython } from "./bundle-electron-python.mjs";
-import {
-  bundleElectronNexus,
-  NEXUS_VERSION_LOCK_FILE,
-} from "./bundle-electron-nexus.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJsonPath = path.join(root, "package.json");
 const packageJson = JSON.parse(await fs.readFile(packageJsonPath, "utf8"));
 
-const supportedPlatform = "linux";
-if (process.platform !== supportedPlatform) {
+const supportedPlatforms = new Set(["linux", "win32"]);
+if (!supportedPlatforms.has(process.platform)) {
   throw new Error(
-    `Electron prealpha packaging currently supports ${supportedPlatform}; got ${process.platform}.`,
+    `Electron prealpha packaging supports linux and win32; got ${process.platform}.`,
   );
 }
+const isWindows = process.platform === "win32";
 
 const skipBuild =
   process.argv.includes("--skip-build") ||
@@ -34,8 +30,23 @@ if (skipBuild) {
   process.exit(2);
 }
 
+const { bundleDiscussionsHost } = await import("./bundle-discussions-host.mjs");
+const { bundleElectronPython } = await import("./bundle-electron-python.mjs");
+const { bundleElectronNexus, NEXUS_VERSION_LOCK_FILE } = await import("./bundle-electron-nexus.mjs");
+const { cleanSource } = await import("./history-soak.mjs");
+function stamp() {
+  if (process.env.LENS_TRIAL_BUILD === "1") return null;
+  try { return cleanSource(root); }
+  catch { return null; } // Unstamped development bundles cannot be released.
+}
+const source = stamp();
 if (!skipBuild) {
-  await run(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"], {
+  const existingNodeOptions = process.env.NODE_OPTIONS || "";
+  const nodeOptions = existingNodeOptions.includes("--max-old-space-size")
+    ? existingNodeOptions
+    : [existingNodeOptions, "--max-old-space-size=4096"].filter(Boolean).join(" ");
+  await run(isWindows ? "npm.cmd" : "npm", ["run", "build"], {
+    NODE_OPTIONS: nodeOptions,
     LENS_BUILD_FLAVOR: "prealpha-dev",
     LENS_PRESERVE_LOGGING: "1",
     VITE_LENS_DATA_LOGS: "1",
@@ -52,8 +63,8 @@ const outDir = path.join(outRoot, appId);
 const resourcesDir = path.join(outDir, "resources");
 const appDir = path.join(resourcesDir, "app");
 const electronDist = path.join(root, "node_modules", "electron", "dist");
-const electronBinary = path.join(outDir, "electron");
-const appBinary = path.join(outDir, "egregore-lens");
+const electronBinary = path.join(outDir, isWindows ? "electron.exe" : "electron");
+const appBinary = path.join(outDir, isWindows ? "egregore-lens.exe" : "egregore-lens");
 
 await assertDirectory(electronDist, "Electron runtime");
 await assertDirectory(path.join(root, "dist"), "frontend dist");
@@ -69,10 +80,19 @@ await fs.rename(electronBinary, appBinary);
 await fs.mkdir(appDir, { recursive: true });
 
 await copyAppEntry("dist");
+await bundleDiscussionsHost();
 await copyAppEntry("electron");
 await copyAppEntry(path.join("node_modules", "ws"));
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");
+// The lens-cmd command (shell shims for POSIX / Git Bash, plus .cmd shims for cmd / PowerShell).
+await copyAppEntry(path.join("scripts", "lens-cmd"));
+await copyAppEntry(path.join("scripts", "lens"));
+await copyAppEntry(path.join("scripts", "lens-cli"));
+if (isWindows) {
+  await copyAppEntry(path.join("scripts", "lens-cmd.cmd"));
+  await copyAppEntry(path.join("scripts", "lens.cmd"));
+}
 await fs.copyFile(
   path.join(root, NEXUS_VERSION_LOCK_FILE),
   path.join(appDir, NEXUS_VERSION_LOCK_FILE),
@@ -96,9 +116,40 @@ await fs.writeFile(
   ) + "\n",
 );
 
-await fs.writeFile(
-  path.join(outDir, "run-egregore-lens"),
-  `#!/usr/bin/env bash
+const entrypoint = isWindows ? "run-egregore-lens.cmd" : "run-egregore-lens";
+if (isWindows) {
+  await fs.writeFile(
+    path.join(outDir, entrypoint),
+    `@echo off\r
+setlocal\r
+set "HERE=%~dp0"\r
+set "BUNDLED_PYTHON=%HERE%resources\\python\\python.exe"\r
+set "BUNDLED_NEXUS_DIR=%HERE%resources\\nexus"\r
+if "%LENS_PYTHON%"=="" (\r
+  if not exist "%BUNDLED_PYTHON%" (\r
+    echo Egregore Lens: bundled Python runtime missing at %BUNDLED_PYTHON% 1>&2\r
+    exit /b 1\r
+  )\r
+  set "LENS_PYTHON=%BUNDLED_PYTHON%"\r
+  set "PYTHONNOUSERSITE=1"\r
+  set "PYTHONHOME="\r
+  set "VIRTUAL_ENV="\r
+)\r
+if "%LENS_BUNDLED_NEXUS_DIR%"=="" if exist "%BUNDLED_NEXUS_DIR%" set "LENS_BUNDLED_NEXUS_DIR=%BUNDLED_NEXUS_DIR%"\r
+set "NODE_ENV=production"\r
+if "%LENS_BUILD_FLAVOR%"=="" set "LENS_BUILD_FLAVOR=prealpha-dev"\r
+if "%LENS_DEV_LOGS%"=="" set "LENS_DEV_LOGS=1"\r
+if "%LENS_PRESERVE_LOGGING%"=="" set "LENS_PRESERVE_LOGGING=1"\r
+if "%PYTHONUNBUFFERED%"=="" set "PYTHONUNBUFFERED=1"\r
+if "%RUST_BACKTRACE%"=="" set "RUST_BACKTRACE=1"\r
+"%HERE%egregore-lens.exe" %*\r
+`,
+    "utf8",
+  );
+} else {
+  await fs.writeFile(
+    path.join(outDir, entrypoint),
+    `#!/usr/bin/env bash
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -132,12 +183,31 @@ if [[ "\${LENS_ELECTRON_ENABLE_CHROME_SANDBOX:-}" == "1" ]]; then
 fi
 exec "$HERE/egregore-lens" --no-sandbox "$@"
 `,
-  { mode: 0o755 },
-);
+    { mode: 0o755 },
+  );
+}
 
 await fs.writeFile(
   path.join(outDir, "PREALPHA.md"),
-  `# Egregore Lens Electron Prealpha
+  isWindows
+    ? `# Egregore Lens Electron Prealpha
+
+Version: ${packageJson.version}
+Platform: ${process.platform}-${process.arch}
+
+Run:
+
+\`\`\`cmd
+run-egregore-lens.cmd
+\`\`\`
+
+You can also launch \`egregore-lens.exe\` directly.
+
+This prealpha bundle ships a self-contained relocatable Python ${bundledPython.version} runtime
+and all Lens Python dependencies at resources\\python (set LENS_PYTHON only to override it),
+plus the bundled Nexus runtime at resources\\nexus.
+`
+    : `# Egregore Lens Electron Prealpha
 
 Version: ${packageJson.version}
 Platform: ${process.platform}-${process.arch}
@@ -166,10 +236,12 @@ await fs.writeFile(
       name: appId,
       version: packageJson.version,
       flavor: "prealpha-dev",
+      lensCommit: source && JSON.stringify(source) === JSON.stringify(stamp()) ? source.commit : null,
+      archiveDigest: source?.archiveDigest,
       platform: process.platform,
       arch: process.arch,
       generatedAt: new Date().toISOString(),
-      entrypoint: "run-egregore-lens",
+      entrypoint,
       appDir: "resources/app",
       python: bundledPython.relativePython,
       pythonVersion: bundledPython.version,
@@ -202,7 +274,7 @@ async function run(command, args, env = {}) {
     cwd: root,
     env: { ...process.env, ...env },
     stdio: "inherit",
-    shell: false,
+    shell: isWindows && command.toLowerCase().endsWith(".cmd"),
   });
   const code = await new Promise((resolve, reject) => {
     child.on("error", reject);

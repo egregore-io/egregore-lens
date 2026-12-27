@@ -1,0 +1,2 @@
+/* As soon as something is drawn in the layer, it takes the presses again. */
+[data-left-behind]:empty { pointer-events: none !important; }

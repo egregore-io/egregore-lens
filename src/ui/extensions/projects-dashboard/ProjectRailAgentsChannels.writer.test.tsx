@@ -48,7 +48,7 @@ vi.mock("@/runtime", () => {
     },
     events: { subscribe: async () => () => undefined },
   };
-  return { useLensRuntime: () => runtime };
+  return { useLensRuntime: () => runtime, useLensRuntimeOptional: () => null, lensRuntimeVisit: () => 1 };
 });
 
 vi.mock("./ProjectManagerControl", () => ({

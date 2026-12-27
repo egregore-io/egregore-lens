@@ -183,7 +183,7 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
             (item_id, proj_id, now_s, now_s, now_s),
         )
         conn.execute(
-            "INSERT INTO board_aliases (scope_key, alias, item_id, is_primary, alias_kind, created_at) VALUES ('global', 'T-1467', ?, 1, 'legacy_ticket', ?)",
+            "INSERT INTO board_aliases (scope_key, alias, item_id, is_primary, alias_kind, created_at) VALUES ('global', 'T-67', ?, 1, 'legacy_ticket', ?)",
             (item_id, now_s),
         )
         conn.commit()
@@ -212,7 +212,7 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
             "key": item_id,
             "payload": {
                 "itemId": item_id,
-                "itemRef": "T-1467",
+                "itemRef": "T-67",
                 "title": "Humanize activity feed",
                 "projectId": proj_id,
                 "actor": "engineer",
@@ -233,7 +233,7 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
              state, send_after_ms, attempts, created_at_ms, updated_at_ms)
             VALUES ('legacy-no-topic', 'ev_leg', ?, 'triager', 'pass', 'normal', ?, 'pending', ?, 0, ?, ?)
             """,
-            (item_id, json.dumps({"body": "PASS on T-1467 (Humanize activity feed)", "rule": "pass", "priority": "normal"}), now_ms, now_ms, now_ms),
+            (item_id, json.dumps({"body": "PASS on T-67 (Humanize activity feed)", "rule": "pass", "priority": "normal"}), now_ms, now_ms, now_ms),
         )
         conn.commit()
     finally:
@@ -261,7 +261,7 @@ def test_board_hook_topics_short_shas_and_resolved_idle_alerts(tmp_path: Path):
     builder_msgs = [m["body"] for m in sent if m["recipient"] == "reviewer"]
     lead_msgs = [m["body"] for m in sent if m["recipient"] == "triager"]
     assert builder_msgs and all(full_sha not in m for m in builder_msgs)
-    assert any("a1b2c3d4" in m and "Ready for review: T-1467" in m for m in builder_msgs)
+    assert any("a1b2c3d4" in m and "Ready for review: T-67" in m for m in builder_msgs)
     assert all("enters_review (" not in m and "board-deadbeef1234" not in m for m in builder_msgs)
     assert lead_msgs and all("pass (" not in m and "board-deadbeef1234" not in m for m in lead_msgs)
 

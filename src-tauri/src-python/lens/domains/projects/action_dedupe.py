@@ -505,6 +505,9 @@ def load_ticket_records(
                 payload = {}
         except Exception:
             payload = {}
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict) and metadata.get("workShape") == "general":
+            continue
         proj = str(payload.get("egregoreProjectId") or payload.get("project_id") or "")
         scope = columns.get(proj)
         served_status = scope.serve(payload.get("status"))

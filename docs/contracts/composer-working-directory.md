@@ -2,7 +2,9 @@
 
 The generic `ChatComposerContract.workingDirectory` seat is optional and
 read-only. Adapters provide `{ path, status: "reported" | "unavailable" }`;
-omission means that conversation has no working-directory concept.
+omission also covers a new session waiting for its first reported folder.
+The first Send shows the launch project row immediately. Nexus adds the folder only when reported. A later outage
+retains the unavailable state without guessing a folder.
 
 - The shared composer renders the supplied folder below its input, using the
   same row/chip geometry as native project scope. Native project selection is

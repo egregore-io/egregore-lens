@@ -23,6 +23,8 @@ test("anchor geometry is bounded and a missing target is explicit", () => {
   const anchor = { key: good.key, rect: [0.1, 0.2, 0.3, 0.4] };
   const missing = { key: "element:2", rect: null };
   assert.deepEqual(read([{ ...anchor, extra: "untrusted" }, missing]).anchors, [anchor, missing]);
+  const hidden = { ...missing, hidden: true };
+  assert.deepEqual(read([hidden, { ...missing, hidden: "yes" }, { ...anchor, hidden: true }]).anchors, [hidden, missing, anchor]);
   for (const bad of [null, [null], [good], [{ ...anchor, key: "body" }],
     [{ ...anchor, rect: [0, 0, 0, 2] }], Array(513).fill(anchor)]) {
     assert.equal(read(bad), null);

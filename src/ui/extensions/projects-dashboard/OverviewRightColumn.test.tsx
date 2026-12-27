@@ -106,6 +106,8 @@ it("gives each word under the tracks the swatch of the bar colour it names, at a
   const bar = container.querySelector(".overview-track-bar")!;
   for (const [, kind, tone] of entries) {
     expect(bar.querySelector(`i[data-kind="${kind}"]`)?.getAttribute("data-activity-tone")).toBe(tone);
+    expect(bar.querySelector<HTMLElement>(`i[data-kind="${kind}"]`)?.dataset.workStatus)
+      .toBe({ done: "done", review: "in_review", active: "in_progress" }[kind!]);
   }
   const css = readFileSync(resolve(__dirname, "OverviewRightColumn.css"), "utf8");
   expect(css).toMatch(/:is\(\.overview-track-bar, \.overview-track-legend\) i\[data-kind\] \{ background: var\(--activity-ink\); \}/);

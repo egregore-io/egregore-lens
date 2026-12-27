@@ -97,7 +97,7 @@ it("renders the opened agent link on the exact captured gateway, agent and sessi
   )).toBe(true);
 });
 
-it("keeps an open S1 pane on S1 when the agent moves to S2; a new open captures S2", async () => {
+it("rebinds an open S1 pane to its unambiguous successor S2 without mutating first params, while a new open captures S2", async () => {
   const { ui, invoke, roster, binding } = await harness();
   const first = binding.open({ projectId: "project-7", selectedId: "link-sender", runtimeLinks: [link] });
   const SideChat = makeConversation(ui);
@@ -105,13 +105,15 @@ it("keeps an open S1 pane on S1 when the agent moves to S2; a new open captures 
     <SideChat params={first.params} chatBinding={first.chatBinding} active updateParams={() => {}} />,
   );
   await act(async () => {});
+  expect(transcriptReads(invoke).every((read) => read.sessionId === "s_1")).toBe(true);
 
   roster.members = [{ name: "sender", agentId: "a_sender", sessionId: "s_2", agent: "claude", presence: "online" }];
   await act(async () => {
     await ui.store.refresh();
   });
 
-  expect(transcriptReads(invoke).every((read) => read.sessionId === "s_1")).toBe(true);
+  // Unambiguous successor s_2 on the same (gateway, agentId) rebinds live reads without mutating first.params.
+  expect(transcriptReads(invoke).some((read) => read.sessionId === "s_2")).toBe(true);
   const second = binding.open({ projectId: "project-7", selectedId: "link-sender", runtimeLinks: [link] });
   expect(second.params).toMatchObject({ agentId: "a_sender", sessionId: "s_2", gatewayUrl: GATEWAY });
   expect(first.params.sessionId).toBe("s_1");

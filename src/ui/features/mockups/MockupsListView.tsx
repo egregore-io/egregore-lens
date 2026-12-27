@@ -12,6 +12,8 @@ export type MockupsListViewProps = Readonly<{
   error: string;
   currentPath?: string | null;
   onOpenMockup: (entry: MockupCatalogEntry) => void;
+  /** The tickets came without their links: what a mock-up belongs to is known when it is opened. */
+  linksMissing?: boolean;
 }>;
 
 type StatusFilter = "all" | MockupReviewState;
@@ -38,6 +40,7 @@ export function MockupsListView({
   error,
   currentPath,
   onOpenMockup,
+  linksMissing = false,
 }: MockupsListViewProps) {
   const [filter, setFilter] = useState<StatusFilter>("all");
 
@@ -65,6 +68,7 @@ export function MockupsListView({
 
   return (
     <div className="mockups-list-view">
+      {linksMissing && <p className="mockups-list-lean">Some approvals and tickets are not loaded in this list. Open a mock-up to see them.</p>}
       <div className="mockups-list-toolbar">
         <div aria-label="Mock-up status" className="mockups-list-tabs" role="tablist">
           {FILTER_TABS.map((tab) => (

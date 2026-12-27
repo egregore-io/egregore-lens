@@ -4,6 +4,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -25,10 +26,12 @@ import {
 } from "@/ui/workbench/protocol";
 import { placementForRegion, usesRailStripSeat } from "@/ui/workbench/frame/surfaceFrameLayout";
 import type { SurfaceFramePanel } from "@/ui/workbench/frame/SurfaceFrame";
+import { useGrowsInPlace, useRoomToGrow } from "@/ui/workbench/frame/useGrowsInPlace";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
+import { useGrowInPlace } from "./useGrowInPlace";
 import { PaneTabStrip } from "./PaneTabStrip";
 import { RegionErrorBoundary } from "./RegionErrorBoundary";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
@@ -208,10 +211,19 @@ function TiledLeafView({
     };
   }, [registry, node.id]);
 
+  const placement = placementForRegion(renderContext.regionId, isRoot);
+  const isMaximized = surface !== null && port.state.maximized?.surfaceId === surface.id;
+  const slot = useRef<HTMLDivElement>(null);
+  const asksToGrow = useGrowsInPlace(surface?.id);
+  // Large, every side pane is drawn the same way: over the centre, under the
+  // rail's tab strip, which carries its row. A closed rail has no strip.
+  const largeInPlace = useRoomToGrow() && isMaximized && port.state.regions.right.mode === "open";
+  const growsInPlace = !inDrawer && placement === "rail" &&
+    (isMaximized ? largeInPlace : asksToGrow && isRoot);
+  useGrowInPlace(slot, growsInPlace, isMaximized);
+
   if (!surface) return null;
 
-  const isMaximized = port.state.maximized?.surfaceId === surface.id;
-  const placement = placementForRegion(renderContext.regionId, isRoot);
   const workArea = isWorkAreaRegion(renderContext.regionId);
 
   const warmPanels: SurfaceFramePanel[] = [];
@@ -238,6 +250,7 @@ function TiledLeafView({
   // editor drafts, scroll offsets, browser guests, Ghostty terminals) survives.
   return (
     <div
+      ref={slot}
       className={
         isMaximized
           ? "lens-tile-slot lens-tile-maximized-layer"
@@ -256,8 +269,9 @@ function TiledLeafView({
         // A work-area pane seats its tabs inside its frame row.
         // Alone in the right rail (no pair), the row is seated at the end
         // of the rail's tab strip, which is the rail's header (B-074).
-        // Expanded, a rail pane keeps its own row so Restore is on it.
-        seat={inDrawer || (!phone && placement === "rail" && isRoot && !isMaximized && usesRailStripSeat(surface)) ? "header" : "tile"}
+        // Large, its row is there too, with the size button.
+        seat={inDrawer || (!phone && placement === "rail" &&
+          (isMaximized ? growsInPlace : isRoot && usesRailStripSeat(surface))) ? "header" : "tile"}
         tabStrip={
           !phone && workArea && paneShowsTabStrip(port.state, node, tabDragActive) ? (
             <PaneTabStrip leaf={node} port={port} visibleSurfaceId={surface.id} />
@@ -325,6 +339,14 @@ export function TiledRegion({
   }
 
   const [first, second] = node.children;
+  // A pane beside the large one is covered: it paints nothing over it and takes no input.
+  const large = phone ? undefined : port.state.maximized?.surfaceId;
+  const behind = (own: TileNode, other: TileNode) =>
+    large !== undefined && !treeContainsSurface(own, large) && treeContainsSurface(other, large);
+  const cover = (covered: boolean) => ({
+    "data-behind-maximized": covered || undefined,
+    ref: (pane: HTMLDivElement | null) => { if (pane) pane.inert = covered; },
+  });
   return (
     <div
       className={`lens-tile-split lens-tile-split-${node.direction}`}
@@ -335,7 +357,7 @@ export function TiledRegion({
         } as CSSProperties
       }
     >
-      <div className="lens-tile-pane" style={{ flex: `${node.sizes[0]} 1 0%` }}>
+      <div className="lens-tile-pane" {...cover(behind(first, second))} style={{ flex: `${node.sizes[0]} 1 0%` }}>
         <TiledRegion
           chrome={chrome}
           renderContext={renderContext}
@@ -350,7 +372,7 @@ export function TiledRegion({
         axis={node.direction}
         onResizeRatio={(ratio) => port.resizeSplit(node.id, [ratio, 1 - ratio])}
       />
-      <div className="lens-tile-pane" style={{ flex: `${node.sizes[1]} 1 0%` }}>
+      <div className="lens-tile-pane" {...cover(behind(second, first))} style={{ flex: `${node.sizes[1]} 1 0%` }}>
         <TiledRegion
           chrome={chrome}
           renderContext={renderContext}

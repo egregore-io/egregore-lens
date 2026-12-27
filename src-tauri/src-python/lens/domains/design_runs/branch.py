@@ -88,7 +88,7 @@ def _carry_edits(root: Path, entries: list[str], old: str, new: str, started: di
                if (edits := started.get(str(root / e), (0, []))[1])]
     if not carried:
         return
-    with threads._comment_write() as conn:
+    with threads._comment_write(after_move="unaffected") as conn:
         files.ensure(conn)
         for path, edits in carried:
             canonical = files.canonical(str(path))

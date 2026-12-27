@@ -74,7 +74,7 @@ beforeEach(() => {
     id: "t-proj", title: "Project task", status: "in_progress", egregoreProjectId: "p1", ref: "T-1", createdAt: 1, updatedAt: 1, metadata: {},
   } as unknown as PersistedActionItem);
   backend.table.set("t-noproj", {
-    id: "t-noproj", title: "Projectless task", status: "in_progress", egregoreProjectId: "", ref: "T-1054", createdAt: 1, updatedAt: 1, metadata: {},
+    id: "t-noproj", title: "Projectless task", status: "in_progress", egregoreProjectId: "", ref: "T-54", createdAt: 1, updatedAt: 1, metadata: {},
   } as unknown as PersistedActionItem);
   installLensRuntime(
     createTestRuntime({
@@ -122,7 +122,7 @@ describe("a failed send shows Nexus's error; Lens offers no Clear, Retarget or R
     const delivery = (targets: CommentDeliveryTarget[]): CommentDelivery => ({
       targets: [], rosterTargets: targets, projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send,
     });
-    const subject = { kind: "task", taskId: "t-noproj", alias: "T-1054", title: "Projectless task" } as const;
+    const subject = { kind: "task", taskId: "t-noproj", alias: "T-54", title: "Projectless task" } as const;
     const view = render(<Bridge><CommentThreads subject={subject} delivery={delivery([OLD])} /></Bridge>);
     typeText(await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" }), "@navigator first");
     fireEvent.click(await screen.findByRole("button", { name: "Send first comment of a new comment thread to navigator" }));
@@ -156,7 +156,7 @@ describe("@mentions route without a project link", () => {
     render(
       <Bridge>
         <CommentThreads
-          subject={{ kind: "task", taskId: "t-noproj", alias: "T-1054", title: "Projectless task" }}
+          subject={{ kind: "task", taskId: "t-noproj", alias: "T-54", title: "Projectless task" }}
           delivery={delivery}
           presentation="card"
         />

@@ -50,7 +50,7 @@ it.each(["same project", "new project visit", "new writer"])("uses the current d
     return overview ? <Panel projectId={projectId} decisions={api} actions={[]} detail={null} actionsUnavailable={false} discussionThreads={[]}/> : <div>Another tab</div>;
   }
   const page = render(<Tab overview/>);
-  fireEvent.click(await screen.findByRole("button", {name: "D-2 Choose a window"}));
+  await screen.findByRole("heading", {name: "Choose a window"});
   await act(async () => { fireEvent.click(screen.getByRole("button", {name:/Tonight/})); });
   expect(answerDecision).toHaveBeenCalledOnce();
   page.rerender(<Tab overview={false} projectId={change === "new project visit" ? "other" : "p"} />);

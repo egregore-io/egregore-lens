@@ -129,7 +129,7 @@ def resolve_lens_data_home(
     home: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> Path:
-    """Resolve active Lens data home matching ``scripts/lens-cli`` and ``~/.local/bin/lens``."""
+    """Resolve active Lens data home matching ``lens-cmd``."""
     env_map = os.environ if env is None else env
     user_home = Path.home() if home is None else Path(home)
     for key in ("LENS_DATA_HOME", "EGREGORE_LENS_DATA_HOME"):
@@ -155,6 +155,8 @@ class NeedsYouSocketClient:
         self.timeout = timeout
 
     def _send(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not hasattr(os, "geteuid") or not hasattr(socket, "AF_UNIX"):
+            raise NeedsYouTransportError("Local install reminders are unavailable on this platform.")
         try:
             st = os.lstat(self.sock_path)
         except FileNotFoundError as exc:
@@ -1293,8 +1295,9 @@ def _atomic_write_private(path: Path, data: bytes) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=".stage.", dir=path.parent)
     tmp_path = Path(tmp_name)
     try:
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as fh:
+            if hasattr(os, "fchmod"):  # Standalone job, no Lens imports.
+                os.fchmod(fd, 0o600)
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
@@ -1351,6 +1354,8 @@ def ensure_pending_installs_job(
     seeding in ``.builtin-jobs.json`` so operator pauses, edits, or deletions
     are permanently respected.
     """
+    if not hasattr(os, "geteuid") or not hasattr(socket, "AF_UNIX"):
+        return {"seeded": False, "reason": "Local install reminders are unavailable on this platform."}
     fallback = getattr(platform_loops, "fallback", platform_loops)
     state_dir = Path(fallback.state_dir)
     state_dir.mkdir(parents=True, mode=0o700, exist_ok=True)

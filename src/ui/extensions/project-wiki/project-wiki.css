@@ -356,7 +356,7 @@
     flex-direction: column;
     gap: var(--lens-space-2);
     border: 1px solid var(--lens-border-subtle);
-    background: var(--lens-surface);
+    background: none;
     padding: var(--lens-space-2);
   }
 

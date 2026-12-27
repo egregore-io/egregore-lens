@@ -160,7 +160,7 @@ describe("the open task card", () => {
 
   it("shows nothing but the meta line and the discussion for a task with only a title", async () => {
     const region = await openInPanel("Only a title");
-    expect(within(region).getByRole("group", { name: "Task details" })).toBeTruthy();
+    expect(within(region).getByRole("group", { name: "Ticket details" })).toBeTruthy();
     expect(card(region).querySelector(".lens-board-detail-description")).toBeNull();
     expect(within(region).queryByRole("list", { name: "Acceptance criteria" })).toBeNull();
     expect(within(region).queryByRole("list", { name: /^Subtasks/ })).toBeNull();
@@ -331,7 +331,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     globalActionBoardSelection.write("bare");
     companion();
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Updates" }));
     fireEvent.click(screen.getByRole("button", { name: "update" }));
     const update = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
     fireEvent.change(update, { target: { value: "Keep my progress update" } });
@@ -346,7 +346,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
       await flush();
     }
     if (!screen.queryByRole("textbox", { name: "Write an update" })) {
-      fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+      fireEvent.click(screen.getByRole("button", { name: "Updates" }));
       if (!screen.queryByRole("textbox", { name: "Write an update" })) {
         fireEvent.click(screen.getByRole("button", { name: "update" }));
       }
@@ -359,7 +359,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     globalActionBoardSelection.write("bare");
     companion();
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Updates" }));
     fireEvent.click(screen.getByRole("button", { name: "update" }));
     const update = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
     fireEvent.change(update, { target: { value: "Keep hidden tab draft" } });
@@ -369,7 +369,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
     await flush();
     expect(screen.getByRole("alert").textContent).toContain("Not moved to Ideas");
-    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Updates" }));
     const reopened = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
     expect(reopened.value).toBe("Keep hidden tab draft");
   });
@@ -378,7 +378,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     globalActionBoardSelection.write("bare");
     companion();
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Updates" }));
     fireEvent.click(screen.getByRole("button", { name: "update" }));
     fireEvent.keyDown(screen.getByRole("button", { name: /^Update kind:/ }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: /Held/ }));
@@ -426,7 +426,9 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
     const items = (await screen.findAllByRole("menuitem")).map((node) => node.textContent);
     expect(items.at(-1)).toBe("Move to Ideas");
-    expect(items).toContain("In Progress");
+    expect(items).toContain("Backlog");
+    expect(items).toContain("Close…");
+    expect(items).not.toContain("In Progress");
     const move = screen.getByRole("menuitem", { name: "Move to Ideas" });
     expect(move.getAttribute("title")).toBe("Takes it off the board and out of every count");
     fireEvent.click(move);
@@ -625,7 +627,7 @@ describe("the same card on every surface", () => {
   const expectCard = (root: HTMLElement) => {
     const open = card(root);
     expect(open).toBeTruthy();
-    expect(within(open).getAllByRole("group", { name: "Task details" }).length).toBeGreaterThan(0);
+    expect(within(open).getAllByRole("group", { name: "Ticket details" }).length).toBeGreaterThan(0);
     expect(within(open).getByRole("list", { name: "Subtasks of T-1" })).toBeTruthy();
     expect(within(open).getByRole("list", { name: "Acceptance criteria" })).toBeTruthy();
   };
@@ -700,7 +702,7 @@ describe("editing in place (Operator: Edit makes the content editable, it does n
     const { region, open } = await editStory();
     expect(card(region)).toBe(open);
     expect(open.getAttribute("data-editing")).toBe("inline");
-    expect(within(open).getAllByRole("group", { name: "Task details" }).length).toBeGreaterThan(0);
+    expect(within(open).getAllByRole("group", { name: "Ticket details" }).length).toBeGreaterThan(0);
     expect(within(open).getByRole("list", { name: "Subtasks of T-1" })).toBeTruthy();
     expect(within(open).getByRole("region", { name: "Discussion" })).toBeTruthy();
     expect((within(open).getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe(TITLE);
@@ -772,7 +774,7 @@ describe("editing in place (Operator: Edit makes the content editable, it does n
     expect(within(actions).getByRole("button", { name: "Cancel" }).className).toContain("lens-task-cancel");
     expect((within(actions).getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(false);
     // The meta line no longer carries the edit actions or the pencil while editing.
-    const meta = within(open).getAllByRole("group", { name: "Task details" })[0]!;
+    const meta = within(open).getAllByRole("group", { name: "Ticket details" })[0]!;
     expect(within(meta).queryByRole("button", { name: /^(Save|Cancel|Edit)$/ })).toBeNull();
     fireEvent.keyDown(description, { key: "Escape" });
     expect(within(open).queryByRole("button", { name: "Discard" })).toBeNull();

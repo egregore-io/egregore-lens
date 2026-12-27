@@ -134,6 +134,18 @@ describe("NewPanePicker", () => {
     expect(navigationTo).not.toHaveBeenCalled();
   });
 
+  it("offers no terminal where Lens cannot start a shell", () => {
+    vi.stubGlobal("lensElectron", { localShells: false });
+    try {
+      registerNativePanePickerContributions();
+      render(<NewPanePicker {...renderProps()} />);
+      expect(screen.queryByRole("button", { name: /terminal/i })).toBeNull();
+      expect(screen.getByRole("button", { name: "Files" })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("native scaffold entries stamp active context scope when the picker carries one", () => {
     const contextScopeBinding = {
       mode: "fixed" as const,

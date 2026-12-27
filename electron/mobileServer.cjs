@@ -426,7 +426,7 @@ async function startMobileServer(options) {
     if (!isGateway(req) || req.url !== "/lens/socket" || peers.size >= 8) return socket.destroy();
     socket.setTimeout(0);
     sockets.handleUpgrade(req, socket, head, ws => {
-      peers.set(ws, createMobilePeer(ws, options, budget));
+      peers.set(ws, createMobilePeer(ws, options, budget, options.phoneDiscussions));
       ws.once("close", () => peers.delete(ws));
     });
   });

@@ -20,8 +20,8 @@ const clean = () => ({
   overlaps: [],
   edit: { inViewport: true, hit: true, hitBy: "lens-ws-customize", opens: true },
   settings: { inViewport: true, hit: true, hitBy: "lens-rl-row" },
-  pair: { stacked: false, sideBySide: true, expectStacked: false },
-  dock: { bar: 38, tabWidth: 50, tabHeight: 28, rootScale: 1 },
+  pair: { stacked: true },
+  dock: { bar: 44, tabWidth: 50, tabHeight: 28, rootScale: 1 },
   openTabs: false,
 });
 
@@ -51,14 +51,13 @@ test("each regression the gate guards fails the width", () => {
     [(r) => { r.scrollers.push({ name: "lens-ws-section", scrollWidth: 340, clientWidth: 300 }); }, /horizontal overflow/],
     [(r) => { r.escapes.push({ name: "lens-ws-count", by: 12 }); }, /extends past the rail/],
     [(r) => { r.clipped.push("nx-workspace-more[Show all 9] label wraps onto 2 lines"); }, /wraps/],
-    [(r) => { r.overlaps.push(["button[Agents]", "nx-ws-person"]); }, /overlap/],
+    [(r) => { r.overlaps.push(["button[Agents]", "nx-sess-open"]); }, /overlap/],
     [(r) => { r.openTabs = true; }, /Open tabs/],
     [(r) => { r.edit.hit = false; r.edit.hitBy = "lens-tile-split-handle"; }, /covered/],
     [(r) => { r.edit.inViewport = false; }, /outside the viewport/],
     [(r) => { r.edit.opens = false; }, /did not open/],
     [(r) => { r.edit = null; }, /missing/],
-    [(r) => { r.pair = { stacked: true, sideBySide: false, expectStacked: false }; }, /stacked at/],
-    [(r) => { r.pair = { stacked: false, sideBySide: true, expectStacked: true }; }, /side by side at/],
+    [(r) => { r.pair = { stacked: false }; }, /not stacked at/],
     [(r) => { r.dock.bar = 32; }, /dock is 32px/],
     [(r) => { r.minWidth = true; r.railWidth = 29; }, /narrowest width is 29px/],
     [(r) => { r.maxWidth = true; r.railWidth = 1399; }, /widest width is 1399px/],
@@ -73,9 +72,9 @@ test("each regression the gate guards fails the width", () => {
 
 test("the dock follows the text size on the desktop and keeps 44px touch targets on the phone", () => {
   const large = clean();
-  large.dock = { bar: 46.4, tabWidth: 60, tabHeight: 34, rootScale: 1.22 };
+  large.dock = { bar: 53.7, tabWidth: 60, tabHeight: 34, rootScale: 1.22 };
   assert.deepEqual(evaluateRailLayout(large, { uiSize: 22 }), []);
-  large.dock.bar = 38;
+  large.dock.bar = 44;
   assert.ok(evaluateRailLayout(large, { uiSize: 22 }).some((f) => /dock/.test(f)));
   const phone = clean();
   phone.dock = { bar: 56, tabWidth: 70, tabHeight: 44, rootScale: 0.83 };
@@ -93,8 +92,8 @@ const cleanRight = () => ({
   hitsOverChat: [],
   filesHeadPainted: true,
   actions: [
-    { name: "Read mode", found: true, inside: true, hit: true, hitBy: "file-mode-option" },
-    { name: "Edit file", found: true, inside: true, hit: true, hitBy: "file-mode-option" },
+    { name: "All files", found: true, inside: true, hit: true, hitBy: "files-bar-icon" },
+    { name: "Edit file", found: true, inside: true, hit: true, hitBy: "files-bar-icon" },
   ],
   body: { inside: true, hit: true, hitBy: "cm-line", height: 23 },
   mainTitle: { inside: true, hit: true, hitBy: "lens-surface-frame-title" },
@@ -134,12 +133,12 @@ test("right rail verdict flags a sliver, a hidden body, a cut toolbar and a cove
   const fails = evaluateRightRailLayout({
     ...cleanRight(),
     side: { width: 63, height: 1077, left: 1499 },
-    actions: [{ name: "Read mode", found: true, inside: false, hit: false, hitBy: "nothing" }, { name: "Edit file", found: false }],
+    actions: [{ name: "All files", found: true, inside: false, hit: false, hitBy: "nothing" }, { name: "Edit file", found: false }],
     body: { inside: false, hit: false, hitBy: "nothing", height: 924 },
-    mainTitle: { inside: true, hit: false, hitBy: "files-rail-head" },
-    escapes: [{ name: "files-rail-head", by: 300 }],
+    mainTitle: { inside: true, hit: false, hitBy: "files-bar" },
+    escapes: [{ name: "files-bar", by: 300 }],
   }, { state: "expanded" });
-  for (const pattern of [/at least 272px/, /Read mode is cut off/, /Edit file is missing/, /file body is hidden/, /title is cut or covered/, /extends past the right rail/])
+  for (const pattern of [/at least 272px/, /All files is cut off/, /Edit file is missing/, /file body is hidden/, /title is cut or covered/, /extends past the right rail/])
     assert.ok(fails.some((f) => pattern.test(f)), String(pattern));
   assert.ok(evaluateRightRailLayout({ ...cleanRight(), side: { width: 1143, height: 1, left: 0 } }, { state: "expanded" })
     .some((f) => /at most 862px/.test(f)));

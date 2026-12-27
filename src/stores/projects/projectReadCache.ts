@@ -21,6 +21,9 @@ type SourceCache = {
   projectsListInFlight: Promise<ProjectListResult> | null;
   details: Map<string, ProjectDetail>;
   detailsInFlight: Map<string, Promise<ProjectDetail>>;
+  /** How many views hear of each project's changes. While one does, what was read stays true until then. */
+  followers: Map<string, number>;
+  followed: Set<string>;
   digests: Map<string, ProjectStatusDigestResult>;
   digestsInFlight: Map<string, Promise<ProjectStatusDigestResult>>;
   managers: Map<string, ProjectManagerState>;
@@ -52,6 +55,8 @@ function bucketFor(source: ProjectsSource | null | undefined): SourceCache | nul
       projectsListInFlight: null,
       details: new Map(),
       detailsInFlight: new Map(),
+      followers: new Map(),
+      followed: new Set(),
       digests: new Map(),
       digestsInFlight: new Map(),
       managers: new Map(),
@@ -161,7 +166,28 @@ export function evictProjectDetailCache(
   const bucket = bucketFor(source);
   if (!bucket || !shouldEvictForEvent(bucket, `detail:${projectId}`, event)) return;
   bucket.details.delete(projectId);
+  bucket.followed.delete(projectId);
   bucket.detailsInFlight.delete(projectId);
+}
+
+/** For a view that evicts the project on each of its changes. Give back what this returns when it closes. */
+export function followProjectDetail(source: ProjectsSource | null | undefined, projectId: string): () => void {
+  const bucket = bucketFor(source);
+  if (!bucket) return () => undefined;
+  bucket.followers.set(projectId, (bucket.followers.get(projectId) ?? 0) + 1);
+  return () => {
+    const left = (bucket.followers.get(projectId) ?? 1) - 1;
+    if (left > 0) { bucket.followers.set(projectId, left); return; }
+    bucket.followers.delete(projectId);
+    bucket.followed.delete(projectId);
+  };
+}
+
+/** The project as its followers know it: read once for all of them, and again after a change. */
+export function followedProjectDetail(source: ProjectsSource, projectId: string): Promise<ProjectDetail> {
+  const bucket = bucketFor(source);
+  const known = bucket?.followed.has(projectId) ? bucket.details.get(projectId) : undefined;
+  return known ? Promise.resolve(known) : readProjectDetailCached(source, projectId);
 }
 
 export function readProjectDetailCached(source: ProjectsSource, projectId: string): Promise<ProjectDetail> {
@@ -169,9 +195,12 @@ export function readProjectDetailCached(source: ProjectsSource, projectId: strin
   if (!bucket) return source.get(projectId);
   const existing = bucket.detailsInFlight.get(projectId);
   if (existing) return existing;
+  // Only a read that began under a follower's eyes can miss no change.
+  const seen = bucket.followers.has(projectId);
   const req = source.get(projectId).then((detail) => {
     if (bucket.detailsInFlight.get(projectId) === req && detail?.project?.id === projectId) {
       lruSet(bucket.details, projectId, detail, MAX_DETAIL_ENTRIES);
+      if (seen && bucket.followers.has(projectId)) bucket.followed.add(projectId);
     }
     return detail;
   }).finally(() => {

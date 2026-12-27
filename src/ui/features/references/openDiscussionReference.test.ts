@@ -7,7 +7,8 @@ import {
 import type { SurfaceOpenInput } from "@/ui/workbench/protocol/tiling";
 import { goToSource } from "./chips/referenceSource";
 
-const { resolve, openTask, build, reselect } = vi.hoisted(() => ({
+const { resolve, openTask, openFile, build, reselect } = vi.hoisted(() => ({
+  openFile: vi.fn(),
   resolve: vi.fn(), openTask: vi.fn(), build: vi.fn(), reselect: vi.fn(),
 }));
 vi.mock("./chips/discussionReference", () => ({
@@ -16,6 +17,7 @@ vi.mock("./chips/discussionReference", () => ({
   discussionRuntime: () => null,
 }));
 vi.mock("@/plugin/taskDiscussionSideOpen", () => ({ openTaskDiscussionSide: openTask, requestDiscussionReselection: reselect }));
+vi.mock("@/ui/workbench/routing/openChatFile", () => ({ openChatFileInRail: openFile }));
 vi.mock("@/stores/extensions/extensionStore", () => ({ buildExtensionSurfaceOpenInputs: build }));
 
 const openSurface = vi.fn();
@@ -46,6 +48,16 @@ it("opens the decision discussion surface with both durable aliases", async () =
     params: { decisionRef: "D-8", threadRef: written },
   });
   expect(openSurface).toHaveBeenCalledWith(input);
+});
+
+it("opens a file's discussion beside the file, and nothing for a kind that nobody opens", async () => {
+  resolve.mockResolvedValue({ ownerKind: "file", ownerRef: "/work/plan.md", threadRef: written });
+  openFile.mockReturnValue(true);
+  expect(await goToSource({ kind: "discussion", written }, { layout })).toBe(true);
+  expect(openFile).toHaveBeenCalledWith("/work/plan.md", { commentThreadRef: written });
+  resolve.mockResolvedValue({ ownerKind: "file_range", ownerRef: "plan.md", threadRef: written });
+  expect(await goToSource({ kind: "discussion", written }, { layout })).toBe(false);
+  expect(openTask).not.toHaveBeenCalled();
 });
 
 it("rechecks the owner on click and leaves the current view in place when the reference no longer resolves", async () => {

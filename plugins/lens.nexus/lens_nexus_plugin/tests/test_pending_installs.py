@@ -63,7 +63,7 @@ def _make_nexus_installer(
         "# nexus-owner: examiner\n"
         "# Run only from Overseer's desktop account.\n"
         f"# Installs 0.{series[1]}.{series[2]}-next Nexus RC {full_pin} over previous:\n"
-        "#   - T-1602: wire model-traffic proxy\n"
+        "#   - T-62: wire model-traffic proxy\n"
         "#   - T-1630: emit model ID on usage_observed\n"
         "set -Eeuo pipefail\n"
         f'state="$HOME/.local/state/nexus/desktop-{series}-next-{sha}"\n'
@@ -206,7 +206,7 @@ def test_nexus_detector_picks_latest_staged_ignores_unstaged_and_symlinks_and_cl
     assert pending.pending_version == "21e103f1"
     assert pending.version_key == "21e103f1"
     assert pending.command == f"{newest_script} --install"
-    assert "T-1602" in pending.detail
+    assert "T-62" in pending.detail
     assert not canary.exists(), "read-only check must NEVER execute any installer script"
 
     # Once installed, systemd points at newest_bin -> up_to_date!
@@ -608,3 +608,13 @@ def test_verify_pending_install_item(tmp_path: Path):
     assert verified is not None
     assert verified["status"] == "verified"
     assert "21e103f1" in verified["detail"]
+
+
+def test_no_unix_user_skips_builtin_job_and_refuses_direct_socket(tmp_path, monkeypatch):
+    from lens_nexus_plugin import pending_installs as pending
+
+    monkeypatch.delattr(os, "geteuid", raising=False)
+    assert pending.ensure_pending_installs_job(None)["seeded"] is False
+    with pytest.raises(pending.NeedsYouTransportError, match="unavailable"):
+        pending.NeedsYouSocketClient(tmp_path)._send({})
+    assert not list(tmp_path.iterdir())

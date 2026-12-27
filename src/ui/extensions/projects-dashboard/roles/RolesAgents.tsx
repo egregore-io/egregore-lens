@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Puzzle, Repeat, SlidersHorizontal, UserRound } from "lucide-react";
+import { ChevronDown, Puzzle, Repeat, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { Identicon } from "@/ui/design/primitives/display";
 import { DialogFrame } from "@/ui/design/patterns/frames";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import type { JobRoleDefinition } from "@/ui/extensions/host";
 import type { PresentationMark, ProjectFleetAvatar } from "@/ports";
 import {
@@ -157,11 +156,6 @@ export function SwitchDialog({
     if (!busyRef.current) onCloseRef.current(null);
   };
 
-  // Escape closes the dialog through the app's one Escape coordinator, like the other Lens dialogs.
-  useEffect(() => bindModalEscapeDismissal(() => {
-    if (!busyRef.current) onCloseRef.current(null);
-  }), []);
-
   async function confirm() {
     if (!driver || !agent.gatewayUrl) return;
     setBusy(true);
@@ -193,13 +187,8 @@ export function SwitchDialog({
   // never clips or positions the dialog; the backdrop dims the page behind it.
   return createPortal(
     <DialogFrame
-      placement="center"
-      title={
-        <>
-          <UserRound size={13} aria-hidden="true" />
-          <span>{title}</span>
-        </>
-      }
+      title={title}
+      note={<>Nothing {agent.name} can do changes. Only what is loaded for it.</>}
       onClose={cancel}
       closeLabel="Cancel role switch"
       closeDisabled={busy}
@@ -207,19 +196,8 @@ export function SwitchDialog({
       returnFocusTo={ask.returnTo}
       overlayClassName="lens-roles-dialog-backdrop"
       panelClassName="lens-roles-dialog"
-      titlebarClassName="lens-roles-dialog-head"
-      titleClassName="lens-roles-dialog-title"
-      bodyClassName="lens-roles-dialog-body"
-      footerClassName="lens-roles-dialog-foot"
       panelProps={{
         "data-testid": "roles-switch-dialog",
-        onKeyDown: (event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            cancel();
-          }
-        },
       }}
       footer={
         <>
@@ -235,7 +213,6 @@ export function SwitchDialog({
         </>
       }
     >
-      <p className="lens-roles-dialog-p">Nothing {agent.name} can do changes. Only what is loaded for it.</p>
       <div className="lens-roles-sw-head"><Puzzle size={11} aria-hidden="true" /> Skills</div>
       <ul className="lens-roles-sw-list" aria-label="Skills">
         {plan.unload.map((s) => <li key={`u-${s}`} data-kind="del"><b>−</b><span className="lens-roles-mono">{s}</span></li>)}

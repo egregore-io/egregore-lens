@@ -1,7 +1,6 @@
 @layer lens-features {
-  .lens-page-history.lens-nerve-dialog:has(.lens-history-comparison) {
-    width: min(86rem, calc(100vw - 2 * var(--lens-space-4)));
-    max-width: 100%;
+  .lens-page-history.lens-dialog-frame:has(.lens-history-comparison) {
+    --dialog-width: 86rem;
     & .lens-nerve-dialog-body { grid-template-columns: minmax(0, 1fr); }
     & .lens-nerve-dialog-body > button { justify-self: start; }
     & .lens-page-versions { grid-template-columns: minmax(12rem, 21%) minmax(0, 1fr); }

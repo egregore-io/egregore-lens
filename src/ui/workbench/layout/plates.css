@@ -47,21 +47,33 @@
   pointer-events: none;
 }
 
-/* The outer keyline sits within the stage gap. The second rail line
-   uses its existing non-interactive rim, including in the narrow overlay. */
+/* The outer keyline sits within the stage gap. */
 :root[data-lens-theme="obsidian-deco"] .lens-tiled-root {
   box-shadow: inset 0 0 0 1px var(--lens-border-default);
-}
-
-:root[data-lens-theme="obsidian-deco"] .lens-tiled-root > .lens-tiled-rail::after {
-  outline: 1px solid var(--lens-border-subtle);
-  outline-offset: -4px;
 }
 
 /* Each plate re-points the background tokens at its own tone, so every pane
    inside that paints "the background" paints the plate. */
 .lens-tiled-root > .lens-tiled-rail {
   --plate-tone: var(--lens-plate-rail);
+}
+
+/* While an edge moves, a picture of the plate is drawn behind what the plate holds:
+   the plate itself already has its new place and is laid out once. */
+.lens-tiled-root [data-plate-moves] {
+  background: none !important; /* lens-style-allow: over every tone a plate takes */
+  box-shadow: none !important; /* lens-style-allow: the picture has the lift */
+}
+.lens-tiled-root [data-plate-moves]::after { content: none !important; } /* lens-style-allow: the picture has the rim */
+.lens-tiled-root > [data-plate-picture] {
+  position: absolute;
+  contain: strict;
+  pointer-events: none;
+}
+
+/* Between open plates the drag handle is the gap. A folded rail has no handle. */
+.lens-tiled-root > .lens-tiled-rail[data-rail-mode="spine"]:not([data-narrow-overlay]) {
+  margin-inline-end: var(--lens-plate-gap);
 }
 
 .lens-tiled-content-row > .lens-tiled-main {
@@ -81,7 +93,7 @@
   --lens-bg-primary: var(--plate-tone);
   --lens-chrome-bg: var(--plate-tone);
   --lens-side-panel-bg: var(--plate-tone);
-  background: var(--lens-plate-top-light), var(--plate-tone);
+  background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--plate-tone);
 }
 
 .lens-tiled-content-row > .lens-tiled-main,
@@ -103,6 +115,17 @@
 .lens-tiled-root .lens-tile-frame,
 .lens-tiled-root .lens-rail-tile-frame {
   background: transparent;
+}
+
+/* Grown out of the rail, the pane keeps the rail's plate in both sizes. */
+.lens-tiled-root .lens-tiled-content .lens-tile-slot[data-in-place] {
+  --plate-tone: var(--lens-plate-side);
+  --lens-bg-primary: var(--plate-tone);
+  --lens-chrome-bg: var(--plate-tone);
+  --lens-side-panel-bg: var(--plate-tone);
+  border-radius: var(--lens-plate-radius);
+  background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--plate-tone);
+  box-shadow: var(--lens-plate-rim), var(--lens-plate-lift);
 }
 
 /* The maximized layer covers the whole content area: it becomes one plate. */
@@ -237,7 +260,7 @@
    spine's place so nothing underneath moves. */
 .lens-tiled-rail-spacer {
   flex: 0 0 auto;
-  width: 48px;
+  width: 3.5rem;
   margin-inline-end: var(--lens-plate-gap);
 }
 

@@ -1,6 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { guardBrowserGuestDownloads } = require("./browserGuestDownloads.cjs");
 
 const DEFAULT_TTL_MS = 30_000;
 const DEFAULT_ALLOWLIST_SCOPES = {
@@ -35,6 +36,7 @@ function createBrowserGuestHost(options = {}) {
   const setTimer = options.setTimeout ?? setTimeout;
   const clearTimer = options.clearTimeout ?? clearTimeout;
   const electronSession = options.electronSession ?? null;
+  const downloadsFolder = options.downloadsFolder;
   const guests = new Map();
 
   function resolveGuest(binding) {
@@ -51,6 +53,7 @@ function createBrowserGuestHost(options = {}) {
         createGuest,
         remove: () => guests.delete(resolved.identity),
         clearTimer,
+        downloadsFolder,
         electronSession,
         setTimer,
         ttlMs,
@@ -86,6 +89,7 @@ function createBrowserGuestHost(options = {}) {
 function createEntry({
   resolved,
   createGuest,
+  downloadsFolder,
   electronSession,
   remove,
   clearTimer,
@@ -101,7 +105,7 @@ function createEntry({
     url: resolved.url,
     webPreferences: hardenedWebPreferences(),
   });
-  installDefaultDenyPermissions(electronSession, resolved.partition);
+  installDefaultDenyPermissions(electronSession, resolved.partition, downloadsFolder);
   attachNavigationGuards(guest.webContents);
 
   function cancelDestroy() {
@@ -152,13 +156,15 @@ function createEntry({
   };
 }
 
-function installDefaultDenyPermissions(electronSession, partition) {
+function installDefaultDenyPermissions(electronSession, partition, downloadsFolder) {
   if (!electronSession?.fromPartition) return;
   const guestSession = electronSession.fromPartition(partition);
   guestSession.setPermissionRequestHandler?.((_webContents, _permission, callback) => {
     callback(false);
   });
   guestSession.setPermissionCheckHandler?.(() => false);
+  guestSession.setDevicePermissionHandler?.(() => false);
+  guardBrowserGuestDownloads(guestSession, downloadsFolder);
 }
 
 function resolveBinding(binding, options) {

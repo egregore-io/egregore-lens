@@ -159,8 +159,8 @@ def test_doc_kind_recognition_and_draft_to_complete_lifecycle(
     doc.write_text("# RCA\n\n## Symptom\nCrashes.\n\n## Root cause\nPending.\n", encoding="utf-8")
     watcher = attr.NerveCenterWatcher(nc, debounce_sec=0.05)
     assert watcher.poll_once(now=100.0) == []  # within debounce
-    r1 = watcher.poll_once(now=100.2)
-    assert len(r1) == 1
+    draft_links = watcher.poll_once(now=100.2)
+    assert len(draft_links) == 1
     links_draft = [l for l in board_store.list_links(t1["id"]) if l["kind"] == "documented_by"]
     assert len(links_draft) == 1
     assert links_draft[0]["origin"] == "auto"
@@ -173,8 +173,8 @@ def test_doc_kind_recognition_and_draft_to_complete_lifecycle(
     )
     os.utime(doc, (200, 200))
     watcher.poll_once(now=200.0)
-    r2 = watcher.poll_once(now=200.2)
-    assert len(r2) == 1
+    complete_links = watcher.poll_once(now=200.2)
+    assert len(complete_links) == 1
     links_complete = [l for l in board_store.list_links(t1["id"]) if l["kind"] == "documented_by"]
     assert len(links_complete) == 1
     assert links_complete[0]["id"] == links_draft[0]["id"]
@@ -190,7 +190,7 @@ def test_doc_kind_recognition_and_draft_to_complete_lifecycle(
     assert all("escape" not in l["toRef"] and not l["toRef"].endswith(".tmp") for l in links_after)
 
 
-def test_git_capture_failed_command_and_r1_r2_r3_reminders(isolated_board_db: Path) -> None:
+def test_git_capture_failed_command_and_reminders(isolated_board_db: Path) -> None:
     t1 = board_store.create_item(title="Git work", owner="validator", actor="triager")
     board_store.start_item(item_id=t1["id"], agent_id="validator", actor="triager", actor_role="pm")
 
@@ -214,21 +214,21 @@ def test_git_capture_failed_command_and_r1_r2_r3_reminders(isolated_board_db: Pa
     assert act["events"][0]["exitCode"] == 1
 
     # R3 fires on idle when active ticket has edits/commits yet no branch/worktree link
-    r3 = attr.evaluate_r3_unlinked_work_on_idle(
+    idle_reminder = attr.evaluate_unlinked_work_on_idle(
         agent_id="validator", session_id="s_validator", had_edits_or_commits=True, now_ms=10_000
     )
-    assert r3 is not None and r3["trigger"] == "R3"
+    assert idle_reminder is not None and idle_reminder["trigger"] == "R3"
     # Rate-limited within 15 min
     assert (
-        attr.evaluate_r3_unlinked_work_on_idle(
+        attr.evaluate_unlinked_work_on_idle(
             agent_id="validator", session_id="s_validator", had_edits_or_commits=True, now_ms=20_000
         )
         is None
     )
 
     # R2 fires at handoff when zero branch/worktree/doc links exist
-    r2 = attr.evaluate_r2_missing_link_at_handoff(item_id=t1["id"], session_id="s_validator", now_ms=10_000)
-    assert r2 is not None and r2["trigger"] == "R2"
+    handoff_reminder = attr.evaluate_missing_link_at_handoff(item_id=t1["id"], session_id="s_validator", now_ms=10_000)
+    assert handoff_reminder is not None and handoff_reminder["trigger"] == "R2"
 
     # Successful non-conforming branch creates link AND triggers R1 naming tip
     res_ok = attr.ingest_event(
@@ -606,7 +606,7 @@ def test_ensure_board_schema_upgrades_already_migrated_db_with_attribution_table
             "source": "ext.build_queue",
             "agentId": "validator",
             "kind": "build.run",
-            "payload": {"runId": "f" * 32, "backend": "buildbox-1", "status": "passed"},
+            "payload": {"runId": "f" * 32, "backend": "builder-1", "status": "passed"},
         }
     )
     assert res["attributed"] is False
@@ -645,7 +645,7 @@ def test_o12_active_ticket_fallback_goes_unattributed_when_multiple_in_progress(
             "source": "ext.build_queue",
             "agentId": "validator",
             "kind": "build.run",
-            "payload": {"runId": "a" * 32, "backend": "buildbox-1", "status": "passed"},
+            "payload": {"runId": "a" * 32, "backend": "builder-1", "status": "passed"},
         }
     )
     assert res["attributed"] is False
@@ -662,18 +662,20 @@ def test_board_atomic_create_links_projections_planning_moves_and_nudge_pause(
     import asyncio
     from lens.domains.board.service import BoardService, _AnyArgs
 
+    from lens.domains.projects.tests.test_action_columns import _project
+    project = _project("Sample")
     svc = BoardService()
 
     async def _run() -> None:
-        parent = await svc.item_create(_AnyArgs(title="Parent epic", status="backlog", owner="validator"), None)
-        blocker = await svc.item_create(_AnyArgs(title="Blocker item", status="todo", owner="builder"), None)
+        parent = await svc.item_create(_AnyArgs(projectId=project, subtype="issue", title="Parent epic", status="backlog", owner="validator"), None)
+        blocker = await svc.item_create(_AnyArgs(projectId=project, subtype="issue", title="Blocker item", status="todo", owner="builder"), None)
 
         # Atomic rollback when a link is invalid (missing toRef) -> no orphan item created
         before_count = len((await svc.items_list(_AnyArgs(), None))["items"])
         with pytest.raises(ValueError):
             await svc.item_create(
                 _AnyArgs(
-                    title="Should rollback",
+                    title="Should rollback", subtype="issue",
                     parentId=parent["id"],
                     links=[{"kind": "blocks", "targetType": "item", "targetId": ""}],
                 ),
@@ -684,7 +686,7 @@ def test_board_atomic_create_links_projections_planning_moves_and_nudge_pause(
         # Atomic create with parentId + typed links + steps metadata
         child = await svc.item_create(
             _AnyArgs(
-                title="Child ticket",
+                title="Child ticket", subtype="issue",
                 status="backlog",
                 owner="validator",
                 parentId=parent["id"],
@@ -712,19 +714,19 @@ def test_board_atomic_create_links_projections_planning_moves_and_nudge_pause(
         assert child["id"] in parent_after["childIds"]
 
         # Review holdCount + holdReasons (short tags, never bodies)
-        r1 = board_store.start_review_round(item_id=child["id"], pin="abc111", reviewer_id="reviewer", actor="validator")
+        first_round = board_store.start_review_round(item_id=child["id"], pin="abc111", reviewer_id="reviewer", actor="validator")
         board_store.record_review_verdict(
             item_id=child["id"],
-            round_ref=r1["roundRef"],
+            round_ref=first_round["roundRef"],
             verdict="HOLD",
             body="Long body text that must not appear in holdReasons",
             hold_reasons=["missing-tests"],
             actor="reviewer",
         )
-        r2 = board_store.start_review_round(item_id=child["id"], pin="abc222", reviewer_id="reviewer", actor="validator")
+        second_round = board_store.start_review_round(item_id=child["id"], pin="abc222", reviewer_id="reviewer", actor="validator")
         board_store.record_review_verdict(
             item_id=child["id"],
-            round_ref=r2["roundRef"],
+            round_ref=second_round["roundRef"],
             verdict="HOLD",
             body="Second long body",
             hold_reasons=["redaction-gap"],
@@ -769,13 +771,15 @@ def test_board_lens_projection_crud_move_and_delete(isolated_board_db: Path) -> 
     import asyncio
     from lens.domains.board.service import BoardService, _AnyArgs
 
+    from lens.domains.projects.tests.test_action_columns import _project
+    project = _project("Sample")
     svc = BoardService()
 
     async def _run() -> None:
         parent = await svc.item_create(
             _AnyArgs(
                 projection="lens",
-                item={"id": "", "title": "Lens Parent", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
+                item={"egregoreProjectId": project, "metadata": {"ticketType": "issue"}, "id": "", "title": "Lens Parent", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
             ),
             None,
         )
@@ -788,6 +792,7 @@ def test_board_lens_projection_crud_move_and_delete(isolated_board_db: Path) -> 
                 item={
                     "id": "",
                     "title": "Lens Child",
+                    "metadata": {"ticketType": "issue"},
                     "status": "backlog",
                     "parent_id": parent["id"],
                     "assignee": {"id": "builder", "name": "Builder"},
@@ -857,6 +862,8 @@ def test_board_lens_single_tx_rollback_canonical_precedence_stale_move_and_board
     import sqlite3
     from lens.domains.board.service import BoardService, _AnyArgs
 
+    from lens.domains.projects.tests.test_action_columns import _project
+    project = _project("Sample")
     svc = BoardService()
 
     async def _run() -> None:
@@ -875,7 +882,7 @@ def test_board_lens_single_tx_rollback_canonical_precedence_stale_move_and_board
             await svc.item_create(
                 _AnyArgs(
                     projection="lens",
-                    item={"id": "itm-rollback-1", "title": "Must rollback completely", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
+                    item={"egregoreProjectId": project, "metadata": {"ticketType": "issue"}, "id": "itm-rollback-1", "title": "Must rollback completely", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
                     links=[
                         {"kind": "documents", "toType": "doc", "toRef": "internal-docs/a.md", "origin": "manual"},
                         {"kind": "documents", "toType": "doc", "toRef": "internal-docs/b.md", "origin": "manual"},
@@ -894,7 +901,7 @@ def test_board_lens_single_tx_rollback_canonical_precedence_stale_move_and_board
         item = await svc.item_create(
             _AnyArgs(
                 projection="lens",
-                item={"id": "", "title": "Original Title", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
+                item={"egregoreProjectId": project, "metadata": {"ticketType": "issue"}, "id": "", "title": "Original Title", "status": "backlog", "createdAt": 1_700_000_000_000, "updatedAt": 1_700_000_000_000},
             ),
             None,
         )
@@ -942,7 +949,7 @@ def test_board_lens_single_tx_rollback_canonical_precedence_stale_move_and_board
                 toRef="internal-docs/mockups/board-v4.html",
                 toVersion="v4",
                 metadata={"docType": "mockup", "approved": False},
-                expectedProjectId="",
+                expectedProjectId=project,
                 expectedUpdatedAt=projected["updatedAt"],
             ),
             None,
@@ -973,7 +980,7 @@ def test_board_lens_single_tx_rollback_canonical_precedence_stale_move_and_board
                 toRef="internal-docs/mockups/board-v4.html",
                 toVersion="v4",
                 metadata={"docType": "mockup", "approved": True},
-                expectedProjectId="",
+                expectedProjectId=project,
                 expectedUpdatedAt=projected["updatedAt"],
             ),
             None,

@@ -146,7 +146,7 @@ The local Electron host provider uses:
 - A persistent main-process `PtySession` map keyed by opaque endpoint id.
 - A bounded output ring replayed on attach, with live fan-out to every
   attached renderer.
-- A profile contract (T-975 L1). `terminalAttach` carries only
+- A profile contract ( L1). `terminalAttach` carries only
   `{endpointId, profile, cwd?, cols?, rows?}`; the renderer never names a
   program, argv or env, and any such fields are ignored by main.
   - `user-shell`: main runs the passwd login shell with `-l -i`. It is accepted
@@ -178,9 +178,8 @@ The Nexus provider uses:
 - `nexus:terminal` native events are owned by the kernel event bridge, not by
   plugin code.
 
-### Run a chat block in the operator terminal (T-975, local slice)
-
-A terminal is a tab (T-910 story 3). An exact agent session gets its own user
+### Run a chat block in the operator terminal
+A terminal is a tab ( story 3). An exact agent session gets its own user
 Shell tab ("Sender · Shell") on the first explicit Shell or Run click, opened by
 the ordinary tab open into the work area's bottom split; opening it again jumps
 to its tab. The window also has one Main shell tab, not tied to a session (the
@@ -196,6 +195,10 @@ the selection's owner; a focused right-rail chat can.
 Run never spawns a command-only
 terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
 
+- Where Lens main cannot start a shell (Windows today), the window offers none: no Terminal in the
+  new-pane menu, no Shell in chats and headers, no Run on a code block. Main says so
+  (`lensElectron.localShells`, from `localShellsSupported`), and every such control asks
+  `localShellsAvailable()`. An agent's own terminal does not depend on it.
 - Explicit Shell and Run ask the current trusted workbench document's native host
   to prepare only that exact local user Shell. Passive selection,
   renderer recovery and layout restoration can only attach to an existing
@@ -296,8 +299,7 @@ without resizing it. Automatic terminal query replies are forwarded without
 claiming geometry. Renderer recovery remains silent until the source is ready
 (§10).
 
-## 8. Gateway-independent Nexus terminals (T-463)
-
+## 8. Gateway-independent Nexus terminals
 The local daemon owns terminal identity and bytes. `terminal_attach` must not
 resolve a Gateway, read its members, or require its PID/health before dialing
 the daemon terminal socket. The bounded existing `nexus --json agents show`
@@ -330,21 +332,20 @@ streaming; mounted outage/stale-PID/reconnect and replacement controls; bounded
 CLI selector/output/cancellation checks and existing provider/codec tests.
 Source tests do not certify a packaged install or native app hand-check.
 
-T-463 source-transition correction: a legacy lane with exact agent/session
+ source-transition correction: a legacy lane with exact agent/session
 selectors but no URL retains its Gateway captured on entry. Both `gatewayUrl`
 and `offlineGatewayUrl` in status are explicit source evidence; a different
 value retires the selection. Backend attach rechecks the Nexus home and local
 origin after the awaited identity read and before either adapter is reached.
 
-T-463 exact-runtime replacement correction: a newly proved agent/session
+ exact-runtime replacement correction: a newly proved agent/session
 identity immediately retires the previous runtime's cached attach capability,
 even while the new runtime read is pending under the same display name.
 Terminal selection belongs to that exact identity's presentation lifetime;
 A-to-B-to-A requires a fresh click. Mere Gateway evidence loss preserves the
 same identity and selected terminal connection.
 
-## 9. Initial screen readiness (T-472)
-
+## 9. Initial screen readiness
 A terminal provider may return `TerminalConnection.start(): Promise<void>` when its output
 reader must be armed explicitly. Core waits for the first mounted engine, then subscribes to size and output immediately
 after connecting. It waits for any joining engines before invoking `start`; eager providers
@@ -381,8 +382,7 @@ Legacy name-only endpoints keep their existing restoration policy. A name may ha
 reassigned; it cannot authorize an automatic fresh connection to a replacement runtime.
 The initial listener-before-reader fix applies to both exact and legacy attachments.
 
-## 10. Renderer recovery and full redraws (T-545)
-
+## 10. Renderer recovery and full redraws
 The engine adapter contains renderer exceptions and Ghostty integrity failures during
 terminal operations and deferred paints. Lens immediately retires the affected engine
 and clears its pane's damaged display. The replacement has a fresh WASM instance and

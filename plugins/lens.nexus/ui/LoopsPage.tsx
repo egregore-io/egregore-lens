@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Circle, Ellipsis, HardDrive, History, Pencil, Play, Plus, RotateCcw, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { FormField } from "@/ui/design/patterns/forms";
-import { Button, Select } from "@/ui/design/primitives/controls";
+import { FormField } from "@lens/plugin";
+import { Button, Select } from "@lens/plugin";
 import { DetailPage, KeyValueRow, ListRow, PageHeader, Panel, SegmentedTabs, StatePanel, StatusPill } from "./components/kit";
 import { KindMark, LoopInspector, Toggle } from "./LoopInspector";
 import { LoopEditor } from "./LoopDialog";
@@ -532,7 +532,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
           <Button variant="destructive" disabled={busy} onClick={() => void mutate("delete", activeDeletion)}><Trash2 aria-hidden="true" />{busy ? "Deleting…" : "Delete job"}</Button>
         </>}>
           <p className="nxj-confirm-copy">{humanJobName(activeDeletion)} · {loopSchedule(activeDeletion.schedule)}. The {humanKind(activeDeletion.kind).toLowerCase()} will stop. This cannot be undone.</p>
-          {feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}
+          {feedback.failed && <p className="lens-dialog-error" role="alert">{feedback.text}</p>}
         </ConfirmOverlay>}
       </DetailPage>;
     }

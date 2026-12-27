@@ -3,6 +3,7 @@
 // Files reader's host side (useFileReaderComments) for a page: the same file
 // threads, file owner and batch send, keyed by the page's absolute path.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isAbsolutePath } from "@/files/paths";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentFileOwnershipView,
@@ -119,12 +120,12 @@ export function usePageComments({
   const runtimePort = useRuntimeCommentsPort();
   const draftStore = usePageDraftStore();
   const port = portOverride === undefined ? runtimePort : portOverride;
-  const path = pagePath && pagePath.startsWith("/") ? pagePath : null;
+  const path = isAbsolutePath(pagePath) ? pagePath : null;
   const commentPath = enabled ? path : null;
   const changed = useRef(onPageChanged);
   changed.current = onPageChanged;
   const reload = useCallback(() => changed.current?.(), []);
-  const comments = useFileComments(port, commentPath, reload);
+  const comments = useFileComments(port, commentPath, reload, source);
 
   // A page lives in its project's Nerve Center: the backend's answer wins,
   // the page's project stands in until it answers.

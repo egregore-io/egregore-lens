@@ -2,6 +2,7 @@
 // paths and file URLs Lens links, where their line is, and the Markdown
 // rewrite that links bare paths. The references registry and the link
 // renderer both read these.
+import { addressPathOf, isAbsolutePath, pathOfAddress } from "@/files/paths";
 import { markdownCodeRanges } from "@/ui/features/references/markdownCodeRanges";
 import {
   parseProjectPageLink,
@@ -28,6 +29,8 @@ export interface LocalFileLinkTarget {
 const LOCATION_RE = /^(.*?)(?::(\d+)(?::(\d+))?:?)$/;
 const FILE_HASH_LOCATION_RE = /^#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
+/** `C:\folder` or `C:/folder` (never `c://`), also as an address carries it: `/C:/folder`. */
+const WINDOWS_PATH_RE = /^\/?[A-Za-z]:(?:\\|\/(?!\/))/;
 const GENERATED_PATH_NONCE =
   typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID()
@@ -63,16 +66,19 @@ function normalizePosixPath(rawPath: string): string {
 
 /**
  * Resolve a relative local file href (`./tickets.md`, `../other.md`, `sub/note.md`,
- * `./tickets.md#status`, `../dir/a%20b.md`) against `dirname(documentPath)`.
+ * `./tickets.md#status`, `../dir/a%20b.md`) against the document's folder.
  * Leaves absolute paths, `#fragment` links, `~/` paths, and URL schemes untouched
  * so security sanitizers (`rehype-harden`) continue to block dangerous schemes.
  */
 export function resolveDocumentRelativeHref(
   href: string,
-  documentPath: string,
+  document: string,
 ): string | null {
+  const documentPath = document && addressPathOf(document);
   if (!documentPath || !documentPath.startsWith("/")) return null;
-  const trimmed = href.trim();
+  // In a document on Windows a backslash separates folders too.
+  const onWindows = documentPath !== document;
+  const trimmed = onWindows ? href.trim().replace(/\\/g, "/") : href.trim();
   if (
     !trimmed ||
     trimmed.startsWith("#") ||
@@ -103,6 +109,8 @@ export function resolveDocumentRelativeHref(
   const resolved = normalizePosixPath(
     baseDir === "/" ? `/${rawPath}` : `${baseDir}/${rawPath}`,
   );
+  // Never above the root of its disk.
+  if (onWindows && !WINDOWS_PATH_RE.test(resolved)) return null;
   return `${resolved}${fragment}`;
 }
 
@@ -253,8 +261,12 @@ const MARKDOWN_PROTECTED_SPAN_RE = new RegExp(
   `(\`+[^\`]*\`+|!?\\[${MARKDOWN_LINK_LABEL}\\]\\(${MARKDOWN_LINK_DEST}\\)|${HTML_TAG_SPAN})`,
   "g",
 );
+// A Windows path (its names hold no `*` or `|`) may also stand right after a Markdown delimiter:
+// the source pass must find it there, since the parser takes the backslash of `\.config` as an escape.
 const BARE_LOCAL_PATH_RE =
-  /(^|[\s([<{'"\u201c\u2018])((?:file:\/\/(?:localhost)?)?\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/gi;
+  /(^|[\s([<{'"\u201c\u2018]|[*_~|](?=[a-z]:[\\/]))((?:(?:file:\/\/(?:localhost)?)?\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+|[a-z]:(?:\\|\/(?!\/))[^\s`<>"'*|\u201c\u2018\u201d\u2019\u00bb]+)(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/gi;
+/** A cheap look before the search. */
+export const mayHoldLocalPath = (text: string) => /\/|[a-z]:\\/i.test(text);
 
 /**
  * On the Markdown SOURCE a `*`, `_`, `~` or `|` touching a path may be a
@@ -282,7 +294,7 @@ export interface BareLocalFilePathMatch {
 }
 
 export function localizeMarkdownFileUrls(content: string): string {
-  if (!/(?:file:\/\/|lens:\/\/project\/)/i.test(content)) return content;
+  if (!/(?:file:\/\/|lens:\/\/project\/|\]\(<?[a-z]:[\\/])/i.test(content)) return content;
   return transformMarkdownContent(content, false, false);
 }
 
@@ -360,7 +372,7 @@ function transformMarkdownContent(
 }
 
 export function scanBareLocalFilePaths(text: string): BareLocalFilePathMatch[] {
-  if (!text.includes("/")) return [];
+  if (!mayHoldLocalPath(text)) return [];
   const matches: BareLocalFilePathMatch[] = [];
   BARE_LOCAL_PATH_RE.lastIndex = 0;
   for (const match of text.matchAll(BARE_LOCAL_PATH_RE)) {
@@ -389,7 +401,7 @@ export function linkifyBareLocalFilePaths(
   content: string,
   options?: { provenance?: boolean },
 ): string {
-  if (!content.includes("/")) return content;
+  if (!mayHoldLocalPath(content)) return content;
   return transformMarkdownContent(content, true, Boolean(options?.provenance));
 }
 
@@ -423,10 +435,10 @@ function localizeMarkdownLink(span: string): string {
   if (symbol) {
     return `${open}${symbolRefHref(symbol)}${close}`;
   }
-  if (!/^file:\/\//i.test(destination)) return span;
-  const target = parseLocalFileUrl(destination);
+  const target = /^file:\/\//i.test(destination) ? parseLocalFileUrl(destination)
+    : WINDOWS_PATH_RE.test(destination) ? parseRawLocalFileLink(destination) : null;
   if (!target) return span;
-  const located = formatLocalizedTarget(target);
+  const located = addressPathOf(formatLocalizedTarget(target));
   // Spaces and brackets survive only in the angle form of a destination.
   const written = /[\s()<>]/.test(located) ? `<${located}>` : located;
   return `${open}${written}${close}`;
@@ -470,7 +482,7 @@ function linkifyPlainTextLocalPaths(text: string, provenance: boolean): string {
     const localized = localizedBareLocalCandidate(candidate);
     if (!localized) return full;
     const title = provenance ? ` "${BARE_PATH_TITLE_PREFIX}"` : "";
-    return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(localized)}${title})${suffix}`;
+    return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(addressPathOf(localized))}${title})${suffix}`;
   });
 }
 
@@ -480,7 +492,9 @@ export function isLinkableLocalPath(candidate: string): boolean {
 }
 
 function shouldLinkifyBareLocalPath(candidate: string): boolean {
-  if (!parseLocalFileLink({ href: candidate, text: candidate })) return false;
+  const target = parseLocalFileLink({ href: candidate, text: candidate });
+  if (!target) return false;
+  if (WINDOWS_PATH_RE.test(target.path)) return /^..\\[^<>:"|?*\u0000-\u001f]+$/.test(target.path);
   return /^(?:\/home|\/tmp|\/var|\/etc|\/mnt|\/opt|\/usr|\/workspace|\/repo)\//.test(
     candidate,
   );
@@ -565,8 +579,7 @@ export function exactLocalFileCandidates(
       return [];
     }
   } else {
-    const decoded = safeDecode(source);
-    if (decoded !== parsedPath) return [];
+    if (pathOfAddress(safeDecode(source)) !== parsedPath) return [];
   }
   const max = Math.min(combinedTrailing.length, 16);
   const seen = new Set<string>();
@@ -635,12 +648,12 @@ function parseRawLocalFileLink(
   }
 
   const resolved =
-    documentPath && !trimmed.startsWith("/") && !trimmed.startsWith("#")
+    documentPath && !trimmed.startsWith("#") && !isAbsolutePath(trimmed)
       ? resolveDocumentRelativeHref(trimmed, documentPath)
       : null;
   const source = resolved ?? trimmed;
 
-  if (SCHEME_RE.test(source)) return null;
+  if (SCHEME_RE.test(source) && !WINDOWS_PATH_RE.test(source)) return null;
 
   const normalized = safeDecode(source);
   // `/abs/file.ts#L42` (or `#L42C5`, `#L42-L50`), or `/abs/file.md#heading`.
@@ -668,7 +681,8 @@ function parseFileUrl(source: string): LocalFileLinkTarget | null {
     const url = new URL(source);
     if (url.protocol !== "file:") return null;
     // URL.pathname collapses dot steps before the filesystem sees them.
-    const spelled = /^file:\/\/[^/?#]*(\/[^?#]*)/i.exec(source)?.[1];
+    // `file://C:/folder` is written by hand; the drive is not a host.
+    const spelled = /^file:\/\/([a-z]:[\\/][^?#]*)/i.exec(source)?.[1] ?? /^file:\/\/[^/?#]*(\/[^?#]*)/i.exec(source)?.[1];
     if (!spelled || (url.host && url.host !== "localhost")) return null;
     const fromPath = parseAbsolutePath(decodeURIComponent(spelled), source);
     if (!fromPath) return null;
@@ -689,17 +703,18 @@ function parseFileUrl(source: string): LocalFileLinkTarget | null {
 }
 
 function parseAbsolutePath(
-  source: string,
+  written: string,
   raw: string,
 ): LocalFileLinkTarget | null {
-  if (!source.startsWith("/")) return null;
+  const source = pathOfAddress(written);
+  if (!source.startsWith("/") && !WINDOWS_PATH_RE.test(source)) return null;
   const location = LOCATION_RE.exec(source);
   if (!location) {
     return { path: source, raw };
   }
 
   const [, path, line, column] = location;
-  if (!path.startsWith("/")) return { path: source, raw };
+  if (!path.startsWith("/") && !WINDOWS_PATH_RE.test(path)) return { path: source, raw };
   return {
     column: Number(column) || undefined,
     line: Number(line) || undefined,

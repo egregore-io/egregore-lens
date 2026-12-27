@@ -8,6 +8,7 @@
  * - the chat's Brief button, on the tab the Brief follows today (main's
  *   active chat). The Brief itself is unchanged (story 5).
  */
+import { useDecoTheme } from "@/lib/lensTheme";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
@@ -117,12 +118,17 @@ function AppPageControls({ page }: { page: AppPage }) {
 }
 
 export function WorkbenchTileRowExtras({ children }: { children: ReactNode }) {
+  const quiet = useDecoTheme();
   const extras = useMemo<TileRowExtras>(
     () => ({
       identityFallback: (surface) => {
         const contribution = contributionOf(surface);
         const page = appPageFromContributionId(contribution?.id);
+        // There the Plugins page has a frame of its own, and nothing on it belongs to a profile.
+        if (page === "extensions" && quiet) return undefined;
         if (page) return <AppPageControls page={page} />;
+        // The row says the name itself, where it needs to.
+        if (quiet && contribution?.headerOnlyNames) return undefined;
         return contribution?.HeaderControls ? <PaneHeaderControls surface={surface} /> : undefined;
       },
       extraTools: (surface) =>
@@ -131,7 +137,7 @@ export function WorkbenchTileRowExtras({ children }: { children: ReactNode }) {
         ) : undefined,
       beforeCapsule: (surface) => <PaneBriefButton surfaceId={surface.id} />,
     }),
-    [],
+    [quiet],
   );
   return (
     <TileRowExtrasContext.Provider value={extras}>{children}</TileRowExtrasContext.Provider>

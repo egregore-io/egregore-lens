@@ -1,6 +1,6 @@
 # Plugin Database (C24) — RATIFIED
 
-**Status:** 🟢 RATIFIED (Operator 2026-12-14, TH-580; T-1133 / T-1326) · **Build:** T-1326
+**Status:** 🟢 RATIFIED (Operator 2026-12-14, TH-580)
 
 How plugins get, name, and use databases. Extends what plugin-contracts-v1
 already ratified — *"your plugin id is your namespace for everything —
@@ -88,4 +88,4 @@ lens.plugins.<plugin-id>.<slug>
 - C23 plugin-folder-space — folder-space rules alongside plugin data roots.
 - C37 action-board-store — additive transactional durability rules for product data.
 - C4 wire naming — L-C service writes ride command APIs, which ride C4.
-- T-1133 / T-1326 — Plugin Data Layer plan and implementation ticket.
+-  / Plugin Data Layer plan and implementation ticket.

@@ -36,6 +36,7 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 vi.mock("@/runtime", () => ({
+  lensRuntimeVisit: () => 1,
   useLensRuntimeOptional: () => hoisted.runtime,
 }));
 
@@ -419,7 +420,7 @@ describe("fileCommentProjectId", () => {
 });
 
 describe("cross-project discovery, 3-tier auto-pick, and narrow header folding", () => {
-  const PY_PATH = "/home/operator/Downloads/temp/python-refresher.py";
+  const PY_PATH = "/home/user/Downloads/temp/python-refresher.py";
   const pyFile = {
     path: PY_PATH,
     contents: "print('hi')\n",
@@ -698,7 +699,7 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
   });
 
   it("keeps choices available but suppresses legacy handle-only owner hints as resolved/default recipients in cross-project mode until explicit pick", async () => {
-    const LEGACY_PATH = "/home/operator/Downloads/temp/legacy-owned.py";
+    const LEGACY_PATH = "/home/user/Downloads/temp/legacy-owned.py";
     const legacyFile = {
       path: LEGACY_PATH,
       contents: "print('legacy')\n",

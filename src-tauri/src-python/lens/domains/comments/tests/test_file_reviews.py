@@ -73,8 +73,9 @@ def test_snapshot_and_local_note_are_durable_and_exported(store):
     )
     doc.write_text("<p>Replaced</p>")
     assert len(call("open", path=path).versions) == 2
-    data = call("content", path=path, version=1).data_url.split(",")[1]
-    assert base64.b64decode(data) == b"<p>Old</p>"
+    kept = call("content", path=path, version=1)
+    assert base64.b64decode(kept.data_url.split(",")[1]) == b"<p>Old</p>"
+    assert kept.source_hash == call("open", path=path).versions[0].source_hash
     assert call("keep", path=path, thread_id=mark.thread.id, version=2).marks[0].kept_version == 2
     assert not call("remove", path=path, thread_id=mark.thread.id).marks
 
@@ -1644,3 +1645,26 @@ def test_mockup_source_lookup_keeps_pinned_bytes_out_of_the_bridge(store, monkey
     assert not ref.data_url and len(ref.model_dump_json()) < 128
     with pytest.raises(ValueError, match="Unknown file review version"):
         call("content", path=str(path), version=9, source_only=True)
+
+
+def test_a_review_opens_where_path_and_open_file_report_different_fields(tmp_path, monkeypatch):
+    """Windows gives the creation time by path and the time of the last change from the open file."""
+    import os
+    from types import SimpleNamespace
+
+    from lens.stores import file_reviews
+
+    real = file_reviews.os.fstat
+
+    def fstat(fd):
+        found = real(fd)
+        fields = {name: getattr(found, name) for name in ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns")}
+        return SimpleNamespace(**fields, st_ctime_ns=found.st_ctime_ns + 7)
+
+    monkeypatch.setattr(file_reviews.os, "fstat", fstat)
+    page = tmp_path / "page.html"
+    page.write_text("<p>one</p>", encoding="utf-8")
+    data, stamp = file_reviews.read_bytes(str(page))
+    assert data == b"<p>one</p>"
+    assert stamp == file_reviews.file_stamp(os.stat(page))
+    assert file_reviews._hash_and_maybe_read(str(page))[1] == stamp

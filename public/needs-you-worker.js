@@ -1,14 +1,16 @@
 // Needs-you phone Web Push service worker.
-// Cache only the release's fingerprinted code and styles. The entry, manifest,
+// Cache only the release's fingerprinted code and styles, and its fonts (a
+// changed font gets a new name; the largest has 2 MB). The entry, manifest,
 // sign-in, RPC and other user-specific traffic always go through the Gateway.
 const ASSET_CACHE = "lens-renderer-assets-v1";
 const ASSET_LIMIT = 768;
-const ASSET_PATH = /^\/lens\/assets\/[A-Za-z0-9_-][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}\.(m?js|css)$/;
+const ASSET_PATH = /^\/lens\/(?:assets\/[A-Za-z0-9_-][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}\.(?:m?js|css)|fonts\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.woff2)$/;
 
 function validAsset(response, extension) {
-  if (response?.status !== 200 || response.redirected || response.type !== "basic") return false;
+  // "default" is a response this worker put together itself (fetchAsset).
+  if (response?.status !== 200 || response.redirected || !["basic", "default"].includes(response.type)) return false;
   const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-  return extension === "css" ? mime === "text/css" :
+  return extension === "css" ? mime === "text/css" : extension === "woff2" ? mime === "font/woff2" :
     mime === "application/javascript" || mime === "text/javascript";
 }
 
@@ -46,19 +48,105 @@ async function saveAsset(cache, url, copy) {
   }
 }
 
+// A phone that changes networks can leave a download on the old connection: no
+// more bytes, and no error either. The browser waits for it without end, and
+// so does everything that imports the file. Ask again when nothing arrives.
+// A slow line that loses packets is quiet for ten seconds and more, too, and
+// asking again throws away what arrived. Only a longer silence of all files says
+// that the connection is gone.
+const QUIET_MS = 30_000;
+const ATTEMPTS = 5;
+// Bytes of any file count: on a slow link the files wait for each other.
+let lastBytesAt = 0;
+
+async function unlessQuiet(work, controller, limit) {
+  const startedAt = Date.now();
+  let timer;
+  try {
+    return await Promise.race([work, new Promise((_, reject) => {
+      const check = () => {
+        const left = Math.max(startedAt, lastBytesAt) + limit - Date.now();
+        if (left > 0) { timer = setTimeout(check, left); return; }
+        controller.abort();
+        reject(new TypeError("The download stopped."));
+      };
+      timer = setTimeout(check, limit);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchAsset(request, extension) {
+  let failures = 0;
+  let source; // the connection in use: { controller, reader, skip }
+  let sent = 0;
+
+  async function keepTrying(step) {
+    for (;;) {
+      try {
+        return await step();
+      } catch (error) {
+        source = undefined;
+        if (++failures >= ATTEMPTS) throw error;
+        await new Promise(resolve => setTimeout(resolve, failures * 500));
+      }
+    }
+  }
+  const limit = () => QUIET_MS * Math.min(failures + 1, 3);
+
+  async function connect() {
+    const controller = new AbortController();
+    const response = await unlessQuiet(fetch(request, { signal: controller.signal }), controller, limit());
+    return { controller, response };
+  }
+
+  async function read() {
+    if (!source) {
+      const { controller, response } = await connect();
+      if (!validAsset(response, extension) || !response.body) throw new TypeError("The file is not available.");
+      // The name carries the hash of the content: skip what the page has.
+      source = { controller, reader: response.body.getReader(), skip: sent };
+    }
+    for (;;) {
+      const { done, value } = await unlessQuiet(source.reader.read(), source.controller, limit());
+      if (done) return undefined;
+      lastBytesAt = Date.now();
+      if (value.length <= source.skip) { source.skip -= value.length; continue; }
+      const fresh = value.subarray(source.skip);
+      source.skip = 0;
+      sent += fresh.length;
+      failures = 0;
+      return fresh;
+    }
+  }
+
+  const { controller, response } = await keepTrying(connect);
+  if (!validAsset(response, extension) || !response.body) return response;
+  source = { controller, reader: response.body.getReader(), skip: 0 };
+  return new Response(new ReadableStream({
+    async pull(stream) {
+      const bytes = await keepTrying(read);
+      if (bytes) stream.enqueue(bytes);
+      else stream.close();
+    },
+    cancel() { source?.controller.abort(); },
+  }), { status: 200, headers: response.headers });
+}
+
 self.addEventListener("fetch", event => {
   const request = event.request;
   if (request.method !== "GET" || request.mode === "navigate" || request.headers.has("range")) return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || url.search || url.hash) return;
-  const match = ASSET_PATH.exec(url.pathname);
-  if (!match) return;
+  if (!ASSET_PATH.test(url.pathname)) return;
+  const extension = url.pathname.split(".").at(-1);
 
   const result = (async () => {
     const { cache, hit } = await lookupAsset(url.href);
-    if (validAsset(hit, match[1])) return { response: hit };
-    const response = await fetch(request);
-    if (!cache || !validAsset(response, match[1])) return { response };
+    if (validAsset(hit, extension)) return { response: hit };
+    const response = await fetchAsset(request, extension);
+    if (!cache || !validAsset(response, extension)) return { response };
     return { response, saved: saveAsset(cache, url.href, response.clone()) };
   })();
   // Stream immediately. Quota errors during background persistence may never

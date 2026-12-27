@@ -145,7 +145,7 @@ describe("frontend SWR read cache & IPC deduplication", () => {
       fromId: "item-1",
       kind: "documented_by",
       toType: "doc",
-      toRef: "plans/t373.md",
+      toRef: "plans/sample-plan.md",
       toVersion: null,
       state: "active",
       origin: "manual",

@@ -10,9 +10,12 @@ from aiohttp import web
 
 from lens_nexus.config import NexusAuth
 from lens_nexus.models.hook_requests import HookReply, HookScope, HookWatch, HookUnwatch, parse_frame, parse_snapshot
+from lens_nexus.transport.hook_requests import HookStream
 from lens_nexus.transport.websocket import SessionStream, SessionTarget
 from lens_nexus_plugin.projections.observe import ObserveReader
 from lens_nexus_plugin.backend import NexusBackend, register
+from lens_nexus.errors import NexusProtocolError
+from lens_nexus_plugin.global_permissions import read_permissions
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
 
 LANE = {"agentId": "a_test", "sessionId": "s_test"}
@@ -1068,5 +1071,64 @@ def test_hook_request_reply_preserves_first_winner_and_ignores_smuggled_flag():
         assert res_200.state == "settled" and res_200.resolved_by == "lens" and res_200.first_winner is True
         assert res_200.model_dump(by_alias=True, exclude_none=True)["firstWinner"] is True
         assert responses == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status,body", [
+    (503, {"error": {"code": "unavailable"}}), (200, {"ok": True, "items": None}), (200, {"ok": True}), (200, []),
+    (200, {"ok": True, "items": [], "available": False}), (200, {"ok": True, "items": [], "unavailable": True}),
+    (200, {"ok": True, "items": [], "error": "unavailable"}),
+])
+def test_an_unavailable_permission_service_is_never_an_empty_list(status, body):
+    async def scenario():
+        client = httpx.AsyncClient(base_url="http://localhost:1",
+                                   transport=httpx.MockTransport(lambda request: httpx.Response(status, json=body)))
+        async with client:
+            with pytest.raises(NexusProtocolError):
+                await read_permissions(client)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.loopback
+def test_requests_that_the_gateway_cannot_read_count_as_a_lost_connection_until_its_next_snapshot():
+    async def scenario():
+        opened, events = [], asyncio.Queue()
+
+        async def socket(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            opened.append(ws)
+            cursor = {**SCOPE, "streamIncarnation": str(len(opened)), "seq": 0}
+            await ws.send_json({"t": "session.bound", **LANE})
+            if len(opened) != 2:
+                await ws.send_json({"t": "acp.requests.snapshot", **cursor, "items": [ITEM]})
+            if len(opened) < 3:
+                await ws.send_json({"t": "acp.requests.unavailable", **SCOPE, "status": 503,
+                                    "error": {"code": "hook_decisions_unavailable", "message": "PRIVATE_BODY"}})
+            async for _ in ws:
+                pass
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/api/agui/ws", socket)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        stream = HookStream(SessionTarget(url, LANE["agentId"], LANE["sessionId"]),
+                            NexusAuth(bearer="fixture", gateway=url))
+        running = asyncio.create_task(stream.run(events.put_nowait))
+        try:
+            seen = [await asyncio.wait_for(events.get(), 5) for _ in range(4)]
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+            await runner.cleanup()
+        assert [event["kind"] for event in seen] == ["frame", "disconnected", "disconnected", "frame"]
+        assert seen[-1]["frame"]["items"] == [ITEM]
+        assert "PRIVATE_BODY" not in str(seen)
 
     asyncio.run(scenario())

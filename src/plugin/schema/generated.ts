@@ -364,6 +364,12 @@ export const RAIL_BEHAVIORS = [
   "follow",
   "dedicated"
 ] as const;
+export const SURFACE_SEATS = [
+  "ticket-tab",
+  "ticket-mark",
+  "ticket-card",
+  "commit-window"
+] as const;
 export const REGION_CLAIMS = [
   "shared",
   "exclusive"
@@ -417,6 +423,8 @@ const SURFACE_FIELDS = [
   "presentation",
   "restorableParams",
   "listed",
+  "seat",
+  "showsNotes",
   "railBehavior",
   "regionClaim",
   "companionOf",
@@ -582,6 +590,10 @@ const HEALTH_FIELDS = [
 const FRONTEND_FIELDS = [
   "entry"
 ] as const;
+const PROVIDED_LIBRARIES: readonly string[] = [
+  "pact",
+  "threads"
+];
 const DATA_FIELDS = [
   "stores",
   "extensions",
@@ -759,6 +771,14 @@ const GATE_FIXES = {
     "violation": "listed must be a boolean",
     "fix": "Use true or false"
   },
+  "surfaceSeatInvalid": {
+    "violation": "seat is not one of the known places",
+    "fix": "Use \"ticket-tab\", \"ticket-mark\", \"ticket-card\" or \"commit-window\", with \"listed\": false"
+  },
+  "surfaceShowsNotesInvalid": {
+    "violation": "showsNotes must be an array of strings",
+    "fix": "Use a JSON array of note forms, with * for any text"
+  },
   "surfaceCompanionInvalid": {
     "violation": "companionOf must be a string",
     "fix": "Use the sibling surface id"
@@ -913,8 +933,8 @@ const GATE_FIXES = {
     "fix": "Add a label"
   },
   "railPlacementInvalid": {
-    "violation": "must be \"section\", \"takeover\", or \"footer\"",
-    "fix": "Use \"placement\": \"section\", \"takeover\", or \"footer\""
+    "violation": "must be \"section\", \"takeover\", \"footer\", or \"workspace\"",
+    "fix": "Use \"placement\": \"section\", \"takeover\", \"footer\", or \"workspace\""
   },
   "railDefaultCollapsedInvalid": {
     "violation": "defaultCollapsed must be a boolean",
@@ -938,7 +958,7 @@ const GATE_FIXES = {
   },
   "projectIntegrationIdInvalid": {
     "violation": "project integration id is invalid",
-    "fix": "Use \"action-board\" or \"nexus\""
+    "fix": "Use \"action-board\", \"nexus\", or \"changes\""
   },
   "projectIntegrationContractInvalid": {
     "violation": "project integration contract is invalid",
@@ -1181,6 +1201,10 @@ const GATE_FIXES = {
     "violation": "activation must be an array of strings",
     "fix": "Use activation event strings"
   },
+  "usesInvalid": {
+    "violation": "uses must be an array of provided library names",
+    "fix": "List only libraries supplied by Lens in uses"
+  },
   "requiresArray": {
     "violation": "requires must be an array of plugin ids",
     "fix": "Use a JSON array of reverse-DNS plugin ids, e.g. [\"lens.action-board\"]"
@@ -1364,6 +1388,7 @@ export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
 export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
 export type SurfaceHeaderDeclaration = (typeof SURFACE_HEADERS)[number];
 export type RailBehavior = (typeof RAIL_BEHAVIORS)[number];
+export type SurfaceSeat = (typeof SURFACE_SEATS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | `onSurface:${string}`
@@ -1373,7 +1398,7 @@ export type ActivationEvent =
 
 export interface PluginRailContribution {
   id: string;
-  placement: "section" | "takeover" | "footer";
+  placement: "section" | "takeover" | "footer" | "workspace";
   label: string;
   defaultCollapsed?: boolean;
 }
@@ -1389,8 +1414,8 @@ export interface PluginProjectIntegrationRuntimeLinks {
 }
 
 export interface PluginProjectIntegrationContribution {
-  id: "action-board" | "nexus";
-  contract: "lens.project-action-board" | "lens.project-nexus";
+  id: "action-board" | "nexus" | "changes";
+  contract: "lens.project-action-board" | "lens.project-nexus" | "lens.project-changes";
   version: number;
   title: string;
   goToLabel: string;
@@ -1516,6 +1541,10 @@ interface PluginSurfaceContributionBase {
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
+  /** A place inside another page: a tab of a ticket, a mark on that tab, or a strip on a ticket's card. */
+  seat?: SurfaceSeat;
+  /** Notes of a ticket that this surface shows itself, with * for any text. While it has a seat the updates leave them out. */
+  showsNotes?: readonly string[];
   railBehavior?: RailBehavior;
   regionClaim?: RegionClaim;
   companionOf?: string;
@@ -1989,6 +2018,17 @@ export function validateRawPluginManifest(
         return fail(folder, `${locus}.listed`, "surfaceListedInvalid");
       }
       if (
+        surface.seat !== undefined &&
+        (typeof surface.seat !== "string" ||
+          !SURFACE_SEATS.includes(surface.seat as SurfaceSeat) ||
+          surface.listed !== false)
+      ) {
+        return fail(folder, `${locus}.seat`, "surfaceSeatInvalid");
+      }
+      if (surface.showsNotes !== undefined && !stringArray(surface.showsNotes)) {
+        return fail(folder, `${locus}.showsNotes`, "surfaceShowsNotesInvalid");
+      }
+      if (
         surface.companionOf !== undefined &&
         typeof surface.companionOf !== "string"
       ) {
@@ -2206,7 +2246,8 @@ export function validateRawPluginManifest(
       if (
         rail.placement !== "section" &&
         rail.placement !== "takeover" &&
-        rail.placement !== "footer"
+        rail.placement !== "footer" &&
+        rail.placement !== "workspace"
       ) {
         return fail(folder, `${locus}.placement`, "railPlacementInvalid");
       }
@@ -2240,7 +2281,7 @@ export function validateRawPluginManifest(
       if (!isRecord(integration)) return fail(folder, locus, "projectIntegrationObject");
       const extra = firstExtraKey(integration, PROJECT_INTEGRATION_FIELDS);
       if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
-      if (integration.id !== "action-board" && integration.id !== "nexus") {
+      if (integration.id !== "action-board" && integration.id !== "nexus" && integration.id !== "changes") {
         return fail(folder, `${locus}.id`, "projectIntegrationIdInvalid");
       }
       if (seenProjectIntegrationIds.has(integration.id)) {
@@ -2249,7 +2290,9 @@ export function validateRawPluginManifest(
       seenProjectIntegrationIds.add(integration.id);
       const expectedContract = integration.id === "action-board"
         ? "lens.project-action-board"
-        : "lens.project-nexus";
+        : integration.id === "nexus"
+          ? "lens.project-nexus"
+          : "lens.project-changes";
       if (integration.contract !== expectedContract) {
         return fail(folder, `${locus}.contract`, "projectIntegrationContractInvalid");
       }
@@ -2655,6 +2698,11 @@ export function validateRawPluginManifest(
   }
   if (raw.activation !== undefined && !stringArray(raw.activation)) {
     return fail(folder, "lens-plugin.json#activation", "activationArray");
+  }
+
+  if (raw.uses !== undefined &&
+      (!stringArray(raw.uses) || raw.uses.some(name => !PROVIDED_LIBRARIES.includes(name)))) {
+    return fail(folder, "lens-plugin.json#uses", "usesInvalid");
   }
 
   const requiresList: string[] = [];

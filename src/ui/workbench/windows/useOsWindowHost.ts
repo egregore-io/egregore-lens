@@ -6,8 +6,8 @@
  * - focus a tab when another window opens something this window holds (one instance per
  *   thing across windows), and show a file in its Files tab (jump design frame C);
  * - tell Lens main what this window holds (debounced) and keep the other windows' list;
- * - a pop-out: return every tab to the main window when it is closed (its title-bar ×,
- *   Esc, or the OS close: all three go through Lens main's close interception), and close
+ * - a pop-out: return every tab to the main window when it is closed (its title-bar × or
+ *   the OS close: both go through Lens main's close interception), and close
  *   itself once it holds nothing;
  * - a pop-out whose storage lost its layout restores the copy Lens main mirrored.
  */
@@ -17,15 +17,18 @@ import type { LensWindowDelivery } from "@/types/electron";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { toast } from "@/stores/toasts";
 import { deserializeLayout } from "@/stores/workbench/layout/persistence";
-import { registerWindowEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
 import {
   MAIN_WINDOW_ID,
   forgetWindowLayout,
   isPopoutWindowId,
+  readLayoutSavedAt,
+  readWindowLayout,
+  recordRestoredWindowLayout,
   setOsWindows,
   type PublishedSurface,
 } from "@/stores/workbench/windows/osWindows";
+import { inSight } from "@/ui/workbench/surfaces/coveredChat";
 import { windowTabIds, type WorkbenchLayoutState } from "@/ui/workbench/protocol";
 import { allMovableTabIds, isTabMoving, moveTabsToWindow, receiveTabs } from "./tabTransfer";
 
@@ -37,8 +40,9 @@ export function windowSnapshot(
   surfaceSnapshot: (surfaceId: string) => Record<string, unknown> | undefined,
 ): { title: string; surfaces: PublishedSurface[] } {
   const ids = windowTabIds(state);
+  const shown = new Set(inSight(state).map(({ id }) => id));
   const surfaces = ids.map((id) => {
-    const surface = state.surfaces[id]!;
+    const surface = { ...state.surfaces[id]!, ...(shown.has(id) ? { inSight: true } : {}) };
     if (surface.kind !== "files") return surface as PublishedSurface;
     const openPaths = surfaceSnapshot(id)?.openPaths;
     return {
@@ -53,11 +57,15 @@ export function windowSnapshot(
   return { title: titled?.title ?? "Lens", surfaces: JSON.parse(JSON.stringify(surfaces)) as PublishedSurface[] };
 }
 
-/** A restored pop-out whose own storage lost its layout takes the copy Lens main kept. */
+/** A restored pop-out whose own storage lost its layout (or holds an older copy after a
+ * quota failure) takes the fresher copy Lens main kept. */
 function restoreMirroredLayout(port: LayoutPort, savedLayout: string | undefined): void {
   if (!savedLayout || !port.restoreLayout) return;
+  const windowId = port.windowId ?? MAIN_WINDOW_ID;
   const state = port.getState?.() ?? port.state;
-  if (windowTabIds(state).length > 0) return;
+  const localRaw = readWindowLayout(windowId);
+  const mirrorFresher = readLayoutSavedAt(savedLayout) > readLayoutSavedAt(localRaw);
+  if (windowTabIds(state).length > 0 && !mirrorFresher) return;
   let saved: WorkbenchLayoutState | null = null;
   try {
     saved = deserializeLayout(savedLayout);
@@ -65,6 +73,7 @@ function restoreMirroredLayout(port: LayoutPort, savedLayout: string | undefined
     saved = null;
   }
   if (saved && windowTabIds(saved).length > 0) {
+    recordRestoredWindowLayout(windowId, savedLayout);
     port.restoreLayout({ ...saved, regions: { ...saved.regions, left: { ...saved.regions.left, mode: "closed" } } });
   }
 }
@@ -96,6 +105,14 @@ export function useOsWindowHost(
       if (disposed || !delivery || typeof delivery.requestId !== "string") return;
       if (handled.has(delivery.requestId)) return;
       handled.add(delivery.requestId);
+      if (bootRef.current.closing) {
+        api.ackWindowInbox?.({
+          requestId: delivery.requestId,
+          ok: false,
+          error: "That window is closing.",
+        });
+        return;
+      }
       try {
         const surfaceIds = receiveTabs(portRef.current, delivery);
         if (surfaceIds.length > 0) bootRef.current.awaitingTabs = false;
@@ -120,24 +137,21 @@ export function useOsWindowHost(
     const offWindows = api.onWindowsChanged?.((list) => setOsWindows(list));
     const offClose = popout
       ? api.onWindowCloseRequested?.(() => {
-          // Closing a pop-out returns every tab, with its state, to the main window.
-          const current = portRef.current;
-          const state = current.getState?.() ?? current.state;
+          // Acknowledge close interception immediately so Main cancels its hung-window fallback
+          // timer even while we wait for an in-flight outbound move to settle, and block new
+          // inbound adoptions before snapshotting the live movable tabs post-wait.
           bootRef.current.closing = true;
-          void moveTabsToWindow(current, allMovableTabIds(state), { kind: "window", windowId: MAIN_WINDOW_ID }, {
-            closeSource: true,
-          }).then((result) => {
+          api.ackWindowClose?.();
+          void moveTabsToWindow(
+            portRef.current,
+            () => allMovableTabIds(portRef.current.getState?.() ?? portRef.current.state),
+            { kind: "window", windowId: MAIN_WINDOW_ID },
+            { closeSource: true },
+          ).then((result) => {
             if (result.ok) return;
             bootRef.current.closing = false;
             toast({ kind: "error", message: `Could not close the window. ${result.error}` });
           });
-        })
-      : undefined;
-    // in a real OS window: Esc (when nothing else in the window takes it) closes
-    // the pop-out the same way its × and the OS close do.
-    const offEscape = popout
-      ? registerWindowEscapeDismissal(() => {
-          void api.windowCommand?.("close");
         })
       : undefined;
     void api.takeWindowInbox().then((inbox) => {
@@ -154,7 +168,6 @@ export function useOsWindowHost(
       offFocus?.();
       offWindows?.();
       offClose?.();
-      offEscape?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [popout]);

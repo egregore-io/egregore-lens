@@ -164,7 +164,7 @@ def test_status_and_update_writes_store_display_name_and_reads_resolve_legacy_ro
         action_item_create_impl(
             ActionItemCreateArgs(
                 item={
-                    "id": "item-t1503-1",
+                    "id": "item-display-1",
                     "title": "Verify actor display name normalization",
                     "egregoreProjectId": "proj_nexus",
                     "status": "todo",
@@ -315,7 +315,7 @@ def test_board_hooks_resolve_cross_project_actor_and_builder_labels_and_self_gua
         actor="triager",
     )
     done_ev = {
-        "id": "ev_done_t1503",
+        "id": "ev_done_display",
         "type": "item.status_changed",
         "key": item["id"],
         "payload": {
@@ -329,7 +329,7 @@ def test_board_hooks_resolve_cross_project_actor_and_builder_labels_and_self_gua
         },
     }
     review_ev = {
-        "id": "ev_review_t1503",
+        "id": "ev_review_display",
         "type": "review.started",
         "key": item["id"],
         "payload": {
@@ -348,7 +348,7 @@ def test_board_hooks_resolve_cross_project_actor_and_builder_labels_and_self_gua
     conn = _connect_ui_cache_db()
     try:
         done_row = conn.execute(
-            "SELECT payload_json FROM board_hook_intents WHERE event_id = 'ev_done_t1503' AND rule = 'done'"
+            "SELECT payload_json FROM board_hook_intents WHERE event_id = 'ev_done_display' AND rule = 'done'"
         ).fetchone()
         assert done_row is not None
         done_body = json.loads(done_row[0])["body"]
@@ -356,7 +356,7 @@ def test_board_hooks_resolve_cross_project_actor_and_builder_labels_and_self_gua
         assert builder_id not in done_body
 
         review_row = conn.execute(
-            "SELECT payload_json FROM board_hook_intents WHERE event_id = 'ev_review_t1503' AND rule = 'enters_review'"
+            "SELECT payload_json FROM board_hook_intents WHERE event_id = 'ev_review_display' AND rule = 'enters_review'"
         ).fetchone()
         assert review_row is not None
         review_body = json.loads(review_row[0])["body"]

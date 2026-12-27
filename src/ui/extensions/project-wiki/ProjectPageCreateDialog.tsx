@@ -3,11 +3,10 @@
 // it. New from a section starts on that section's template; the quick New
 // brief starts on Brief in Briefs. The Brief template also takes a Ticket and
 // a Bottom line (C-041), which fill its header's starter fields.
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Plus } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { Button, Input } from "@/ui/design/primitives";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   useNerveHomeApi,
   type NervePageCreateResult,
@@ -59,17 +58,6 @@ export function ProjectPageCreateDialog({
   const ids = { title: useId(), section: useId(), ticket: useId(), bottomLine: useId(), reason: useId(), desc: useId() };
   const isBrief = templateId === BRIEF_TEMPLATE_ID;
 
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  useEffect(
-    () =>
-      bindModalEscapeDismissal(() => {
-        if (!busyRef.current) onCloseRef.current();
-      }),
-    [],
-  );
 
   const unavailable = api.createUnavailableReason;
   const canCreate = !unavailable && !busy && Boolean(templateId) && Boolean(section) && Boolean(title.trim());
@@ -105,23 +93,32 @@ export function ProjectPageCreateDialog({
 
   return (
     <DialogFrame
-      placement="center"
-      panelClassName="lens-nerve-dialog lens-nerve-create"
-      title={
-        <>
-          <span>Create a page</span>
-          <span className="lens-nerve-dialog-sub">from a template</span>
-        </>
-      }
-      titleClassName="lens-nerve-dialog-title"
+      size="large"
+      bodyClassName="lens-nerve-dialog-body"
+      title={<>Create a page <small>from a template</small></>}
       onClose={onClose}
       closeLabel="Cancel creating a page"
       closeDisabled={busy}
       closeOnOverlayMouseDown={!busy}
       returnFocusTo={returnFocusTo}
       formProps={{ onSubmit: submit, noValidate: true }}
+      footer={<>
+        {unavailable ? <span className="lens-nerve-dialog-reason" data-side="start" id={ids.reason}>{unavailable}</span> : null}
+        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={!canCreate}
+          aria-describedby={unavailable ? ids.reason : undefined}
+          title={unavailable ?? undefined}
+        >
+          <Plus aria-hidden="true" className="lens-nerve-button-icon" />
+          {busy ? "Creating…" : "Create"}
+        </Button>
+      </>}
     >
-      <div className="lens-nerve-dialog-body">
         <div className="lens-nerve-template-grid" role="radiogroup" aria-label="Template">
           {templates.map((template) => {
             const Icon = nerveSectionIcon(template.section ?? "", sections.find(s => s.id === template.section)?.icon);
@@ -185,7 +182,7 @@ export function ProjectPageCreateDialog({
                   id={ids.ticket}
                   className="lens-nerve-input-mono"
                   value={ticket}
-                  placeholder="T-526"
+                  placeholder="Ticket ref"
                   onChange={(event) => setTicket(event.target.value)}
                 />
               </label>
@@ -208,32 +205,6 @@ export function ProjectPageCreateDialog({
             {error}
           </div>
         ) : null}
-      </div>
-      <div className="lens-nerve-dialog-foot">
-        {unavailable ? (
-          <span className="lens-nerve-dialog-reason" id={ids.reason}>
-            {unavailable}
-          </span>
-        ) : (
-          <span />
-        )}
-        <div className="lens-nerve-dialog-acts">
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            size="sm"
-            variant="primary"
-            disabled={!canCreate}
-            aria-describedby={unavailable ? ids.reason : undefined}
-            title={unavailable ?? undefined}
-          >
-            <Plus aria-hidden="true" className="lens-nerve-button-icon" />
-            {busy ? "Creating…" : "Create"}
-          </Button>
-        </div>
-      </div>
     </DialogFrame>
   );
 }

@@ -11,6 +11,7 @@ export type TaskDiscussionSummaryLike = {
   latest: { id: string; preview: string; author: unknown } | null;
 };
 import { isTerminalColumn, statusColumns } from "./BoardColumnsViewport";
+import { isNoteShownElsewhere } from "./ticketSeats";
 import { builtInColumns, countedActionItems, countsInMetrics, itemKind, type ActionColumnKind } from "./actionBoardColumns";
 import {
   PRIORITY_LABEL,
@@ -26,6 +27,7 @@ import {
 } from "./actionBoardModel";
 import { descriptionPreviewText } from "./taskDescriptionText";
 import type { BoardLink } from "@/runtime/types/projects";
+import { needsOversight } from "@/runtime/types/boardStatus";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -168,9 +170,20 @@ function plainLine(raw: string, keepLinks = false): string {
  */
 export function updateLine(item: Pick<ActionItem, "latestUpdate">, { keepLinks = false }: { keepLinks?: boolean } = {}): string | null {
   const latest = item.latestUpdate;
-  if (!latest || latest.auto || isLegacyCliDuplicateNote(latest)) return null;
+  if (!latest || latest.auto || isLegacyCliDuplicateNote(latest) || isNoteShownElsewhere(latest)) return null;
   const text = latest.body.split(/\r?\n/).map(line => plainLine(line, keepLinks)).filter(Boolean).join(" · ");
   return text || null;
+}
+
+/** A commit, a path or the name of a file: words for a program. */
+const FOR_PROGRAMS = /\b(?=[a-f]*\d)[0-9a-f]{7,40}\b|(?:^|[\s("'`])(?:[~.]{0,2}\/[\w.-]|[\w.@-]+\/[\w.@-]+\/)|\b[\w-]{2,}\.[a-z]{1,5}(?::\d+)?\b/i;
+/** As much of a line as somebody reads at a glance. */
+const GLANCE = 60;
+
+/** The latest update when it begins in plain words, else null. */
+export function plainUpdate(item: Pick<ActionItem, "latestUpdate">): string | null {
+  const said = updateLine(item);
+  return said && !FOR_PROGRAMS.test(said.slice(0, GLANCE)) ? said : null;
 }
 
 export type ListContext = {
@@ -229,6 +242,37 @@ export function statusGroups(items: readonly ActionItem[], ctx: ListContext, inc
       status: column.status, rows: column.items.sort(byTriageOrder), foldedByDefault: isTerminalColumn(column),
       ...(column.column?.counts_in_metrics === false ? { uncounted: true } : {}),
     }));
+}
+
+/**
+ * A ticket in review that waits for the person's yes: they were asked to review it, or the board
+ * says it is with them and nobody else was asked, or the work is ready and only their oversight is missing. A review nobody was asked for is not claimed as theirs.
+ */
+export function waitsForYes(item: ActionItem, reason: NeedsYouReason | null): boolean {
+  if (needsOversight(item.status)) return true;
+  if (itemKind(item) !== "review") return false;
+  const reviewer = item.activeReview?.reviewerId?.trim();
+  return reviewer ? isPersonAssignee(reviewer) : reason !== null;
+}
+
+/** The group of the tickets that wait for the person's yes. */
+export const YOUR_YES = "your-yes";
+const STAGE_ORDER: readonly ActionColumnKind[] = ["review", "waiting", "active", "not_started", "done", "dropped"];
+
+/** The board's stages from what is nearly done to what has not begun, with the tickets that wait for the person before all others. */
+export function fallingGroups(items: readonly ActionItem[], ctx: ListContext, signals: ListSignals, includeEmpty = false): ListGroup[] {
+  const place = ({ status = "" }: ListGroup) =>
+    STAGE_ORDER.indexOf(itemKind({ status, egregoreProjectId: ctx.scope ?? "" })) + (status === "backlog" ? .5 : 0);
+  const groups = statusGroups(items, ctx, true).sort((a, b) => place(a) - place(b));
+  const yours: ActionItem[] = [];
+  const rest = groups.map(group => {
+    const others = group.rows.filter(item => !waitsForYes(item, signals.needsYou(item)) || !yours.push(item));
+    return others.length === group.rows.length ? group : { ...group, rows: others };
+  }).filter(group => group.rows.length || (includeEmpty && (group.status === "todo" || group.status === "backlog")));
+  return yours.length ? [{
+    id: YOUR_YES, kind: "status", status: yours[0].status, label: yours.length === 1 ? "waits for your yes" : "wait for your yes",
+    rows: yours.sort(byTriageOrder), foldedByDefault: false,
+  }, ...rest] : rest;
 }
 
 /**

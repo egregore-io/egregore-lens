@@ -3,7 +3,7 @@
 // to, named and stated by its Fleet source. No relink, no roster, no send: those are
 // `useProjectCommentDelivery`'s (commentDelivery.ts), which builds on this. A view that only
 // shows agent names (the ticket owner resolver) reads this alone.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import { agentDisplayName, type CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
@@ -87,7 +87,9 @@ export function useProjectLinkedTargets(projectId: string | null) {
       }),
     [links, projectId, providers],
   );
-  const latest = useRef(owned);
+  // One per project: what is still being sent goes on with the links of its own project.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const latest = useMemo(() => ({ current: owned }), [projectId]);
   latest.current = owned;
 
   // Fleet names and presence: re-read when a provider notifies, refreshed
@@ -180,6 +182,7 @@ export function useProjectLinkedTargets(projectId: string | null) {
           targetId: link.target_id,
         },
         state,
+        ...(row?.activity === "working" ? { busy: true } : {}),
       };
     });
     return { targets: nextTargets, staleRelinks: relinks };

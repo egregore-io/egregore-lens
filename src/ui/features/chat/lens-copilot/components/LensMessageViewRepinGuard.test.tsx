@@ -44,7 +44,7 @@ function makeViewModel(overrides: Partial<LensChatViewModel> = {}): LensChatView
   return {
     bootError: null,
     canRewind: false,
-    chatId: "chat-t1342",
+    chatId: "chat-repin-guard",
     draft: "",
     inFlight: false,
     listRewindSnapshots: async () => [],
@@ -52,7 +52,7 @@ function makeViewModel(overrides: Partial<LensChatViewModel> = {}): LensChatView
     ready: true,
     readonly: false,
     rows: [assistantMessage],
-    sessionId: "s_t1342",
+    sessionId: "s_repin_guard",
     suggestions: [],
     toolCalls: [],
     branchFromMessage: vi.fn(),
@@ -121,6 +121,10 @@ describe("LensMessageView re-pin on send & hidden kept-mounted pane guards", () 
       scrollTop: 120,
     });
     // Detach the reader by scrolling up.
+    const readingTop = scroller.scrollTop;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    fireEvent.scroll(scroller);
+    scroller.scrollTop = readingTop;
     fireEvent.scroll(scroller);
     expect(document.querySelector("[data-lens-jump-to-latest]")).toBeTruthy();
 

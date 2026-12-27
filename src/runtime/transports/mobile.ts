@@ -38,6 +38,9 @@ const REQUEST_TIMEOUT = 60_000;
 const registrationSteps = new Set([
   "plugins.interop_bootstrap", "plugins.interop_bind_frontend", "plugins.interop_activate",
 ]);
+const REGISTRATION_TIMEOUT = 4000;
+/** How often in a row a step got no answer in time. A slow line is given longer each time. */
+const registrationMissed = new Map<string, number>();
 const KEEPALIVE_INTERVAL_MS = 5 * 60_000;
 // Sends never wait for snapshots or cross a socket boundary.
 const sendCommands = new Set([...admission.sendCommands, ...admission.sendControls]);
@@ -97,7 +100,35 @@ const pending = new Map<string, Pending>();
 const safeReads = new Set([...snapshotReads, ...admission.extraReads, ...admission.ticketReads]);
 const deferredReads = new Set<() => void>();
 
+/** After a break the phone learns first what became of its own messages: what is large waits behind the prompts
+ * that go out again, at most this long. These small reads are the question itself. */
+export const OWN_MESSAGES_FIRST_MS = 10_000;
+const ownStateReads = new Set(["nexus.status", "nexus.submission_recovery"]);
+let ownMessagesFirst: ReturnType<typeof setTimeout> | undefined;
+function awaitsOwnMessages() {
+  if (ownMessagesFirst === undefined) return false;
+  for (const entry of pendingSends.values()) if (entry.resend) return true;
+  clearTimeout(ownMessagesFirst);
+  ownMessagesFirst = undefined;
+  return false;
+}
+
+/** While a chat loads its rows, reads for what is not on the screen (other lists, the board, projects) wait for it.
+ * Then they go one after the other: each leaves room for what somebody does meanwhile. */
+const chatRows = new Set(["nexus.session_transcript", "nexus.session_transcript_recording"]);
+const chatReads = new Set([...chatRows, "nexus.session_transcript_cached", "nexus.members", "nexus.threads", "nexus.runtimes",
+  "nexus.dm_history", "nexus.thread_history", "nexus.thread_history_cached", ...ownStateReads]);
+let chatsLoading = 0;
+let backgroundRunning = false;
+const afterChat = new Set<() => void>();
+const waitsForChat = (command: string) => safeReads.has(command) && !chatReads.has(command) &&
+  !admission.ticketReads.includes(command) && (chatsLoading > 0 || afterChat.size > 0 || backgroundRunning);
+function drainAfterChat() {
+  if (chatsLoading === 0 && !backgroundRunning) afterChat.values().next().value?.();
+}
+
 function drainReads() {
+  if (awaitsOwnMessages()) return;
   while (peer && pending.size < admission.maxRequests && deferredReads.size) {
     deferredReads.values().next().value?.();
   }
@@ -240,8 +271,43 @@ function socketLog(trace: SendTrace, stage: string) {
   } catch { /* Diagnostics cannot alter delivery. */ }
 }
 
-async function request<T>(type: "invoke" | "desktop", command: string, args: Record<string, unknown>) {
+async function request<T>(type: "invoke" | "desktop", command: string, args: Record<string, unknown>): Promise<LensInvokeEnvelope<T>> {
   if (type !== "invoke") return wireRequest<T>(type, command, args);
+  if (chatRows.has(command) && peer) {
+    chatsLoading += 1;
+    try {
+      return await replicatedRequest<T>(command, args);
+    } finally {
+      chatsLoading -= 1;
+      drainAfterChat();
+    }
+  }
+  if (!peer || !waitsForChat(command)) return replicatedRequest<T>(command, args);
+  const owner = peer;
+  await new Promise<void>((resolve, reject) => {
+    const resume = () => {
+      afterChat.delete(resume);
+      clearTimeout(timer);
+      if (peer !== owner) return reject(new MobileDisconnect());
+      backgroundRunning = true;
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      afterChat.delete(resume);
+      reject(new BackendTimeoutError(command, REQUEST_TIMEOUT));
+    }, REQUEST_TIMEOUT);
+    afterChat.add(resume);
+  });
+  try {
+    return await replicatedRequest<T>(command, args);
+  } finally {
+    backgroundRunning = false;
+    drainAfterChat();
+  }
+}
+
+async function replicatedRequest<T>(command: string, args: Record<string, unknown>) {
+  const type = "invoke";
   const current = peer;
   return replicate<T>(command, args, hint => {
     if (peer !== current) throw new MobileDisconnect();
@@ -250,7 +316,10 @@ async function request<T>(type: "invoke" | "desktop", command: string, args: Rec
 }
 
 async function wireRequest<T>(type: "invoke" | "desktop", command: string, args: Record<string, unknown>, replica?: ReplicaRequest) {
-  const timeoutMs = type === "invoke" && registrationSteps.has(command) ? 4000 : REQUEST_TIMEOUT;
+  // Keep a cold launch pending until the desktop bridge (110s) can answer.
+  const timeoutMs = type === "invoke" && registrationSteps.has(command)
+    ? Math.min(REGISTRATION_TIMEOUT * 2 ** (registrationMissed.get(command) ?? 0), 32_000)
+    : type === "invoke" && command === "nexus.agent_launch" ? 115_000 : REQUEST_TIMEOUT;
   if (type === "invoke" && (command.length > 256 || !/^[\w-]+\.\w+$/.test(command))) {
     throw new Error("This action isn't supported here.");
   }
@@ -300,8 +369,10 @@ async function transmit<T>(
   const calls = sending ? pendingSends : pending;
   const ticketSlot = !sending && type === "invoke" && calls.size >= admission.maxRequests &&
     admission.ticketReads.includes(command) && !ticketSlots.has(command) ? command : undefined;
-  if (!ticketSlot && calls.size >= (sending ? admission.maxSends : admission.maxRequests)) {
-    if (type === "invoke" && !sending && safeReads.has(command) && deferredReads.size < admission.maxRequests * 4) {
+  const behindMessages = type === "invoke" && !sending && !ownStateReads.has(command) &&
+    (safeReads.has(command) || command === "nexus.observe_tail") && awaitsOwnMessages();
+  if (behindMessages || (!ticketSlot && calls.size >= (sending ? admission.maxSends : admission.maxRequests))) {
+    if (type === "invoke" && !sending && (behindMessages || safeReads.has(command)) && deferredReads.size < admission.maxRequests * 4) {
       const owner = peer;
       return new Promise<LensInvokeEnvelope<T>>((resolve, reject) => {
         const resume = () => {
@@ -350,6 +421,7 @@ async function transmit<T>(
     if (ticketSlot) ticketSlots.add(ticketSlot);
     const timer = setTimeout(() => {
       calls.delete(id);
+      if (registrationSteps.has(command)) registrationMissed.set(command, (registrationMissed.get(command) ?? 0) + 1);
       if (ticketSlot) ticketSlots.delete(ticketSlot);
       if (!sending) drainReads();
       if (trace) socketLog(trace, "socket.timeout");
@@ -357,7 +429,7 @@ async function transmit<T>(
     }, timeoutMs);
     calls.set(id, {
       timer, trace, ticketSlot, ...(resend && { resend }),
-      resolve: reply => resolve(reply as LensInvokeEnvelope<T>), reject,
+      resolve: reply => { registrationMissed.delete(command); resolve(reply as LensInvokeEnvelope<T>); }, reject,
     });
   });
 }
@@ -483,15 +555,17 @@ async function registerChannel(owner: WebSocket, event: string, channel: Channel
     channel.opening = undefined;
     opening?.resolve(reply);
     if (!reply.__lensInvokeResult || !reply.value?.ok) {
+      const transient = !reply.__lensInvokeResult &&
+        (reply.code === "BACKEND_TIMEOUT" || reply.code === "NOT_ADMITTED");
       if (!opening && channel.foreground) {
         // Preserve the registration for explicit retry. A permanent refusal
         // must neither loop nor turn into a false "connected" indication.
-        const transient = !reply.__lensInvokeResult &&
-          (reply.code === "BACKEND_TIMEOUT" || reply.code === "NOT_ADMITTED");
         owner.close(transient ? 4001 : 4003, "Foreground channel unavailable");
         return;
       }
-      channels.delete(event);
+      // A computer that was only busy is asked again at the next connection:
+      // the listener is still there, and heard of no error.
+      if (opening || !transient) channels.delete(event);
       if (!opening) console.warn("Lens subscription refused during reconnect", event);
     } else if ((!opening || channel.interrupted) && channel.command === "lanes.subscribe") {
       channel.interrupted = false;
@@ -553,9 +627,52 @@ function markReady(current: WebSocket) {
   // a listener's own send must not overtake them or take their send slots.
   resendHeld();
   flushOutbox();
+  clearTimeout(ownMessagesFirst);
+  ownMessagesFirst = setTimeout(() => { ownMessagesFirst = undefined; drainReads(); }, OWN_MESSAGES_FIRST_MS);
   publish("connected");
   connected();
   if (typeof document !== "undefined" && document.documentElement?.dataset?.lensMobile) tracePhoneBoot("rpc_ready");
+}
+
+const DISCUSSIONS = "lens:phone-discussions";
+type DiscussionBridge = NonNullable<NonNullable<Window["lensElectron"]>["discussions"]>;
+type Capabilities = Pick<DiscussionBridge, "operations" | "localAgentRepliesOnly" | "deliveryStates"> & { owner: string | null };
+let negotiateDiscussions = false;
+let bound: Capabilities | null | undefined;
+let discussionSocket: WebSocket | undefined;
+
+async function bindDiscussions(current: WebSocket) {
+  const caps = value(await request<Capabilities | null>("invoke", "comments.capabilities", {}));
+  if (peer !== current) return;
+  if (bound !== undefined) {
+    if (!!bound !== !!caps || bound?.owner !== caps?.owner) {
+      // Never carry a write across an owner or storage change.
+      window.location.reload();
+      return;
+    }
+    discussionSocket = current;
+    return;
+  }
+  bound = caps;
+  if (!caps) return;
+  discussionSocket = current;
+  type Answer = Awaited<ReturnType<DiscussionBridge["call"]>> & { bytes?: string };
+  const bridge: DiscussionBridge = {
+    operations: caps.operations, localAgentRepliesOnly: caps.localAgentRepliesOnly, deliveryStates: caps.deliveryStates === true,
+    async call(operation, args) {
+      if (!peer || peer !== discussionSocket) throw new MobileDisconnect();
+      const answer = value(await request<Answer>("invoke", "comments.discussion", { operation, args }));
+      if (answer.ok && typeof answer.bytes === "string") {
+        return { ok: true, value: { ...(answer.value as object), bytes: Uint8Array.from(atob(answer.bytes), c => c.charCodeAt(0)) } };
+      }
+      return answer;
+    },
+    watch: (_subject, invalidate) => listen(DISCUSSIONS, invalidate),
+    boardChanged(id) {
+      if (peer && peer === discussionSocket) void request("invoke", "comments.board_changed", { id }).catch(() => {});
+    },
+  };
+  Object.assign(window.lensElectron!, { discussions: bridge });
 }
 
 async function activate(current: WebSocket) {
@@ -564,7 +681,12 @@ async function activate(current: WebSocket) {
   peer = current;
   chatMounted = transcriptShown = false;
   if (typeof document !== "undefined" && document.documentElement?.dataset?.lensMobile) tracePhoneBoot("pong");
+  if (negotiateDiscussions) {
+    await bindDiscussions(current);
+    if (peer !== current || (bound && discussionSocket !== current)) return;
+  }
   for (const event of subscriptions.keys()) send({ type: "subscribe", event });
+  if (reconnected && bound) emit(DISCUSSIONS, null);
   const entries = [...channels].sort((a, b) => Number(b[1].foreground) - Number(a[1].foreground));
   let remaining = entries.filter(([, channel]) => channel.foreground).length;
   const prioritized = remaining > 0;
@@ -659,8 +781,8 @@ function receive(data: unknown) {
   calls.delete(frame.id);
   clearTimeout(entry.timer);
   if (entry.ticketSlot) ticketSlots.delete(entry.ticketSlot);
-  if (calls === pending) drainReads();
-  else if (outbox.length > 0 && status === "connected") flushOutbox();
+  if (calls === pendingSends && outbox.length > 0 && status === "connected") flushOutbox();
+  drainReads();
   const reply = frame.envelope;
   if (entry.trace) socketLog(entry.trace, reply?.__lensInvokeResult === true ? "socket.reply" : "socket.rejected");
   if (reply?.__lensInvokeResult === true || (reply?.__lensInvokeResult === false &&
@@ -695,7 +817,10 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
   peer = undefined;
   for (const channel of channels.values()) channel.interrupted = true;
   ticketSlots.clear();
+  clearTimeout(ownMessagesFirst);
+  ownMessagesFirst = undefined;
   for (const resume of deferredReads) resume();
+  for (const resume of afterChat) resume();
   for (const calls of [pendingSends, pending]) {
     for (const [id, entry] of calls) {
       clearTimeout(entry.timer);
@@ -858,13 +983,14 @@ export function hasMobileBridge(): boolean {
 
 /** Install before importing App: its runtime capabilities are captured at module load.
  * Use the native preload shape for consumers that need synchronous access to it. */
-export function installMobileTransport(): Promise<void> {
+export function installMobileTransport(options: { discussions?: boolean } = {}): Promise<void> {
   if (ready) return ready;
   if (window.lensElectron || isTauriRuntime()) return Promise.resolve();
   const { pathname, protocol } = window.location;
   if (!pathname.startsWith("/lens/") || !["https:", "http:"].includes(protocol)) {
     return Promise.reject(new Error("Open Lens from your computer's remote link to connect."));
   }
+  negotiateDiscussions = !!options.discussions;
   window.lensElectron = {
     ...mobileDesktop(async <T>(command: DesktopCommand, args: Record<string, unknown>) =>
       value(await request<T>("desktop", command, args))),

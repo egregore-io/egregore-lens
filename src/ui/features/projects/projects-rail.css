@@ -199,39 +199,49 @@
     flex-direction: row;
   }
 
-  .lens-rail-spine {
-    flex: 0 0 48px;
-    width: 48px;
+  .lens-spine-btn {
+    position: relative;
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+  }
+
+  .lens-spine-btn .lens-stamped,
+  .lens-spine-btn .lens-rail-icon {
+    opacity: 0.62;
+    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-spine-btn:is(:hover, :focus-visible, [data-rail-active="true"]) :is(.lens-stamped, .lens-rail-icon) {
+    opacity: 1;
+  }
+
+  /* The dock of the wide rail, upright. Short windows scroll it. */
+  .lens-spine-dock {
+    flex: 0 1 auto;
+    min-height: 46px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
-    padding-block: var(--lens-space-2);
-    min-height: 0;
-    overflow: hidden;
+    gap: 2px;
+    margin-block: var(--lens-space-2) 6px;
+    padding: 4px;
+    border-radius: 23px;
+    overflow: hidden auto;
+    scrollbar-width: none;
+    background: var(--lens-ws-dock-bg);
+    box-shadow: var(--lens-rail-dock-depth), inset 0 0 0 1px var(--lens-ws-dock-border);
   }
 
-  .lens-spine-btn {
-    position: relative;
-    width: 34px;
-    height: 34px;
+  .lens-spine-dock .lens-spine-btn {
+    border-radius: 19px;
   }
 
-  /* "where you are" carries the accent — a wash plus a short bar on the
-     plate's inner edge. Nothing else in the rail uses the accent. */
-  .lens-spine-btn[data-rail-active="true"] {
-    background: var(--lens-accent-wash);
+  .lens-spine-btn[data-rail-active="true"]:not([data-raised]) {
+    background: var(--lens-plate-top-light, none), var(--lens-surface-selected, var(--lens-surface-raised));
+    box-shadow: inset 0 0 0 1px var(--lens-border-subtle);
     color: var(--lens-text-primary);
-  }
-
-  .lens-spine-btn[data-rail-active="true"]::before {
-    content: "";
-    position: absolute;
-    inset-inline-start: calc(var(--lens-space-2) * -1);
-    inset-block: var(--lens-space-2);
-    width: 3px;
-    border-radius: 0 var(--lens-radius-xs) var(--lens-radius-xs) 0;
-    background: var(--lens-accent);
   }
 
   .lens-spine-dot {
@@ -265,10 +275,6 @@
     margin-block: var(--lens-space-1);
     /* lens-style-allow: legacy border-white/[0.04] hairline */
     border-top: 1px solid color-mix(in srgb, white 8%, transparent);
-  }
-
-  .lens-spine-grow {
-    flex: 1 1 auto;
   }
 
   .lens-rail-panel {
@@ -493,27 +499,6 @@
   .lens-rail-nav-item:disabled {
     cursor: not-allowed;
     opacity: 0.5;
-  }
-
-  .lens-rail-coming-soon {
-    min-height: 0;
-    cursor: not-allowed;
-    justify-content: flex-start;
-    gap: var(--lens-space-2);
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    padding: var(--lens-space-2);
-    color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
-  }
-
-  .lens-rail-coming-soon[data-nested="true"] {
-    color: color-mix(in srgb, var(--lens-text-muted) 60%, transparent);
-  }
-
-  .lens-rail-coming-soon-tag {
-    margin-left: auto;
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    color: color-mix(in srgb, var(--lens-text-muted) 60%, transparent);
   }
 
   /* --- Section chrome ---------------------------------------------------- */
@@ -1124,54 +1109,6 @@
     overflow: hidden;
   }
 
-  /* --- CreateProjectModal ---------------------------------------------------- */
-
-  .lens-create-project-overlay {
-    position: fixed;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding-inline: var(--lens-space-4);
-  }
-
-  .lens-create-project-modal {
-    width: 100%;
-    max-width: 30.75rem;
-    overflow: hidden;
-    border-width: 1px;
-    border-style: solid;
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-  }
-
-  .lens-create-project-titlebar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid;
-    padding: var(--lens-space-4) var(--lens-space-6);
-  }
-
-  .lens-create-project-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 1.125rem;
-    line-height: calc(1.75 / 1.125);
-    font-weight: 600;
-    /* lens-style-allow: legacy text-white heading */
-    color: white;
-  }
-
-  .lens-create-project-close {
-    width: 1.75rem;
-    height: 1.75rem;
-    min-width: 1.75rem;
-    min-height: 1.75rem;
-    border-radius: calc(var(--lens-radius-md) - 2px);
-  }
-
   .lens-create-project-icon {
     width: 1rem;
     height: 1rem;
@@ -1185,13 +1122,6 @@
   .lens-create-project-icon-lg {
     width: 1.125rem;
     height: 1.125rem;
-  }
-
-  .lens-create-project-body {
-    min-height: 0;
-    max-height: min(70vh, calc(100dvh - 12rem));
-    overflow-y: auto;
-    padding: var(--lens-space-5) var(--lens-space-6);
   }
 
   /* space-y-* translations: vertical rhythm between direct children. */
@@ -1221,15 +1151,6 @@
 
   .lens-create-project-option-col > :not(:last-child) {
     margin-block-end: var(--lens-space-2);
-  }
-
-  .lens-create-project-input {
-    height: 2.5rem;
-    width: 100%;
-    padding-inline: var(--lens-space-3);
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-    outline: none;
   }
 
   .lens-create-project-folders-head {
@@ -1430,41 +1351,9 @@
     color: var(--lens-danger);
   }
 
-  .lens-create-project-footer {
-    justify-content: space-between;
-    flex-wrap: wrap;
-    border-top: 1px solid;
-    padding: var(--lens-space-4) var(--lens-space-6);
-  }
-
   .lens-create-project-note {
     font-size: var(--lens-text-sm);
     line-height: 1.45;
-  }
-
-  .lens-create-project-submit {
-    display: flex;
-    align-items: center;
-    gap: var(--lens-space-2);
-  }
-
-  /* Create Project modal surface & control variants (migrated from
-     src/app/styles/projects.css without !important). */
-  .lens-create-project-modal {
-    color: var(--lens-text-secondary);
-  }
-
-  .lens-create-project-body {
-    background: var(--lens-surface-panel-alt);
-  }
-
-  .lens-create-project-close {
-    color: var(--lens-text-muted);
-  }
-
-  .lens-create-project-close:hover {
-    background: var(--lens-surface-control-hover);
-    color: var(--lens-text-secondary);
   }
 
   .lens-create-project-label {
@@ -1477,25 +1366,6 @@
   .lens-create-project-sub-label {
     color: var(--lens-text-muted);
     letter-spacing: 0;
-  }
-
-  .lens-create-project-modal .lens-create-project-input {
-    border-color: transparent;
-    border-radius: var(--lens-radius-control);
-    background: var(--lens-surface-control-hover);
-    color: var(--lens-text-secondary);
-  }
-
-  .lens-create-project-modal .lens-create-project-input::placeholder {
-    color: var(--lens-text-muted);
-    opacity: 0.85;
-  }
-
-  .lens-create-project-modal .lens-create-project-input:focus {
-    border-color: var(--lens-accent-hover);
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--lens-accent-hover) 84%, transparent),
-      0 0 0 3px color-mix(in srgb, var(--lens-accent-hover) 16%, transparent);
   }
 
   .lens-add-path-button {
@@ -1604,48 +1474,6 @@
     color: var(--lens-text-secondary);
     box-shadow: 0 0 0 1px
       color-mix(in srgb, var(--lens-accent) 55%, transparent);
-  }
-
-  .lens-create-project-footer {
-    border-color: var(--lens-border-strong);
-    background: var(--lens-surface-panel-alt);
-    color: var(--lens-text-muted);
-  }
-
-  .lens-create-project-cancel {
-    height: 2.25rem;
-    border: 0;
-    border-radius: var(--lens-radius-control);
-    background: transparent;
-    padding: 0 0.75rem;
-    color: var(--lens-text-secondary);
-    font-size: 0.875rem;
-    font-weight: 650;
-  }
-
-  .lens-create-project-cancel:hover:not(:disabled) {
-    background: var(--lens-surface-control-hover);
-  }
-
-  .lens-create-project-modal .lens-create-project-submit {
-    height: 2.5rem;
-    border: 0;
-    border-radius: var(--lens-radius-control);
-    background: var(--lens-surface-control-hover);
-    padding: 0 0.875rem;
-    color: var(--lens-text-muted);
-    font-size: 0.875rem;
-    font-weight: 700;
-  }
-
-  .lens-create-project-modal .lens-create-project-submit:hover:not(:disabled) {
-    background: var(--lens-row-selected);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-create-project-modal .lens-create-project-submit:disabled {
-    cursor: not-allowed;
-    opacity: 0.72;
   }
 }
 

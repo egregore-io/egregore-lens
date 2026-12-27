@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useDecoTheme } from "@/lib/lensTheme";
 import {
   ArrowUpRight,
   Check,
@@ -383,8 +384,25 @@ export function NexusDirectory({
   snapshot,
   params,
 }: Props & { params: Record<string, unknown> }) {
+  const deco = useDecoTheme();
   const profile = params.view === "profile";
   const m = profile && memberFromParams(snapshot, params);
+  if (profile && m && deco) {
+    return (
+      <div className="nx-agent-page-host" data-testid="nexus-page-profile">
+        <AgentProfile
+          key={m.agentId || m.sessionId || m.name}
+          ui={ui}
+          snapshot={snapshot}
+          member={m}
+          initialTab={params.tab}
+          initialItem={params.item}
+          initialGroup={params.group}
+          initialFrom={params.from}
+        />
+      </div>
+    );
+  }
   return (
     <DetailPage data-testid={`nexus-page-${String(params.view)}`}>
       {snapshot.gatewayOffline && (
@@ -398,6 +416,7 @@ export function NexusDirectory({
             snapshot={snapshot}
             member={m}
             initialTab={params.tab}
+            initialItem={params.item}
           />
         ) : (
           <StatePanel

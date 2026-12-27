@@ -242,7 +242,7 @@ function DependencyState({ state }: { state: Exclude<ProjectDependencyState, { s
     );
   }
   if (state.status === "activating") {
-    return <ReducedState copy={`Activating ${state.pluginId}…`} action={null} />;
+    return <ReducedState pending copy={`Activating ${state.pluginId}…`} action={null} />;
   }
   if (state.status === "incompatible") {
     return (
@@ -262,16 +262,18 @@ function DependencyState({ state }: { state: Exclude<ProjectDependencyState, { s
 }
 
 function ReducedState({
+  pending = false,
   copy,
   action,
   alert = false,
 }: {
+  pending?: boolean;
   copy: string;
   action: { label: string; run: () => void } | null;
   alert?: boolean;
 }) {
   return (
-    <div className="lens-project-integration-reduced" role={alert ? "alert" : undefined}>
+    <div data-lens-opening-pending={pending ? "" : undefined} className="lens-project-integration-reduced" role={alert ? "alert" : undefined}>
       <span>{copy}</span>
       {action && (
         <Button variant="quiet" size="sm" type="button" onClick={action.run}>

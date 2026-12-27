@@ -8,51 +8,43 @@
        clamp guards against wild values from hand-edited records/themes. */
     font-size: clamp(13.2px, calc(var(--lens-font-ui-size) * 16 / 17), 22.6px);
   }
+}
 
-  /* Defaults MUST equal what the appearance defaults ship (appearance.ts
-     DEFAULT_APPEARANCE) — the appearance compiler emits only user DELTAS,
-     so an untouched knob renders from here. Values below were reconciled
-     the old 15px/Inter-first set had silently drifted behind
-     the JS writer (theme-unification-plan.md P2). */
+/* The defaults equal DEFAULT_APPEARANCE in appearance.ts: only what a person changes is written over them. */
+/* Written from tokenRegistry.ts by `npm run tokens`. Change it there. */
+@layer base {
   :root {
-    --lens-font-ui: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
-      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    /* Display face for headings (wire dcMarkdownSpec) — same family as UI
-       until a dedicated display face ships; the token keeps wire CSS 1:1. */
-    --lens-font-display: var(--lens-font-ui);
-    --lens-font-chat: var(--lens-font-ui);
-    --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
-      monospace;
-    /* Mono UI text (chips, ids, meta) — rides the code font, so the
-       Code-font setting reaches every mono surface. Was a GHOST token:
-       ~30 consumers referenced it with ui-monospace fallbacks (chat rows,
-       logs dock, nexus chips) and never saw the setting (Operator). */
-    --lens-font-mono: var(--lens-font-code);
-    --lens-font-ui-size: 17px;
-    /* Chat rides the ONE zoom (Operator: two chat font sizes were one too
-       many); code keeps its own knob. */
-    --lens-font-chat-size: var(--lens-font-ui-size);
-    --lens-font-code-size: 13px;
-    --app-ui-font: var(--lens-font-ui);
-    --app-code-font: var(--lens-font-code);
-    --app-ui-font-size: var(--lens-font-ui-size);
-    --app-code-font-size: var(--lens-font-code-size);
-    --font-sans: var(--lens-font-ui);
-    --font-mono: var(--lens-font-code);
-    --default-font-family: var(--lens-font-ui);
-    --default-mono-font-family: var(--lens-font-code);
-
-    /* Text ramp in rem: 1rem = 16px at the default UI size (see the root
-       rule below), so these are pixel-identical to the old px values today
-       and scale with the knob. */
-    --lens-text-micro: 0.75rem;
-    --lens-text-tiny: 0.875rem;
-    --lens-text-xs: 0.875rem;
-    --lens-text-sm: 0.9375rem;
-    --lens-text-base: 1rem;
-    --lens-text-xl: 1.5rem;
-    --lens-line-tight: 1.25;
-    --lens-line-normal: 1.5;
-    --lens-line-relaxed: 1.7;
+    --lens-font-ui: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; /* The font of Lens. */
+    --lens-font-display: var(--lens-font-ui); /* Headings. */
+    --lens-font-chat: var(--lens-font-ui); /* The chat. */
+    --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace; /* The font of code and ids. */
+    --lens-font-mono: var(--lens-font-code); /* Ids and meta. */
+    --lens-font-ui-size: 17px; /* The size a person sets. Everything in rem follows it. */
+    --lens-font-chat-size: var(--lens-font-ui-size); /* The chat follows the size of Lens. */
+    --lens-font-code-size: 13px; /* The size of code a person sets. */
+    --app-ui-font: var(--lens-font-ui); /* For Tailwind. */
+    --app-code-font: var(--lens-font-code); /* For Tailwind. */
+    --app-ui-font-size: var(--lens-font-ui-size); /* For Tailwind. */
+    --app-code-font-size: var(--lens-font-code-size); /* For Tailwind. */
+    --font-sans: var(--lens-font-ui); /* For Tailwind. */
+    --font-mono: var(--lens-font-code); /* For Tailwind. */
+    --default-font-family: var(--lens-font-ui); /* For Tailwind. */
+    --default-mono-font-family: var(--lens-font-code); /* For Tailwind. */
+    --lens-text-micro: 0.75rem; /* Counts and marks. */
+    --lens-text-tiny: 0.875rem; /* Another name of the same size. */
+    --lens-text-xs: 0.875rem; /* Small text and buttons. */
+    --lens-text-sm: 0.9375rem; /* Text of lists and forms. */
+    --lens-text-base: 1rem; /* Text to read at length. */
+    --lens-text-xl: 1.5rem; /* The title of a pane. */
+    --lens-text-note: 0.8125rem; /* A note under something. */
+    --lens-text-lead: 1.0625rem; /* The first line of something. */
+    --lens-text-heading: 1.125rem; /* A heading inside a page. */
+    --lens-text-title: 1.3125rem; /* The title of a card or dialog. */
+    --lens-text-page: 2.25rem; /* The title of a page. */
+    --lens-line-tight: 1.25; /* Lines of a heading. */
+    --lens-line-snug: 1.35; /* Lines of a few words, such as a tip. */
+    --lens-line-normal: 1.5; /* Lines of text. */
+    --lens-line-relaxed: 1.7; /* Lines of a long text. */
   }
 }
+/* End of what is written. */

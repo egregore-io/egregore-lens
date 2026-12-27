@@ -36,15 +36,24 @@ export function useAgentActivity(ui: NexusUi, agentId: string | null | undefined
   const backend = ui.ctx?.backend;
   useEffect(() => {
     setPoints(null);
-    if (!agentId || typeof backend?.invoke !== "function") return;
+    if (!agentId) return;
+    if (typeof ui.readAgentActivityHistory !== "function" && typeof backend?.invoke !== "function") {
+      return;
+    }
     let live = true;
-    Promise.resolve(
-      backend.invoke<AgentActivityHistory>("agent_activity_history", {
-        agentId,
-        buckets: ACTIVITY_BUCKETS,
-        bucket: "1h",
-      }),
-    ).then(
+    const req =
+      typeof ui.readAgentActivityHistory === "function"
+        ? ui.readAgentActivityHistory({
+            agentId,
+            buckets: ACTIVITY_BUCKETS,
+            bucket: "1h",
+          })
+        : backend!.invoke<AgentActivityHistory>("agent_activity_history", {
+            agentId,
+            buckets: ACTIVITY_BUCKETS,
+            bucket: "1h",
+          });
+    Promise.resolve(req).then(
       (result) => {
         if (live && isHistory(result) && result.points.length) setPoints(result.points);
       },
@@ -53,7 +62,7 @@ export function useAgentActivity(ui: NexusUi, agentId: string | null | undefined
     return () => {
       live = false;
     };
-  }, [agentId, backend]);
+  }, [agentId, backend, ui]);
   return points;
 }
 

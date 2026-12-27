@@ -86,6 +86,7 @@ vi.mock("./ProjectScopeBar", () => ({
 
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 import { ComposerInput } from "./ComposerInput";
+import { describeDesigns, showWaiting } from "@/testing/composerDesigns";
 
 function makeSessionContract(): ChatContract {
   const unavailable = createUnavailableChatAddOns("not available");
@@ -175,7 +176,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("SessionAuxiliaryChatBar unified control requests and queue rows", () => {
+describeDesigns("SessionAuxiliaryChatBar unified control requests and queue rows", (design) => {
   it("pages across multiple session control requests (1/2, 2/2) and responds to the active paged request", () => {
     const req1 = makeControlEntry("r1", "npm test");
     const req2 = makeControlEntry("r2", "cargo build");
@@ -183,7 +184,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
 
     render(
       <ChatContractProvider contract={makeSessionContract()}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
 
@@ -224,7 +225,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
 
     const view = render(
       <ChatContractProvider contract={makeSessionContract()}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
     expect(screen.getByText("Still running: npm test")).toBeTruthy();
@@ -240,7 +241,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     ];
     view.rerender(
       <ChatContractProvider contract={makeSessionContract()}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
 
@@ -265,10 +266,11 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
 
     render(
       <ChatContractProvider contract={makeSessionContract()}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
 
+    showWaiting();
     const queue = screen.getByTestId("durable-command-queue");
     expect(queue.textContent).toContain("First queued follow-up");
     expect(queue.textContent).toContain("Second queued follow-up");
@@ -284,7 +286,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       screen.queryByRole("button", { name: "Move queued message down" }),
     ).toBeNull();
 
-    const steerButtons = screen.getAllByRole("button", { name: "Steer" });
+    const steerButtons = screen.getAllByRole("button", { name: design === "framed" ? "Send now" : "Steer" });
     expect(steerButtons).toHaveLength(2);
     fireEvent.click(steerButtons[0]!);
     expect(state.chat.sendQueuedMessages).toHaveBeenCalledWith(["m1"]);
@@ -309,7 +311,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
 
     render(
       <ChatContractProvider contract={makeSessionContract()}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
 
@@ -360,7 +362,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
 
     const view = render(
       <ChatContractProvider contract={makeSessionContract()}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
 
@@ -373,7 +375,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     state.controlRequests = [req2];
     view.rerender(
       <ChatContractProvider contract={makeSessionContract()}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
 
@@ -425,21 +427,33 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     expect(stopButtons).toHaveLength(1);
     expect(stopButtons[0]!.closest(".lens-composer-send-slot")).not.toBeNull();
 
-    fireEvent.click(stopButtons[0]!);
-    fireEvent.click(stopButtons[0]!);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(stopButtons[0]!);
+      fireEvent.click(stopButtons[0]!);
 
-    expect(state.chat.stop).toHaveBeenCalledTimes(1);
-    expect(stopButtons[0]!.disabled).toBe(true);
+      expect(state.chat.stop).toHaveBeenCalledTimes(1);
+      expect(stopButtons[0]!.disabled).toBe(true);
 
-    await act(async () => {
-      resolveStop?.();
-    });
+      await act(async () => {
+        resolveStop?.();
+        await Promise.resolve();
+      });
+      // Let the first stop's confirmation window finish before issuing the rejected retry.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_050);
+      });
 
-    const stopError = new Error("session stop failed");
-    state.chat.stop.mockRejectedValueOnce(stopError);
-    fireEvent.click(stopButtons[0]!);
-
-    await vi.waitFor(() => {
+      const stopError = new Error("session stop failed");
+      state.chat.stop.mockRejectedValueOnce(stopError);
+      fireEvent.click(stopButtons[0]!);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(state.surfaceUserActionError).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_050);
+      });
       expect(state.surfaceUserActionError).toHaveBeenCalledWith(
         stopError,
         expect.objectContaining({
@@ -447,7 +461,9 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
           area: "composer",
         }),
       );
-    });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders queued-in-agent tray count, Nexus overflow, Send now sending states, and clears when drained", () => {
@@ -528,7 +544,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
           sendNowAvailable: true,
         })}
       >
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
 
@@ -547,6 +563,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     expect(screen.queryByRole("button", { name: "Edit queued message" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel queued message" })).toBeNull();
 
+    showWaiting();
     const sendNowBtn = screen.getByRole("button", {
       name: "Send queued now",
     }) as HTMLButtonElement;
@@ -574,12 +591,13 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
           },
         )}
       >
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
     // 10 tray messages minus the 2-message bus batch: only the operator's 8.
     expect(screen.getByText("Auto-sending 8 to agent…")).toBeTruthy();
     expect(screen.getAllByText("Sending")).toHaveLength(1);
+    showWaiting();
     const sendingBtn = screen.getByRole("button", {
       name: "Sending…",
     }) as HTMLButtonElement;
@@ -599,7 +617,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
           lastSendNowTrigger: "manual",
         })}
       >
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
     expect(screen.getByText("Sending queued messages to agent…")).toBeTruthy();
@@ -610,7 +628,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     // Once agy drains the tray and clears sending, the queue bar disappears completely.
     view.rerender(
       <ChatContractProvider contract={makeNativeQueueContract([])}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
     expect(screen.queryByTestId("durable-command-queue")).toBeNull();
@@ -685,7 +703,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
 
     render(
       <ChatContractProvider contract={contract}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>,
     );
 
@@ -807,7 +825,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
             sendNowAvailable: true,
           })}
         >
-          <AuxiliaryChatBar />
+          <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
         </ChatContractProvider>,
       );
       expect(screen.queryByTestId("durable-command-queue")).toBeNull();
@@ -832,7 +850,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
             },
           )}
         >
-          <AuxiliaryChatBar />
+          <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
         </ChatContractProvider>,
       );
       expect(screen.queryByTestId("durable-command-queue")).toBeNull();
@@ -854,9 +872,10 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
             },
           )}
         >
-          <AuxiliaryChatBar />
+          <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
         </ChatContractProvider>,
       );
+      showWaiting();
       const bar = screen.getByTestId("durable-command-queue");
       // 4 tray messages minus the 2-message bus batch; the bus overflow row is
       // not "waiting in Nexus" for the operator.
@@ -882,7 +901,7 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
         <ChatContractProvider
           contract={contractWith([ownDurableRow, steering])}
         >
-          <AuxiliaryChatBar />
+          <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
         </ChatContractProvider>,
       );
       expect(screen.getByTestId("durable-command-queue")).toBeTruthy();

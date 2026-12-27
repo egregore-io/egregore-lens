@@ -111,15 +111,15 @@ test("will-navigate and main-frame will-frame-navigate block local file / non-en
   };
 
   // Same-origin /home/... path (reload repro) must be prevented and NOT opened externally
-  const localSameOrigin = emitNav("will-navigate", "http://localhost:1421/home/operator/repo/tickets.md");
+  const localSameOrigin = emitNav("will-navigate", "http://localhost:1421/home/user/repo/tickets.md");
   assert.equal(localSameOrigin.defaultPrevented, true);
 
   // file:/// URL must be prevented and NOT opened externally
-  const fileNav = emitNav("will-navigate", "file:///home/operator/repo/tickets.md");
+  const fileNav = emitNav("will-navigate", "file:///home/user/repo/tickets.md");
   assert.equal(fileNav.defaultPrevented, true);
 
   // Main-frame will-frame-navigate must also prevent local file / non-entry reloads
-  const frameLocalNav = emitNav("will-frame-navigate", "http://localhost:1421/home/operator/repo/tickets.md", true);
+  const frameLocalNav = emitNav("will-frame-navigate", "http://localhost:1421/home/user/repo/tickets.md", true);
   assert.equal(frameLocalNav.defaultPrevented, true);
 
   // Subframe will-frame-navigate should NOT be blocked by the main-window navigation guard
@@ -163,5 +163,5 @@ test("packaged entry navigation guard allows dist/index.html and blocks file:///
 
   assert.equal(emitNav(pathToFileURL(packagedEntry).href).defaultPrevented, false);
   assert.equal(emitNav(`${pathToFileURL(packagedEntry).href}?legacyChat=1#section`).defaultPrevented, false);
-  assert.equal(emitNav("file:///home/operator/repo/tickets.md").defaultPrevented, true);
+  assert.equal(emitNav("file:///home/user/repo/tickets.md").defaultPrevented, true);
 });

@@ -110,6 +110,12 @@ _HOME_TAG_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 _HOME_TAG_GENERATED_LEN = 8
 _MAX_PAIRING_JSON_BYTES = 4 * 1024
 
+# Primary Lens designation. One record per canonical Hub state directory names the ONE
+# Lens data home that publishes the bare canonical provider ids (``action_board``) on that Hub.
+# It is written once, explicitly (``designate-primary``), by the release launcher or installer,
+# never implicitly by a running Lens. Undesignated alternate homes keep the alternate-home pairing rules.
+_MAX_PRIMARY_JSON_BYTES = 4 * 1024
+
 
 def is_mcp_hub_provider_disabled() -> bool:
     """Return True when ``LENS_DISABLE_MCP_HUB_PROVIDER`` opts out of hub registration."""
@@ -199,6 +205,13 @@ class McpHubPublishIdentity:
     reason: str
     is_default_home: bool
     home_tag: str | None = None
+    # True when this (alternate) data home is the designated primary Lens for its Hub, so it
+    # publishes the bare canonical provider ids exactly as the default data home does.
+    is_primary_home: bool = False
+
+    @property
+    def publishes_bare_ids(self) -> bool:
+        return self.is_default_home or self.is_primary_home
 
 
 def mcp_hub_pairing_path(data_home: Path | None = None) -> Path:
@@ -295,6 +308,179 @@ def hub_provider_id_for(namespace: str, home_tag: str | None) -> str:
     return namespace if home_tag is None else f"{namespace}_{home_tag}"
 
 
+def _hub_key(state_dir: Path | None = None) -> tuple[Path, str]:
+    canonical_hub = resolve_hub_state_dir(state_dir).resolve()
+    return canonical_hub, hashlib.sha256(str(canonical_hub).encode("utf-8")).hexdigest()[:24]
+
+
+def primary_designation_path(state_dir: Path | None = None) -> Path:
+    """Return the primary-Lens designation record path for the (canonical) Hub.
+
+    Lens-owned and keyed by the canonical Hub state directory (like the publisher locks), so there
+    is exactly one record, and therefore at most one primary Lens data home, per Hub.
+    ``LENS_MCP_HUB_PRIMARY_DIR`` overrides the root (tests and sandboxes).
+    """
+    _, hub_key = _hub_key(state_dir)
+    root_env = os.environ.get("LENS_MCP_HUB_PRIMARY_DIR", "").strip()
+    if root_env:
+        root = Path(os.path.expanduser(root_env))
+    else:
+        root = Path.home() / ".config" / APPSPACE_NAME / "mcp-hub-primary"
+    return root / f"hub-{hub_key}.json"
+
+
+def _designation_dir_issue(path: Path) -> str | None:
+    """Say why the record's folder cannot be trusted, or ``None`` when it is a real folder or absent.
+
+    The leaf is opened without following links; this covers the folder that holds it, so a planted
+    link cannot redirect reads, writes or removal.
+    """
+    try:
+        mode = os.lstat(path.parent).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as err:
+        return f"cannot stat primary Lens designation folder {path.parent}: {err}"
+    if not stat.S_ISDIR(mode):
+        return f"primary Lens designation folder {path.parent} is not a real directory"
+    return None
+
+
+def _is_canonical_absolute_path(text: str) -> bool:
+    return (
+        text.startswith("/")
+        and not text.startswith("//")
+        and not _has_control(text)
+        and os.path.normpath(text) == text
+    )
+
+
+@dataclass(frozen=True)
+class PrimaryDesignation:
+    """The primary Lens data home recorded for one Hub."""
+
+    hub_state_dir: str
+    data_home: str
+    created_at_ms: int | None = None
+
+
+def read_primary_designation(
+    state_dir: Path | None = None,
+) -> tuple[PrimaryDesignation | None, str | None]:
+    """Read the Hub's primary designation: ``(record, None)``, ``(None, None)`` when absent, or
+    ``(None, reason)`` when the record exists but is unusable (symlink, oversized, bad JSON, or
+    written for a different Hub). An unusable record never grants bare ids to anyone."""
+    path = primary_designation_path(state_dir)
+    folder_issue = _designation_dir_issue(path)
+    if folder_issue is not None:
+        return None, folder_issue
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError as err:
+        return None, f"cannot stat primary Lens designation {path}: {err}"
+    raw = _read_regular_file_no_symlink(path, max_bytes=_MAX_PRIMARY_JSON_BYTES)
+    if raw is None:
+        return None, f"primary Lens designation {path} is not a regular file (or is too large)"
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, f"primary Lens designation {path} is not valid JSON"
+    if not isinstance(data, dict):
+        return None, f"primary Lens designation {path} is not a JSON object"
+    hub_dir = data.get("hubStateDir")
+    data_home = data.get("dataHome")
+    if not isinstance(hub_dir, str) or not isinstance(data_home, str) or not _is_canonical_absolute_path(data_home):
+        return None, f"primary Lens designation {path} has no valid hubStateDir/dataHome"
+    canonical_hub, _ = _hub_key(state_dir)
+    if Path(hub_dir) != canonical_hub:
+        return None, f"primary Lens designation {path} names hub {hub_dir}, not {canonical_hub}"
+    created = data.get("createdAtMs")
+    return PrimaryDesignation(hub_dir, data_home, created if isinstance(created, int) else None), None
+
+
+def designate_primary_lens(
+    data_home: Path | None = None,
+    state_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """Designate *data_home* (default: the active Lens data home) as the Hub's primary Lens.
+
+    Idempotent for the same data home. Refuses, without changing anything, when the Hub already
+    has a different primary (one Lens per Hub holds the bare ids) or an unusable record. The record
+    is published with ``link(2)`` so two racing designations can never both win.
+    """
+    home = (data_home if data_home is not None else resolve_lens_data_home()).resolve()
+    canonical_hub, _ = _hub_key(state_dir)
+    existing, issue = read_primary_designation(state_dir)
+    path = primary_designation_path(state_dir)
+    if issue is not None:
+        return False, f"refusing to designate {home}: {issue}; remove it with clear-primary first"
+    if existing is not None:
+        if Path(existing.data_home) == home:
+            return True, f"{home} is already the primary Lens for hub {canonical_hub}"
+        return False, (
+            f"refusing to designate {home} as primary Lens for hub {canonical_hub}: "
+            f"{existing.data_home} already is ({path}); run clear-primary first to move it"
+        )
+    payload = json.dumps(
+        {"hubStateDir": str(canonical_hub), "dataHome": str(home), "createdAtMs": int(time.time() * 1000)},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    candidate = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        folder_issue = _designation_dir_issue(path)
+        if folder_issue is not None:
+            return False, f"refusing to designate {home}: {folder_issue}"
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(candidate, flags, 0o600)
+    except OSError as err:
+        return False, f"cannot create primary Lens designation {path}: {err}"
+    try:
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(candidate, path, follow_symlinks=False)
+        except FileExistsError:
+            # A racing designation won. Read it once: it counts for us only if it names this home.
+            winner, winner_issue = read_primary_designation(state_dir)
+            if winner is not None and Path(winner.data_home) == home:
+                return True, f"{home} is already the primary Lens for hub {canonical_hub}"
+            found = winner.data_home if winner is not None else (winner_issue or "a record that has since gone")
+            return False, f"refusing to designate {home} as primary Lens for hub {canonical_hub}: found {found} ({path})"
+    except OSError as err:
+        return False, f"cannot create primary Lens designation {path}: {err}"
+    finally:
+        try:
+            os.unlink(candidate)
+        except OSError:
+            pass
+    logger.info("[mcp-hub-provider] designated %s as primary Lens for hub %s", home, canonical_hub)
+    return True, f"designated {home} as primary Lens for hub {canonical_hub} ({path})"
+
+
+def clear_primary_designation(state_dir: Path | None = None) -> tuple[bool, str]:
+    """Remove the Hub's primary designation record (the default data home is primary again)."""
+    path = primary_designation_path(state_dir)
+    folder_issue = _designation_dir_issue(path)
+    if folder_issue is not None:
+        return False, f"cannot remove primary Lens designation: {folder_issue}"
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        return True, f"no primary Lens designation at {path}"
+    except OSError as err:
+        return False, f"cannot remove primary Lens designation {path}: {err}"
+    return True, f"removed primary Lens designation {path}"
+
+
 def _alt_home_opt_in_reason(state_dir: Path | None) -> str | None:
     if state_dir is not None:
         return "explicit_state_dir"
@@ -314,6 +500,10 @@ def resolve_mcp_hub_publish_identity(
 
     - The canonical default Lens data home publishes bare provider ids (``action_board``). It
       never reads a pairing record and is never suffixed.
+    - The one data home recorded by ``designate-primary`` for this Hub publishes bare ids too,
+      even when it is an alternate home. While that record names another home, the default data
+      home publishes nothing, so two Lenses never contend for the bare ids. A record that cannot
+      be used grants the bare ids to nobody.
     - An alternate data home (``LENS_DATA_HOME``, ``EGREGORE_LENS_DATA_HOME`` or a custom
       ``XDG_DATA_HOME``) publishes only when explicitly paired for this run: an explicit
       *state_dir*, ``LENS_MCP_HUB_STATE_DIR``, or ``LENS_MCP_HUB_ALLOW_ALT_DATA_HOME=1``. An
@@ -327,8 +517,37 @@ def resolve_mcp_hub_publish_identity(
 
     active_data_home = resolve_lens_data_home().resolve()
     default_data = default_lens_data_home().resolve()
+    designation, designation_issue = read_primary_designation(state_dir)
+    if designation_issue is not None:
+        logger.warning("[mcp-hub-provider] ignoring primary Lens designation: %s", designation_issue)
     if active_data_home == default_data:
+        if designation_issue is not None:
+            # A damaged record may stand for another primary, so nobody gets the bare ids until it is cleared.
+            return McpHubPublishIdentity(
+                False,
+                f"{designation_issue}; no Lens publishes the bare provider ids until it is fixed or removed "
+                "with clear-primary",
+                True,
+            )
+        if designation is not None and Path(designation.data_home) != active_data_home:
+            # The Hub's bare ids belong to the designated primary; never contend for them.
+            return McpHubPublishIdentity(
+                False,
+                f"default Lens data home ({active_data_home}) is not the primary Lens for hub "
+                f"({designation.hub_state_dir}); {designation.data_home} is designated primary "
+                f"({primary_designation_path(state_dir)}), so this Lens refuses the bare provider ids",
+                True,
+            )
         return McpHubPublishIdentity(True, "default_data_home", True, None)
+
+    if designation is not None and Path(designation.data_home) == active_data_home:
+        return McpHubPublishIdentity(
+            True,
+            f"designated_primary hub={designation.hub_state_dir}",
+            False,
+            None,
+            is_primary_home=True,
+        )
 
     opt_in = _alt_home_opt_in_reason(state_dir)
     if opt_in is None:
@@ -450,6 +669,41 @@ class HubDiscovery:
     node: str | None = None
 
 
+def _hub_admin_base_url(data: dict[str, Any]) -> str | None:
+    """Return the Hub's provider control base URL from ``hub.json``.
+
+    Older Hubs publish ``adminBaseUrl``. Current Hubs no longer do (the ``/providers/*`` routes
+    are served on the same loopback bind as ``/mcp``), so fall back to the ``mcpUrl`` origin and
+    then ``bindAddr``. Every candidate gets the same strict loopback validation.
+    """
+    raw_base = data.get("adminBaseUrl")
+    if isinstance(raw_base, str):
+        try:
+            return validate_loopback_http_url(raw_base)
+        except ValueError:
+            logger.warning("[mcp-hub-provider] ignoring non-loopback or invalid adminBaseUrl in hub.json")
+            return None
+    raw_mcp = data.get("mcpUrl")
+    if isinstance(raw_mcp, str):
+        try:
+            mcp_url = validate_loopback_http_url(raw_mcp)
+        except ValueError:
+            logger.warning("[mcp-hub-provider] ignoring non-loopback or invalid mcpUrl in hub.json")
+            return None
+        if urlsplit(mcp_url).path != "/mcp":
+            logger.warning("[mcp-hub-provider] hub.json mcpUrl path is not /mcp; cannot derive the provider base URL")
+            return None
+        return mcp_url[: -len("/mcp")]
+    raw_bind = data.get("bindAddr")
+    if isinstance(raw_bind, str) and raw_bind and "/" not in raw_bind:
+        try:
+            return validate_loopback_http_url(f"http://{raw_bind}")
+        except ValueError:
+            logger.warning("[mcp-hub-provider] ignoring non-loopback or invalid bindAddr in hub.json")
+            return None
+    return None
+
+
 def discover_hub(state_dir: Path | None = None) -> HubDiscovery | None:
     """Read and validate ``hub.json`` and ``admin.token`` from *state_dir*.
 
@@ -477,13 +731,8 @@ def discover_hub(state_dir: Path | None = None) -> HubDiscovery | None:
     if not isinstance(data, dict) or data.get("ready") is not True:
         return None
 
-    raw_base = data.get("adminBaseUrl")
-    if not isinstance(raw_base, str):
-        return None
-    try:
-        admin_base_url = validate_loopback_http_url(raw_base)
-    except ValueError:
-        logger.warning("[mcp-hub-provider] ignoring non-loopback or invalid adminBaseUrl in hub.json")
+    admin_base_url = _hub_admin_base_url(data)
+    if admin_base_url is None:
         return None
 
     raw_token = _read_regular_file_no_symlink(
@@ -1941,8 +2190,8 @@ async def start_mcp_hub_providers(
     if not identity.eligible:
         logger.info("[mcp-hub-provider] skipping publication: %s", identity.reason)
         return None
-    if not identity.is_default_home and identity.home_tag is None:
-        # Defensive: an alternate data home never publishes bare provider ids.
+    if not identity.publishes_bare_ids and identity.home_tag is None:
+        # Defensive: an undesignated alternate data home never publishes bare provider ids.
         logger.warning("[mcp-hub-provider] skipping publication: alternate data home has no pairing tag")
         return None
     if _ACTIVE_HOST is not None:
@@ -1951,13 +2200,17 @@ async def start_mcp_hub_providers(
         registry=registry,
         app_handle=app_handle,
         state_dir=state_dir,
-        home_tag=None if identity.is_default_home else identity.home_tag,
+        home_tag=None if identity.publishes_bare_ids else identity.home_tag,
         publisher_locks=use_publisher_lock,
     )
     host.start()
     logger.info(
         "[mcp-hub-provider] publishing from %s (%s)",
-        "default data home" if identity.is_default_home else f"paired data home tag {identity.home_tag}",
+        "default data home"
+        if identity.is_default_home
+        else "designated primary data home"
+        if identity.is_primary_home
+        else f"paired data home tag {identity.home_tag}",
         identity.reason,
     )
     _ACTIVE_HOST = host
@@ -1971,3 +2224,32 @@ async def stop_mcp_hub_providers() -> None:
     _ACTIVE_HOST = None
     if host is not None:
         await host.stop()
+
+
+def _main(argv: list[str] | None = None) -> int:
+    """``python -m lens.plugin.mcp_hub_provider designate-primary|clear-primary|show-primary``."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m lens.plugin.mcp_hub_provider")
+    parser.add_argument("command", choices=("designate-primary", "clear-primary", "show-primary"))
+    parser.add_argument("--data-home", type=Path, default=None, help="Lens data home (default: active)")
+    parser.add_argument("--hub-state-dir", type=Path, default=None, help="Hub state dir (default: resolved)")
+    args = parser.parse_args(argv)
+    if args.command == "designate-primary":
+        ok, msg = designate_primary_lens(args.data_home, args.hub_state_dir)
+    elif args.command == "clear-primary":
+        ok, msg = clear_primary_designation(args.hub_state_dir)
+    else:
+        record, issue = read_primary_designation(args.hub_state_dir)
+        ok = issue is None
+        msg = issue or (
+            f"primary Lens for hub {record.hub_state_dir}: {record.data_home}"
+            if record is not None
+            else f"no primary Lens designated for hub {resolve_hub_state_dir(args.hub_state_dir).resolve()}"
+        )
+    print(msg)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entry
+    raise SystemExit(_main())

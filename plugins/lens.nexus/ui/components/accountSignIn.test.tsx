@@ -69,8 +69,8 @@ function fakeBackend(opts: { accounts?: AccountView[]; identityProxy?: Record<st
           harness === "opencode"
             ? { ...base, mode: "terminal" as const, argv: ["nexus", "accounts", "signin", "acc_new"], commandDisplay: "nexus accounts signin acc_new" }
             : harness === "codex" && args.preferDeviceCode
-              ? { ...base, mode: "device_code" as const, url: `https://auth.example.com/codex/device?state=${SECRET_STATE}`, userCode: "WXYZ-1234" }
-              : { ...base, mode: "browser" as const, url: `https://login.example.com/oauth/authorize?state=${SECRET_STATE}&code_challenge=${SECRET_STATE}` };
+              ? { ...base, mode: "device_code" as const, url: `https://auth.openai.com/codex/device?state=${SECRET_STATE}`, userCode: "WXYZ-1234" }
+              : { ...base, mode: "browser" as const, url: `https://${harness === "codex" ? "auth.openai.com" : harness === "antigravity" ? "accounts.google.com" : "claude.com"}/oauth/authorize?state=${SECRET_STATE}&code_challenge=${SECRET_STATE}` };
         status = { ...flow, state: "pending" };
         return flow;
       }
@@ -115,14 +115,21 @@ function fakeBackend(opts: { accounts?: AccountView[]; identityProxy?: Record<st
 }
 
 function host(fake: Fake): SignInHost & { openUrl: ReturnType<typeof vi.fn>; openTerminal: ReturnType<typeof vi.fn> } {
-  return { backend: fake.backend, openUrl: vi.fn(), openTerminal: vi.fn(() => true) } as never;
+  return { backend: fake.backend, source: () => "nexus", openUrl: vi.fn(), openTerminal: vi.fn(() => true) } as never;
 }
 
+const link = (site: string) => `https://${site}/oauth/authorize?state=${SECRET_STATE}&code_challenge=${SECRET_STATE}`;
+/** The person's browser. No test opens a real one. */
+const openExternal = vi.fn<(url: string) => Promise<{ ok: boolean }>>();
+const focusWindow = vi.fn(async () => true);
 const consoleSpies: ReturnType<typeof vi.spyOn>[] = [];
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   for (const level of ["log", "info", "warn", "error", "debug"] as const)
     consoleSpies.push(vi.spyOn(console, level).mockImplementation(() => {}));
+  openExternal.mockReset().mockResolvedValue({ ok: true });
+  focusWindow.mockClear();
+  vi.stubGlobal("lensElectron", { openExternal, focusWindow });
   Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } });
 });
 afterEach(() => {
@@ -134,6 +141,7 @@ afterEach(() => {
     spy.mockRestore();
   }
   cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   document.documentElement.removeAttribute("data-lens-mobile");
 });
@@ -167,49 +175,144 @@ describe("Add account", () => {
     expect(within(dialog).queryByText(/hermes/i)).toBeNull();
   });
 
-  it("browser: opens the vendor page, waits, polls every 2s and stops once signed in", async () => {
+  it("opens the page only when asked, copies its link, waits, and goes by itself once signed in", async () => {
     const fake = fakeBackend();
-    const { dialog, h } = await openAddAccount(fake);
+    const { dialog } = await openAddAccount(fake);
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Name (optional)" }), { target: { value: "Second" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    expect(await within(dialog).findByText("Finish signing in in your browser…")).toBeTruthy();
+    const browser = await within(dialog).findByRole("button", { name: "Open in browser" });
     expect(fake.calls("accounts_login_start")).toEqual([{ harness: "claude", label: "Second" }]);
-    expect(h.openUrl).toHaveBeenCalledWith(expect.stringContaining("https://login.example.com/oauth/authorize"));
-    expect(dialog.getAttribute("data-mode")).toBe("browser");
+    expect(openExternal).not.toHaveBeenCalled();
+    expectNoSecretsRendered();
+    fireEvent.click(browser);
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(link("claude.com"));
+    expect(await within(dialog).findByText("Finish signing in in your browser.")).toBeTruthy();
+    fireEvent.click(browser);
+    expect(openExternal).toHaveBeenCalledTimes(2);
+    // The address the sign-in began with, also after Nexus was asked again.
+    await tick();
     fireEvent.click(within(dialog).getByRole("button", { name: "Copy link" }));
+    expect(await within(dialog).findByRole("button", { name: "Copied" })).toBeTruthy();
+    expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(link("claude.com"));
+    expect(within(dialog).getByText("Paste the link into the browser or profile you want.")).toBeTruthy();
+    expect(openExternal).toHaveBeenCalledTimes(2);
+    expect(fake.calls("accounts_login_cancel")).toEqual([]);
     expectNoSecretsRendered();
 
-    await tick();
     expect(fake.calls("accounts_login_status")).toEqual([{ loginId: "login_1" }]);
+    expect(focusWindow).not.toHaveBeenCalled();
     const listsBefore = fake.calls("accounts_list").length;
     fake.finish("succeeded");
     await tick();
-    expect(await within(dialog).findByText("Signed in as second@example.com")).toBeTruthy();
+    expect(await screen.findByText("Signed in as second@example.com")).toBeTruthy();
+    expect(focusWindow).toHaveBeenCalledTimes(1);
     const polls = fake.calls("accounts_login_status").length;
     await tick(10_000);
+    expect(screen.queryByTestId("nexus-signin-dialog")).toBeNull();
     expect(fake.calls("accounts_login_status").length).toBe(polls);
     // The account lists refresh through the normal read path.
     await waitFor(() => expect(fake.calls("accounts_list").length).toBeGreaterThan(listsBefore));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(await screen.findByText("Second Claude")).toBeTruthy();
+    expect(fake.calls("accounts_login_cancel")).toEqual([]);
+    expect(openExternal).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["claude", "codex", "antigravity"])("does the same for every program: %s", async (harness) => {
+    const fake = fakeBackend();
+    const { dialog } = await openAddAccount(fake);
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Harness" }), { target: { value: harness } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    const browser = await within(dialog).findByRole("button", { name: "Open in browser" });
+    expect(within(dialog).getByRole("button", { name: "Copy link" })).toBeTruthy();
+    expect(openExternal).not.toHaveBeenCalled();
+    fireEvent.click(browser);
+    expect(openExternal).toHaveBeenCalledOnce();
+    expect(document.querySelector("webview, iframe")).toBeNull();
+  });
+
+  it("says so when no browser came, and keeps the link to copy", async () => {
+    openExternal.mockRejectedValue(new Error("no browser"));
+    const fake = fakeBackend();
+    const { dialog } = await openAddAccount(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Open in browser" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("Lens could not open your browser. Copy the link and paste it into a browser yourself.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy link" }));
+    await within(dialog).findByRole("button", { name: "Copied" });
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(link("claude.com"));
+    openExternal.mockResolvedValue({ ok: true });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open in browser" }));
+    expect(await within(dialog).findByText("Finish signing in in your browser.")).toBeTruthy();
     expect(fake.calls("accounts_login_cancel")).toEqual([]);
   });
 
-  it("device code: shows the code large with Copy and Open sign-in page", async () => {
+  it("device code: shows it to copy, beside the ways to the page", async () => {
     const fake = fakeBackend();
-    const { dialog, h } = await openAddAccount(fake);
+    const { dialog } = await openAddAccount(fake);
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Harness" }), { target: { value: "codex" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /one-time code/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    expect(await within(dialog).findByText("WXYZ-1234")).toBeTruthy();
+    expect(await screen.findByText("WXYZ-1234")).toBeTruthy();
     expect(fake.calls("accounts_login_start")).toEqual([{ harness: "codex", preferDeviceCode: true }]);
-    expect(h.openUrl).not.toHaveBeenCalled();
-    expect(within(dialog).getByText("auth.example.com/codex/device")).toBeTruthy();
+    expect(openExternal).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "Copy code" }));
+    await within(dialog).findByRole("button", { name: "Copied" });
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("WXYZ-1234");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Open sign-in page" }));
-    expect(h.openUrl).toHaveBeenCalledTimes(1);
     expectNoSecretsRendered();
+  });
+
+  it("says what failed when a sign-in does not start, and offers Try again", async () => {
+    const fake = fakeBackend();
+    const { dialog } = await openAddAccount(fake);
+    const inside = within(dialog);
+    const normal = fake.invoke.getMockImplementation() as (cmd: string, args: Record<string, unknown>) => unknown;
+    let answer: () => unknown = () => { throw new Error("Nexus is not running"); };
+    fake.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) =>
+      cmd === "accounts_login_start" ? answer() : normal(cmd, args));
+    const failsWith = async (press: string, words: string) => {
+      fireEvent.click(inside.getByRole("button", { name: press }));
+      await waitFor(() => expect(inside.getByRole("alert").textContent).toBe("The sign-in did not start." + words));
+      expect(screen.queryByTestId("browser-sign-in")).toBeNull();
+    };
+    await failsWith("Sign in", "Nexus is not running");
+    const started = { ok: true, loginId: "login_1", accountId: "acc_new", harness: "claude", mode: "browser" };
+    answer = () => ({ ...started, url: "http://elsewhere.invalid/?state=" + SECRET_STATE });
+    await failsWith("Try again", "Claude gave no sign-in page that Lens can open.");
+    answer = () => ({ ...started, harness: "codex", url: link("claude.com") });
+    await failsWith("Try again", "Nexus answered for another account or program, so Lens stopped. Nothing was changed.");
+    expectNoSecretsRendered();
+    answer = () => ({ ...started, url: link("claude.com") });
+    fireEvent.click(inside.getByRole("button", { name: "Try again" }));
+    await screen.findByTestId("browser-sign-in");
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it("says when the link could not be copied", async () => {
+    const fake = fakeBackend();
+    const { dialog } = await openAddAccount(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    const copy = await within(dialog).findByRole("button", { name: "Copy link" });
+    for (const clipboard of [{ writeText: async () => { throw new Error(link("claude.com")); } }, undefined]) {
+      Object.assign(navigator, { clipboard });
+      fireEvent.click(copy);
+      expect((await within(dialog).findByRole("alert")).textContent).toBe("Lens could not copy the link. Try again.");
+    }
+    expectNoSecretsRendered();
+  });
+
+  it("rejects the status of another login", async () => {
+    const fake = fakeBackend();
+    const onSignedIn = vi.fn();
+    render(<AccountSignInDialog host={host(fake)} target={{harness:"agy"}} automatic={{kind:"agy", current:() => true}}
+      onSignedIn={onSignedIn} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open in browser" }));
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(link("accounts.google.com"));
+    fake.finish("succeeded", {loginId:"other"});
+    await tick();
+    expect(onSignedIn).not.toHaveBeenCalled();
+    expect(focusWindow).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("browser-sign-in")).toBeNull();
+    expect(fake.calls("accounts_login_cancel")).toEqual([{loginId:"login_1"}]);
   });
 
   it("terminal: opens a terminal tab running argv and shows the command", async () => {
@@ -222,12 +325,28 @@ describe("Add account", () => {
     expect(within(dialog).getByText("nexus accounts signin acc_new")).toBeTruthy();
   });
 
+  it("terminal: shows the command to copy, and opens no tab, where Lens cannot start a shell", async () => {
+    vi.stubGlobal("lensElectron", { openExternal, focusWindow, localShells: false });
+    const fake = fakeBackend();
+    const open = vi.fn();
+    const ui = { ctx: { backend: fake.backend, terminal: { open } }, store: { getSnapshot: () => ({ status: { gatewayUrl: "http://nexus.invalid", sourceGeneration: "run" }, members: [] }) } };
+    const { dialog } = await openAddAccount(fake, signInHostFromUi(ui as unknown as NexusUi) as never);
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Harness" }), { target: { value: "opencode" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(await within(dialog).findByText("Run this in a terminal on this machine, then finish there.")).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("nexus accounts signin acc_new");
+    expect(fake.calls("accounts_login_cancel")).toEqual([]);
+  });
+
   it("Cancel calls accounts_login_cancel and polling stops", async () => {
     const fake = fakeBackend();
     const { dialog } = await openAddAccount(fake);
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await screen.findByTestId("browser-sign-in");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("browser-sign-in")).toBeNull();
     expect(fake.calls("accounts_login_cancel")).toEqual([{ loginId: "login_1" }]);
     await waitFor(() => expect(screen.queryByTestId("nexus-signin-dialog")).toBeNull());
     await tick(10_000);
@@ -240,7 +359,7 @@ describe("Add account", () => {
     const dialog = await screen.findByTestId("nexus-signin-dialog");
     await within(dialog).findByRole("combobox", { name: "Harness" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
+    await screen.findByTestId("browser-sign-in");
     view.unmount();
     expect(fake.calls("accounts_login_cancel")).toEqual([{ loginId: "login_1" }]);
     const polls = fake.calls("accounts_login_status").length;
@@ -248,14 +367,164 @@ describe("Add account", () => {
     expect(fake.calls("accounts_login_status")).toHaveLength(polls);
   });
 
-  it("closing the dialog stops polling and cancels the pending login", async () => {
+  it("closes on Escape, but never ends a sign-in under way", async () => {
+    const fake = fakeBackend();
+    const onClose = vi.fn();
+    render(<AccountSignInDialog host={host(fake)} target={{}} onClose={onClose} />);
+    const dialog = await screen.findByTestId("nexus-signin-dialog");
+    await within(dialog).findByRole("combobox", { name: "Harness" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    await screen.findByTestId("browser-sign-in");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(fake.calls("accounts_login_cancel")).toEqual([]);
+  });
+
+  it("keeps a sign-in that is still starting through Escape and a click outside, and lets Cancel end it", async () => {
+    const fake = fakeBackend();
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    const real = fake.invoke.getMockImplementation() as (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
+    fake.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === "accounts_login_start") await held;
+      return real(cmd, args);
+    });
+    const onClose = vi.fn();
+    const view = render(<AccountSignInDialog host={host(fake)} target={{}} onClose={onClose} />);
+    const dialog = await screen.findByTestId("nexus-signin-dialog");
+    await within(dialog).findByRole("combobox", { name: "Harness" });
+    const overlay = document.querySelector(".lens-dialog-frame-overlay")!;
+    fireEvent.mouseDown(overlay);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    await within(dialog).findByRole("button", { name: "Starting…" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.mouseDown(overlay);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(2);
+    view.unmount();
+    answer();
+    await waitFor(() => expect(fake.calls("accounts_login_cancel")).toEqual([{ loginId: "login_1" }]));
+  });
+
+  it("leaves a sign-in alone once Lens is connected to another Nexus", async () => {
+    const asked = (fake: Fake) => fake.invoke.mock.calls.map(([cmd]) => cmd).filter((cmd) => /login_(status|cancel)/.test(cmd));
+    const open = async () => {
+      const fake = fakeBackend();
+      const moving = { ...host(fake), now: "nexus" as string | null, source() { return this.now; } };
+      const onSignedIn = vi.fn();
+      const view = render(<AccountSignInDialog host={moving} target={{}} onSignedIn={onSignedIn} onClose={() => {}} />);
+      const dialog = await screen.findByTestId("nexus-signin-dialog");
+      await within(dialog).findByRole("combobox", { name: "Harness" });
+      const signIn = () => fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+      return { fake, moving, onSignedIn, view, signIn };
+    };
+    const stopped = () => screen.findByText(/connected to another Nexus now, or Nexus restarted/);
+
+    // While the page opens.
+    let run = await open();
+    let opened!: () => void;
+    openExternal.mockImplementationOnce(() => new Promise((resolve) => { opened = () => resolve({ ok: true }); }));
+    run.signIn();
+    fireEvent.click(await screen.findByRole("button", { name: "Open in browser" }));
+    run.moving.now = "other";
+    await act(async () => opened());
+    await stopped();
+    await tick(10_000);
+    run.view.unmount();
+    expect(asked(run.fake)).toEqual([]);
+
+    // Before Nexus answers the start, and with the dialog already gone.
+    run = await open();
+    openExternal.mockClear();
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    const real = run.fake.invoke.getMockImplementation() as (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
+    run.fake.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === "accounts_login_start") await held;
+      return real(cmd, args);
+    });
+    run.signIn();
+    run.view.unmount();
+    run.moving.now = "other";
+    await act(async () => answer());
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(asked(run.fake)).toEqual([]);
+
+    // Between polls. A gap in the connection is not another Nexus.
+    run = await open();
+    run.signIn();
+    await screen.findByTestId("browser-sign-in");
+    run.moving.now = null;
+    await tick();
+    expect(asked(run.fake)).toEqual([]);
+    run.moving.now = "nexus";
+    await tick();
+    expect(asked(run.fake)).toEqual(["accounts_login_status"]);
+    run.fake.finish("succeeded");
+    run.moving.now = "other";
+    await tick();
+    await stopped();
+    run.view.unmount();
+    expect(asked(run.fake)).toEqual(["accounts_login_status"]);
+    expect(run.onSignedIn).not.toHaveBeenCalled();
+
+    // Before Cancel.
+    run = await open();
+    run.signIn();
+    await screen.findByTestId("browser-sign-in");
+    run.moving.now = "other";
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    run.view.unmount();
+    await tick();
+    expect(asked(run.fake)).toEqual([]);
+  });
+
+  it("asks nothing until it is known which Nexus Lens is connected to", async () => {
+    const fake = fakeBackend();
+    const moving = { ...host(fake), now: null as string | null, source() { return this.now; } };
+    const dialog = () => <AccountSignInDialog host={moving} target={{ harness: "claude", agentId: "a_tri" }} onClose={() => {}} />;
+    const { rerender } = render(dialog());
+    await tick(10_000);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(fake.invoke).not.toHaveBeenCalled();
+    moving.now = "nexus";
+    rerender(dialog());
+    await screen.findByText("Work Claude");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByTestId("browser-sign-in");
+    expect(fake.calls("accounts_login_start")).toEqual([{ harness: "claude", accountId: "acc_work" }]);
+    // From then on it belongs to that one.
+    moving.now = "other";
+    await tick();
+    expect(await screen.findByText(/connected to another Nexus now, or Nexus restarted/)).toBeTruthy();
+    expect(fake.calls("accounts_login_status")).toEqual([]);
+  });
+
+  it("names the Nexus that Lens is connected to and its run", () => {
+    const store = { status: null as unknown, replacingPublishedAuthority: false, getSnapshot() { return { status: this.status }; } };
+    const { source } = signInHostFromUi({ ctx: { backend: {} }, store } as unknown as NexusUi)!;
+    expect(source()).toBeNull();
+    const seen = [["http://a", "1"], ["http://a", "2"], ["http://b", "2"]].map(([gatewayUrl, sourceGeneration]) => {
+      store.status = { gatewayUrl, sourceGeneration };
+      return source();
+    });
+    expect(new Set([...seen, null]).size).toBe(4);
+    store.replacingPublishedAuthority = true;
+    expect(source()).toBeNull();
+  });
+
+  it("Cancel after a poll stops polling and cancels the pending login", async () => {
     const fake = fakeBackend();
     const { dialog } = await openAddAccount(fake);
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
+    await screen.findByTestId("browser-sign-in");
     await tick();
     expect(fake.calls("accounts_login_status").length).toBe(1);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(fake.calls("accounts_login_cancel")).toEqual([{ loginId: "login_1" }]);
     await tick(10_000);
     expect(fake.calls("accounts_login_status").length).toBe(1);
@@ -270,13 +539,17 @@ describe("Add account", () => {
       const fake = fakeBackend();
       const { dialog } = await openAddAccount(fake);
       fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-      await within(dialog).findByText("Finish signing in in your browser…");
+      await screen.findByTestId("browser-sign-in");
       fake.finish(state, { error: `token rejected: Bearer ${SECRET_TOKEN} ${SECRET_STATE}` });
       await tick();
-      expect(await within(dialog).findByText(message)).toBeTruthy();
+      // Lens comes back for one that ended, not for one that was left to run out.
+      expect(focusWindow).toHaveBeenCalledTimes(state === "failed" ? 1 : 0);
+      focusWindow.mockClear();
+      const result = within(await screen.findByTestId("nexus-signin-dialog"));
+      expect(await result.findByText(message)).toBeTruthy();
       expectNoSecretsRendered();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
-      expect(within(dialog).getByRole("button", { name: "Sign in" })).toBeTruthy();
+      fireEvent.click(result.getByRole("button", { name: "Try again" }));
+      expect(result.getByRole("button", { name: "Sign in" })).toBeTruthy();
       cleanup();
     }
   });
@@ -301,7 +574,7 @@ describe("Sign in again", () => {
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Sign in" }).hasAttribute("disabled")).toBe(false));
     expect(within(dialog).queryByRole("combobox", { name: "Harness" })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
+    await screen.findByTestId("browser-sign-in");
     expect(fake.calls("accounts_login_start")).toEqual([{ harness: "claude", accountId: "acc_work" }]);
   });
 
@@ -311,7 +584,7 @@ describe("Sign in again", () => {
     const dialog = await screen.findByTestId("nexus-signin-dialog");
     expect(await within(dialog).findByText("Work Claude")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
+    await screen.findByTestId("browser-sign-in");
     expect(fake.calls("accounts_login_start")).toEqual([{ harness: "claude", accountId: "acc_work" }]);
   });
 });
@@ -338,7 +611,7 @@ describe("Sign in again from an agent card", () => {
     expect(await within(dialog).findByText("Work Claude")).toBeTruthy();
     await waitFor(() => expect((within(dialog).getByRole("button", { name: "Sign in" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
+    await screen.findByTestId("browser-sign-in");
     expect(fake.calls("accounts_login_start")).toEqual([{ harness: "claude", accountId: "acc_work" }]);
   });
 });
@@ -354,9 +627,11 @@ function AgentAccount({ ui }: { ui: NexusUi }) {
   );
 }
 
+const status = { gatewayUrl: "http://nexus.invalid", sourceGeneration: "run" };
 function fakeUi(fake: Fake) {
   return {
     ctx: { backend: fake.backend, nav: { openSurface: vi.fn() }, fail: vi.fn(), terminal: { open: vi.fn(), registerProvider: vi.fn() } },
+    store: { getSnapshot: () => ({ status, members: [] }) },
   } as unknown as NexusUi;
 }
 
@@ -368,6 +643,25 @@ describe("Agent Account dropdown", () => {
     expect((add as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Sign-in is unavailable here/)).toBeTruthy();
     expect((await screen.findByRole("button", { name: /Work Claude/ })).textContent).toContain("tracker");
+  });
+
+  it("opens the requested account and waits for consent before starting sign-in", async () => {
+    const fake = fakeBackend();
+    render(<NexusManagerView backend={fake.backend} signIn={host(fake)}
+      reSignInRequest={{ key: "request", accountId: "acc_work", harness: "claude" }} />);
+    const dialog = await screen.findByTestId("nexus-signin-dialog");
+    expect(dialog.textContent).toContain("Work Claude");
+    expect(fake.calls("accounts_login_start")).toEqual([]);
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(fake.calls("accounts_login_start")).toEqual([{ harness: "claude", accountId: "acc_work" }]));
+  });
+
+  it("does not substitute another harness or add an account on a stale request", async () => {
+    const fake = fakeBackend();
+    render(<NexusManagerView backend={fake.backend} signIn={host(fake)}
+      reSignInRequest={{ key: "request", accountId: "acc_work", harness: "agy" }} />);
+    expect(await screen.findByText("Unable to open sign-in for this account.")).toBeTruthy();
+    expect(screen.queryByTestId("nexus-signin-dialog")).toBeNull();
   });
 
   it("opens each palette request once, including a second request on the same surface", async () => {
@@ -394,7 +688,7 @@ describe("Agent Account dropdown", () => {
       }
       return real(cmd, args);
     });
-    const ui = Object.assign(fakeUi(fake), { store: { getSnapshot: () => ({ members: [
+    const ui = Object.assign(fakeUi(fake), { store: { getSnapshot: () => ({ status, members: [
       { agentId: "a_tri", name: "tracker", agent: "claude" },
       { agentId: "a_drafter", name: "Drafter", agent: "claude" },
       { agentId: "a_remote", name: "Remote", agent: "claude", remote: true },
@@ -405,18 +699,19 @@ describe("Agent Account dropdown", () => {
     const dialog = await screen.findByTestId("nexus-signin-dialog");
     await within(dialog).findByRole("combobox", { name: "Harness" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
+    await screen.findByTestId("browser-sign-in");
     expect(fake.calls("accounts_login_start")).toEqual([{ harness: "claude" }]);
     fake.finish("succeeded");
     await tick();
-    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
-    expect((within(dialog).getByLabelText("tracker") as HTMLInputElement).checked).toBe(true);
-    expect((within(dialog).getByLabelText("Drafter") as HTMLInputElement).checked).toBe(false);
-    fireEvent.click(within(dialog).getByLabelText("Drafter"));
+    const result = within(await screen.findByTestId("nexus-signin-dialog"));
+    expect(result.getAllByRole("checkbox")).toHaveLength(2);
+    expect((result.getByLabelText("tracker") as HTMLInputElement).checked).toBe(true);
+    expect((result.getByLabelText("Drafter") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(result.getByLabelText("Drafter"));
     expect(fake.calls("identity_attach_account")).toEqual([]);
-    fireEvent.click(within(dialog).getByText("Use account"));
-    await within(dialog).findByText(/Couldn't switch Drafter/);
-    fireEvent.click(within(dialog).getByText("Use account"));
+    fireEvent.click(result.getByText("Use account"));
+    await result.findByText(/Couldn't switch Drafter/);
+    fireEvent.click(result.getByText("Use account"));
     await waitFor(() => expect(screen.queryByTestId("nexus-signin-dialog")).toBeNull());
     expect(fake.calls("identity_attach_account")).toEqual(["a_drafter", "a_tri", "a_drafter"].map(agentId =>
       ({ agentId, accountId: "acc_new", replace: true })));
@@ -433,11 +728,11 @@ describe("Agent Account dropdown", () => {
     const harness = (await within(dialog).findByRole("combobox", { name: "Harness" })) as HTMLSelectElement;
     expect([...harness.options].map((o) => o.textContent)).toEqual(["Claude"]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
+    await screen.findByTestId("browser-sign-in");
     expect(fake.calls("identity_attach_account")).toEqual([]);
     fake.finish("succeeded");
     await tick();
-    await within(dialog).findByText("Signed in as second@example.com");
+    await screen.findByText("Signed in as second@example.com");
     await waitFor(() =>
       expect([...select.options].map((o) => o.textContent)).toEqual([
         "Work Claude · Current",
@@ -504,7 +799,7 @@ describe("Account proxy", () => {
     const { dialog } = await openAddAccount(fake);
     fireEvent.change(within(dialog).getByRole("textbox", { name: /Proxy \(optional\)/ }), { target: { value: "http://p.example:8080" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    await within(dialog).findByText("Finish signing in in your browser…");
+    await screen.findByTestId("browser-sign-in");
     expect(fake.calls("accounts_login_start")).toEqual([{ harness: "claude", proxyUrl: "http://p.example:8080" }]);
   });
 });

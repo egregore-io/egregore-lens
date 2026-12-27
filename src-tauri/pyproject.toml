@@ -12,25 +12,17 @@ dependencies = [
     "aiohttp >= 3.11.0, < 4",
     "uvloop >= 0.21.0, < 0.23; sys_platform != 'win32'",
     "python-dotenv >= 1.0",
-    "egregore",
     "pactree",
-    "ag-ui-protocol >= 0.1.19",  # AG-UI seam: RunTranslator event types (egregore.interfaces.agui)
     "markdown-it-py == 4.*",
     "mcp >= 1.0",
-    # Provider extensions. Declared so `uv sync` keeps them installed
-    # across run.sh invocations — without these entries, uv strips
-    # any editable install we did manually and the OAuth bridges
-    # silently disappear from the dropdown on next launch.
-    "egregore-claude-code",
-    "egregore-codex",
-    "egregore-gemini-cli",
 ]
 
 [project.entry-points.pytauri]
 ext_mod = "lens.ext_mod"
 
 [project.scripts]
-lens = "lens.cli:main"
+lens-cmd = "lens.cli:main"
+lens-cli = "lens.cli:main"
 lens-mcp = "lens.mcp.server:main"
 lens-ask-mcp = "lens.mcp.ask_server:main"
 
@@ -45,8 +37,4 @@ find = { where = ["src-python"] }
 "lens.domains.projects" = ["templates/*.md"]
 
 [tool.uv.sources]
-egregore = { path = "../../egregore-v2", editable = true }
 pactree = { path = "../../pactree-py", editable = true }
-egregore-claude-code = { path = "../../egregore-v2/egregore/providers/claude-code", editable = true }
-egregore-codex = { path = "../../egregore-v2/egregore/providers/codex", editable = true }
-egregore-gemini-cli = { path = "../../egregore-v2/egregore/providers/gemini-cli", editable = true }

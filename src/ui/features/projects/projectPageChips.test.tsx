@@ -21,7 +21,7 @@ import { TicketPage } from "@/ui/extensions/action-board/TicketPage";
 import { ActionBoardUpdates } from "@/ui/extensions/action-board/ActionBoardUpdates";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 
-const PROJECT_ID = "a1e99d5f62ff425297dff6ae99a220c3";
+const PROJECT_ID = "00000000000000000000000000000002";
 const REPORT_URI = `lens://project/${PROJECT_ID}/reports/nexus-daemon-idle-cpu-and-disk-read-burn`;
 const DOC_URI = `lens://project/${PROJECT_ID}/docs/delivery-spec`;
 
@@ -38,8 +38,8 @@ function chipDisplayedLabel(anchor: HTMLElement): string {
 function makeActionItem(patch: Partial<ActionItem> = {}): ActionItem {
   return {
     ...EMPTY_DRAFT,
-    id: "board-t1473",
-    ref: "T-1473",
+    id: "board-page-chip",
+    ref: "T-73",
     title: "Unified chips",
     description: "",
     status: "in_progress",
@@ -183,7 +183,7 @@ describe("unified Nerve Center project-page reference chips", () => {
     const view = render(
       <DecisionAnswerCard
         decision={decision}
-        baseId="t1473-dec"
+        baseId="page-chip-dec"
         embedded
         answer={vi.fn(async () => ({ ok: true as const }))}
         sender={null}

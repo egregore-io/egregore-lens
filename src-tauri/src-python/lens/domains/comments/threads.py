@@ -58,6 +58,7 @@ from lens.domains.projects.action_board_rules import (
     single_line_text,
 )
 from lens.domains.comments.availability import require_available
+from lens.stores.comments_moved import AfterMove, refuse_moved
 from lens.domains.comments.file_threads import insert_anchor, project_for_path, with_file_anchors
 from lens.domains.comments.metadata import canonical_json, parse_stored as parse_stored_metadata
 from lens.domains.comments.metadata import validate_metadata_payload as validate_metadata
@@ -87,6 +88,8 @@ from lens.schemas import (
     CommentThreadOpenArgs,
     CommentThreadPage,
     CommentThreadRecipient,
+    CommentThreadResolveArgs,
+    CommentThreadResolveResult,
     CommentThreadsListArgs,
     CommentThreadsListResult,
     CommentThreadStateArgs,
@@ -246,9 +249,14 @@ def thread_ref(ref_number: Any) -> str:
 
 
 @contextmanager
-def _comment_write() -> Iterator[Any]:
-    """A write transaction on an available comment store (selective degradation)."""
+def _comment_write(*, after_move: AfterMove) -> Iterator[Any]:
+    """A write transaction on an available comment store (selective degradation).
+
+    ``after_move`` has no default: each writer says what it is once the
+    discussions are in Nexus."""
     with _write_transaction() as conn:
+        if after_move == "refused":
+            refuse_moved(conn)
         require_available(conn)
         yield conn
 
@@ -575,7 +583,7 @@ def _recipient_identity(value: CommentRecipientIdentity) -> tuple[str, str, str,
 def _export_review_thread(thread: CommentThread) -> None:
     if thread.subject_kind == "file_mark":
         from lens.stores.file_reviews import export_sidecar
-        with _comment_write() as conn:
+        with _comment_write(after_move="unaffected") as conn:
             export_sidecar(conn, thread.subject_key)
 
 
@@ -975,11 +983,20 @@ async def comment_threads_list_impl(
     app_handle: "AppHandle",
 ) -> CommentThreadsListResult:
     """Threads for a subject and/or project, newest first, each with its newest comments."""
-    if body.subject is None and body.project_id is None:
-        raise RuntimeError("list comment threads by subject, project_id or both")
+    if body.subject is None and body.project_id is None and body.thread_id is None:
+        raise RuntimeError("list comment threads by subject, project_id or thread_id")
     where: list[str] = []
     params: list[Any] = []
     subject_kind_key: tuple[str, str] | None = None
+    if body.thread_id is not None:
+        tid = entity_id(body.thread_id, "thread_id")
+        ref_match = re.fullmatch(r"TH-([1-9][0-9]*)", tid)
+        if ref_match:
+            where.append("t.ref_number = ?")
+            params.append(int(ref_match.group(1)))
+        else:
+            where.append("t.id = ?")
+            params.append(tid)
     if body.subject is not None:
         kind, key = subject_filter(body.subject)
         subject_kind_key = (kind, key)
@@ -1134,7 +1151,7 @@ async def comment_thread_open_impl(
         raise RuntimeError(f"a comment thread has at most {_ACTIVE_RECIPIENTS_MAX} recipients")
     expected = None if body.expect_project_id is None else _validate_project_id(body.expect_project_id)
     now = time.time()
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         project_id = subject.project_id
         label = "this comment subject"
         if subject.task_id is not None:
@@ -1201,7 +1218,7 @@ async def comment_entry_append_impl(
     metadata = validate_metadata(body.metadata)
     if metadata["mentions"] and body.kind not in _DELIVERABLE_KINDS:
         raise RuntimeError("mentions are allowed only on note and ask comments")
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         thread = _require_thread(conn, thread_id)
         _require_decision(conn, thread)
         if thread.state == "closed" and body.kind != "system" and lifecycle.reopen_for_reply(conn, thread_id):
@@ -1233,7 +1250,7 @@ async def comment_entry_append_impl(
 
 async def _set_state(body: CommentThreadStateArgs, app_handle: "AppHandle", *, state: str, change: str) -> CommentThread:
     thread_id = entity_id(body.thread_id, "thread id")
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         thread = _require_thread(conn, thread_id)
         if thread.state == state:
             return thread
@@ -1315,7 +1332,7 @@ async def comment_recipient_add_impl(
     """
     thread_id = entity_id(body.thread_id, "thread id")
     identity = _recipient_identity(body.recipient)
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         thread = _require_thread(conn, thread_id)
         # The membership the registration was decided on, before any write.
         require_membership(conn, thread_id, body.expected_membership)
@@ -1347,7 +1364,7 @@ async def comment_recipient_remove_impl(
     """Tombstone a recipient: history is kept, it gains no new comments."""
     thread_id = entity_id(body.thread_id, "thread id")
     recipient_id = entity_id(body.recipient_id, "recipient id")
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         thread = _require_thread(conn, thread_id)
         row = conn.execute(
             f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients"
@@ -1438,7 +1455,7 @@ async def record_comment_receipt(
         raise RuntimeError("not_sent cannot carry a message_id")
     detail = multiline_text(body.detail, "receipt detail", max_len=_DETAIL_MAX)
     notice = None
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         snapshot = conn.execute(
             "SELECT entry_id, project_id, kind FROM comment_entry_recipients WHERE id = ?", (snapshot_id,)
         ).fetchone()
@@ -1504,6 +1521,32 @@ async def record_comment_receipt(
     return receipt
 
 
+async def comment_thread_resolve_impl(
+    body: CommentThreadResolveArgs,
+    app_handle: "AppHandle",
+) -> CommentThreadResolveResult:
+    """wire: comments.thread_resolve — resolve T-n/TH-m, D-n/TH-m, or bare TH-m."""
+    del app_handle
+    from lens.domains.comments.lens_thread import file_location, lookup_thread
+
+    def _resolve() -> CommentThreadResolveResult:
+        ref = body.ref.strip().upper()
+        with _comment_read() as conn:
+            found = lookup_thread(conn, ref)
+            if found is None:
+                raise ValueError(f"{ref} not found")
+            thread_id, subject_kind = found
+            thread = _require_thread(conn, thread_id)
+            location = (
+                file_location(conn, thread_id)
+                if subject_kind in ("file", "file_mark", "file_range")
+                else None
+            )
+            return CommentThreadResolveResult(thread=thread, location=location)
+
+    return await run_blocking(_resolve)
+
+
 # ---------------------------------------------------------------------------
 # Subject deletion (inside the subject's delete transaction)
 # ---------------------------------------------------------------------------
@@ -1546,5 +1589,12 @@ def delete_subject_threads(conn: Any, kind: str, key: str, label: str, *, delete
     conn.execute(f"DELETE FROM comment_entries WHERE thread_id IN ({threads})", (kind, key))
     conn.execute(f"DELETE FROM comment_thread_recipients WHERE thread_id IN ({threads})", (kind, key))
     conn.execute(f"DELETE FROM comment_thread_closures WHERE thread_id IN ({threads})", (kind, key))
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_discussion_closes'"
+    ).fetchone() is not None:
+        conn.execute(
+            "DELETE FROM pending_discussion_closes WHERE subject_kind = ? AND subject_key = ?",
+            (kind, key),
+        )
     conn.execute("DELETE FROM comment_threads WHERE subject_kind = ? AND subject_key = ?", (kind, key))
     return count

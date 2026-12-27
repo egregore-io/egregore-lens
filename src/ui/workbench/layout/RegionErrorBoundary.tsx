@@ -49,6 +49,7 @@ export class RegionErrorBoundary extends Component<Props, State> {
       return (
         <div
           role="alert"
+          data-lens-opening-failed=""
           className="lens-region-error"
           style={{
             display: "flex",
@@ -58,17 +59,17 @@ export class RegionErrorBoundary extends Component<Props, State> {
             height: "100%",
             overflow: "auto",
             fontSize: 12,
-            color: "var(--lens-fg-muted, #b0b0b0)",
+            color: "var(--lens-text-muted)",
           }}
         >
           <strong>This panel ran into a problem.</strong>
-          <span style={{ opacity: 0.8 }}>Click Retry to reload it.</span>
+          <span style={{ opacity: 0.8 }}>Open it again to retry.</span>
           <button
             type="button"
             onClick={() => this.setState({ error: null })}
             style={{ alignSelf: "flex-start", padding: "4px 10px", cursor: "pointer" }}
           >
-            Retry
+            Open again
           </button>
           {error.message ? (
             <details style={{ opacity: 0.7 }}>

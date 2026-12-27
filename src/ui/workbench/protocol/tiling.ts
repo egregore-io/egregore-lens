@@ -126,6 +126,9 @@ export type SurfaceInstance = {
   presentation?: "chat" | "view" | "inspector";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
+  /** Original region this tab came from before moving to a detached window, so
+   * closing the detached window brings a right-rail tab back to the right rail. */
+  homeRegion?: RegionId;
   /**
    * deliberately tabbed into its pane (a drop on a strip, a dwell,
    * an opener that named a pane). The main pane keeps such tabs across a
@@ -177,6 +180,10 @@ export type RegionLayout = {
   tree: TileNode | null;
   previousTree?: TileNode | null;
   previousActiveSurfaceId?: string | null;
+  /** Right tab selected before the Brief took focus, saved with the layout. */
+  lastTabSurfaceId?: string;
+  /** The width each other right tab had when it was last shown, saved with the layout. A brief has a width of its own. */
+  tabSizes?: Readonly<Record<string, number>>;
   activeSurfaceId: string | null;
   size: number;
   /** Left-region rail panes folded from legacy WindowStore (Step 5). */
@@ -296,6 +303,12 @@ export type SurfaceOpenInput = {
    * independent floating pane. Never stored on the surface.
    */
   ignoreFloatingMatch?: boolean;
+  /**
+   * Per-open: when the region shows something, join its tabs behind the shown
+   * one. Focus, an expanded pane and a takeover stay as they are.
+   * Never stored on the surface.
+   */
+  behind?: boolean;
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;
   /** How the user exits this surface when it exclusively claims a region or
@@ -314,6 +327,8 @@ export type SurfaceOpenInput = {
   presentation?: "chat" | "view" | "inspector";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
+  /** Original region this tab came from before moving to a detached window. */
+  homeRegion?: RegionId;
   /** Navigation-door provenance for main-region writes. Derived by the
    * NavigationProvider or by one of the closed exemption constants. */
   navProvenance?: NavProvenance;
@@ -379,6 +394,7 @@ export function surfaceOpenInputFromInstance(
       ? { presentation: surface.presentation }
       : {}),
     ...(surface.detachable !== undefined ? { detachable: surface.detachable } : {}),
+    ...(surface.homeRegion !== undefined ? { homeRegion: surface.homeRegion } : {}),
     ...(surface.paneContextBinding !== undefined
       ? { paneContextBinding: surface.paneContextBinding }
       : {}),

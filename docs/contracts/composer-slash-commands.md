@@ -80,7 +80,7 @@ display, and insertion match what the target harness actually executes:
 - **`claude`**:
   - Skills (`project` / `user` / `plugin`) and `.claude/commands/*.md`: display
     `/<name>`, insert `` `/${name} ` ``.
-  - Built-ins: `/compact` (T-395), live Gateway `commandCatalog` commands, plus
+  - Built-ins: `/compact`, live Gateway `commandCatalog` commands, plus
     Claude native PTY built-ins (`/review`, `/clear`, `/model`, `/status`,
     `/init`, `/cost`, `/context`, `/doctor`, `/mcp`) **only** on headed
     transports (`pty` / `tmux`). Non-PTY/headless lanes never advertise
@@ -90,12 +90,12 @@ display, and insertion match what the target harness actually executes:
     insert `` `$${name} ` `` (per OpenAI's Codex explicit dollar-mention syntax).
     Typing `/` in the composer opens the unified menu (including `/compact` and
     `$skill` entries), and typing `$` opens and filters `$`-prefixed skills.
-  - Built-ins: `/compact` (T-395 app-server compaction) + live Gateway
+  - Built-ins: `/compact` ( app-server compaction) + live Gateway
     `commandCatalog` commands only. Unverified TUI-only slash commands
     (`/clear`, `/diff`, `/mcp`, `/init`, `/status`, `/model`, `/review`) are not
     advertised because Nexus `CodexHarness` rejects unmapped `/` commands.
 - **`agy` (`antigravity`)**:
-  - Built-ins: `/compact` (T-395), live Gateway `commandCatalog` commands, plus
+  - Built-ins: `/compact`, live Gateway `commandCatalog` commands, plus
     headed (`pty` / `tmux`) AGY built-in slash commands (`/plan`, `/goal`,
     `/schedule`, `/browser`, `/grill-me`, `/teamwork`, `/learn`, `/boost`).
   - Skills (`project` / `user` / `plugin`): insert `` `Use the ${name} skill: ` ``
@@ -117,7 +117,7 @@ with recent items hoisted first.
 
 ## Routing Determinism & Failure Behavior
 
-- `/compact` continues through its T-395 handler (`onCompact` / `compactLane`).
+- `/compact` continues through its  handler (`onCompact` / `compactLane`).
 - Structured Gateway catalog commands with valid positional string arguments
   route as one `nexus.command` envelope.
 - Selecting a command or skill inserts `command.insertText ?? `/${command.name} ``

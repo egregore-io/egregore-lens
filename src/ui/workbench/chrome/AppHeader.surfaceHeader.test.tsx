@@ -27,6 +27,8 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
+import * as railShell from "@/stores/workbench/railShell";
+import { isNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { AppHeader } from "./AppHeader";
 import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { TiledLayout } from "@/ui/workbench/layout";
@@ -480,6 +482,119 @@ it("keeps sibling tabs in the right strip and seats the Mock-ups toolbar below i
   expect(view.getByText("Notes").closest('[data-surface-frame="rail"]')).not.toBeNull();
   fireEvent.click(tab("Files"));
   expect(layout().state.regions.right.activeSurfaceId).toBe(files);
+});
+
+it("has the tabs and the whole Mock-ups toolbar on one row while large, and passes the size on to the chosen tab", () => {
+  const { view, files, review, layout } = openReview();
+  act(() => layout().maximizeSurface(review));
+  const area = view.container.querySelector<HTMLElement>(".lens-header-side-tab-area")!;
+  expect(view.container.querySelectorAll('[data-surface-frame-row="rail"]')).toHaveLength(1);
+  // The document's name is not on the tab, so it comes along.
+  expect(area.textContent).toContain("Design review");
+  expect(view.getByText("Notes").closest(".lens-header-side-tab-area")).toBe(area);
+  expect(area.querySelector('[data-frame-size] [aria-label="Restore"]')).not.toBeNull();
+  const chosen = [...area.querySelectorAll('[role="tab"]')].find(el => el.textContent?.includes("Files"))!;
+  fireEvent.click(chosen);
+  expect(layout().state.maximized?.surfaceId).toBe(files);
+  expect(view.container.querySelectorAll('[data-surface-frame-row="rail"]')).toHaveLength(1);
+  expect(area.textContent).not.toContain("Design review");
+});
+
+it("draws no side tabs over a large centre pane, whose own row is the only one, and has the title bar bring the side pane back", () => {
+  const { view, review, layout } = openReview();
+  const strip = () => view.container.querySelector<HTMLElement>(".lens-header-side-tab-area")!.dataset.visible;
+  expect(strip()).toBe("true");
+  act(() => layout().maximizeSurface(layout().state.regions.main.activeSurfaceId!));
+  expect(strip()).toBe("false");
+  expect(view.container.querySelector(".lens-header-rail-seat")).toBeNull();
+  const large = view.container.querySelector<HTMLElement>(".lens-tile-maximized-layer")!;
+  expect(large.querySelectorAll("[data-surface-frame-row]")).toHaveLength(1);
+  // It starts at the top edge: no empty band for a strip that is not there.
+  expect(large.querySelector(".lens-header-offset")).toBeNull();
+  fireEvent.click(view.getByTitle("Show side panel"));
+  expect(layout().state.maximized).toBeNull();
+  expect(layout().state.regions.right.activeSurfaceId).toBe(review);
+  expect(strip()).toBe("true");
+});
+
+it("brings back a side pane that a narrow window had set aside behind a large centre pane, with one press", () => {
+  const narrow = vi.spyOn(railShell, "useRailShell").mockReturnValue({ mode: "expanded", narrow: true } as ReturnType<typeof railShell.useRailShell>);
+  try {
+    const { view, review, layout } = openReview();
+    const side = () => view.container.querySelector<HTMLElement>(".lens-header-side-tab-area")!.dataset.visible;
+    expect(side()).toBe("true");
+    fireEvent.click(view.getByTitle("Hide side panel"));
+    expect(isNarrowRightRailStashed()).toBe(true);
+    act(() => layout().maximizeSurface(layout().state.regions.main.activeSurfaceId!));
+    expect(side()).toBe("false");
+    fireEvent.click(view.getByTitle("Show side panel"));
+    expect(layout().state.maximized).toBeNull();
+    expect(isNarrowRightRailStashed()).toBe(false);
+    expect(layout().state.regions.right.activeSurfaceId).toBe(review);
+    expect(side()).toBe("true");
+  } finally {
+    cleanup();
+    narrow.mockRestore();
+  }
+});
+
+it("has one row over a large side pane in a narrow window, and Hide side panel ends the large size and puts it away", () => {
+  const narrow = vi.spyOn(railShell, "useRailShell").mockReturnValue({ mode: "expanded", narrow: true } as ReturnType<typeof railShell.useRailShell>);
+  try {
+    const { view, review, layout } = openReview();
+    act(() => layout().maximizeSurface(review));
+    // The pane draws its own row there, over the whole width.
+    expect(view.container.querySelector<HTMLElement>(".lens-header-side-tab-area")!.dataset.visible).toBe("false");
+    expect(view.container.querySelectorAll('[data-surface-frame-row="rail"]')).toHaveLength(1);
+    // On the top line, without room for a strip that is not there.
+    expect(view.container.querySelector(".lens-tile-maximized-layer .lens-header-offset")).toBeNull();
+    fireEvent.click(view.getByTitle("Hide side panel"));
+    expect(layout().state.maximized).toBeNull();
+    expect(isNarrowRightRailStashed()).toBe(true);
+    expect(layout().state.regions.right.mode).toBe("open");
+    fireEvent.click(view.getByTitle("Show side panel"));
+    expect(isNarrowRightRailStashed()).toBe(false);
+    expect(layout().state.regions.right.activeSurfaceId).toBe(review);
+  } finally {
+    cleanup();
+    narrow.mockRestore();
+  }
+});
+
+it("Hide side panel puts a large side pane away in a wide window, which comes back small, and a large centre pane keeps its size", () => {
+  const { view, review, layout } = openReview();
+  act(() => layout().maximizeSurface(review));
+  fireEvent.click(view.getByTitle("Hide side panel"));
+  expect(layout().state.maximized).toBeNull();
+  expect(layout().state.regions.right.mode).not.toBe("open");
+  expect(view.container.querySelector(".lens-tiled-side")).toBeNull();
+  act(() => layout().restoreRegion("right"));
+  expect(layout().state.regions.right.activeSurfaceId).toBe(review);
+  expect(layout().state.maximized).toBeNull();
+  // Nothing to hide under a large centre pane: closing the panel there leaves its size.
+  act(() => layout().maximizeSurface(layout().state.regions.main.activeSurfaceId!));
+  expect(view.queryByTitle("Hide side panel")).toBeNull();
+  act(() => layout().closeRegion("right"));
+  expect(layout().state.maximized?.regionId).toBe("main");
+});
+
+it.each([["wide", false], ["narrow", true]])("keeps the keyboard on the size button while its row moves, in a %s window", async (_name, isNarrow) => {
+  const narrow = vi.spyOn(railShell, "useRailShell").mockReturnValue({ mode: "expanded", narrow: isNarrow } as ReturnType<typeof railShell.useRailShell>);
+  try {
+    const { view, files, layout } = openReview();
+    act(() => layout().focusSurface(files));
+    const size = () => [...view.container.querySelectorAll<HTMLElement>('[data-frame-action="expand"]')]
+      .find((button) => button.closest(`[data-frame-shortcut-owner=${JSON.stringify(files)}]`))!;
+    for (const large of [true, false]) {
+      size().focus();
+      fireEvent.click(size());
+      expect(layout().state.maximized !== null).toBe(large);
+      await waitFor(() => expect(document.activeElement).toBe(size()));
+    }
+  } finally {
+    cleanup();
+    narrow.mockRestore();
+  }
 });
 
 it("Back returns to the previous right tab while preserving Mock-ups", () => {

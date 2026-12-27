@@ -20,13 +20,15 @@ const item: ActionItem = {
 };
 const conflict = { itemId: "other", ref: "T-15", title: "Active", agentId: "bot" };
 const busy = { ok: false, code: "ALREADY_IN_PROGRESS", conflict, message: "Already active" };
+let view: ReturnType<typeof render>;
+let runtime: LensRuntimeContract;
 function setup(overrides: Partial<ActionItem> = {}) {
   const start = vi.fn().mockResolvedValue({ ok: true });
   const pause = vi.fn().mockResolvedValue({ ok: true });
-  const runtime = { actionItems: { startBoardItem: start, pauseBoardItem: pause } } as unknown as LensRuntimeContract;
+  runtime = { actionItems: { startBoardItem: start, pauseBoardItem: pause } } as unknown as LensRuntimeContract;
   const target = { ...item, ...overrides };
   store.readActionBoardItems.mockReturnValue([target]);
-  render(<LensRuntimeProvider runtime={runtime}><TicketLifecycle item={target} /></LensRuntimeProvider>);
+  view = render(<LensRuntimeProvider runtime={runtime}><TicketLifecycle item={target} /></LensRuntimeProvider>);
   return { start, pause };
 }
 const click = (name: string) => fireEvent.click(screen.getByRole("button", {name}));
@@ -97,4 +99,49 @@ it("allows Pause without a new mock-up and displays PM refusal", async () => {
   click("Pause");
   await screen.findByText("PM only");
   expect(pause).toHaveBeenCalledExactlyOnceWith({itemId: "target"});
+});
+
+it("stays where it is while its ticket changes, is not left blocked, and starts the ticket as it is now", async () => {
+  const { start } = setup();
+  let answer: (value: object) => void = () => undefined;
+  start.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  const now = (more: Partial<ActionItem>) => {
+    const next = { ...item, ...more };
+    store.readActionBoardItems.mockReturnValue([next]);
+    view.rerender(<LensRuntimeProvider runtime={runtime}><TicketLifecycle item={next} /></LensRuntimeProvider>);
+  };
+  const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "Start" });
+  click("Start");
+  expect(button().disabled).toBe(true);
+  now({ updatedAt: 3 });
+  expect(button().disabled).toBe(true);
+  answer({ ok: false, message: "The board is closed" });
+  await screen.findByText("The board is closed");
+  expect(button().disabled).toBe(false);
+  // The refusal was about the ticket as it was.
+  now({ updatedAt: 4 });
+  expect(screen.queryByText("The board is closed")).toBeNull();
+  click("Start");
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(button().disabled).toBe(false));
+});
+
+it("a question that is open stays for a note, and goes when the ticket belongs to somebody else", async () => {
+  const { start } = setup();
+  start.mockResolvedValueOnce(busy);
+  click("Start");
+  await screen.findByText("Pause and start");
+  const show = (next: ActionItem) => {
+    store.readActionBoardItems.mockReturnValue([next]);
+    view.rerender(<LensRuntimeProvider runtime={runtime}><TicketLifecycle item={next} /></LensRuntimeProvider>);
+  };
+  show({ ...item, updatedAt: 3 });
+  click("Pause and start");
+  await waitFor(() => expect(start).toHaveBeenLastCalledWith({ itemId: "target", agentId: "bot", parkCurrentItemId: "other" }));
+  start.mockResolvedValueOnce(busy);
+  await waitFor(() => click("Start"));
+  await screen.findByText("Pause and start");
+  show({ ...item, updatedAt: 4, assignee: { type: "profile", id: "eve" } });
+  expect(screen.queryByText("Pause and start")).toBeNull();
+  expect(start).toHaveBeenCalledTimes(3);
 });

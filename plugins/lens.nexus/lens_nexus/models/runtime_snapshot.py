@@ -22,6 +22,12 @@ class RuntimeSnapshotRow(TelemetryWire):
     last_heartbeat: LifecycleTime | None = None
     cwd: StrictStr | None = None
     transport: StrictStr | None = None
+    account_login_handle: StrictStr | None = Field(
+        default=None, alias="accountLoginHandle", exclude_if=lambda value: value is None
+    )
+    account_login_name: StrictStr | None = Field(
+        default=None, alias="accountLoginName", exclude_if=lambda value: value is None
+    )
     model_report: RuntimeModelReport | None = None
     supervision_report: SupervisionReport | None = Field(
         default=None, alias="supervisionReport", exclude_if=lambda value: value is None
@@ -75,4 +81,10 @@ _FRAME = TypeAdapter(Annotated[RuntimeSnapshotFrame | RuntimeUnavailableFrame, F
 
 def parse_runtime_snapshot(value: Any) -> dict[str, Any]:
     """Validate an entire frame before handing any row to a subscriber."""
-    return _FRAME.validate_python(value).model_dump(by_alias=True, exclude_none=True)
+    parsed = _FRAME.validate_python(value)
+    dumped = parsed.model_dump(by_alias=True, exclude_none=True)
+    if isinstance(parsed, RuntimeSnapshotFrame):
+        for row, out in zip(parsed.runtimes, dumped.get("runtimes", ())):
+            if "account_login_name" in row.model_fields_set and row.account_login_name is None:
+                out["accountLoginName"] = None
+    return dumped

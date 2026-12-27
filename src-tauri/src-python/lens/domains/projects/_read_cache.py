@@ -77,9 +77,8 @@ def _probe_sqlite_versions(resolved: str, file_key: tuple[int, int]) -> tuple[in
                 evicted.append(cached_conn)
         if probe is None:
             try:
-                uri = f"{Path(resolved).as_uri()}?mode=ro"
                 probe = sqlite3.connect(
-                    uri,
+                    f"{Path(resolved).as_uri()}?mode=ro",
                     uri=True,
                     timeout=0.0,
                     isolation_level=None,

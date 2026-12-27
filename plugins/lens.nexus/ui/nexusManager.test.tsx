@@ -158,6 +158,54 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     );
   });
 
+  it.each([true, false])("keeps OpenCode keys under Accounts, with or without an accounts provider (%s)", async (providerAvailable) => {
+    const { backend } = makeStubBackend({ accounts: makeMockAccounts(), providerAvailable });
+    const accounts = backend.invoke;
+    let listing: unknown = { sourceGeneration: "one", installed: true,
+      providers: [{ providerId: "openai", credentials: [{ id: "cred_1", kind: "api_key" }] }] };
+    backend.invoke = (async (verb: string, args?: Record<string, unknown>) =>
+      verb === "opencode_keys" ? listing : accounts(verb, args)) as PluginBackend["invoke"];
+    const install = vi.fn();
+    const view = render(<NexusManagerView backend={backend} onInstallOpenCode={install} />);
+    expect(await screen.findByRole("group", { name: "OpenAI key" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Allowance"));
+    expect(screen.queryByRole("group", { name: "OpenAI key" })).toBeNull();
+    view.unmount();
+
+    // Nexus takes keys, but OpenCode is not on its computer.
+    listing = { sourceGeneration: "one", installed: false, providers: [] };
+    const missing = render(<NexusManagerView backend={backend} onInstallOpenCode={install} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Install OpenCode" }));
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("Paste the key")).toBeNull();
+    missing.unmount();
+
+    // An older Nexus takes none, and nothing speaks of them.
+    listing = null;
+    render(<NexusManagerView backend={backend} onInstallOpenCode={install} />);
+    await screen.findAllByText(providerAvailable ? "Work Claude" : "Accounts unavailable");
+    expect(screen.queryByText("OpenCode")).toBeNull();
+  });
+
+  it("reads the OpenCode keys again when the connection to Nexus changes", async () => {
+    const { backend } = makeStubBackend({ accounts: makeMockAccounts(), providerAvailable: true });
+    const accounts = backend.invoke;
+    const list = (providerId: string) => ({ sourceGeneration: providerId, installed: true,
+      providers: [{ providerId, credentials: [{ id: "cred_1", kind: "api_key" }] }] });
+    let listing: unknown = list("openai");
+    backend.invoke = (async (verb: string, args?: Record<string, unknown>) =>
+      verb === "opencode_keys" ? listing : accounts(verb, args)) as PluginBackend["invoke"];
+    const view = render(<NexusManagerView backend={backend} source="one" />);
+    await screen.findByRole("group", { name: "OpenAI key" });
+    listing = new Promise(() => {});
+    view.rerender(<NexusManagerView backend={backend} source="two" />);
+    // Nothing of the first connection stays while the second one is asked.
+    expect(screen.queryByRole("group", { name: "OpenAI key" })).toBeNull();
+    listing = list("google");
+    view.rerender(<NexusManagerView backend={backend} source="three" />);
+    await screen.findByRole("group", { name: "Google key" });
+  });
+
   it("shows Accounts unavailable with Gateway and Try again when no accounts plugin is installed", async () => {
     const { backend, calls } = makeStubBackend({ providerAvailable: false, accounts: [] });
     const onOpenSettings = vi.fn();
@@ -247,7 +295,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     await waitFor(() => expect(calls).toContainEqual({ cmd: "accounts_resume", payload: { id: "acc_01ALPHA" } }));
 
     fireEvent.click(screen.getByRole("button", { name: "Detach" }));
-    expect(screen.getByText("New sessions for estimator will need another account.")).toBeTruthy();
+    expect(screen.getByText("From its next start, Nexus chooses the account estimator runs on. It can be another of your accounts.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Detach estimator" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
@@ -403,7 +451,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("button", { name: "Edit strip" }));
     fireEvent.click(screen.getByRole("button", { name: "Move Codex 2 · Work earlier" }));
-    expect(meters().map(el => el.querySelector("small")?.textContent)).toEqual(["2", "1"]);
+    expect(meters().map(el => el.getAttribute("data-account-ref"))).toEqual(["acc_01BETA", "acc_01ALPHA"]);
     fireEvent.click(screen.getByRole("button", { name: "Remove Codex 1 · Work" }));
     expect(labels()).toEqual([expect.stringMatching(/Codex 2 · Work.*27% left.*4h/)]);
     expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(["acc_01BETA"]);
@@ -434,7 +482,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     const ids = () => Array.from(trigger.querySelectorAll("[data-account-ref]"), el => el.getAttribute("data-account-ref"));
     expect(ids()).toEqual(["acc_01ALPHA", "acc_01BETA"]);
     expect([...trigger.querySelectorAll("[data-window]")].map(e => e.getAttribute("data-window")))
-      .toEqual(["week", "five-hours"]);
+      .toEqual(["five-hours", "week"]);
     expect(trigger.querySelectorAll("[data-unavailable=true]")).toHaveLength(1);
     fireEvent.click(trigger);
     expect(screen.getByText("Usage unavailable")).toBeTruthy();

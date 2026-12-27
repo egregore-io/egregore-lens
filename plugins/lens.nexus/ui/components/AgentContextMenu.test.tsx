@@ -228,4 +228,28 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
     expect(screen.queryByRole("menuitem", { name: "Kill runtime" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Delete agent…" })).toBeNull();
   });
+
+  it("offers Open <machine> in Settings for remote agents and invokes the callback with the node", async () => {
+    const onOpenMachine = vi.fn();
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button type="button">Remote unreachable row</button>
+        </ContextMenuTrigger>
+        <AgentContextMenuContent
+          remote
+          remoteMachineNode="other-computer"
+          onOpenMachineInSettings={onOpenMachine}
+          onOpenInMain={vi.fn()}
+        />
+      </ContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Remote unreachable row" }), {
+      clientX: 20,
+      clientY: 20,
+    });
+    const item = await screen.findByRole("menuitem", { name: "Open other-computer in Settings" });
+    fireEvent.click(item);
+    expect(onOpenMachine).toHaveBeenCalledExactlyOnceWith("other-computer");
+  });
 });

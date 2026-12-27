@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Input } from "@/ui/design/primitives";
-import { ArrowUp, ArrowUpRight, Check, MessageSquare } from "lucide-react";
+import { ArrowUp, ArrowUpRight, MessageSquare } from "lucide-react";
 import type { CommentEntryView, CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { PeekReplyDraft, useNewPeekReplyOwner, usePeekReplyOwner, type PeekReplyOwner } from "./peekReplyDraft";
 import { useCommentThreads } from "@/ui/features/comments/useCommentThreads";
-import { CommentAuthorAvatar, CommentDeliveryNote, type CommentDeliveryControls } from "@/ui/features/comments/CommentThreadParts";
-import { MENTION_OWNER_THREAD, MENTION_PENDING, MENTION_SAVE_ONLY, useCommentMentions, withOwnerLead } from "@/ui/features/comments/CommentMentions";
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
+import { DiscussionBox, DiscussionEntries, useDiscussionDraft } from "@/ui/features/comments/Discussion";
+import { CommentAuthorAvatar, CommentDeliveryNote } from "@/ui/features/comments/CommentThreadParts";
+import { MENTION_OWNER_THREAD, MENTION_PENDING, MENTION_SAVE_ONLY, withOwnerLead, type CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 import { mentionTargetsOf, ownerOf, recipientsDecision } from "@/ui/features/comments/recipientDecision";
-import { canSend, type CommentSendOutcome } from "@/ui/features/comments/sendComment";
+import { canSend, newEntryOwnerPolicy, type CommentSendOutcome } from "@/ui/features/comments/sendComment";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { replyDoorAuthorText } from "@/ui/features/comments/commentFormat";
@@ -115,7 +117,7 @@ function useCount(port: CommentsPort | null, subject: PeekSubject) {
     try {
       unsubscribe = port.subscribe(change => {
         if ((!change.subjectKind || change.subjectKind === kind) && (!change.subjectKey || change.subjectKey === id)) void read();
-      });
+      }, kind === "task" ? { kind, taskId: id } : { kind, decisionId: id });
     } catch { /* The summary snapshot still stands. */ }
     return () => {
       live = false;
@@ -140,18 +142,6 @@ export function PeekCommentRow({ entry, text }: { entry: CommentEntryView; text?
   </li>;
 }
 
-function Entry({ entry, posted, controls }: { entry: CommentEntryView; posted: boolean; controls: CommentDeliveryControls }) {
-  const author = entry.author;
-  const who = peekCommentAuthorName(author);
-  return <li className="lens-peek-comment">
-    <CommentAuthorAvatar author={author} evidence={entry} />
-    <div><small><b>{who}</b> · {formatRelativeTime(entry.createdAt)} {posted && <span role="status"><Check />Posted</span>}</small>
-      <p>{entry.body}</p>
-      {(controls.sendingTo || controls.outcomes?.length || entry.delivery.length > 0) ?
-        <CommentDeliveryNote entry={entry} controls={controls} /> : null}</div>
-  </li>;
-}
-
 function DiscussionBody({ editor, port, subject, taskOwner, decisionAsker, alias, onPost }: {
   editor: PeekReplyDraft;
   taskOwner: Props["taskOwner"];
@@ -170,47 +160,39 @@ function DiscussionBody({ editor, port, subject, taskOwner, decisionAsker, alias
   const needsDestination = !busy && !chosen && !!drafts[""] && state.threads.length > 0;
   const destination = needsDestination || (busy && !chosen) ? "" : chosen || selected?.thread.id || "";
   const draft = drafts[destination] ?? "";
+  const kept = useDiscussionDraft(port, `${subject.kind}|${alias}|${destination}`);
   useDiscardPeekReply(() => {
     const current = editor.snapshot();
     if (state.phase !== "ready" || current.busy || !current.drafts[destination]) return;
     editor.update({ drafts: { ...current.drafts, [destination]: "" } });
   });
-  const field = useRef<HTMLInputElement>(null);
   const host = useProjectCommentDelivery(subject.kind === "decision"
     ? { projectId: subject.projectId ?? null, decisionAsker }
     : taskOwner ?? { projectId: null, assigneeId: null });
   const delivery = canSend(port) ? host : null;
-  const latest = useRef(delivery);
-  latest.current = delivery;
   const owner = ownerOf(delivery);
   const candidates = delivery ? mentionTargetsOf(delivery).map(({ candidate }) => candidate) : [];
-  const { targets } = recipientsDecision(delivery, draft);
+  const { targets, note: peerWarning } = recipientsDecision(delivery, draft, undefined, newEntryOwnerPolicy(subject.kind));
   const postLabel = targets?.length ? "Send to " + targets.map(t => t.label).join(", ") : delivery ? "Save comment" : "Post reply";
   function edit(value: string) {
     editor.update({ chosen: destination, drafts: { ...drafts, [destination]: value } });
     setError("");
   }
-  const mentions = useCommentMentions({
-    fieldRef: field, value: draft, disabled: busy, onChange: edit,
-    control: candidates.length ? {
-      candidates,
-      owner: candidates.find(candidate => candidate.key === owner?.linkId) ?? null,
-      ownerTitle: MENTION_OWNER_THREAD,
-      reachOf: key => {
-        const label = candidates.find(candidate => candidate.key === key)?.label.toLowerCase();
-        return targets?.some(target => target.linkId === key || target.label.toLowerCase() === label)
-          ? { notified: true, reason: null }
-          : { notified: false, reason: targets ? MENTION_SAVE_ONLY : MENTION_PENDING };
-      },
-    } : null,
-  });
+  const mentions: CommentMentionControl | null = candidates.length ? {
+    candidates,
+    owner: owner && targets?.includes(owner) ? candidates.find(candidate => candidate.key === owner.linkId) ?? null : null,
+    ownerTitle: MENTION_OWNER_THREAD,
+    reachOf: key => {
+      const label = candidates.find(candidate => candidate.key === key)?.label.toLowerCase();
+      return targets?.some(target => target.linkId === key || target.label.toLowerCase() === label)
+        ? { notified: true, reason: null }
+        : { notified: false, reason: targets ? MENTION_SAVE_ONLY : MENTION_PENDING };
+    },
+  } : null;
   const selector = useRef<HTMLSelectElement>(null);
-  const focused = useRef(false);
   useEffect(() => {
-    if (state.phase !== "ready" || focused.current) return;
-    const control = field.current ?? selector.current;
-    if (control) { control.focus({ preventScroll: true }); focused.current = true; }
-  }, [state.phase, destination]);
+    if (state.phase === "ready") selector.current?.focus({ preventScroll: true });
+  }, [state.phase]);
   useEffect(() => {
     if (!posted) return;
     const timer = window.setTimeout(() => setPosted(""), 4000);
@@ -221,14 +203,15 @@ function DiscussionBody({ editor, port, subject, taskOwner, decisionAsker, alias
   const chooseThread = needsDestination || state.threads.length > 1 || state.olderThreads !== null;
   const canPost = !needsDestination && !closed && !state.unavailable && !state.storeUnavailable && !state.loadError &&
     (!!selected || (!chosen && !state.threads.length && state.olderThreads === null));
-  async function post() {
-    if (!canPost || !draft.trim() || editor.snapshot().busy || !targets) return;
+  async function post(_text: string, files: readonly AttachmentRef[]): Promise<boolean> {
+    if (!canPost || editor.snapshot().busy || !targets) return false;
     editor.update({ busy: true }); setError("");
     try {
       const typed = draft.trim();
-      const body = targets.length ? withOwnerLead(typed, owner) : typed;
-      const send = delivery ? { delivery: () => latest.current, typed } : undefined;
-      const result = selected ? await comments.appendTo(destination, body, send) : await comments.startThread(body, send);
+      const body = owner && targets.includes(owner) ? withOwnerLead(typed, owner) : typed;
+      const send = delivery ? { delivery, typed } : undefined;
+      const result = selected ? await comments.appendTo(destination, body, send, undefined, undefined, files)
+        : await comments.startThread(body, send, files);
       // An open can succeed before its first append fails. Its existing thread owns the retry.
       if (result.threadId) editor.update({ chosen: result.threadId });
       if (!result.ok) {
@@ -236,12 +219,13 @@ function DiscussionBody({ editor, port, subject, taskOwner, decisionAsker, alias
           editor.update({ drafts: { ...editor.snapshot().drafts, [destination]: "", [result.threadId]: draft } });
         }
         setError([result.error.message, result.error.detail].filter(Boolean).join(" "));
-        return;
+        return false;
       }
       editor.update({ drafts: { ...editor.snapshot().drafts, [destination]: "" } });
       setPosted(result.entry?.id ?? "");
       onPost();
-    } catch { setError("Could not post this reply."); }
+      return true;
+    } catch { setError("Could not post this reply."); return false; }
     finally { editor.update({ busy: false }); }
   }
 
@@ -265,26 +249,23 @@ function DiscussionBody({ editor, port, subject, taskOwner, decisionAsker, alias
     </select>}
     {state.olderThreads !== null && <button type="button" className="lens-peek-btn" disabled={state.loadingOlderThreads || busy}
       onClick={() => void comments.loadOlderThreads()}>Show older discussions</button>}
-    {selected && selected.entries.length > 0 && <ol>{selected.entries.slice(-2).map(entry =>
-      <Entry key={entry.id} entry={entry} posted={posted === entry.id} controls={{
+    {selected && selected.entries.length > 0 && <DiscussionEntries port={port} projectId={selected.thread.projectId ?? null} people={candidates}
+      entries={selected.entries.slice(-2)} delivery={entry => <CommentDeliveryNote entry={entry} controls={{
         sendingTo: selected.sending[entry.id] ?? null,
         outcomes: selected.sendOutcomes[entry.id] ?? null,
         nameForRecipient: recipient => delivery?.storedRecipientLabel?.(recipient) ?? "Agent",
-      }} />)}</ol>}
+      }} />} />}
     {closed && <p>{state.subjectClosed || "Discussion closed"}</p>}
     {chosen && !selected && <p role="status">This discussion is no longer available.</p>}
     <PeekComposer className="lens-peek-discussion lens-peek-discussion-composer">
     {!canPost && keptDraft}
-    {canPost && <form onSubmit={e => { e.preventDefault(); void post(); }}>
-      {mentions.list(<Input ref={field} type="text" value={draft} autoComplete="off" readOnly={busy}
-        aria-label={"Reply or ask on " + alias} placeholder="Reply or ask"
-        {...mentions.fieldProps}
-        onKeyDown={mentions.handleKeyDown}
-        onChange={e => { edit(e.target.value); mentions.handleChange(e); }} />)}
-      {mentions.button}
-      <button type="submit" aria-label={postLabel} title={postLabel} disabled={busy || !draft.trim() || !targets}><ArrowUp aria-hidden="true" /></button>
-    </form>}
-    {canPost && mentions.status}
+    {canPost && <DiscussionBox port={port} draftKey={`${subject.kind}|${alias}|${destination}`}
+      draft={{ ...kept, text: draft, setText: text => { if (!busy) edit(text); }, settle: (text, files) => {
+        kept.settle(text, files);
+        edit("");
+      } }}
+      label={"Reply or ask on " + alias} placeholder="Reply or ask" saveTitle={postLabel} sends busy={busy || !targets}
+      note={peerWarning} said={posted ? "Posted" : null} mentions={mentions} focused={!chooseThread} onSave={post} />}
     {error && <p role="alert">{error}</p>}
     </PeekComposer>
   </>;
@@ -384,10 +365,8 @@ export function DiscussionThreadFoot({ discussion, closed, actions, onClose }: {
     ? { projectId: discussion.projectId, decisionAsker: discussion.decisionAsker ?? null }
     : { projectId: discussion.projectId, assigneeId: discussion.assigneeId ?? null });
   const delivery = canSend(port) ? host : null;
-  const latest = useRef(delivery);
-  latest.current = delivery;
   const owner = ownerOf(delivery);
-  const { targets } = recipientsDecision(delivery, draft);
+  const { targets, note: peerWarning } = recipientsDecision(delivery, draft, undefined, newEntryOwnerPolicy(subject.kind));
   const postLabel = targets?.length ? "Send to " + targets.map(t => t.label).join(", ") : delivery ? "Save comment" : "Post reply";
   const shut = closed === true || Boolean(subjectClosed);
   const canPost = closed === false && !subjectClosed && !unavailable && !storeUnavailable && Boolean(port);
@@ -397,9 +376,9 @@ export function DiscussionThreadFoot({ discussion, closed, actions, onClose }: {
     if (!canPost || busy || !typed || !targets) return;
     setBusy(true); setError("");
     try {
-      const body = targets.length ? withOwnerLead(typed, owner) : typed;
+      const body = owner && targets.includes(owner) ? withOwnerLead(typed, owner) : typed;
       const send = delivery ? {
-        delivery: () => latest.current, typed,
+        delivery, typed,
         onSent: (sent: Promise<CommentSendOutcome[]>) => {
           void sent.then(outcomes => {
             const failed = outcomes.filter(outcome => !outcome.ok);
@@ -437,6 +416,7 @@ export function DiscussionThreadFoot({ discussion, closed, actions, onClose }: {
         <ArrowUp aria-hidden="true" />
       </button>
     </form>}
+    {canPost && peerWarning && <p role="status">{peerWarning}</p>}
     {!canPost && shut && <span className="lens-discussion-closed" role="status">Discussion closed</span>}
     {!canPost && <span className="lens-peek-foot-space" aria-hidden="true" />}
     {open}

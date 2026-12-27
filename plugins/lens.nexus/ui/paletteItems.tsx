@@ -1,5 +1,5 @@
 import type { PaletteItem, PaletteItemSource, PaletteItemTone } from "@/ports/palette";
-import { healthKind } from "./agentHealth";
+import { memberHealthKind } from "./agentHealth";
 import {
   agentAttentionEndpoint,
   laneWaitingCount,
@@ -9,7 +9,10 @@ import {
   harnessLabel,
   isHumanMember,
   isLivePresence,
+  isRemoteMember,
+  isUnreachablePresence,
   isWaitingPresence,
+  remoteMachineUnreachableLabel,
   remoteNodeOf,
   visibleMembers,
   type NexusMember,
@@ -98,9 +101,12 @@ function memberState(
   if (!offline && waitingCount > 0) {
     return { label: "waiting", tone: "warning" };
   }
-  const health = isHumanMember(member) ? null : healthKind(member.presence);
+  const health = memberHealthKind(member);
   if (health === "setup") return { label: "setup", tone: "warning" };
   if (health === "unreachable") return { label: "unreachable", tone: "danger" };
+  if (isRemoteMember(member) && isUnreachablePresence(member.presence)) {
+    return { label: remoteMachineUnreachableLabel(remoteNodeOf(member)), tone: "neutral" };
+  }
   const presence = member.presence?.trim().toLowerCase() ?? "";
   if (presence === "busy") return { label: "busy", tone: "positive" };
   if (isLivePresence(presence)) return { label: "online", tone: "positive" };

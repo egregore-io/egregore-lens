@@ -9,6 +9,25 @@ export const NEXUS_BUNDLE_MANIFEST_FILE = "nexus-bundle-manifest.json";
 
 const PRUNED_NAMES = new Set(["__pycache__", ".pytest_cache", ".git", ".DS_Store"]);
 
+export function platformBinaryRelPath(relPath, platform = process.platform) {
+  if (platform !== "win32") return relPath;
+  if (/\.(?:exe|cmd|bat|mjs|cjs|js)$/i.test(relPath)) return relPath;
+  return `${relPath}.exe`;
+}
+
+export function resolveWin32NodeExe({
+  env = process.env,
+  execPath = process.execPath,
+} = {}) {
+  if (env.LENS_BUNDLE_NODE_EXE && env.LENS_BUNDLE_NODE_EXE.trim()) {
+    return path.resolve(env.LENS_BUNDLE_NODE_EXE.trim());
+  }
+  if (execPath && /(?:^|[\\/])node\.exe$/i.test(execPath)) {
+    return execPath;
+  }
+  return null;
+}
+
 /**
  * Read and validate `nexus-version-lock.json` from the Lens repository root.
  */
@@ -45,15 +64,16 @@ export async function resolveNexusSourceRoot({ root, env = process.env }) {
     return { rootDir: explicit, kind: "env-override" };
   }
 
+  const nexusRel = platformBinaryRelPath(path.join("bin", "nexus"));
   const siblingRuntime = path.resolve(root, "..", "egregore-nexus", "dist-runtime");
-  if (await hasExecutable(path.join(siblingRuntime, "bin", "nexus"))) {
+  if (await hasExecutable(path.join(siblingRuntime, nexusRel))) {
     return { rootDir: siblingRuntime, kind: "sibling-dist-runtime" };
   }
 
-  const home = env.HOME || process.env.HOME || "";
+  const home = env.HOME || env.USERPROFILE || process.env.HOME || process.env.USERPROFILE || "";
   if (home) {
     const currentRuntime = path.join(home, ".local", "state", "nexus", "current", "runtime");
-    if (await hasExecutable(path.join(currentRuntime, "bin", "nexus"))) {
+    if (await hasExecutable(path.join(currentRuntime, nexusRel))) {
       return { rootDir: await fs.realpath(currentRuntime), kind: "local-current-runtime" };
     }
   }
@@ -94,19 +114,65 @@ export async function bundleElectronNexus({
 
   const bundledComponents = [];
   for (const relBin of versionLock.requiredBinaries) {
-    const src = path.join(source.rootDir, relBin);
-    await assertExecutable(src, `required Nexus binary ${relBin}`);
-    const dst = path.join(destDir, relBin);
+    const platRel = platformBinaryRelPath(relBin);
+    const src = path.join(source.rootDir, platRel);
+    await assertExecutable(src, `required Nexus binary ${platRel}`);
+    const dst = path.join(destDir, platRel);
     await fs.mkdir(path.dirname(dst), { recursive: true });
     await fs.copyFile(src, dst);
-    await fs.chmod(dst, 0o755);
-    bundledComponents.push(relBin);
+    if (process.platform !== "win32") {
+      await fs.chmod(dst, 0o755);
+    }
+    bundledComponents.push(platRel);
   }
 
-  for (const relOpt of versionLock.optionalComponents || []) {
-    const src = path.join(source.rootDir, relOpt);
-    if (!(await pathExists(src))) continue;
-    const dst = path.join(destDir, relOpt);
+  // The proxy is launched via Rust Command::new("node") (which requires a native .exe on Windows).
+  // Keep this fallback out of the user's shell and the Python bridge.
+  if (process.platform === "linux") {
+    await fs.mkdir(path.join(destDir, "node-runtime"));
+    await fs.writeFile(path.join(destDir, "node-runtime", "node"),
+      '#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec "${0%/*}/../../../egregore-lens" "$@"\n',
+      { mode: 0o755 });
+  } else if (process.platform === "win32") {
+    const nodeSource = resolveWin32NodeExe({ env });
+    if (!nodeSource) {
+      throw new Error(
+        "Windows bundle requires a native node.exe for the bundled proxy runtime. Run packaging with node.exe or set LENS_BUNDLE_NODE_EXE.",
+      );
+    }
+    await fs.mkdir(path.join(destDir, "node-runtime"));
+    await fs.copyFile(nodeSource, path.join(destDir, "node-runtime", "node.exe"));
+  }
+  const allowMissingWin32Pact =
+    process.platform === "win32" && env.LENS_BUNDLE_WIN32_ALLOW_MISSING_PACT === "1";
+  const hasSourcePact =
+    (await pathExists(path.join(source.rootDir, "plugins", "pact"))) ||
+    (await pathExists(path.join(source.rootDir, "staged-plugins", "pact")));
+  const hasSourceLens = await pathExists(path.join(source.rootDir, "plugins", "lens"));
+  const omitPact = allowMissingWin32Pact && !hasSourcePact;
+  const baseDefaults = omitPact
+    ? versionLock.bundledPlugins.filter((id) => id !== "pact")
+    : [...versionLock.bundledPlugins];
+  const defaults =
+    hasSourceLens && !baseDefaults.includes("lens")
+      ? [...baseDefaults, "lens"]
+      : baseDefaults;
+  const requiredComponents = omitPact
+    ? versionLock.requiredComponents.filter((c) => c !== "PACT-MEMORY-COMMIT")
+    : versionLock.requiredComponents;
+  await fs.mkdir(path.join(destDir, "empty-plugins"));
+  const required = [...requiredComponents, ...defaults.map(id => `plugins/${id}`)];
+  for (const component of [...required, ...versionLock.optionalComponents]) {
+    let src = path.join(source.rootDir, component);
+    // Desktop runtime archives stage memory separately from the recorder.
+    if (component === "plugins/pact" && !(await pathExists(src))) {
+      src = path.join(source.rootDir, "staged-plugins", "pact");
+    }
+    if (!(await pathExists(src))) {
+      if (required.includes(component)) throw new Error(`Missing required Nexus component ${component}`);
+      continue;
+    }
+    const dst = path.join(destDir, component);
     await fs.mkdir(path.dirname(dst), { recursive: true });
     await fs.cp(src, dst, {
       recursive: true,
@@ -114,10 +180,46 @@ export async function bundleElectronNexus({
       verbatimSymlinks: true,
       filter: (entry) => !PRUNED_NAMES.has(path.basename(entry)),
     });
-    bundledComponents.push(relOpt);
+    bundledComponents.push(component);
   }
 
-  const nexusBin = path.join(destDir, "bin", "nexus");
+  await fs.access(path.join(destDir, "gateway", "scripts", "gateway-serve.mjs"));
+  const memoryCommit = await readOptionalTrimmed(path.join(destDir, "PACT-MEMORY-COMMIT"));
+  if (!omitPact && !/^[0-9a-f]{40}$/.test(memoryCommit || "")) {
+    throw new Error("Invalid PACT-MEMORY-COMMIT");
+  }
+  for (const id of defaults) {
+    const dir = path.join(destDir, "plugins", id);
+    const plugin = JSON.parse(await fs.readFile(path.join(dir, "nexus-plugin.json"), "utf8"));
+    if (plugin.id !== id || !plugin.binary) throw new Error(`Invalid bundled plugin manifest for ${id}`);
+    if (!plugin.files || !Object.hasOwn(plugin.files, plugin.binary)) {
+      throw new Error(`Bundled plugin ${id} has no SHA-256 for its binary`);
+    }
+    const realDir = await fs.realpath(dir);
+    for (const [rel, digest] of Object.entries(plugin.files)) {
+      if (path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) {
+        throw new Error(`Invalid bundled plugin path for ${id}: ${rel}`);
+      }
+      const file = await fs.realpath(path.join(dir, rel));
+      const prefix = realDir + path.sep;
+      const inside =
+        process.platform === "win32"
+          ? file.toLowerCase().startsWith(prefix.toLowerCase())
+          : file.startsWith(prefix);
+      if (!inside || typeof digest !== "string"
+          || !/^[0-9a-f]{64}$/.test(digest) || await sha256File(file) !== digest) {
+        throw new Error(`Bundled plugin ${id} file ${rel} failed SHA-256 verification`);
+      }
+    }
+    await assertExecutable(path.join(dir, plugin.binary), `plugin ${id}`);
+  }
+
+  const nexusRelBin = platformBinaryRelPath("bin/nexus");
+  const nexusBin = path.join(destDir, nexusRelBin);
+  const sourceCommit = await readOptionalTrimmed(path.join(source.rootDir, "SOURCE-COMMIT"));
+  if (process.platform === "linux" && process.arch === "x64") {
+    await verifyLinuxRelease(source.rootDir, destDir, sourceCommit, versionLock.linuxX64Release);
+  }
   const detectedVersion = await detectNexusVersion({
     sourceRoot: source.rootDir,
     nexusBin,
@@ -130,7 +232,6 @@ export async function bundleElectronNexus({
     );
   }
 
-  const sourceCommit = await readOptionalTrimmed(path.join(source.rootDir, "SOURCE-COMMIT"));
   const binarySha256 = await sha256File(nexusBin);
 
   const manifest = {
@@ -138,9 +239,11 @@ export async function bundleElectronNexus({
     lensVersion: versionLock.lensVersion,
     nexusVersion: detectedVersion,
     sourceCommit: sourceCommit || null,
-    binary: "bin/nexus",
+    binary: nexusRelBin,
     binarySha256,
     components: bundledComponents,
+    defaultPlugins: defaults,
+    memoryCommit,
     healthPath: versionLock.healthPath || "/api/v1/health",
     platform: process.platform,
     arch: process.arch,
@@ -205,6 +308,51 @@ export async function auditRelocatableNexus({ destDir, hostRoot, versionLock }) 
   return manifest;
 }
 
+// Nexus embeds the ACP manifest but no git revision. Bind the revision and
+// binary together through the release inventory pinned outside the stage.
+export async function verifyLinuxRelease(stage, dest, sourceCommit, release) {
+  if (!sourceCommit || sourceCommit !== release?.sourceCommit) {
+    throw new Error("SOURCE-COMMIT does not match the locked Linux x64 release");
+  }
+  const sums = await fs.readFile(path.join(stage, "SHA256SUMS"));
+  if (crypto.createHash("sha256").update(sums).digest("hex") !== release.checksumsSha256) {
+    throw new Error("Unrecognized Linux x64 SHA256SUMS");
+  }
+  const expected = new Map();
+  for (const line of sums.toString().trimEnd().split("\n")) {
+    const [digest, name] = line.split("  ");
+    expected.set(name, digest);
+  }
+  for (const name of ["SOURCE-COMMIT", "NEXUS-VERSION"]) {
+    if (await sha256File(path.join(stage, name)) !== expected.get(name)) {
+      throw new Error("Release mismatch: " + name);
+    }
+    expected.delete(name);
+  }
+  // The upstream inventory omits the nested checksum list.
+  expected.set("acp/SHA256SUMS", release.acpChecksumsSha256);
+  const binary = await fs.readFile(path.join(dest, "bin/nexus"));
+  const manifest = await fs.readFile(path.join(dest, "acp/manifest.json"));
+  if (!manifest.length || !binary.includes(manifest)) {
+    throw new Error("acp/manifest.json does not match the bundled Nexus binary");
+  }
+  async function verifyDirectory(relative) {
+    for (const entry of await fs.readdir(path.join(dest, relative), { withFileTypes: true })) {
+      const name = path.join(relative, entry.name);
+      if (entry.isDirectory()) {
+        await verifyDirectory(name);
+      } else if (name !== "node-runtime/node") {
+        if (!entry.isFile() || await sha256File(path.join(dest, name)) !== expected.get(name)) {
+          throw new Error("Release mismatch: " + name);
+        }
+        expected.delete(name);
+      }
+    }
+  }
+  await verifyDirectory("");
+  if (expected.size) throw new Error("Missing release file: " + expected.keys().next().value);
+}
+
 async function detectNexusVersion({ sourceRoot, nexusBin, env }) {
   // 1. Explicit manifest or NEXUS-VERSION file in source root.
   const versionFile = await readOptionalTrimmed(path.join(sourceRoot, "NEXUS-VERSION"));
@@ -223,10 +371,17 @@ async function detectNexusVersion({ sourceRoot, nexusBin, env }) {
   }
 
   // 2. Query `nexus --version`.
+  const probeEnv = process.platform === "win32"
+    ? {
+        PATH: env.PATH || process.env.PATH || "",
+        SystemRoot: env.SystemRoot || process.env.SystemRoot || "C:\\Windows",
+        SYSTEMROOT: env.SYSTEMROOT || process.env.SYSTEMROOT || "C:\\Windows",
+      }
+    : { PATH: env.PATH || "/usr/bin:/bin" };
   const probe = spawnSync(nexusBin, ["--version"], {
     encoding: "utf8",
     timeout: 5000,
-    env: { PATH: env.PATH || "/usr/bin:/bin" },
+    env: probeEnv,
   });
   if (probe.status === 0 && typeof probe.stdout === "string") {
     const match = probe.stdout.trim().match(/(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)/);
@@ -281,7 +436,7 @@ async function pathExists(p) {
 
 async function hasExecutable(p) {
   try {
-    await fs.access(p, 1 /* X_OK */);
+    await fs.access(p, process.platform === "win32" ? 0 /* F_OK */ : 1 /* X_OK */);
     return true;
   } catch {
     return false;
@@ -295,8 +450,9 @@ async function assertExecutable(p, label) {
 }
 
 async function assertHasNexusBinary(dir, label) {
-  const bin = path.join(dir, "bin", "nexus");
+  const rel = platformBinaryRelPath(path.join("bin", "nexus"));
+  const bin = path.join(dir, rel);
   if (!(await hasExecutable(bin))) {
-    throw new Error(`${label} (${dir}) does not contain an executable bin/nexus`);
+    throw new Error(`${label} (${dir}) does not contain an executable ${rel}`);
   }
 }

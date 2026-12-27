@@ -207,3 +207,24 @@ def test_to_pytauri_registers_rename_aliases(monkeypatch):
     commands = cmd.to_pytauri(FakeCommands())
 
     assert {"scaffolds.list", "list_scaffolds"} <= set(commands.registered)
+
+
+def test_none_app_handle_does_not_detach_or_reattach_frontend_log_bridge(monkeypatch, caplog):
+    from lens import log_bridge
+
+    fresh = log_bridge._FrontendLogHandler()
+    monkeypatch.setattr(log_bridge, "_handler", fresh)
+    emitted: list[tuple[object, str, str]] = []
+    monkeypatch.setattr(log_bridge.Emitter, "emit_str", lambda handle, event, payload: emitted.append((handle, event, payload)))
+
+    live_handle = object()
+    with caplog.at_level("INFO", logger="lens.log_bridge"):
+        log_bridge.install_frontend_log_handler(live_handle)
+        # Background scheduler calls with app_handle=None must not detach the live handle.
+        log_bridge.install_frontend_log_handler(None)
+        assert fresh._app_handle is live_handle
+        # Subsequent live command with the same handle must not re-log "attached".
+        log_bridge.install_frontend_log_handler(live_handle)
+
+    attached_logs = [r.message for r in caplog.records if "Frontend log bridge attached" in r.message]
+    assert len(attached_logs) == 1

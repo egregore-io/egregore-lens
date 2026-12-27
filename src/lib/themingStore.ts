@@ -17,6 +17,8 @@ export type ThemingRecord = ThemingSelection & {
 };
 
 const STORAGE_KEY = "lens.theming.v1";
+/** The theme Lens wears until somebody chooses another one. A stored null is a choice too: Obsidian Void. */
+export const DEFAULT_THEME_ID = "obsidian-deco";
 
 function readRaw(): Record<string, unknown> {
   if (typeof window === "undefined") return {};
@@ -35,7 +37,7 @@ function readRaw(): Record<string, unknown> {
 export function readThemingRecord(): ThemingRecord {
   const raw = readRaw();
   return {
-    themeId: typeof raw.themeId === "string" ? raw.themeId : null,
+    themeId: raw.themeId === undefined ? DEFAULT_THEME_ID : typeof raw.themeId === "string" ? raw.themeId : null,
     snippets: Array.isArray(raw.snippets)
       ? raw.snippets.filter((item): item is string => typeof item === "string")
       : [],
@@ -58,4 +60,11 @@ export function writeThemingSelection(selection: ThemingSelection): void {
 
 export function writeThemingAppearance(appearance: AppearanceSettings): void {
   writeRecord({ ...readThemingRecord(), appearance });
+}
+
+/** Tells when another window of Lens has stored a different look. */
+export function onThemingChangedElsewhere(listener: () => void): () => void {
+  const changed = (event: StorageEvent) => { if (event.key === STORAGE_KEY) listener(); };
+  window.addEventListener("storage", changed);
+  return () => window.removeEventListener("storage", changed);
 }

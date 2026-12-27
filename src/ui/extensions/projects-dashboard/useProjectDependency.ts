@@ -2,12 +2,12 @@ import { useEffect, useSyncExternalStore } from "react";
 import {
   registeredExtensionIsDisabled,
   type ProjectIntegrationActivationSnapshot,
-  type ProjectIntegrationId,
 } from "@/ui/extensions/host";
 import {
   officialProjectIntegration,
   officialProjectPluginId,
   resolveProjectDependency,
+  type OfficialProjectIntegrationId,
   type OwnedProjectIntegration,
   type ProjectDependencyLifecycleState,
 } from "./projectDependencyState";
@@ -23,7 +23,7 @@ const readReadyActivation = () => READY_ACTIVATION;
  */
 export function useProjectDependency(
   integrations: readonly OwnedProjectIntegration[],
-  id: ProjectIntegrationId,
+  id: OfficialProjectIntegrationId,
 ) {
   const owned = officialProjectIntegration(integrations, id);
   const activation = owned?.integration.activation;

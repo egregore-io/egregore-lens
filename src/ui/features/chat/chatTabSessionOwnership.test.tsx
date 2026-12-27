@@ -159,6 +159,7 @@ vi.mock("./lens-copilot", () => ({
   LensChatHistory: () => <div data-testid="mock-history" />,
 }));
 
+import { describeDesigns, press } from "@/testing/composerDesigns";
 import { ChatSurface } from "./ChatSurface";
 import { resetComposerDraftsForTests } from "./composer/ComposerDraft";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
@@ -375,12 +376,12 @@ describe("a bound chat tab owns its project (real wire: `true` + projects_change
   });
 });
 
-describe("a bound chat tab's meta is fenced to the visit at render", () => {
+describeDesigns("a bound chat tab's meta is fenced to the visit at render", (design) => {
   it("B shows nothing of A's project or tokens, even with the usage popover open, then shows B's own", async () => {
     wire.disk.set("sess-a", { project_id: "proj-lens", last_input_tokens: 4321 });
     const view = render(<ChatTab sessionId="sess-a" />);
     await waitFor(() => expect(picker().textContent).toContain("Lens"));
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await press(design, "limits");
     await waitFor(() =>
       expect(screen.getByTestId("composer-context-summary").textContent).toContain("4,321"),
     );
@@ -394,7 +395,7 @@ describe("a bound chat tab's meta is fenced to the visit at render", () => {
     expect(screen.queryByText(/4,321/)).toBeNull();
     expect(picker().textContent).toContain("Project unconfirmed");
     if (!screen.queryByRole("dialog", { name: "Usage limits and context" })) {
-      fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+      await press(design, "limits");
     }
     expect(screen.getByRole("dialog", { name: "Usage limits and context" })).toBeTruthy();
     expect(screen.queryByTestId("composer-context-summary")).toBeNull();
@@ -409,8 +410,7 @@ describe("a bound chat tab's meta is fenced to the visit at render", () => {
       }),
     );
     await waitFor(() => expect(picker().textContent).toContain("Egregore"));
-    const ring = screen.getByRole("button", { name: "Context remaining · Not reported" });
-    if (!screen.queryByTestId("composer-context-summary")) fireEvent.click(ring);
+    if (!screen.queryByTestId("composer-context-summary")) await press(design, "limits");
     await waitFor(() =>
       expect(screen.getByTestId("composer-context-summary").textContent).toContain("99 input tokens"),
     );
@@ -1337,7 +1337,7 @@ describe("an attachment error belongs to the session it was raised in", () => {
       view.rerender(<ChatTab sessionId={id} />);
       await act(async () => {});
     };
-    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+    fireEvent.change(screen.getByLabelText("Choose attachment"), {
       target: { files: [new File(["<svg />"], "logo.svg", { type: "image/svg+xml" })] },
     });
     await waitFor(() => expect(screen.getByText(SVG_ERROR)).toBeTruthy());

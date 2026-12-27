@@ -190,7 +190,7 @@ For headed sessions, choices come from `modelCatalog.options` only when
 model-category select options only when `session/set_config_option` is
 offered. Legacy `availableModels` alone never grants a setter. Unavailable, unsupported, ambiguous or absent choices remain read-only. A
 native `globalDefaultRisk` and its original `note` survive the Python
-bridge unchanged, though per Operator's T-525 decision the UI omits the
+bridge unchanged, though per Operator's  decision the UI omits the
 `/model` global-default warning from both the closed chip title and the open
 model picker.
 
@@ -252,7 +252,14 @@ A failed or uncertain mutation returns the picker to independently known model
 and effort. The composer shows a short, accessible reason beside the picker,
 including in the open menu or phone sheet. The profile derives `selectionError`
 from the current lane’s own switch facts. A new pick or confirmation clears
-the previous outcome. Local gesture errors belong to that lane and attempt.
+the previous notice. Dismissal, the next send or eight seconds also hide
+the notice without changing the operation. A fresh report from the same
+headed runtime can retire an uncertain request when its model and any
+requested effort match. Compare against the report at selection, including
+the native choice ID or unambiguous alias. A first mismatch establishes a new baseline. A later mismatch
+shows the current value once, even after the earlier notice expires, and offers an explicit new attempt only
+while the same offer is available. Partial sends stay fenced. No timer
+retries a mutation. Local gesture errors belong to that lane and attempt.
 Only safe, fixed messages reach the picker. An explicit pre-dispatch revision
 refusal from `configure_model` or `configure_option` carries the optional
 `refusalReason` value `catalog_changed` with rejected status, null method and
@@ -381,7 +388,7 @@ levels follow in the order advertised. Sorting changes presentation only,
 never the advertised choices, labels, selected ID, or native offer.
 
 The closed chip names the current reasoning level after the model. Per
-Operator's T-525 decision, neither the closed chip tooltip (`presentation.title`)
+Operator's  decision, neither the closed chip tooltip (`presentation.title`)
 nor the open model picker renders a global-default `/model` warning banner
 (`choiceNote` was removed); only status warnings (`catalogWarning`) keep the
 warning banner and chip icon.

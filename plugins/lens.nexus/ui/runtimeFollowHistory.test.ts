@@ -3334,3 +3334,19 @@ it.each([
   expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(scenario === "ambiguous live producer" ? 3 : 2);
   expect(ui.sessionConversationRows("planner", "Supervisor", authority)).toHaveLength(count);
 });
+
+it.each([false, true])("keeps the confirmed follow mode (%s) across repeated slow live reads", async (saved) => {
+  const { ui, setTail, key, release } = await stuckLane();
+  await vi.advanceTimersByTimeAsync(14_000);
+  if (saved) await pushTranscript(ui);
+  expect(following(ui, key)).toBe(saved);
+  for (let i = 0; i < 4; i++) {
+    setTail(new Promise(resolve => setTimeout(() => resolve({ live: true, events: [] }), 3500)));
+    await pushTranscript(ui);
+    await vi.advanceTimersByTimeAsync(1800);
+    await flushTranscriptPush();
+    expect(following(ui, key)).toBe(saved);
+    await vi.advanceTimersByTimeAsync(1800);
+  }
+  release();
+});

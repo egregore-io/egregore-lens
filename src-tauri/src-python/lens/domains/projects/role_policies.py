@@ -84,6 +84,7 @@ def effective_coalesce_window_sec(
 
 def _normalize_policy(raw: dict[str, Any]) -> dict[str, Any]:
     pm = str(raw.get("pm") or "").strip() or None
+    merger = str(raw.get("merger") or "").strip() or None
     members_in = raw.get("members") if isinstance(raw.get("members"), dict) else {}
     members: dict[str, dict[str, Any]] = {}
     for agent_id, cfg in members_in.items():
@@ -123,12 +124,28 @@ def _normalize_policy(raw: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "pm": pm,
+        "merger": merger,
         "members": members,
         "coalesceWindowSec": coalesce_sec,
         "idleThresholdSec": idle_sec,
         "roleOverrides": role_overrides,
         "requireApprovedMockupForUi": bool(raw.get("requireApprovedMockupForUi", False)),
     }
+
+
+def resolve_merger_id(policy: dict[str, Any] | None) -> str | None:
+    """Single source of truth for who merges passed changes for a project.
+
+    Reads the project's configured merger when present, and falls back to its PM
+    until the project names who merges.
+    """
+    if not isinstance(policy, dict):
+        return None
+    merger = str(policy.get("merger") or "").strip()
+    if merger:
+        return merger
+    pm = str(policy.get("pm") or "").strip()
+    return pm or None
 
 
 def read_policy_conn(conn: Any, project_id: str | None) -> dict[str, Any] | None:

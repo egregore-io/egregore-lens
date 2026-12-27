@@ -1,5 +1,6 @@
 """Standalone user-service entrypoint, installed beside the private loop manifests."""
 import asyncio
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,15 +12,50 @@ import sys
 import threading
 
 _DURABLE_AGENT_ID_RE = re.compile(r"^(?:a_s_|a_|agt_)[A-Za-z0-9_-]{4,}$")
+_NEXUS_CLI_MODULE = None
+
+
+def _load_nexus_cli_module():
+    global _NEXUS_CLI_MODULE
+    if _NEXUS_CLI_MODULE is not None:
+        return _NEXUS_CLI_MODULE
+    try:
+        from . import nexus_cli as module
+        _NEXUS_CLI_MODULE = module
+        return module
+    except ImportError:
+        pass
+    try:
+        import nexus_cli as module
+        _NEXUS_CLI_MODULE = module
+        return module
+    except ImportError:
+        pass
+    sibling = Path(__file__).with_name("nexus_cli.py")
+    if sibling.is_file():
+        spec = importlib.util.spec_from_file_location("nexus_cli", sibling)
+        if spec is not None and spec.loader is not None:
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _NEXUS_CLI_MODULE = module
+            return module
+    raise RuntimeError(
+        f"Nexus CLI resolver module is missing beside {Path(__file__).name}; cannot select a safe nexus binary."
+    )
+
+
+def _resolve_loop_nexus_cli(home):
+    return _load_nexus_cli_module().resolve_nexus_executable(nexus_home=home)
 
 
 def bus_context(manifest=None):
     previous = (manifest or {}).get("bus") or {}
     home = previous.get("nexus_home") or os.environ.get("NEXUS_HOME") or Path.home() / ".nexus"
+    home_abs = str(Path(home).expanduser().absolute())
     cli = previous.get("nexus_cli")
     if not cli or not Path(cli).is_file():
-        cli = shutil.which("nexus") or cli or "nexus"
-    return {"nexus_home": str(Path(home).expanduser().absolute()), "nexus_cli": cli}
+        cli = _resolve_loop_nexus_cli(home_abs)
+    return {"nexus_home": home_abs, "nexus_cli": cli}
 
 
 def operator_environment(manifest=None):
@@ -31,6 +67,7 @@ def operator_environment(manifest=None):
         "DBUS_SESSION_BUS_ADDRESS", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
         "USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
         "LENS_DATA_HOME", "EGREGORE_LENS_DATA_HOME",
+        "LENS_BUNDLED_NEXUS_DIR", "NEXUS_BIN",
     }
     env = {key: value for key, value in os.environ.items() if key.upper() in os_keys or key.startswith("LC_")}
     context = bus_context(manifest)
@@ -151,8 +188,10 @@ def stop_on_parent_exit():
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(os.getpid())],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else:
+    elif hasattr(os, "killpg") and hasattr(os, "getpgrp") and hasattr(signal, "SIGKILL"):
         os.killpg(os.getpgrp(), signal.SIGKILL)
+    else:
+        os._exit(1)
 
 
 if __name__ == "__main__":
@@ -163,6 +202,8 @@ if __name__ == "__main__":
             manifest = json.load(handle)
         os.chdir(_resolve_working_dir(manifest))
         code = execute(manifest)
-    except Exception:
+    except Exception as exc:
+        if type(exc).__name__ == "NexusCliError" or isinstance(exc, RuntimeError):
+            sys.stderr.write(f"{exc}\n")
         code = 1
     sys.exit(code)

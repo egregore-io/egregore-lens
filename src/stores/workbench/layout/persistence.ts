@@ -1,5 +1,6 @@
 import {
   activateSurfaceInTree,
+  bringSplitsTogether,
   closeLeaf,
   createDefaultLeftRailPanes,
   createIdFactory,
@@ -142,6 +143,7 @@ export function migrateLegacyLeftRailOnBoot(
   layout: WorkbenchLayoutState,
   storage: Pick<Storage, "getItem"> | null,
   companionOwnerOf?: (pane: WorkbenchPane) => SurfaceCompanionOwner | null,
+  defaultMode: LeftRailChromeMode = "expanded",
 ): WorkbenchLayoutState {
   let left = normalizeLeftRegion(layout.regions.left);
 
@@ -170,7 +172,7 @@ export function migrateLegacyLeftRailOnBoot(
     }
     left = {
       ...left,
-      chromeMode: left.chromeMode ?? migratedMode ?? "expanded",
+      chromeMode: left.chromeMode ?? migratedMode ?? defaultMode,
       railDomain: left.railDomain ?? migratedDomain ?? "sessions",
     };
   }
@@ -426,11 +428,15 @@ export function deserializeLayout(
     }
   }
 
+  // Split panes come together first, where panes do not split, so that none of
+  // their tabs is trimmed.
   // r2 trims main's restored tabs first; story 3 then drops session Shells and
   // moves a Shell left in the retired drawer into the work area's bottom split.
   return withDrawerShellsInWorkArea(
     withoutSessionShellProjections(
-      keepMainPaneShownAndDeliberateTabs(normalizePersistedLayout(candidate as WorkbenchLayoutState)),
+      keepMainPaneShownAndDeliberateTabs(
+        bringSplitsTogether(normalizePersistedLayout(candidate as WorkbenchLayoutState)),
+      ),
     ),
   );
 }
@@ -489,7 +495,16 @@ const REGION_SIZE_MAX = 0.9;
 export function withSaneRegionSizes(state: WorkbenchLayoutState): WorkbenchLayoutState {
   let regions = state.regions;
   for (const regionId of ["left", "right", "bottom"] as const) {
-    const region = regions[regionId];
+    let region = regions[regionId];
+    if (region.tabSizes !== undefined) {
+      const stored: unknown = region.tabSizes;
+      const entries = stored && typeof stored === "object" ? Object.entries(stored) : [];
+      const sane = entries.filter(([, share]) => typeof share === "number" && share >= REGION_SIZE_MIN && share <= REGION_SIZE_MAX);
+      if (sane.length !== entries.length || !entries.length) {
+        region = { ...region, tabSizes: Object.fromEntries(sane) };
+        regions = { ...regions, [regionId]: region };
+      }
+    }
     const size = (region as { size?: unknown }).size;
     if (typeof size === "number" && Number.isFinite(size) && size >= REGION_SIZE_MIN && size <= REGION_SIZE_MAX) continue;
     regions = { ...regions, [regionId]: { ...region, size: defaultRegionLayout(regionId).size } };

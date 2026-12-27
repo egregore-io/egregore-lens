@@ -13,10 +13,11 @@
         "description": "Manage this machine and the agents running on it.",
         "category": "Plugins",
         "surfaceId": "nexus-settings",
-        "rail": { "label": "Nexus", "icon": "plugin", "group": "Plugins" },
+        "rail": { "label": "Nexus", "icon": "plugin", "group": "Plugins", "order": 15 },
         "dataBoundary": "plugin",
         "sectionTabs": true,
         "sections": [
+          { "key": "general", "title": "General" },
           { "key": "memory", "title": "Memory" },
           { "key": "devices", "title": "Devices" },
           { "key": "gateway", "title": "Gateway" },
@@ -51,8 +52,43 @@
         ]
       },
       {
+        "id": "nexus-agents",
+        "label": "Agents",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false
+      },
+      {
+        "id": "nexus-jobs",
+        "label": "Jobs",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false,
+        "restorableParams": [
+          "job"
+        ]
+      },
+      {
         "id": "nexus-settings",
         "label": "Nexus settings",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false
+      },
+      {
+        "id": "nexus-mcps",
+        "label": "MCPs",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false
+      },
+      {
+        "id": "nexus-skills",
+        "label": "Skills",
         "slot": "main",
         "chrome": "main",
         "headerInset": "offset",
@@ -566,6 +602,8 @@
   ],
   "activation": [
     "onSurface:nexus",
+    "onSurface:nexus-agents",
+    "onSurface:nexus-jobs",
     "onSurface:nexus-settings"
   ],
   "lanes": [

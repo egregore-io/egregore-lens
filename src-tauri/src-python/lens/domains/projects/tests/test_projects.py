@@ -278,6 +278,23 @@ def test_project_doc_summary_reads_date_depends_on_related_header_and_progress(t
     assert (summary.checklist_done, summary.checklist_total) == (2, 3)
 
 
+def test_project_doc_summary_extracts_lead_and_word_count(tmp_path):
+    with_bottom = tmp_path / "with-bottom.md"
+    with_bottom.write_text(
+        "# Plan title\n\n<BottomLine>\nKeep **every** [request](https://example.test) bounded.\n</BottomLine>\n\n## Goals\n\nMore prose words here.\n",
+        encoding="utf-8",
+    )
+    summary = _project_doc_summary("project-1", "plans", with_bottom, comments_dir=tmp_path)
+    assert summary.lead == "Keep every request bounded."
+    assert summary.word_count is not None and summary.word_count > 5
+
+    plain = tmp_path / "plain.md"
+    plain.write_text("# Plain title\n\nOpening summary sentence for the page.\n", encoding="utf-8")
+    plain_summary = _project_doc_summary("project-1", "docs", plain)
+    assert plain_summary.lead == "Opening summary sentence for the page."
+    assert plain_summary.word_count is not None and plain_summary.word_count >= 7
+
+
 # ---------------------------------------------------------------------------
 # 8. _project_doc_title
 # ---------------------------------------------------------------------------

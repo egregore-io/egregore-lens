@@ -1,8 +1,18 @@
+/* Written from tokenRegistry.ts by `npm run tokens`. Change it there. */
 @layer base {
   :root {
-    --lens-shadow-subtle: 0 1px 0 rgba(255, 255, 255, 0.04);
-    --lens-shadow-popover: 0 18px 48px rgba(0, 0, 0, 0.72);
-    --lens-shadow-elevated: 0 16px 48px rgba(0, 0, 0, 0.85);
-    --lens-shadow-floating: 0 22px 70px rgba(0, 0, 0, 0.86);
+    --lens-shadow-subtle: 0 1px 0 rgba(255, 255, 255, 0.04); /* A trace of an edge. */
+    --lens-shadow-popover: 0 18px 48px rgba(0, 0, 0, 0.72); /* The shadow of what pops up. */
+    --lens-shadow-elevated: 0 16px 48px rgba(0, 0, 0, 0.85); /* A large thing over the page. */
+    --lens-shadow-floating: 0 22px 70px rgba(0, 0, 0, 0.86); /* A floating window. */
+    --lens-brief-bubble-shadow: 0 14px 34px -14px rgba(0, 0, 0, 0.8); /* The shadow under the open part of the brief. */
+    --lens-dialog-shadow: var(--lens-shadow-popover); /* The shadow under a dialog window. */
+    --lens-card-shadow: var(--lens-shadow-popover); /* The shadow under a floating card. */
+    --lens-agents-sheet-shadow: var(--lens-shadow-elevated); /* The drop shadow of the Harness and RAM slide-over sheets. */
+    --lens-agent-portrait-shadow: var(--lens-shadow-elevated); /* The drop shadow under the large agent face on the Agent page. */
+    --lens-providers-sheet-shadow: var(--lens-shadow-elevated); /* The drop shadow of Provider Management slide-over sheets. */
+    --lens-reach-sheet-shadow: var(--lens-shadow-elevated); /* The drop shadow of the Machines and Devices slide-over sheets. */
+    --lens-nexus-settings-sheet-shadow: var(--lens-shadow-elevated); /* The drop shadow of slide-over sheets on the Nexus settings page. */
   }
 }
+/* End of what is written. */

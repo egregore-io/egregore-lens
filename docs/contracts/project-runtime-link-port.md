@@ -438,8 +438,7 @@ Legacy unstamped links stay in storage untouched and reach providers through
 unstamped link with a valid source may resolve and open. The provider offers
 no Unlink control for either. Its scoped `remove` refuses them as `not_found`.
 
-### Amendment 7.5 · External channels (T-986)
-
+### Amendment 7.5 · External channels
 In the project rail and Control Center, a live external channel has no Actions
 button and no Unlink. An eligible operator may still select Delete channel
 from its context menu. Confirmation rechecks the captured project, Gateway,
@@ -896,7 +895,7 @@ transports the body verbatim. The C39 encoder owns its contents.
   daemon or Gateway change: the route, `agentId` addressing and idempotency
   keys are the Gateway's documented REST write path.
 
-**Standalone Editor files (T-1034).** A Fleet-declared provider may additionally
+**Standalone Editor files.** A Fleet-declared provider may additionally
 bind `commentDelivery.fileOwners`, a live roster and send door scoped to the
 standalone file-owner workflow. The host validates and rechecks the endpoint
 against the current activation before sending. Nexus rechecks the connected,
@@ -971,8 +970,8 @@ listens to the change event itself.
   tabindex, arrow, Home and End keys; selection is view state, not
   persisted or restored, so a project switch or remount starts at
   Overview). Projects Center has no tab strip. Its local page header shows the
-  title, active-project count, New project, search and refresh (T-501); working status, the duplicate Needs
-  you count and the local side-panel toggle are omitted. Shared H0/T-308 header
+  title, active-project count, New project, search and refresh; working status, the duplicate Needs
+  you count and the local side-panel toggle are omitted. Shared shared header
   controls and agent/chat surfaces keep their existing controls. Its queue and project cards share a
   project-scoped reader for each active project. `useProjectOpenDecisions` runs once per project
   visit at the surface, so the tab's count chip is read while the tab is
@@ -1128,12 +1127,12 @@ through the port; Projects still imports no Action Board code.
   selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
   and navigates nowhere. Choosing the tab directly hands it nothing. Without
   a `ProjectView`, Go to opens the provider's surface as before.
-- **Ticket activation (T-314 / T-510).** The Action Board panel and project tab open
+- **Ticket activation.** The Action Board panel and project tab open
   tickets in the right rail. A selected row stays collapsed. A project tab
   receiving `openItemId` opens the ticket once after its project data arrives.
   The optional `openThreadId` selects that ticket's discussion in the rail.
   Ctrl/Cmd-click, middle click and explicit overlay commands request the popup.
-  Outside Action Board surfaces (T-510/T-1300), a plain click on a `T-<n>` chip
+  Outside Action Board surfaces, a plain click on a `T-<n>` chip
   or a project ticket (including activity, preview and thread rows)
   dismisses hover peeks and opens the reading-width 2-column dimmed
   `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header,
@@ -1161,7 +1160,7 @@ through the port; Projects still imports no Action Board code.
 
 ## Project Overview at a glance
 
-T-1138 replaces the T-348 layout on desktop and phone. The sticky project dock
+ replaces the  layout on desktop and phone. The sticky project dock
 contains Projects, a project switcher, Control Center (the Overview route),
 Nerve Center, Threads, contributed tabs including Agents, the create
 menu and Settings. The create menu keeps Tasks, Decisions, Needs you, files,
@@ -1363,7 +1362,7 @@ and Projects still imports no Action Board or Nexus code.
      updates (manual + lighter auto status/assignee changes), tickets created
      and closed, decisions asked/answered/changed/reopened/withdrawn,
      discussions opened (ticket-scoped and project-level), and documents/links
-     added (when T-269 tables are present). Rows are grouped by local day
+     added (when  tables are present). Rows are grouped by local day
      (`Today`, `Yesterday`, or formatted date) and show actor avatar, kind
      mark, single-line summary, ref chip (`T-<n>`, `D-<n>`, `TH-<n>`), and
      relative time with exact timestamp on hover. Clicking a ticket-associated
@@ -1566,8 +1565,7 @@ exact rows from a successful C38 read on the installed runtime visit. Consumers
 such as C47 do not arm a write from a stale, missing, or retired witness.
 The field is excluded from manifest plugin bindings.
 
-### Agents waiting (T-480)
-
+### Agents waiting
 Projects Center shows pending agent offers in an **Agents waiting** group
 and read-only roster health alerts in an **Agent health** group above
 **Decisions, reviews and tickets**. The project Overview and Needs you panels
@@ -1633,18 +1631,18 @@ Projects Center retains the shared Action Board install-window rule when merged
 with the v6 Board. Its home mounts the live Usage strip once, after the project
 cards; the usage sheet remains scoped to the Projects pane.
 
-T-348 uses the shared `SectionHeaderCount` widget variant, flush `PanelSurface`,
+ uses the shared `SectionHeaderCount` widget variant, flush `PanelSurface`,
 quiet header actions and metrics-row typography. Activity expands in place
 from six rows in both At a glance and Widget layout. Waiting-column events
 use warning ink; blocked events retain danger. The embedded v6 Board reserves
 a discussion/subtask-count track at medium and narrow widths so metadata stays
-on the ticket line. Shared presentation source matches T-360 `2ec3f557`, with
+on the ticket line. Shared presentation source matches  `2ec3f557`, with
 `SectionHeader` native header support from `440223ae`.
 
 Projects home uses Portfolio. A cover, title or arrow goes directly to the
 project. Its counts provide a separate preview. Returning restores filters,
 scroll and focus. Home keeps its own appearance across projects. Each
-project can customize the two centers independently under [C44](./project-workspace-links.md#center-themes-t-1138).
+project can customize the two centers independently under [C44](./project-workspace-links.md#center-themes).
 Agent counts derive from the same project links as the project view. A
 pending request belongs to its original project and runtime visit.
 Home lists pinned projects first, then most recent observed activity within

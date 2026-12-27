@@ -64,7 +64,8 @@ describe("failure surfacing contract", () => {
 
     expect(source).toContain("ui.ctx.fail(`nexus.history(${target})`, error)");
     expect(source).toContain("setLoadError({");
-    expect(source).toContain("setRows([])");
+    expect(source).toContain("setRows((previous) => (previous && previous.length > 0 ? previous : null))");
+    expect(source).toContain("setRowsSource(null)");
     expect(source).toContain('role="alert"');
     expect(source).toContain("nx-conversation-error");
   });
@@ -91,7 +92,8 @@ describe("failure surfacing contract", () => {
     const source = readRepoFile("src/stores/userActions/userActionErrors.ts");
 
     expect(source).toContain("logInteraction(options.area");
-    expect(source).toContain("showToast({ kind: \"error\", message })");
+    expect(source).toContain("showToast({");
+    expect(source).toContain('kind: "error"');
     expect(source).toContain("if (options.rethrow) throw error");
   });
 });

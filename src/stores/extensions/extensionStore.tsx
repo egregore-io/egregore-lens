@@ -186,6 +186,12 @@ export function buildExtensionSurfaceOpenInputs(
   });
   if (!ownerInput) return [];
 
+  // New session shares the Nexus dashboard surface but leaves the right
+  // rail alone, including an existing roster or another open inspector.
+  if (args.extensionId === "lens.nexus" && args.surfaceId === "nexus" && args.params.view === "new-agent") {
+    return [ownerInput];
+  }
+
   const companionInputs = match.extension.surfaces
     .filter((surface) => surface.companionOf === args.surfaceId)
     .filter((surface) => shouldOpenAsTiledSurface(surface.preferredChrome))

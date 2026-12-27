@@ -59,6 +59,8 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   identityFallback?: ReactNode;
   /** Drawn in the row's tools when the surface declares no header. */
   extraTools?: ReactNode;
+  /** A page alone that shows its own name (see SurfaceFrameRow). */
+  quietRow?: boolean;
   /** Drawn just before the row's corner capsule (the chat's Brief button). */
   beforeCapsule?: ReactNode;
   /**
@@ -187,6 +189,7 @@ function SurfaceWarmPanel({
           panel.bodyClassName ?? defaultBodyClassName,
         )}
         style={panel.bodyStyle ?? defaultBodyStyle}
+        data-lens-opening-pane={panel.active ? "" : undefined}
         data-warm-panel={panel.active ? "active" : "warm"}
         data-surface-panel-id={panel.id}
         hidden={!panel.active || undefined}
@@ -216,6 +219,7 @@ export function SurfaceFrame({
   identityFallback,
   extraTools,
   beforeCapsule,
+  quietRow,
   warmPanels,
   className,
   children,
@@ -255,6 +259,7 @@ export function SurfaceFrame({
             identityFallback={identityFallback}
             extraTools={decl ? undefined : extraTools}
             beforeCapsule={beforeCapsule}
+            quiet={quietRow}
             {...rowProps}
           />
         ) : null}
@@ -272,6 +277,7 @@ export function SurfaceFrame({
         ) : (
           <div
             key={frameKey}
+            data-lens-opening-pane=""
             className={cn("lens-surface-frame-body", bodyClassName)}
             style={bodyStyle}
           >

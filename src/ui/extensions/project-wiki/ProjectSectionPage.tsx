@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Plus } from "lucide-react";
 import { nerveSectionIcon } from "./nerveSectionIcons";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { Button, Identicon } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -192,7 +193,7 @@ export function InboxArrivals({ projectId, onOpenDocument }: { projectId: string
       const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
       const id = detail.id ?? detail.project_id;
       if (typeof id === "string" && id && id !== projectId) return;
-      const inboxEvent = detail.doc_kind === "inbox" || detail.source_kind === "inbox" || Boolean(detail.resync);
+      const inboxEvent = detail.doc_kind === "inbox" || detail.source_kind === "inbox" || missedEvents(detail);
       if (!inboxEvent && Object.keys(detail).some(key => key !== "id" && key !== "project_id")) return;
       stop();
       stop = read();

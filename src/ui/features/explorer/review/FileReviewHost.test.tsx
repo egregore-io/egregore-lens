@@ -340,7 +340,7 @@ it("Files HTML: a waiting note goes to the owner then @worker, one Nexus send ea
     ["a_bot", "@triage ask @bot to tighten this"],
     ["a_triage", "@triage shorter, thanks @triage"],
   ]);
-  expect(fixture.review.sendEntry.mock.calls).toEqual([[path, "mark-1", 1], [path, "mark-2", 1]]);
+  expect(fixture.review.sendEntry.mock.calls).toEqual([[path, "mark-1", 1, "entry-1"], [path, "mark-2", 1, "entry-2"]]);
   expect(nexus.calls.every(([, text]) => !/Attachments|snapshot/i.test(text))).toBe(true);
   expect(capture).not.toHaveBeenCalled();
   expect(within(await sendIsland()).getByRole("status").textContent).toBe("Sent to @triage @bot");
@@ -414,10 +414,37 @@ it("a PDF or image reviewed in Files sends each waiting note to its owner throug
   expect(screen.queryByRole("combobox", { name: "Send to" })).toBeNull();
   fireEvent.click(within(await sendIsland()).getByRole("button", { name: "Send 1 to Triage" }));
   await waitFor(() => expect(nexus.send).toHaveBeenCalledTimes(1));
-  expect(fixture.review.sendEntry).toHaveBeenCalledWith("/sample.pdf", "thread");
+  expect(fixture.review.sendEntry).toHaveBeenCalledWith("/sample.pdf", "thread", undefined, "entry");
   expect(sentTo(nexus.send)).toEqual([["a_triage", "Align here"]]);
   expect(fixture.port.addressEntry).toHaveBeenCalledExactlyOnceWith("entry", [expect.objectContaining({ label: "Triage" })]);
   expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+});
+
+it("Send again keeps the note on the newest version and then sends it with that version, once", async () => {
+  const item = { ...mark(), sent: true, resend: true };
+  item.thread = { ...item.thread, project_id: null };
+  item.entries = [{ ...item.entries[0], recipients: [{ label: "Triage", recipient: { kind: "nexus-agent", source: "test", target_id: "a_triage" },
+    delivery: { state: "accepted_by_bus" } }] }] as never;
+  entryText.set("repeat", "Align here");
+  const first = { ...doc(), project_id: null, marks: [item] };
+  const newest = { ...first, versions: [...first.versions, { ...first.versions[0], number: 2, hash: "h2", source_hash: "h2" }] };
+  fixture.review.open.mockResolvedValue(first);
+  const steps: unknown[][] = [];
+  fixture.review.keep.mockImplementation(async (...args) => { steps.push(["keep", ...args]); return newest; });
+  fixture.review.sendEntry.mockImplementation(async (...args) => { steps.push(["send", ...args]); return { ...item.entries[0], id: "repeat" }; });
+  const owner = htmlOwner("a_triage", "Triage");
+  const nexus = nexusSend();
+  const delivery = { ...htmlDelivery([owner]), send: nexus.send };
+  render(<FileReviewHost path="/sample.pdf" kind="pdf" projectRoot="/repo"
+    standaloneAgent={{ path: "/sample.pdf", target: owner, delivery, saving: false, selectOwner: vi.fn() }} />);
+  await screen.findByText("bytes-1");
+  fireEvent.click(screen.getByRole("button", { name: /Align here/ }));
+  // The file is saved once more right before the click.
+  fixture.review.open.mockResolvedValue(newest);
+  fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
+  await waitFor(() => expect(nexus.send).toHaveBeenCalledTimes(1));
+  expect(steps).toEqual([["keep", "/sample.pdf", "thread", 2], ["send", "/sample.pdf", "thread", 2]]);
+  expect(sentTo(nexus.send)).toEqual([["a_triage", "Align here"]]);
 });
 
 it("on a standalone file, a note kept under a project goes to the file's owner plus whom it mentions, like any other note", async () => {
@@ -594,10 +621,10 @@ it("an HTML reply saved under a file owner is led by the owner's @name; one that
   const replyInput = within(card).getByRole("textbox", { name: "Reply" });
 
   fireEvent.change(replyInput, { target: { value: "tighten this" } });
-  fireEvent.submit(replyInput.closest("form")!);
+  fireEvent.keyDown(replyInput, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledTimes(1));
   fireEvent.change(replyInput, { target: { value: "thanks @triage" } });
-  fireEvent.submit(replyInput.closest("form")!);
+  fireEvent.keyDown(replyInput, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledTimes(2));
   expect(fixture.port.appendComment.mock.calls).toEqual([
     ["mark-1", "@triage tighten this"],
@@ -630,6 +657,6 @@ it("a project HTML file's notes go to its file owner plus the mentions, and its 
   const card = await screen.findByRole("dialog", { name: "Note 1" });
   const reply = within(card).getByRole("textbox", { name: "Reply" });
   fireEvent.change(reply, { target: { value: "tighten this" } });
-  fireEvent.submit(reply.closest("form")!);
+  fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("mark-1", "@tech tighten this"));
 });

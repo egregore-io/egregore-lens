@@ -15,7 +15,7 @@ import type { ProjectFleetLinkMember, ProjectFleetSessionMember } from "./projec
 import { ProjectActivityPanel } from "./ProjectActivityPanel";
 
 const mockOpenTaskTab = vi.fn();
-const buildFeatures = vi.hoisted(() => ({ egregoreChatEnabled: true }));
+const buildFeatures = vi.hoisted(() => ({ egregoreChatEnabled: true, paneSplittingEnabled: true }));
 vi.mock("@/lib/buildFeatures", () => buildFeatures);
 
 vi.mock("@/ui/extensions/host", async () => {

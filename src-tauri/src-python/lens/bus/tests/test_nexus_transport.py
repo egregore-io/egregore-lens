@@ -137,7 +137,7 @@ def test_subscriber_blocked_for_30s_affects_nothing_else(tmp_path: Path) -> None
     LENS__FULL_30S=1, or released immediately after concurrent proof in fast
     CI) must never stall publishers, other required subscribers on the same lane,
     other lanes, live subscribers, or bus.status()."""
-    full_30s = os.environ.get("LENS_T1895_FULL_30S") == "1"
+    full_30s = os.environ.get("LENS_TRANSPORT_FULL_30S") == "1"
     bus = LaneBus(tmp_path / "data", deliver="thread")
     blocked_entered = threading.Event()
     release_blocked = threading.Event()
@@ -1091,12 +1091,12 @@ def test_real_sandbox_nexus_daemon_end_to_end_and_fresh_db_restart(tmp_path: Pat
         pytest.skip("No local Nexus binary installed for real-daemon integration test")
 
     # Use a short /tmp path so the AF_UNIX daemon-ipc.sock stays well under SUN_LEN (108 bytes).
-    short_root = Path(tempfile.mkdtemp(prefix="nx-t1895-"))
+    short_root = Path(tempfile.mkdtemp(prefix="nx-transport-"))
     nexus_home = short_root / "nx"
     proc = _start_isolated_nexus_daemon(nexus_bin, nexus_home)
     try:
-        agent_name = "lens-t1895-e2e"
-        client_key = "ck_lens_t1895_sandbox_e2e"
+        agent_name = "lens-transport-e2e"
+        client_key = "ck_lens_transport_sandbox_e2e"
         session_id = _register_external_pull_agent(nexus_home, agent_name, client_key, tmp_path)
         transport = NexusDaemonIpcTransport(
             nexus_home,
@@ -1111,14 +1111,14 @@ def test_real_sandbox_nexus_daemon_end_to_end_and_fresh_db_restart(tmp_path: Pat
             boot1 = transport.boot_id()
             assert boot1.startswith("boot_")
 
-            ch = "lens.t1895.sandbox"
+            ch = "lens.transport.sandbox"
             transport.create_channel(ch, "normal")
             transport.register_consumer(agent_name, ttl_ms=60_000)
             transport.subscribe_channel(agent_name, ch)
 
             # 1. send -> receive -> nack -> receive (attempt 2) -> ack
             payload1 = base64.b64encode(b'{"ev":1}').decode("ascii")
-            sent = transport.send(ch, payload_b64=payload1, idempotency_key="t1895-real-1")
+            sent = transport.send(ch, payload_b64=payload1, idempotency_key="transport-real-1")
             assert sent.get("admitted") is True and sent.get("fanout") == 1
 
             rec1 = transport.receive(name=agent_name, channel=ch, limit=10, lease_ms=5_000)
@@ -1178,7 +1178,7 @@ def test_real_sandbox_nexus_daemon_end_to_end_and_fresh_db_restart(tmp_path: Pat
             transport.create_channel(ch, "normal")
             transport.register_consumer(agent_name, ttl_ms=60_000)
             transport.subscribe_channel(agent_name, ch)
-            transport.send(ch, payload_b64=payload1, idempotency_key="t1895-real-after-restart")
+            transport.send(ch, payload_b64=payload1, idempotency_key="transport-real-after-restart")
             rec_after = transport.receive(name=agent_name, channel=ch, limit=10, lease_ms=5_000)
             assert len(rec_after["deliveries"]) == 1
             transport.ack(agent_name, [rec_after["deliveries"][0]["deliveryId"]])
@@ -1193,3 +1193,94 @@ def test_real_sandbox_nexus_daemon_end_to_end_and_fresh_db_restart(tmp_path: Pat
                 proc.kill()
                 proc.wait(timeout=5)
         shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_windows_named_pipe_ipc_roundtrip_and_busy_retry(monkeypatch):
+    """Named-pipe paths use stream framing and retry ERROR_PIPE_BUSY cleanly."""
+    from lens.bus import nexus_transport as nt
+
+    assert nt._is_windows_pipe_path(r"\\.\pipe\nexus-daemon-ipc-test")
+    assert not nt._is_windows_pipe_path("/tmp/daemon-ipc.sock")
+
+    response_body = json.dumps({"version": 1, "requestId": "r1", "result": {"ok": True}, "error": None}).encode("utf-8")
+    response_frame = struct.pack(">I", len(response_body)) + response_body
+
+    written = bytearray()
+    attempts = {"count": 0}
+
+    class FakePipe:
+        def __init__(self) -> None:
+            self._pos = 0
+
+        def __enter__(self) -> "FakePipe":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def write(self, data: bytes) -> int:
+            written.extend(data)
+            return len(data)
+
+        def flush(self) -> None:
+            return None
+
+        def read(self, n: int) -> bytes:
+            chunk = response_frame[self._pos : self._pos + min(n, 7)]
+            self._pos += len(chunk)
+            return chunk
+
+    def fake_open(path: str, mode: str = "r", buffering: int = -1):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            err = OSError("pipe busy")
+            err.winerror = 231  # type: ignore[attr-defined]
+            raise err
+        return FakePipe()
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    payload = b'{"hello":"world"}'
+    raw = nt._ipc_roundtrip(r"\\.\pipe\nexus-daemon-ipc-test", payload, 1.0)
+    assert attempts["count"] == 2
+    assert bytes(written) == struct.pack(">I", len(payload)) + payload
+    assert raw == response_body
+
+
+def test_nudge_returns_false_without_af_unix(monkeypatch, tmp_path):
+    """Out-of-process nudge degrades cleanly on platforms without AF_UNIX."""
+    from lens.bus import nudge as nudge_mod
+
+    monkeypatch.delattr(nudge_mod.socket, "AF_UNIX", raising=False)
+    assert nudge_mod.nudge(tmp_path) is False
+
+
+def test_windows_named_pipe_rejects_remote_unc_and_traversal():
+    """Windows named-pipe clients accept only local single-segment \\\\.\\pipe\\<name> paths."""
+    from lens.bus import nexus_transport as nt
+    import sys
+
+    plugin_root = str(Path(__file__).resolve().parents[5] / "plugins" / "lens.nexus")
+    if plugin_root not in sys.path:
+        sys.path.insert(0, plugin_root)
+    from lens_nexus_plugin import daemon_ipc as dipc
+
+    valid = r"\\.\pipe\nexus-daemon-ipc-local"
+    assert nt._validate_windows_pipe_path(valid) == valid
+    assert dipc._validate_windows_pipe_path(valid) == valid
+
+    for bad in (
+        r"\\attacker\pipe\nexus-daemon-ipc",
+        "//./pipe/nexus-daemon-ipc",
+        r"\\.\pipe\..\secret",
+        r"\\.\pipe\sub\pipe",
+        r"\\.\pipe\sub/pipe",
+        r"\\.\pipe\\",
+        "\\\\.\\pipe\\",
+        "\\\\.\\pipe\\foo\x00bar",
+        r"C:\Windows\win.ini",
+        "/tmp/daemon-ipc.sock",
+    ):
+        with pytest.raises(ValueError):
+            nt._validate_windows_pipe_path(bad)
+        with pytest.raises(dipc.DaemonIpcUnavailable):
+            dipc._validate_windows_pipe_path(bad)

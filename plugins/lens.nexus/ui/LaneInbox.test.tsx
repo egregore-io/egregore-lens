@@ -6,7 +6,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LaneInbox, useLaneInboxState } from "./LaneInbox";
+import { LaneInbox, useLaneInboxState } from "./LaneInboxPanel";
 import type { InboxItem, InboxReads } from "./laneInbox";
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
@@ -440,6 +440,13 @@ describe("the quiet mark beside the conversation", () => {
     expect(mark.textContent).not.toMatch(/PM|AM/);
     // An overlay of the inbox, never a conversation row.
     expect(mark.closest("[data-chat-row-id]")).toBeNull();
+  });
+
+  it("stands once at a line of work that both rows are told in", () => {
+    const apart = new Map([["r_m_maintainer", "row_a"], ["r_m_implementer2", "row_b"]]);
+    render(<Harness landings={apart}><div className="fake-row" data-chat-row-ids="row_a row_b">Read 2 files</div></Harness>);
+    expect(screen.getAllByTestId("nexus-inbox-mark")).toHaveLength(1);
+    expect(screen.getByTestId("nexus-inbox-mark").querySelector(".nx-inbox-mark-n")!.textContent).toBe("2");
   });
 
   it("hover peeks inside the gutter, never over the text beside it; a click opens the inbox at that item", () => {

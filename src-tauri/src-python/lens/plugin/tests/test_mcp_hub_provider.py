@@ -35,6 +35,19 @@ class FakeAppHandle:
         self.events.append((event, payload))
 
 
+async def _create_project(app_handle: Any) -> str:
+    """Tickets are only accepted for a project that exists, so make one."""
+    from lens.domains.projects.crud import create_project_impl
+    from lens.schemas.projects import CreateProjectArgs
+
+    return (await create_project_impl(CreateProjectArgs(name="Hub tickets"), app_handle)).id
+
+
+def _declared_tool_count() -> int:
+    manifest = Path(__file__).resolve().parents[5] / "plugins/lens.action-board/lens-plugin.json"
+    return len(json.loads(manifest.read_text(encoding="utf-8"))["contributes"]["agentTools"])
+
+
 @pytest.fixture()
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Isolate Action Board SQLite, comments store, and plugin tool permissions DB."""
@@ -433,6 +446,7 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
     action_board_registry: PluginToolRegistry,
 ) -> None:
     app_handle = FakeAppHandle()
+    project_id = await _create_project(app_handle)
     local_caller = _verified_caller(agent_id="a_nel_7", name="nel", project="default", origin="local")
 
     # 1. invariant: caller.project="default" MUST NOT put a ticket onto a "default" board.
@@ -458,14 +472,14 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
         action_board_registry,
         provider_id="action_board",
         tool_id="create_item",
-        arguments={"projectId": "proj-lens-real", "title": "Wire dynamic hub provider"},
+        arguments={"projectId": project_id, "title": "Wire dynamic hub provider"},
         raw_caller=local_caller,
         app_handle=app_handle,
     )
     assert "error" not in created
     assert created["isError"] is False
     item = created["structuredContent"]["item"]
-    assert item["egregoreProjectId"] == "proj-lens-real"
+    assert item["egregoreProjectId"] == project_id
     assert item["title"] == "Wire dynamic hub provider"
     assert item["origin"] == {"type": "agent", "id": "a_nel_7"}
     assert created["structuredContent"]["createdByAgentName"] == "nel"
@@ -482,7 +496,7 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
         action_board_registry,
         provider_id="action_board",
         tool_id="list_items",
-        arguments={"projectId": "proj-lens-real"},
+        arguments={"projectId": project_id},
         raw_caller=remote_caller,
         app_handle=app_handle,
     )
@@ -502,7 +516,7 @@ async def test_execute_hub_invocation_real_action_board_and_security_controls(
         action_board_registry,
         provider_id="action_board",
         tool_id="list_items",
-        arguments={"projectId": "proj-lens-real", "caller": {"agentId": "a_admin", "name": "admin"}},
+        arguments={"projectId": project_id, "caller": {"agentId": "a_admin", "name": "admin"}},
         raw_caller=local_caller,
         app_handle=app_handle,
     )
@@ -542,6 +556,7 @@ async def test_pull_provider_full_lifecycle_against_mock_hub(
     tmp_path: Path,
     action_board_registry: PluginToolRegistry,
 ) -> None:
+    project_id = await _create_project(FakeAppHandle())
     state_dir = tmp_path / "mcp-hub"
     _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4102", admin_token="adm_1", pid=1001)
     hub = FakeMcpHub(base_url="http://127.0.0.1:4102", admin_token="adm_1")
@@ -578,7 +593,7 @@ async def test_pull_provider_full_lifecycle_against_mock_hub(
         assert reg_body["version"] == "0.1.0"
         assert reg_body["invoke"] == {"transport": "pull"}
         tool_map = {t["id"]: t for t in reg_body["tools"]}
-        assert len(tool_map) == 11
+        assert len(tool_map) == _declared_tool_count()
         assert tool_map["list_items"]["effect"] == "read"
         assert tool_map["list_items"]["annotations"]["readOnlyHint"] is True
         assert tool_map["delete_item"]["effect"] == "destructive"
@@ -601,7 +616,7 @@ async def test_pull_provider_full_lifecycle_against_mock_hub(
                 "providerId": "action_board",
                 "registrationId": reg_id_1,
                 "toolId": "create_item",
-                "arguments": {"projectId": "proj-hub", "title": "Pulled via MCP Hub"},
+                "arguments": {"projectId": project_id, "title": "Pulled via MCP Hub"},
                 "caller": _verified_caller(agent_id="a_builder", name="Builder", project="default", origin="local"),
                 "timeoutMs": 15000,
             },
@@ -623,7 +638,7 @@ async def test_pull_provider_full_lifecycle_against_mock_hub(
                 "providerId": "action_board",
                 "registrationId": reg_id_1,
                 "toolId": "list_items",
-                "arguments": {"projectId": "proj-hub"},
+                "arguments": {"projectId": project_id},
                 "caller": _verified_caller(),
                 "timeoutMs": 15000,
             },
@@ -667,7 +682,7 @@ async def test_pull_provider_full_lifecycle_against_mock_hub(
                 "providerId": "action_board",
                 "registrationId": reg_id_3,
                 "toolId": "list_items",
-                "arguments": {"projectId": "proj-hub"},
+                "arguments": {"projectId": project_id},
                 "caller": _verified_caller(),
                 "timeoutMs": 15000,
             },
@@ -839,7 +854,7 @@ def test_build_hub_tool_spec_matches_expected_fields(action_board_registry: Plug
     assert snap.display_name == "Action Board"
     assert snap.version == "0.1.0"
     specs = [build_hub_tool_spec(t) for t in snap.tools]
-    assert len(specs) == 11
+    assert len(specs) == _declared_tool_count()
     for spec in specs:
         assert set(spec.keys()) <= {
             "id",
@@ -898,6 +913,7 @@ async def test_concurrent_polled_invocations_both_complete(
     tmp_path: Path,
     action_board_registry: PluginToolRegistry,
 ) -> None:
+    project_id = await _create_project(FakeAppHandle())
     state_dir = tmp_path / "mcp-hub-concurrent"
     _write_hub_state(state_dir, admin_base_url="http://127.0.0.1:4120", admin_token="adm_conc", pid=6001)
     hub = FakeMcpHub(base_url="http://127.0.0.1:4120", admin_token="adm_conc")
@@ -926,7 +942,7 @@ async def test_concurrent_polled_invocations_both_complete(
                 "providerId": "action_board",
                 "registrationId": reg_id,
                 "toolId": "create_item",
-                "arguments": {"projectId": "proj-c", "title": "First concurrent"},
+                "arguments": {"projectId": project_id, "title": "First concurrent"},
                 "caller": _verified_caller(agent_id="a_1", name="AgentOne"),
                 "timeoutMs": 15000,
             },
@@ -938,7 +954,7 @@ async def test_concurrent_polled_invocations_both_complete(
                 "providerId": "action_board",
                 "registrationId": reg_id,
                 "toolId": "create_item",
-                "arguments": {"projectId": "proj-c", "title": "Second concurrent"},
+                "arguments": {"projectId": project_id, "title": "Second concurrent"},
                 "caller": _verified_caller(agent_id="a_2", name="AgentTwo"),
                 "timeoutMs": 15000,
             },
@@ -1266,7 +1282,7 @@ async def test_electron_bridge_main_sigterm_unregisters_provider(
         # pairs it explicitly, so it publishes the suffixed id action_board_<tag>, never the bare
         # desktop id (before an opted-in alternate home published bare action_board).
         pid = ""
-        for _ in range(80):
+        for _ in range(500):  # the bridge needs a few seconds to start on a busy machine
             tag, _issue = provider_mod.read_mcp_hub_pairing()
             pid = provider_mod.hub_provider_id_for("action_board", tag) if tag else ""
             if pid and pid in hub.providers:

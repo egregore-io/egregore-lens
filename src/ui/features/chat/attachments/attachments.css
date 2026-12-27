@@ -1,0 +1,214 @@
+/* Files and pictures added to a message or a comment: the tray of a box that is
+   being written in, and the cards of what was sent. */
+
+@layer lens-features {
+  .lens-composer-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-1) calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-composer-attachment-error {
+    padding: 0 calc(var(--lens-space-1) * 1.5);
+    color: var(--lens-danger-ink);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-composer-file-input {
+    display: none;
+  }
+
+  /* A file that is simply attached is nothing to look at twice: quiet, like
+     the cards of what was sent. Only one that was not uploaded has a colour. */
+  .lens-composer-attachment-chip {
+    display: inline-flex;
+    max-width: min(280px, 100%);
+    height: var(--lens-space-7);
+    align-items: center;
+    gap: var(--lens-space-1);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: color-mix(in srgb, var(--lens-surface-raised) 62%, transparent);
+    padding: 2px var(--lens-space-1);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-composer-attachment-thumb {
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    flex: 0 0 auto;
+    border-radius: calc(var(--lens-radius-md) - 4px);
+    object-fit: cover;
+  }
+
+  .lens-composer-attachment-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-composer-attachment-meta {
+    flex: 0 0 auto;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+  }
+
+  /* The box of a comment has no composer styles of its own. */
+  .lens-composer-attachments .lens-composer-icon-sm {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-composer-attachment-chip[data-upload="failed"] > :is(svg, .lens-composer-attachment-meta) {
+    color: var(--lens-danger);
+  }
+
+  .lens-composer-attachment-remove {
+    display: inline-flex;
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 4px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-attachment-remove:hover {
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-chat-user-media-thumb {
+    display: block;
+    width: 100%;
+    max-height: 12rem;
+    border: 1px solid
+      color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset);
+    object-fit: contain;
+  }
+
+  .lens-chat-user-media-placeholder {
+    display: grid;
+    min-height: 7rem;
+    place-items: center;
+    border: 1px solid
+      color-mix(in srgb, var(--lens-border-subtle) 45%, transparent);
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, var(--lens-surface-inset) 80%, transparent);
+    padding: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    margin-top: var(--lens-space-2);
+  }
+
+  .lens-chat-attachment-card {
+    display: inline-grid;
+    max-width: 13rem;
+    grid-template-columns: minmax(4.5rem, 7rem) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 1px solid
+      color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, var(--lens-surface-raised) 62%, transparent);
+    padding: var(--lens-space-1);
+    color: var(--lens-text-primary);
+    text-decoration: none;
+  }
+
+  button.lens-chat-attachment-card {
+    cursor: pointer;
+    font: inherit;
+    text-align: start;
+  }
+
+  .lens-chat-attachment-card:is(a, button):hover {
+    border-color: color-mix(
+      in srgb,
+      var(--lens-border-default) 72%,
+      transparent
+    );
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-chat-attachment-file-chip {
+    display: grid;
+    min-height: 4.5rem;
+    place-items: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-surface-inset);
+    padding: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-attachment-label {
+    overflow: hidden;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-attachment-link {
+    display: inline-flex;
+    max-width: 100%;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--lens-space-1);
+  }
+
+  /* Beside a comment there is little room: the name counts more than its card. */
+  .lens-attachment-link .lens-chat-attachment-card {
+    max-width: min(20rem, 100%);
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .lens-attachment-link .lens-chat-user-media-thumb {
+    width: auto;
+    max-width: 7rem;
+    max-height: 7rem;
+  }
+
+  .lens-attachment-link :is(.lens-chat-attachment-file-chip, .lens-chat-user-media-placeholder) {
+    min-height: var(--lens-space-7);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    white-space: nowrap;
+  }
+
+  .lens-attachment-link .lens-chat-attachment-label {
+    display: -webkit-box;
+    padding-inline-end: var(--lens-space-1);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .lens-attachment-link-note {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-attachment-link-retry {
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-xs);
+    text-decoration: underline;
+  }
+}

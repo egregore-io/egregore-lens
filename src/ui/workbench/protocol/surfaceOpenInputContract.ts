@@ -14,6 +14,7 @@ export type OpenInputFieldPolicy =
 
 export const OPEN_INPUT_FIELD_POLICY = {
   associations: { class: "per-open" },
+  behind: { class: "per-open" },
   chatBinding: { class: "per-open" },
   cardinality: { class: "registered-carried" },
   closePolicy: { class: "per-open" },
@@ -27,6 +28,7 @@ export const OPEN_INPUT_FIELD_POLICY = {
   extensionId: { class: "per-open" },
   extensionSurfaceId: { class: "per-open" },
   headerInset: { class: "registered-carried" },
+  homeRegion: { class: "per-open" },
   kind: { class: "per-open" },
   navProvenance: { class: "per-open" },
   paneContextBinding: { class: "per-open" },

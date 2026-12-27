@@ -1,4 +1,5 @@
 import type { PluginContext, Unsubscribe } from "./plugin-api";
+import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import { emitNexusPluginLog } from "./chatStreamLog";
 import type { RuntimeReportBinding } from "./runtimeReportState";
 import {
@@ -126,7 +127,7 @@ export function acquireRuntimeWatch(
   sourceEpoch: number | undefined,
   subscriber: RuntimeWatchSubscriber,
 ): (() => void) | null {
-  if (!ctx.events) return null;
+  if (!ctx.events || isBridgeOnlyAuthority(target.gatewayUrl)) return null;
   const map = entriesFor(ctx);
   const key = JSON.stringify([target.gatewayUrl, target.agentId, sourceEpoch ?? null]);
   let entry = map.get(key);

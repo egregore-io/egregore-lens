@@ -7,13 +7,15 @@ import {
   regionChromeForWorkbenchChrome,
   type RailContract,
 } from "@/ui/workbench/contracts";
-import { closeRailPeek, useRailShell } from "@/stores/workbench/railShell";
+import { closeRailPeek, onceRailStill, useRailShell } from "@/stores/workbench/railShell";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   WORKBENCH_SURFACE_OPEN_REQUESTED,
   WORKBENCH_SURFACE_REVEALED,
   type SurfaceOpenRequest,
 } from "@/stores/workbench/layout/surfaceReveal";
+import { useDecoTheme } from "@/lib/lensTheme";
+import { bindRailEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
 import { NARROW_RIGHT_RAIL_HIDE_REQUESTED, setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { closePhoneFilesDrawer, setPhoneFilesDrawer, usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
@@ -22,9 +24,12 @@ import { PhoneDrawerContext } from "./PhoneDrawerContext";
 import { registerTitlebarSlot } from "@/ui/workbench/chrome/titlebarSlots";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
+import { GrownPaneEdge, TAKES_THE_CENTRE } from "./GrownPaneEdge";
 import { SplitHandle } from "./SplitHandle";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
 import { TileFrame } from "./TileFrame";
+import { useGrowsInPlace, useRoomToGrow } from "@/ui/workbench/frame/useGrowsInPlace";
+import { useSurfacePreferredRailShare } from "@/ui/workbench/frame/surfaceHeader";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
 import { refusePaneTabDrop } from "./paneTabStripModel";
@@ -41,6 +46,7 @@ function usePublishRegionWidths(
   sideRef: React.RefObject<HTMLDivElement | null>,
   showLeft: boolean,
   showRight: boolean,
+  shownInSide: string | null,
 ) {
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -65,9 +71,14 @@ function usePublishRegionWidths(
         showLeft && railRef.current
           ? `${Math.round(railRef.current.getBoundingClientRect().right - (rootRect?.left ?? 0) + gap)}px`
           : "0px";
+      // A pane growing in place carries its tab strip with it.
+      const sideExtent = sideRef.current?.querySelector("[data-in-place]") ?? sideRef.current;
+      const sideRight = rootRect?.right ?? 0;
+      // Over the whole centre there is no gap left of it to reach across.
+      const room = sideExtent?.closest(".lens-tiled-content")?.getBoundingClientRect().left ?? -Infinity;
       const sideWidth =
-        showRight && sideRef.current
-          ? `${Math.round((rootRect?.right ?? 0) - sideRef.current.getBoundingClientRect().left + gap)}px`
+        showRight && sideExtent
+          ? `${Math.round(sideRight - Math.max(room, sideExtent.getBoundingClientRect().left - gap))}px`
           : "0px";
       if (railWidth !== lastRail) {
         lastRail = railWidth;
@@ -78,11 +89,14 @@ function usePublishRegionWidths(
         root.style.setProperty("--side-panel-width-px", sideWidth);
       }
     };
+    let forget = () => {};
     const schedule = () => {
       if (rafId != null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        write();
+        // These two reach every element there is.
+        forget();
+        forget = onceRailStill(write);
       });
     };
     const onResize = () => {
@@ -92,19 +106,28 @@ function usePublishRegionWidths(
     schedule();
     if (typeof ResizeObserver === "undefined") {
       return () => {
-        if (rafId != null) window.cancelAnimationFrame(rafId);
+        forget();
+      if (rafId != null) window.cancelAnimationFrame(rafId);
       };
     }
-    const observer = new ResizeObserver(schedule);
+    const observer = new ResizeObserver(() => {
+      // While a pane moves, its tab strip is on the same picture, not the next.
+      if (sideRef.current?.closest<HTMLElement>(".lens-tiled-content")?.dataset.sideMotion) write();
+      else schedule();
+    });
     if (railRef.current) observer.observe(railRef.current);
-    if (sideRef.current) observer.observe(sideRef.current);
+    if (sideRef.current) {
+      observer.observe(sideRef.current);
+      for (const slot of sideRef.current.querySelectorAll(".lens-tile-slot")) observer.observe(slot);
+    }
     window.addEventListener("resize", onResize);
     return () => {
+      forget();
       if (rafId != null) window.cancelAnimationFrame(rafId);
       observer.disconnect();
       window.removeEventListener("resize", onResize);
     };
-  }, [railRef, sideRef, showLeft, showRight]);
+  }, [railRef, sideRef, showLeft, showRight, shownInSide]);
 }
 
 function plateGapPx(element: Element | null): number {
@@ -188,7 +211,7 @@ function useSettingsNavCompact(enabled: boolean): boolean {
 export function TiledLayout({
   port,
   renderSurface,
-  railContract,
+  railContract: givenRail,
   renderRailPane,
 }: {
   port: LayoutPort;
@@ -197,6 +220,15 @@ export function TiledLayout({
   renderRailPane?: RenderRailPane;
 }) {
   const { left, main, right, bottom } = port.state.regions;
+  const phone = usePhoneLayout();
+  // In the theme whose rail has a half for the open window, the settings stand in that half:
+  // the rail itself stays where it is. On a phone the page brings its list along.
+  const deco = useDecoTheme();
+  const settingsAsked = givenRail != null && railShowsSettingsNav(givenRail);
+  const railContract = useMemo(
+    () => (deco && !phone && settingsAsked && givenRail ? withProjectsRail(givenRail) : givenRail),
+    [deco, phone, settingsAsked, givenRail],
+  );
   const showLeft = left.mode === "open" && railContract != null && renderRailPane != null;
   // Collapsible-spine rail: in "spine" mode the left region shrinks to the
   // icon spine's intrinsic width (no split handle — there's nothing to size).
@@ -206,9 +238,10 @@ export function TiledLayout({
   const isSettingsNav =
     railContract != null && railShowsSettingsNav(railContract);
   const settingsNavCompact = useSettingsNavCompact(isSettingsNav);
+  const settingsBringList = deco && isSettingsNav;
   // Below 900px, Settings moves its section switcher to an in-page top bar so
   // the content plate gets full width instead of an overlay rail covering it.
-  const renderLeftRail = showLeft && !(isSettingsNav && settingsNavCompact);
+  const renderLeftRail = showLeft && !settingsBringList && !(isSettingsNav && settingsNavCompact);
   const spineOnly =
     renderLeftRail &&
     railShell.mode === "spine" &&
@@ -236,7 +269,6 @@ export function TiledLayout({
   // explicit open of the pane it already shows). The persisted layout is never
   // changed, so widening the window restores it, and the stepped-aside rail
   // stays mounted (hidden and inert) so unsaved edits and writers survive.
-  const phone = usePhoneLayout();
   const narrow = phone || railShell.narrow === true;
   // Settings nav switches at 900px (in-flow column from 900px up, top bar below)
   // rather than floating as a narrow overlay.
@@ -244,14 +276,15 @@ export function TiledLayout({
     narrow && renderLeftRail && !spineOnly && !isSettingsNav;
   const rightKey = `${right.mode}:${right.activeSurfaceId ?? ""}`;
   const [rightSuppressedKey, setRightSuppressedKey] = useState<string | null>(
-    () => (narrow ? rightKey : null),
+    () => (narrow && !rightHasMaximized ? rightKey : null),
   );
   const previousNarrow = useRef(narrow);
   useLayoutEffect(() => {
     if (previousNarrow.current === narrow) return;
     previousNarrow.current = narrow;
-    setRightSuppressedKey(narrow ? rightKey : null);
-  }, [narrow, rightKey]);
+    // A large pane stays on screen, also once it is small again.
+    setRightSuppressedKey(narrow && !rightHasMaximized ? rightKey : null);
+  }, [narrow, rightKey, rightHasMaximized]);
   const narrowRef = useRef(narrow);
   narrowRef.current = narrow;
   useEffect(() => {
@@ -330,9 +363,32 @@ export function TiledLayout({
   // returns to that size when the pair closes.
   const rightPairedSideBySide =
     right.tree?.type === "split" && right.tree.direction === "row";
+  const declaredRightShare = useSurfacePreferredRailShare(right.activeSurfaceId);
+  const rightPreferredShare = right.tree?.type === "leaf" ? declaredRightShare : null;
+  const [rightDraggedSurfaceId, setRightDraggedSurfaceId] = useState<string | null>(null);
+  useEffect(() => {
+    if (rightDraggedSurfaceId && rightDraggedSurfaceId !== right.activeSurfaceId) {
+      setRightDraggedSurfaceId(null);
+    }
+  }, [rightDraggedSurfaceId, right.activeSurfaceId]);
+  const rightUserDragged =
+    rightDraggedSurfaceId !== null && rightDraggedSurfaceId === right.activeSurfaceId;
+  const rightAutoShare =
+    !rightPairedSideBySide &&
+    !rightUserDragged &&
+    rightPreferredShare !== null &&
+    right.size < rightPreferredShare
+      ? rightPreferredShare
+      : null;
   const rightFlexPercent = rightPairedSideBySide
     ? Math.min(right.size * 1.75, 0.58) * 100
-    : right.size * 100;
+    : (rightAutoShare ?? right.size) * 100;
+
+  const rightGrows = useGrowsInPlace(right.activeSurfaceId) && right.tree?.type === "leaf";
+  // A brief is a special kind of rail: it always has the same share of the window, whatever width the other tabs have.
+  const rightIsBrief = right.tree?.type === "leaf" && !!right.activeSurfaceId &&
+    port.state.surfaces[right.activeSurfaceId]?.presentation === "inspector";
+  const rightLarge = useRoomToGrow() && rightHasMaximized && rightVisible;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const railOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -345,17 +401,10 @@ export function TiledLayout({
       // The stash effect hands the keyboard back to main once it is hidden.
       if (rightOverlay) setRightSuppressedKey(rightKey);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      // An Escape that ends an IME composition belongs to the composition.
-      if (event.isComposing || event.keyCode === 229) return;
-      // Dialogs, the palette and terminals own their Escape; a floating pane
-      // handles its own (it returns to its slot).
-      if (workbenchShortcutOwner(event.target) !== "pane") return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("[data-floating-overlay]")) return;
-      dismiss();
-    };
+    // Dialogs, the palette and terminals own their Escape; a floating pane
+    // handles its own (it returns to its slot).
+    const takesEscape = (event: KeyboardEvent) => workbenchShortcutOwner(event.target) === "pane" &&
+      !(event.target instanceof Element && event.target.closest("[data-floating-overlay]"));
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (!target) return;
@@ -366,18 +415,24 @@ export function TiledLayout({
       if (target instanceof Element && target.closest("[data-radix-popper-content-wrapper], [role=menu], [role=dialog], [data-narrow-rail-control]")) return;
       dismiss();
     };
-    const onHideRequested = () => {
-      if (rightOverlay) setRightSuppressedKey(rightKey);
-    };
-    window.addEventListener("keydown", onKeyDown);
+    const releaseEscape = bindRailEscapeDismissal(dismiss, takesEscape);
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener(NARROW_RIGHT_RAIL_HIDE_REQUESTED, onHideRequested);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      releaseEscape();
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener(NARROW_RIGHT_RAIL_HIDE_REQUESTED, onHideRequested);
     };
   }, [leftOverlay, rightOverlay, rightKey]);
+  // The title bar's Hide puts the side panel away; it ended a large pane's size just before.
+  const hideRightRef = useRef(() => {});
+  hideRightRef.current = () => {
+    if (!narrow || !rightVisible) return;
+    setRightSuppressedKey(`open:${rightHasMaximized ? maximizedSurfaceId : right.activeSurfaceId ?? ""}`);
+  };
+  useEffect(() => {
+    const onHideRequested = () => hideRightRef.current();
+    window.addEventListener(NARROW_RIGHT_RAIL_HIDE_REQUESTED, onHideRequested);
+    return () => window.removeEventListener(NARROW_RIGHT_RAIL_HIDE_REQUESTED, onHideRequested);
+  }, []);
   const mainActiveSurfaceId = main.activeSurfaceId;
   const previousMainActive = useRef(mainActiveSurfaceId);
   useEffect(() => {
@@ -434,8 +489,10 @@ export function TiledLayout({
   const railRef = useRef<HTMLDivElement | null>(null);
   const sideRef = useRef<HTMLDivElement | null>(null);
   // Overlays float above the centre: the header keeps the centre's full width.
-  // A stepped-aside rail is hidden (zero width) and reserves no header room.
-  usePublishRegionWidths(railRef, sideRef, renderLeftRail && !leftOverlay, showRight && !rightOverlay && !rightStashed);
+  // A stepped-aside rail is hidden (zero width) and reserves no header room; nor
+  // does a pane that is large in a narrow window, which has its own row.
+  usePublishRegionWidths(railRef, sideRef, renderLeftRail && !leftOverlay, showRight && !rightOverlay && !rightStashed && !rightBehindMaximized && !(narrow && rightHasMaximized),
+    `${right.tree?.id ?? ""}:${right.activeSurfaceId ?? ""}`);
   // Memoized so chrome.header keeps a stable identity across non-layout
   // re-renders — it flows by reference through regionChromeForWorkbenchChrome
   // into every tiled surface's render context, where surfaceContractFor keys on
@@ -498,6 +555,17 @@ export function TiledLayout({
         className="lens-tiled-content"
         data-has-maximized={hasMaximized ? "true" : undefined}
       >
+        {rightLarge ? (
+          <GrownPaneEdge
+            onLeave={(share) => {
+              if (share !== null) {
+                setRightDraggedSurfaceId(right.activeSurfaceId ?? null);
+                port.resizeRegion("right", rightPairedSideBySide ? share / 1.75 : share);
+              }
+              port.restoreMaximizedSurface();
+            }}
+          />
+        ) : null}
         <div className="lens-tiled-content-row">
           <div className="lens-tiled-main" hidden={hideMain}
             data-behind-maximized={mainBehindMaximized || undefined}
@@ -544,12 +612,26 @@ export function TiledLayout({
                 <div className="lens-files-scrim" data-narrow-rail-control=""
                   aria-hidden="true" onClick={closePhoneFilesDrawer} />
               )}
-              {phone || rightOverlay || rightStashed ? null : (
+              {phone || rightOverlay || rightStashed ? null : rightIsBrief ? (
+                <div className="lens-tile-split-handle lens-tile-split-handle-row" data-fixed="" aria-hidden="true" />
+              ) : (
                 <SplitHandle
                   axis="row"
                   // While widened for a pair, store the unwidened size so the
                   // rail is not widened twice on every drag.
-                  onResizeRatio={(r) => port.resizeRegion("right", rightPairedSideBySide ? (1 - r) / 1.75 : 1 - r)}
+                  onResizeRatio={(r) => {
+                    // Pulled across nearly the whole centre: the pane takes it, and
+                    // comes back to the width it had.
+                    if (rightGrows && right.activeSurfaceId && 1 - r > TAKES_THE_CENTRE) {
+                      port.maximizeSurface(right.activeSurfaceId);
+                      return false;
+                    }
+                    setRightDraggedSurfaceId(right.activeSurfaceId ?? null);
+                    port.resizeRegion("right", rightPairedSideBySide ? (1 - r) / 1.75 : 1 - r);
+                  }}
+                  grip={rightGrows}
+                  onDoubleClick={rightGrows && right.activeSurfaceId
+                    ? () => port.maximizeSurface(right.activeSurfaceId!) : undefined}
                 />
               )}
               <div
@@ -577,7 +659,7 @@ export function TiledLayout({
                       ? { flex: "1 1 0%" }
                       : rightOverlay
                         ? undefined
-                        : { flex: `0 0 ${rightFlexPercent}%` }
+                        : { flex: rightIsBrief ? "0 0 var(--lens-rail-brief-width)" : `0 0 ${rightFlexPercent}%` }
                 }
               >
                 {filesDrawer && <PhoneFilesGrip title={drawerTitle} />}
@@ -640,6 +722,19 @@ export function TiledLayout({
 
 function railShowsProjectsRail(contract: RailContract): boolean {
   return railActiveContributionId(contract) === "projects";
+}
+
+/** The same contract with the rail of every other window in it, so nothing is mounted anew on the way to the settings. */
+function withProjectsRail(contract: RailContract): RailContract {
+  return {
+    ...contract,
+    composition: {
+      kind: "single",
+      pane: { surfaceId: "projects", contributionId: "projects", kind: "projects", title: "Projects" },
+      paneChrome: "none",
+      backdrop: "full-rail",
+    },
+  };
 }
 
 function railShowsSettingsNav(contract: RailContract): boolean {

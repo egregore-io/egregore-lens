@@ -29,7 +29,7 @@ Lens copies your sources into `<run>/revisions/<id>/`. A request is JSON, and `s
   "expectedGeneration": 0,
   "id": "nexus-redesign",
   "title": "Nexus redesign",
-  "ticket": "T-1514",
+  "ticket": "",
   "screens": [{ "id": "home", "label": "Home", "icon": "Home", "states": [{ "id": "default", "label": "Filled" }] }],
   "viewports": [
     { "id": "desktop", "kind": "desktop", "width": 1360, "height": 850 },
@@ -70,11 +70,11 @@ Ids are letters, digits, `.`, `_` and `-` (up to 64 characters). A revision labe
 Screen icons come from a fixed set: Home, Users, Hash, Bell, Wallet, Clock, LayoutTemplate, Settings, Search, Inbox, MessageSquare, FileText, Folder, Calendar, ChartBar and User.
 
 ```
-lens mockups publish <project>/mockups/nexus-redesign-mockups request.json
-lens mockups check   <project>/mockups/nexus-redesign-mockups
+lens-cmd mockups publish <project>/mockups/nexus-redesign-mockups request.json
+lens-cmd mockups check   <project>/mockups/nexus-redesign-mockups
 ```
 
-`lens mockups` ships with Lens builds that include design runs. In a source checkout, run `python -m lens.cli mockups ...` from `src-tauri/src-python` with Lens's Python.
+`lens-cmd mockups` ships with Lens builds that include design runs.
 `publish` creates the run folder if it doesn't exist and prints `{"ok": true, "generation": 1, ...}`. `check` validates every file hash and prints the id, generation and revision labels. Put run folders where mock-ups already live, under a `mockups/` or `<topic>-mockups/` folder of the project.
 
 ## 3. Add a revision or a branch
@@ -123,3 +123,24 @@ The run reader is the experimental setting `designRuns`, stored in `lens.experim
 When it's off, Mock-ups doesn't read `design-run.json`. Every board file (`revisions/<id>/<entry>`) opens in ordinary file review with its own notes and review versions.
 Turning it on again restores the run view. Rollback deletes nothing: the manifests, the `.design-run/generation-*.json` history, the revision files, the review threads and the approval evidence on the ticket all stay.
 Folders without `design-run.json` (index.html, menu.html, `.mockup-owner`, `-v2` siblings) never change.
+
+## A plain folder
+
+A folder of HTML pages needs no run. `page.html`, `page-v2.html`, `page-v3.html` are one direction. To name
+things and to join directions on the canvas, add a `versions.json` beside the pages:
+
+```json
+{
+  "directions": { "opening-camera": "Camera" },
+  "versions": {
+    "opening-camera-v1.html": { "says": "Focus and twist, then a snap.", "from": "opening-marks-v2.html" },
+    "opening-camera-v2.html": { "says": "The light lingers." }
+  }
+}
+```
+
+- `directions`: a page's file name without its version, and the name to show.
+- `says`: one short line, what changed in this version.
+- `from`: the page this version grew from. Only needed when that is not the version before it.
+
+Every part is optional. A part Lens cannot read, a page that is not there and a loop are left out.

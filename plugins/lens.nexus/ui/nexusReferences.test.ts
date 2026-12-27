@@ -139,28 +139,28 @@ describe("@agent", () => {
   });
 
   it("indexes the qualified peer and its short alias, but vetoes short names shared across the visible roster", () => {
-    const box = member("box@agent-box", "a_box", { node: "agent-box", remote: true });
+    const box = member("box@other-computer", "a_box", { node: "other-computer", remote: true });
     const teamBox = member("box@team", "a_team_box", { node: "team", remote: true });
     const transient = member("BOX", "a_local_box", { sessionId: "" });
     const bad = member("bad@unknown", "a_bad", { remote: true });
     const scope = { gateway: G };
     const state = owners(snapshotOf({ members: [box, bad, member("Implementer", "a_implementer")] }));
-    expect(keys(state.agent.index(scope))).toEqual(["Implementer", "box", "box@agent-box"]);
+    expect(keys(state.agent.index(scope))).toEqual(["Implementer", "box", "box@other-computer"]);
     expect(state.agent.index(scope)?.get("implementer")).toBeUndefined();
     const alias = state.agent.index(scope)!.get("box")!;
-    expect(alias).toBe(state.agent.index(scope)!.get("box@agent-box"));
-    expect(alias.label).toBe("box@agent-box");
+    expect(alias).toBe(state.agent.index(scope)!.get("box@other-computer"));
+    expect(alias.label).toBe("box@other-computer");
     expect(state.agent.confirm("box", alias, scope)).toMatchObject({
-      sideChat: { params: { mode: "dm", target: "box@agent-box", agentId: "a_box", node: "agent-box" } },
+      sideChat: { params: { mode: "dm", target: "box@other-computer", agentId: "a_box", node: "other-computer" } },
     });
 
     state.set(snapshotOf({ members: [box, teamBox, bad] }));
-    expect(keys(state.agent.index(scope))).toEqual(["box@agent-box", "box@team"]);
+    expect(keys(state.agent.index(scope))).toEqual(["box@other-computer", "box@team"]);
     expect(state.agent.confirm("box", alias, scope)).toBeNull();
-    expect(state.agent.confirm("box@agent-box", alias, scope)).not.toBeNull();
+    expect(state.agent.confirm("box@other-computer", alias, scope)).not.toBeNull();
 
     state.set(snapshotOf({ members: [box, transient] }));
-    expect(keys(state.agent.index(scope))).toEqual(["box@agent-box"]);
+    expect(keys(state.agent.index(scope))).toEqual(["box@other-computer"]);
     expect(state.agent.confirm("box", alias, scope)).toBeNull();
 
     state.set(snapshotOf({ members: [teamBox] }));
@@ -169,7 +169,7 @@ describe("@agent", () => {
   });
 
   it("fails closed during an authority handoff and refuses a pre-handoff chip after the roster returns", () => {
-    const box = member("box@agent-box", "a_box", { node: "agent-box", remote: true });
+    const box = member("box@other-computer", "a_box", { node: "other-computer", remote: true });
     const scope = { gateway: G };
     const state = owners(snapshotOf({ members: [box] }));
     const alias = state.agent.index(scope)!.get("box")!;
@@ -181,12 +181,12 @@ describe("@agent", () => {
     state.set(snapshotOf({ members: [box], sourceEpoch: 4, rosterEpoch: 3 }));
     expect(state.agent.index(scope)).toBeNull();
     state.set(snapshotOf({ members: [box], sourceEpoch: 4, rosterEpoch: 4 }));
-    expect(state.agent.index(scope)?.get("box")?.label).toBe("box@agent-box");
+    expect(state.agent.index(scope)?.get("box")?.label).toBe("box@other-computer");
     expect(state.agent.confirm("box", alias, scope)).toBeNull();
   });
 
   it("extends a bound project comment scope only to peers on its current owned Gateway", () => {
-    const box = member("box@agent-box", "a_box", { node: "agent-box", remote: true });
+    const box = member("box@other-computer", "a_box", { node: "other-computer", remote: true });
     const localNamesake = member("Box", "a_local_box");
     const linked = member("tracker", "a_tracker");
     const unlinked = member("scribe", "a_scribe");
@@ -195,12 +195,12 @@ describe("@agent", () => {
     const project = { projectId: "p1", links: [authorized] };
     expect(keys(state.agent.index(project))).toEqual(["tracker"]);
     const commentScope = { ...project, allowPeerAgentLookup: true };
-    expect(keys(state.agent.index(commentScope))).toEqual(["box@agent-box", "tracker"]);
-    expect(state.agent.confirm("box@agent-box", state.agent.index(commentScope)!.get("box@agent-box")!, commentScope))
-      .toMatchObject({ sideChat: { params: { mode: "dm", projectId: "p1", node: "agent-box" } } });
+    expect(keys(state.agent.index(commentScope))).toEqual(["box@other-computer", "tracker"]);
+    expect(state.agent.confirm("box@other-computer", state.agent.index(commentScope)!.get("box@other-computer")!, commentScope))
+      .toMatchObject({ sideChat: { params: { mode: "dm", projectId: "p1", node: "other-computer" } } });
 
     const channelLink = { kind: "nexus-thread", source: G, targetId: "ops", provider: "lens.nexus" };
-    expect(keys(state.agent.index({ ...commentScope, links: [channelLink] }))).toEqual(["box@agent-box"]);
+    expect(keys(state.agent.index({ ...commentScope, links: [channelLink] }))).toEqual(["box@other-computer"]);
     expect(keys(state.agent.index({ ...commentScope, links: [{ ...channelLink, source: "http://other" }] }))).toEqual([]);
     expect(keys(state.agent.index({ ...commentScope, links: [{ ...channelLink, provider: "unrelated" }] }))).toEqual([]);
     expect(keys(state.agent.index({ ...commentScope, links: [{ ...channelLink, kind: "unrelated" }] }))).toEqual([]);
@@ -210,10 +210,10 @@ describe("@agent", () => {
     }))).toEqual(["tracker"]);
 
     state.set(snapshotOf({ members: [box, linked, unlinked] }));
-    expect(keys(state.agent.index(commentScope))).toEqual(["box", "box@agent-box", "tracker"]);
+    expect(keys(state.agent.index(commentScope))).toEqual(["box", "box@other-computer", "tracker"]);
     const alias = state.agent.index(commentScope)!.get("box")!;
     expect(state.agent.confirm("box", alias, commentScope)).toMatchObject({
-      sideChat: { params: { mode: "dm", target: "box@agent-box", node: "agent-box" } },
+      sideChat: { params: { mode: "dm", target: "box@other-computer", node: "other-computer" } },
     });
   });
 

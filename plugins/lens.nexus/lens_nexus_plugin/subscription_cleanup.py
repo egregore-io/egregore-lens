@@ -2,8 +2,9 @@
 import asyncio
 import json
 import os
-import signal
 from tempfile import TemporaryDirectory
+
+from lens.platform_support import kill_process_tree
 
 
 TIMEOUT = 7
@@ -92,8 +93,5 @@ async def cleanup(provider: str, messages: list[dict[str, str]]) -> str:
                 return _text(provider, output)
         finally:
             if proc.returncode is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                kill_process_tree(proc)
                 await proc.communicate()

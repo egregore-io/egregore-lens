@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Settings2,
   SlidersHorizontal,
+  Trash2,
   UserPlus,
 } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
@@ -35,11 +36,13 @@ import type { NexusRuntime } from "../model";
 import { mergeRuntimeQuotaByAccountRef } from "../usageRuntimeQuota";
 import {
   ACCOUNTS_CHANGED,
+  afterDetaching,
   MANAGER_PREFS_CHANGED,
   alertToneForAccount,
   createNexusManagerClient,
   loadNexusManagerPreferences,
   lowestWindowPercentLeft,
+  sameLogin,
   saveNexusManagerPreferences,
   type AccountView,
   type NexusManagerPreferences,
@@ -47,7 +50,10 @@ import {
 } from "../nexusManagerApi";
 import { HarnessMark } from "./HarnessMark";
 import { AccountSignInDialog, ProxyField, type SignInTarget } from "./AccountSignIn";
-import { displayProxyUrl, parseProxyUrl, type SignInHost } from "../accountSignIn";
+import { OpenCodeKeys } from "./OpenCodeKeys";
+import { RemoveAccount } from "./RemoveAccount";
+import { useOpenCodeKeys } from "../opencodeKeys";
+import { displayProxyUrl, parseProxyUrl, sameHarness, type SignInHost } from "../accountSignIn";
 import {
   AllowanceReading,
   accountWindows,
@@ -96,10 +102,15 @@ export interface NexusManagerViewProps {
   runtimes?: readonly NexusRuntime[];
   onOpenSettings?: (section: "gateway" | "voice", model?: string) => void;
   onOpenProfile?: (agentId: string) => void;
+  /** The connection to Nexus; the OpenCode keys are read again when it changes. */
+  source?: string;
+  /** Left out where Lens cannot install programs. */
+  onInstallOpenCode?: () => void;
   initialAgentId?: string;
   initialSection?: NexusManagerSection;
   availableIdentities?: NexusManagerMemberOption[];
   addAccountRequest?: string;
+  reSignInRequest?: { key: string; accountId: string; harness: string };
   onAccountRequestHandled?: () => void;
   signIn?: SignInHost;
 }
@@ -164,9 +175,10 @@ function agentNames(account: AccountView) {
 
 function accountSubline(account: AccountView) {
   const names = agentNames(account);
+  const same = sameLogin(account);
   if (account.status === "pending_signin")
     return [...names, "Open the harness to finish signing in"].join(" · ");
-  return names.length ? names.join(", ") : "No agents yet";
+  return [names.length ? names.join(", ") : "No agents yet", ...(same ? [same] : [])].join(" · ");
 }
 
 export function NexusManagerView({
@@ -174,11 +186,14 @@ export function NexusManagerView({
   runtimes,
   onOpenSettings,
   onOpenProfile,
+  source: connection = "",
+  onInstallOpenCode,
   initialAgentId,
   initialSection = "accounts",
   availableIdentities = [],
   signIn,
   addAccountRequest,
+  reSignInRequest,
   onAccountRequestHandled,
 }: NexusManagerViewProps) {
   const client = useMemo(() => createNexusManagerClient(backend), [backend]);
@@ -190,6 +205,8 @@ export function NexusManagerView({
     [source, runtimes],
   );
   const [providerAvailable, setProviderAvailable] = useState<boolean | null>(null);
+  const [canRemove, setCanRemove] = useState(false);
+  const [removing, setRemoving] = useState<AccountView | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -201,13 +218,13 @@ export function NexusManagerView({
   const addAccount = signIn ? () => setSignInTarget({}) : undefined;
   const consumedRequest = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!addAccountRequest || consumedRequest.current === addAccountRequest) return;
+    if (reSignInRequest || !addAccountRequest || consumedRequest.current === addAccountRequest) return;
     consumedRequest.current = addAccountRequest;
     setPage({ kind: "tab" });
     setSection("accounts");
     if (signIn) setSignInTarget({});
     onAccountRequestHandled?.();
-  }, [addAccountRequest, onAccountRequestHandled, signIn]);
+  }, [addAccountRequest, reSignInRequest, onAccountRequestHandled, signIn]);
   const signInDialog =
     signIn && signInTarget ? (
       <AccountSignInDialog
@@ -234,7 +251,10 @@ export function NexusManagerView({
       const res = await client.listAccounts();
       if (revision !== refreshRevision.current) return;
       setProviderAvailable(res.providerAvailable);
-      setAccounts(Array.isArray(res.accounts) ? res.accounts : []);
+      setCanRemove(res.providerAvailable && res.canRemove === true);
+      const rows = Array.isArray(res.accounts) ? res.accounts : [];
+      setAccounts(rows);
+      return res.providerAvailable ? rows : [];
     } catch (err) {
       if (revision === refreshRevision.current) setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -243,8 +263,25 @@ export function NexusManagerView({
   }, [client]);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (!reSignInRequest) void refresh();
+  }, [refresh, reSignInRequest?.key]);
+
+  useEffect(() => {
+    if (!reSignInRequest || consumedRequest.current === reSignInRequest.key) return;
+    const { key, accountId, harness } = reSignInRequest;
+    consumedRequest.current = key;
+    setSection("accounts");
+    setPage({ kind: "tab" });
+    setSignInTarget(null);
+    setError(null);
+    void refresh().then((rows) => {
+      if (consumedRequest.current !== key) return;
+      const account = rows?.find((row) => row.id === accountId && sameHarness(row.harness, harness));
+      if (account && signIn) setSignInTarget({ account });
+      else setError("Unable to open sign-in for this account.");
+      onAccountRequestHandled?.();
+    });
+  }, [refresh, reSignInRequest, signIn, onAccountRequestHandled]);
 
   useEffect(() => {
     const sync = () => setPrefs(loadNexusManagerPreferences());
@@ -293,6 +330,12 @@ export function NexusManagerView({
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Here and wherever else accounts are shown. */
+  const reread = () => {
+    window.dispatchEvent(new Event(ACCOUNTS_CHANGED));
+    void refresh();
   };
 
   const identities = useMemo(() => {
@@ -377,7 +420,7 @@ export function NexusManagerView({
     ? {
         leading: <HarnessMark harness={accountPage.harness} size={22} />,
         title: `${accountPage.label} · ${harnessName(accountPage.harness)}`,
-        subtitle: "This account was discovered on the current machine.",
+        subtitle: sameLogin(accountPage) ? `${sameLogin(accountPage)}. They share one limit.` : "This account was discovered on the current machine.",
       }
     : providerMissing
       ? { title: "Accounts unavailable", subtitle: "No accounts provider is connected.", actions: section === "accounts" ? addButton : undefined }
@@ -518,6 +561,7 @@ export function NexusManagerView({
           )
         }
         refreshUsage={() => void run(() => client.refreshUsage(accountPage.id))}
+        remove={canRemove ? () => setRemoving(accountPage) : undefined}
       />
     ) : (
       <StatePanel
@@ -571,8 +615,41 @@ export function NexusManagerView({
       />
       {errorBanner}
       {body}
+      {section === "accounts" && page.kind === "tab" && <OpenCodeKeysPanel backend={backend} source={connection} onInstall={onInstallOpenCode} />}
       {signInDialog}
+      {removing ? (
+        <RemoveAccount
+          account={removing}
+          accounts={accounts}
+          client={client}
+          nameOf={(agentId) => { const name = identities.get(agentId)?.name; return name === agentId ? undefined : name; }}
+          onChanged={reread}
+          onGone={() => {
+            setAccounts((prev) => prev.filter((row) => row.id !== removing.id));
+            goTab("accounts");
+            reread();
+          }}
+          onClose={() => setRemoving(null)}
+        />
+      ) : null}
     </DetailPage>
+  );
+}
+
+/** Keys need no accounts provider, so this stands beside whatever the list above says. */
+function OpenCodeKeysPanel({ backend, source, onInstall }: { backend: PluginBackend; source: string; onInstall?: () => void }) {
+  const keys = useOpenCodeKeys(backend, source, true);
+  if (keys.state === "absent" || keys.state === "reading") return null;
+  return (
+    <Panel
+      className="nx-account-keys"
+      title={<><HarnessMark harness="opencode" size={16} decorative />OpenCode</>}
+      action={keys.state === "ready" && <small>Free models work without this</small>}
+    >
+      {keys.state === "ready" ? <OpenCodeKeys keys={keys} />
+        : <p className="nx-panel-note">{keys.state === "missing" ? "OpenCode is not installed yet." : keys.problem}</p>}
+      {keys.state === "missing" && onInstall && <Button variant="outline" onClick={onInstall}>Install OpenCode</Button>}
+    </Panel>
   );
 }
 
@@ -619,7 +696,9 @@ function AccountsTab({
   const compare = lead
     ? [lead, ...accounts.filter((a) => a.id !== lead.id && a.harness === lead.harness && hasReading(a, now))].slice(0, 3)
     : accounts.filter((a) => hasReading(a, now)).slice(0, 2);
-  const others = compare.filter((a) => a !== lead).map((a) => a.label);
+  // The same login is the same limit, whatever the account is called.
+  const others = compare.filter((a) => a !== lead && !sameLogin(a)).map((a) => a.label);
+  const oneLogin = accounts.some((a) => sameLogin(a));
   const attention = accounts.filter(
     (account) =>
       account.status !== "disabled" &&
@@ -652,7 +731,7 @@ function AccountsTab({
                   ? ` ${joinNames(others)} ${others.length === 1 ? "has its" : "have their"} own limits.`
                   : ""
               }`
-            : "No two agents draw from the same allowance."
+            : oneLogin ? "Accounts with the same login draw from the same allowance." : "No two agents draw from the same allowance."
         }
         action={
           <Button variant="outline" onClick={openAllowance}>
@@ -818,6 +897,7 @@ function AccountPage({
   setPaused,
   detach,
   refreshUsage,
+  remove,
 }: {
   account: AccountView;
   identities: Map<string, NexusManagerMemberOption>;
@@ -834,6 +914,8 @@ function AccountPage({
   setPaused: (paused: boolean) => void;
   detach: (agentId: string) => void;
   refreshUsage: () => void;
+  /** Only where Nexus can do it. */
+  remove?: () => void;
 }) {
   const [label, setLabel] = useState(account.label);
   const savedProxy = displayProxyUrl(account.proxyUrl);
@@ -913,7 +995,16 @@ function AccountPage({
                   Pause
                 </Button>
               )}
+              {remove && account.profileMode !== "host_default" ? (
+                <Button type="button" variant="outline" disabled={busy} onClick={remove}>
+                  <Trash2 size={14} aria-hidden="true" />
+                  Remove
+                </Button>
+              ) : null}
             </div>
+            {remove && account.profileMode === "host_default" ? (
+              <p className="nx-panel-note">This is the computer’s own account. You can sign it out or change it, but not remove it.</p>
+            ) : null}
             {confirmPause && !paused ? (
               <InsetBox layout="inline" role="group" aria-label="Pause account">
                 <p>New sessions will stop using {account.label}.</p>
@@ -978,7 +1069,7 @@ function AccountPage({
                   extra={
                     detaching === agent.agentId ? (
                       <InsetBox layout="stacked">
-                        <p>New sessions for {name} will need another account.</p>
+                        <p>{afterDetaching(name)}</p>
                         <Button
                           variant="outline"
                           disabled={busy}

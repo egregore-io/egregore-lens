@@ -1,11 +1,10 @@
 // Sections and templates (iteration 6, C-039): each section with the template
 // that makes it, who made it and where its pages are kept; the template
 // catalogue; how to write a template; New section (a name and a template).
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Layers3, Plus } from "lucide-react";
+import { useId, useState, type FormEvent } from "react";
+import { Plus } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { Button, Input } from "@/ui/design/primitives";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   nerveOriginLabel,
   nerveStorageLabel,
@@ -48,17 +47,6 @@ export function ProjectSectionTemplatesDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const ids = { reason: useId(), label: useId(), template: useId() };
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  useEffect(
-    () =>
-      bindModalEscapeDismissal(() => {
-        if (!busyRef.current) onCloseRef.current();
-      }),
-    [],
-  );
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -78,23 +66,31 @@ export function ProjectSectionTemplatesDialog({
 
   return (
     <DialogFrame
-      placement="center"
-      panelClassName="lens-nerve-dialog"
-      title={
-        <>
-          <Layers3 aria-hidden="true" className="lens-nerve-button-icon" />
-          <span>Sections and templates</span>
-          <span className="lens-nerve-dialog-sub">a template makes a section</span>
-        </>
-      }
-      titleClassName="lens-nerve-dialog-title"
+      size="large"
+      bodyClassName="lens-nerve-dialog-body"
+      title={<>Sections and templates <small>a template makes a section</small></>}
       onClose={onClose}
       closeLabel="Close sections and templates"
       closeDisabled={busy}
       closeOnOverlayMouseDown={!busy}
       returnFocusTo={returnFocusTo}
+      footer={<>
+        {addSectionUnavailableReason ? <span className="lens-nerve-dialog-reason" data-side="start" id={ids.reason}>{addSectionUnavailableReason}</span> : null}
+        <Button
+          variant="primary"
+          disabled={Boolean(addSectionUnavailableReason) || adding}
+          aria-describedby={addSectionUnavailableReason ? ids.reason : undefined}
+          title={addSectionUnavailableReason ?? undefined}
+          onClick={() => {
+            setError("");
+            setAdding(true);
+          }}
+        >
+          <Plus aria-hidden="true" className="lens-nerve-button-icon" />
+          New section
+        </Button>
+      </>}
     >
-      <div className="lens-nerve-dialog-body">
         <ul className="lens-nerve-catalogue" aria-label="Sections">
           {sections.map((section) => {
             const Icon = nerveSectionIcon(section.id, section.icon);
@@ -193,30 +189,6 @@ export function ProjectSectionTemplatesDialog({
             <li>Save it in the Nerve Center's templates folder. It appears here; review its content before enabling it for this project.</li>
           </ol>
         </details>
-      </div>
-      <div className="lens-nerve-dialog-foot">
-        {addSectionUnavailableReason ? (
-          <span className="lens-nerve-dialog-reason" id={ids.reason}>
-            {addSectionUnavailableReason}
-          </span>
-        ) : (
-          <span />
-        )}
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={Boolean(addSectionUnavailableReason) || adding}
-          aria-describedby={addSectionUnavailableReason ? ids.reason : undefined}
-          title={addSectionUnavailableReason ?? undefined}
-          onClick={() => {
-            setError("");
-            setAdding(true);
-          }}
-        >
-          <Plus aria-hidden="true" className="lens-nerve-button-icon" />
-          New section
-        </Button>
-      </div>
     </DialogFrame>
   );
 }

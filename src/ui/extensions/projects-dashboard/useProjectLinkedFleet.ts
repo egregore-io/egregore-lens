@@ -100,6 +100,7 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
   links: readonly ProjectRuntimeLink[];
   refresh(): void;
   loaded: boolean;
+  failed: boolean;
   isCurrent(): boolean;
 } {
   const runtime = useLensRuntime();
@@ -108,12 +109,13 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
     detail?: ProjectDetail;
     links: readonly ProjectRuntimeLink[];
     sequence: number;
+    failed: boolean;
   }>(() => {
     const cached = projectId ? getCachedProjectDetailSafe(runtime.projects, projectId) : null;
     if (cached && cached.project?.id === projectId) {
-      return { projectId, detail: cached, links: cached.runtime_links ?? NO_LINKS, sequence: 1 };
+      return { projectId, detail: cached, links: cached.runtime_links ?? NO_LINKS, sequence: 1, failed: false };
     }
-    return { projectId: null, links: NO_LINKS, sequence: 0 };
+    return { projectId: null, links: NO_LINKS, sequence: 0, failed: false };
   });
   const request = useRef(state.sequence);
   const minAuthoritative = useRef(state.sequence);
@@ -128,7 +130,7 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
     if (options.retire) {
       minAuthoritative.current = sequence;
       // Retire callbacks immediately, including ones already published to another pane.
-      setState(previous => previous.sequence === 0 ? previous : { ...previous, sequence: 0 });
+      setState(previous => previous.sequence === 0 && !previous.failed ? previous : { ...previous, sequence: 0, failed: false });
     }
     readProjectDetailCachedSafe(runtime.projects, projectId).then(
       (detail) => {
@@ -138,18 +140,22 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
             previous.projectId === projectId &&
             previous.sequence >= minAuthoritative.current &&
             previous.sequence > 0 &&
+            !previous.failed &&
             sameProjectDetailSnapshot(previous.detail, detail)
           ) {
             return previous;
           }
-          return { projectId, detail, links: detail.runtime_links ?? NO_LINKS, sequence };
+          return { projectId, detail, links: detail.runtime_links ?? NO_LINKS, sequence, failed: false };
         });
       },
       () => {
         if (sequence !== request.current) return;
         evictProjectDetailCacheSafe(runtime.projects, projectId);
         minAuthoritative.current = request.current + 1;
-        setState(previous => previous.sequence === 0 ? previous : { ...previous, sequence: 0 });
+        // What is shown already stays when only a refresh of it failed.
+        setState(previous => previous.projectId !== projectId || !previous.links.length
+          ? { projectId, detail: undefined, links: NO_LINKS, sequence: 0, failed: true }
+          : previous.sequence === 0 ? previous : { ...previous, sequence: 0 });
       },
     );
   }, [projectId, runtime]);
@@ -168,11 +174,12 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
         if (
           previous.projectId === projectId &&
           previous.sequence > 0 &&
+          !previous.failed &&
           sameProjectDetailSnapshot(previous.detail, cached)
         ) {
-          return previous.sequence >= minAuthoritative.current ? previous : { ...previous, sequence: seedSeq };
+          return previous.sequence >= minAuthoritative.current ? previous : { ...previous, sequence: seedSeq, failed: false };
         }
-        return { projectId, detail: cached, links: cached.runtime_links ?? NO_LINKS, sequence: seedSeq };
+        return { projectId, detail: cached, links: cached.runtime_links ?? NO_LINKS, sequence: seedSeq, failed: false };
       });
       runRead({ retire: false, evict: false });
     } else {
@@ -197,11 +204,12 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
   const matches = projectId !== null && state.projectId === projectId;
   const { sequence } = state;
   const loaded = matches && sequence > 0 && sequence >= minAuthoritative.current;
+  const failed = matches && state.failed;
   const isCurrent = useCallback(
     () => loaded && sequence >= minAuthoritative.current,
     [loaded, sequence],
   );
-  return { detail: loaded ? state.detail : undefined, links: matches ? state.links : NO_LINKS, refresh, loaded, isCurrent };
+  return { detail: loaded ? state.detail : undefined, links: matches ? state.links : NO_LINKS, refresh, loaded, failed, isCurrent };
 }
 
 export type ProjectLinkedFleet = {
@@ -233,9 +241,10 @@ export function useProjectLinkedFleetAndLinks(projectId: string | null): Project
   links: readonly ProjectRuntimeLink[];
   refreshLinks(): void;
   loaded: boolean;
+  failed: boolean;
   isCurrent(): boolean;
 } {
-  const { links, detail, refresh, loaded, isCurrent } = useProjectRuntimeLinkState(projectId);
+  const { links, detail, refresh, loaded, failed, isCurrent } = useProjectRuntimeLinkState(projectId);
   const { members, open: openMember, hasFleetProvider } = useProjectLinkedFleet({ projectId, links });
   const open = useCallback((member: ProjectFleetLinkMember) => {
     if (isCurrent() && members.includes(member)) openMember(member);
@@ -244,6 +253,6 @@ export function useProjectLinkedFleetAndLinks(projectId: string | null): Project
     detail,
     members: loaded ? members : NO_MEMBERS,
     links: loaded ? links : NO_LINKS,
-    hasFleetProvider, open, refreshLinks: refresh, loaded, isCurrent,
+    hasFleetProvider, open, refreshLinks: refresh, loaded, failed, isCurrent,
   };
 }

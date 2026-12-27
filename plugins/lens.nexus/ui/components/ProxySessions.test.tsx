@@ -58,10 +58,10 @@ describe("Proxy & tools", () => {
     const named = screen.getByText("Designer → Studio").closest("button") as HTMLElement;
     fireEvent.click(named);
     expect(onOpenProfile).toHaveBeenCalledWith("a_designer");
-    const bySession = screen.getByText("Session 9f3c2a71 → Machine sign-in");
+    const bySession = screen.getByText("Session 9f3c2a71 → Account unknown");
     expect(bySession.closest("button")).toBeNull();
     expect(bySession.closest("[data-agent-id]")).toBeNull();
-    const byHarness = screen.getByText(/^Claude.* session → Machine sign-in$/);
+    const byHarness = screen.getByText(/^Claude.* session → Account unknown$/);
     expect(byHarness.closest("button")).toBeNull();
     fireEvent.click(bySession);
     fireEvent.click(byHarness);

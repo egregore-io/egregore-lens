@@ -2,6 +2,36 @@
 // conversation error and recording banners.
 import { humanErrorMessage } from "@/lib/humanErrors";
 
+import type { NexusDeliveryStatusEvent } from "../sessionStreamStore";
+import { signInRefusal } from "../signInRefusal";
+
+// Only the bound lane's latest delivery can explain a missing reply. Never
+// interpret the contents of a message as a request to sign in.
+export function lastFailure(
+  deliveries: ReadonlyMap<string, NexusDeliveryStatusEvent>,
+  harness: string,
+): NexusDeliveryStatusEvent | null {
+  let last: NexusDeliveryStatusEvent | undefined;
+  for (const event of deliveries.values()) {
+    if (!last || event.ts >= last.ts) last = event;
+  }
+  return !last || last.state !== "failed" || (last.harness && last.harness !== harness) ? null : last;
+}
+
+export function acpSignInFailure(
+  deliveries: ReadonlyMap<string, NexusDeliveryStatusEvent>,
+  harness: string,
+): NexusDeliveryStatusEvent | null {
+  const last = lastFailure(deliveries, harness);
+  if (!last) return null;
+  const reason = last.reason ?? "";
+  if (/gateway|nexus sign[ -]?in|sign in to nexus/i.test(reason)) return null;
+  return (last.kind === "turn_error" && (/\bauth_reason=sign_in_required\b/.test(reason) || !["sign_in", null].includes(signInRefusal(reason)))) || (last.kind === "proxy_error" && last.errorKind === "auth" && last.status === 401) ||
+    /\boperator action required\b.*(?:\bauth_reason=(?:expired|invalid_key|no_credit)\b|acp error code (?:-32000|401)\b)/i.test(reason) ||
+    /\bharness\.auth\.sign_in_required\b|\bsession\/(?:new|prompt) failed:\s*Authentication required\b|\bAuthentication required: provider authentication required\b|\bopenai authentication failed \(401\)/i.test(reason)
+    ? last : null;
+}
+
 export const RECORDING_PAUSED_PREFIX =
   "Recording paused — saved history remains available.";
 
@@ -114,6 +144,8 @@ export type ConversationBannerCategory =
   | "queue-authority"
   | "model-retry"
   | "stream-error"
+  | "harness-signin"
+  | "no-answer"
   | "lifecycle";
 
 /** A live observe stream parked on a repeating server error (WS 1011). */

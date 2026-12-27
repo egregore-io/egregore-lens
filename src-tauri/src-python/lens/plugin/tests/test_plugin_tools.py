@@ -72,6 +72,10 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
         ensure_action_board_schema(conn)
         ensure_comment_threads_schema(conn)
+        conn.executemany(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES (?, ?, 1, 1)",
+            [(name, name) for name in ("proj-a", "proj-b", "proj-x", "egregore")],
+        )
         conn.commit()
     monkeypatch.setattr(comments_threads, "_COMMENTS_READY_PATH", None, raising=False)
     return tmp_path
@@ -139,6 +143,8 @@ def test_real_action_board_manifest_validates_and_derives_wire_names() -> None:
         "close_item",
         "comment_item",
         "add_update",
+        "done_check",
+        "review",
         "link_item",
         "delete_item",
         "request_attention",
@@ -338,7 +344,7 @@ async def test_trusted_local_read_write_destructive_run_directly_with_audit(
     # No rules, grants, or prompts: every effect evaluates directly to allow.
     for tool_name, args in (
         ("action_board__list_items", {}),
-        ("action_board__create_item", {"title": "Eval create", "projectId": "proj-a"}),
+        ("action_board__create_item", {"type": "issue", "title": "Eval create", "projectId": "proj-a"}),
     ):
         ev = await action_board_registry.evaluate_call(tool_name, args, local)
         assert ev["decision"] == "allow"
@@ -353,7 +359,7 @@ async def test_trusted_local_read_write_destructive_run_directly_with_audit(
     # Write runs directly with caller attribution
     created = await action_board_registry.call_tool(
         "action_board__create_item",
-        {"title": "Direct local create", "projectId": "proj-a"},
+        {"type": "issue", "title": "Direct local create", "projectId": "proj-a"},
         local,
         app_handle=app,
     )
@@ -411,7 +417,7 @@ async def test_remote_callers_are_unconditionally_refused_even_with_legacy_grant
 
     seeded = await action_board_registry.call_tool(
         "action_board__create_item",
-        {"title": "Untouchable ticket", "projectId": "proj-a"},
+        {"type": "issue", "title": "Untouchable ticket", "projectId": "proj-a"},
         local,
         app_handle=app,
     )
@@ -500,7 +506,7 @@ async def test_remote_callers_are_unconditionally_refused_even_with_legacy_grant
     # Remote caller sees zero tools when filtered and deny on every tool
     assert action_board_registry.list_tools(caller=remote, filter_denied=True) == []
     unfiltered = action_board_registry.list_tools(caller=remote, filter_denied=False)
-    assert len(unfiltered) == 12
+    assert len(unfiltered) == 14
     assert all(
         t["permission"]["decision"] == "deny" and t["permission"]["source"] == "remote_refused"
         for t in unfiltered
@@ -510,7 +516,7 @@ async def test_remote_callers_are_unconditionally_refused_even_with_legacy_grant
     for tool_name, args in (
         ("action_board__list_items", {}),
         ("action_board__get_item", {"itemId": ticket_id}),
-        ("action_board__create_item", {"title": "Remote inject", "projectId": "proj-a"}),
+        ("action_board__create_item", {"type": "issue", "title": "Remote inject", "projectId": "proj-a"}),
         ("action_board__update_item", {"itemId": ticket_id, "title": "Hijacked"}),
         ("action_board__add_update", {"itemId": ticket_id, "kind": "note", "body": "Nope"}),
         ("action_board__comment_item", {"itemId": ticket_id, "body": "Nope"}),
@@ -557,9 +563,9 @@ async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_l
     agent_a = _caller("agent-focus-a", "AgentA", session_id="s-a")
     agent_b = _caller("agent-focus-b", "AgentB", session_id="s-b")
 
-    # Both local agents see all 12 tools by default
-    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 12
-    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 12
+    # Both local agents see all tools by default
+    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 14
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 14
 
     # Turn off a single tool for Agent A (hide-only focus)
     action_board_registry.permissions.set_tool_focus(
@@ -569,15 +575,15 @@ async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_l
     )
     a_names = {t["name"] for t in action_board_registry.list_tools(caller=agent_a, filter_denied=True)}
     assert "action_board__delete_item" not in a_names
-    assert len(a_names) == 11
-    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 12
+    assert len(a_names) == 13
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 14
     unfiltered_a = {t["name"]: t for t in action_board_registry.list_tools(caller=agent_a, filter_denied=False)}
     assert unfiltered_a["action_board__delete_item"]["focus"]["visible"] is False
     assert unfiltered_a["action_board__delete_item"]["permission"]["decision"] == "allow"
 
     created = await action_board_registry.call_tool(
         "action_board__create_item",
-        {"title": "Focus test ticket", "projectId": "proj-a"},
+        {"type": "issue", "title": "Focus test ticket", "projectId": "proj-a"},
         agent_a,
         app_handle=app,
     )
@@ -601,7 +607,7 @@ async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_l
         enabled=False,
     )
     assert action_board_registry.list_tools(caller=agent_a, filter_denied=True) == []
-    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 12
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 14
 
     direct_list = await action_board_registry.call_tool("action_board__list_items", {}, agent_a, app_handle=app)
     assert direct_list["ok"] is True
@@ -616,7 +622,7 @@ async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_l
         agent_id=agent_a.agent_id,
         tool_name="action_board__delete_item",
     )
-    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 12
+    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 14
 
 
 # ---------------------------------------------------------------------------
@@ -635,7 +641,7 @@ async def test_resource_consistency_and_input_validation_preserved(
     # 1. create_item uses caller.project_id when projectId omitted and records exact scope
     res_default = await action_board_registry.call_tool(
         "action_board__create_item",
-        {"title": "Default project ticket"},
+        {"type": "issue", "title": "Default project ticket"},
         worker,
         app_handle=app,
     )
@@ -647,7 +653,7 @@ async def test_resource_consistency_and_input_validation_preserved(
     with pytest.raises(ToolInvalidInputError):
         await action_board_registry.call_tool(
             "action_board__create_item",
-            {"title": "Unscoped ticket"},
+            {"type": "issue", "title": "Unscoped ticket"},
             unbound,
             app_handle=app,
         )
@@ -655,7 +661,7 @@ async def test_resource_consistency_and_input_validation_preserved(
     # 3. create_item enforces same-project parent story invariant
     story_b = await action_board_registry.call_tool(
         "action_board__create_item",
-        {"title": "Story B", "projectId": "proj-b"},
+        {"type": "issue", "title": "Story B", "projectId": "proj-b"},
         worker,
         app_handle=app,
     )
@@ -663,7 +669,7 @@ async def test_resource_consistency_and_input_validation_preserved(
         await action_board_registry.call_tool(
             "action_board__create_item",
             {
-                "title": "Cross-project subtask",
+                "type": "issue", "title": "Cross-project subtask",
                 "projectId": "proj-a",
                 "parentId": story_b["structuredContent"]["item"]["id"],
             },
@@ -713,7 +719,7 @@ async def test_resource_consistency_and_input_validation_preserved(
     # 6. Deleting a story with subtasks is rejected (no implicit cascade)
     subtask = await action_board_registry.call_tool(
         "action_board__create_item",
-        {"title": "Subtask A1", "projectId": "proj-a", "parentId": ticket_a["id"]},
+        {"type": "issue", "title": "Subtask A1", "projectId": "proj-a", "parentId": ticket_a["id"]},
         worker,
         app_handle=app,
     )
@@ -754,7 +760,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     c1 = await action_board_registry.call_tool(
         "action_board__create_item",
         {
-            "title": "Build plugin MCP host",
+            "type": "issue", "title": "Build plugin MCP host",
             "description": "Implement manifest agentTools and Action Board tools.",
             "projectId": "egregore",
             "priority": "high",
@@ -773,7 +779,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
 
     c2 = await action_board_registry.call_tool(
         "action_board__create_item",
-        {"title": "Wire Gateway MCP Hub", "projectId": "egregore", "priority": "medium"},
+        {"type": "issue", "title": "Wire Gateway transport", "projectId": "egregore", "priority": "medium"},
         nel,
         app_handle=app,
     )
@@ -992,13 +998,13 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
     PluginToolsService(action_board_registry)
     set_default_tool_registry(action_board_registry)
     try:
-        # IPC catalog listing: all 12 Action Board tools allowed directly for local caller
+        # IPC catalog listing: all Action Board tools allowed directly for local caller
         listed = await dispatch(
             "plugins.tools_list",
             {"caller": {"agentId": "agent-triager", "name": "Triager", "origin": "local"}},
             app,
         )
-        assert len(listed["tools"]) == 12
+        assert len(listed["tools"]) == 14
         by_name = {t["name"]: t for t in listed["tools"]}
         assert by_name["action_board__list_items"]["permission"]["decision"] == "allow"
         assert by_name["action_board__create_item"]["permission"]["decision"] == "allow"
@@ -1010,7 +1016,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             "plugins.tools_call",
             {
                 "tool": "action_board__create_item",
-                "arguments": {"title": "Via IPC bridge", "projectId": "proj-x"},
+                "arguments": {"type": "issue", "title": "Via IPC bridge", "projectId": "proj-x"},
                 "caller": {"agentId": "agent-triager", "name": "Triager", "origin": "local"},
             },
             app,
@@ -1046,7 +1052,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             },
             app,
         )
-        assert len(filtered_list["tools"]) == 11
+        assert len(filtered_list["tools"]) == 13
         assert not any(t["name"] == "action_board__delete_item" for t in filtered_list["tools"])
 
         # Direct trusted-local call to the hidden tool still succeeds (focus is hide-only)
@@ -1054,7 +1060,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             "plugins.tools_call",
             {
                 "tool": "action_board__create_item",
-                "arguments": {"title": "Delete me while hidden", "projectId": "proj-x"},
+                "arguments": {"type": "issue", "title": "Delete me while hidden", "projectId": "proj-x"},
                 "caller": {"agentId": "agent-triager", "name": "Triager", "origin": "local"},
             },
             app,
@@ -1072,7 +1078,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         assert direct_del["ok"] is True
         assert direct_del["structuredContent"]["deleted"] is True
 
-        # Reset focus -> discovery exposes all 9 tools again
+        # Reset focus -> discovery exposes all tools again
         reset_res = await dispatch(
             "plugins.tools_focus_reset",
             {
@@ -1132,7 +1138,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         assert unauth["ok"] is False
         assert unauth["errorCode"] == "unauthenticated"
 
-        # MCP server lists all 9 client-neutral Action Board tools for local caller
+        # MCP server lists all client-neutral Action Board tools for local caller
         monkeypatch.setenv("LENS_MCP_AGENT_ID", "agent-triager")
         monkeypatch.setenv("LENS_MCP_AGENT_NAME", "Triager")
         monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
@@ -1191,7 +1197,7 @@ async def test_soft_focus_hides_but_does_not_deny_known_local_mcp_call(
                 agent_id=agent_id, tool_name=wire, enabled=False,
             )
         assert wire not in {tool.name for tool in await mcp_server.handle_list_tools()}
-        call = await mcp_server.run_tool(wire, {"title": "Known local tool", "projectId": "proj-a"})
+        call = await mcp_server.run_tool(wire, {"type": "issue", "title": "Known local tool", "projectId": "proj-a"})
         assert call["ok"] is True, call
         audit = action_board_registry.permissions.list_audit(agent_id=agent_id, limit=1)
         assert audit[0]["origin"] == "local" and audit[0]["ok"] is True
@@ -1331,7 +1337,7 @@ async def test_inherited_nexus_env_allows_local_tool_discovery_and_calls(
 
         implicit = await mcp_server.run_tool(
             "action_board__create_item",
-            {"title": "No Lens project supplied"},
+            {"type": "issue", "title": "No Lens project supplied"},
         )
         assert implicit["ok"] is False, implicit
         assert implicit["errorCode"] == "invalid_input"
@@ -1339,7 +1345,7 @@ async def test_inherited_nexus_env_allows_local_tool_discovery_and_calls(
 
         created = await mcp_server.run_tool(
             "action_board__create_item",
-            {"title": "Created by inherited Nexus env", "projectId": project.id},
+            {"type": "issue", "title": "Created by inherited Nexus env", "projectId": project.id},
         )
         assert created["ok"] is True, created
         assert created["resourceScope"] == f"mcp:action_board/write/{project.id}"
@@ -1359,7 +1365,7 @@ async def test_inherited_nexus_env_allows_local_tool_discovery_and_calls(
         monkeypatch.setenv("LENS_MCP_PROJECT_ID", project.id)
         bound_created = await mcp_server.run_tool(
             "action_board__create_item",
-            {"title": "Created via bound Lens project"},
+            {"type": "issue", "title": "Created via bound Lens project"},
         )
         assert bound_created["ok"] is True, bound_created
         assert bound_created["resourceScope"] == f"mcp:action_board/write/{project.id}"
@@ -1394,3 +1400,39 @@ async def test_inherited_nexus_env_allows_local_tool_discovery_and_calls(
         assert refused["errorCode"] == "permission_denied"
     finally:
         set_default_tool_registry(None)
+
+
+@pytest.mark.asyncio
+async def test_completion_tool_uses_bound_agent_and_project(action_board_registry):
+    from lens.domains.projects.done_check import ticket_command_impl
+    from lens.domains.projects.action_items import action_item_create_impl, action_items_list_impl
+    from lens.schemas import ActionItem, ActionItemCreateArgs
+    from lens.schemas.projects import TicketNudgeArgs
+
+    app = FakeAppHandle()
+    ticket = await action_item_create_impl(ActionItemCreateArgs(item=ActionItem(
+        id="work", title="Check completion", status="in_progress",
+        createdAt=100, updatedAt=100, assignee={"type": "profile", "id": "builder"},
+    )), app)
+    await ticket_command_impl(TicketNudgeArgs(
+        item_id=ticket.id, expected_project_id="", expected_updated_at=ticket.updatedAt,
+        assignee="builder", request_id="pending", operation="ask", note="Ready?",
+    ), app, actor="service", name="service", role="service")
+    [pending] = (await action_items_list_impl(app)).items
+    args = {"itemId": ticket.id, "expectedUpdatedAt": pending.updatedAt,
+            "requestId": "pending", "answer": "yes", "reviewerId": "checker"}
+    call = action_board_registry.call_tool
+    builder = _caller("builder", "Builder")
+    checker = _caller("checker", "Checker")
+    with pytest.raises(ToolInvalidInputError):
+        await call("action_board__done_check", {**args, "who": "builder"}, checker, app_handle=app)
+    with pytest.raises(ToolInvalidInputError, match="assignee"):
+        await call("action_board__done_check", args, checker, app_handle=app)
+    claim = await call("action_board__done_check", args, builder, app_handle=app)
+    assert claim["structuredContent"]["status"] == "in_review"
+    [review] = (await action_items_list_impl(app)).items
+    result = await call("action_board__review", {
+        "itemId": ticket.id, "expectedUpdatedAt": review.updatedAt,
+        "roundRef": claim["structuredContent"]["roundRef"], "verdict": "reject",
+    }, checker, app_handle=app)
+    assert result["structuredContent"]["status"] == "in_progress"

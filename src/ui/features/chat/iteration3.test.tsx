@@ -224,7 +224,7 @@ describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-1
         policy={() => ({ placement: "overlay", title: "Shell", handlers: {} })}
       >
         <ShellSurface
-          pane={{ id: "float-shell", kind: "shell", title: "Shell", params: { cwd: "/home/operator/Projects/egregore-lens" } } as never}
+          pane={{ id: "float-shell", kind: "shell", title: "Shell", params: { cwd: "/home/user/Projects/egregore-lens" } } as never}
         />
       </SurfaceFrame>,
     );
@@ -259,7 +259,7 @@ describe("Iteration 3 composer controls and channel footer (A-032..A-054, A-171)
         workingDirectory: {
           status: "reported",
           project: "Egregore",
-          path: "/home/operator/Projects/egregore-lens",
+          path: "/home/user/Projects/egregore-lens",
           branch: "feat/lens-redesign-i3",
         },
       },

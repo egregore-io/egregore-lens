@@ -39,6 +39,25 @@ def test_manifest_declares_the_roster_and_peer_link_types():
     assert "peer-links.changed" in lanes["link"]["types"]
 
 
+@pytest.mark.parametrize("envelope", [
+    {"kind": "harness.installation"},
+    {"kind": "developer", "topic": "sys.harness.installation"},
+])
+def test_installer_progress_is_per_program_and_never_forwards_local_fields(envelope):
+    lanes = RecordingLanes()
+    public = {"kind": "codex", "jobId": "j", "revision": 3, "state": "signing_in",
+              "doneBytes": 123, "totalBytes": None}
+    private = {"details": {"log": "private"}, "signIn": {"url": "private", "code": "private"},
+               "reason": "private", "unexpected": "private"}
+    key = "job" if envelope["kind"] == "harness.installation" else "data"
+    nexus_lanes.route_fleet_event(lanes, "http://gw", {**envelope, key: {**public, **private}})
+    assert lanes.calls == [("lens.nexus/agents", "fleet.event", "install|http://gw|codex", {
+        "kind": "harness.installation", "gatewayUrl": "http://gw", "job": public,
+    })]
+    nexus_lanes.route_fleet_event(lanes, "http://gw", {**envelope, key: {**public, "jobId": {}}})
+    assert len(lanes.calls) == 1
+
+
 def test_permission_invalidation_cannot_be_coalesced_out_by_fleet():
     lanes = RecordingLanes()
     for keys in (["permissions", "runtimes"], ["fleet-roster"]):

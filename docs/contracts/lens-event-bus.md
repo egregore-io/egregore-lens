@@ -1,5 +1,4 @@
-# C48 — Lens event bus (T-1170)
-
+# C48 — Lens event bus
 **Status:** 🟠 IN BUILD (B0: bus core) · **Owner:** Orst
 
 Lens has one event bus of its own, separate from Nexus. It carries every
@@ -58,4 +57,4 @@ deleted as soon as it is delivered. History stays in each plugin's own tables.
   nudge the app over `<data-home>/bus/nudge.sock`. A 30 s maintenance pass
   catches a missed nudge.
 
-Design: T-1170 plan (internal).
+Design:  plan (internal).

@@ -33,13 +33,13 @@ describe("ContributedSurfacesNavGroup", () => {
         isPinned={() => false}
       />,
     );
-    // Exact match on "Extensions" so we don't hit the "Open Extensions" child.
+    // Exact match on "Extensions" so we don't hit the "Open Plugins" child.
     fireEvent.click(getByRole("button", { name: "Extensions" }));
     expect(onToggle).toHaveBeenCalledOnce();
     expect(onOpenCatalog).not.toHaveBeenCalled();
   });
 
-  it("calls onOpenCatalog when the Open Extensions child item is clicked", () => {
+  it("calls onOpenCatalog when the Open Plugins child item is clicked", () => {
     const onOpenCatalog = vi.fn();
     const { getByRole } = render(
       <ContributedSurfacesNavGroup
@@ -55,7 +55,7 @@ describe("ContributedSurfacesNavGroup", () => {
         isPinned={() => false}
       />,
     );
-    fireEvent.click(getByRole("button", { name: "Open Extensions" }));
+    fireEvent.click(getByRole("button", { name: "Open Plugins" }));
     expect(onOpenCatalog).toHaveBeenCalledOnce();
   });
 });
@@ -220,7 +220,7 @@ describe("PinnedSurfacesNav", () => {
     const row = getByText("Pinned Demo").closest("button");
     // First-class: no indent var applied.
     expect(row?.getAttribute("style") ?? "").not.toContain("--lens-rail-depth");
-    getByLabelText("Unpin extension").click();
+    getByLabelText("Unpin plugin").click();
     expect(onTogglePin).toHaveBeenCalledWith("extension:demo:s1");
   });
 });

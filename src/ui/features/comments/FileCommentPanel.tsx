@@ -6,7 +6,7 @@ import "./file-comments.css";
 import "../explorer/review/ReviewLayer.css";
 import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
-import { ReviewRailHeader, useNotesPlacement, type ReviewStatusFilter } from "../explorer/review/ReviewNotesRail";
+import { ReviewRailHeader, useNotesPlacement } from "../explorer/review/ReviewNotesRail";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Code2,
@@ -26,22 +26,31 @@ import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentCursor,
+  CommentEarlierFileView,
   CommentFilePlacement,
   CommentSubjectInput,
   CommentThreadView,
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
-import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
+import { EarlierFileComments } from "./EarlierFileComments";
+import { FileCommentsColumn } from "./FileCommentsColumn";
+import { ResolvedFold, ResolvedLine, useResolvedFold, type ResolvedFoldState } from "./ResolvedFold";
+import { getCommentPanelUiSeat, useCommentPanelStateOwner } from "./commentPanelState";
+import { placeScope, type UnfinishedComment } from "./unfinishedComments";
+import { subjectIdentity } from "./useCommentThreads";
+import { CODE_LINE_REFUSALS, codeLineRefusal, movedPlacement } from "./codeLineComments";
 import {
   detachedListItem,
-  blockKey,
   blockName,
   lineLabel,
   threadInBlock,
+  wholeFilePlace,
+  type FileCommentPlace,
   type FileCommentFocus,
   type SourceBlock,
 } from "./fileComments";
+import type { NotSentComment } from "./sendFileComments";
 import type { FileCommentMark } from "./useFileComments";
 
 function threadRefNumber(alias: string): number | null {
@@ -87,6 +96,15 @@ export type FileCommentPanelProps = {
    */
   readSaved?: () => Promise<{ contents: string; truncated: boolean; contentHash?: string | null } | null>;
   operatorName?: string | null;
+  /** Half written elsewhere in this file. */
+  unfinished?: readonly UnfinishedComment[];
+  /** Comments that stayed with a project this file has left. */
+  earlier?: CommentEarlierFileView | null;
+  /** One column of cards beside the file; `waiting`: threads with a comment not sent yet; `notSent`: those meant for somebody. */
+  column?: { waiting: ReadonlySet<string>; notSent?: ReadonlyMap<string, NotSentComment>;
+    resolvedFold?: ResolvedFoldState; onUnpick?: () => void } | null;
+  /** What was begun at this place (`scope`) is a discussion now. */
+  onStarted?: (scope: string, threadAlias: string) => void;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
@@ -115,6 +133,15 @@ function held(
   return choices.owner === undefined || choices.owner === (port ?? null);
 }
 
+/**
+ * What a new comment was begun on is gone from the text shown. The person chooses again, and what they wrote goes along.
+ */
+export function placeGone(focus: FileCommentPlace, contents: string | null | undefined, port: CommentsPort | null | undefined): boolean {
+  if (focus.originalOnly || focus.threadAlias) return false;
+  return !held(focus, contents, port) || Boolean(focus.exact && !focus.rendered && typeof contents === "string"
+    && codeLineRefusal(contents, focus.placement) === CODE_LINE_REFUSALS.changed);
+}
+
 /** The placement's first and last lines are rows of one rendered table (by its source lines). */
 function rowsOfOneTable(blocks: readonly SourceBlock[], placement: CommentFilePlacement): boolean {
   const first = blocks.find((entry) => entry.row && entry.start === placement.startLine);
@@ -134,6 +161,10 @@ export function FileCommentPanel({
   sourceBlocked,
   readSaved,
   operatorName,
+  unfinished,
+  earlier = null,
+  column = null,
+  onStarted,
   onClose,
   onFocus,
 }: FileCommentPanelProps) {
@@ -151,6 +182,7 @@ export function FileCommentPanel({
       // Opened on a set of threads: exactly that set, by identity.
       if (opened?.length) return opened.includes(thread.alias) && (thread.alias === threadAlias || !detachedListItem(thread.location, contentHash));
       if (thread.alias === threadAlias) return true;
+      if (block.kind === "file" || thread.location?.block === "file") return block.kind === thread.location?.block;
       // The rendered document groups by section, also for exact table rows.
       if (!focus.exact || focus.rendered) return threadInBlock(thread, block, blocks, contentHash);
       const location = thread.location;
@@ -205,6 +237,7 @@ export function FileCommentPanel({
   const newThreadBlocked = itemRefusal || unproved || (focus.exact
     ? sourceBlocked || notRows || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
     : null);
+  const gone = newThreadBlocked === CODE_LINE_REFUSALS.changed;
   // Each action (a new focus object) decides the composer: Comment opens it, Open closes it.
   const composeRequest = useMemo(
     () => (focus.intent ? { create: focus.intent === "create" } : null),
@@ -220,8 +253,9 @@ export function FileCommentPanel({
   const checkBeforeNew = useMemo(
     () => ((focus.exact && readSaved) || focus.choice
       ? async () => {
-          const taken = latest.current.focus;
-          if (!held(taken, latest.current.contents, latest.current.port)) return CODE_LINE_REFUSALS.changed;
+          const at = latest.current;
+          const { focus: taken } = at;
+          if (!held(taken, at.contents, at.port)) return CODE_LINE_REFUSALS.changed;
           const verifySaved = taken.exact || (taken.placement.block === "list_item" && Boolean(readSaved));
           let saved: { contents: string; truncated: boolean; contentHash?: string | null } | null = null;
           if (verifySaved) {
@@ -232,10 +266,14 @@ export function FileCommentPanel({
               saved = null;
             }
           }
-          const now = latest.current;
-          const same = now.focus.choice?.id === taken.choice?.id && held(now.focus, now.contents, now.port)
-            && samePlacement(now.focus.placement, taken.placement);
-          if (!same) return CODE_LINE_REFUSALS.changed;
+          // Shown still, it has what a refresh proved meanwhile. After the person went elsewhere the press alone counts.
+          const here = latest.current.focus.path === taken.path && placeScope(latest.current.focus) === placeScope(taken);
+          const now = here ? latest.current : at;
+          // Plain lines are known by their text, wherever the file has it now.
+          const byText = taken.exact && !taken.rendered;
+          const same = held(now.focus, now.contents, now.port) && now.focus.placement.anchor === taken.placement.anchor
+            && (byText || samePlacement(now.focus.placement, taken.placement));
+          if (here && !same) return CODE_LINE_REFUSALS.changed;
           if (!verifySaved) return null;
           if (!saved) return CODE_LINE_REFUSALS.unreadable;
           if (taken.rendered || taken.placement.block === "list_item") {
@@ -247,33 +285,37 @@ export function FileCommentPanel({
             }
           }
           if (!taken.exact) return null;
-          return codeLineRefusal(saved.contents, taken.placement, { truncated: saved.truncated });
+          const source = { truncated: saved.truncated };
+          const placed = byText ? movedPlacement(saved.contents, taken.placement, source) : taken.placement;
+          return codeLineRefusal(saved.contents, placed, source) ?? (placed === taken.placement ? null : placed);
         }
       : undefined),
     [focus.choice, focus.exact, readSaved],
   );
-  // A draft, a recipient choice and an open composer belong to the placement
-  // itself: its identity when it has one (rendered view), else its section,
-  // its own lines and words.
-  const section = block.row ? "row:" : block.inner ? "table:" : block.part ? "part:" : "";
-  const ownLines = placement.startLine !== block.start || placement.endLine !== block.end
-    ? `@${placement.startLine}-${placement.endLine}`
-    : "";
-  const scope = originalOnly ? `original:${threadAlias}` : focus.choice
-    ? `choice:${focus.choice.id}`
-    : `${section}${blockKey(block)}${ownLines}${placement.quote ? `#${placement.quote}` : ""}`;
+  const scope = placeScope(focus);
+  // A draft outlives the panel; the place is kept with it, to come back to.
+  const seats = useCommentPanelStateOwner();
+  useEffect(() => {
+    if (!seats?.kept || !port || seats.port !== port) return;
+    getCommentPanelUiSeat(seats, subjectIdentity(port, subject)).places.set(scope, focus);
+  }, [focus, port, scope, seats, subject]);
   const moved = marks.filter((mark) => inBlock(mark.thread) && (originalOnly || mark.thread.location?.state !== "placed"));
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
-  const lines = lineLabel(placement.startLine, placement.endLine);
+  // An open discussion says itself where it is and on which words. The place it was opened at can be another's by now.
+  const own = threadAlias && !originalOnly ? marks.find(({ thread }) => thread.alias === threadAlias)?.thread.location : null;
+  const whole = block.kind === "file";
+  const lines = whole ? "Whole file" : own ? lineLabel(own.startLine, own.endLine) : lineLabel(placement.startLine, placement.endLine);
   const kind = blockName(block.kind);
   const rawOwner = delivery?.targets.find(t => t.linkId === delivery.ownerLinkId)?.label
     || delivery?.rosterTargets?.find(t => t.recipient.targetId === delivery.ownerId)?.label
     || delivery?.ownerLabel
     || delivery?.ownerId;
   const owner = rawOwner && isOpaqueAgentId(rawOwner) ? "Assigned owner" : rawOwner;
-  const excerpt = placement.quote || (!originalOnly ? placement.anchor : "");
+  // Changed or gone: the words it was on stand below, with what became of them.
+  const excerpt = whole || (own && own.state !== "placed") ? "" : own ? own.quote || own.anchor : placement.quote || (!originalOnly ? placement.anchor : "");
   return (
-    <FileNotesRail marks={marks} operatorName={operatorName} onClose={onClose}
+    <FileNotesRail marks={marks} operatorName={operatorName} onClose={onClose} unfinished={unfinished} onUnfinished={onFocus}
+      column={column} isShown={inBlock} earlier={earlier && <EarlierFileComments path={path} port={port} marks={marks} earlier={earlier} />}
       onSelect={alias => onFocus({ kind: "thread", path, threadAlias: alias })}>
       <div className="file-note-card">
         <header className="lens-file-comment-panel-head">
@@ -281,7 +323,15 @@ export function FileCommentPanel({
           <span className="lens-file-comment-panel-icon" role="img" aria-label={kind} title={kind}>
             <Icon aria-hidden="true" />
           </span>
-          <span className="lens-file-comment-panel-lines" title={`${path}, ${lines}`}>{originalOnly ? `Originally ${lines}` : lines}</span>
+          <span className="lens-file-comment-panel-lines" title={`${path}, ${lines}`}>
+            {own?.revision
+              ? own.revision.branch
+                ? `Written on ${own.revision.branch} @ ${own.revision.commit.slice(0, 9)}`
+                : `Written on commit ${own.revision.commit.slice(0, 9)}`
+              : originalOnly
+                ? `Originally ${lines}`
+                : lines}
+          </span>
           {excerpt ? (
             <q className="lens-file-comment-panel-quote" title={excerpt}>{excerpt}</q>
           ) : null}
@@ -295,7 +345,7 @@ export function FileCommentPanel({
             <History aria-hidden="true" />
           </IconButton>
         </header>
-        <small className="file-note-owner">{delivery?.loading ? "Checking owner…" :
+        <small className="file-note-owner" data-known={owner ? "" : undefined}>{delivery?.loading ? "Checking owner…" :
           owner ? "Owner · " + owner : delivery?.targets.length ? "No owner · @mention an agent to send" : "No owner · Save locally"}</small>
         {moved.map(({ thread }) => {
           const location = thread.location!;
@@ -332,15 +382,19 @@ export function FileCommentPanel({
           subject={subject}
           port={port}
           delivery={delivery}
-          presentation="discussion"
+          presentation={column ? "conversation" : "discussion"}
           marks
           threadFilter={inBlock}
           hasOlderThreads={hasOlderBlockThreads}
           scope={scope}
           initialThreadRef={focus.threadAlias}
           newThreadBlocked={newThreadBlocked}
+          onStarted={(alias) => onStarted?.(scope, alias)}
+          blockedOther={gone && typeof contents === "string" ? { label: "Comment on the whole file",
+            onChoose: () => onFocus({ ...wholeFilePlace(path, contents), scope, begun: {} }) } : null}
           checkBeforeNew={checkBeforeNew}
           composeRequest={composeRequest}
+          begun={focus.begun}
           label={originalOnly ? `Discussion originally on ${lines}` : `Comments on ${lines}`}
         />
       </div>
@@ -349,51 +403,81 @@ export function FileCommentPanel({
 }
 
 // File threads keep C40's source anchors and delivery controls, not PDF page pins.
-export function FileNotesRail({ marks, operatorName, onClose, onSelect, children }: {
+export function FileNotesRail({ marks, operatorName, unfinished = [], onUnfinished, column = null, isShown, earlier = null, onClose, onSelect, children }: {
   marks: readonly FileCommentMark[];
   operatorName?: string | null;
+  unfinished?: readonly UnfinishedComment[];
+  onUnfinished?: (focus: FileCommentFocus) => void;
+  column?: FileCommentPanelProps["column"];
+  isShown?: (thread: CommentThreadView) => boolean;
+  /** Where the comments from before are, if they are not here. */
+  earlier?: React.ReactNode;
   onClose: () => void;
   onSelect: (alias: string) => void;
   children?: React.ReactNode;
 }) {
   const placement = useNotesPlacement(!usePhoneLayout(), operatorName ?? undefined);
-  const [status, setStatus] = useState<ReviewStatusFilter>("All");
-  const visible = marks.filter(({ thread }) =>
-    status === "All" || (thread.state === "open") === (status === "Open"));
+  const fold = useResolvedFold();
+  if (column) {
+    return (
+      <FileCommentsColumn marks={marks} waiting={column.waiting} notSent={column.notSent} unfinished={unfinished} isShown={isShown} earlier={earlier}
+        resolvedFold={column.resolvedFold} onUnpick={column.onUnpick} onClose={onClose} onSelect={onSelect} onUnfinished={onUnfinished}>{children}</FileCommentsColumn>
+    );
+  }
+  const open = marks.filter(({ thread }) => thread.state === "open");
+  const resolved = marks.filter(({ thread }) => thread.state !== "open")
+    .map((mark) => ({ ...mark, said: { id: mark.thread.id, closedAt: mark.thread.closedAt, entries: mark.latest ? [mark.latest] : [] } }));
+  const linesOf = ({ alias, location }: CommentThreadView) => {
+    const start = location?.placedStartLine;
+    const end = location?.placedEndLine ?? start;
+    return !start ? alias : start === end ? "Line " + start : "Lines " + start + "–" + end;
+  };
   return (
     <aside className="lens-file-comment-panel review-rail" aria-label="File comments"
       data-file-notes={placement.floating ? "float" : "dock"}
       data-testid={children ? undefined : "file-comments-overview"}>
       <div className="review-layer file-notes-heading">
-        <ReviewRailHeader total={marks.length} openCount={marks.filter(m => m.thread.state === "open").length}
-          status={status} setStatus={setStatus} placement={placement} onClose={onClose} closeLabel="Close comments" />
+        <ReviewRailHeader total={marks.length} placement={placement} onClose={onClose} closeLabel="Close comments" />
       </div>
       <div className="file-notes-body">
-        {children}
-        {!marks.length && !children && <p className="lens-file-comment-overview-empty">
-          No comments on this file yet. Select text or click a line marker to start a thread.
-        </p>}
-        {!!marks.length && !visible.length && <p className="review-empty">No notes match.</p>}
-        <ul className="lens-file-comment-overview-list">
-          {visible.map(({ thread, latest }) => {
-            const start = thread.location?.placedStartLine;
-            const end = thread.location?.placedEndLine ?? start;
-            return (
-              <li key={thread.id}>
-                <button type="button" className="lens-file-comment-overview-item"
-                  onClick={() => onSelect(thread.alias)}>
-                  <span className="lens-file-comment-overview-meta">
-                    <span>{!start ? thread.alias : start === end ? "Line " + start : "Lines " + start + "–" + end}</span>
-                    <span>{thread.state === "closed" ? "Resolved" : "Open"} · {thread.entryCount}</span>
-                  </span>
-                  <span className="lens-file-comment-overview-excerpt">
-                    {latest?.body.trim() || thread.alias}
-                  </span>
+        {earlier}
+        {unfinished.length ? (
+          <ul className="lens-file-comment-overview-list" aria-label="Not saved yet">
+            {unfinished.map(({ key, text, focus }) => (
+              <li key={key}>
+                <button type="button" className="lens-file-comment-overview-item" onClick={() => onUnfinished?.(focus)}>
+                  <span className="lens-file-comment-overview-excerpt">{text}</span>
+                  <span className="lens-file-comment-overview-meta"><span>Not saved yet</span></span>
                 </button>
               </li>
-            );
-          })}
+            ))}
+          </ul>
+        ) : null}
+        {children}
+        {!marks.length && !children && !unfinished.length && <p className="lens-file-comment-overview-empty">
+          No comments on this file yet. Select text or click a line marker to start a thread.
+        </p>}
+        <ul className="lens-file-comment-overview-list">
+          {open.map(({ thread, latest }) => (
+            <li key={thread.id}>
+              <button type="button" className="lens-file-comment-overview-item" onClick={() => onSelect(thread.alias)}>
+                <span className="lens-file-comment-overview-meta">
+                  <span>{linesOf(thread)}</span>
+                  <span>Open · {thread.entryCount}</span>
+                </span>
+                <span className="lens-file-comment-overview-excerpt">{latest?.body.trim() || thread.alias}</span>
+              </button>
+            </li>
+          ))}
         </ul>
+        {/* The one that is picked opens above, with its whole conversation. */}
+        <ResolvedFold threads={resolved.map(({ said }) => said)} shown={fold.shown} onToggle={fold.toggle}>
+          {resolved.map(({ thread, latest, said }) => (
+            <ResolvedLine key={thread.id} thread={said} place={linesOf(thread)} words={latest?.body.trim() || thread.alias}
+              who={latest ? latest.author.kind === "user" ? "You" : latest.author.label || "Unknown" : ""} when={thread.closedAt ?? latest?.createdAt ?? null}
+              open={false} onToggle={() => onSelect(thread.alias)} />
+          ))}
+        </ResolvedFold>
       </div>
     </aside>
   );

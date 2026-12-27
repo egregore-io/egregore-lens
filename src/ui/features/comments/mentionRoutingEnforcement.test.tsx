@@ -31,7 +31,7 @@ import { CommentThreads } from "./CommentThreads";
 
 const backend = createFakeActionItemsBackend();
 const SOURCE = "http://127.0.0.1:4100";
-const PROJECTLESS = { kind: "task" as const, taskId: "t-noproj", alias: "T-1054", title: "Projectless task" };
+const PROJECTLESS = { kind: "task" as const, taskId: "t-noproj", alias: "T-54", title: "Projectless task" };
 const PROJECT = { kind: "task" as const, taskId: "t-proj", alias: "T-1", title: "Project task" };
 
 function linked(name: string): CommentDeliveryTarget {
@@ -120,7 +120,7 @@ beforeEach(() => {
     id: "t-proj", title: "Project task", status: "in_progress", egregoreProjectId: "p1", ref: "T-1", createdAt: 1, updatedAt: 1, metadata: {},
   } as unknown as PersistedActionItem);
   backend.table.set("t-noproj", {
-    id: "t-noproj", title: "Projectless task", status: "in_progress", egregoreProjectId: "", ref: "T-1054", createdAt: 1, updatedAt: 1, metadata: {},
+    id: "t-noproj", title: "Projectless task", status: "in_progress", egregoreProjectId: "", ref: "T-54", createdAt: 1, updatedAt: 1, metadata: {},
   } as unknown as PersistedActionItem);
   installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
 });
@@ -288,7 +288,7 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>);
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
     await flush();
-    await typeKeys(input, "@ray please look");
+    await typeKeys(input, "please look @ray");
     fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     await flush();
@@ -309,12 +309,36 @@ describe("Operator's rule (12-10) on threads: the owner leads; no sticky members
     render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>);
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
     await flush();
-    await typeKeys(input, "@navigator can you take this");
+    await typeKeys(input, "can you take this @navigator");
     expect(chips(input)).toEqual(["triage (owner)", "navigator"]);
     fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     await flush();
     expect(send.mock.calls.map(([target]) => target.label)).toEqual(["triage", "navigator"]);
+  });
+
+  it("a standalone comment that starts with a name goes only to the names in it, and the field says so while typing", async () => {
+    const send = sender();
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "Who takes this?" });
+    render(<Bridge><CommentThreads subject={PROJECT} delivery={deliveryOf(send)} presentation="card" /></Bridge>);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /Comment on/i });
+    const says = () => document.querySelector(".lens-comments-hint")?.textContent ?? null;
+    const write = (value: string) => fireEvent.change(input, { target: { value } });
+    await flush();
+    expect(says()).toBeNull();
+    write("please look");
+    expect(says()).toBe("to @triage");
+    write("please look @ray");
+    expect(says()).toBe("to @triage and @ray");
+    write("@navigator can you take this with @ray");
+    expect(says()).toBe("to @navigator and @ray");
+    expect(chips(input)).toEqual(["navigator", "ray"]);
+    write("@navigator can you take this with @ghost");
+    expect(says()).toBe("to @navigator · @ghost isn't a live agent.");
+    fireEvent.click(screen.getByRole("button", { name: /^Send( to [^#]*)?$/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls.map(([target]) => target.label)).toEqual(["navigator"]);
   });
 
   it("the project manager is no default: with no owner and no mention, nobody is sent to", async () => {

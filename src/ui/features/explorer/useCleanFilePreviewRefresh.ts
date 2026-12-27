@@ -1,4 +1,5 @@
-import { useLayoutEffect } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useFileLooks } from "@/lib/fileChanges";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 
 export type RefreshCleanPreview = (
@@ -6,32 +7,42 @@ export type RefreshCleanPreview = (
   stillReading: () => boolean,
 ) => Promise<void>;
 
-const INTERVAL_MS = 1_250;
-
-/** Refresh only the displayed disk preview; Edit owns a separate baseline. */
+/** Refresh only the displayed disk preview; Edit owns a separate baseline. `enabled` only while it can be seen. */
 export function useCleanFilePreviewRefresh(
   file: WorkspaceFileReadResult | null,
   refresh: RefreshCleanPreview | undefined,
   enabled: boolean,
 ) {
+  const path = refresh && file && !file.binary ? file.path : null;
+  const shown = useRef({ file, refresh });
+  // Another file, or an edit, ends every look at the one before.
+  const visit = useRef<object | null>(null);
+  const busy = useRef<object | null>(null);
+  const missed = useRef(false);
+  const [turn, setTurn] = useState(0);
+  useLayoutEffect(() => { shown.current = { file, refresh }; });
   useLayoutEffect(() => {
-    if (!enabled || !refresh || !file || file.binary) return;
-    let retired = false;
-    let inFlight = false;
-    const stillReading = () => !retired && !document.hidden;
-    const check = async () => {
-      if (inFlight || !stillReading()) return;
-      inFlight = true;
-      try {
-        await refresh(file, stillReading);
-      } finally {
-        inFlight = false;
-      }
-    };
-    const timer = window.setInterval(() => { void check(); }, INTERVAL_MS);
-    return () => {
-      retired = true;
-      window.clearInterval(timer);
-    };
-  }, [enabled, file, refresh]);
+    if (!path || !enabled) return;
+    const mine = visit.current = {};
+    missed.current = false;
+    return () => { if (visit.current === mine) visit.current = null; };
+  }, [path, enabled]);
+  const look = useCallback(() => {
+    const mine = visit.current;
+    const { file: baseline, refresh: read } = shown.current;
+    if (!mine || !baseline || !read) return;
+    if (busy.current === mine) {
+      missed.current = true;
+      return;
+    }
+    busy.current = mine;
+    void read(baseline, () => visit.current === mine && !document.hidden).catch(() => undefined).finally(() => {
+      if (busy.current === mine) busy.current = null;
+      // One more look, once the text that was just read is the one on the screen.
+      if (visit.current === mine && missed.current) setTurn((now) => now + 1);
+      missed.current = false;
+    });
+  }, []);
+  useEffect(() => { if (turn) look(); }, [turn, look]);
+  useFileLooks(path, enabled, look);
 }

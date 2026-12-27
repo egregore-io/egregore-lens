@@ -109,6 +109,7 @@ export const COMPOSER_SURFACE_ATTACHMENT_SOURCE_FILES = {
   "nexus.conversation": [
     "plugins/lens.nexus/ui/chatContract.ts",
     "plugins/lens.nexus/ui/components/Conversation.tsx",
+    "plugins/lens.nexus/ui/components/FirstChatOpening.tsx",
   ],
   "extension.actionBoardAssistant": [
     "src/ui/extensions/action-board/ActionBoardAssistantBar.tsx",

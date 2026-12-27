@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
+import type { CommentEntryView } from "@/ports/comments/CommentsPort";
 import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 
 export interface ReviewAnchor {
@@ -24,18 +26,27 @@ export interface ReviewEntry {
   authorType?: "user" | "agent";
   body: string;
   time: string;
+  /** The comment as it is stored, for the discussion that draws it. */
+  comment: CommentEntryView;
 }
 
 export interface ReviewNote {
   id: string;
   number: number;
+  /** The project of its discussion. */
+  projectId?: string | null;
   version: number;
   anchor: ReviewAnchor;
   entries: ReviewEntry[];
   resolved: boolean;
+  closedAt?: number | null;
+  /** Its saved comments that nobody has, by entry. */
+  unsent?: readonly string[];
   state: "unsent" | "sent" | "working" | "ready";
   addressedVersion?: number;
   outdated?: boolean;
+  /** The agent's file was not taken because the file had changed. The note can go out again. */
+  resend?: boolean;
   agent?: string;
   sendable?: boolean;
   /**
@@ -95,9 +106,11 @@ export interface ReviewSendReport {
   failed: { label: string; error: string }[];
   /** Names that were not sent to and why (not a live agent, owner not reachable, no recipient). */
   notices: string[];
+  /** The comments that nobody took, by entry. */
+  untaken?: string[];
 }
 
-/** slice 1: one recipient chip on the Send island and the waiting notes it gets. */
+/** slice 1: one recipient chip on the Send island and the note of each waiting comment it gets. */
 export interface ReviewSendRoute {
   /** The recipient's link id. */
   key: string;
@@ -107,10 +120,28 @@ export interface ReviewSendRoute {
   noteIds: string[];
 }
 
+/** The review's own tools, for a host that draws them itself. */
+export type ReviewTools = Readonly<{
+  kind: "pdf" | "image" | "html";
+  tool: "note" | "edit" | null;
+  choose: (tool: "note" | "edit") => void;
+  zoom: number;
+  zoomTo: (zoom: number) => void;
+  versions: readonly ReviewVersion[];
+  version: number;
+  show: (version: number) => void;
+  /** Size and version stay as they are now. */
+  busy: boolean;
+}>;
+
 export interface ReviewLayerProps {
+  /** Draws the tools in place of the toolbar. */
+  renderTools?: (tools: ReviewTools) => ReactNode;
   /** Open one note from outside the layer (a design run's Notes panel); a new serial re-opens it. */
   openNoteRequest?: { id: string; serial: number } | null;
   fileName: string;
+  /** The file by its place, where its name may not be the only one. */
+  draftPlace?: string;
   kind: "pdf" | "image" | "html";
   versions: ReviewVersion[];
   version: number;
@@ -121,6 +152,7 @@ export interface ReviewLayerProps {
   recipientLabel?: string;
   /** slice 1: who each waiting note goes to (the Send island's chips). */
   sendRoutes?: ReviewSendRoute[];
+  peerWarning?: string;
   onEditingVersion?: (version: number | null) => void;
   onActiveNoteChange?: (id: string | null) => void;
   deliveryDisabledReason?: string;
@@ -138,13 +170,15 @@ export interface ReviewLayerProps {
   renderCanvas: (props: ReviewCanvasRenderProps) => ReactNode;
   onVersionChange: (version: number) => void;
   /** slice 1: Save stores the note (or reply) and never sends it. */
-  onCreateNote: (anchor: ReviewAnchor, body: string) => Promise<string>;
-  onReply: (id: string, body: string) => Promise<void>;
+  onCreateNote: (anchor: ReviewAnchor, body: string, files: readonly AttachmentRef[]) => Promise<string>;
+  onReply: (id: string, body: string, files: readonly AttachmentRef[]) => Promise<void>;
   onResolve: (id: string, resolved: boolean) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onKeep: (id: string) => Promise<void>;
+  /** Sends a note that went out before once more, with today's version. */
+  onSendAgain?: (id: string) => Promise<void>;
   /**
-   * The Send island: send every waiting note (`ids`) to its owner plus the agents it mentions,
+   * Send every waiting comment of these notes (`ids`) to its owner plus the agents it mentions,
    * resolved at the click; the report says per recipient what Nexus answered.
    */
   onSend: (ids: string[]) => Promise<ReviewSendReport | void>;

@@ -264,3 +264,18 @@ def test_only_existing_regular_files_open_for_edit(tmp_path, _door):
         assert opened["editable"] is False, path
         assert opened["grant_id"] is None
         assert opened["reason"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows preserves permissions through ReplaceFileW")
+def test_no_file_grants_when_ownership_cannot_be_preserved(tmp_path, monkeypatch):
+    path = tmp_path / "note.txt"
+    path.write_bytes(b"original")
+    monkeypatch.delattr(os, "geteuid", raising=False)
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    for begin in (file_edit.begin_file_edit, file_edit.begin_binary_file_edit, file_edit.begin_uploaded_binary_file_edit):
+        result = begin(str(path), admitted=True)
+        assert not result.editable and "permissions" in result.reason
+    copy = file_edit.save_binary_file_copy(source_path=str(path), action_id="copy", confirmed=True)
+    assert copy.status == "refused" and "permissions" in copy.message
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == b"original"

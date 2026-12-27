@@ -1,14 +1,23 @@
+import { saveComment } from "@/ui/features/comments/Discussion";
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MessageSquarePlus, MousePointer2 } from "lucide-react";
 import { humanErrorMessage } from "@/lib/humanErrors";
+import type { Answer, SharedRead } from "@/lib/sharedReads";
 import { useLensRuntimeOptional } from "@/runtime";
+import { useOnScreen } from "@/ui/design/utils/useOnScreen";
+import { joinReview } from "@/ui/features/explorer/review/sharedReview";
 import type { ReviewFile, ReviewMark, ReviewVersion as StoredVersion } from "@/runtime/types/reviews";
+import { shownFile } from "@/ui/features/explorer/review/shownFile";
+import { commentEntryView, wireAttachments } from "@/ports/comments/commentEntries";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { canSend, resolveCommentRecipients, sendThrough } from "@/ui/features/comments/sendComment";
 import { reviewEntryAuthor } from "@/ui/features/explorer/review/reviewAuthor";
+import { ReviewCopyNotice } from "@/ui/features/explorer/review/ReviewCopyNotice";
 import { ReviewLayer } from "@/ui/features/explorer/review/ReviewLayer";
+import { ReviewNoteDraftContext } from "@/ui/features/explorer/review/reviewDraftContext";
+import { useReviewNoteDrafts } from "@/ui/features/explorer/review/reviewNoteDrafts";
 import {
   buildReviewMentionControl,
   REVIEW_MENTION_HINT,
@@ -16,8 +25,8 @@ import {
   reviewSendRoutes,
 } from "@/ui/features/explorer/review/reviewMentions";
 import type { ReviewAnchor, ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
-import { sendWaitingReviewNotes } from "@/ui/features/explorer/review/sendReviewNote";
-import { reviewSnapshotItems } from "@/ui/features/explorer/review/sendReviewSnapshot";
+import { reviewNotesOf, sendReviewNoteAgain, sendWaitingReviewNotes } from "@/ui/features/explorer/review/sendReviewNote";
+import { reviewSnapshotItems, unsentReviewIds } from "@/ui/features/explorer/review/sendReviewSnapshot";
 import { MockupCanvas } from "./MockupCanvas";
 import type { MockupEditSpec } from "./MobileMockupFrame";
 import type { ElementInfo } from "./elementEdit/elementEditModel";
@@ -25,6 +34,7 @@ import { MockupCompareView, type ComparePane } from "./MockupCompareView";
 import type { MockupHeaderState, MockupHeaderVersionOption } from "./mockupHeader";
 import { countChangedTextRuns, useSiblingMockupVersions } from "./mockupVersions";
 import { useMockupOwner } from "./useMockupOwner";
+import { sendBlocked } from "./sendBlocked";
 import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
 
 // (C47 N1): review a mock-up with the file review's own store and layer. Notes, replies,
@@ -103,16 +113,21 @@ export function mockupNoteView(
   return {
     id: mark.thread.id,
     number: mark.number,
+    projectId: mark.thread.project_id ?? null,
     version: mark.version,
     anchor: { page: mark.page, x, y, width, height, key: mark.key ?? undefined, quote: mark.quote ?? undefined },
     entries: mark.entries.map((e) => ({
       ...reviewEntryAuthor(e.author, operatorName),
       body: e.body,
       time: formatRelativeTime(e.created_at),
+      comment: commentEntryView(e),
     })),
     resolved: mark.thread.state === "closed",
+    closedAt: mark.thread.closed_at,
+    unsent: unsentReviewIds(mark.entries),
     state: addressed ? "ready" : mark.working ? "working" : mark.sent ? "sent" : "unsent",
     addressedVersion: mark.addressed_version ?? undefined,
+    resend: mark.resend,
     outdated: changed && !addressed && (mark.kept_version ?? 0) < shown.number,
     agent: mark.agent ?? undefined,
     sentTo: reviewNoteSentTo(mark.entries),
@@ -126,7 +141,10 @@ function useServedVersion(
   hash: string | undefined,
   version?: number,
   sourceHash?: string,
+  file?: ReviewFile | null,
 ): Served | null {
+  const fileId = file?.file_id;
+  const projectId = file?.project_id ?? null;
   const [served, setServed] = useState<Served | null>(null);
   useEffect(() => {
     if (!hash) {
@@ -143,7 +161,7 @@ function useServedVersion(
     setServed({ status: "loading" });
     const input = version === undefined || sourceHash === undefined
       ? { filePath: path }
-      : { filePath: path, review: { version, sourceHash } };
+      : { filePath: path, review: { version, sourceHash, ...(fileId && { fileId, projectId }) } };
     bridge.mockupOpen(input)
       .then(
         (result) => {
@@ -161,7 +179,7 @@ function useServedVersion(
       live = false;
       if (token) void bridge.mockupClose?.(token);
     };
-  }, [path, hash, version, sourceHash]);
+  }, [path, hash, version, sourceHash, fileId, projectId]);
   return served;
 }
 
@@ -211,6 +229,9 @@ function MockupReviewVisit({
   revealNote = null,
   elementEdit = null,
 }: MockupReviewHostProps) {
+  // A note that is half written stays when the page is shown anew (a design run between Canvas, focus and
+  // Structured), and through a restart.
+  const noteDrafts = useReviewNoteDrafts(path);
   const api = useLensRuntimeOptional()?.comments.review;
   const port = useRuntimeCommentsPort();
   const siblings = useSiblingMockupVersions(path);
@@ -233,7 +254,12 @@ function MockupReviewVisit({
   const [fitZoom, setFitZoom] = useState(true);
   const [sending, setSending] = useState(false);
   const sendOperation = useRef<object | null>(null);
-  const host = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement | null>(null);
+  const { ref: seen, onScreen } = useOnScreen();
+  const pane = useCallback((element: HTMLDivElement | null) => {
+    host.current = element;
+    seen(element);
+  }, [seen]);
   const onHeaderChangeRef = useRef(onHeaderChange);
   onHeaderChangeRef.current = onHeaderChange;
   const onSelectPathRef = useRef(onSelectPath);
@@ -338,9 +364,9 @@ function MockupReviewVisit({
       enterNote();
     }
   };
-  const generation = useRef(0);
-  const reading = useRef(0);
-  const canonical = useRef(path);
+  const latestRef = useRef<number | undefined>(undefined);
+  const working = useRef(false);
+  working.current = canvasMode === "note" || Boolean(elementEdit?.edit);
   const operator = useOperatorIdentity({ projectId: file?.project_id ?? null });
   const snapshotItems = useMemo(() => (file ? reviewSnapshotItems(file.marks) : []), [file]);
   const owner = useMockupOwner({ path, file, sourceAgent, hasDrafts: snapshotItems.length > 0 });
@@ -370,43 +396,38 @@ function MockupReviewVisit({
   const fileChanged = useRef(onFileChange);
   fileChanged.current = onFileChange;
   const publish = useCallback((next: ReviewFile) => {
-    canonical.current = next.path;
     setFile(next);
     setReadError("");
     fileChanged.current?.(path, next);
   }, [path]);
-  const refresh = useCallback(async () => {
-    if (!api) return;
-    const mine = ++generation.current;
-    reading.current++;
-    try {
-      const next = await api.open(path);
-      if (mine === generation.current) publish(next);
-    } catch (error) {
-      if (mine === generation.current) setReadError(humanErrorMessage(error, "Could not open mock-up review."));
-    } finally {
-      reading.current--;
+  const opened = useRef<string | null>(null);
+  const joined = useRef<SharedRead<ReviewFile> | null>(null);
+  const got = useCallback((answer: Answer<ReviewFile>) => {
+    if ("error" in answer) {
+      setReadError(humanErrorMessage(answer.error, "Could not open mock-up review."));
+      return;
     }
-  }, [api, path, publish]);
+    // A version made elsewhere is in the list at once; the page someone works on stays the one shown.
+    const before = latestRef.current;
+    if (before !== undefined && answer.value.versions.at(-1)?.number !== before && working.current) {
+      setChosenVersion((chosen) => chosen ?? before);
+    }
+    publish(answer.value);
+  }, [publish]);
+  const refresh = useCallback(async () => { await joined.current?.fresh(); }, []);
   useEffect(() => {
-    void refresh();
-    const stop = port?.subscribe((event) => {
-      if (event.subjectKind === null || (event.subjectKind === "file_mark" && event.subjectKey === canonical.current))
-        void refresh();
-    });
-    // Edits to the file and replies from another Lens window arrive without a local event.
-    const timer = window.setInterval(() => {
-      if (!document.hidden && !reading.current) void refresh();
-    }, 4500);
+    if (!api || !onScreen) return;
+    // Opened by the person: from here on the path means the file that it names now.
+    if (opened.current !== path) api.reopen?.(path);
+    opened.current = path;
+    const read = joined.current = joinReview(api, port, path, got, true);
     return () => {
-      generation.current++;
-      stop?.();
-      window.clearInterval(timer);
+      read.leave();
+      joined.current = null;
     };
-  }, [port, refresh]);
+  }, [api, port, path, onScreen, got]);
 
   const latest = file?.versions.at(-1)?.number;
-  const latestRef = useRef<number | undefined>(latest);
   latestRef.current = latest;
   const editingVersionRef = useRef<number | null>(editingVersion);
   editingVersionRef.current = editingVersion;
@@ -430,7 +451,7 @@ function MockupReviewVisit({
   const selected = chosenVersion ?? editingVersion ?? latest;
   const shown = file?.versions.find((v) => v.number === selected);
   const primaryHash = shown ? `${shown.number}:${shown.source_hash}` : undefined;
-  const served = useServedVersion(path, primaryHash, shown?.number, shown?.source_hash);
+  const served = useServedVersion(path, primaryHash, shown?.number, shown?.source_hash, file);
 
   const hasStoredVersions = (file?.versions.length ?? 0) > 1;
   const hasSiblingVersions = !hasStoredVersions && siblings.length > 1;
@@ -502,12 +523,14 @@ function MockupReviewVisit({
     comparing && compareLeftTarget ? compareLeftTarget.hash : undefined,
     compareLeftTarget?.kind === "stored" ? compareLeftTarget.version : undefined,
     compareLeftTarget?.kind === "stored" ? compareLeftTarget.sourceHash : undefined,
+    file,
   );
   const compareRightServed = useServedVersion(
     compareRightTarget?.path ?? path,
     comparing && compareRightTarget ? compareRightTarget.hash : undefined,
     compareRightTarget?.kind === "stored" ? compareRightTarget.version : undefined,
     compareRightTarget?.kind === "stored" ? compareRightTarget.sourceHash : undefined,
+    file,
   );
 
   const headerVersions = api && port && file ? file.versions : null;
@@ -634,7 +657,7 @@ function MockupReviewVisit({
   );
   if (!file || !shown)
     return (
-      <div className="mockups-empty" role={readError ? "alert" : "status"}>
+      <div className="mockups-empty" ref={seen} role={readError ? "alert" : "status"}>
         {readError || "Opening mock-up…"} {readError && retry}
       </div>
     );
@@ -644,17 +667,14 @@ function MockupReviewVisit({
     return mark;
   };
   const saved = (next: ReviewFile) => {
-    ++generation.current;
+    joined.current?.put(next);
     publish(next);
   };
   const historical = shown.number !== latest;
   // As in Files' standalone mode, a mock-up in no project sends only its own notes, never ones
   // saved under some project's link.
-  const sendableIds = new Set(
-    snapshotItems
-      .filter(({ mark }) => mark.thread.project_id === (standalone ? null : project))
-      .map(({ mark }) => mark.thread.id),
-  );
+  const waitingItems = snapshotItems.filter(({ mark }) => mark.thread.project_id === (standalone ? null : project));
+  const sendableIds = new Set(waitingItems.map(({ mark }) => mark.thread.id));
   const notes = file.marks.map((mark) => ({
     ...mockupNoteView(
       mark,
@@ -669,35 +689,39 @@ function MockupReviewVisit({
   }));
   const ready = served?.status === "ready" && served.hash === `${shown.number}:${shown.source_hash}` ? served : null;
   const target = owner.target;
-  const waitingItems = snapshotItems.filter(({ mark }) => sendableIds.has(mark.thread.id));
   const routing = reviewSendRoutes(waitingItems, ({ mark }) => mark.thread.id, ({ entry }) => entry.body, delivery);
-  let sendUnavailable: string | undefined;
-  if (!canSend(port)) sendUnavailable = "Agent delivery is unavailable";
-  else if (!project && !standalone) sendUnavailable = "Choose a project to send notes";
-  else if (!delivery) sendUnavailable = "Agent delivery is unavailable";
-  else if (owner.ownership.saving) sendUnavailable = "Saving file owner…";
-  else if (delivery.loading || owner.ownership.loading) sendUnavailable = "Loading recipients…";
-  else if (waitingItems.length && routing.unrouted.length === waitingItems.length) {
-    sendUnavailable =
-      delivery.unavailableReason ||
-      (delivery.targets.length ? "Choose a file owner" : "No agents available for this mock-up.");
-  }
+  let sendUnavailable = sendBlocked({
+    owner, reachable: canSend(port), waiting: waitingItems.length, unrouted: routing.unrouted.length,
+  });
   if (historical) sendUnavailable = LATEST_VERSION_HINT;
   else if (sending) sendUnavailable = "Sending notes…";
 
+  const sendAlone = async <T,>(send: () => Promise<T>): Promise<T> => {
+    if (sendOperation.current) throw new Error("A send is already running.");
+    const operation = {};
+    sendOperation.current = operation;
+    setSending(true);
+    try {
+      return await send();
+    } finally {
+      if (sendOperation.current === operation) sendOperation.current = null;
+      if (host.current?.isConnected) {
+        setSending(false);
+        await refresh();
+      }
+    }
+  };
+
   return (
-    <div className="review-host mockups-review" onKeyDownCapture={handleKeyDown} ref={host}>
+    <div className="review-host mockups-review" onKeyDownCapture={handleKeyDown} ref={pane}>
       {!inSurfaceFrame && ownerControl ? <div className="mockups-owner-row">{ownerControl}</div> : null}
       {readError && (
         <div className="review-error" role="alert">
           {readError} {retry}
         </div>
       )}
-      {file.sidecar_error && (
-        <div className="review-error" role="status">
-          Saved in Lens · sidecar pending. {file.sidecar_error} {retry}
-        </div>
-      )}
+      <ReviewCopyNotice file={file} retry={retry} onReplace={api.replaceCopy && ((former) =>
+        void api.replaceCopy?.(path, former).then(saved, (error) => setReadError(humanErrorMessage(error, "Could not replace the copy."))))} />
       {comparePanes ? (
         <MockupCompareView
           changedCount={comparePanes.changedCount}
@@ -707,6 +731,7 @@ function MockupReviewVisit({
           zoom={zoom}
         />
       ) : (
+        <ReviewNoteDraftContext.Provider value={noteDrafts}>
         <ReviewLayer
         openNoteRequest={openNoteRequest}
         mockupDock={inSurfaceFrame ? (ready?.partition === "lens-mobile" ? "phone" : "desktop") : undefined}
@@ -730,6 +755,7 @@ function MockupReviewVisit({
         notesOpen={notesOpen}
         onNotesOpenChange={setNotesOpen}
         hideFloatingCardWhenNotesOpen={true}
+        draftPlace={path}
         mentions={mentionControl}
         mentionHint={REVIEW_MENTION_HINT}
         renderCanvas={(controls) =>
@@ -788,9 +814,10 @@ function MockupReviewVisit({
             </p>
           )
         }
-        onCreateNote={async (anchor, body) => {
+        onCreateNote={async (anchor, body, files) => {
           const next = await api.note({
             path,
+            ...shownFile(file),
             version: shown.number,
             page: anchor.page,
             rect: [anchor.x, anchor.y, anchor.width, anchor.height],
@@ -799,17 +826,18 @@ function MockupReviewVisit({
             // the owner's @name leads the note unless the text already mentions them.
             body: withOwnerLead(body, target),
             project_id: project ?? undefined,
+            ...wireAttachments(files),
           });
           saved(next);
           if (!next.created_thread_id) throw new Error("Saved note has no discussion ID.");
           return next.created_thread_id;
         }}
-        onReply={async (id, body) => {
+        onReply={async (id, body, files) => {
           // slice 1: a reply is saved like a note and waits for Send.
           if (markFor(id).thread.state === "closed") await port.reopenThread(id);
           try {
             // (C47 N1): the owner's @name leads a saved reply, as it leads a new note.
-            await port.appendComment(id, withOwnerLead(body, target));
+            await saveComment(port, id, withOwnerLead(body, target), files);
           } finally {
             await refresh();
           }
@@ -819,24 +847,27 @@ function MockupReviewVisit({
           await refresh();
         }}
         onKeep={async (id) => saved(await api.keep(path, id, shown.number))}
+        onSendAgain={async (id) => {
+          if (sendUnavailable || !canSend(port)) throw new Error(sendUnavailable ?? "Agent delivery is unavailable");
+          const mark = file.marks.find((m) => m.thread.id === id);
+          if (!mark) throw new Error("This note is no longer available.");
+          await sendAlone(() => sendReviewNoteAgain({
+            api, port, path, note: { threadId: id, number: mark.number }, delivery,
+          }));
+        }}
         onDelete={async (id) => saved(await api.remove(path, id))}
         onSaveEdits={async (edits) => {
-          saved(await api.edit({ path, version: shown.number, edits }));
+          saved(await api.edit({ path, ...shownFile(file), version: shown.number, edits }));
           setChosenVersion(null);
         }}
         sendRoutes={routing.routes}
+        peerWarning={routing.peerWarning}
         onSend={async (ids) => {
           if (sendUnavailable || !canSend(port)) throw new Error(sendUnavailable ?? "Agent delivery is unavailable");
-          if (sendOperation.current) throw new Error("A send is already running.");
-          const notes = waitingItems
-            .filter(({ mark }) => ids.includes(mark.thread.id))
-            .map(({ mark }) => ({ threadId: mark.thread.id, number: mark.number }));
+          const notes = reviewNotesOf(waitingItems.filter(({ mark }) => ids.includes(mark.thread.id)));
           if (!notes.length) throw new Error("Nothing new to send.");
-          const operation = {};
           const version = shown.number;
-          sendOperation.current = operation;
-          setSending(true);
-          try {
+          return await sendAlone(async () => {
             // A note is sent against the newest version, the one shown.
             const current = await api.open(path);
             const newest = current.versions.at(-1);
@@ -844,22 +875,17 @@ function MockupReviewVisit({
               saved(current);
               throw new Error(LATEST_VERSION_HINT);
             }
-            // each note to its owner plus whom it mentions, resolved now.
+            // each note to its owner plus whom it mentions, as shown at the click.
             return await sendWaitingReviewNotes({
               port,
               notes,
-              deliveryNow: () => deliveryNow.current,
-              entryFor: ({ threadId }) => api.sendEntry(path, threadId, version),
+              delivery,
+              entryFor: ({ threadId, entryId }) => api.sendEntry(path, threadId, version, entryId),
             });
-          } finally {
-            if (sendOperation.current === operation) sendOperation.current = null;
-            if (host.current?.isConnected) {
-              setSending(false);
-              await refresh();
-            }
-          }
+          });
         }}
         />
+        </ReviewNoteDraftContext.Provider>
       )}
     </div>
   );

@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, Gauge, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import {
@@ -130,32 +130,17 @@ function StripEditor({ accounts, selected }: Pick<Props, "accounts" | "selected"
 
 export function NexusUsageQuickView({ accounts, selected, now, failed, trigger, close, manage }: Props) {
   const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    function escape(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        close();
-      }
-    }
-    document.addEventListener("keydown", escape, true);
-    return () => document.removeEventListener("keydown", escape, true);
-  }, [close]);
-
   return createPortal(
     <DialogFrame
       ariaLabel="Usage"
+      title={<>Usage <small>% left · 100% is full</small></>}
+      closeLabel="Close usage"
       onClose={close}
       closeOnOverlayMouseDown
       returnFocusTo={trigger}
       panelClassName="lens-usage-modal nx-usage-modal"
       panelProps={{ "data-testid": "nexus-usage-quickview" }}
-      header={
-        <header className="lens-usage-modal-head">
-          <span className="lens-usage-modal-title">
-            <Gauge size={15} aria-hidden="true" />
-            <h2>Usage</h2>
-            <small>% left · 100% is full</small>
-          </span>
+      tools={
           <div className="lens-usage-modal-actions">
             <Button
               size="xs"
@@ -168,11 +153,7 @@ export function NexusUsageQuickView({ accounts, selected, now, failed, trigger, 
             <Button size="xs" variant="outline" onClick={manage}>
               Open Nexus Manager
             </Button>
-            <Button size="icon-sm" variant="ghost" aria-label="Close usage" onClick={close}>
-              <X size={15} />
-            </Button>
           </div>
-        </header>
       }
     >
       <div className="lens-usage-quick-list">

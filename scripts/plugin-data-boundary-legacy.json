@@ -1,5 +1,5 @@
 {
-  "description": "Categorized SQLite ownership registry and frozen legacy allowlist outside src-tauri/src-python/lens/plugin/data/engine.py (C24 / T-1326 / T-1729). New plugin stores must use BackendHost.data.",
+  "description": "Categorized SQLite ownership registry and frozen legacy allowlist outside src-tauri/src-python/lens/plugin/data/engine.py (C24). New plugin stores must use BackendHost.data.",
   "exceptionAndTypeImports": [
     {
       "file": "plugins/lens.nexus/lens_nexus_plugin/hook_rule_commands.py",
@@ -10,15 +10,19 @@
       "reason": "C48 event bus coordinator; catches sqlite3.OperationalError and reads PRAGMA database_list on bound store connections owned by lens/bus/queue.py."
     },
     {
-      "file": "src-tauri/src-python/lens/domains/projects/_read_cache.py",
-      "reason": "T-1828 read-only DB stamp helper; reads PRAGMA database_list and catches sqlite3.Error; zero connections or writes."
-    },
-    {
       "file": "src-tauri/src-python/lens/domains/projects/project_overview_activity.py",
       "reason": "Type annotation (sqlite3.Connection) only; zero connections or SQL."
+    },
+    {
+      "file": "src-tauri/src-python/lens/stores/thread_export.py",
+      "reason": "Type annotation and sqlite3.Row read-only helper; zero connections or SQL writes."
     }
   ],
   "readOnlyExternalSources": [
+    {
+      "file": "src-tauri/src-python/lens/domains/projects/_read_cache.py",
+      "contract": "Read-only ?mode=ro DB stamp probe with PRAGMA query_only=ON for projects read cache."
+    },
     {
       "file": "src-tauri/src-python/lens/domains/analytics/harness_sources.py",
       "contract": "Core analytics read-only Codex binding reader via sources._open_readonly on external Nexus gateway.db / nexus.db."
@@ -45,7 +49,7 @@
     },
     {
       "file": "src-tauri/src-python/lens/bus/nexus_transport.py",
-      "contract": "C48 / T-1895 (docs/nexus-storage-layout, Plugin transport files)",
+      "contract": "C48 (docs/nexus-storage-layout, Plugin transport files)",
       "store": "<data>/bus/lens-transport.db (embedded Nexus consumer_bus stream transport for isolated tests and offline mode)"
     },
     {
@@ -72,6 +76,21 @@
       "file": "src-tauri/src-python/lens/domains/projects/ticket_search_index.py",
       "contract": "Core projects domain derived search index (non-plugin)",
       "store": "<data>/cache/ticket-search-index.sqlite3 (rebuildable FTS5 + embedding index)"
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/board/deleted_tickets.py",
+      "contract": "Core board domain deleted-ticket tombstone helper on host-owned connection",
+      "store": "Host ui-cache/action_items connection"
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/projects/project_scope.py",
+      "contract": "Core projects domain scope helper on host-owned connection",
+      "store": "Host ui-cache/action_items connection"
+    },
+    {
+      "file": "src-tauri/src-python/lens/stores/comments_moved.py",
+      "contract": "Core host comment migration state helper on host-owned connection",
+      "store": "Host ui-cache/comments connection"
     }
   ],
   "allowedLegacyFiles": [
@@ -101,8 +120,6 @@
     "src-tauri/src-python/lens/domains/projects/project_activity.py",
     "src-tauri/src-python/lens/domains/projects/project_manager.py",
     "src-tauri/src-python/lens/domains/projects/repo_branches.py",
-    "src-tauri/src-python/lens/domains/usage/credential_store.py",
-    "src-tauri/src-python/lens/domains/usage/monitor.py",
     "src-tauri/src-python/lens/domains/usage/prefs.py",
     "src-tauri/src-python/lens/domains/workspace/file_edit.py",
     "src-tauri/src-python/lens/domains/workspace/project_documents.py",

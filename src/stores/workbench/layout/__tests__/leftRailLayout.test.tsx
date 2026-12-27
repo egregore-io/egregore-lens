@@ -63,7 +63,7 @@ describe("left rail panes and railShell chrome unified inside LayoutStore", () =
 
     expect(capturedLayout).not.toBeNull();
     expect(capturedWindows).not.toBeNull();
-    expect(capturedRail.mode).toBe("expanded");
+    expect(capturedRail.mode).toBe("spine");
     expect(capturedRail.domain).toBe("sessions");
 
     // Mutate left rail via LayoutPort; WindowPort facade projects the exact same state.
@@ -121,7 +121,29 @@ describe("left rail panes and railShell chrome unified inside LayoutStore", () =
     ).toEqual([SURFACE_STATE_STORAGE_KEY, TILING_LAYOUT_STORAGE_KEY].sort());
   });
 
+  it.each(["expanded", "spine"] as const)("restores a saved %s rail after a fresh boot", async (mode) => {
+    const mount = () => render(
+      <WorkbenchEngineProvider>
+        <WindowStoreProvider>
+          <LayoutStoreProvider>
+            <Probe />
+          </LayoutStoreProvider>
+        </WindowStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+    const first = mount();
+    expect(capturedRail.mode).toBe("spine");
+    act(() => { activateRailDomain("agents"); });
+    act(() => { setRailShellMode(mode); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    first.unmount();
+    resetRailShellForTests();
+    mount();
+    expect(capturedRail).toEqual({ mode, domain: "agents" });
+  });
+
   it("keeps railShell toggle/domain updates synchronized with LayoutStore without viewport override", () => {
+    window.localStorage.setItem(LEGACY_RAIL_SHELL_STORAGE_KEY, JSON.stringify({ mode: "expanded" }));
     render(
       <WorkbenchEngineProvider>
         <WindowStoreProvider>

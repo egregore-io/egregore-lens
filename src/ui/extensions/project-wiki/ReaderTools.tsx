@@ -61,7 +61,6 @@ export function ReaderMenu({ inspecting, editing, count, onInspect, onSource, on
 }
 
 export function ReaderSource({ source, onClose }: { source: string; onClose(): void }) {
-  useEffect(() => bindModalEscapeDismissal(onClose), [onClose]);
-  return createPortal(<DialogFrame title="Saved Markdown" panelClassName="lens-nerve-dialog nr-source"
+  return createPortal(<DialogFrame title="Saved Markdown" size="large" panelClassName="nr-source"
     onClose={onClose} closeOnOverlayMouseDown><pre>{source}</pre></DialogFrame>, document.body);
 }

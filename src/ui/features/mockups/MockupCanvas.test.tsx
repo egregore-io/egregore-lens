@@ -116,6 +116,22 @@ describe("MockupCanvas (C47 N1)", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("hides the mark of an element that is out of sight, keeps its open comment and does not call it missing", () => {
+    const onMissingNotes = vi.fn();
+    render(<MockupCanvas {...props({ notes: [note], activeNoteId: note.id, onMissingNotes, card: <textarea aria-label="Reply" /> })} />);
+    guestReady();
+    const say = (anchor: { rect: [number, number, number, number] | null; hidden?: boolean }) => act(() =>
+      listener?.({ webContentsId: 7, type: "anchors", anchors: [{ key: "element:0", ...anchor }] }));
+    say({ rect: [0.3, 0.6, 0.2, 0.1] });
+    const box = screen.getByLabelText("Reply");
+    say({ rect: null, hidden: true });
+    expect(screen.queryByRole("button", { name: "Note 1" })).toBeNull();
+    expect(screen.getByLabelText("Reply")).toBe(box);
+    expect(onMissingNotes).toHaveBeenLastCalledWith([]);
+    say({ rect: null });
+    expect(onMissingNotes).toHaveBeenLastCalledWith(["n1"]);
+  });
+
   it("anchors a note on the picked element", () => {
     const p = props();
     render(<MockupCanvas {...p} />);

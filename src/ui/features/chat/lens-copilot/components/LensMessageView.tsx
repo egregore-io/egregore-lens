@@ -1,9 +1,11 @@
 import {
   useCallback,
+  useContext,
   useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -11,10 +13,13 @@ import {
   isPanelDragActive,
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { flushSync } from "react-dom";
+import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { observeVirtualElementOffset } from "@/lib/observeVirtualElementOffset";
 import { ChevronDown } from "lucide-react";
+import { AssistantTextPreview } from "@/ui/features/chat/AssistantTextPreview";
 import { renderCodexTurn } from "@/ui/features/chat/history/CodexTurnRenderer";
+import type { CodexTurn } from "@/ui/features/chat/history/types";
 import {
   emptyToolLayoutState,
   updateToolLayoutSet,
@@ -22,10 +27,14 @@ import {
 import type { ToolLayoutState } from "@/ui/features/chat/history/types";
 import type { ToolCallGroup } from "@/lib/types";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
+import { useChatVersion } from "@/ui/features/chat/versions/chatVersion";
+import { renderVersionTurn } from "@/ui/features/chat/versions/renderVersionTurn";
+import { useArrangedTurns } from "@/ui/features/chat/versions/useArrangedTurns";
 import { chatRowsToRenderableTurns } from "../adapters/chatRowsToRenderableTurns";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 import {
   BOTTOM_UP_PAGE_STEP,
+  VIRTUALIZE_THRESHOLD,
   chatScrollThreadKey,
   computeInitialScreenfulTurnCount,
   flatTurnsToRender,
@@ -36,11 +45,25 @@ import {
   sliceBottomUpTurns,
 } from "./messageViewLogic";
 import {
+  BOTTOM_ROUNDING_PX,
   createChatScrollController,
   type ChatScrollController,
   type ChatScrollMode,
 } from "./chatScrollPhysics";
 import { surfaceUserActionError } from "@/stores/userActions";
+import {
+  carryReadingPosition,
+  forgetReadingPosition,
+  holdsRow,
+  moveReadingPosition,
+  rowsBefore,
+  messagePlace,
+  readingPosition,
+  rememberReadingPosition,
+  turnAnchor,
+  type ReadThrough,
+} from "./chatReadingPosition";
+import { expectedTurnHeight, rememberTurnHeight, turnHeights } from "./turnHeights";
 import { useChatRowReveal } from "../revealChatRow";
 
 // Eagerly warm the Markdown renderer chunk as soon as the chat view module
@@ -48,6 +71,7 @@ import { useChatRowReveal } from "../revealChatRow";
 void import("@/ui/features/chat/rendering/StreamdownMarkdown").catch(() => undefined);
 
 export type LensMessageViewProps = {
+  revealingTranscript?: boolean;
   viewModel: LensChatViewModel;
   bottomOcclusionPx?: number;
   topOcclusionPx?: number;
@@ -55,14 +79,40 @@ export type LensMessageViewProps = {
   assistantMarkdownTransform?: (content: string) => string;
 };
 
-const BOTTOM_ROUNDING_PX = 4;
 const LOAD_BEFORE_PX = 160;
+/** Older rows are asked for so many views before the reader is at the top. */
+const LOAD_AHEAD_VIEWS = 2;
+const DRAWN_AHEAD_VIEWS = 1.5;
 const MIN_CONTENT_WIDTH_PX = 320;
+/** Between two turns that are all drawn; see lens-copilot.css. */
+const TURN_GAP_PX = 12;
+/** A line of work has opened by then. */
+const REVEAL_OPENED_MS = 260;
 type RewindSnapshotStatus = "checking" | "available" | "unavailable";
 
 const EMPTY_ROWS: LensChatViewModel["rows"] = [];
 
+/** When provisional words began, and what the chat held then. */
+type PreviewStart = { key: string; at: number; rows: ReadonlySet<string> };
+
+/** The place of the first message that came after the words began; the end when none did.
+ * A message that was there and only got another id is older than they are. */
+function firstMessageAfter(rows: LensChatViewModel["rows"], began: PreviewStart | null): number {
+  const at = began ? rows.findIndex(row => row.kind === "message" && row.role === "user" &&
+    row.timestamp >= began.at && !began.rows.has(row.id)) : -1;
+  return at < 0 ? rows.length : at;
+}
+
+function lastOwnMessage(rows: LensChatViewModel["rows"]): string | null {
+  for (let at = rows.length - 1; at >= 0; at -= 1) {
+    const row = rows[at]!;
+    if (row.kind === "message" && row.role === "user") return row.id;
+  }
+  return null;
+}
+
 export function LensMessageView({
+  revealingTranscript = false,
   assistantMarkdownComponents,
   assistantMarkdownTransform,
   bottomOcclusionPx = 0,
@@ -103,8 +153,11 @@ export function LensMessageView({
   // Pinned-to-bottom intent captured from scroll events BEFORE rows grow, so a
   // large streaming chunk doesn't read a stale "far from bottom" height.
   const pinnedRef = useRef(true);
-  const lastScrollTop = useRef(0);
-  const lastScrollHeight = useRef(0);
+  // The reader's last gesture went toward the end. Only a gesture the other
+  // way, or a jump elsewhere, takes that back: no time and no change of height.
+  const towardEndRef = useRef<{ height: number; viewport: number; byPointer?: boolean } | null>(null);
+  const fingerDownRef = useRef(false);
+  const lastScroll = useRef({ top: 0, height: 0, viewport: 0 });
   const wasHiddenRef = useRef(false);
   const seenOutgoingIdsRef = useRef<Set<string> | null>(null);
   const scrollControllerRef = useRef<ChatScrollController | null>(null);
@@ -116,12 +169,6 @@ export function LensMessageView({
     keys: new Set(),
     primed: false,
   });
-  const [detached, setDetached] = useState(false);
-  const follow = useCallback((enabled: boolean) => {
-    if (pinnedRef.current === enabled) return;
-    pinnedRef.current = enabled;
-    setDetached(!enabled);
-  }, []);
   const paginationReadyRef = useRef(false);
   const paginationRequestRef = useRef(false);
   const checkPaginationRef = useRef<((options?: { userIntent?: boolean }) => void) | null>(null);
@@ -131,6 +178,10 @@ export function LensMessageView({
     turnCount: number;
     totalTurnCount: number;
     source: "local" | "remote";
+    /** The rows are in, and the place of the reader is being put back. */
+    settling?: boolean;
+    /** The read is over. If it brought nothing, the reader goes on without it. */
+    over?: boolean;
   } | null>(null);
   const pendingRevealRowIdRef = useRef<string | null>(null);
   // The single inner content wrapper for both the flat and virtual paths; its
@@ -145,9 +196,113 @@ export function LensMessageView({
     sessionId: viewModel.sessionId,
   });
 
+  const positionKey = JSON.stringify([viewModel.surfaceId, viewModel.sessionId, viewModel.chatId]);
+  const [detached, setDetached] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const readThroughRef = useRef<ReadThrough | undefined>(undefined);
+  const tail = viewModel.messages.at(-1);
+  const tailRef = useRef(tail);
+  const topInsetRef = useRef(topOcclusionPx);
+  const topPaddingRef = useRef(24 + Math.max(0, Math.ceil(topOcclusionPx)));
+  useLayoutEffect(() => {
+    tailRef.current = tail;
+    topInsetRef.current = topOcclusionPx;
+  }, [tail, topOcclusionPx]);
+  // Not with every bit of an answer that comes in: reading a style makes the browser lay out the page.
+  useLayoutEffect(() => {
+    const computed = scrollEl ? Number.parseFloat(window.getComputedStyle(scrollEl).paddingTop) : Number.NaN;
+    topPaddingRef.current =
+      Number.isFinite(computed) && computed > 0
+        ? computed
+        : 24 + Math.max(0, Math.ceil(topOcclusionPx));
+  }, [scrollEl, topOcclusionPx]);
+  const version = useChatVersion();
+  // Somebody came back to the place they had read. Until they move themselves it stays that place: what
+  // is drawn above it gets its real height bit by bit, and every such change scrolls the list.
+  const comesBack = useRef(false);
+  /** Where the list itself last scrolled to: that is no move of the reader. */
+  const ownTop = useRef(-1);
+  const remember = useCallback(() => {
+    if (scrollEl && !pinnedRef.current && !pendingPrependRef.current?.settling && !comesBack.current) {
+      // Until the reader is back at the place from another version, that place stays known.
+      const saved = readingPosition(positionKey);
+      if (saved && saved.version !== version) return;
+      rememberReadingPosition(positionKey, scrollEl, topInsetRef.current, readThroughRef.current, version);
+    }
+  }, [positionKey, scrollEl, version]);
+  const follow = useCallback((enabled: boolean) => {
+    towardEndRef.current = null;
+    if (enabled) comesBack.current = false;
+    if (pinnedRef.current === enabled) return;
+    pinnedRef.current = enabled;
+    setDetached(!enabled);
+    if (enabled) {
+      forgetReadingPosition(positionKey);
+      setRestoring(false);
+    } else {
+      const last = tailRef.current;
+      readThroughRef.current = last && { id: last.id, timestamp: last.timestamp };
+      remember();
+    }
+  }, [positionKey, remember]);
+  // At the end after a gesture toward it: follow again, also when the view got
+  // there by coasting, a growing answer or an address bar that slid away. Under
+  // a resting finger only the finger moves the reader, never the layout; a
+  // press on the scroller may be a drag of its bar, whichever way.
+  const followAtEnd = useCallback(() => {
+    if (!scrollEl || pinnedRef.current || !towardEndRef.current || towardEndRef.current.byPointer ||
+        fingerDownRef.current || pendingPrependRef.current || scrollEl.clientHeight <= 0 ||
+        !isNearBottom(scrollEl.scrollHeight, scrollEl.scrollTop, scrollEl.clientHeight, BOTTOM_ROUNDING_PX)) return;
+    follow(true);
+  }, [follow, scrollEl]);
+
+  // Rejoin when the reader returns, including a jump or a send that races
+  // an older page. A rerender alone must not trigger a retry loop.
+  // The chat's owner repeats a failed return on its own events, until it gets
+  // there or the reader leaves the end again.
+  const returning = useRef<{ positionKey: string; stop: (() => void) | void } | null>(null);
+  /** The reader has pressed the button to the end: they may have it before the readers of other views. */
+  const pressed = useRef(false);
+  const [pressedTimes, setPressedTimes] = useState(0);
+  const stopReturning = useCallback(() => {
+    const current = returning.current;
+    returning.current = null;
+    current?.stop?.();
+  }, []);
+  useEffect(() => {
+    const page = viewModel.pagination;
+    // A press is for the messages that were missing then, not for some that will be later.
+    if (!page?.hasAfter) pressed.current = false;
+    if (detached || !page?.hasAfter || (returning.current && returning.current.positionKey !== positionKey)) stopReturning();
+    if (detached || !page?.hasAfter || returning.current ||
+        !pinnedRef.current || page.loadingBefore || !page.returnToLatest) return;
+    returning.current = { positionKey, stop: undefined };
+    returning.current.stop = page.returnToLatest(pressed.current);
+    pressed.current = false;
+  }, [detached, positionKey, pressedTimes, stopReturning, viewModel.pagination]);
+  useEffect(() => stopReturning, [stopReturning]);
+  const paginationRef = useRef(viewModel.pagination);
+  paginationRef.current = viewModel.pagination;
+  const canReadFurtherUp = Boolean(viewModel.pagination?.readFurtherUp);
+  useEffect(() => {
+    if (detached && canReadFurtherUp) return paginationRef.current?.readFurtherUp?.();
+  }, [canReadFurtherUp, detached, positionKey]);
+
   // Defer large transcript row-array updates through React's concurrent scheduler
   // so 300-row hydrations time-slice cleanly without blocking input, while still
   // committing the full initial screenful in one atomic DOM commit.
+  // Defer provisional text with its rows. Dropping it before the matching
+  // transcript commit would leave an empty frame during concurrent rendering.
+  const provisional = useContext(AssistantTextPreview);
+  const preview = provisional?.chatId === viewModel.chatId ? provisional.text : null;
+  const previewId = preview ? provisional!.id : null;
+  // What the chat held when these words began. A message that comes later stands under them.
+  const previewBegan = useRef<PreviewStart | null>(null);
+  const previewKey = previewId === null ? null : `${threadKey}\n${previewId}`;
+  if (previewKey !== null && previewBegan.current?.key !== previewKey) {
+    previewBegan.current = { key: previewKey, at: Date.now(), rows: new Set(viewModel.rows.map(row => row.id)) };
+  }
+  const began = previewKey === null ? null : previewBegan.current;
   const liveViewInput = useMemo(
     () => ({
       threadKey,
@@ -155,10 +310,14 @@ export function LensMessageView({
       inFlight: viewModel.inFlight,
       ready: viewModel.ready,
       rows: viewModel.rows,
+      preview,
+      began,
     }),
-    [threadKey, viewModel.bootError, viewModel.inFlight, viewModel.ready, viewModel.rows],
+    [threadKey, viewModel.bootError, viewModel.inFlight, viewModel.ready, viewModel.rows, preview, began],
   );
-  const deferredViewInput = useDeferredValue(liveViewInput);
+  const laterViewInput = useDeferredValue(liveViewInput);
+  // A message of the person leaves the queue in this drawing, so the chat shows it in the same one.
+  const deferredViewInput = lastOwnMessage(laterViewInput.rows) === lastOwnMessage(liveViewInput.rows) ? laterViewInput : liveViewInput;
   const sameDeferredThread = deferredViewInput.threadKey === threadKey;
   // On chat switch, keep warm/initial pages (<= 100 rows) synchronous so a
   // seen chat never flashes EMPTY_ROWS ("Start with an instruction.") for one
@@ -170,16 +329,27 @@ export function LensMessageView({
       : EMPTY_ROWS;
   const deferredRowsAligned = activeRows === viewModel.rows;
 
-  const turns = useMemo(
-    () =>
-      chatRowsToRenderableTurns({
+  const previewText = sameDeferredThread ? deferredViewInput.preview : null;
+  const previewVisible = Boolean(previewText);
+  const previewEnd = previewVisible ? firstMessageAfter(activeRows, deferredViewInput.began) : activeRows.length;
+  const transcriptTurns = useMemo(
+    () => {
+      // A message start may paint before the first content delta. The
+      // preview already occupies that space, including the control strip.
+      const tailRow = activeRows[previewEnd - 1];
+      const emptyStart = previewVisible && tailRow?.kind === "message" &&
+        tailRow.role === "assistant" && !tailRow.renderKind && !tailRow.content;
+      return chatRowsToRenderableTurns({
         bootError: sameDeferredThread ? deferredViewInput.bootError : viewModel.bootError,
-        inFlight: sameDeferredThread ? deferredViewInput.inFlight : viewModel.inFlight,
+        inFlight: !previewVisible && (sameDeferredThread ? deferredViewInput.inFlight : viewModel.inFlight),
         ready: sameDeferredThread ? deferredViewInput.ready : viewModel.ready,
-        rows: activeRows,
-      }),
+        rows: emptyStart ? activeRows.filter(row => row !== tailRow) : activeRows,
+      });
+    },
     [
       activeRows,
+      previewEnd,
+      previewVisible,
       deferredViewInput.bootError,
       deferredViewInput.inFlight,
       deferredViewInput.ready,
@@ -190,14 +360,33 @@ export function LensMessageView({
     ],
   );
 
+  const builtTurns = useMemo(() => {
+    if (!previewText) return transcriptTurns;
+    const shown: CodexTurn[] = transcriptTurns.filter(turn => turn.kind !== "empty");
+    const after = activeRows[previewEnd]?.id;
+    const at = after === undefined ? -1 : shown.findIndex(turn =>
+      turn.kind === "turn" && turn.items.some(item => item.kind === "message" && item.item.id === after));
+    shown.splice(at < 0 ? shown.length : at, 0, { kind: "preview", key: "assistant-preview", text: previewText });
+    return shown;
+  }, [activeRows, previewEnd, previewText, transcriptTurns]);
+  const turns = useArrangedTurns({
+    turns: builtTurns, version,
+    inFlight: sameDeferredThread ? deferredViewInput.inFlight : viewModel.inFlight,
+  });
+  const replacingPreview = useRef(false);
+  useLayoutEffect(() => {
+    replacingPreview.current = previewVisible;
+  }, [previewVisible]);
+
   // measure viewport height and render enough newest turns to
   // fill the first screenful in ONE commit (batches of 5 up to 20, falling back
   // to 20 when layout height is 0), pinned bottom-up, paging older turns on scroll-up.
   // Keep the initial turn limit monotonic per threadKey so viewport twitches
   // (e.g. phone chrome/drawer resize or +1 live row) never shrink 10 -> 5 -> 10.
+  const clampLongUser = version !== "today";
   const initialScreenfulCount = useMemo(
-    () => computeInitialScreenfulTurnCount(turns, viewportHeight, contentWidth),
-    [contentWidth, turns, viewportHeight],
+    () => computeInitialScreenfulTurnCount(turns, viewportHeight, contentWidth, { clampLongUser }),
+    [clampLongUser, contentWidth, turns, viewportHeight],
   );
   const latchedInitialLimitRef = useRef<{ threadKey: string; limit: number }>({
     threadKey,
@@ -222,10 +411,34 @@ export function LensMessageView({
     limit: effectiveInitialCount,
     userExpanded: false,
   }));
-  const visibleTurnLimit =
+  // Keep the same first mounted turn through tail appends while reading.
+  // Expanding in a layout effect would remove it for one commit, losing the
+  // DOM node and allowing the browser to clamp scrollTop before restoration.
+  const firstDrawn = useRef<{ threadKey: string; rowId?: string; limit: number } | null>(null);
+  const firstId = detached && !restoring && firstDrawn.current?.threadKey === threadKey
+    ? firstDrawn.current.rowId
+    : undefined;
+  const firstIndex = firstId ? turns.findIndex(turn => turnAnchor(turn) === firstId) : -1;
+  const requestedLimit =
     turnWindow.threadKey === threadKey && turnWindow.userExpanded
       ? Math.max(effectiveInitialCount, turnWindow.limit)
       : effectiveInitialCount;
+  // The window begins where it began while the reader follows the end: an older turn that came
+  // in at the top when turns fold, or that left it when one arrives, would move what is read.
+  const begins = version !== "today" && firstIndex < 0 && firstDrawn.current?.threadKey === threadKey &&
+    firstDrawn.current.limit === requestedLimit && firstDrawn.current.rowId
+    ? turns.findIndex(turn => turnAnchor(turn) === firstDrawn.current!.rowId)
+    : -1;
+  // A long chat draws only what is in view, so it holds all its turns from the start: nothing
+  // has to come in piece by piece, or be drawn anew, while somebody scrolls.
+  const wholeChat = useRef("");
+  if (turns.length > VIRTUALIZE_THRESHOLD) wholeChat.current = threadKey;
+  const whole = wholeChat.current === threadKey;
+  const visibleTurnLimit = whole ? turns.length : firstIndex >= 0
+    ? Math.max(requestedLimit, turns.length - firstIndex)
+    : begins >= 0 && turns.length - begins <= Math.max(requestedLimit, VIRTUALIZE_THRESHOLD)
+      ? turns.length - begins
+      : requestedLimit;
   const {
     turns: visibleTurns,
     hiddenBeforeCount,
@@ -234,6 +447,10 @@ export function LensMessageView({
     () => sliceBottomUpTurns(turns, visibleTurnLimit),
     [turns, visibleTurnLimit],
   );
+
+  useLayoutEffect(() => {
+    firstDrawn.current = { threadKey, rowId: visibleTurns[0] && turnAnchor(visibleTurns[0]), limit: requestedLimit };
+  }, [requestedLimit, threadKey, visibleTurns]);
 
   // Track which turn keys were present on initial open/switch vs newly arriving
   // live turns so only newly appended messages animate in gently (zero initial flash).
@@ -258,13 +475,14 @@ export function LensMessageView({
       if (!tracker.keys.has(turn.key)) {
         tracker.keys.add(turn.key);
         // Only animate genuinely new tail arrivals (never older prepended turns).
-        if (turn.key === tailKey && pendingPrependRef.current === null) {
+        if (!revealingTranscript && !replacingPreview.current && turn.kind !== "preview" &&
+            turn.key === tailKey && pendingPrependRef.current === null) {
           fresh.add(turn.key);
         }
       }
     }
     return fresh;
-  }, [threadKey, turns, activeRows.length]);
+  }, [threadKey, turns, activeRows.length, revealingTranscript]);
 
   const measuredVirtualKeysRef = useRef<{ threadKey: string; keys: Set<string> }>({
     threadKey,
@@ -273,33 +491,100 @@ export function LensMessageView({
   if (measuredVirtualKeysRef.current.threadKey !== threadKey) {
     measuredVirtualKeysRef.current = { threadKey, keys: new Set() };
   }
-  const virtualize = shouldVirtualizeTurns(visibleTurns.length, scrollEl);
+  const virtualize = whole ? scrollEl !== null : shouldVirtualizeTurns(visibleTurns.length, scrollEl);
   const flatTurns = virtualize ? [] : flatTurnsToRender(visibleTurns, scrollEl);
+  const heights = turnHeights(JSON.stringify([threadKey, version, Math.round(contentWidth)]));
+  // What the list has placed its turns by. It stays until a turn is measured: a better guess in
+  // between would move everything below that turn, and nobody would make up for it.
+  const placed = useRef({ heights, sizes: new Map<string, number>() });
+  if (placed.current.heights !== heights) placed.current = { heights, sizes: new Map() };
+  const placedHeight = (index: number) => {
+    const turn = visibleTurns[index]!;
+    const { sizes } = placed.current;
+    if (!sizes.has(turn.key)) sizes.set(turn.key, expectedTurnHeight(heights, turn, contentWidth, clampLongUser));
+    return sizes.get(turn.key)!;
+  };
+  const drawnFlat = useRef(false);
+  if (virtualize && drawnFlat.current && contentRef.current) {
+    // The turns that were all drawn until now are still on the page: take over how high they are.
+    for (const row of contentRef.current.querySelectorAll<HTMLElement>(":scope > .lens-copilot__turn[data-turn-key]")) {
+      rememberTurnHeight(heights, row.dataset.turnKey!, row.getBoundingClientRect().height);
+    }
+  }
+  drawnFlat.current = !virtualize;
   const rowsCountRef = useRef(activeRows.length);
   rowsCountRef.current = activeRows.length;
+  const turnKeyAt = useCallback((index: number) => visibleTurns[index]?.key ?? index, [visibleTurns]);
+  // A drawn row that gets another height, as when its code is coloured, is told after the layout and before
+  // the paint. The list moves its scroll place at once, so its rows have to move in the same picture.
+  const [, redraw] = useReducer((times: number) => times + 1, 0);
+  const heightTold = useRef(false);
+  const redrawWaits = useRef(false);
   const virtualizer = useVirtualizer({
+    onChange: () => {
+      if (!heightTold.current || redrawWaits.current) return;
+      redrawWaits.current = true;
+      queueMicrotask(() => { redrawWaits.current = false; flushSync(redraw); });
+    },
     // A zero count still subscribes to scroll and reads offsetWidth on mount.
     enabled: virtualize,
     count: virtualize ? visibleTurns.length : 0,
     getScrollElement: () => scrollEl,
     observeElementOffset: observeVirtualElementOffset,
-    estimateSize: () => 240,
-    initialOffset: () =>
-      pinnedRef.current ? visibleTurns.length * 240 : (scrollEl?.scrollTop ?? 0),
+    scrollToFn: (offset, options, instance) => {
+      elementScroll(offset, options, instance);
+      ownTop.current = scrollEl?.scrollTop ?? -1;
+    },
+    gap: TURN_GAP_PX,
+    estimateSize: placedHeight,
+    initialOffset: () => {
+      const start = (to: number) => visibleTurns.slice(0, to).reduce((sum, _, index) => sum + placedHeight(index) + TURN_GAP_PX, 0);
+      if (pinnedRef.current) return start(visibleTurns.length);
+      const saved = readingPosition(positionKey);
+      const index = saved ? visibleTurns.findIndex(turn => turnAnchor(turn) === saved.rowId) : -1;
+      return index < 0 ? scrollEl?.scrollTop ?? 0 : Math.max(0, start(index) - saved!.offset);
+    },
+    // What comes in at the top does not move what is read. The end is followed further down, not here.
+    anchorTo: "end",
+    scrollEndThreshold: -1,
     overscan: 6,
-    measureElement: (el) => el?.getBoundingClientRect().height ?? 0,
-    getItemKey: (index) => visibleTurns[index]?.key ?? index,
+    // Drawn beyond the view: as much as one can throw the list in a slow moment. Counted in rows it
+    // would be far too much of long answers, and too little of short steps.
+    rangeExtractor: ({ startIndex, endIndex, count }) => {
+      const far = DRAWN_AHEAD_VIEWS * Math.max(viewportHeight, 600);
+      let [from, to] = [startIndex, endIndex];
+      for (let above = 0; from > 0 && above < far;) above += placedHeight(--from);
+      for (let below = 0; to < count - 1 && below < far;) below += placedHeight(++to);
+      return Array.from({ length: to - from + 1 }, (_, index) => from + index);
+    },
+    measureElement: (el, entry, list) => {
+      const index = list.indexFromElement(el);
+      // Rows that are just being put in are measured further down, once the list has scrolled to its place.
+      if (!entry) return list.itemSizeCache.get(turnKeyAt(index)) ?? placedHeight(index);
+      heightTold.current = true;
+      queueMicrotask(() => { heightTold.current = false; });
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+      const turn = visibleTurns[index];
+      if (turn && height > 0) {
+        rememberTurnHeight(heights, turn.key, height);
+        measuredVirtualKeysRef.current.keys.add(turn.key);
+        if (el.hasAttribute("data-virtual-unmeasured")) {
+          el.removeAttribute("data-virtual-unmeasured");
+        }
+      }
+      return height;
+    },
+    getItemKey: turnKeyAt,
   });
   // While pinned to the bottom, scrollToBottom() owns scrollTop; letting
   // TanStack Virtual adjust scrollTop when overscan items above the viewport
-  // change from their 240px estimate mutates scrollTop without updating
-  // lastScrollTop and falsely detaches the reader on cold refresh.
+  // change from their estimate mutates scrollTop without updating
+  // lastScroll and falsely detaches the reader on cold refresh.
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
     if (pinnedRef.current) return false;
-    return (
-      item.start < (instance.scrollOffset ?? 0) &&
-      (!instance.itemSizeCache.has(item.key) || instance.scrollDirection !== "backward")
-    );
+    // Also a row that gets another height for the second time while somebody scrolls up: its end is what they see.
+    // Account for top padding so items visible inside the top padding/occlusion band are not treated as above-viewport.
+    return item.start + topPaddingRef.current < (instance.scrollOffset ?? 0);
   };
   const virtualizerRef = useRef(virtualizer);
   virtualizerRef.current = virtualizer;
@@ -309,33 +594,71 @@ export function LensMessageView({
     : "";
   const virtualTotalSize = virtualize ? virtualizer.getTotalSize() : 0;
 
-  // TanStack Virtual skips populating itemSizeCache when a newly mounted row's
-  // actual height equals estimateSize (240px, delta === 0). Mark every mounted
-  // row with a positive measured height before paint so exact-240px rows never
-  // stay hidden under data-virtual-unmeasured="true".
+  // Another width, or another version of the chat: every turn is placed anew, the drawn ones by their real height.
+  const sizedFor = useRef(heights);
+  useLayoutEffect(() => {
+    if (sizedFor.current === heights) return;
+    sizedFor.current = heights;
+    if (!virtualize || !contentRef.current) return;
+    if (!pinnedRef.current) comesBack.current = true;
+    const drawn = contentRef.current.querySelectorAll<HTMLElement>(":scope > [data-index]");
+    const sizes = Array.from(drawn, row => [row.dataset.turnKey!, row.getBoundingClientRect().height] as const);
+    for (const [key, height] of sizes) {
+      rememberTurnHeight(heights, key, height);
+      if (height > 0) placed.current.sizes.set(key, height);
+    }
+    virtualizerRef.current.measure();
+  }, [heights, virtualize]);
+
+  // Every new row gets its real height before it is painted, also while somebody
+  // scrolls: then nothing is seen in a wrong place and moved in the next frame.
+  // A row that is exactly as high as expected is not kept in itemSizeCache, so
+  // which ones were measured is noted here.
   useLayoutEffect(() => {
     if (!virtualize || !contentRef.current) return;
     const rows = contentRef.current.querySelectorAll<HTMLElement>(
       ".lens-copilot__virtual-row[data-virtual-unmeasured]",
     );
     // Batch all layout reads before DOM attribute writes to avoid forced-reflow thrash.
-    const measured: Array<{ row: HTMLElement; key: string }> = [];
+    const measured: Array<{ row: HTMLElement; key: string; height: number }> = [];
     for (const row of rows) {
       const key = row.dataset.turnKey;
       if (!key) continue;
-      if (row.getBoundingClientRect().height > 0) {
-        measured.push({ row, key });
-      }
+      const { height } = row.getBoundingClientRect();
+      if (height > 0) measured.push({ row, key, height });
     }
-    for (const { row, key } of measured) {
+    for (const { row, key, height } of measured) {
       measuredVirtualKeysRef.current.keys.add(key);
+      rememberTurnHeight(heights, key, height);
       row.removeAttribute("data-virtual-unmeasured");
+      virtualizerRef.current.resizeItem(Number(row.dataset.index), height);
     }
-  }, [virtualize, threadKey, virtualItemKeySignature, virtualTotalSize]);
+  }, [heights, virtualize, threadKey, virtualItemKeySignature, virtualTotalSize]);
 
+  // A first answer can arrive whole. It is then read from its start, and the message
+  // above it stays in place, however long its layout takes. What comes after that is
+  // new content, and followed as usual: so is a first answer that streams.
+  const opening = useRef({ before: "", landed: "", holds: false });
+  const lastRow = activeRows.at(-1);
+  const drawn = activeRows.length + ":" + (lastRow && "content" in lastRow ? lastRow.content.length : 0);
+  useLayoutEffect(() => {
+    const { before, landed } = opening.current;
+    if (scrollEl?.closest('[data-opening-exchange="awaiting"]')) {
+      opening.current = { before: drawn, landed: "", holds: false };
+    } else if (before && !landed && drawn !== before) {
+      opening.current = { before, landed: drawn, holds: true };
+    } else if (landed && drawn !== landed) {
+      opening.current.holds = false;
+    }
+  }, [drawn, scrollEl, viewModel]);
   const scrollToBottom = useCallback(
     (mode: ChatScrollMode = "instant") => {
       if (!scrollEl || activeRows.length === 0) return;
+      if (opening.current.holds && scrollEl.scrollHeight > scrollEl.clientHeight) {
+        opening.current.holds = false;
+        follow(false);
+        return;
+      }
       const controller = scrollControllerRef.current;
       if (controller && mode !== "instant") {
         controller.scrollToBottom(mode);
@@ -347,12 +670,11 @@ export function LensMessageView({
       // Read scrollHeight/clientHeight before writing scrollTop so we avoid a
       // write-then-read forced layout flush.
       const height = scrollEl.scrollHeight;
-      const maxTop = Math.max(0, height - scrollEl.clientHeight);
+      const viewport = scrollEl.clientHeight;
       scrollEl.scrollTop = height;
-      lastScrollTop.current = maxTop;
-      lastScrollHeight.current = height;
+      lastScroll.current = { top: Math.max(0, height - viewport), height, viewport };
     },
-    [scrollEl, activeRows.length],
+    [follow, scrollEl, activeRows.length],
   );
 
   // Measure content width AND viewport height synchronously before first paint
@@ -421,11 +743,18 @@ export function LensMessageView({
     };
   }, [scrollEl]);
 
-  const MAX_PINNED_AUTO_FILL_PAGES = 2;
+  // One long answer can take many pages. `canAutoFillBefore` is what bounds the rows that are held.
+  const MAX_PINNED_AUTO_FILL_PAGES = 75;
   const pinnedAutoLoadRef = useRef<{ threadKey: string; count: number }>({
     threadKey,
     count: 0,
   });
+  // A page can belong to one long answer and bring steps, but no turn and no row.
+  const heldCount = viewModel.rows.reduce((sum, row) => sum + ("calls" in row && Array.isArray(row.calls) ? row.calls.length : 1), 0);
+  const heldCountRef = useRef(heldCount);
+  heldCountRef.current = heldCount;
+  // A read that brought nothing, as when the way back to the end took its place, is asked for once more.
+  const askedAgainRef = useRef<string | null>(null);
 
   // Pagination can re-evaluate on render. Follow intent cannot: a resize or
   // a rerender may put a detached reader exactly at the end temporarily.
@@ -436,19 +765,25 @@ export function LensMessageView({
       const pagination = viewModel.pagination;
       const canExpandLocal = hiddenBeforeCount > 0;
       const canLoadRemote = Boolean(
-        !canExpandLocal && pagination?.hasBefore && !pagination.loadingBefore,
+        !canExpandLocal &&
+          pagination?.hasBefore &&
+          !pagination.loadingBefore &&
+          !pagination.loadBeforeError,
       );
       if (
+        restoring ||
         !deferredRowsAligned ||
         activeRows.length === 0 ||
         !paginationReadyRef.current ||
         (!canExpandLocal && !canLoadRemote) ||
         paginationRequestRef.current ||
-        (!isUserIntent && pendingPrependRef.current !== null)
+        (!isUserIntent && (pendingPrependRef.current !== null || comesBack.current))
       ) {
         return;
       }
       const { scrollHeight, clientHeight, scrollTop } = scrollEl;
+      // A hidden pane is not a short page. Save its bounded fills for reveal.
+      if (clientHeight <= 0) return;
       const isPinnedShortViewport =
         pinnedRef.current && scrollHeight <= clientHeight;
       if (!pinnedRef.current || scrollHeight > clientHeight) {
@@ -456,10 +791,12 @@ export function LensMessageView({
       }
       if (
         (!isUserIntent && pinnedRef.current && scrollHeight > clientHeight) ||
-        scrollTop > LOAD_BEFORE_PX
+        scrollTop > Math.max(LOAD_BEFORE_PX, clientHeight * LOAD_AHEAD_VIEWS)
       ) {
         return;
       }
+      // Where the reader is now, before anything comes in.
+      remember();
       if (canExpandLocal) {
         if (isUserIntent) follow(false);
         pendingPrependRef.current = {
@@ -471,10 +808,9 @@ export function LensMessageView({
         };
         setTurnWindow((prev) => ({
           threadKey,
-          limit:
-            (prev.threadKey === threadKey
-              ? prev.limit
-              : initialScreenfulCount) + BOTTOM_UP_PAGE_STEP,
+          // Live replies can extend a detached reader's mounted window.
+          limit: Math.max(visibleTurns.length, prev.threadKey === threadKey ? prev.limit : 0)
+            + BOTTOM_UP_PAGE_STEP,
           userExpanded: true,
         }));
         return;
@@ -503,15 +839,19 @@ export function LensMessageView({
       }
       if (isUserIntent) follow(false);
       paginationRequestRef.current = true;
-      pendingPrependRef.current = {
+      const pending: NonNullable<typeof pendingPrependRef.current> = {
         scrollHeight: scrollEl.scrollHeight,
         scrollTop: scrollEl.scrollTop,
         turnCount: visibleTurns.length,
         totalTurnCount: turns.length,
         source: "remote",
       };
+      pendingPrependRef.current = pending;
+      const heldBefore = heldCountRef.current;
+      let failed = false;
       Promise.resolve(pagination.loadBefore())
         .catch((error) => {
+          failed = true;
           pendingPrependRef.current = null;
           surfaceUserActionError(error, {
             action: "chat.history.loadBefore",
@@ -528,6 +868,15 @@ export function LensMessageView({
         })
         .finally(() => {
           paginationRequestRef.current = false;
+          pending.over = true;
+          // The rows of this read may have been drawn before it was over, and then nothing draws again.
+          // Whoever follows the end has no place to be brought back to, and their pane may still be short.
+          if (failed || !pinnedRef.current || (pendingPrependRef.current && pendingPrependRef.current !== pending)) return;
+          pendingPrependRef.current = null;
+          const grew = heldCountRef.current > heldBefore;
+          if (!grew && askedAgainRef.current === threadKey) return;
+          askedAgainRef.current = grew ? null : threadKey;
+          checkPaginationRef.current?.();
         });
     };
     const onScroll = () => checkPagination();
@@ -542,10 +891,11 @@ export function LensMessageView({
     };
   }, [
     activeRows.length,
+    restoring,
     deferredRowsAligned,
     follow,
     hiddenBeforeCount,
-    initialScreenfulCount,
+    remember,
     scrollEl,
     threadKey,
     turns.length,
@@ -556,70 +906,56 @@ export function LensMessageView({
 
   useLayoutEffect(() => {
     if (!scrollEl) return;
-    lastScrollTop.current = scrollEl.scrollTop;
-    lastScrollHeight.current = scrollEl.scrollHeight;
-    let towardEnd: { until: number; height: number; viewport: number } | undefined;
+    lastScroll.current = { top: scrollEl.scrollTop, height: scrollEl.scrollHeight, viewport: scrollEl.clientHeight };
+    towardEndRef.current = null;
+    fingerDownRef.current = false;
+    const goesTowardEnd = (byPointer = false) => {
+      towardEndRef.current = { height: scrollEl.scrollHeight, viewport: scrollEl.clientHeight, byPointer };
+    };
     let touchY: number | undefined;
-    const applyUserScrollPosition = (scrollTop: number, previousTop: number) => {
+    const applyUserScrollPosition = (scrollTop: number) => {
       const { scrollHeight, clientHeight } = scrollEl;
-      const previousHeight = lastScrollHeight.current;
-      lastScrollHeight.current = scrollHeight;
+      const { top: previousTop, height, viewport } = lastScroll.current;
+      lastScroll.current = { top: scrollTop, height: scrollHeight, viewport: clientHeight };
+      if (scrollTop === previousTop) return;
+      // What comes in later must not take the reader back to where they were when they asked for older rows.
+      if (pendingPrependRef.current?.over && height === scrollHeight) pendingPrependRef.current = null;
+      // Whoever reads on while older rows are on their way stays where they are by then.
+      const pending = pendingPrependRef.current;
+      if (pending && !pending.settling) Object.assign(pending, { scrollTop, scrollHeight });
+      // Focus traversal, PageUp from a link and selecting text can scroll
+      // without delivering a key or wheel event to this element. Accept an
+      // upward move on unchanged geometry. Our own writes sync the baseline
+      // above, and layout clamps change the document or viewport height.
       if (!isNearBottom(scrollHeight, scrollTop, clientHeight, BOTTOM_ROUNDING_PX)) {
-        // While pinned at the bottom, a browser-emitted downward scrollTop shift
-        // during content/occlusion expansion (e.g. lazy Markdown hydration before
-        // ResizeObserver runs) is not an upward user scroll-away.
-        const isGrowthAnchorShift =
-          pinnedRef.current &&
-          previousTop > 0 &&
-          scrollTop > previousTop &&
-          previousHeight > 0 &&
-          scrollHeight > previousHeight;
-        if (!isGrowthAnchorShift) {
+        if (scrollTop < previousTop && height === scrollHeight && viewport === clientHeight) {
+          // An easing frame can still be queued while a native gesture
+          // moves us. Stop the chase before its next frame steals the scroll.
+          if (controller.isProgrammaticActive()) controller.cancel();
           follow(false);
         }
-      } else if (
-        towardEnd && scrollTop > previousTop && performance.now() < towardEnd.until &&
-        scrollHeight === towardEnd.height && clientHeight === towardEnd.viewport
-      ) {
+      } else if (towardEndRef.current && scrollTop > previousTop &&
+        scrollHeight === towardEndRef.current.height && clientHeight === towardEndRef.current.viewport) {
         follow(true);
-        towardEnd = undefined;
+      } else {
+        followAtEnd();
       }
+      remember();
     };
     const controller = createChatScrollController({
       scrollEl,
-      contentEl: () => contentRef.current,
       onSyncScrollTop: (top) => {
-        lastScrollTop.current = top;
-      },
-      onUserDetach: () => follow(false),
-      onUserWheelScroll: (nextTop, deltaPx) => {
-        if (deltaPx > 0) {
-          towardEnd = {
-            until: performance.now() + 900,
-            height: scrollEl.scrollHeight,
-            viewport: scrollEl.clientHeight,
-          };
-        } else if (deltaPx < 0) {
-          towardEnd = undefined;
-        }
-        const previousTop = lastScrollTop.current;
-        if (nextTop === previousTop) return;
-        lastScrollTop.current = nextTop;
-        applyUserScrollPosition(nextTop, previousTop);
+        lastScroll.current = { top, height: scrollEl.scrollHeight, viewport: scrollEl.clientHeight };
       },
     });
     scrollControllerRef.current = controller;
     let touchTriggeredPagination = false;
-    const intent = (delta: number, fromTouch = false) => {
+    const intent = (delta: number, fromTouch = false, byPointer = false) => {
       if (!delta) return;
+      comesBack.current = false;
       controller.cancel();
-      // A touch flick may coast after lift-off. Let the gesture carry over
-      // only on the same geometry; a late image can move the anchor too.
-      towardEnd = delta > 0 ? {
-        until: performance.now() + 750,
-        height: scrollEl.scrollHeight,
-        viewport: scrollEl.clientHeight,
-      } : undefined;
+      if (delta > 0) goesTowardEnd(byPointer);
+      else towardEndRef.current = null;
       // Stop before the next ResizeObserver callback can undo the gesture.
       // At scrollTop === 0 on short content (scrollHeight <= clientHeight),
       // an explicit upward gesture (downward swipe / PageUp / ArrowUp) still
@@ -633,19 +969,13 @@ export function LensMessageView({
         }
       }
     };
+    // The browser scrolls. This only notes what the reader wants, so a busy page cannot hold the scrolling up.
     const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey) return;
-      if (event.deltaY) {
-        towardEnd = event.deltaY > 0 ? {
-          until: performance.now() + 900,
-          height: scrollEl.scrollHeight,
-          viewport: scrollEl.clientHeight,
-        } : undefined;
-        if (event.deltaY < 0 && scrollEl.scrollTop <= LOAD_BEFORE_PX) {
-          checkPaginationRef.current?.({ userIntent: true });
-        }
+      if (event.ctrlKey || !event.deltaY) return;
+      intent(event.deltaY);
+      if (event.deltaY < 0 && scrollEl.scrollTop > 0 && scrollEl.scrollTop <= LOAD_BEFORE_PX) {
+        checkPaginationRef.current?.({ userIntent: true });
       }
-      controller.onWheel(event);
     };
     const touch = (event: TouchEvent) => {
       if (event.type === "touchstart") {
@@ -659,15 +989,28 @@ export function LensMessageView({
         intent(touchY - y, true);
       }
       touchY = y;
+      fingerDownRef.current = event.touches.length > 0;
+      if (event.type === "touchend" || event.type === "touchcancel") followAtEnd();
     };
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.target !== scrollEl) return;
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      // After a click on plain text Chromium targets the body, but keeps
+      // the selection anchor at the click. Scope keys to this pane only.
+      const doc = scrollEl.ownerDocument;
+      if (target === doc.body) {
+        if (!scrollEl.contains(doc.getSelection()?.anchorNode ?? null)) return;
+      } else if (!scrollEl.contains(target) ||
+        target.closest("input, textarea, select, button, [contenteditable=true], [role=textbox]")) return;
       if (["End", "PageDown", "ArrowDown"].includes(event.key)) intent(1);
       if (["Home", "PageUp", "ArrowUp"].includes(event.key)) intent(-1);
       if (event.key === " ") intent(event.shiftKey ? -1 : 1);
     };
     const pointer = (event: PointerEvent) => {
-      if (event.pointerType === "mouse" && event.target === scrollEl && event.buttons === 1) intent(1);
+      if (event.pointerType === "mouse" && event.target === scrollEl && event.buttons === 1) {
+        intent(1, false, true);
+      }
     };
     const scroll = () => {
       const { scrollHeight, clientHeight, scrollTop } = scrollEl;
@@ -685,29 +1028,29 @@ export function LensMessageView({
         return;
       }
       if (rowsCountRef.current === 0) {
-        lastScrollTop.current = scrollTop;
+        lastScroll.current = { top: scrollTop, height: scrollHeight, viewport: clientHeight };
         return;
       }
-      // Browser scroll events can arrive after the content has already
-      // grown again. A changed distance from the end is not a scroll.
-      const previousTop = lastScrollTop.current;
-      if (scrollTop === previousTop) return;
-      lastScrollTop.current = scrollTop;
-      if (controller.isProgrammaticActive()) {
-        return;
-      }
-      applyUserScrollPosition(scrollTop, previousTop);
+      applyUserScrollPosition(scrollTop);
+    };
+    // Dragged, thrown or moved with a key: from now on it is the reader who moves. This has to be
+    // known before the list draws for the new place, and so before any other listener.
+    const moves = () => {
+      const { top, height } = lastScroll.current;
+      const { scrollTop, scrollHeight } = scrollEl;
+      if (height === scrollHeight && scrollTop !== top && Math.abs(scrollTop - ownTop.current) > 1.5) comesBack.current = false;
     };
     const events = new AbortController();
     const passiveOpts = { passive: true, signal: events.signal };
-    scrollEl.addEventListener("wheel", wheel, { passive: false, signal: events.signal });
+    scrollEl.addEventListener("wheel", wheel, passiveOpts);
     scrollEl.addEventListener("touchstart", touch, passiveOpts);
     scrollEl.addEventListener("touchmove", touch, passiveOpts);
     scrollEl.addEventListener("touchend", touch, passiveOpts);
     scrollEl.addEventListener("touchcancel", touch, passiveOpts);
-    scrollEl.addEventListener("keydown", key, passiveOpts);
+    scrollEl.ownerDocument.addEventListener("keydown", key, passiveOpts);
     scrollEl.addEventListener("pointerdown", pointer, passiveOpts);
     scrollEl.addEventListener("pointermove", pointer, passiveOpts);
+    scrollEl.addEventListener("scroll", moves, { ...passiveOpts, capture: true });
     scrollEl.addEventListener("scroll", scroll, passiveOpts);
     return () => {
       events.abort();
@@ -716,7 +1059,7 @@ export function LensMessageView({
         scrollControllerRef.current = null;
       }
     };
-  }, [follow, scrollEl, threadKey]);
+  }, [follow, followAtEnd, remember, scrollEl, threadKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -770,7 +1113,12 @@ export function LensMessageView({
         ? prev
         : { threadKey, limit: initialScreenfulCount, userExpanded: false },
     );
-    follow(true);
+    const saved = readingPosition(positionKey);
+    pinnedRef.current = !saved;
+    readThroughRef.current = saved?.readThrough;
+    setDetached(Boolean(saved));
+    setRestoring(Boolean(saved));
+    comesBack.current = Boolean(saved);
     // Drop cached turn heights from the previous thread before re-landing.
     // getItemKey already returns each turn's unique key (derived from row ids),
     // so different threads never reuse a key; measure() guarantees no stale cache.
@@ -779,8 +1127,9 @@ export function LensMessageView({
     if (virtualize) {
       virtualizer.measure();
     }
+    // The initial null -> element ref update must not reset a just-landed link.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadKey, scrollEl]);
+  }, [threadKey, positionKey]);
 
   // Do not arm top-edge pagination while the transcript is still empty on cold
   // refresh (chatRowsToRenderableTurns still emits 1 placeholder turn when
@@ -801,20 +1150,132 @@ export function LensMessageView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey, scrollEl, hasRows]);
 
-  // Keep a pinned virtualized scroller clamped to the bottom synchronously
-  // whenever measured item heights grow or shrink total size, updating
-  // lastScrollTop before the browser dispatches a shrink-clamp scroll event.
-  useLayoutEffect(() => {
-    if (virtualize && pinnedRef.current && hasRows) {
-      scrollToBottom();
+  // A restored turn may live above the first screenful. Expand the window
+  // around its stable first row before applying the saved intra-turn offset.
+  const restorePosition = useCallback(() => {
+    if (!scrollEl || pinnedRef.current || pendingPrependRef.current ||
+        scrollEl.clientHeight <= 0) return false;
+    let saved = readingPosition(positionKey);
+    if (!saved) return false;
+    if (saved.version !== version && saved.message) {
+      const found = messagePlace(scrollEl, saved.message.id);
+      if (!found) return false;
+      saved = carryReadingPosition(positionKey, saved, found.turn, found.place, version);
     }
-  }, [hasRows, scrollToBottom, virtualTotalSize, virtualize]);
+    const rowId = saved.rowId;
+    const row = Array.from(scrollEl.querySelectorAll<HTMLElement>("[data-reading-row]"))
+      .find(node => node.dataset.readingRow === rowId);
+    if (!row) return false;
+    const delta = row.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top
+      - topInsetRef.current - saved.offset;
+    if (Math.abs(delta) > 0.5) scrollEl.scrollTop += delta;
+    lastScroll.current = { top: scrollEl.scrollTop, height: scrollEl.scrollHeight, viewport: scrollEl.clientHeight };
+    setRestoring(false);
+    return true;
+  }, [scrollEl, positionKey, version]);
+  // Another version, chosen while one reads further up: back to the same message.
+  const [placeSought, setPlaceSought] = useState(0);
+  const drawnAs = useRef(version);
+  useLayoutEffect(() => {
+    if (drawnAs.current === version) return;
+    drawnAs.current = version;
+    if (!pinnedRef.current && readingPosition(positionKey)) {
+      setRestoring(true);
+      comesBack.current = true;
+    }
+  }, [positionKey, version]);
+  useLayoutEffect(() => {
+    if (!restoring || !scrollEl || !deferredRowsAligned || !hasRows ||
+        scrollEl.clientHeight <= 0 || restorePosition()) return;
+    const saved = readingPosition(positionKey);
+    const elsewhere = saved && saved.version !== version ? saved.message : undefined;
+    const index = !saved ? -1 : turns.findIndex(turn => elsewhere ? holdsRow(turn, elsewhere.id) : turnAnchor(turn) === saved.rowId);
+    if (index < 0) {
+      if (saved && saved.version !== version) forgetReadingPosition(positionKey);
+      // A different retained window may no longer have the saved row.
+      // Keep this reader detached without initiating unbounded history reads.
+      setRestoring(false);
+      comesBack.current = false;
+    } else if (index < visibleStartIndex) {
+      // A step above it too: at the top edge more would come in at once, and move what is read.
+      setTurnWindow({ threadKey, limit: turns.length - index + BOTTOM_UP_PAGE_STEP, userExpanded: true });
+    } else if (virtualize) {
+      virtualizerRef.current.scrollToIndex(index - visibleStartIndex, { align: "start" });
+    }
+  }, [restoring, scrollEl, deferredRowsAligned, hasRows, restorePosition, positionKey,
+      turns, threadKey, visibleStartIndex, virtualize, virtualItemKeySignature, version, placeSought]);
+
+  /** Puts the message somebody reads back to where it stood, whatever came in around it. */
+  const holdMessage = useCallback((): boolean => {
+    const saved = readingPosition(positionKey);
+    if (!scrollEl || !saved?.message) return false;
+    const { id } = saved.message;
+    const index = visibleTurns.findIndex(turn => holdsRow(turn, id));
+    const found = messagePlace(scrollEl, id);
+    if (found) carryReadingPosition(positionKey, saved, found.turn, found.place, version);
+    else if (index >= 0) moveReadingPosition(positionKey, saved, turnAnchor(visibleTurns[index]!)!);
+    else return false;
+    comesBack.current = virtualize;
+    if (!restorePosition() && virtualize && index >= 0) virtualizerRef.current.scrollToIndex(index, { align: "start" });
+    return true;
+  }, [positionKey, restorePosition, scrollEl, version, virtualize, visibleTurns]);
+  // For the paging below: it measures, which draws again and makes a new holdMessage. As a dependency
+  // that would run it again before the next frame, without end.
+  const latestHoldMessage = useRef(holdMessage);
+  latestHoldMessage.current = holdMessage;
+  // The place is told by the turn at the top edge. Rows that come in between that and the message one
+  // reads would push the message away: then the message tells the place. Opening a line does not count.
+  const turnsBefore = useRef(visibleTurns);
+  useLayoutEffect(() => {
+    const before = turnsBefore.current;
+    turnsBefore.current = visibleTurns;
+    const saved = scrollEl && before !== visibleTurns && !pinnedRef.current && !restoring && !pendingPrependRef.current ? readingPosition(positionKey) : undefined;
+    if (!saved?.message) return;
+    const { id } = saved.message;
+    const between = (list: typeof visibleTurns) => {
+      const from = list.findIndex(turn => turnAnchor(turn) === saved.rowId);
+      const to = list.findIndex(turn => holdsRow(turn, id));
+      return { to, rows: from < 0 || to < 0 ? -1 : rowsBefore(list.slice(from, to + 1), id) };
+    };
+    const was = between(before), { to, rows } = between(visibleTurns);
+    if (was.rows < 0 || to < 0 || was.rows === rows) return;
+    holdMessage();
+  }, [holdMessage, positionKey, restoring, scrollEl, visibleTurns]);
+
+  const placeInList = useRef<{ rowId?: string; index: number }>({ index: -1 });
+  useLayoutEffect(() => {
+    if (!virtualize || restoring || pinnedRef.current) return;
+    const saved = readingPosition(positionKey);
+    const index = saved ? visibleTurns.findIndex(turn => turnAnchor(turn) === saved.rowId) : -1;
+    const before = placeInList.current;
+    placeInList.current = { rowId: saved?.rowId, index };
+    // Turns came in above it, or left there. What the reader's own paging brings is placed below.
+    if (index >= 0 && before.rowId === saved!.rowId && before.index >= 0 && before.index !== index && !pendingPrependRef.current) comesBack.current = true;
+    if (!comesBack.current || restorePosition()) return;
+    // The changes above have scrolled it out of what is drawn.
+    if (index >= 0) virtualizerRef.current.scrollToIndex(index, { align: "start" });
+  }, [positionKey, restorePosition, restoring, virtualItemKeySignature, virtualTotalSize, virtualize, visibleTurns]);
+
+  // Whoever follows the end sees a growing last turn, or a new one, come in with a glide, as in a
+  // short chat. Anything else that changes the height is above it, and is made up for at once.
+  const lastPlace = useRef<{ key?: string; start: number; total: number }>({ start: 0, total: 0 });
+  useLayoutEffect(() => {
+    const before = lastPlace.current;
+    // Its key changes with each step it gets, its first row does not.
+    const name = (turn?: CodexTurn) => turn && (turnAnchor(turn) ?? turn.key);
+    const index = visibleTurns.findIndex(turn => name(turn) === before.key);
+    const start = virtualizerRef.current.measurementsCache[index]?.start;
+    const last = virtualizerRef.current.measurementsCache[visibleTurns.length - 1];
+    lastPlace.current = { key: name(visibleTurns.at(-1)), start: last?.start ?? 0, total: virtualTotalSize };
+    if (!virtualize || !pinnedRef.current || !hasRows) return;
+    if (start === before.start && virtualTotalSize >= before.total && performance.now() >= initialSettleUntilRef.current) return;
+    scrollToBottom();
+  }, [hasRows, scrollToBottom, virtualTotalSize, virtualize, visibleTurns]);
 
   // Hydrated transcripts can replace an entire virtual window at the same
   // row count, and Markdown/tool renderers can expand after the first ref
-  // measurement. A browser resize happened to repair the stale 240px
-  // estimates; schedule the same re-measure deterministically after paint and
-  // after renderer layout settles so tall adjacent turns never collide.
+  // measurement. Measure once more after paint and after renderer layout
+  // settles so tall adjacent turns never collide.
   useLayoutEffect(() => {
     if (!virtualize) return;
     const measureMountedRows = () => {
@@ -824,7 +1285,7 @@ export function LensMessageView({
         content.querySelectorAll<HTMLElement>(":scope > [data-index]"),
         (index, size) => virtualizerRef.current.resizeItem(index, size),
       );
-      if (pinnedRef.current) scrollToBottom();
+      if (pinnedRef.current && performance.now() < initialSettleUntilRef.current) scrollToBottom();
     };
     const cancelFrames = scheduleSettledLayoutMeasure(
       window.requestAnimationFrame,
@@ -849,23 +1310,20 @@ export function LensMessageView({
     virtualize,
   ]);
 
-  // Keep newly prepended remote pages visible (expanding the bottom-up window
-  // when loadBefore brings older turns) and prevent detached readers from losing
-  // their top turn when live messages arrive at the tail.
-  const prevTurnMetaRef = useRef<{
-    threadKey: string;
-    count: number;
-    lastKey: string | undefined;
-  }>({
-    threadKey,
-    count: turns.length,
-    lastKey: turns.at(-1)?.key,
-  });
+  // Rows that come in further up, while the last one stays: whoever follows the
+  // end sees nothing of it. A glide down over them would show the older ones.
+  const drawnRows = useRef({ last: "", count: 0 });
+  const lastRowId = activeRows.at(-1)?.id ?? "";
   useLayoutEffect(() => {
-    const prev = prevTurnMetaRef.current;
-    const lastKey = turns.at(-1)?.key;
-    prevTurnMetaRef.current = { threadKey, count: turns.length, lastKey };
-    if (prev.threadKey !== threadKey) return;
+    const before = drawnRows.current;
+    drawnRows.current = { last: lastRowId, count: activeRows.length };
+    if (!lastRowId || before.last !== lastRowId || before.count >= activeRows.length || !pinnedRef.current) return;
+    initialSettleUntilRef.current = performance.now() + 600;
+    scrollToBottom("instant");
+  }, [activeRows, lastRowId, scrollToBottom]);
+
+  // Expand the bottom-up window when loadBefore brings older turns.
+  useLayoutEffect(() => {
     const pending = pendingPrependRef.current;
     if (pending?.source === "remote" && turns.length > pending.totalTurnCount) {
       setTurnWindow((cur) => {
@@ -876,24 +1334,8 @@ export function LensMessageView({
           ? cur
           : { threadKey, limit: target, userExpanded: true };
       });
-      return;
     }
-    if (
-      !pinnedRef.current &&
-      hiddenBeforeCount > 0 &&
-      turns.length > prev.count &&
-      lastKey !== prev.lastKey
-    ) {
-      const addedAtTail = turns.length - prev.count;
-      setTurnWindow((cur) => ({
-        threadKey,
-        limit:
-          (cur.threadKey === threadKey ? cur.limit : initialScreenfulCount) +
-          addedAtTail,
-        userExpanded: cur.threadKey === threadKey ? cur.userExpanded : false,
-      }));
-    }
-  }, [hiddenBeforeCount, threadKey, turns]);
+  }, [initialScreenfulCount, threadKey, turns]);
 
   // Prepending must not yank the reader to the newly inserted top. Restore
   // the same visual anchor after React and the virtualizer commit the page.
@@ -907,7 +1349,8 @@ export function LensMessageView({
       pending.source === "remote" &&
       (viewModel.pagination?.loadingBefore ||
         (visibleTurns.length <= pending.turnCount &&
-          turns.length > pending.totalTurnCount))
+          turns.length > pending.totalTurnCount) ||
+        (!pending.over && turns.length <= pending.totalTurnCount))
     ) {
       return;
     }
@@ -916,29 +1359,50 @@ export function LensMessageView({
       scrollToBottom();
       return;
     }
-    virtualizer.measure();
+    // A list that draws only a part has moved with what came in, and the reader may scroll on.
+    pending.settling = !virtualize;
     const frame = window.requestAnimationFrame(() => {
+      if (pendingPrependRef.current !== pending) return;
       if (pinnedRef.current) {
         pendingPrependRef.current = null;
         scrollToBottom();
         return;
       }
+      pendingPrependRef.current = null;
+      if (virtualize) {
+        const message = readingPosition(positionKey)?.message;
+        const place = message && messagePlace(scrollEl, message.id)?.place;
+        const top = scrollEl.getBoundingClientRect().top + topInsetRef.current;
+        if (place && Math.abs(place.top - top - message.offset) <= 1.5) return;
+      }
+      // The height tells how much came in, and not where: lines of steps grow together above, and answers come below.
+      if (latestHoldMessage.current()) return;
       scrollEl.scrollTop =
         pending.scrollTop + (scrollEl.scrollHeight - pending.scrollHeight);
-      lastScrollTop.current = scrollEl.scrollTop;
-      pendingPrependRef.current = null;
+      lastScroll.current = { top: scrollEl.scrollTop, height: scrollEl.scrollHeight, viewport: scrollEl.clientHeight };
+      remember();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [
     activeRows,
     deferredRowsAligned,
+    remember,
     scrollEl,
     scrollToBottom,
     turns.length,
     viewModel.pagination?.loadingBefore,
-    virtualizer,
+    positionKey,
+    virtualize,
     visibleTurns.length,
   ]);
+
+  const handleToolGroupOpenChange = useCallback(
+    (id: string, open: boolean) =>
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "openGroups", id, open),
+      ),
+    [],
+  );
 
   // "Jump to message": scroll the turn holding the row into view and stop
   // following the tail, so the jump is not undone by the next growth.
@@ -954,8 +1418,9 @@ export function LensMessageView({
     },
     [virtualize],
   );
-  useEffect(() => {
-    if (!scrollEl) return;
+  useLayoutEffect(() => {
+    // Subscribe before ReferenceLanding runs its passive effect. On first
+    // mount the scroller ref may not have produced a state update yet.
     return rowReveal.subscribe((rowId) => {
       const index = turns.findIndex(
         (turn) =>
@@ -967,7 +1432,19 @@ export function LensMessageView({
           ),
       );
       if (index < 0) return;
+      const work = turns[index]!.kind === "turn" ? turns[index]!.work : undefined;
+      if (work) {
+        // The row is inside a line of work: open it, then go to the row itself.
+        handleToolGroupOpenChange(work.id, true);
+        const row = () => scrollEl?.querySelector(`[data-chat-row-id="${CSS.escape(rowId)}"]`)?.scrollIntoView?.({ block: "center" });
+        window.setTimeout(row, REVEAL_OPENED_MS);
+      }
+      scrollControllerRef.current?.cancel();
+      pendingPrependRef.current = null;
       follow(false);
+      setRestoring(false);
+      comesBack.current = false;
+      forgetReadingPosition(positionKey);
       if (index < visibleStartIndex) {
         pendingRevealRowIdRef.current = rowId;
         const neededLimit = turns.length - index;
@@ -985,6 +1462,8 @@ export function LensMessageView({
     });
   }, [
     follow,
+    handleToolGroupOpenChange,
+    positionKey,
     rowReveal,
     scrollEl,
     scrollRevealedTurnIntoView,
@@ -1018,7 +1497,7 @@ export function LensMessageView({
         currentSentIds.add(msg.id);
       }
     }
-    if (seenOutgoingIdsRef.current === null) {
+    if (seenOutgoingIdsRef.current === null || restoring) {
       seenOutgoingIdsRef.current = currentSentIds;
       return;
     }
@@ -1031,13 +1510,20 @@ export function LensMessageView({
     }
     seenOutgoingIdsRef.current = currentSentIds;
     if (!hasNewLocalSend) return;
+    pendingPrependRef.current = null;
+    // Whoever sends wants to be at the end, as with a press.
+    pressed.current = paginationRef.current?.hasAfter === true;
+    if (pressed.current && pinnedRef.current) {
+      stopReturning();
+      setPressedTimes((times) => times + 1);
+    }
     follow(true);
     scrollToBottom("smooth");
     const frame = window.requestAnimationFrame(() => {
       if (pinnedRef.current) scrollToBottom("smooth");
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [follow, scrollToBottom, threadKey, viewModel.messages]);
+  }, [follow, restoring, scrollToBottom, stopReturning, threadKey, viewModel.messages]);
 
   // Stick to the bottom on ANY content-height growth — new turns AND streaming
   // tokens that grow the last row WITHOUT changing its key (a [lastKey, inFlight]
@@ -1065,7 +1551,7 @@ export function LensMessageView({
 
   useEffect(() => {
     const content = contentRef.current;
-    if (!content && !scrollEl) return;
+    if ((!content && !scrollEl) || typeof ResizeObserver === "undefined") return;
     let pendingAfterDrag = false;
     let revealFrame: number | null = null;
     const observer = new ResizeObserver(() => {
@@ -1077,11 +1563,36 @@ export function LensMessageView({
         wasHiddenRef.current = true;
         return;
       }
+      // A newly visible or reflowed pane may fit the entire page without
+      // producing a scroll event. Reuse the same bounded pagination guard.
+      if (pinnedRef.current && scrollEl && scrollEl.scrollHeight <= scrollEl.clientHeight) {
+        checkPaginationRef.current?.();
+      }
       if (wasHiddenRef.current) {
         wasHiddenRef.current = false;
         if (virtualize) {
+          if (contentRef.current) {
+            const unmeasuredRows = contentRef.current.querySelectorAll<HTMLElement>(
+              ".lens-copilot__virtual-row[data-virtual-unmeasured]",
+            );
+            const revealed: Array<{ row: HTMLElement; key: string; height: number }> = [];
+            for (const row of unmeasuredRows) {
+              const key = row.dataset.turnKey;
+              if (!key) continue;
+              const { height } = row.getBoundingClientRect();
+              if (height > 0) revealed.push({ row, key, height });
+            }
+            for (const { row, key, height } of revealed) {
+              measuredVirtualKeysRef.current.keys.add(key);
+              rememberTurnHeight(placed.current.heights, key, height);
+              row.removeAttribute("data-virtual-unmeasured");
+              virtualizerRef.current.resizeItem(Number(row.dataset.index), height);
+            }
+          }
           virtualizerRef.current.measure();
         }
+        // Its row may not be drawn yet, in a chat that was hidden while its version changed.
+        if (!pinnedRef.current && !restorePosition()) setPlaceSought((count) => count + 1);
         if (pinnedRef.current) {
           scrollToBottom("instant");
           if (revealFrame !== null) window.cancelAnimationFrame(revealFrame);
@@ -1092,6 +1603,8 @@ export function LensMessageView({
         }
         return;
       }
+      followAtEnd();
+      if (!pinnedRef.current) restorePosition();
       if (pinnedRef.current) {
         const settling = performance.now() < initialSettleUntilRef.current;
         if (settling) {
@@ -1108,7 +1621,10 @@ export function LensMessageView({
     const unsubDrag = subscribePanelDragActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
-        if (pinnedRef.current) scrollToBottom();
+        if (pinnedRef.current) {
+          scrollToBottom();
+          checkPaginationRef.current?.();
+        }
       }
     });
     return () => {
@@ -1116,7 +1632,7 @@ export function LensMessageView({
       unsubDrag();
       if (revealFrame !== null) window.cancelAnimationFrame(revealFrame);
     };
-  }, [scrollEl, scrollToBottom, virtualize]);
+  }, [followAtEnd, restorePosition, scrollEl, scrollToBottom, virtualize]);
 
   const canBranch = viewModel.canBranch ?? viewModel.canRewind;
   const historyActionsDisabled = !canBranch || viewModel.inFlight;
@@ -1181,13 +1697,6 @@ export function LensMessageView({
       ),
     [],
   );
-  const handleToolGroupOpenChange = useCallback(
-    (id: string, open: boolean) =>
-      setToolLayout((previous) =>
-        updateToolLayoutSet(previous, "openGroups", id, open),
-      ),
-    [],
-  );
 
   const undoFromMessage = useCallback(
     async (messageOrdinal: number) => {
@@ -1230,9 +1739,17 @@ export function LensMessageView({
     });
   }, []);
 
+  const loadFullBlock = useCallback(
+    (blockId: string) =>
+      viewModelRef.current.loadFullBlock
+        ? viewModelRef.current.loadFullBlock(blockId)
+        : Promise.resolve(false),
+    [],
+  );
+
   const renderTurn = useCallback(
-    (turn: (typeof turns)[number]) =>
-      renderCodexTurn({
+    (turn: (typeof turns)[number]) => {
+      const options = {
         assistantMarkdownComponents,
         assistantMarkdownTransform,
         contentWidth,
@@ -1243,6 +1760,7 @@ export function LensMessageView({
         branchDisabledReason: historyActionsDisabledReason,
         onEditFromMessage: editMessage,
         onInspectAuxiliary: inspectAuxiliary,
+        onLoadFullBlock: viewModel.loadFullBlock ? loadFullBlock : undefined,
         onToolCallOpenChange: handleToolCallOpenChange,
         onToolCallRawChange: handleToolCallRawChange,
         onToolGroupOpenChange: handleToolGroupOpenChange,
@@ -1254,8 +1772,11 @@ export function LensMessageView({
         rewindDisabledReason,
         toolLayout,
         turn,
-      }),
+      };
+      return version === "today" ? renderCodexTurn(options) : renderVersionTurn({ ...options, version });
+    },
     [
+      version,
       assistantMarkdownComponents,
       assistantMarkdownTransform,
       branchFromMessage,
@@ -1266,6 +1787,8 @@ export function LensMessageView({
       handleToolCallRawChange,
       handleToolGroupOpenChange,
       inspectAuxiliary,
+      loadFullBlock,
+      viewModel.loadFullBlock,
       minimizedAuxiliaryRows,
       toolLayout,
       isToolGroupFullyOpen,
@@ -1284,7 +1807,27 @@ export function LensMessageView({
         ref={setScrollEl}
         className="lens-copilot__messages"
         data-lens-copilot-messages
+        data-transcript-deferred={deferredRowsAligned ? undefined : "true"}
+        data-transcript-detached={detached ? "true" : undefined}
+        data-transcript-restoring={restoring ? "true" : undefined}
       >
+        {viewModel.pagination?.loadBeforeError ? (
+          <div className="lens-copilot__earlier-error" role="alert" data-earlier-history-error>
+            <span>{viewModel.pagination.loadBeforeError}</span>
+            <button
+              type="button"
+              className="lens-chat-quiet-button"
+              disabled={viewModel.pagination.loadingBefore}
+              onClick={() => {
+                const retry =
+                  viewModel.pagination?.retryLoadBefore ?? viewModel.pagination?.loadBefore;
+                void retry?.();
+              }}
+            >
+              Try again
+            </button>
+          </div>
+        ) : null}
         <div
           ref={contentRef}
           className="lens-copilot__column"
@@ -1303,13 +1846,15 @@ export function LensMessageView({
                 const turn = visibleTurns[item.index];
                 const measured =
                   virtualizer.itemSizeCache.has(item.key) ||
-                  measuredVirtualKeysRef.current.keys.has(turn.key);
+                  measuredVirtualKeysRef.current.keys.has(turn.key) ||
+                  heights.has(turn.key);
                 const entering = enteringTurnKeys.has(turn.key);
                 return (
                   <div
                     key={turn.key}
                     data-index={item.index}
                     data-turn-key={turn.key}
+                    data-reading-row={turnAnchor(turn)}
                     data-virtual-unmeasured={measured ? undefined : "true"}
                     className="lens-copilot__virtual-row"
                     ref={virtualizer.measureElement}
@@ -1333,6 +1878,8 @@ export function LensMessageView({
             : flatTurns.map((turn) => (
                 <div
                   key={turn.key}
+                  data-turn-key={turn.key}
+                  data-reading-row={turnAnchor(turn)}
                   className="lens-copilot__turn"
                   data-turn-enter={enteringTurnKeys.has(turn.key) ? "true" : undefined}
                 >
@@ -1341,11 +1888,16 @@ export function LensMessageView({
               ))}
         </div>
       </div>
-      {detached && (
+      {(detached || (viewModel.pagination?.hasAfter && (viewModel.pagination.heldByReader || viewModel.pagination.waitingMessages))) && (
         <JumpToLatest
           key={threadKey}
           messages={viewModel.messages}
+          start={detached || !tail ? readThroughRef.current : tail}
+          waiting={viewModel.pagination?.hasAfter ? viewModel.pagination.waitingMessages ?? 0 : 0}
           onJump={() => {
+            pressed.current = viewModel.pagination?.hasAfter === true;
+            stopReturning();
+            setPressedTimes((times) => times + 1);
             follow(true);
             scrollToBottom("smooth");
           }}
@@ -1357,15 +1909,14 @@ export function LensMessageView({
 
 /** Mounted only while detached. Count new message identities after the saved
  * tail, never a prepend, a tool event or a revision to an existing bubble. */
-function JumpToLatest({ messages, onJump }: {
+function JumpToLatest({ messages, start, waiting, onJump }: {
+  /** New messages that are not among `messages`. */
+  waiting: number;
+  start?: ReadThrough;
   messages: LensChatViewModel["messages"];
   onJump(): void;
 }) {
-  const [start] = useState(() => {
-    const tail = messages.at(-1);
-    return tail && { id: tail.id, timestamp: tail.timestamp };
-  });
-  const unread = useMemo(() => {
+  const unread = waiting + useMemo(() => {
     if (!start) return messages.length;
     const anchor = messages.findIndex(message => message.id === start.id);
     const ids = new Set<string>();

@@ -1,3 +1,4 @@
+import { isAbsolutePath } from "@/files/paths";
 import {
   useCallback,
   useEffect,
@@ -238,7 +239,7 @@ export function ReviewPages(props: ReviewPagesProps) {
           stageRef={stage}
           scrollRef={scroll}
           positionKey={
-            props.projectRoot && filePath && !filePath.startsWith("/")
+            props.projectRoot && filePath && !isAbsolutePath(filePath)
               ? `${props.projectRoot}::${filePath}`
               : filePath
           }

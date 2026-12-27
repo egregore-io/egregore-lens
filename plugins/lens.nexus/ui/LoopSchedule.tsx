@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Clock } from "lucide-react";
-import { FormField } from "@/ui/design/patterns/forms";
-import { Button, Input, Select } from "@/ui/design/primitives/controls";
+import { FormField } from "@lens/plugin";
+import { Button, Input, Select } from "@lens/plugin";
 import { DetailPage, ListRow, PageHeader, Panel } from "./components/kit";
 import { BackLink, dayStamp, machineTimeZone, zoneOption } from "./JobParts";
 

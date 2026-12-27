@@ -154,7 +154,143 @@ describe("ChatTranscriptSkeleton & ChatPanel reveal polish", () => {
     expect(copilot?.getAttribute("data-transcript-reveal")).toBeNull();
   });
 
-  it("paints warm cached chats immediately with zero skeleton and zero reveal animation", () => {
+  it.each([507, 710])("waits for a cached session refresh at %i ms within the original budget", (delay) => {
+    vi.useFakeTimers();
+    const panel = (pending: boolean) => (
+      <ChatPanel contract={makeContract("lane", makeMessages(pending ? 6 : 8))}
+        transcriptPaintKey="lane" transcriptRefreshPending={pending} />
+    );
+    const view = render(panel(true));
+    const messages = view.container.querySelector<HTMLElement>("[data-lens-copilot-messages]")!;
+    Object.defineProperties(messages, { clientHeight: { value: 400 }, scrollHeight: { value: 400 } });
+    act(() => vi.advanceTimersByTime(450));
+    expect(messages.textContent).toContain("Msg line 6");
+    expect(screen.getByTestId("chat-transcript-skeleton")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(delay - 450));
+    if (delay > 600) expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
+    view.rerender(panel(false));
+    expect(messages.textContent).toContain("Msg line 8");
+    if (delay < 600) {
+      act(() => vi.advanceTimersByTime(16));
+      expect(screen.getByTestId("chat-transcript-skeleton")).toBeTruthy();
+    }
+    act(() => vi.advanceTimersByTime(48));
+    expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
+  });
+
+  it("holds the opening through a slow refresh and restored scroll even after the skeleton expires", () => {
+    vi.useFakeTimers();
+    const panel = (pending: boolean) => (
+      <>
+        <div data-lens-opening="later" />
+        <ChatPanel contract={makeContract("lane", makeMessages(pending ? 6 : 8))}
+          transcriptPaintKey="lane" transcriptRefreshPending={pending} />
+      </>
+    );
+    const view = render(panel(true));
+    const chat = view.container.querySelector<HTMLElement>(".lens-chat-shell-root")!;
+    const messages = chat.querySelector<HTMLElement>("[data-lens-copilot-messages]")!;
+    Object.defineProperties(messages, { clientHeight: { value: 400 }, scrollHeight: { value: 800 } });
+    act(() => vi.advanceTimersByTime(600));
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.queryByTestId("chat-transcript-skeleton-exit")).toBeNull();
+    expect(chat.hasAttribute("data-lens-opening-pending")).toBe(true);
+    view.rerender(panel(false));
+    act(() => vi.advanceTimersByTime(80));
+    expect(chat.hasAttribute("data-lens-opening-pending")).toBe(true);
+    messages.setAttribute("data-transcript-restoring", "true");
+    messages.scrollTop = 400;
+    act(() => vi.advanceTimersByTime(80));
+    expect(chat.hasAttribute("data-lens-opening-pending")).toBe(true);
+    messages.removeAttribute("data-transcript-restoring");
+    act(() => vi.advanceTimersByTime(48));
+    expect(chat.hasAttribute("data-lens-opening-pending")).toBe(false);
+    expect(chat.dataset.lensOpeningChat).toBe("ready");
+  });
+
+  it("counts a resolved empty conversation but never its cold skeleton", () => {
+    vi.useFakeTimers();
+    const panel = (ready: boolean) => (
+      <>
+        <div data-lens-opening="later" />
+        <ChatPanel contract={makeContract("empty", [])} transcriptReady={ready}
+          transcriptFallback={ready ? undefined : <ChatTranscriptSkeleton />} />
+      </>
+    );
+    const view = render(panel(false));
+    expect(view.container.querySelector("[data-lens-opening-pending]")).toBeTruthy();
+    view.rerender(panel(true));
+    act(() => vi.advanceTimersByTime(200));
+    expect(view.container.querySelector("[data-lens-opening-pending]")).toBeNull();
+    expect(view.container.querySelector('[data-lens-opening-chat="ready"]')).toBeTruthy();
+  });
+
+  it("keeps a cached transcript mounted until measured and pinned, without covering live updates", () => {
+    vi.useFakeTimers();
+    const panel = (count: number, key = "lane") => (
+      <ChatPanel contract={makeContract("lane", makeMessages(count))} transcriptPaintKey={key}
+        composer={<textarea defaultValue="my draft" />} />
+    );
+    const view = render(panel(6));
+    const input = screen.getByRole("textbox");
+    input.focus();
+    const messages = view.container.querySelector<HTMLElement>("[data-lens-copilot-messages]")!;
+    expect(messages).toBeTruthy();
+    Object.defineProperties(messages, { clientHeight: { value: 400 }, scrollHeight: { value: 800 } });
+    messages.scrollTop = 100;
+    act(() => vi.advanceTimersByTime(80));
+    expect(screen.getByTestId("chat-transcript-skeleton")).toBeTruthy();
+    messages.scrollTop = 400;
+    messages.setAttribute("data-transcript-deferred", "true");
+    act(() => vi.advanceTimersByTime(80));
+    expect(screen.getByTestId("chat-transcript-skeleton")).toBeTruthy();
+    messages.removeAttribute("data-transcript-deferred");
+    act(() => vi.advanceTimersByTime(64));
+    expect(screen.getByTestId("chat-transcript-skeleton-exit")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(180));
+    view.rerender(panel(7));
+    expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
+    view.rerender(panel(8, "replacement"));
+    expect(screen.getByTestId("chat-transcript-skeleton")).toBeTruthy();
+    messages.setAttribute("data-transcript-restoring", "true");
+    act(() => vi.advanceTimersByTime(610));
+    expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
+    expect(document.activeElement).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe("my draft");
+  });
+
+  it("shows a chat that is ready right away at once, and fades only what was waited for", () => {
+    vi.useFakeTimers();
+    const panel = (chat: string) => <ChatPanel contract={makeContract(chat, makeMessages(6, chat))} transcriptPaintKey={chat} />;
+    const view = render(panel("first"));
+    const copilot = () => view.container.querySelector("[data-lens-copilot]")!;
+    const messages = () => view.container.querySelector<HTMLElement>("[data-lens-copilot-messages]")!;
+    Object.defineProperties(messages(), { clientHeight: { value: 400 }, scrollHeight: { value: 400 } });
+    expect(screen.getByTestId("chat-transcript-skeleton").dataset.late).toBe("true");
+    act(() => vi.advanceTimersByTime(48));
+    expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
+    expect(copilot().hasAttribute("data-transcript-reveal")).toBe(false);
+    // Another chat, which takes longer to stand still.
+    view.rerender(panel("second"));
+    messages().setAttribute("data-transcript-restoring", "true");
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.getByTestId("chat-transcript-skeleton")).toBeTruthy();
+    messages().removeAttribute("data-transcript-restoring");
+    act(() => vi.advanceTimersByTime(48));
+    expect(copilot().getAttribute("data-transcript-reveal")).toBe("true");
+  });
+
+  it("keeps the already drawn Gather message visible only on handoff", () => {
+    const panel = (key: string) => <ChatPanel contract={makeContract("first", makeMessages(2))}
+      transcriptAlreadyVisible transcriptPaintKey={key} />;
+    const view = render(panel("first"));
+    expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
+    expect(view.container.querySelector("[data-lens-copilot-messages]")).toBeTruthy();
+    view.rerender(panel("replacement"));
+    expect(screen.getByTestId("chat-transcript-skeleton")).toBeTruthy();
+  });
+
+  it("leaves warm panels without the Nexus paint key unchanged", () => {
     const warmContract = makeContract("chat-warm", makeMessages(4, "Warm"));
     const view = render(<ChatPanel contract={warmContract} transcriptReady={true} />);
 
@@ -197,5 +333,27 @@ describe("ChatTranscriptSkeleton & ChatPanel reveal polish", () => {
 
     const afterShrinkCount = view.container.querySelectorAll(".lens-copilot__turn").length;
     expect(afterShrinkCount).toBeGreaterThanOrEqual(initialCount);
+  });
+
+  it("reveals and marks opening ready when subpixel DPI rounding leaves up to 4px at bottom", () => {
+    vi.useFakeTimers();
+    const view = render(
+      <>
+        <div data-lens-opening="later" />
+        <ChatPanel contract={makeContract("dpi-lane", makeMessages(6))} transcriptPaintKey="dpi-lane" />
+      </>,
+    );
+    const chat = view.container.querySelector<HTMLElement>(".lens-chat-shell-root")!;
+    const messages = chat.querySelector<HTMLElement>("[data-lens-copilot-messages]")!;
+    Object.defineProperties(messages, { clientHeight: { value: 400 }, scrollHeight: { value: 800 } });
+    // Windows 125%/150%/175% DPI frequently settles 1.25–1.5px short of scrollHeight - clientHeight.
+    messages.scrollTop = 398.5;
+
+    act(() => vi.advanceTimersByTime(48));
+    expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
+    // Next commit starts useTranscriptOpening once phase === "shown".
+    act(() => vi.advanceTimersByTime(48));
+    expect(chat.hasAttribute("data-lens-opening-pending")).toBe(false);
+    expect(chat.dataset.lensOpeningChat).toBe("ready");
   });
 });

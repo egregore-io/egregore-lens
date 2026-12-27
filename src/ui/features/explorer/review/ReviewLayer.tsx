@@ -12,13 +12,17 @@ import { ReviewAvatar, ReviewButton } from "./ReviewControls";
 import {
   ReviewFileDraftContext,
   ReviewNoteDraftContext,
+  type ReviewNoteDraft,
+  type ReviewNoteLeft,
   type ReviewTextDraft,
 } from "./reviewDraftContext";
 import { ReviewNoteCard } from "./ReviewNoteCard";
 import { withMentionOwner } from "@/ui/features/comments/CommentMentions";
+import { sayUnseen } from "@/ui/features/comments/unseenResult";
 import { Identicon } from "@/ui/design/primitives";
 import { reviewSentToAll } from "./reviewMentions";
 import { ReviewSendIsland, useReviewSendIsland } from "./ReviewSendIsland";
+import { reviewSendReportLines } from "./sendReviewNote";
 import {
   isNoteVisibleInRail,
   ReviewNotesRail,
@@ -29,11 +33,30 @@ import type {
   ReviewAnchor,
   ReviewCanvasRenderProps,
   ReviewLayerProps,
+  ReviewNote,
+  ReviewSendRoute,
   ReviewTextEdit,
 } from "./reviewTypes";
 import "./ReviewLayer.css";
 
 let nextDraftToken = 1;
+
+/** What was being written, for a layer that is shown anew: the one new note has its words again, whatever number it had. */
+function openedAgain(saved: ReviewNoteDraft | null, serial = 1) {
+  const composerTexts: Record<string, string> = {};
+  for (const [key, text] of Object.entries(saved?.composerTexts ?? {})) {
+    composerTexts[key.startsWith("draft-") ? "draft-" + serial : key] = text;
+  }
+  return { draft: saved?.draft ? { ...saved.draft, serial } : null, composerTexts, left: leftAgain(saved) };
+}
+
+/** A begun note that was left, with the number of its draft, so that a save on its way can find it. */
+type Left = ReviewNoteLeft & { readonly serial: number };
+/** Numbers below zero: no draft of this layer has one. */
+const leftAgain = (saved: ReviewNoteDraft | null): readonly Left[] =>
+  (saved?.left ?? []).map(({ anchor, words }, index) => ({ anchor, words, serial: -1 - index }));
+const leftToKeep = (left: readonly Left[]) =>
+  left.length ? { left: left.map(({ anchor, words }) => ({ anchor, words })) } : {};
 
 export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: boolean }) {
   const { fileName, notes, versions, version, onVersionChange } = props;
@@ -67,7 +90,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const panelOwnsCardRef = useRef(panelOwnsCard);
   panelOwnsCardRef.current = panelOwnsCard;
   const [pages, setPages] = useState(1);
-  const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>("All");
+  const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>("Open");
   const [authorFilter, setAuthorFilter] = useState<string | null>(null);
   const [id, setId] = useState<string | null>(null);
   const activeIdRef = useRef<string | null>(null);
@@ -78,24 +101,21 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const minimizedRef = useRef(minimized);
   minimizedRef.current = minimized;
   const noteDraftStore = useContext(ReviewNoteDraftContext);
+  const [begun] = useState(() => openedAgain(noteDraftStore?.get() ?? null));
   const [draft, setDraft] = useState<{
     anchor: ReviewAnchor;
     version: number;
     serial: number;
-  } | null>(() => {
-    const saved = noteDraftStore?.get()?.draft;
-    return saved ? { ...saved, serial: 1 } : null;
-  });
-  const [composerTexts, setComposerTexts] = useState<Record<string, string>>(
-    () => noteDraftStore?.get()?.composerTexts ?? {},
-  );
+  } | null>(begun.draft);
+  const [composerTexts, setComposerTexts] = useState<Record<string, string>>(begun.composerTexts);
+  const [left, setLeft] = useState<readonly Left[]>(begun.left);
   useEffect(() => {
     if (!noteDraftStore) return;
     const hasText = Object.keys(composerTexts).length > 0;
-    noteDraftStore.set(draft || hasText
-      ? { draft: draft ? { anchor: draft.anchor, version: draft.version } : null, composerTexts }
+    noteDraftStore.set(draft || hasText || left.length
+      ? { draft: draft ? { anchor: draft.anchor, version: draft.version } : null, composerTexts, ...leftToKeep(left) }
       : null);
-  }, [noteDraftStore, draft, composerTexts]);
+  }, [noteDraftStore, draft, composerTexts, left]);
   const setComposerText = useCallback((cardKey: string, next: string) => {
     setComposerTexts((prev) => {
       if (!next) {
@@ -108,9 +128,47 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       return { ...prev, [cardKey]: next };
     });
   }, []);
+  /** A reply stays with its note. Only a note that is not saved yet has no place of its own to stay in. */
+  const dropDraftText = useCallback(() => setComposerTexts((prev) =>
+    Object.fromEntries(Object.entries(prev).filter(([key]) => !key.startsWith("draft-")))), []);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const activeDraftSerialRef = useRef<number | null>(null);
   activeDraftSerialRef.current = draft?.serial ?? null;
+  const written = useRef({ draft, composerTexts });
+  written.current = { draft, composerTexts };
+  /** A new note that is left with words in it is not saved. It waits above the page, for as long as it takes. */
+  const leaveDraft = useCallback(() => {
+    const { draft, composerTexts } = written.current;
+    dropDraftText();
+    const words = draft ? composerTexts["draft-" + draft.serial] : undefined;
+    if (!draft || !words?.trim()) return;
+    const { anchor, serial } = draft;
+    setLeft((prev) => [...prev.filter((one) => one.serial !== serial), { anchor, words, serial }]);
+  }, [dropDraftText]);
+  const goOnWriting = (one: Left) => {
+    leaveDraft();
+    setLeft((prev) => prev.filter(({ serial }) => serial !== one.serial));
+    const next = ++serial.current;
+    setReplyVersion(null);
+    setId(null);
+    setError("");
+    setComposerText("draft-" + next, one.words);
+    setDraft({ anchor: one.anchor, version: versionRef.current, serial: next });
+    setMinimized(false);
+  };
   const serial = useRef(draft?.serial ?? 0);
+  useEffect(() => noteDraftStore?.onRestored?.((restored) => {
+    const next = openedAgain(restored, serial.current + 1);
+    if (next.draft) serial.current = next.draft.serial;
+    setComposerTexts(next.composerTexts);
+    setDraft(next.draft);
+    setLeft(next.left);
+    if (next.draft) setId(null);
+  }), [noteDraftStore]);
   const [jumpTo, setJumpTo] = useState<ReviewCanvasRenderProps["jumpTo"]>(null);
   const [textDraft, setTextDraft] = useState<ReviewTextDraft>(() => {
     const saved = draftStore?.get();
@@ -171,10 +229,10 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const prevControlledTool = useRef(tool);
   useEffect(() => {
     if (prevControlledTool.current !== tool && tool === "edit") {
+      leaveDraft();
       setReplyVersion(null);
       setDraft(null);
       setId(null);
-      setComposerTexts({});
       setMinimized(false);
       setHandoffMinimizedPinFocus(false);
       setError("");
@@ -185,10 +243,10 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   useEffect(() => {
     if (prevShownVersion.current !== version) {
       setMissing(undefined);
+      leaveDraft();
       setReplyVersion(null);
       setDraft(null);
       setId(null);
-      setComposerTexts({});
       setMinimized(false);
       setHandoffMinimizedPinFocus(false);
       setError("");
@@ -283,20 +341,31 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     .map((route) => ({ ...route, noteIds: route.noteIds.filter((noteId) => sendableIds.has(noteId)) }))
     .filter((route) => route.noteIds.length > 0);
 
+  const waiting = sendable.reduce((count, note) => count + (note.unsent?.length ?? 1), 0);
+
   function sendWaiting() {
     if (inFlight.current || blockSend || !sendable.length) return;
-    const ids = sendable.map((note) => note.id);
-    const ticket = island.begin(ids, islandRoutes);
-    void perform(async () => {
-      let report;
-      try {
-        report = await props.onSend(ids);
-      } catch (reason) {
-        island.fail(ticket);
-        throw reason;
-      }
-      island.done(ticket, ids, report ?? null);
-    });
+    void perform(() => sendNotes(sendable.map((note) => note.id), waiting, islandRoutes));
+  }
+
+  async function sendNotes(ids: string[], count: number, routes: ReviewSendRoute[]) {
+    const ticket = island.begin(count, routes);
+    let report;
+    try {
+      report = await props.onSend(ids);
+    } catch (reason) {
+      island.fail(ticket);
+      throw reason;
+    }
+    island.done(ticket, count, report ?? null);
+    return report;
+  }
+
+  /** Sends the comments of one note that wait, and then resolves it when all of them were taken. */
+  async function sendAndResolve(note: ReviewNote) {
+    const report = await sendNotes([note.id], note.unsent?.length ?? 1, []);
+    if (report?.untaken?.length) throw new Error(reviewSendReportLines(report).problems.join(" "));
+    await props.onResolve(note.id, true);
   }
 
   async function perform(action: () => Promise<unknown>): Promise<boolean> {
@@ -308,7 +377,9 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       const result = await action();
       return result !== false;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      const message = reason instanceof Error ? reason.message : String(reason);
+      setError(message);
+      if (!mounted.current) sayUnseen(`Not done in the notes on ${props.fileName}. ${message}`);
       return false;
     } finally {
       inFlight.current = false;
@@ -317,10 +388,10 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   }
 
   function close(restoreFocus = false) {
+    leaveDraft();
     setReplyVersion(null);
     setDraft(null);
     setId(null);
-    setComposerTexts({});
     setMinimized(false);
     setHandoffMinimizedPinFocus(false);
     setError("");
@@ -340,7 +411,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     if (dock && !showNotes) props.onNotesOpenChange?.(true);
     if (noteId !== id) {
       setReplyVersion(null);
-      setComposerTexts({});
+      leaveDraft();
     }
     setDraft(null);
     setError("");
@@ -426,6 +497,17 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     });
   }
 
+  /** The words are saved. When the person has left meanwhile, what is kept for coming back forgets them too. */
+  function settle(cardKey: string) {
+    setComposerText(cardKey, "");
+    const kept = mounted.current ? null : noteDraftStore?.get();
+    if (!kept) return;
+    const { [cardKey]: _saved, ...composerTexts } = kept.composerTexts;
+    const draft = cardKey.startsWith("draft-") ? null : kept.draft;
+    noteDraftStore!.set(draft || kept.left?.length || Object.keys(composerTexts).length
+      ? { draft, composerTexts, ...(kept.left?.length ? { left: kept.left } : {}) } : null);
+  }
+
   const activeCardKey = draft ? "draft-" + draft.serial : active ? active.id : null;
   const card =
     active || draft ? (
@@ -475,7 +557,12 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
         }}
         onClose={() => close(!panelOwnsCard)}
         onDelete={() => {
-          if (!active) close(!panelOwnsCard);
+          if (!active) {
+            // Thrown away on purpose: nothing of it waits.
+            dropDraftText();
+            written.current = { ...written.current, draft: null };
+            close(!panelOwnsCard);
+          }
           else
             void perform(async () => {
               await props.onDelete(active.id);
@@ -486,17 +573,26 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
           if (active)
             void perform(() => props.onResolve(active.id, !active.resolved));
         }}
+        sendBlocked={blockSend}
+        onSendAndResolve={() => {
+          if (active) void perform(() => sendAndResolve(active));
+        }}
         onKeep={() => {
           if (active) void perform(() => props.onKeep(active.id));
         }}
-        onSubmit={(body) =>
+        onSendAgain={props.onSendAgain && (() => {
+          if (active) void perform(async () => props.onSendAgain?.(active.id));
+        })}
+        draftPlace={props.draftPlace ?? fileName}
+        onSubmit={(body, _options, files) =>
           perform(async () => {
             // slice 1: Save stores the note and never sends it; the Send island sends.
             if (draft) {
               const submittingSerial = draft.serial;
               const submittingKey = "draft-" + submittingSerial;
-              const createdId = await props.onCreateNote(draft.anchor, body);
-              setComposerText(submittingKey, "");
+              const createdId = await props.onCreateNote(draft.anchor, body, files);
+              settle(submittingKey);
+              setLeft((prev) => prev.filter((one) => one.serial !== submittingSerial));
               if (activeDraftSerialRef.current !== submittingSerial) {
                 return false;
               }
@@ -523,8 +619,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
             }
             if (active) {
               const submittingNoteId = active.id;
-              await props.onReply(submittingNoteId, body);
-              setComposerText(submittingNoteId, "");
+              await props.onReply(submittingNoteId, body, files);
+              settle(submittingNoteId);
               if (activeIdRef.current !== submittingNoteId) return false;
               setReplyVersion(null);
               return true;
@@ -567,7 +663,11 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       onKeyDown={shortcut}
     >
       <section className="review-viewer" aria-label={"Review " + fileName}>
-        {!props.hideToolbar && (
+        {props.renderTools ? props.renderTools({
+          kind: props.kind, tool: props.toolInactive ? null : tool, choose: chooseTool,
+          zoom, zoomTo: updateZoom, versions, version, show: changeVersion,
+          busy: Boolean(props.sendVisibleSnapshot && busy),
+        }) : !props.hideToolbar && (
           <header className="review-toolbar" aria-label="Review tools">
             <span className="review-filename" title={fileName}>
               {fileName}
@@ -742,7 +842,11 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
                 disabled={busy}
                 onClick={() =>
                   void perform(async () => {
-                    for (const n of ready) await props.onResolve(n.id, true);
+                    const unsent = ready.filter((n) => n.unsent?.length);
+                    for (const n of ready) if (!unsent.includes(n)) await props.onResolve(n.id, true);
+                    if (unsent.length) {
+                      throw new Error(`${unsent.length === 1 ? `Note ${unsent[0]!.number} stays` : `Notes ${unsent.map((n) => n.number).join(", ")} stay`} open: a comment there was not sent.`);
+                    }
                   })
                 }
               >
@@ -751,6 +855,17 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
               </button>
             </div>
           )
+        )}
+        {left.length > 0 && (
+          <ul className="review-left" aria-label="Notes not saved yet">
+            {left.map((one) => (
+              <li key={one.serial}>
+                <span>Not saved yet: <q>{one.words.trim()}</q></span>
+                <button type="button" className="review-action" onClick={() => goOnWriting(one)}>Go on writing</button>
+                <button type="button" className="review-action" onClick={() => setLeft((prev) => prev.filter(({ serial }) => serial !== one.serial))}>Discard</button>
+              </li>
+            ))}
+          </ul>
         )}
         <div className="review-stage">
           {props.renderCanvas({
@@ -765,11 +880,14 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
             onAnchor: (anchor) => {
               setReplyVersion(null);
               setId(null);
-              setComposerTexts({});
               setMinimized(false);
               setHandoffMinimizedPinFocus(false);
-              setDraft({ anchor, version, serial: ++serial.current });
-              setStatusFilter("All");
+              const next = ++serial.current;
+              // The person picked another place for what is being written: the words go along.
+              const words = draft ? composerTexts["draft-" + draft.serial] : undefined;
+              dropDraftText();
+              if (words) setComposerText("draft-" + next, words);
+              setDraft({ anchor, version, serial: next });
               setAuthorFilter(null);
               setError("");
             },
@@ -812,8 +930,9 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
           })}
         </div>
         <ReviewSendIsland
-          waiting={sendable.length}
+          waiting={waiting}
           routes={islandRoutes}
+          peerWarning={props.peerWarning}
           numberOf={(noteId) => notes.find((n) => n.id === noteId)?.number ?? 0}
           disabledReason={blockSend}
           busy={busy}

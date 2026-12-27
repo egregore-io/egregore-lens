@@ -8,11 +8,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from lens.plugin import PluginCommandError
+from .job_facts import attach_messages
 from .loop_platform import PlatformLoops
+from .nexus_loops_systemd import adopted_program_listens
 from .nexus_sdk_jobs import is_durable_agent_id
 from .pending_installs import ensure_pending_installs_job
 
 logger = logging.getLogger(__name__)
+NOTIFICATIONS_TIMEOUT_S = 5.0
 
 
 Scheduler = Literal["systemd", "in-process"]
@@ -56,6 +59,12 @@ class RunState(LoopModel):
     next_run: str | None
     result: str | None
     attention: str | None
+    # Whether its program runs right now, and since when that is so.
+    running: bool | None = None
+    since: str | None = None
+    # An always-on program that watches something and tells what it finds; the
+    # others simply run. None for a job with a schedule, or when it is not known.
+    listens: bool | None = None
 
 
 class ManagedLoop(LoopDraft, RunState):
@@ -67,6 +76,12 @@ class ManagedLoop(LoopDraft, RunState):
     can_manage: bool = True
 
 
+class JobMessage(LoopModel):
+    at: str
+    text: str
+    arrived: bool | None = None
+
+
 class DiscoveredLoop(RunState):
     origin: Literal["systemd", "cron"]
     name: str
@@ -75,6 +90,15 @@ class DiscoveredLoop(RunState):
     schedule: str | None
     owner_kind: OwnerKind | None = None
     owner_id: str | None = None
+    description: str | None = None
+    source_label: str | None = None
+    condition: str | None = None
+    script: str | None = None
+    # Whom it tells: its target, nobody, or somebody the program does not name.
+    tells: Literal["target", "nobody", "unknown"] | None = None
+    pushed_24h: int | None = None
+    pushed_at: list[str] | None = None
+    messages: list[JobMessage] | None = None
 
 
 class LoopList(LoopModel):
@@ -155,6 +179,7 @@ class LoopCommands:
         on_changed=None,
         known_agent_ids=None,
         *,
+        recent_notifications=None,
         seed_builtin_jobs: bool = False,
     ):
         self.local_gateway = local_gateway
@@ -162,6 +187,8 @@ class LoopCommands:
         # B1: loop changes go to lens.nexus/agents through the bus.
         self._on_changed = on_changed
         self._known_agent_ids = known_agent_ids
+        self._recent_notifications = recent_notifications
+        self._message_sources: frozenset[str] = frozenset()
         self._seed_lock = threading.Lock()
         self._builtin_seeded = False
         self._seed_builtin_jobs = bool(
@@ -196,7 +223,34 @@ class LoopCommands:
                 targets = body.targets
         actor = _actor_dict(body.actor)
         kwargs = {"actor": actor} if actor is not None else {}
-        return LoopList.model_validate(await _call(self.service.snapshot, body.project, targets, **kwargs))
+        data, notifications = await asyncio.gather(
+            _call(self.service.snapshot, body.project, targets, **kwargs),
+            self._read_notifications(),
+        )
+        await asyncio.to_thread(self._read_adopted_programs, data["loops"])
+        self._message_sources = attach_messages(data["candidates"], notifications)
+        return LoopList.model_validate(data)
+
+    @staticmethod
+    def _read_adopted_programs(rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            if row.get("adopted_from") and row.get("schedule") is None:
+                row["listens"] = adopted_program_listens(row["command"], row.get("working_dir"), row.get("target"))
+
+    def message_seen(self, event: dict[str, Any]) -> None:
+        """A job has just said something: whoever shows the jobs reads them again."""
+        if event.get("kind") == "message" and event.get("from") in self._message_sources:
+            self._emit_changed(None)
+
+    async def _read_notifications(self) -> list[dict[str, Any]] | None:
+        """The jobs themselves stay readable when Nexus cannot say what they sent."""
+        if self._recent_notifications is None:
+            return None
+        try:
+            return await asyncio.wait_for(self._recent_notifications(), NOTIFICATIONS_TIMEOUT_S)
+        except Exception as exc:
+            logger.warning("Could not read what the jobs sent: %s", type(exc).__name__)
+            return None
 
     def _emit_changed(self, app_handle: Any, loop_id: str | None = None) -> None:
         if self._on_changed is not None:

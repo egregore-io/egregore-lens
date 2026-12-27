@@ -198,14 +198,14 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const remoteMember: NexusMember = {
       agentId: "a_visitor",
       identity: "nexus-identity-visitor",
-      name: "Visitor@agent-box",
+      name: "Visitor@other-computer",
       sessionId: "s_visitor",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       remoteName: "Visitor",
     };
     const remoteFleetRuntime: NexusRuntime = {
@@ -219,7 +219,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       startedAt: now - 120_000,
       lastHeartbeat: now - 30_000,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
     };
     const { ui, invoke } = await makeRemoteUi({
       member: remoteMember,
@@ -230,8 +230,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Visitor@agent-box"
-        authority={{ agentId: "a_visitor", sessionId: "s_visitor", node: "agent-box" }}
+        name="Visitor@other-computer"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor", node: "other-computer" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -258,15 +258,15 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const remoteMember: NexusMember = {
       agentId: "a_codex",
       identity: "nexus-identity-codex",
-      name: "BuildboxCodex@buildbox-1",
+      name: "RemoteAgent@builder-1",
       sessionId: "s_codex",
       agent: "codex",
       role: "reviewer",
       presence: "online",
       currentWork: null,
       remote: true,
-      node: "buildbox-1",
-      remoteName: "BuildboxCodex",
+      node: "builder-1",
+      remoteName: "RemoteAgent",
     };
     const remoteFleetRuntime: NexusRuntime = {
       agentId: "a_codex",
@@ -279,7 +279,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       startedAt: now - 300_000,
       lastHeartbeat: now - 15_000,
       remote: true,
-      node: "buildbox-1",
+      node: "builder-1",
       modelReport: {
         backend: "codex",
         reportRevision: 3,
@@ -346,7 +346,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="BuildboxCodex@buildbox-1"
+        name="RemoteAgent@builder-1"
         gatewayUrl="http://nexus"
       />,
     );
@@ -357,18 +357,18 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(within(screen.getByTestId("nexus-agent-brief-context")).getByText("20%")).toBeTruthy();
       expect(screen.getByText("40k of 200k tokens")).toBeTruthy();
       expect(sessionModelSpy).toHaveBeenCalledWith(
-        "BuildboxCodex@buildbox-1",
+        "RemoteAgent@builder-1",
         expect.objectContaining({
           agentId: "a_codex",
           sessionId: "s_codex",
-          node: "buildbox-1",
+          node: "builder-1",
         }),
       );
       tab("Session");
       expect(screen.getByRole("button", { name: "Codex harness · status" })).toBeTruthy();
       expect(screen.queryByText(/other harness/i)).toBeNull();
       expect(kvValue("Model", "nexus-agent-brief-configuration")).toMatch(/gpt-6\.2-sol/);
-      expect(kvValue("Interface", "nexus-agent-brief-runtime")).toBe("Headed · buildbox-1");
+      expect(kvValue("Interface", "nexus-agent-brief-runtime")).toBe("Headed · builder-1");
     } finally {
       rendered.unmount();
       ui.dispose();
@@ -380,14 +380,14 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const remoteMember: NexusMember = {
       agentId: "a_visitor",
       identity: "nexus-identity-visitor",
-      name: "Visitor@agent-box",
+      name: "Visitor@other-computer",
       sessionId: "s_visitor",
       agent: "claude",
       role: "builder",
       presence: "online",
       currentWork: null,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       remoteName: "Visitor",
     };
     const stoppedFleetRuntime: NexusRuntime = {
@@ -400,7 +400,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       startedAt: now - 120_000,
       lastHeartbeat: now - 10_000,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
     };
     const { ui } = await makeRemoteUi({
       member: remoteMember,
@@ -410,8 +410,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Visitor@agent-box"
-        authority={{ agentId: "a_visitor", sessionId: "s_visitor", node: "agent-box" }}
+        name="Visitor@other-computer"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor", node: "other-computer" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -430,14 +430,14 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const now = Date.now();
     const remoteMember: NexusMember = {
       agentId: "a_visitor",
-      name: "Visitor@agent-box",
+      name: "Visitor@other-computer",
       sessionId: "s_visitor",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       remoteName: "Visitor",
     };
     const remoteFleetRuntime: NexusRuntime = {
@@ -449,7 +449,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       startedAt: now - 60_000,
       lastHeartbeat: now - 15_000,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
     };
     const { ui, invoke } = await makeRemoteUi({
       member: remoteMember,
@@ -465,11 +465,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
         ctx={ui.ctx}
         sourceEpoch={1}
       >
-        <button type="button">Visitor@agent-box</button>
+        <button type="button">Visitor@other-computer</button>
       </AgentDetailsPeek>,
     );
     try {
-      fireEvent.focus(screen.getByRole("button", { name: "Visitor@agent-box" }));
+      fireEvent.focus(screen.getByRole("button", { name: "Visitor@other-computer" }));
       await act(async () => {});
       expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
       const peek = screen.getByTestId("nexus-agent-details-peek");
@@ -487,14 +487,14 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const remoteOldMember: NexusMember = {
       agentId: "a_visitor",
       identity: "nexus-identity-visitor",
-      name: "Visitor@agent-box",
+      name: "Visitor@other-computer",
       sessionId: "s_visitor_old",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       remoteName: "Visitor",
     };
     const liveSuccessorRuntime: NexusRuntime = {
@@ -508,7 +508,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       startedAt: now - 120_000,
       lastHeartbeat: now - 30_000,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
     };
     const { ui, invoke } = await makeRemoteUi({
       member: remoteOldMember,
@@ -519,8 +519,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Visitor@agent-box"
-        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "agent-box" }}
+        name="Visitor@other-computer"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "other-computer" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -554,8 +554,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const absentRendered = render(
       <AgentBrief
         ui={absentUi.ui}
-        name="Visitor@agent-box"
-        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "agent-box" }}
+        name="Visitor@other-computer"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "other-computer" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -579,11 +579,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
         ctx={ui.ctx}
         sourceEpoch={1}
       >
-        <button type="button">Visitor@agent-box</button>
+        <button type="button">Visitor@other-computer</button>
       </AgentDetailsPeek>,
     );
     try {
-      fireEvent.focus(screen.getByRole("button", { name: "Visitor@agent-box" }));
+      fireEvent.focus(screen.getByRole("button", { name: "Visitor@other-computer" }));
       await act(async () => {});
       const peek = screen.getByTestId("nexus-agent-details-peek");
       expect(peek.textContent).toContain("Offline");
@@ -600,14 +600,14 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const remoteOldMember: NexusMember = {
       agentId: "a_visitor",
       identity: "nexus-identity-visitor",
-      name: "Visitor@agent-box",
+      name: "Visitor@other-computer",
       sessionId: "s_visitor_old",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       remoteName: "Visitor",
     };
     const operatorStoppedSuccessorRuntime: NexusRuntime = {
@@ -623,7 +623,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       lastHeartbeat: now - 10_000,
       supervisionReport: { reason: "operator_stop", state: "stopped" },
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
     };
     const { ui } = await makeRemoteUi({
       member: remoteOldMember,
@@ -633,8 +633,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Visitor@agent-box"
-        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "agent-box" }}
+        name="Visitor@other-computer"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "other-computer" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -663,8 +663,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     const absentRendered = render(
       <AgentBrief
         ui={absentUi.ui}
-        name="Visitor@agent-box"
-        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "agent-box" }}
+        name="Visitor@other-computer"
+        authority={{ agentId: "a_visitor", sessionId: "s_visitor_old", node: "other-computer" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -688,11 +688,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
         ctx={ui.ctx}
         sourceEpoch={1}
       >
-        <button type="button">Visitor@agent-box</button>
+        <button type="button">Visitor@other-computer</button>
       </AgentDetailsPeek>,
     );
     try {
-      fireEvent.focus(screen.getByRole("button", { name: "Visitor@agent-box" }));
+      fireEvent.focus(screen.getByRole("button", { name: "Visitor@other-computer" }));
       await act(async () => {});
       const peek = screen.getByTestId("nexus-agent-details-peek");
       expect(peek.textContent).not.toContain("Last seen");

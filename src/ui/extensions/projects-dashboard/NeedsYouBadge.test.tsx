@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import { LENS_NEEDS_YOU_NOTIFY_EVENT, LENS_NEEDS_YOU_REFRESH_EVENT } from "@/lib/protocol";
+import { LENS_NEEDS_YOU_REFRESH_EVENT } from "@/lib/protocol";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import type { NeedsYouItem, NeedsYouListResult } from "@/runtime/types/projects";
 import type { WaitingAgentRequest } from "@/ports/attention";
@@ -39,7 +39,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
   };
 });
 
-import { NEEDS_YOU_CUE_MS, NEEDS_YOU_DONE_HOLD_MS, NeedsYouBadge } from "./NeedsYouBadge";
+import { NEEDS_YOU_DONE_HOLD_MS, NeedsYouBadge } from "./NeedsYouBadge";
 
 const T0 = Date.UTC(2026, 11, 16, 8, 0, 0);
 
@@ -134,6 +134,14 @@ const command = item("ny_cmd", "action", {
   action: { action_kind: "command", command: "npx playwright install chromium", cwd: "~/Projects/egregore-nexus", sign_in_url: null, link: "" },
 });
 
+const systemSignIn = item("ny_login", "action", {
+  agent_name: "nexus",
+  agent_id: "",
+  reason: "agy (acc_work) needs sign-in",
+  metadata: { requesterKind: "system", harness: "agy", accountLabel: "Personal Google", accountRef: "acc_work" },
+  action: { action_kind: "sign_in", sign_in_url: null, command: "agy login", cwd: null, link: "" },
+});
+
 function result(items: NeedsYouItem[]): NeedsYouListResult {
   const count = (type: NeedsYouItem["type"]) => items.filter((entry) => entry.type === type).length;
   return {
@@ -207,32 +215,58 @@ beforeEach(() => {
   delivery.rosterTargets = [];
   delivery.send = vi.fn(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "msg_1" }));
   localStorage.clear();
+  document.documentElement.dataset.lensMobile = "true";
+  document.documentElement.dataset.lensPhone = "true";
+  vi.stubGlobal("matchMedia", vi.fn(() => ({
+    matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  })));
 });
 
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.lensMobile;
+  delete document.documentElement.dataset.lensPhone;
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 describe("NeedsYouBadge", () => {
+  it("keeps HTTP sign-in in the browser", async () => {
+    const external = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      open = [{ ...systemSignIn, action: { ...systemSignIn.action!, sign_in_url: "http://example.test/login" } }];
+      render(wrap(<NeedsYouBadge requests={[]} />));
+      fireEvent.click(await screen.findByRole("button", { name: /^Needs you/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Open sign-in" }));
+      await waitFor(() => expect(external).toHaveBeenCalledWith("http://example.test/login", "_blank", "noopener,noreferrer"));
+    } finally {
+      external.mockRestore();
+    }
+  });
+
+  it("uses the system icon in a question card", async () => {
+    open = [{ ...asking, metadata: { requesterKind: "system" } }];
+    render(wrap(<NeedsYouBadge requests={[]} />));
+    fireEvent.click(await screen.findByRole("button", { name: /^Needs you/ }));
+    const frame = screen.getByTestId("interactive-element-frame");
+    expect(within(frame).getByRole("button", { name: "1 question from System" })).toBeTruthy();
+    expect(frame.querySelector(".lens-ask-avatar.lucide-shield")).toBeTruthy();
+  });
+
   it("is hidden at zero items: no pill, no false count", async () => {
     render(wrap(<NeedsYouBadge requests={[]} />));
     await waitFor(() => expect(listNeedsYou).toHaveBeenCalledOnce());
     expect(screen.queryByRole("button", { name: /^Needs you/ })).toBeNull();
   });
 
-  it("counts backend items and live agent prompts together, and names a single item", async () => {
+  it("counts backend items and live agent prompts together", async () => {
     open = [command];
     const { rerender } = render(wrap(<NeedsYouBadge requests={[]} />));
-    expect(await screen.findByRole("button", { name: "Needs you: peer · Needs a command run" })).toBeTruthy();
+    await waitFor(() => expect(pill().getAttribute("aria-label")).toContain("Needs you: 1 · peer · Needs a command run"));
     open = [decision, conversation, command];
     act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: {} })));
     rerender(wrap(<NeedsYouBadge requests={[permission("perm", T0)]} />));
-    // A live prompt arriving shows on the pill first (it was the toast), then the count.
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: Bot · git push origin main"));
-    act(() => void vi.advanceTimersByTime(NEEDS_YOU_CUE_MS + 10));
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: 4 items"));
-    expect(within(pill()).getByText("4")).toBeTruthy();
+    await waitFor(() => expect(pill().getAttribute("aria-label")).toMatch(/^Needs you: 4 ·/));
   });
 
   it("re-reads the list on every refresh event", async () => {
@@ -242,25 +276,10 @@ describe("NeedsYouBadge", () => {
     open = [decision, command];
     act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: { id: "ny_dec" } })));
     await waitFor(() => expect(listNeedsYou).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: 2 items"));
+    await waitFor(() => expect(pill().getAttribute("aria-label")).toMatch(/^Needs you: 2 ·/));
     open = [];
     act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: { resync: true } })));
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Needs you/ })).toBeNull());
-  });
-
-  it("shows a new item on the pill only for notify, never for a plain refresh", async () => {
-    open = [command, conversation];
-    render(wrap(<NeedsYouBadge requests={[]} />));
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: 2 items"));
-    open = [decision, command, conversation];
-    act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: { id: "ny_dec" } })));
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: 3 items"));
-    act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_NOTIFY_EVENT, {
-      detail: { id: "ny_dec", type: "decision", reason: "Sync default for new projects?" },
-    })));
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: Sync default for new projects?"));
-    act(() => void vi.advanceTimersByTime(NEEDS_YOU_CUE_MS + 10));
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: 3 items"));
   });
 
   it("opens on the oldest, answers a decision in its own card, and moves on once it clears", async () => {
@@ -268,7 +287,7 @@ describe("NeedsYouBadge", () => {
     render(wrap(<NeedsYouBadge requests={[]} />));
     fireEvent.click(await screen.findByRole("button", { name: /^Needs you/ }));
     const panel = screen.getByRole("dialog", { name: "Needs you" });
-    expect(within(panel).getByText("oldest first")).toBeTruthy();
+    expect(panel.textContent).toContain("oldest first");
     expect(await within(panel).findByRole("article", { name: "Decision D-14" })).toBeTruthy();
     expect(decisionCard.props.at(-1)).toMatchObject({ decisionRef: "D-14", projectId: "lens", allPages: true });
     expect(within(panel).getByText("1/2")).toBeTruthy();
@@ -332,12 +351,11 @@ describe("NeedsYouBadge", () => {
     const request = permission("perm", T0 - 60_000);
     open = [command];
     render(wrap(<NeedsYouBadge requests={[request]} />));
-    await waitFor(() => expect(pill().getAttribute("aria-label")).toBe("Needs you: 2 items"));
+    await waitFor(() => expect(pill().getAttribute("aria-label")).toMatch(/^Needs you: 2 ·/));
     fireEvent.click(pill());
     const panel = screen.getByRole("dialog", { name: "Needs you" });
-    // Oldest first: the command (12m) before the prompt (1m).
-    expect(within(panel).getByText("1/2")).toBeTruthy();
-    fireEvent.click(within(panel).getByRole("button", { name: "Next" }));
+    // Oldest first, and open on the agent that has stopped.
+    expect(within(panel).getByText("2/2")).toBeTruthy();
     expect(within(panel).getByText("Bot · claude")).toBeTruthy();
     // The composer's own layout: the one-line command preview, its labels and icons.
     expect(within(panel).getByRole("button", { name: "git push origin main" }).className).toContain("lens-composer-auxbar-perm-oneline");
@@ -513,24 +531,89 @@ describe("NeedsYouBadge", () => {
 });
 
 describe("phone Needs you strip", () => {
-  beforeEach(() => {
-    document.documentElement.dataset.lensMobile = "true";
-    document.documentElement.dataset.lensPhone = "true";
-    vi.stubGlobal("matchMedia", vi.fn(() => ({
-      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
-    })));
+  const accountId = "acc_01MA4YHMDMG13N000000000000";
+  const link = `lens://settings/accounts?action=sign_in&harness=agy&accountId=${accountId}`;
+  const linked = (sign_in_url: string) => ({
+    ...systemSignIn, action: { ...systemSignIn.action!, sign_in_url },
+    metadata: { ...systemSignIn.metadata, accountId, accountRef: accountId },
   });
-  afterEach(() => {
-    delete document.documentElement.dataset.lensMobile;
-    delete document.documentElement.dataset.lensPhone;
-    vi.unstubAllGlobals();
+
+  it.each([
+    ["an exact link", linked(link)],
+    ["no link but the account stated", { ...linked(link), action: { ...systemSignIn.action!, sign_in_url: null } }],
+  ])("opens Accounts for %s", async (_case, notice) => {
+    const opened = vi.fn((event: Event) => { (event as CustomEvent).detail.handled = true; });
+    window.addEventListener("lens:plugin-nav-open-surface", opened);
+    try {
+      open = [notice];
+      render(wrap(<NeedsYouBadge requests={[]} />));
+      fireEvent.click(await screen.findByRole("button", { name: /^Needs you/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+      expect(opened).toHaveBeenCalledOnce();
+      expect((opened.mock.calls[0][0] as CustomEvent).detail).toMatchObject({
+        extensionId: "lens.nexus", surfaceId: "nexus",
+        params: { view: "manager", section: "accounts", accountId, harness: "agy", reSignInRequest: expect.any(String) },
+      });
+    } finally {
+      window.removeEventListener("lens:plugin-nav-open-surface", opened);
+    }
   });
+
+  it.each([link + "&harness=codex", link + "#extra", link.replace("agy", "claude"),
+    link.replace("settings", "other"), link.replace("sign_in", "delete"), link.slice(0, -1),
+    "javascript:alert(1)"])("refuses a tampered sign-in link %s", async (url) => {
+    open = [linked(url)];
+    render(wrap(<NeedsYouBadge requests={[]} />));
+    fireEvent.click(await screen.findByRole("button", { name: /^Needs you/ }));
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+  });
+
+  it.each([
+    ["an agent's own ask", { requesterKind: "agent", harness: "agy", accountId }],
+    ["a malformed account", { requesterKind: "system", harness: "agy", accountId: `${accountId}&x=1` }],
+    ["two different accounts", { requesterKind: "system", harness: "agy", accountId, accountRef: "acc_other" }],
+  ])("offers no Accounts button for %s", async (_case, metadata) => {
+    open = [{ ...systemSignIn, metadata }];
+    render(wrap(<NeedsYouBadge requests={[]} />));
+    fireEvent.click(await screen.findByRole("button", { name: /^Needs you/ }));
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+  });
+
+  it("names the account in the phone strip and sheet and keeps a real agent target", async () => {
+    open = [{ ...systemSignIn, metadata: { ...systemSignIn.metadata, agentName: "peer", sessionId: "s_peer" } }];
+    render(wrap(<NeedsYouBadge requests={[]} />));
+    const strip = await screen.findByRole("button", { name: /Needs you: 1 · System · Antigravity, Personal Google: sign in again/ });
+    expect(strip.querySelector(".lens-request-avatar")).toBeNull();
+    expect(strip.querySelector(".lucide-shield")).toBeTruthy();
+    fireEvent.click(strip);
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByText("System")).toBeTruthy();
+    expect(within(sheet).getByText("Antigravity, Personal Google: sign in again")).toBeTruthy();
+    expect(within(sheet).getByText("Open session to sign in")).toBeTruthy();
+  });
+
+  it.each(["nexus-daemon", "nexus-accounts"])("recognizes legacy %s without exposing an account ID", async (name) => {
+    open = [{ ...systemSignIn, agent_name: name, metadata: { harness: "agy", accountLabel: null } }];
+    render(wrap(<NeedsYouBadge requests={[]} />));
+    const strip = await screen.findByRole("button", { name: /System · Antigravity: sign in again/ });
+    expect(strip.querySelector(".lens-request-avatar")).toBeNull();
+    expect(strip.textContent).not.toContain("acc_work");
+  });
+
+  it.each([["peer", undefined], ["nexus-daemon", "unknown"], ["nexus-accounts", "agent"]])(
+    "keeps the avatar for %s with kind %s", async (name, requesterKind) => {
+      open = [{ ...command, agent_name: name!, metadata: { requesterKind } }];
+      render(wrap(<NeedsYouBadge requests={[]} />));
+      const strip = await screen.findByRole("button", { name: /Needs you: 1/ });
+      expect(strip.querySelector(".lens-request-avatar")).toBeTruthy();
+      expect(strip.textContent).toContain(name);
+    },
+  );
 
   it("opens on the blocking agent without reordering the sheet or replaying the sweep", async () => {
     open = [command];
     render(wrap(<NeedsYouBadge requests={[permission("perm", T0 - 60_000)]} />));
     const strip = await screen.findByRole("button", { name: "Needs you: 2 · Bot · git push origin main · 1m" });
-    expect(document.querySelector(".lens-needs-you-pill")).toBeNull();
     const sweep = strip.querySelector(".lens-request-sweep");
     expect(sweep).toBeTruthy();
     fireEvent.click(strip);

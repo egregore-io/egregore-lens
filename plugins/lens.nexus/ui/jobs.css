@@ -382,7 +382,7 @@
   color: var(--lens-text-primary);
 }
 .nxj-confirm-copy {
-  margin: var(--lens-space-3) 0;
+  margin: 0 0 var(--lens-space-3);
   color: var(--lens-text-secondary);
   font-size: var(--lens-text-sm);
   line-height: 1.5;
@@ -474,8 +474,7 @@
   color: var(--lens-text-secondary);
   font-size: var(--lens-text-xs);
 }
-.nxj-aside-close,
-.nxj-confirm-close {
+.nxj-aside-close {
   display: inline-grid;
   place-items: center;
   width: 2rem;
@@ -486,8 +485,7 @@
   color: var(--lens-text-secondary);
   cursor: pointer;
 }
-.nxj-aside-close:hover,
-.nxj-confirm-close:hover {
+.nxj-aside-close:hover {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
 }
@@ -534,25 +532,6 @@
 }
 .nxj-aside .nxj-identity {
   margin: 0;
-}
-.nxj-confirm {
-  display: grid;
-  gap: var(--lens-space-3);
-  padding: var(--lens-space-5);
-}
-.nxj-confirm > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--lens-space-3);
-}
-.nxj-confirm > header h2 {
-  margin: 0;
-  font-size: 1.125rem;
-  font-weight: 600;
-}
-.nxj-confirm > footer {
-  justify-content: flex-end;
 }
 /* Prism selection: the chosen type carries the accent; the artwork stays on phones. */
 .nxl-shell .nxj-page .nxl-signals button[aria-pressed="true"] {

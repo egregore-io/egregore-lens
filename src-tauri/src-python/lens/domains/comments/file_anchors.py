@@ -7,7 +7,7 @@ changes, the comment is located again by its anchor TEXT, never trusted by
 its line numbers:
 
 1. the exact anchor lines (nearest copy to where the old line now is);
-2. the same lines ignoring whitespace differences;
+2. the same lines ignoring whitespace differences and whether a check box is ticked;
 3. for a highlight, its quoted words, as the reader shows them (Markdown
    marks and whitespace set aside, as the reader places a selection): the
    comment is on those words, so it is ``placed`` on the lines holding
@@ -66,8 +66,12 @@ def split_lines(text: str) -> list[str]:
     return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
+#: A ticked item is the same item: its box says how far it is, not what it is.
+_TICKED = re.compile(r"^((?:>\s?)*(?:(?:[-+*]|[0-9]{1,9}[.)])\s)+\[)[xX](?=\]\s)")
+
+
 def _normal(line: str) -> str:
-    return " ".join(line.split())
+    return _TICKED.sub(r"\1 ", " ".join(line.split()))
 
 
 def _canonical_key(line: str, *, normalize_ordinal: bool) -> str:
@@ -107,7 +111,7 @@ def _clamp(value: int, low: int, high: int) -> int:
 # (src/ui/features/comments/fileComments.ts): inline marks and whitespace set
 # aside on both sides; block markers, link targets, entities, tags and lines
 # that render no text only on the source side; code fence lines as shown.
-_INLINE_MARKS = re.compile(r"[\[\]*_`~|\\]")
+_INLINE_MARKS = re.compile(r"==|[\[\]*_`~|\\]")
 _WHITESPACE = re.compile(r"\s+")
 ORDERED_MARKER = re.compile(r"^(\s*(?:>\s?)*)([0-9]{1,9})([.)])(?=\s|$)")
 _QUOTE_MARKERS = re.compile(r"^\s*(?:>\s?)+")

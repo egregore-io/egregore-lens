@@ -56,6 +56,20 @@ async function connect() {
 }
 
 describe("mobile transport", () => {
+  it("waits for the desktop launch deadline without extending ordinary requests", async () => {
+    const socket = await connect();
+    const invoke = window.lensElectron!.invoke;
+    const ordinary = expect(invoke("nexus.members", {})).rejects.toMatchObject({
+      code: "BACKEND_TIMEOUT", timeoutMs: 60_000,
+    });
+    const launch = invoke("nexus.agent_launch", {});
+    await vi.advanceTimersByTimeAsync(110_000);
+    await ordinary;
+    socket.result(socket.sent.find(frame => frame.command === "nexus.agent_launch")!.id, "started");
+    await expect(launch).resolves.toEqual("started");
+  });
+
+
   it.each(["bootstrap", "bind_frontend", "activate"])(
     "bounds interop %s without replaying calls or accepting late replies", async stage => {
       const socket = await connect();
@@ -470,6 +484,40 @@ describe("mobile transport", () => {
     third.result(third.sent.at(-1)!.id, { ok: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(mobile.getMobileConnectionStatus()).toBe("connected");
+  });
+
+  for (const code of ["NOT_ADMITTED", "BACKEND_TIMEOUT"]) it(`asks for a background lane again at the next connection after ${code}`, async () => {
+    const first = await connect();
+    const { subscribeLane } = await import("../lanes/laneChannel");
+    const gaps: string[] = [], events = vi.fn();
+    for (const lane of ["chat", "side"]) {
+      const ack = subscribeLane(lane, lane === "side" ? events : vi.fn(), {
+        pluginId: "test", createChannelId: () => lane, foreground: lane === "chat", onGap: () => gaps.push(lane),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      first.result(first.sent.at(-1)!.id, { ok: true });
+      await ack;
+    }
+    const lanes = (socket: Socket) => socket.sent.filter(f => f.command === "lanes.subscribe");
+    first.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1];
+    second.open();
+    second.result(lanes(second)[0].id, { ok: true });
+    second.frame({ type: "result", id: lanes(second)[1].id,
+      envelope: { __lensInvokeResult: false, code, label: "lanes.subscribe", message: "Mobile bridge is busy." } });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+    expect(lanes(second)).toHaveLength(2);
+    expect(gaps).toEqual(["chat"]);
+    second.close();
+    await vi.advanceTimersByTimeAsync(5000);
+    const third = Socket.instances[2];
+    third.open();
+    expect(lanes(third).map(f => (f.args as { lane: string }).lane)).toEqual(["chat", "side"]);
+    for (const f of lanes(third)) third.result(f.id, { ok: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(gaps).toEqual(["chat", "chat", "side"]);
   });
 
   it("restores every lane before a fleet reset can flood the socket and disconnect history", async () => {
@@ -1147,6 +1195,91 @@ describe("mobile transport", () => {
     expect(promptFrames(Socket.instances[2]!)).toEqual([]);
   });
 
+  it("asks for nothing large after a break until its own messages have an answer", async () => {
+    const first = await connect();
+    const prompt = invokeBackend("nexus.prompt", { clientMessageId: "input_first", message: "hello" });
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const asked = () => second.sent.map(frame => frame.command).filter(Boolean);
+    const tail = invokeBackend("nexus.observe_tail", { sessionId: "s" });
+    const rows = invokeBackend("nexus.session_transcript", { sessionId: "s" });
+    const recovery = invokeBackend("nexus.submission_recovery", { sessionId: "s" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked()).toEqual(["nexus.prompt", "nexus.submission_recovery"]);
+    second.result(promptFrames(second)[0]!.id, { disposition: "acknowledged" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked()).toEqual(["nexus.prompt", "nexus.submission_recovery", "nexus.observe_tail", "nexus.session_transcript"]);
+    for (const frame of second.sent.slice(1)) if (frame.id) second.result(frame.id, "answer");
+    await Promise.all([prompt, tail, rows, recovery]);
+  });
+
+  it("does not wait for ever for the answer to its own message", async () => {
+    const first = await connect();
+    void invokeBackend("nexus.prompt", { clientMessageId: "input_silent", message: "hello" }).catch(() => {});
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1]!;
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    void invokeBackend("nexus.observe_tail", { sessionId: "s" }).catch(() => {});
+    await vi.advanceTimersByTimeAsync(mobile.OWN_MESSAGES_FIRST_MS);
+    expect(second.sent.some(frame => frame.command === "nexus.observe_tail")).toBe(true);
+  });
+
+  it("lets what is not on the screen wait for the chat's rows, then asks for it one after the other", async () => {
+    const socket = await connect();
+    const asked = () => socket.sent.map(frame => frame.command).filter(Boolean);
+    const answer = (command: string) => socket.result(socket.sent.find(frame => frame.command === command)!.id, command);
+    const reads = (["nexus.session_transcript", "projects.needs_you_list", "nexus.model_registry", "projects.action_decisions_list"] as const)
+      .map(command => invokeBackend(command, { of: command }));
+    await vi.advanceTimersByTimeAsync(0);
+    // A ticket that somebody opens is on the screen, and goes at once.
+    expect(asked()).toEqual(["nexus.session_transcript", "projects.action_decisions_list"]);
+    answer("nexus.session_transcript");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked().slice(2)).toEqual(["projects.needs_you_list"]);
+    answer("projects.needs_you_list");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked().slice(3)).toEqual(["nexus.model_registry"]);
+    answer("nexus.model_registry");
+    answer("projects.action_decisions_list");
+    await expect(Promise.all(reads)).resolves.toHaveLength(4);
+  });
+
+  it("rejects what waited for the chat when the line breaks, and starts anew", async () => {
+    const socket = await connect();
+    const rows = invokeBackend("nexus.session_transcript", { sessionId: "s" });
+    const list = invokeBackend("projects.needs_you_list", { limit: 1 });
+    const failed = Promise.allSettled([rows, list]);
+    socket.close(1006);
+    expect((await failed).map(result => result.status)).toEqual(["rejected", "rejected"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = Socket.instances[1]!;
+    next.open();
+    await vi.advanceTimersByTimeAsync(0);
+    void invokeBackend("projects.needs_you_list", { limit: 1 }).catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.sent.some(frame => frame.command === "projects.needs_you_list")).toBe(true);
+  });
+
+  it("gives a registration step that a slow line could not answer in time more time", async () => {
+    const socket = await connect();
+    const step = () => invokeBackend("plugins.interop_activate", { ownerLease: "o" }).then(() => "answered", () => "too late");
+    const first = step();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(await first).toBe("too late");
+    const second = step();
+    await vi.advanceTimersByTimeAsync(7000);
+    socket.result(socket.sent.at(-1)!.id, { ok: true });
+    expect(await second).toBe("answered");
+    const third = step();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(await third).toBe("too late");
+  });
+
   it("a resent prompt lost again lands in Check delivery and is never sent a third time", async () => {
     const first = await connect();
     const prompt = invokeBackend("nexus.prompt", { clientMessageId: "input_drop2", message: "hello" });
@@ -1392,4 +1525,47 @@ it("opens RPC after stalled cache startup and fences a late IndexedDB open", asy
   await vi.advanceTimersByTimeAsync(0);
   expect(close).toHaveBeenCalledOnce();
   expect((await import("@/lib/phoneCache")).phoneCacheActive()).toBe(false);
+});
+
+it("binds the shared comments before main, pushes changes and resyncs without replaying writes", async () => {
+  const ready = mobile.installMobileTransport({ discussions: true });
+  const first = Socket.instances[0];
+  first.open();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(first.sent[0].command).toBe("comments.capabilities");
+  const caps = { operations: ["append"], owner: "h_" + "a".repeat(32), localAgentRepliesOnly: false };
+  first.result(first.sent[0].id, caps);
+  await ready;
+  const bridge = window.lensElectron!.discussions!;
+  const changed = vi.fn();
+  const stop = bridge.watch(null, changed);
+  const event = "lens:phone-discussions";
+  expect(first.sent.at(-1)).toMatchObject({ type: "subscribe", event });
+  first.frame({ type: "event", event, payload: null });
+  expect(changed).toHaveBeenCalledTimes(1);
+  const sending = bridge.call("append", ["t", { body: "Once" }]).catch(error => error);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(first.sent.at(-1)).toMatchObject({ command: "comments.discussion", args: { operation: "append" } });
+  first.close();
+  expect(await sending).toMatchObject({ code: "LENS_DISCONNECTED" });
+  await vi.advanceTimersByTimeAsync(1000);
+  const next = Socket.instances[1];
+  next.open();
+  await vi.advanceTimersByTimeAsync(0);
+  next.result(next.sent[0].id, caps);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(changed).toHaveBeenCalledTimes(2);
+  expect(next.sent.map(m => m.command ?? m.type)).toEqual(["comments.capabilities", "subscribe"]);
+  stop();
+  expect(next.sent.at(-1)).toMatchObject({ type: "unsubscribe", event });
+});
+
+it("keeps the former runtime on a phone with the marker off", async () => {
+  const ready = mobile.installMobileTransport({ discussions: true });
+  const first = Socket.instances[0];
+  first.open();
+  await vi.advanceTimersByTimeAsync(0);
+  first.result(first.sent[0].id, null);
+  await ready;
+  expect(window.lensElectron!.discussions).toBeUndefined();
 });

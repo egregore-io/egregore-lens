@@ -6,18 +6,33 @@
     overflow: hidden;
     padding: clamp(1.38rem, 2.5cqi, 2.125rem);
     border-radius: 1.375rem;
-    background: linear-gradient(105deg, color-mix(in srgb, var(--hue) 18%, var(--paper)),
-      color-mix(in srgb, var(--hue) 10%, var(--paper)) 33%, color-mix(in srgb, var(--hue) 2%, var(--paper)));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 8%, transparent);
+    background: linear-gradient(105deg, color-mix(in srgb, var(--hue) 12%, var(--paper)),
+      color-mix(in srgb, var(--hue) 6%, var(--paper)) 33%, color-mix(in srgb, var(--hue) 1%, var(--paper)));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 10%, var(--lens-border-subtle));
     & > .lens-nerve-art {
       position: absolute;
       inset: 0 0 0 auto;
       width: 42%;
       height: 100%;
       z-index: -1;
-      color: color-mix(in srgb, var(--hue) 70%, var(--fg));
+      color: var(--hue);
       opacity: .87;
       mask-image: linear-gradient(90deg, transparent, currentColor 96%);
+    }
+    &.is-deco {
+      background: color-mix(in srgb, var(--collection, var(--hue)) 3%, var(--pc-form-card, var(--lens-surface-raised)));
+      box-shadow: inset 0 0 0 1px var(--pc-form-line, var(--lens-border-subtle));
+    }
+    & > .nd-deco-cover-art {
+      position: absolute;
+      inset-inline-end: -6%;
+      inset-block-start: -30%;
+      inline-size: 58%;
+      block-size: 160%;
+      z-index: -1;
+      pointer-events: none;
+      -webkit-mask-image: linear-gradient(90deg, transparent 4%, var(--lens-text-primary) 62%);
+      mask-image: linear-gradient(90deg, transparent 4%, var(--lens-text-primary) 62%);
     }
     & .nd-kicker, & .nd-cover-meta, & .lens-project-wiki-chips {
       display: flex;
@@ -36,23 +51,22 @@
       border-radius: 50%;
       box-shadow: 0 0 0 .18rem color-mix(in srgb, currentColor 8%, transparent);
     }
-    & .nr-status[data-status="draft"]::before { background: var(--lens-project-orange); }
+    & .nr-status[data-status="draft"]::before { background: var(--lens-section-briefs); }
     & .nr-status:is([data-status="approved"],[data-status="done"])::before { background: var(--lens-good); }
     & .nr-status:not(:last-child) { padding-inline-end: .92rem; margin-inline-end: .4rem; border-right: 1px solid var(--lens-border-strong); }
     & .lens-project-wiki-chips { margin: 0; }
     & .lens-project-doc-chip, & .nr-chip {
-      --tone: var(--lens-project-blue);
       position: relative;
       display: inline-flex;
       align-items: center;
       gap: .375rem;
       max-width: 100%;
       min-width: 0;
-      color: color-mix(in srgb, var(--tone) 61%, var(--fg));
-      background: color-mix(in srgb, currentColor 10%, transparent);
+      color: var(--fg);
+      background: var(--lens-surface-raised);
       border: 0;
       border-radius: .5rem;
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 10%, transparent);
+      box-shadow: inset 0 0 0 1px var(--lens-border-subtle);
       padding: .32rem .56rem;
       font: inherit;
       line-height: 1.35;
@@ -60,12 +74,12 @@
       overflow-wrap: anywhere;
       white-space: normal;
     }
-    & .lens-project-doc-chip:has(.lucide-git-branch-plus) { --tone: var(--lens-project-purple); order: 1; }
-    & .lens-project-doc-chip-link { --tone: var(--lens-project-purple); order: 1; }
-    & .lens-project-doc-chip-icon { color: inherit; width: .94rem; height: .94rem; }
+    & .lens-project-doc-chip:has(.lucide-git-branch-plus) { order: 1; }
+    & .lens-project-doc-chip-link { order: 1; }
+    & .lens-project-doc-chip-icon { color: var(--lens-text-secondary); width: .94rem; height: .94rem; }
     & .lens-project-doc-ref { color: inherit; padding: 0; background: none; border: 0; font: inherit; }
     & .lens-project-doc-ref::after { content: ""; position: absolute; inset: 0; }
-    & :is(.lens-project-doc-chip,.nr-chip):hover { background: color-mix(in srgb, currentColor 19%, transparent); }
+    & :is(.lens-project-doc-chip,.nr-chip):hover { background: var(--lens-bg-hover); }
     & h1.lens-page-title {
       margin: 1.06rem 0 .81rem;
       max-width: 81%;

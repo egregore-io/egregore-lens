@@ -38,7 +38,11 @@ export function libraryCounts(items: ActionItem[], whole: ActionItem[]) {
 
 
 export function libraryStageLabel(item: ActionItem) {
-  const name = statusLabel(item.status, item);
+  return stageWords(statusLabel(item.status, item));
+}
+
+/** The standard stages in the words the board uses for them; a board's own names stay as they are. */
+export function stageWords(name: string) {
   switch (name) {
     case "Todo": return libraryLanes.todo;
     case "In Progress": return libraryLanes.active;

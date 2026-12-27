@@ -220,6 +220,14 @@ export type ChatPort = {
     hasBefore: boolean;
     hasAfter?: boolean;
     canAutoFillBefore?: boolean;
+    /** Goes to the newest messages, however often the way is cut off. The result gives that up. */
+    returnToLatest?(byHand?: boolean): (() => void) | void;
+    /** This view's reader is further up, until the result is called. All views of a chat share its rows. */
+    readFurtherUp?(): () => void;
+    /** Another view's reader is further up: the newest messages come only when this one's reader asks. */
+    heldByReader?: boolean;
+    /** So many new messages wait for the way back to the end, and are not among the rows. */
+    waitingMessages?: number;
     loadingBefore: boolean;
     loadBefore(): Promise<void> | void;
   } | null;

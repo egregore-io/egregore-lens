@@ -114,6 +114,129 @@ def _encode_ipc_frame(payload: dict) -> bytes:
     return struct.pack(">I", len(raw)) + raw
 
 
+_WIN32_PIPE_PREFIX = "\\\\.\\pipe\\"
+
+
+def _is_windows_pipe_path(path: str) -> bool:
+    return path.startswith(_WIN32_PIPE_PREFIX)
+
+
+def _validate_windows_pipe_path(path: str) -> str:
+    """Require strictly a local single-segment Windows named pipe: ``\\\\.\\pipe\\<name>``."""
+    if not isinstance(path, str) or not path.startswith(_WIN32_PIPE_PREFIX):
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC pipe path must be \\\\.\\pipe\\<name>")
+    suffix = path[len(_WIN32_PIPE_PREFIX) :]
+    if (
+        not suffix
+        or "\\" in suffix
+        or "/" in suffix
+        or "\x00" in suffix
+        or ":" in suffix
+        or suffix in (".", "..")
+        or ".." in suffix
+    ):
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC pipe name must be a single local segment")
+    return path
+
+
+def _read_exact_pipe(stream, count: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = stream.read(count - len(buf))
+        if not chunk:
+            raise EOFError("unexpected EOF reading Nexus daemon IPC pipe frame")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _open_windows_named_pipe(path: str, timeout: float):
+    import time
+
+    _validate_windows_pipe_path(path)
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        GENERIC_READ = 0x80000000
+        GENERIC_WRITE = 0x40000000
+        OPEN_EXISTING = 3
+        SECURITY_SQOS_PRESENT = 0x00100000
+        SECURITY_IDENTIFICATION = 0x00010000
+        ERROR_PIPE_BUSY = 231
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        kernel32.WaitNamedPipeW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        while True:
+            handle = kernel32.CreateFileW(
+                path,
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                None,
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                None,
+            )
+            if handle != INVALID_HANDLE_VALUE and handle is not None:
+                try:
+                    fd = msvcrt.open_osfhandle(handle, os.O_RDWR | getattr(os, "O_BINARY", 0))
+                except BaseException:
+                    kernel32.CloseHandle(handle)
+                    raise
+                try:
+                    return os.fdopen(fd, "r+b", buffering=0)
+                except BaseException:
+                    os.close(fd)
+                    raise
+            err = ctypes.get_last_error()
+            if err == ERROR_PIPE_BUSY and time.monotonic() < deadline:
+                remaining_ms = max(10, min(200, int((deadline - time.monotonic()) * 1000)))
+                kernel32.WaitNamedPipeW(path, remaining_ms)
+                continue
+            raise ctypes.WinError(err)
+
+    while True:
+        try:
+            return open(path, "r+b", buffering=0)
+        except OSError as exc:
+            winerr = getattr(exc, "winerror", None)
+            if winerr == 231 and time.monotonic() < deadline:  # ERROR_PIPE_BUSY
+                time.sleep(0.02)
+                continue
+            raise
+
+
+def _windows_named_pipe_round_trip(path: str, frame: bytes, timeout: float) -> dict:
+    with _open_windows_named_pipe(path, timeout) as pipe:
+        pipe.write(frame)
+        pipe.flush()
+        header = _read_exact_pipe(pipe, 4)
+        (frame_len,) = struct.unpack(">I", header)
+        if frame_len == 0 or frame_len > MAX_IPC_FRAME_BYTES:
+            raise DaemonIpcUnavailable("Local Nexus daemon IPC response exceeded frame limit")
+        raw = _read_exact_pipe(pipe, frame_len)
+    payload = json.loads(raw.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC returned a non-object frame")
+    return payload
+
+
 async def _query_daemon_ipc_once(
     endpoint: DaemonIpcEndpoint,
     *,
@@ -142,19 +265,28 @@ async def _query_daemon_ipc_once(
     }
 
     async def _round_trip() -> dict:
-        writer: asyncio.StreamWriter | None = None
-        try:
-            reader, writer = await asyncio.open_unix_connection(endpoint.path)
-            writer.write(_encode_ipc_frame(request_payload))
-            await writer.drain()
-            response = await _read_ipc_frame(reader)
-        finally:
-            if writer is not None:
-                writer.close()
-                try:
-                    await writer.wait_closed()
-                except OSError:
-                    pass
+        frame = _encode_ipc_frame(request_payload)
+        if _is_windows_pipe_path(endpoint.path) or not hasattr(asyncio, "open_unix_connection"):
+            response = await asyncio.to_thread(
+                _windows_named_pipe_round_trip,
+                endpoint.path,
+                frame,
+                timeout,
+            )
+        else:
+            writer: asyncio.StreamWriter | None = None
+            try:
+                reader, writer = await asyncio.open_unix_connection(endpoint.path)
+                writer.write(frame)
+                await writer.drain()
+                response = await _read_ipc_frame(reader)
+            finally:
+                if writer is not None:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except OSError:
+                        pass
 
         if response.get("version") != 1 or response.get("requestId") != request_id:
             raise DaemonIpcUnavailable("Local Nexus daemon IPC returned a mismatched response")
@@ -169,7 +301,7 @@ async def _query_daemon_ipc_once(
         return await asyncio.wait_for(_round_trip(), timeout=timeout)
     except DaemonIpcUnavailable:
         raise
-    except (OSError, asyncio.IncompleteReadError, TimeoutError, ValueError, UnicodeDecodeError):
+    except (OSError, EOFError, asyncio.IncompleteReadError, TimeoutError, ValueError, UnicodeDecodeError):
         raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
 
 
@@ -215,6 +347,95 @@ async def query_agents_doctor(
         endpoint,
         method="agent.doctor",
         params=params,
+        timeout=timeout,
+    )
+
+
+async def query_whoami(
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query operator `whoami` directly from the local Nexus daemon IPC."""
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="whoami",
+        params={},
+        timeout=timeout,
+    )
+
+
+async def query_agents_roster(
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query `agents.roster` directly from the local Nexus daemon IPC."""
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method="agents.roster",
+        params={},
+        timeout=timeout,
+    )
+
+
+_ALLOWED_ACCOUNTS_IPC_QUERIES = frozenset(
+    {
+        "accounts.list",
+        "accounts.get",
+        "accounts.removal",
+        "accounts.login.harnesses",
+        "accounts.login.status",
+        "accounts.proxy.get",
+    }
+)
+
+
+def bridge_advertises_capability(capability: str, nexus_home: Path | None = None) -> bool:
+    """Return True when the local lens-bridge endpoint manifest advertises `capability`."""
+    home = resolve_nexus_home(nexus_home)
+    manifest = home / "lens-bridge-endpoint.json"
+    try:
+        with manifest.open("rb") as source:
+            raw = source.read(MAX_MANIFEST_BYTES + 1)
+        if not raw or len(raw) > MAX_MANIFEST_BYTES:
+            return False
+        entry = json.loads(raw.decode("utf-8"))
+        if not isinstance(entry, dict) or entry.get("version") != 1:
+            return False
+        caps = entry.get("capabilities")
+        if not isinstance(caps, list) or capability not in caps:
+            return False
+        pid = entry.get("pid")
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 and os.name != "nt":
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                pass
+        return True
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+
+
+async def query_accounts_ipc(
+    method: str,
+    params: dict | None = None,
+    *,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> dict:
+    """Query read-only operator accounts state directly from local Nexus daemon IPC."""
+    if method not in _ALLOWED_ACCOUNTS_IPC_QUERIES:
+        raise DaemonIpcUnavailable(f"Unsupported local accounts query: {method}")
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    return await _query_daemon_ipc_once(
+        endpoint,
+        method=method,
+        params=params or {},
         timeout=timeout,
     )
 

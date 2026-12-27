@@ -5,6 +5,7 @@ import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatContractProvider } from "@/ui/features/chat/chatContractContext";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
+import { describeDesigns, openComposerMenu } from "@/testing/composerDesigns";
 import { VoiceInput } from "./VoiceInput";
 import type { PluginContext } from "../plugin-api";
 
@@ -51,13 +52,14 @@ vi.mock("../modelRegistry", () => ({
   },
 }));
 const handle = { stream: "x".repeat(48) };
-const invoke = vi.fn(async (verb: string) => {
+const answer = async (verb: string) => {
   if (verb === "model_ready") return bind();
   if (verb === "model_listen") return handle;
   if (["model_upload", "model_finish", "model_cancel"].includes(verb)) return {};
   if (verb === "model_pull") return { done: true, ...await transcribe() };
   throw Error("unexpected request");
-});
+};
+const invoke = vi.fn(answer);
 const backend = { invoke } as unknown as PluginContext["backend"];
 const submit = vi.fn();
 const draft = () => {
@@ -92,6 +94,7 @@ beforeEach(() => {
   localStorage.setItem("lens.nexus.dictationCleanup", "off");
   Recorder.clip = new Blob(["clip"]);
   vi.clearAllMocks();
+  invoke.mockImplementation(answer);
   vi.stubGlobal("MediaRecorder", Recorder);
   Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
 });
@@ -111,6 +114,7 @@ function phone() {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
 }
 
+describeDesigns("voice input", (design) => {
 it.each([false, true])("with composer cleanup off, keeps voice provenance for Send and drops it on replacement (typed %s)", async typed => {
   phone();
   localStorage.removeItem("lens.phone.dictation");
@@ -590,4 +594,27 @@ it("streams live desktop preview words while recording and replaces with accurat
     expect(store.getSnapshot().attachments.map((a) => a.path)).toEqual(["/tmp/pic.png"]);
     expect(submit).not.toHaveBeenCalled();
   }
+});
+
+it("starts from the plus menu of a narrow box, says that it records, and is stopped and sent from there", async () => {
+  if (design === "today") return;
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() =>
+    ({ width: 340, height: 40, top: 0, left: 0, right: 340, bottom: 40, x: 0, y: 0, toJSON() {} }) as DOMRect);
+  try {
+    const { input } = mount({ empty: true });
+    const menu = await openComposerMenu();
+    fireEvent.click(menu.getByRole("menuitem", { name: "Voice" }));
+    const finish = await screen.findByLabelText("Finish voice input");
+    // Its words are what brings the buttons into view (composerFrame.css).
+    expect(document.querySelector('.lens-composer-voice [role="status"]')?.textContent).toBe("Recording");
+    expect(screen.getByLabelText("Cancel voice input")).toBeTruthy();
+    fireEvent.click(finish);
+    await waitFor(() => expect(input.value).toBe("new words"));
+    expect(document.querySelector('.lens-composer-voice [role="status"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ text: "new words" })));
+  } finally {
+    rect.mockRestore();
+  }
+});
 });

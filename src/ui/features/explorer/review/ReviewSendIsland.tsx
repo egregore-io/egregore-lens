@@ -13,7 +13,8 @@ export type ReviewSendPhase =
   | { kind: "sent"; count: number; report: ReviewSendReport | null };
 
 export interface ReviewSendIslandProps {
-  /** Every waiting note on this page, routed or not. */
+  peerWarning?: string;
+  /** Every waiting comment on this page, routed or not. A note can have several. */
   waiting: number;
   routes: readonly ReviewSendRoute[];
   /** Note numbers by id, for the hover list and chip titles. */
@@ -41,17 +42,17 @@ export function useReviewSendIsland() {
   const owner = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   /** Starts a send and returns its ticket for `done` / `fail`. */
-  const begin = (ids: readonly string[], routes: ReviewSendRoute[]): number => {
+  const begin = (count: number, routes: ReviewSendRoute[]): number => {
     window.clearTimeout(timer.current);
-    setPhase({ kind: "sending", count: ids.length, routes });
+    setPhase({ kind: "sending", count, routes });
     return ++owner.current;
   };
   const fail = (ticket: number) => {
     if (ticket === owner.current) setPhase({ kind: "ready" });
   };
-  const done = (ticket: number, ids: readonly string[], report: ReviewSendReport | null = null) => {
+  const done = (ticket: number, count: number, report: ReviewSendReport | null = null) => {
     if (ticket !== owner.current) return;
-    setPhase({ kind: "sent", count: ids.length, report });
+    setPhase({ kind: "sent", count, report });
     // A clean send's confirmation fades; anything not sent stays said until the next send.
     const clean = !report || (!report.failed.length && !report.notices.length);
     if (clean) timer.current = window.setTimeout(() => setPhase({ kind: "ready" }), 2500);
@@ -66,7 +67,7 @@ export function useReviewSendIsland() {
 }
 
 function chip(route: ReviewSendRoute, count?: number, numberOf?: (id: string) => number) {
-  const numbers = numberOf ? route.noteIds.map(numberOf).sort((a, b) => a - b) : [];
+  const numbers = numberOf ? [...new Set(route.noteIds)].map(numberOf).sort((a, b) => a - b) : [];
   const title = numberOf
     ? `${route.label}: ${numbers.length === 1 ? "note" : "notes"} ${numbers.join(", ")}`
     : route.label;
@@ -84,7 +85,7 @@ function SendReport({ report }: { report: ReviewSendReport }) {
   const { sent, problems } = reviewSendReportLines(report);
   if (!sent && !problems.length) return null;
   return (
-    <div className="review-send-result">
+    <div className="review-send-result" data-tone={problems.length ? "error" : undefined}>
       {sent ? (
         <span className="review-send-done" role="status">
           <Check size={13} aria-hidden="true" />
@@ -106,6 +107,7 @@ function SendReport({ report }: { report: ReviewSendReport }) {
 export function ReviewSendIsland({
   waiting: waitingNow,
   routes: routesNow,
+  peerWarning,
   numberOf,
   disabledReason,
   busy = false,
@@ -135,13 +137,16 @@ export function ReviewSendIsland({
   const verb = sending ? "Sending" : "Send";
   const label = names ? `${verb} ${waiting} to ${names}` : `${verb} ${waiting}`;
   const blocked = Boolean(disabledReason) || sending || busy;
+  const hasProblems = Boolean(report && reviewSendReportLines(report).problems.length > 0);
   return (
     <div
       className="mockups-island review-send-island"
       role="group"
       aria-label="Send waiting notes"
       data-state={sending ? "sending" : "ready"}
+      data-has-problems={hasProblems ? "true" : undefined}
     >
+      {!sending && peerWarning && <span role="status">{peerWarning}</span>}
       {report ? <SendReport report={report} /> : null}
       <button
         type="button"
@@ -162,13 +167,13 @@ export function ReviewSendIsland({
           {routes.map((route) => chip(route, route.noteIds.length, numberOf))}
         </>
       )}
-      {routes.length > 0 && !disabledReason ? (
+      {routes.length > 0 && !disabledReason && !hasProblems ? (
         <div className="review-send-pop" aria-hidden="true">
           {routes.map((route) => (
             <div className="review-send-pop-row" key={route.key}>
               {chip(route)}
               <span className="review-send-pop-notes">
-                {route.noteIds.map((id) => (
+                {[...new Set(route.noteIds)].map((id) => (
                   <span className="review-number" key={id} title={`Note ${numberOf(id)}`}>
                     {numberOf(id)}
                   </span>

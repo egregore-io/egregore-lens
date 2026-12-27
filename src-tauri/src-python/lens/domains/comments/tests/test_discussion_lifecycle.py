@@ -408,3 +408,141 @@ def test_board_update_item_status_transitions_drive_discussion_lifecycle(store) 
     assert (None, "subject_state") in thread_events(store)
     fresh = open_thread(work.id)
     assert fresh.state == "open"
+
+
+def test_deferred_done_undo_preserves_open_discussion_and_reply_capability(store) -> None:
+    from pathlib import Path
+    from lens.domains.comments import lifecycle
+    from lens.domains.comments.tests.test_comment_admission import admit, defaults, read_token, reply, scenario
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    ctx = scenario(store)
+    work = ctx["task"]
+    thread = ctx["thread"]
+    entry = append(thread.id, "Check before accept")
+    admitted = admit(store["db"], entry.id, defaults=defaults(ctx, "planner"))
+    recipient = admitted.recipients[0]
+    token = read_token(recipient.credential_path)
+
+    # Accept writes terminal status immediately while deferring discussion close.
+    run(action_item_update_impl(
+        ActionItemUpdateArgs(
+            id=work.id,
+            patch={"status": "done"},
+            defer_discussion_close_ms=10_000,
+        ),
+        _FakeHandle(),
+    ))
+    assert threads_of(task_subject(work.id))[thread.id].state == "open"
+    assert Path(recipient.credential_path).is_file()
+
+    # Undo restores status and cancels pending close; reply rights stay intact.
+    run(action_item_update_impl(
+        ActionItemUpdateArgs(id=work.id, patch={"status": "in_review"}),
+        _FakeHandle(),
+    ))
+    assert lifecycle.flush_due_closes(now=9_999_999_999.0) == 0
+    assert threads_of(task_subject(work.id))[thread.id].state == "open"
+    receipt = reply(store["db"], recipient.request_id, token, body="Still able to reply")
+    assert receipt.request_id == recipient.request_id
+
+
+def test_deferred_done_flushes_closure_and_revokes_capability_after_grace(store) -> None:
+    import time
+    from pathlib import Path
+    from lens.domains.comments import lifecycle
+    from lens.domains.comments.capabilities import ReplyRefused
+    from lens.domains.comments.tests.test_comment_admission import admit, defaults, read_token, reply, scenario
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    ctx = scenario(store)
+    work = ctx["task"]
+    thread = ctx["thread"]
+    entry = append(thread.id, "Check before accept")
+    admitted = admit(store["db"], entry.id, defaults=defaults(ctx, "planner"))
+    recipient = admitted.recipients[0]
+    token = read_token(recipient.credential_path)
+
+    run(action_item_update_impl(
+        ActionItemUpdateArgs(
+            id=work.id,
+            patch={"status": "done"},
+            defer_discussion_close_ms=10_000,
+        ),
+        _FakeHandle(),
+    ))
+    # Before grace expires, nothing closes.
+    assert lifecycle.flush_due_closes(now=time.time() + 1.0) == 0
+    assert threads_of(task_subject(work.id))[thread.id].state == "open"
+    # After grace expires without Undo, discussion closes and capability is revoked.
+    assert lifecycle.flush_due_closes(now=time.time() + 20.0) == 1
+    assert threads_of(task_subject(work.id))[thread.id].state == "closed"
+    assert not Path(recipient.credential_path).exists()
+    with pytest.raises(ReplyRefused):
+        reply(store["db"], recipient.request_id, token, body="Too late")
+
+
+def test_editing_title_during_deferred_done_preserves_scheduled_close_and_refuses_stale_undo(store) -> None:
+    import time
+    from pathlib import Path
+    from lens.domains.comments import lifecycle
+    from lens.domains.comments.capabilities import ReplyRefused
+    from lens.domains.comments.tests.test_comment_admission import admit, defaults, read_token, reply, scenario
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    ctx = scenario(store)
+    work = ctx["task"]
+    thread = ctx["thread"]
+    entry = append(thread.id, "Check before accept")
+    admitted = admit(store["db"], entry.id, defaults=defaults(ctx, "planner"))
+    recipient = admitted.recipients[0]
+    token = read_token(recipient.credential_path)
+
+    accepted = run(action_item_update_impl(
+        ActionItemUpdateArgs(id=work.id, patch={"status": "done"}, defer_discussion_close_ms=5_000),
+        _FakeHandle(),
+    ))
+    assert threads_of(task_subject(work.id))[thread.id].state == "open"
+    assert Path(recipient.credential_path).is_file()
+
+    # Editing the title while still terminal inside the grace window must NOT close early.
+    renamed = run(action_item_update_impl(
+        ActionItemUpdateArgs(id=work.id, patch={"title": "Renamed after accept"}),
+        _FakeHandle(),
+    ))
+    assert threads_of(task_subject(work.id))[thread.id].state == "open"
+    assert Path(recipient.credential_path).is_file()
+
+    # Undo against the pre-edit revision is refused.
+    with pytest.raises(RuntimeError, match="changed"):
+        run(action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=work.id,
+                patch={"status": "in_review"},
+                expected_updated_at=accepted.updatedAt,
+            ),
+            _FakeHandle(),
+        ))
+
+    # Once the original grace deadline passes, the scheduled close runs and revokes replies.
+    assert lifecycle.flush_due_closes(now=time.time() + 10.0) == 1
+    assert threads_of(task_subject(work.id))[thread.id].state == "closed"
+    assert not Path(recipient.credential_path).exists()
+    with pytest.raises(ReplyRefused):
+        reply(store["db"], recipient.request_id, token, body="Too late")
+
+    # A delayed Undo after the close already ran is refused; ticket stays done and thread stays closed.
+    with pytest.raises(RuntimeError, match="Undo window ended"):
+        run(action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=work.id,
+                patch={"status": "in_review"},
+                expected_updated_at=renamed.updatedAt,
+                require_pending_discussion_close=True,
+            ),
+            _FakeHandle(),
+        ))
+    assert threads_of(task_subject(work.id))[thread.id].state == "closed"

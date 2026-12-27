@@ -102,3 +102,8 @@
   .pc-first-steps .pc-setup-link { background: none; padding: 0; border: none; color: inherit; font: inherit; cursor: pointer; }
   .pc-first-steps .pc-setup-link:hover { text-decoration: underline; }
 }
+@layer lens-features {
+  .pc-first-quiet { display: grid; justify-items: center; align-content: center; gap: 8px; max-width: 460px; margin: auto; padding: 24px; text-align: center; }
+  .pc-first-quiet h1 { color: var(--lens-text-primary); font-size: 1.875rem; font-weight: 600; letter-spacing: -.015em; }
+  .pc-first-quiet > button { margin-block-start: 12px; }
+}

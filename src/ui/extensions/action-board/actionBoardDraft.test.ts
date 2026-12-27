@@ -8,6 +8,7 @@ import {
   markDraftSaved,
   reconcileDraftEditor,
   settleDraftSave,
+  unacceptedEditedFields,
 } from "./actionBoardDraft";
 import { EMPTY_DRAFT, normalizeActionItem, type ActionItem } from "./actionBoardModel";
 
@@ -194,5 +195,27 @@ describe("three-save rollback restores the nearest accepted result", () => {
     editor = settleDraftSave(editor, 2, "refused");
     expect(editor.base).toMatchObject({ title: "C*", completedAt: 103 });
     expect(isDraftDirty(editor)).toBe(false);
+  });
+
+  it("carries unaccepted edits from overlapping pending or refused saves without re-sending accepted fields", () => {
+    const base = normalizeActionItem({ id: "a1", title: "Original", description: "", acceptance_criteria: "" })!;
+    let editor = editDraft(draftEditorFor(base), { title: "First" });
+    editor = beginDraftSave(editor, editor.draft, 1);
+    editor = editDraft(editor, { description: "More" });
+    expect([...unacceptedEditedFields(editor)].sort()).toEqual(["description", "title"]);
+
+    // Save 1 is refused while Save 2 is still pending; a third edit still carries title + description + acceptance_criteria.
+    editor = beginDraftSave(editor, editor.draft, 2);
+    editor = settleDraftSave(editor, 1, "refused");
+    editor = editDraft(editor, { acceptance_criteria: "Third" });
+    expect([...unacceptedEditedFields(editor)].sort()).toEqual([
+      "acceptance_criteria",
+      "description",
+      "title",
+    ]);
+
+    // Once Save 2 is accepted (having carried title + description), a later edit sends only the new field.
+    editor = settleDraftSave(editor, 2, "accepted", { ...base, title: "First", description: "More" });
+    expect([...unacceptedEditedFields(editor)]).toEqual(["acceptance_criteria"]);
   });
 });

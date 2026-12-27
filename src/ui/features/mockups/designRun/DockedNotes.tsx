@@ -1,7 +1,16 @@
 // the Notes panel docked on the right edge of the Mock-ups pane, with a leader line from
-// each note to its spot (docked-notes design, variant A, approved by). It extends the
+// each note to its spot (docked-notes design, variant A, approved). It extends the
 // run's existing Notes panel (same card parts); notes still come from useRunNotes, unchanged.
-import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { MentionText, withMentionOwner, type CommentMentionControl, type MentionCandidate } from "@/ui/features/comments/CommentMentions";
+import { DiscussionBox, DiscussionEntries, useDiscussionDraft } from "@/ui/features/comments/Discussion";
+import { ResolvedFold, ResolvedLine, useResolvedFold, type ResolvedFoldState } from "@/ui/features/comments/ResolvedFold";
+import { ResolveChoice, UnsentNote } from "@/ui/features/comments/UnsentComments";
+import { useNoteSend, type NoteSend } from "./useNoteSend";
+import { buildReviewMentionControl } from "@/ui/features/explorer/review/reviewMentions";
+import { useMockupRecipients } from "../useMockupOwner";
 import {
   ArrowDown,
   ArrowLeft,
@@ -17,7 +26,6 @@ import {
   PanelRightClose,
   Pencil,
   PanelRightOpen,
-  Send,
   X,
 } from "lucide-react";
 import { runRevision, type DesignRunManifest, type DesignRunSelection } from "./designRunModel";
@@ -233,13 +241,23 @@ export type NotesDockProps = {
   picked: string | null;
   replying: string | null;
   owner?: ReactNode;
+  /** The owner of the live board's file: every reply there goes to them. */
+  ownerLabel?: string | null;
+  /** Send, for waiting notes whose board shows no Send of its own. */
+  waiting?: ReactNode;
   listRef: RefObject<HTMLDivElement>;
   onHover: (id: string | null) => void;
   onPick: (note: RunNote) => void;
   onLocate: (note: RunNote) => void;
   onReply: (id: string | null) => void;
-  onSend: (note: RunNote, body: string) => Promise<void>;
-  onResolve: (note: RunNote) => void;
+  onSend: (note: RunNote, body: string, files: readonly AttachmentRef[]) => Promise<void>;
+  onResolve: (note: RunNote) => void | Promise<void>;
+  /** The agent whose message opened the mock-up: who gets its comments when it has no other owner. */
+  sourceAgent?: string | null;
+  /** Comments were sent from a note's own card. */
+  onSent?: () => Promise<unknown> | void;
+  /** What is opened among the resolved notes, for as long as the page is open. */
+  resolvedFold?: ResolvedFoldState;
   onClose: () => void;
   onCollapse: () => void;
   onExpand: () => void;
@@ -252,11 +270,22 @@ export type NotesDockProps = {
   noPeek?: boolean;
 };
 
+const NOBODY: readonly MentionCandidate[] = [];
+
 export function NotesDock(props: NotesDockProps) {
   const { run, notes, current, layout, livePath, hot, picked } = props;
   const [filter, setFilter] = useState<Filter>("open");
+  const ownFold = useResolvedFold();
+  const fold = props.resolvedFold ?? ownFold;
   const open = notes.filter((n) => !n.resolved);
   const linked = hot ?? picked;
+  // The boards of one run lie in one folder, so they share a project and its people.
+  const { delivery } = useMockupRecipients(notes[0]?.projectId);
+  const mentions = useMemo(
+    () => buildReviewMentionControl(delivery?.targets ?? [], delivery?.projectManagerLinkId ?? null),
+    [delivery],
+  );
+  const people = mentions?.candidates ?? NOBODY;
   const boardLabel = (n: RunNote) => {
     const board = n.boards.find((b) => b.viewport === current.viewport) ?? n.boards[0];
     return board ? runRevision(run, board.revision)?.label ?? board.revision : "";
@@ -270,7 +299,7 @@ export function NotesDock(props: NotesDockProps) {
         <div className="dr-peekbar-text">
           <div className="dr-row"><Avatar name={n.author} agent={n.authorType === "agent"} /><b>{n.author}</b>
             <small className="dr-clip">#{n.number} · {noteLocation(run, n, current)}</small></div>
-          <p>{n.body}</p>
+          <p><MentionText text={n.body} candidates={people} /></p>
         </div>
         <button type="button" className="dr-b dr-icon" aria-label="Previous note" title="Previous note" onClick={() => props.onStep(-1)}><ChevronLeft aria-hidden /></button>
         <button type="button" className="dr-b dr-icon" aria-label="Next note" title="Next note" onClick={() => props.onStep(1)}><ChevronRight aria-hidden /></button>
@@ -308,7 +337,7 @@ export function NotesDock(props: NotesDockProps) {
             </div>
           ))}
         </div>
-        {peekNote && !props.noPeek ? <RailPeek note={peekNote} run={run} current={current} /> : null}
+        {peekNote && !props.noPeek ? <RailPeek note={peekNote} run={run} current={current} people={people} /> : null}
       </aside>
     );
   }
@@ -318,7 +347,7 @@ export function NotesDock(props: NotesDockProps) {
   const shownOpen = shown.filter((n) => !n.resolved);
   const shownResolved = shown.filter((n) => n.resolved);
   const card = (n: RunNote, dim = false) => (
-    <NoteCard key={n.threadId} {...props} note={n} dim={dim} hotNote={linked === n.threadId && !dim && !n.resolved} />
+    <NoteCard key={n.threadId} {...props} mentions={mentions} note={n} dim={dim} hotNote={linked === n.threadId && !dim && !n.resolved} />
   );
   let list: ReactNode;
   if (livePath) {
@@ -335,16 +364,16 @@ export function NotesDock(props: NotesDockProps) {
   } else {
     list = shownOpen.map((n) => card(n));
   }
-  const resolvedGroup = shownResolved.length ? (
-    filter === "open" ? (
-      <button type="button" className="dr-grp dr-grp-btn" onClick={() => setFilter("all")}>Resolved · {shownResolved.length}</button>
-    ) : (
-      <>
-        <div className="dr-grp">Resolved · {shownResolved.length}</div>
-        {shownResolved.map((n) => card(n))}
-      </>
-    )
-  ) : null;
+  const resolvedOf = (n: RunNote) => ({ id: n.threadId, closedAt: n.closedAt, entries: n.comments });
+  const resolvedGroup = (
+    <ResolvedFold threads={shownResolved.map(resolvedOf)} shown={fold.shown} onToggle={fold.toggle}>
+      {shownResolved.map((n) => (
+        <ResolvedLine key={n.threadId} thread={resolvedOf(n)} place={noteLocation(run, n, current)} words={n.body} who={n.author}
+          when={n.closedAt ?? n.comments.at(-1)?.createdAt ?? null} open={fold.threads.includes(n.threadId)}
+          onToggle={() => fold.toggleThread(n.threadId)}>{card(n)}</ResolvedLine>
+      ))}
+    </ResolvedFold>
+  );
   return (
     <aside className={`dr-notes dr-dock-notes${layout === "sheet" ? " is-sheet" : ""}`} aria-label="Notes">
       {layout === "sheet" ? <div className="dr-grab" aria-hidden /> : null}
@@ -373,6 +402,7 @@ export function NotesDock(props: NotesDockProps) {
         {list}
         {resolvedGroup}
       </div>
+      {props.waiting}
       {layout === "panel" ? (
         <div className="dr-sidefoot">
           <button type="button" className="dr-b dr-btn" data-act="note" aria-label="New note" title="New note" onClick={props.onNewNote}>
@@ -384,7 +414,12 @@ export function NotesDock(props: NotesDockProps) {
   );
 }
 
-function RailPeek({ note, run, current }: { note: RunNote; run: DesignRunManifest; current: DesignRunSelection }) {
+function RailPeek({ note, run, current, people }: {
+  note: RunNote;
+  run: DesignRunManifest;
+  current: DesignRunSelection;
+  people: readonly MentionCandidate[];
+}) {
   const [top, setTop] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -397,43 +432,57 @@ function RailPeek({ note, run, current }: { note: RunNote; run: DesignRunManifes
     <div ref={ref} className="dr-peek" data-dock-peek={note.threadId} style={{ top: top ?? 0, visibility: top === null ? "hidden" : undefined }}>
       <div className="dr-between"><span className="dr-link dr-clip"><CornerDownRight aria-hidden />{noteLocation(run, note, current)}</span><small>#{note.number}</small></div>
       <div className="dr-by"><Avatar name={note.author} agent={note.authorType === "agent"} />{note.author}</div>
-      <p>{note.body}</p>
+      <p><MentionText text={note.body} candidates={people} /></p>
     </div>
   );
 }
 
-function NoteCard(props: NotesDockProps & { note: RunNote; dim: boolean; hotNote: boolean }) {
-  const { note: n, run, current, picked, replying } = props;
-  const [draft, setDraft] = useState("");
+type NoteCardProps = NotesDockProps & {
+  mentions: CommentMentionControl | null;
+  note: RunNote;
+  dim: boolean;
+  hotNote: boolean;
+};
+
+/** Only a note with something to send looks up whom its page belongs to. */
+function NoteCard(props: NoteCardProps) {
+  return !props.note.resolved && props.note.unsent?.length ? <SendingNoteCard {...props} /> : <NoteCardView {...props} />;
+}
+
+function SendingNoteCard(props: NoteCardProps) {
+  return <NoteCardView {...props} sender={useNoteSend(props.note, props.sourceAgent ?? null)} />;
+}
+
+function NoteCardView(props: NoteCardProps & { sender?: NoteSend }) {
+  const { note: n, run, current, picked, replying, sender } = props;
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const sendAndResolve = async () => {
+    if (await sender?.send()) await props.onResolve(n);
+    else await props.onSent?.();
+  };
+  const resolve = () => {
+    if (sender) setAsking(!asking);
+    else void props.onResolve(n);
+  };
   const composing = replying === n.threadId;
-  useEffect(() => {
-    if (!composing) setDraft("");
-  }, [composing]);
-  const send = async () => {
-    const body = draft.trim();
-    if (!body || busy) return;
+  const port = useRuntimeCommentsPort();
+  const draft = useDiscussionDraft(port, n.threadId);
+  const save = async (body: string, files: readonly AttachmentRef[]) => {
     setBusy(true);
     try {
-      await props.onSend(n, body);
-      setDraft("");
+      await props.onSend(n, body, files);
       props.onReply(null);
+      return true;
+    } catch {
+      // The run has said why. The words stay.
+      return false;
     } finally {
       setBusy(false);
     }
   };
-  const onKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      event.preventDefault();
-      props.onReply(null);
-    } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      void send();
-    }
-  };
   const sel = picked === n.threadId && !n.resolved && !props.dim;
-  const cls = ["dr-note", n.resolved || props.dim ? "is-dim" : "", sel ? "is-sel" : props.hotNote ? "is-hot" : ""].filter(Boolean).join(" ");
+  const cls = ["dr-note", props.dim ? "is-dim" : "", sel ? "is-sel" : props.hotNote ? "is-hot" : ""].filter(Boolean).join(" ");
   return (
     <div className={cls} id={`dr-thread-${n.threadId}`} data-note-card={n.threadId} tabIndex={0}
       aria-label={`Note ${n.number} by ${n.author}`}
@@ -451,32 +500,41 @@ function NoteCard(props: NotesDockProps & { note: RunNote; dim: boolean; hotNote
         }
       }}
       onClick={(event) => {
-        if ((event.target as Element).closest("button, textarea, a")) return;
+        // The list of names is drawn outside the card; a choice in it is not a click on the card.
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        if ((event.target as Element).closest("button, textarea, a, input")) return;
         props.onPick(n);
       }}>
       <div className="dr-between">
         <button type="button" className="dr-b dr-link dr-locate" data-act="locate" title={noteLocation(run, n, current)} aria-label={noteLocation(run, n, current)}
           onClick={() => props.onLocate(n)}><CornerDownRight aria-hidden /><span>{noteLocation(run, n, current)}</span></button>
-        <small className="dr-num">{n.resolved ? "Resolved" : `#${n.number}`}</small>
+        <small className="dr-num">#{n.number}</small>
       </div>
-      <div className="dr-by"><Avatar name={n.author} agent={n.authorType === "agent"} /><b>{n.author}</b></div>
-      <p>{n.body}</p>
-      {n.replies.map((r, i) => (
-        <p className="dr-reply" key={i}><b className={r.authorType === "agent" ? "dr-at" : undefined}>{r.authorType === "agent" ? `@${r.author}` : r.author}</b> {r.body}</p>
-      ))}
-      {!n.resolved && !n.sent ? <small className="dr-unsent">Not sent yet</small> : null}
+      <DiscussionEntries entries={n.comments} projectId={n.projectId} port={port} people={props.mentions?.candidates}
+        delivery={(entry) => <UnsentNote entry={entry} unsent={n.unsent} />} />
+      {sender && asking ? <ResolveChoice count={n.unsent?.length ?? 0} blocked={sender.blocked} busy={sender.busy} problem={sender.problem}
+        onSendAndResolve={() => void sendAndResolve()} onResolve={() => void props.onResolve(n)}
+        onCancel={() => setAsking(false)} /> : null}
       {composing ? (
         <div className="dr-compose">
-          <textarea aria-label={`Reply to note ${n.number}`} value={draft} autoFocus rows={2} placeholder="Reply"
-            onChange={(event) => setDraft(event.target.value)} onKeyDown={onKey} />
+          <DiscussionBox
+            port={port}
+            draft={draft}
+            draftKey={n.threadId}
+            label={`Reply to note ${n.number}`}
+            placeholder="Reply"
+            saveText="Save"
+            saveTitle="Save reply"
+            saveHint="Save the reply. It goes out with Send."
+            busy={busy}
+            mentions={withMentionOwner(props.mentions, n.path === props.livePath ? props.ownerLabel : null)}
+            focused
+            onSave={save}
+            onCancel={() => props.onReply(null)}
+          />
           <div className="dr-between">
-            <button type="button" className="dr-b dr-link" data-act="resolve" aria-label={n.resolved ? "Reopen" : "Resolve"} onClick={() => props.onResolve(n)}>
+            <button type="button" className="dr-b dr-link" data-act="resolve" aria-label={n.resolved ? "Reopen" : "Resolve"} onClick={resolve}>
               <Check aria-hidden /><span>{n.resolved ? "Reopen" : "Resolve"}</span></button>
-            <div className="dr-row">
-              <button type="button" className="dr-b dr-link dr-muted" data-act="cancel" onClick={() => props.onReply(null)}>Cancel</button>
-              <button type="button" className="dr-b dr-btn dr-solid" data-act="send" disabled={!draft.trim() || busy} onClick={() => void send()}>
-                <Send aria-hidden /><span>Send</span></button>
-            </div>
           </div>
         </div>
       ) : (
@@ -488,7 +546,7 @@ function NoteCard(props: NotesDockProps & { note: RunNote; dim: boolean; hotNote
               onClick={() => props.onEditElement?.(n)}><Pencil aria-hidden /><span>Edit element</span></button>
           ) : null}
           <button type="button" className="dr-b dr-link" data-act="resolve" aria-label={n.resolved ? "Reopen" : "Resolve"} title={n.resolved ? "Reopen" : "Resolve"}
-            onClick={() => props.onResolve(n)}><Check aria-hidden /><span>{n.resolved ? "Reopen" : "Resolve"}</span></button>
+            onClick={resolve}><Check aria-hidden /><span>{n.resolved ? "Reopen" : "Resolve"}</span></button>
         </div>
       )}
     </div>

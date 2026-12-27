@@ -228,3 +228,45 @@ def test_scoped_auth_pending_is_isolated_per_event_loop():
 
     assert len(worker_results) == 1
     assert isinstance(worker_results[0], RecordingCredential)
+
+
+def test_scheduler_requires_an_exclusive_lock_without_fcntl(tmp_path, monkeypatch):
+    import os
+
+    held = set()
+
+    def locking(fd, mode, length):
+        assert os.lseek(fd, 0, os.SEEK_CUR) == 0 and length == 1
+        if mode == 0:
+            held.remove(fd)
+        elif held:
+            raise PermissionError("locked")
+        else:
+            held.add(fd)
+
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.setitem(sys.modules, "msvcrt", None)
+    path = tmp_path / "scheduler.lock"
+    one = board_scheduler.BoardScheduler(lock_path=path)
+    two = board_scheduler.BoardScheduler(lock_path=path)
+    assert not one._acquire_process_lock()
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(LK_NBLCK=1, LK_UNLCK=0, locking=locking))
+    try:
+        assert one._acquire_process_lock()
+        assert not two._acquire_process_lock()
+        one._release_process_lock()
+        assert two._acquire_process_lock()
+    finally:
+        one._release_process_lock()
+        two._release_process_lock()
+    assert not held
+
+
+def test_jira_private_write_without_fchmod(tmp_path, monkeypatch):
+    import os
+    from lens.domains.board import jira_sync
+
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    monkeypatch.setattr(jira_sync, "_secrets_file_path", lambda: tmp_path / "settings.json")
+    jira_sync._write_secrets_map({"account": "dummy"})
+    assert jira_sync._read_secrets_map() == {"account": "dummy"}

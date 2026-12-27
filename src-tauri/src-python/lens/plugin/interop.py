@@ -169,7 +169,7 @@ class InteropBroker:
         """Auto-grant manifest-declared interop between bundled plugins.
 
         Re-derived from installed manifests on every startup/upgrade so bundled
-        first-party plugins (e.g. lens.video -> lens.nexus) work immediately
+        first-party plugins (e.g. bundled plugins -> lens.nexus) work immediately
         without a manual Review access wall. Explicit user deny/revoke decisions
         are preserved and never overwritten.
         """

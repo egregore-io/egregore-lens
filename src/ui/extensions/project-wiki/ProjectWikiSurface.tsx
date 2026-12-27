@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder, paneTabStripShortcuts } from "@/ui/design/patterns";
 import {
@@ -31,9 +32,10 @@ import {
   type ProjectWikiClosedPayload,
 } from "./projectWikiEvents";
 import type { ProjectNerveIndex } from "./nerveIndex";
-import { sectionLabelFrom, type NerveSectionRecord } from "./nerveHomeApi";
+import { sectionLabelFrom, type NervePageReadState, type NerveSectionRecord } from "./nerveHomeApi";
 import { docRefOf, nerveAge, nerveSectionIcon, NerveOwner, type NerveDocRef } from "./ProjectSectionPage";
 import { NerveShowcase } from "./NerveShowcase";
+import { NerveDecoHome } from "./NerveDecoHome";
 import type { Appearance } from "../projects-dashboard/projectAppearance";
 import { SearchPassage, type Selection as PassageSelection } from "./SearchPassage";
 import { useNerveSearch } from "./useNerveSearch";
@@ -233,7 +235,7 @@ export function ProjectWikiIndex({
       const id = detail.id ?? detail.project_id;
       if (typeof id === "string" && id && id !== projectId) return;
       const docEvent = Boolean(
-        detail.doc_kind || detail.source_kind || detail.page_saved || detail.sections || detail.resync
+        detail.doc_kind || detail.source_kind || detail.page_saved || detail.sections || missedEvents(detail)
         || detail.resource_added || detail.resource_removed || detail.resource_updated || detail.commit,
       );
       if (!docEvent && Object.keys(detail).some(key => key !== "id" && key !== "project_id")) return;
@@ -688,7 +690,8 @@ export function ProjectNerveHome({
   heading,
   index,
   sections,
-
+  readPages,
+  onOpenTemplates,
   onOpenSection,
   onOpenDocument,
   onNewBrief,
@@ -707,10 +710,80 @@ export function ProjectNerveHome({
   index: ProjectNerveIndex;
   /** The project's sections (catalogue order and labels). */
   sections: readonly NerveSectionRecord[];
+  /** Per-user read state by path, or null when unavailable. */
+  readPages?: ReadonlyMap<string, NervePageReadState> | null;
   trackers?: readonly NerveHomeTracker[] | null;
+  onOpenTemplates?(): void;
   onOpenSection(id: string): void;
   onOpenDocument(ref: NerveDocRef): void;
   /** Quick New brief (C-041): the Create dialog on the Brief template. */
+  onNewBrief(): void;
+  onNewReport?(): void;
+  onCreate(): void;
+}) {
+  const isDecoHome = useThemeScopeProps()["data-pc-design"] === "deco" && layout === "horizon";
+  if (isDecoHome) {
+    return (
+      <NerveDecoHome
+        projectId={projectId}
+        index={index}
+        sections={sections}
+        readPages={readPages}
+        tools={tools}
+        onOpenSection={onOpenSection}
+        onOpenDocument={onOpenDocument}
+        onOpenTemplates={onOpenTemplates}
+        onNewBrief={onNewBrief}
+        onNewReport={onNewReport}
+        onCreate={onCreate}
+        onRefresh={onRefresh}
+      />
+    );
+  }
+  return (
+    <ClassicNerveHome
+      layout={layout}
+      tools={tools}
+      projectId={projectId}
+      projectName={projectName}
+      heading={heading}
+      index={index}
+      sections={sections}
+      onOpenSection={onOpenSection}
+      onOpenDocument={onOpenDocument}
+      onNewBrief={onNewBrief}
+      onNewReport={onNewReport}
+      onCreate={onCreate}
+      onRefresh={onRefresh}
+    />
+  );
+}
+
+function ClassicNerveHome({
+  layout = "horizon",
+  tools,
+  projectId,
+  projectName,
+  heading,
+  index,
+  sections,
+  onOpenSection,
+  onOpenDocument,
+  onNewBrief,
+  onNewReport,
+  onCreate,
+  onRefresh,
+}: {
+  projectId: string;
+  projectName?: string;
+  layout?: Appearance["nerve"]["layout"];
+  tools?: ReactNode;
+  onRefresh?: () => void;
+  heading: ReactNode;
+  index: ProjectNerveIndex;
+  sections: readonly NerveSectionRecord[];
+  onOpenSection(id: string): void;
+  onOpenDocument(ref: NerveDocRef): void;
   onNewBrief(): void;
   onNewReport?(): void;
   onCreate(): void;

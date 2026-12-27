@@ -77,6 +77,7 @@ vi.mock("@/stores/userActions", async (importOriginal) => ({
 
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 import { ComposerInput } from "./ComposerInput";
+import { describeDesigns, openComposerMenu, press } from "@/testing/composerDesigns";
 import { useNativeSessionOwnership } from "@/stores/session/chatPanes/nativeSessionOwnership";
 
 // Every measured element reports the host width; observers can be told a new one.
@@ -280,7 +281,70 @@ function openOverflow() {
   return screen.getByTestId("composer-overflow-menu");
 }
 
-describe("a pane that shows a session owns it: the full composer in every session host", () => {
+describeDesigns("every session host reaches every control of its session", (design) => {
+  const cases = SESSION_HOSTS.flatMap(({ host, placement }) => [WIDE, MID, NARROW, 0].map((width) => ({ host, placement, width })));
+  it.each(cases)("terminal, brief, limits, commands and project in a $host of $width px", async ({ placement, width }) => {
+    renderSessionHost(placement, width);
+    const folded = design === "today" && width > 0;
+    const more = async (name: string) => {
+      fireEvent.click(within(openOverflow()).getByTestId(name));
+      await waitFor(() => expect(screen.queryByTestId("composer-overflow-menu")).toBeNull());
+    };
+
+    if (folded && width === NARROW) await more("composer-overflow-terminal-door");
+    else await press(design, "terminal");
+    await waitFor(() => expect(openTerminal).toHaveBeenCalledTimes(1));
+
+    await press(design, "brief");
+    await waitFor(expectSessionBriefOpened);
+
+    await press(design, "limits");
+    const limits = await screen.findByRole("dialog", { name: "Usage limits and context" });
+    expect(limits.textContent).toContain("72k / 200k tokens used");
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    if (folded && width <= MID) fireEvent.click(within(openOverflow()).getByTestId("composer-overflow-project-picker"));
+    else fireEvent.pointerDown(screen.getByTestId("composer-project-picker"), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Lens" }));
+    await waitFor(() => expect(state.runtime.projects.setSessionProject).toHaveBeenCalledWith("sess-1", { project_id: "proj-lens" }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    if (folded && width === NARROW) await more("composer-overflow-commands");
+    else await press(design, "commands");
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("/"));
+  });
+
+  it.each([WIDE, NARROW])("one button is Stop while the box is empty and Send with text, at %i px", (width) => {
+    state.chat.inFlight = true;
+    renderSessionHost("rail", width, { inFlight: true });
+    const slot = within(document.querySelector(".lens-composer-send-slot") as HTMLElement);
+    fireEvent.click(slot.getByRole("button", { name: "Stop" }));
+    expect(state.chat.stop).toHaveBeenCalled();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "next instruction" } });
+    expect(slot.getAllByRole("button")).toHaveLength(1);
+    expect(slot.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("project and runtime mode are in view or one press away in a narrow host", async () => {
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "agent-lane", scope: "primary" },
+      transcript: { rows: [], messages: [] },
+      composer: { inFlight: false, submit: vi.fn(), runtimeMode: "headless", workingDirectory: { status: "reported", project: "Egregore", path: "/work/lens" } },
+    });
+    renderSessionHost("window", NARROW, { contract });
+    if (design === "framed") {
+      expect(document.querySelector(".lens-composer-under")!.textContent).toBe("Egregore");
+      expect((await openComposerMenu()).getByText("Headless")).toBeTruthy();
+    } else {
+      openOverflow();
+      expect(screen.getByTestId("composer-overflow-project-note").textContent).toContain("Egregore");
+      expect(screen.getByTestId("composer-overflow-runtime-mode").textContent).toContain("Headless");
+    }
+  });
+});
+
+describe("today's bar and what it folds into More, by host and width", () => {
   it.each(SESSION_HOSTS)(
     "a wide $host keeps the terminal door, ring, brief and project picker in its own bar, and each works",
     async ({ placement }) => {
@@ -471,7 +535,7 @@ describe("a pane that shows an agent lane owns its scope row", () => {
         workingDirectory: {
           status: "reported",
           project: "Egregore",
-          path: "/home/operator/Projects/egregore-lens",
+          path: "/home/user/Projects/egregore-lens",
           branch: "feat/t969",
         },
       },

@@ -69,6 +69,18 @@ COMMENT_LIFECYCLE_OBJECTS: tuple[tuple[str, str, str], ...] = (
         )
         """,
     ),
+    (
+        "table",
+        "pending_discussion_closes",
+        """
+        CREATE TABLE IF NOT EXISTS pending_discussion_closes (
+            subject_kind TEXT NOT NULL,
+            subject_key TEXT NOT NULL,
+            close_at REAL NOT NULL,
+            PRIMARY KEY (subject_kind, subject_key)
+        )
+        """,
+    ),
 )
 
 

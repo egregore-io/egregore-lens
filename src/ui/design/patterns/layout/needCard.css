@@ -1,0 +1,98 @@
+/* In the features layer: the keys and the field have a shape of their own here.
+   A plate with one hairline. Values of the theme only, flat; what a theme does not name falls back to its borders and planes. */
+@layer lens-features {
+  .lens-need {
+    --need-line: var(--lens-rim, inset 0 0 0 1px var(--lens-border-default));
+    position: relative; min-width: 0; padding: 20px clamp(14px, 4.5cqi, 22px); border-radius: var(--lens-radius-menu); overflow-wrap: anywhere;
+    background: var(--lens-surface-raised); color: var(--lens-text-secondary); box-shadow: var(--need-line);
+    font-size: .90625rem; line-height: 1.5;
+  }
+  .lens-need:focus { outline: none; }
+  .lens-need p { margin: 0; }
+  .lens-need button:not(:disabled) { cursor: pointer; }
+
+  .lens-need .lens-button svg { width: 15px; height: 15px; }
+
+  .lens-need-by { display: flex; align-items: center; gap: 10px; min-height: 28px; color: var(--lens-text-muted); font-size: .84375rem; }
+  .lens-need-face { flex: none; display: grid; width: 24px; height: 24px; }
+  .lens-need-face > * { width: 100%; height: 100%; border-radius: var(--lens-radius-md); }
+  .lens-need-who { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; }
+  .lens-need-who b { color: var(--lens-text-primary); font-size: .90625rem; font-weight: 500; }
+  .lens-need-by > .lens-button { flex: none; color: var(--lens-text-muted); font-weight: 400; }
+  .lens-need-by > .lens-button:is(:hover, :focus-visible) { color: var(--lens-text-primary); background: var(--lens-bg-hover); }
+  .lens-need-by > .lens-need-chat { margin-inline-end: -10px; padding-inline: 10px; gap: 7px; }
+  .lens-need .lens-need-chat svg { width: 12px; height: 12px; }
+  /* On a phone there is no side to open it at, and who asks needs the room. */
+  .lens-need { container: need / inline-size; }
+  @container need (max-width: 420px) { .lens-need-by > .lens-button:not(.lens-need-chat) { display: none; } }
+
+  .lens-need h3 { margin-block: 13px 7px; color: var(--lens-text-primary); font-size: 1.25rem; font-weight: 560; line-height: 1.24; letter-spacing: -.02em; text-wrap: balance; }
+  .lens-need h3 > button { display: flex; align-items: baseline; gap: 10px; width: 100%; font: inherit; letter-spacing: inherit; color: inherit; text-align: start; }
+  .lens-need h3 > button > span { flex: 1; min-width: 0; }
+  .lens-need h3 > button > svg { flex: none; align-self: center; width: 14px; height: 14px; color: var(--lens-text-faint); transition: transform .16s ease-out; }
+  .lens-need[data-open="true"] h3 > button > svg { transform: rotate(180deg); }
+  .lens-need-why { text-wrap: pretty; }
+  .lens-need-why[data-missing] { color: var(--lens-text-muted); }
+  .lens-need-about { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 12px; }
+  .lens-need .lens-need-about > .lens-button.lens-button {
+    max-width: 100%; height: auto; min-height: 32px; gap: 9px; padding: 5px 11px; text-align: start; white-space: normal; border-radius: var(--lens-radius-lg); background: var(--lens-bg-hover); color: var(--lens-text-secondary); font-weight: 400;
+  }
+  .lens-need .lens-need-about > .lens-button.lens-button:hover { background: var(--lens-surface-selected); color: var(--lens-text-primary); }
+  .lens-need .lens-need-about > .lens-button.lens-button > span { min-width: 0; }
+  .lens-need .lens-need-about svg:last-child { width: 11px; height: 11px; }
+  .lens-need-more { display: grid; justify-items: start; gap: 8px; margin-block-start: 12px; }
+
+  .lens-need-more > :not(.lens-waiting-parent-chip, p) { justify-self: stretch; }
+
+  .lens-need-answers { display: grid; gap: 7px; margin-block-start: 13px; }
+  .lens-need-answers > button {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; width: 100%; padding: 10px 14px 11px;
+    border: 0; border-radius: var(--lens-radius-tile); background: none; color: inherit; font: inherit; text-align: start; box-shadow: var(--need-line);
+  }
+  .lens-need-answers > button:hover:not(:disabled) { background: var(--lens-bg-hover); }
+  .lens-need-answers > button[data-pick] { background: var(--lens-surface-selected); box-shadow: inset 0 0 0 1px var(--lens-border-strong); }
+  .lens-need-answers > button:disabled { opacity: .6; }
+  .lens-need-answers b { color: var(--lens-text-primary); font-size: .9375rem; font-weight: 500; }
+  .lens-need-answers :is(em, span) { color: var(--lens-text-muted); font-size: .84375rem; font-style: normal; line-height: 1.4; }
+  .lens-need-answers > button > span { grid-column: 1 / -1; }
+
+  .lens-need-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 13px; }
+  .lens-need-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0 0 -10px; }
+  .lens-need-foot > .lens-button { padding-inline: 10px; color: var(--lens-text-muted); font-weight: 400; }
+  .lens-need .lens-need-ask:not([data-main]) svg { width: 13px; height: 13px; }
+  .lens-need-own { display: flex; align-items: center; gap: 8px; margin-block-start: 12px; }
+  .lens-need-own .lens-input {
+    flex: 1; min-width: 0; height: 40px; padding: 0 16px; border: 0; border-radius: var(--lens-radius-full); font: inherit;
+    background: var(--lens-surface-inset); color: var(--lens-text-primary); box-shadow: var(--lens-sink, inset 0 0 0 1px var(--lens-border-subtle));
+  }
+  .lens-need-own .lens-input::placeholder { color: var(--lens-text-faint); }
+  .lens-need-own .lens-input:is(:focus, :focus-visible) { outline: 0; box-shadow: inset 0 0 0 1px var(--lens-border-strong); }
+  .lens-need .lens-need-own .lens-button.lens-button { flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--lens-surface-selected); color: var(--lens-text-muted); }
+  .lens-need .lens-need-own:focus-within .lens-button.lens-button:not(:disabled) { background: var(--lens-key-light, var(--lens-text-primary)); color: var(--lens-key-ink); }
+  .lens-need .lens-need-status { margin-block-start: 10px; color: var(--lens-text-muted); font-size: .84375rem; }
+  .lens-need .lens-need-status[data-tone="error"] { color: var(--lens-danger-ink, var(--lens-danger)); }
+
+  .lens-need-result {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 42px; margin-block-start: 13px; padding: 5px 6px 5px 13px;
+    border-radius: var(--lens-radius-xl); background: var(--lens-surface-selected); color: var(--lens-text-primary); animation: lens-need-show .18s ease-out;
+  }
+  .lens-need-result > svg { flex: none; width: 15px; height: 15px; color: var(--lens-good); }
+  .lens-need-result[data-trouble] > svg { color: var(--lens-warning); }
+  .lens-need-result > span { flex: 1 1 10rem; min-width: 0; }
+  .lens-need-result small { display: block; color: var(--lens-text-muted); font-size: .84375rem; }
+  .lens-need-result > .lens-button { flex: none; color: var(--lens-text-muted); font-weight: 400; }
+  .lens-need-result > .lens-button:is(:hover, :focus-visible) { color: var(--lens-text-primary); background: var(--lens-bg-hover); }
+  @keyframes lens-need-show { from { opacity: 0; transform: translateY(4px); } }
+
+  /* The line it is until it is opened. */
+  .lens-need[data-open="false"] { padding-block: 13px; }
+  .lens-need[data-open="false"] h3 { margin-block: 6px 2px; font-size: .9375rem; font-weight: 500; letter-spacing: -.008em; }
+  .lens-need[data-open="false"] .lens-need-why { overflow: hidden; color: var(--lens-text-muted); font-size: .875rem; white-space: nowrap; text-overflow: ellipsis; }
+  .lens-need[data-open="false"] .lens-need-why * { display: inline; }
+
+  .lens-need :is(button, a):focus-visible { outline: 1.5px solid var(--lens-accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    .lens-need h3 > button > svg { transition: none; }
+    .lens-need-result { animation: none; }
+  }
+}

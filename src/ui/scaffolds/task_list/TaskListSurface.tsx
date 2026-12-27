@@ -308,21 +308,10 @@ function AddTaskModal({
 
   return createPortal(
     <ModalDialog
+      title="Task details"
       titleId="add-task-title"
+      size="large"
       overlayClassName="lens-scaffold-task-modal-overlay"
-      panelClassName="lens-scaffold-task-modal-panel"
-      bodyClassName="lens-scaffold-task-modal-body"
-      footerClassName="lens-scaffold-task-modal-footer"
-      header={
-        <div className="lens-modal-titlebar lens-scaffold-task-modal-titlebar">
-          <h3
-            id="add-task-title"
-            className="lens-scaffold-task-modal-title"
-          >
-            Task details
-          </h3>
-        </div>
-      }
       footer={
         <>
           <Button
@@ -330,8 +319,6 @@ function AddTaskModal({
             onClick={onClose}
             disabled={busy}
             variant="ghost"
-            size="sm"
-            className="lens-scaffold-task-modal-btn-cancel"
           >
             Cancel
           </Button>
@@ -339,8 +326,6 @@ function AddTaskModal({
             type="submit"
             disabled={busy || !draft.trim()}
             variant="primary"
-            size="sm"
-            className="lens-scaffold-task-modal-btn-add"
           >
             {busy ? <Spinner className="lens-scaffold-spin" /> : <Plus className="lens-scaffold-glyph-xs" />}
             <span>{busy ? "Adding" : "Add"}</span>
@@ -348,14 +333,15 @@ function AddTaskModal({
         </>
       }
       closeOnOverlayMouseDown
-      onClose={busy ? undefined : onClose}
+      onClose={onClose}
+      closeDisabled={busy}
       formProps={{ onSubmit }}
     >
       <FormField
         as="div"
         label="Task"
         labelAs="label"
-        labelClassName="lens-scaffold-task-modal-label"
+        className="lens-dialog-field"
         labelProps={{ htmlFor: "new-task-input" }}
       >
         <Textarea
@@ -365,7 +351,7 @@ function AddTaskModal({
           onChange={(event) => onDraftChange(event.target.value)}
           disabled={busy}
           placeholder="Describe the next concrete thing to do"
-          className="lens-scaffold-task-modal-textarea"
+          rows={7}
           autoComplete="off"
           spellCheck={false}
         />

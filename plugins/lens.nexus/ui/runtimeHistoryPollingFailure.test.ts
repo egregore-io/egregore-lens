@@ -66,7 +66,7 @@ function setup(withLanes = false) {
       op: "transcript_updated",
       latestSeq: ++pushSeq,
     });
-    await vi.advanceTimersByTimeAsync(16);
+    await vi.advanceTimersByTimeAsync(1_050);
   };
   return { ui, invoke, fail, historyReads, gaps,
     setHistory: (read: typeof readHistory) => { readHistory = read; },

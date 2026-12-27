@@ -53,7 +53,7 @@ def execute(words, replies=(), stdin="", noun="ticket"):
     ("ticket", ["title", "T-12", "New title", "--who", "Tester"]),
     ("ticket", ["assign", "T-12", "Operator", "--who", "Tester"]),
     ("ticket", ["link", "T-12", "blocks", "T-13", "--who", "Tester"]),
-    ("ticket", ["create", "--title", "New work", "--label", "one", "--label", "two",
+    ("ticket", ["create", "--title", "New work", "--type", "feature", "--project", "Board", "--label", "one", "--label", "two",
                 "--assignee", "Operator", "--priority", "high", "--status", "backlog", "--force", "--who", "Tester"]),
     ("thread", ["history", "T-12/TH-2"]),
     ("thread", ["reply", "T-12/TH-2", "--who", "Tester"]),
@@ -86,7 +86,7 @@ def test_invalid_attribution_fails_before_connecting(monkeypatch, who, capsys):
 
 @pytest.mark.parametrize("flags,expected", [
     ([], [15, 12]), (["--assignee", "TESTER"], [12]),
-    (["--all", "--status", "done"], [14]), (["--all", "--limit", "2"], [16, 15]),
+    (["--status", "done"], [14]), (["--all", "--status", "done"], [14]), (["--all", "--limit", "2"], [16, 15]),
 ])
 def test_list_filters_and_numeric_order(flags, expected, capsys):
     items = [ticket(), ticket(14, status="done"), ticket(13, labels=["idea"]),
@@ -176,7 +176,7 @@ def test_stale_patch_failure_propagates_without_fallback_or_note_write():
 def test_duplicate_create_refuses_before_template_lookup_or_write(monkeypatch):
     for key in ("LENS_PROJECT_ID", "LENS_PROJECT", "NEXUS_PROJECT"):
         monkeypatch.delenv(key, raising=False)
-    client = Client([(
+    client = Client([("projects.list_projects", {"projects": [{"id": "project-1", "name": "Board"}]}), (
         "projects.action_item_check_duplicates",
         {
             "mode": "hybrid",
@@ -185,23 +185,24 @@ def test_duplicate_create_refuses_before_template_lookup_or_write(monkeypatch):
             "matches": [{"item_id": "item-12", "ref": "T-12", "title": "Repair bridge", "status": "todo", "score": 0.92, "classification": "strong_duplicate"}],
         },
     )])
-    args = cli.parser().parse_args(["projects", "ticket", "create", "--title", "Repair bridge", "--who", "Tester"])
+    args = cli.parser().parse_args(["projects", "ticket", "create", "--title", "Repair bridge", "--project", "Board", "--type", "bug", "--who", "Tester"])
     with pytest.raises(cli.CliError, match="likely duplicate") as error:
         asyncio.run(cli.execute(args, client, io.StringIO("Current scope")))
     assert error.value.code == 3
-    assert [m for m, _ in client.calls] == ["projects.action_item_check_duplicates"]
+    assert [m for m, _ in client.calls] == ["projects.list_projects", "projects.action_item_check_duplicates"]
 
 
 def test_forced_create_keeps_origin_author_and_user_assignee(capsys, monkeypatch):
     for key in ("LENS_PROJECT_ID", "LENS_PROJECT", "NEXUS_PROJECT"):
         monkeypatch.delenv(key, raising=False)
-    calls = execute(["create", "--title", "Repair bridge", "--project", "project-1",
+    calls = execute(["create", "--title", "Repair bridge", "--type", "bug", "--project", "project-1",
                      "--distinct-reason", "Separate transport path",
                      "--assignee", "Operator", "--label", "bug", "--who", "Tester"], [
         ("projects.list_projects", {"projects": [{"id": "project-1", "name": "Board", "status": "active"}]}),
         ("projects.action_item_create", {"ref": "T-1200"}),
     ], "  Current truth\n")
     item = calls[-1][1]["item"]
+    assert item["metadata"]["ticketType"] == "bug"
     assert item["origin"] == {"type": "agent", "id": "Tester"}
     assert item["assignee"] == {"type": "user", "id": "Operator"}
     assert calls[-1][1]["dedupe_resolution"] == {"action": "create_distinct", "reason": "Separate transport path"}
@@ -227,17 +228,74 @@ def test_link_checks_both_project_owners_and_keeps_author():
 def test_thread_history_paginates_threads_and_emits_entries_oldest_first(capsys):
     thread = {"id": "thread-2", "ref": "TH-2"}
     calls = execute(["history", "t-12/th-2"], [
-        ("projects.ref_lookup", {"task": ticket()}),
-        ("comments.threads_list", {"threads": [{"thread": {"id": "thread-3", "ref": "TH-3"}}], "threads_before": 30}),
-        ("comments.threads_list", {"threads": [{"thread": thread}], "threads_before": None}),
+        ("comments.thread_resolve", {"thread": thread, "location": None}),
         ("comments.entries_list", {"entries": [{"id": "newer"}, {"id": "newest"}], "before": 20}),
         ("comments.entries_list", {"entries": [{"id": "oldest"}], "before": None}),
     ], noun="thread")
-    assert calls[2][1]["threads_before"] == 30
-    assert calls[3][1] == {"thread_id": "thread-2", "limit": 100}
-    assert calls[4][1] == {"thread_id": "thread-2", "limit": 100, "before": 20}
+    assert calls[0] == ("comments.thread_resolve", {"ref": "T-12/TH-2"})
+    assert calls[1] == ("comments.entries_list", {"thread_id": "thread-2", "limit": 100})
+    assert calls[2] == ("comments.entries_list", {"thread_id": "thread-2", "limit": 100, "before": 20})
     assert [json.loads(line)["id"] for line in capsys.readouterr().out.splitlines()] == [
         "thread-2", "oldest", "newer", "newest"]
+
+
+def test_file_thread_reply_and_history_accept_bare_th_ref(capsys, monkeypatch):
+    monkeypatch.delenv("LENS_WHO", raising=False)
+    monkeypatch.setenv("NEXUS_NAME", "triager")
+
+    # 1. `lens-cmd projects thread reply TH-628 "<text>"` (positional text + NEXUS_NAME)
+    calls = execute(["reply", "th-628", "Checked the file comment."], [
+        ("comments.agent_reply", {"id": "ent_1", "ref": "TH-628#2"}),
+    ], noun="thread")
+    assert calls == [(
+        "comments.agent_reply",
+        {
+            "ref": "TH-628",
+            "body": "Checked the file comment.",
+            "who": "triager",
+            "expected_profile_binding": Client.binding,
+        },
+    )]
+    capsys.readouterr()
+
+    # 2. Top-level `lens-cmd thread reply TH-628` (stdin)
+    top_reply_client = Client([("comments.agent_reply", {"id": "ent_2", "ref": "TH-628#3"})])
+    top_reply_args = cli.parser().parse_args(["thread", "reply", "TH-628"])
+    asyncio.run(cli.execute(top_reply_args, top_reply_client, io.StringIO("From stdin")))
+    assert top_reply_client.calls == [(
+        "comments.agent_reply",
+        {
+            "ref": "TH-628",
+            "body": "From stdin",
+            "who": "triager",
+            "expected_profile_binding": Client.binding,
+        },
+    )]
+    capsys.readouterr()
+
+    # 3. Top-level `lens-cmd thread history TH-628` (file thread with location)
+    thread = {"id": "thread-628", "ref": "TH-628", "subjectKind": "file"}
+    location = {"path": "/tmp/spec.md", "start_line": 12, "end_line": 14}
+    hist_client = Client([
+        ("comments.thread_resolve", {"thread": thread, "location": location}),
+        ("comments.entries_list", {"entries": [{"id": "e1", "body": "First note"}], "before": None}),
+    ])
+    hist_args = cli.parser().parse_args(["thread", "history", "TH-628"])
+    asyncio.run(cli.execute(hist_args, hist_client, io.StringIO("")))
+    assert hist_client.calls == [
+        ("comments.thread_resolve", {"ref": "TH-628"}),
+        ("comments.entries_list", {"thread_id": "thread-628", "limit": 100}),
+    ]
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert out[0]["id"] == "thread-628"
+    assert out[0]["location"] == location
+    assert out[1]["id"] == "e1"
+
+    # 4. Decision thread `D-12/TH-3` is also accepted
+    dec_client = Client([("comments.agent_reply", {"id": "ent_3"})])
+    dec_args = cli.parser().parse_args(["projects", "thread", "reply", "D-12/TH-3", "Agreed"])
+    asyncio.run(cli.execute(dec_args, dec_client, io.StringIO("")))
+    assert dec_client.calls[0][1]["ref"] == "D-12/TH-3"
 
 
 def test_thread_reply_carries_selected_profile_binding_without_lookups():
@@ -246,6 +304,24 @@ def test_thread_reply_carries_selected_profile_binding_without_lookups():
     ], "  café reply\n    indented\n", noun="thread")
     assert calls == [("comments.agent_reply", {"ref": "T-12/TH-2", "body": "  café reply\n    indented\n", "who": "Tester",
                                               "expected_profile_binding": Client.binding})]
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_a_ticket_is_shown_when_its_comments_cannot_be_read(flags, capsys):
+    refusal = "Comments need Nexus, which cannot be reached right now."
+    execute(["show", "T-12", *flags], [
+        ("projects.ref_lookup", {"task": ticket()}),
+        ("projects.action_item_updates_list", {"updates": [{"author": "Ada", "body": "Half done"}]}),
+        ("comments.threads_list", cli.CliError(refusal)),
+    ])
+    out = capsys.readouterr().out
+    if flags:
+        shown = json.loads(out)
+        assert (shown["id"], shown["threads"], shown["threadsError"]) == (
+            "item-12", [], "Comments cannot be read now. " + refusal)
+    else:
+        assert "Half done" in out and "Comments cannot be read now. " + refusal in out
+        assert "Comment threads" not in out
 
 
 def test_history_refuses_nonadvancing_cursor():
@@ -280,12 +356,8 @@ class Socket:
         self.closed = True
 
 
-@pytest.mark.parametrize("bindings", [["wrong-home"], ["matching", "matching"]])
-def test_cdp_refuses_wrong_or_ambiguous_profile_without_mutations(monkeypatch, tmp_path, bindings):
-    from lens.domains.comments.authority import profile_binding_for_home
-
-    expected = profile_binding_for_home(tmp_path)
-    sockets = [Socket(expected if binding == "matching" else binding) for binding in bindings]
+def serve_pages(monkeypatch, sockets, addresses):
+    """The debug port of a running app: one page and one socket for each window."""
 
     class Response:
         async def __aenter__(self):
@@ -298,7 +370,8 @@ def test_cdp_refuses_wrong_or_ambiguous_profile_without_mutations(monkeypatch, t
             pass
 
         async def json(self):
-            return [{"type": "page", "webSocketDebuggerUrl": f"ws://localhost/{i}"} for i in range(len(sockets))]
+            return [{"type": "page", "url": address, "webSocketDebuggerUrl": f"ws://localhost/{i}"}
+                    for i, address in enumerate(addresses)]
 
     class Session:
         closed = False
@@ -315,11 +388,45 @@ def test_cdp_refuses_wrong_or_ambiguous_profile_without_mutations(monkeypatch, t
     session = Session()
     monkeypatch.setitem(sys.modules, "aiohttp", SimpleNamespace(
         ClientSession=lambda **kwargs: session, ClientTimeout=lambda **kwargs: None, ClientError=OSError))
+    return session
+
+
+APP = "file:///opt/lens/dist/index.html"
+POPPED_OUT = [f"{APP}?lensWindow=popout-1", f"{APP}?legacyChat=1&lensWindow=popout-2"]
+
+
+@pytest.mark.parametrize("bindings,addresses", [
+    (["wrong-home"], [APP]),
+    (["matching", "matching"], [APP, APP]),
+    (["matching", "matching"], [APP, "file:///opt/other/dist/index.html"]),
+    (["matching", "matching"], [APP, "file:///opt/other/dist/index.html?lensWindow=popout-1"]),
+    (["matching", "matching"], POPPED_OUT),
+])
+def test_cdp_refuses_wrong_or_ambiguous_profile_without_mutations(monkeypatch, tmp_path, bindings, addresses):
+    from lens.domains.comments.authority import profile_binding_for_home
+
+    expected = profile_binding_for_home(tmp_path)
+    sockets = [Socket(expected if binding == "matching" else binding) for binding in bindings]
+    session = serve_pages(monkeypatch, sockets, addresses)
     with pytest.raises(cli.CliError, match="expected one compatible Lens"):
         asyncio.run(cli.LensClient(tmp_path, "http://localhost:9463").__aenter__())
     assert session.closed and all(socket.closed for socket in sockets)
     assert all(len(socket.sent) == 1 for socket in sockets)
     assert all('"projects.cli_context"' in socket.sent[0]["params"]["expression"] for socket in sockets)
+
+
+@pytest.mark.parametrize("place", [0, 1, 2])
+def test_cdp_uses_the_main_window_when_others_are_popped_out(monkeypatch, tmp_path, place):
+    from lens.domains.comments.authority import profile_binding_for_home
+
+    addresses = [*POPPED_OUT]
+    addresses.insert(place, APP)
+    sockets = [Socket(profile_binding_for_home(tmp_path)) for _ in addresses]
+    session = serve_pages(monkeypatch, sockets, addresses)
+    client = asyncio.run(cli.LensClient(tmp_path, "http://localhost:9463").__aenter__())
+    assert client.ws is sockets[place] and not session.closed
+    assert [bool(socket.closed) for socket in sockets] == [i != place for i in range(3)]
+    assert all(len(socket.sent) == 1 for socket in sockets)
 
 
 def test_cdp_mutation_error_is_not_retried(tmp_path):
@@ -331,8 +438,8 @@ def test_cdp_mutation_error_is_not_retried(tmp_path):
 
 
 def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(monkeypatch, tmp_path):
-    """follow-up: `lens inbox list|read` works out of the box via the packaged
-    `scripts/lens-cli` entry point AND via system Python 3.10+ (`python3 -I`, stdlib only,
+    """follow-up: `lens-cmd inbox list|read` works out of the box via the packaged
+    `scripts/lens-cmd` entry point AND via system Python 3.10+ (`python3 -I`, stdlib only,
     no aiohttp/pydantic/asyncio.timeout) over the running Lens's 0600 Unix socket,
     never opening SQLite directly from outside Lens."""
     import os
@@ -376,7 +483,7 @@ def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(mon
     )
 
     repo_root = Path(__file__).resolve().parents[4]
-    launcher = repo_root / "scripts" / "lens-cli"
+    launcher = repo_root / "scripts" / "lens-cmd"
     cli_script = repo_root / "src-tauri" / "src-python" / "lens" / "cli.py"
 
     # Run ReplyIngress in a background thread so synchronous subprocesses can talk to it.
@@ -407,7 +514,7 @@ def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(mon
     assert not server_err, f"ReplyIngress error: {server_err[0]!r}"
 
     try:
-        # 1. Packaged `scripts/lens-cli` must exist and be executable.
+        # 1. Packaged `scripts/lens-cmd` must exist and be executable.
         assert launcher.is_file() and os.access(launcher, os.X_OK), f"missing executable {launcher}"
 
         # 2. System python3 -I (stdlib-only, no aiohttp/pydantic/3.11+) lists unread items.
@@ -426,7 +533,7 @@ def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(mon
         assert "Assigned: T-1285" in r_list.stdout
         assert "Mentioned on T-1055" in r_list.stdout
 
-        # 3. Packaged `scripts/lens-cli` marks them read (defaulting recipient from NEXUS_NAME).
+        # 3. Packaged `scripts/lens-cmd` marks them read (defaulting recipient from NEXUS_NAME).
         r_read = subprocess.run(
             [str(launcher), "--home", str(home), "inbox", "read"],
             env=env_clean,
@@ -473,6 +580,7 @@ def test_projects_page_save_outputs_canonical_link(monkeypatch, capsys):
                 "sha256": "abc123",
             }
 
+    monkeypatch.setenv("LENS_CDP_URL", "http://127.0.0.1:9463")
     monkeypatch.setattr(cli, "LensClient", lambda *a, **k: FakeClient())
     monkeypatch.setattr(sys, "stdin", io.StringIO("# Screen Inventory\n"))
     rc = cli.main(
@@ -494,3 +602,129 @@ def test_projects_page_save_outputs_canonical_link(monkeypatch, capsys):
     assert rc_tpl == 0
     out_tpl = json.loads(capsys.readouterr().out)
     assert "link" not in out_tpl
+
+
+@pytest.mark.parametrize("words,method,fields", [
+    (["done-check", "T-12", "no", "--request", "pending"], "projects.ticket_done_check",
+     {"answer": "no", "request_id": "pending"}),
+    (["done-check", "T-12", "yes", "--reviewer", "checker"], "projects.ticket_done_check",
+     {"answer": "yes", "reviewer_id": "checker"}),
+    (["review", "T-12", "pass"], "projects.ticket_review",
+     {"verdict": "pass"}),
+    (["review", "T-12", "reject", "--round", "claim"], "projects.ticket_review",
+     {"verdict": "reject", "round_ref": "claim"}),
+    (["review", "T-12", "merge", "--round", "claim", "--merge-commit", "a"*40], "projects.ticket_review",
+     {"verdict": "merge", "round_ref": "claim", "merge_commit": "a"*40}),
+    (["nudge", "T-12", "--assignee", "builder", "--request", "pending"], "projects.ticket_nudge",
+     {"assignee": "builder", "request_id": "pending", "operation": "ask"}),
+])
+def test_ticket_completion_uses_socket_identity_and_ticket_version(words, method, fields, monkeypatch):
+    from lens.domains.comments.reply_ingress import _CLI_INVOKE_ALLOWED_METHODS
+
+    monkeypatch.setenv("LENS_WHO", "untrusted")
+    calls = execute([*words, "--note", "evidence"], [
+        ("projects.ref_lookup", {"task": ticket()}), (method, {"ok": True}),
+    ])
+    assert method in cli.UnixSocketBoardClient._CLI_INVOKE_METHODS
+    assert method in _CLI_INVOKE_ALLOWED_METHODS
+    assert calls[-1] == (method, {
+        "item_id": "item-12", "expected_project_id": "project-1",
+        "expected_updated_at": 71, "note": "evidence", **fields,
+    })
+
+
+@pytest.mark.parametrize("words", [
+    ["done-check", "T-12", "maybe"],
+    ["done-check", "T-12", "yes", "--who", "someone"],
+    ["review", "T-12", "maybe"],
+    ["nudge", "T-12", "--note", "message"],
+])
+def test_ticket_completion_rejects_ambiguous_commands(words):
+    with pytest.raises(SystemExit):
+        cli.parser().parse_args(["projects", "ticket", *words])
+
+
+def test_ticket_completion_never_falls_back_to_renderer(monkeypatch, capsys):
+    monkeypatch.setenv("LENS_CDP_URL", "http://localhost:9999")
+    monkeypatch.delenv("LENS_WHO", raising=False)
+    monkeypatch.setattr(cli, "LensClient", lambda *a: pytest.fail("unexpected renderer fallback"))
+    client = Client([("projects.ref_lookup", cli.UnsupportedSocketKindError("old socket"))])
+    monkeypatch.setattr(cli, "UnixSocketBoardClient", lambda home: client)
+    assert cli.main(["projects", "ticket", "done-check", "T-12", "no"]) == 2
+    assert "old socket" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ref", [
+    "T-2/TH-12:3", "D-4/TH-12:000", "TH-12:00A", "TH-12:1234", "TH-12:" + "001:" * 32 + "001",
+    "direct-agent:a", "paper.pdf:123", "TH-9007199254740992:001",
+])
+def test_thread_cli_invalid_address_does_not_reach_host(ref):
+    with pytest.raises(cli.CliError, match="name a discussion"):
+        execute(["history", ref], noun="thread")
+
+
+def test_thread_cli_keeps_hex_addresses_and_machine_focus(capsys):
+    ref = "T-12/TH-1" + ":0af" * 32
+    entry = {"id": "e", "number": 32, "address": ref.split("/")[1]}
+    client = Client([
+        ("comments.thread_resolve", {"thread": {"id": "t"}, "entry": entry}),
+        ("comments.entries_list", {"thread_id": "t", "entries": [entry]}),
+    ])
+    args = cli.parser().parse_args(["thread", "history", ref])
+    asyncio.run(cli.execute(args, client, io.StringIO()))
+    assert client.calls[0] == ("comments.thread_resolve", {"ref": ref})
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [
+        {"id": "t", "entry": entry}, entry,
+    ]
+    calls = execute(["reply", "t-12/th-1:0af", "--who", "label"], [
+        ("comments.agent_reply", {"address": "TH-1:0af:001"}),
+    ], "test", noun="thread")
+    assert calls[0][1]["ref"] == "T-12/TH-1:0af"
+
+
+def test_thread_cli_never_retries_shared_errors_or_prints_mixed_pages(capsys):
+    args = cli.parser().parse_args(["thread", "history", "T-1/TH-1"])
+    for replies in [
+        [("comments.thread_resolve", cli.CliError("Invalid discussion"))],
+        [("comments.thread_resolve", {"thread": {"id": "t"}}),
+         ("comments.entries_list", {"thread_id": "other", "entries": []})],
+    ]:
+        client = Client(replies)
+        client.shared_discussions = True
+        with pytest.raises(cli.CliError):
+            asyncio.run(cli.execute(args, client, io.StringIO()))
+        assert not client.replies
+        assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["projects", "ticket", "show", "T-12"], "tell the person"),
+        (["projects", "page", "save", "--create-only", "demo", "plans", "x"], "Markdown file"),
+        (["projects", "mockups", "path", "demo"], "mockups check|publish"),
+        (["projects", "mockups", "new", "demo", "sample-topic"], "mockups check|publish"),
+        (["thread", "reply", "T-12/TH-1"], "answer in the chat"),
+    ],
+)
+def test_windows_reports_plain_guidance_without_traceback(monkeypatch, capsys, argv, expected):
+    monkeypatch.setattr(cli, "_supports_unix_peer_socket", lambda: False)
+    monkeypatch.delenv("LENS_CDP_URL", raising=False)
+    rc = cli.main(argv)
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "does not work on Windows yet" in err
+    assert expected in err
+    assert "Traceback" not in err
+
+
+def test_windows_page_check_runs_offline(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "_supports_unix_peer_socket", lambda: False)
+    monkeypatch.delenv("LENS_CDP_URL", raising=False)
+    doc = tmp_path / "sample.md"
+    doc.write_text("# Sample plan\n\nPlain body text.\n", encoding="utf-8")
+    rc = cli.main(["projects", "page", "check", str(doc)])
+    err = capsys.readouterr().err
+    assert "does not work on Windows yet" not in err
+    assert "Traceback" not in err
+    assert rc in (0, 1)

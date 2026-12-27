@@ -106,7 +106,7 @@
     }
     &[aria-pressed="true"] {
       border-color: var(--lens-text-primary);
-      background: var(--lens-bg-tertiary);
+      background: var(--lens-surface-current, var(--lens-bg-tertiary));
     }
     & > span {
       display: flex;
@@ -118,7 +118,7 @@
     }
   }
   .native-select > svg,
-  .native-compare .lens-settings-preset-modal-body > svg,
+  .native-compare .lens-dialog-frame-body > svg,
   .native-live [data-testid="appearance-workbench-preview"] > svg {
     display: block;
     height: auto;
@@ -142,22 +142,15 @@
       color: var(--lens-text-primary);
     }
   }
-  .native-compare.lens-settings-preset-modal {
-    width: min(52rem, 95vw);
+  .native-compare {
+    --dialog-width: 52rem;
   }
-  .native-compare .lens-settings-preset-modal-body {
-    max-height: 76dvh;
-  }
-  .native-confirm,
   .native-step,
   .native-theme-actions {
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
     flex-wrap: wrap;
-  }
-  .native-confirm {
-    justify-content: end;
   }
   .native-step {
     justify-content: space-between;
@@ -184,7 +177,7 @@
     font-size: var(--lens-text-xs);
   }
   .native-appearance .lens-settings-pvtab[data-active="true"] {
-    background: var(--lens-bg-tertiary);
+    background: var(--lens-surface-current, var(--lens-bg-tertiary));
     color: var(--lens-text-primary);
   }
   .native-appearance .lens-settings-identity-advanced {

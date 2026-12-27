@@ -38,7 +38,7 @@
   :is(.lens-team, .lens-team-dialog) :where(button, input, textarea, select):focus-visible { outline: 2px solid var(--tm-blue); outline-offset: 2px; }
   :is(.lens-team, .lens-team-dialog) :where(b, strong, h1, h2, h3) { font-weight: 590; }
   .lens-team h1 { font-size: clamp(1.625rem, 2.27cqi, 2.25rem); line-height: 1.17; font-weight: 660; letter-spacing: -.04em; }
-  :is(.lens-team, .lens-team-dialog) h2 { font-size: 1.13em; line-height: 1.35; font-weight: 635; letter-spacing: -.029em; }
+  .lens-team h2 { font-size: 1.13em; line-height: 1.35; font-weight: 635; letter-spacing: -.029em; }
   :is(.lens-team, .lens-team-dialog) small { display: block; margin-top: 2px; font-size: .88em; color: var(--tm-dim); }
   .lens-team .tm-muted { color: var(--tm-dim); }
   :is(.lens-team, .lens-team-dialog) .tm-grow { flex: 1; }
@@ -111,7 +111,7 @@
   .tm-tabs { display: flex; align-items: center; gap: 5px; margin-bottom: 15px; }
   .lens-team .tm-tab { justify-content: center; min-height: 40px; padding: .6em 1.02em; gap: 9px; border-radius: 11px; color: var(--tm-ink); font-weight: 510; }
   .lens-team .tm-tab:hover { background: var(--tm-soft); color: var(--tm-txt); }
-  .lens-team .tm-tab[aria-pressed="true"] { background: var(--lens-surface-raised); color: var(--tm-txt); }
+  .lens-team .tm-tab[aria-pressed="true"] { background: var(--lens-surface-current, var(--lens-surface-raised)); color: var(--tm-txt); }
   .tm-tab[aria-pressed="true"] > svg { color: var(--tm-blue); }
   .tm-tab:not([aria-pressed="true"]) .tm-count { background: var(--tm-tile); color: var(--tm-dim); }
   .tm-jump { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; }
@@ -368,24 +368,6 @@
     .tm-member .tm-assigned { padding-left: 46px; font-size: 0.75rem; }
     .tm-member .tm-membername { gap: 8px; }
   }
-
-  /* dialogs */
-  .tm-dialog-backdrop { background: color-mix(in srgb, var(--lens-bg-primary) 68%, transparent); }
-  .lens-team-dialog.lens-dialog-frame {
-    inline-size: min(510px, 94vw); max-block-size: 88dvh; padding: 0 22px 20px; overflow: auto;
-    border: 1px solid var(--tm-line); border-radius: 20px; background: var(--tm-tile); color: var(--tm-txt);
-    font-size: 0.875rem; line-height: 1.48;
-  }
-  .lens-team-dialog .tm-dialog-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 17px 0 14px; background: var(--tm-tile); }
-  .lens-team-dialog .tm-dialog-head h2 { margin: 0; font-size: 1.1875rem; font-weight: 635; letter-spacing: -.029em; color: var(--tm-txt); }
-  .lens-team-dialog .tm-dialog-head button { padding: 7px; color: var(--tm-dim); }
-  .lens-team-dialog .tm-dialog-head button:hover { color: var(--tm-txt); }
-  .lens-team-dialog .tm-dialog-body > .tm-caption { margin-bottom: 16px; }
-  .lens-team-dialog .tm-dialog-foot { display: flex; justify-content: flex-end; gap: 9px; margin-top: 17px; }
-  .lens-team-dialog .tm-button { min-height: 38px; }
-  .lens-team-dialog .tm-chooser { display: flex; align-items: center; gap: 12px; inline-size: 100%; padding: 13px 0; }
-  .lens-team-dialog .tm-chooser + .tm-chooser { border-top: 1px solid var(--tm-line); }
-  .lens-team-dialog .tm-chooser:hover { color: var(--tm-blue); }
   .lens-team-dialog .tm-chooser :is(.tm-tone, .tm-idc) { flex: none; inline-size: 32px; }
   .lens-team-dialog .tm-chooser small { margin-top: 3px; }
   .lens-team-dialog .tm-read { display: flex; align-items: center; gap: 11px; min-height: 66px; padding: 10px 0; }
@@ -395,7 +377,7 @@
   .tm-extra-member { display: flex; align-items: center; gap: 8px; margin: 4px 0 13px; }
   .tm-extra-member .tm-idc { inline-size: 26px; }
   .tm-extra-member span { color: var(--tm-ink); font-size: .93em; }
-  .lens-team-dialog .tm-textarea { display: block; inline-size: 100%; min-block-size: 192px; margin: 14px 0 0; padding: 14px; resize: vertical; border: 1px solid var(--tm-line); border-radius: 11px; background: var(--lens-bg-secondary); line-height: 1.6; }
+  .lens-team-dialog .tm-textarea { display: block; inline-size: 100%; min-block-size: 192px; margin: 14px 0 0; padding: 14px; resize: vertical; line-height: 1.6; }
   .lens-team-dialog .tm-history { margin-top: 16px; }
   .lens-team-dialog .tm-history summary { cursor: pointer; }
   .lens-team-dialog .tm-history summary:focus-visible { outline: 2px solid var(--tm-blue); outline-offset: 2px; }

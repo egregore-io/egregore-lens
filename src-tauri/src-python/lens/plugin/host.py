@@ -15,15 +15,17 @@ domain commands on the wire.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lens.platform_support import private_file_mode
 from lens.plugin.gate import PluginGateError
 from lens.runtime.command import _REGISTRY, _REGISTRY_LOCK, _ipc_wrap
 
@@ -116,8 +118,7 @@ class _Storage:
         )
         tmp_path = Path(tmp_name)
         try:
-            if os.name == "posix":
-                os.fchmod(fd, 0o600)
+            private_file_mode(fd)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(encoded)
                 handle.flush()
@@ -198,6 +199,19 @@ def assert_plugin_namespace(namespace: str, plugin_id: str) -> None:
             "Pick a namespace that is a valid lowercase segment and does not "
             "collide with a kernel service domain",
         ) from err
+
+
+_SHUTDOWNS: list[tuple["BackendHost", Callable[[], Awaitable[None]]]] = []
+
+
+async def shut_down_backends() -> None:
+    """Lens closes: every backend finishes what it asked to finish, each within its own limit."""
+    for (host, _), result in zip(
+        ending := list(_SHUTDOWNS),
+        await asyncio.gather(*(shutdown() for _, shutdown in ending), return_exceptions=True),
+    ):
+        if isinstance(result, Exception):
+            logger.warning("shutdown of %s failed (%s)", host.plugin_id, type(result).__name__)
 
 
 class BackendHost:
@@ -443,7 +457,12 @@ class BackendHost:
         self._inventory_registered = True
 
     # -- lifecycle ----------------------------------------------------------
+    def on_shutdown(self, shutdown: Callable[[], Awaitable[None]]) -> None:
+        """Called once when Lens closes. Lens ends the process soon after, so it must keep itself short."""
+        _SHUTDOWNS.append((self, shutdown))
+
     def dispose(self) -> None:
+        _SHUTDOWNS[:] = [entry for entry in _SHUTDOWNS if entry[0] is not self]
         if getattr(self, "_inventory_registered", False):
             from lens.plugin import agent_inventory
 

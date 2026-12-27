@@ -6,33 +6,39 @@
 // document.body — an inline modal gets clipped by the rail (bit the operator during use
 // context). No Role field: Nexus is unopinionated and roles live in Lens
 //, so the launch never sends one, matching the page.
+import { missingHarnessHint } from "../harnesses";
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { humanErrorMessage } from "@/lib/humanErrors";
 import { ModalDialog } from "@/ui/design/patterns/frames";
-import type { NexusUi } from "../runtime";
+import { Button } from "@/ui/design/primitives/controls";
+import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import {
   type LaunchableHarness,
   type NexusAgentLaunchArgs,
   type NexusAgentLaunchResult,
 } from "../model";
 import { HarnessMark } from "../shared";
+import { checkAfterLaunch, firstChatPrompt, type ChatProject } from "../firstChatLaunch";
+import { attachPlainActionError, formatAgentActionError } from "../lifecycleErrors";
+import { ErrorDetails } from "./ErrorDetails";
 import { launchBootLine, launchFirstPrompt } from "../roleDriver";
 
 const HARNESSES: readonly LaunchableHarness[] = [
   "claude",
   "codex",
+  "agy",
   "opencode",
   "hermes",
 ];
 
-export function HarnessChoices({ kind, setKind }: {
+export function HarnessChoices({ kind, setKind, choices = HARNESSES }: {
+  choices?: readonly LaunchableHarness[];
   kind: LaunchableHarness;
   setKind(kind: LaunchableHarness): void;
 }) {
   return (
     <div className="nx-newagent-chips" role="radiogroup" aria-label="Harness">
-      {HARNESSES.map((harness) => (
+      {choices.map((harness) => (
         <button
           key={harness}
           type="button"
@@ -54,22 +60,45 @@ export function NewAgentModal({
   ui,
   onClose,
   onLaunched,
+  source,
+  initialProject, projects = [], initialRole, availability,
+  initialName = "",
+  initialKind = "claude",
+  initialPrompt = "",
 }: {
   ui: NexusUi;
+  source?: Pick<NexusAgentLaunchArgs, "expectedGatewayUrl" | "expectedSourceGeneration">;
+  availability?: readonly {
+    kind: LaunchableHarness;
+    launchable: { headed: boolean; headless: boolean };
+  }[];
+  initialProject?: ChatProject;
+  projects?: readonly ChatProject[];
+  initialRole?: string | null;
+  initialName?: string;
+  initialKind?: LaunchableHarness;
+  initialPrompt?: string;
   onClose: () => void;
-  onLaunched: (name: string) => void;
+  onLaunched: (name: string, authority?: NexusSessionLaneAuthority) => void;
 }) {
-  const [kind, setKind] = useState<LaunchableHarness>("claude");
-  const [name, setName] = useState("");
-  const [project, setProject] = useState("");
+  const [kind, setKind] = useState<LaunchableHarness>(initialKind);
+  const [name, setName] = useState(initialName);
+  const [project, setProject] = useState(initialProject?.name ?? "");
   const [cwd, setCwd] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [promptOpen, setPromptOpen] = useState(false);
+  const [prompt, setPrompt] = useState(initialPrompt);
+  const [promptOpen, setPromptOpen] = useState(initialPrompt.length > 0);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [joined, setJoined] = useState<ReadonlySet<string>>(new Set());
-  const [headless, setHeadless] = useState(false);
+  const [mode, setMode] = useState<"headed" | "headless" | null>(null);
+  const capabilities = availability?.find(item => item.kind === kind)?.launchable;
+  const headedAllowed = capabilities?.headed ?? true;
+  const headlessAllowed = capabilities?.headless ?? true;
+  const headless = headlessAllowed && (!headedAllowed || (mode ? mode === "headless" : initialRole !== undefined));
+  const [uncertain, setUncertain] = useState("");
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [errorUncertain, setErrorUncertain] = useState(false);
 
   const archived = ui.archivedThreadNames();
   const channels = ui.store
@@ -83,22 +112,38 @@ export function NewAgentModal({
     if (!clean || launching) return;
     setLaunching(true);
     setError(null);
-    const body = {
-      kind,
-      name: clean,
-      ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
-      ...(project.trim() ? { project: project.trim() } : {}),
-      // R-012: the launch's first prompt starts with the one boot line naming
-      // the skills to load; a typed prompt follows it in the same launch, so
-      // it reaches exactly this agent and is never lost after launch.
-      initialPrompt: launchFirstPrompt(launchBootLine(project), prompt),
-      ...(headless ? { headless: true } : {}),
-    } satisfies NexusAgentLaunchArgs;
+    setErrorDetail(null);
+    setErrorUncertain(false);
+    let requested = false;
     try {
-      const result = await ui.ctx.backend.invoke<NexusAgentLaunchResult>(
-        "agent_launch",
-        body,
-      );
+      if (source?.expectedGatewayUrl && uncertain) {
+        if (await checkAfterLaunch(ui, uncertain, source.expectedGatewayUrl)) {
+          throw new Error(uncertain + " already exists. Check Agents before launching again.");
+        }
+        setUncertain("");
+      }
+      const selected = projects.find(p => p.name === project.trim());
+      if (initialRole && project.trim() && !selected) throw new Error("Choose an existing project for this role.");
+      const returnWhenStarting =
+        headless && ui.store.getSnapshot().status?.returnWhenStartingAvailable === true;
+      const body = {
+        ...source,
+        kind,
+        name: clean,
+        ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
+        ...(project.trim() ? { project: project.trim() } : {}),
+        // First chat passes null when no role was picked. Keep its prompt
+        // policy when the user opens Advanced without choosing a role.
+        ...(initialRole !== undefined ? await firstChatPrompt(selected, initialRole, prompt)
+          : { initialPrompt: launchFirstPrompt(launchBootLine(selected?.id ?? project), prompt) }),
+        ...(headless ? { headless: true } : {}),
+        ...(returnWhenStarting ? { returnWhenStarting: true } : {}),
+      } satisfies NexusAgentLaunchArgs;
+      requested = true;
+      const result = typeof ui.launchAgent === "function"
+        ? await ui.launchAgent(body)
+        : await ui.ctx.backend.invoke<NexusAgentLaunchResult>("agent_launch", body);
+      requested = false;
       // Join-on-boot: best-effort per channel, AFTER the launch succeeded.
       for (const channel of joined) {
         try {
@@ -108,11 +153,42 @@ export function NewAgentModal({
           // the rest; a failed join must not orphan a successful launch.
         }
       }
-      await ui.store.refresh();
-      onLaunched(result.name);
+      if (result.state === "starting" && result.agentId && result.sessionId) {
+        const gatewayUrl =
+          source?.expectedGatewayUrl ??
+          ui.store.getSnapshot().status?.gatewayUrl ??
+          undefined;
+        ui.store.seedStartingMember?.({
+          name: result.name,
+          agentId: result.agentId,
+          sessionId: result.sessionId,
+          agent: kind,
+          project: project.trim() || null,
+          role: initialRole ?? null,
+          gatewayUrl,
+        });
+        void ui.store.refresh().catch((err) => ui.ctx.fail("nexus.refresh", err));
+        onLaunched(result.name, {
+          agentId: result.agentId,
+          sessionId: result.sessionId,
+          ...(gatewayUrl ? { gatewayUrl } : {}),
+        });
+      } else {
+        try { await ui.store.refresh(); } catch (err) { ui.ctx.fail("nexus.refresh", err); }
+        onLaunched(result.name);
+      }
     } catch (err) {
-      setError(humanErrorMessage(err, "Could not launch agent."));
-      ui.ctx.fail("nexus.agent_launch", err);
+      if (requested && source) setUncertain(clean);
+      const formatted = formatAgentActionError({
+        action: "start",
+        agentName: clean || undefined,
+        error: err,
+      });
+      setError(missingHarnessHint(err, kind) ?? formatted.message);
+      setErrorDetail(formatted.technicalDetail);
+      setErrorUncertain(formatted.uncertain);
+      // Retry lives in the form itself so a toast never replays stale form values.
+      ui.ctx.fail("nexus.agent_launch", attachPlainActionError(err, formatted));
     } finally {
       setLaunching(false);
     }
@@ -124,9 +200,19 @@ export function NewAgentModal({
       title="New agent"
       onClose={onClose}
       closeOnOverlayMouseDown
-      overlayClassName="nx-modal-overlay"
-      panelClassName="nx-modal-panel"
-      titlebarClassName="nx-modal-titlebar"
+      bodyClassName="nx-dialog-form"
+      footer={<>
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          variant="primary"
+          disabled={!clean || launching || errorUncertain}
+          onClick={() => void launch()}
+        >
+          {launching ? "Launching…" : error && !errorUncertain ? "Start again" : "Launch agent"}
+        </Button>
+      </>}
     >
       <label className="nx-field-label" htmlFor="nx-newagent-name">
         Name
@@ -136,7 +222,7 @@ export function NewAgentModal({
         <input
           id="nx-newagent-name"
           className="nx-input-field"
-          placeholder="e.g. piper"
+          placeholder="e.g. scout"
           autoComplete="off"
           autoFocus
           value={name}
@@ -145,7 +231,8 @@ export function NewAgentModal({
       </div>
 
       <label className="nx-field-label">Harness</label>
-      <HarnessChoices kind={kind} setKind={setKind} />
+      <HarnessChoices kind={kind} choices={availability?.map(item => item.kind)}
+        setKind={next => { if (next !== kind) setMode(null); setKind(next); }} />
 
       <label className="nx-field-label" htmlFor="nx-newagent-project">
         Project <span className="nx-field-optional">optional</span>
@@ -246,47 +333,40 @@ export function NewAgentModal({
 
       <label className="nx-field-label">Mode</label>
       <div className="nx-newagent-modes">
-        <button
+        {headedAllowed && <button
           type="button"
           className="nx-newagent-mode"
           data-on={!headless}
-          onClick={() => setHeadless(false)}
+          onClick={() => setMode("headed")}
         >
           Headed PTY
           <small>
             daemon-owned terminal — anyone can attach:{" "}
             <code>nexus attach &lt;name&gt;</code>
           </small>
-        </button>
-        <button
+        </button>}
+        {headlessAllowed && <button
           type="button"
           className="nx-newagent-mode"
           data-on={headless}
-          onClick={() => setHeadless(true)}
+          onClick={() => setMode("headless")}
         >
           Headless
           <small>ACP + MCP · no TUI</small>
-        </button>
+        </button>}
       </div>
+      {kind === "opencode" && !headedAllowed && headlessAllowed ? (
+        <small role="status">
+          OpenCode 2 cannot run in a terminal here yet. Start it without a terminal.
+        </small>
+      ) : null}
 
       {error ? (
         <div className="nx-error" role="alert">
-          {error}
+          <div>{error}</div>
+          <ErrorDetails detail={errorDetail} />
         </div>
       ) : null}
-      <div className="nx-modal-actions">
-        <button type="button" className="nx-btn nx-btn-ghost" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="nx-btn nx-btn-primary"
-          disabled={!clean || launching}
-          onClick={() => void launch()}
-        >
-          {launching ? "Launching…" : "Launch agent"}
-        </button>
-      </div>
     </ModalDialog>,
     document.body,
   );

@@ -28,7 +28,7 @@ types), agent side `../skills/lens-commands/` (one script, one skill).
   needs now: the thing's id, its own content, and a one-line pointer to the
   rest. Context the reader may want (a file comment's anchor, quote and
   block, earlier entries) is fetched on demand by the retrieval command
-  (`lens_command.py thread history <id>`, today `lens_thread.py history`).
+  (`lens-cmd thread history <id>`).
   Budget: everything except the content fits in 1 KiB on a thread's first
   message and 640 bytes after (tested). A comment message is
   `{id, type, seq, content, at?, history, reply?}`: `at` is `/path:5-7` for
@@ -47,7 +47,7 @@ major version. Additive optional fields stay in the type.
 
 | Type | Source | Payload | Drawn as | Since |
 |---|---|---|---|---|
-| `message-thread` | `action-board`, `file-reader` | `id` (`T-n/TH-m`, `D-n/TH-m` or `TH-n`), `type` (`task`/`decision`/`file`/`file_mark`; each only with its own id form), `seq`, `content` (or text after the first line), `at` (file), `history`, `reply` (first message) | lane inbox item & comment tile (`LaneInbox.tsx`, `signalTile.tsx`); the ref opens the task's or decision's Action Board side tab, or the file in the right-rail Files viewer at `TH-n` | C39/C40 |
+| `message-thread` | `action-board`, `file-reader` | `id` (`T-n/TH-m`, `D-n/TH-m` or `TH-n`), `type` (`task`/`decision`/`file`/`file_mark`; each only with its own id form), `seq`, `content` (or text after the first line), `at` (file), `history`, `reply` (first message), `replyToMessageId` (original DM on an addressed reply) | lane inbox item & comment tile (`LaneInbox.tsx`, `signalTile.tsx`); the ref opens the task's or decision's Action Board side tab, or the file in the right-rail Files viewer at `TH-n` | C39/C40 |
 | `ask-user` | any | `id` (the set id, `[A-Za-z0-9_-]{1,64}`), plus exactly the `lens_ask_user` tool's arguments: `questions`, optional `mode`, `expires_in_seconds` | the ask-user card, as from the tool (`interactiveElements.ts`) | this note |
 
 `message-thread` moved onto the shared parser with its rules unchanged (its

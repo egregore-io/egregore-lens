@@ -38,13 +38,15 @@
   }
   .pc-dock .lens-projects-tabs > button[aria-selected=true]::after { content: none; }
   .pc-dock .lens-projects-tabs > button[data-highlight], .pc-dock .pc-quick button[aria-pressed=true] {
-    background: var(--lens-surface-raised); color: var(--lens-text-primary);
+    background: var(--lens-surface-current, var(--lens-surface-raised)); color: var(--lens-text-primary);
   }
   .pc-dock .lens-projects-tabs > button[data-highlight] svg { color: var(--pc-blue); }
   .pc-dock .lens-projects-tabs > button[data-project-dashboard-tab=roles],
   .pc-dock .lens-projects-tabs > button[data-secondary],
   .pc-dock .lens-projects-tab-count { display: none; }
   .pc-dock .pc-quick { gap: .32em; flex: none; }
+  /* Alone in the middle the page has the controls of its pane in that corner. */
+  .pc-dock .pc-quick { margin-inline-end: max(0px, var(--lens-corner-room, 0px) - var(--pc-gutter, 0px)); }
   .pc-dock .pc-quick :is(summary,button[aria-label="Project settings"]) {
     justify-content: center; width: 2.4em; height: 2.4em; border-radius: var(--lens-radius-lg);
   }

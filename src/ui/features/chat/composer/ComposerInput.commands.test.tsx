@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { ChatComposerCommand } from "@/ui/workbench/contracts";
 import { ChatContractProvider } from "../chatContractContext";
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInBar as ComposerInput, describeDesigns } from "@/testing/composerDesigns";
 
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null }));
 vi.mock("@/stores/ai/providers", () => ({
@@ -59,7 +59,7 @@ function renderComposer(
   };
 }
 
-describe("ComposerInput slash command picker", () => {
+describeDesigns("ComposerInput slash command picker", (design) => {
   afterEach(cleanup);
 
   it("opens the full lane catalog on / at the start and filters by prefix", () => {
@@ -145,7 +145,7 @@ describe("ComposerInput slash command picker", () => {
     const addContent = screen.getByRole("button", { name: "Add content" });
     fireEvent.pointerDown(addContent, { button: 0, ctrlKey: false });
     fireEvent.click(addContent);
-    fireEvent.click(screen.getByRole("menuitem", { name: /Insert \/ command/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: design === "framed" ? /Command or skill/ : /Insert \/ command/ }));
     await screen.findByRole("listbox");
     expect(document.activeElement).toBe(composer.textbox);
     expect(composer.textbox).toHaveProperty("value", "/unknown");
@@ -284,7 +284,7 @@ describe("ComposerInput slash command picker", () => {
     const addContent = screen.getByRole("button", { name: "Add content" });
     fireEvent.pointerDown(addContent, { button: 0, ctrlKey: false });
     fireEvent.click(addContent);
-    fireEvent.click(screen.getByRole("menuitem", { name: /Insert \/ command/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: design === "framed" ? /Command or skill/ : /Insert \/ command/ }));
     expect(
       await screen.findByText("This agent has not reported any commands or skills."),
     ).toBeTruthy();

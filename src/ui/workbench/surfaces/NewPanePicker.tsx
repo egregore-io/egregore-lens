@@ -24,7 +24,7 @@ import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRigh
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { findWorkspaceFilesPane } from "@/ui/features/files/filesSurface";
 import { openWorkspaceFilesPane, workspaceFilesSeatUnavailable } from "@/ui/workbench/routing/openWorkspaceFilesPane";
-import { isLocalShellBinding, withLocalShellCwd } from "@/ui/terminal/localShell";
+import { isLocalShellBinding, localShellsAvailable, withLocalShellCwd } from "@/ui/terminal/localShell";
 import {
   LOCAL_SHELL_CWD_PENDING_REASON,
   useLocalShellCwdFor,
@@ -76,7 +76,8 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
       : {}),
   };
   const options = listPanePickerContributions().filter((option) =>
-    isPanePickerEligible(option, snapshot),
+    isPanePickerEligible(option, snapshot) &&
+    (localShellsAvailable() || !isLocalShellBinding(option.open.terminalBinding)),
   );
 
   return (

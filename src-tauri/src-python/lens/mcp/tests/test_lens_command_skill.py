@@ -38,7 +38,27 @@ def test_skill_md_names_itself_and_says_when_to_use_it():
     head = text.split("---")[1]
     assert "name: lens-commands" in head
     assert "description: " in head and "questions" in head
+    assert "lens-cmd ask" in text
+    assert "lens_command.py" not in text
     assert len(text) < 3000  # every agent that loads it pays for its length
+
+
+def test_lens_cmd_ask_matches_fixture_and_works_offline_on_windows(tmp_path, capsys, monkeypatch):
+    from lens import cli
+
+    monkeypatch.setattr(cli, "_supports_unix_peer_socket", lambda: False)
+    monkeypatch.delenv("LENS_CDP_URL", raising=False)
+    questions = tmp_path / "questions.json"
+    questions.write_text(json.dumps(FIXTURE["input"]), encoding="utf-8")
+    rc = cli.main(["ask", "--source", FIXTURE["source"], "--id", FIXTURE["id"], "--file", str(questions)])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == FIXTURE["envelope"]
+    assert captured.err == ""
+
+    rc_bad = cli.main(["ask", "--source", "x" * 65, "--header", "H", "--question", "Q?", "--option", "a", "--option", "b"])
+    assert rc_bad == 2
+    assert "source:" in capsys.readouterr().err
 
 
 def test_help_lists_every_command():

@@ -19,4 +19,15 @@
   [data-activity-tone="danger"] {
     --activity-ink: var(--lens-danger);
   }
+  /* A theme may name the colours of a ticket's status. One that names none keeps the shared tones. */
+  [data-work-status="in_progress"] {
+    --activity-ink: var(--lens-status-active, var(--lens-warning));
+  }
+  [data-work-status="in_review"] {
+    --activity-ink: var(--lens-status-review, var(--lens-accent));
+  }
+  /* An agent at work wears the colour of the work. */
+  [data-work-status="working"] {
+    --activity-ink: var(--lens-status-active, var(--lens-accent));
+  }
 }

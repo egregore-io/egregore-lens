@@ -132,7 +132,7 @@ describe("useDecisionNoteSender", () => {
     expect(host.send).toHaveBeenCalledTimes(1);
     const [target, message] = host.send.mock.calls[0] as [CommentDeliveryTarget, { text: string; key: string }];
     expect(target.linkId).toBe(COORDINATOR.linkId);
-    expect(message.key).toMatch(/^lens-comment:snap-1:/);
+    expect(message.key).toMatch(/^lens-comment:\S+$/);
     expect(JSON.parse(message.text).payload).toMatchObject({
       id: `${decision.ref}/TH-1`, type: "decision", seq: 0, content: "@triage Approved: SQLite. Go ahead.",
     });

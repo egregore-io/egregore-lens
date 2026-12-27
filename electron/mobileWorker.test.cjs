@@ -27,7 +27,7 @@ function fixture() {
   };
   const caches = { open: async () => cache };
   const runtime = {
-    URL, caches, clearTimeout, setTimeout,
+    AbortController, ReadableStream, Response, URL, caches, clearTimeout, setTimeout,
     self: { location: { origin }, addEventListener: (type, handler) => { events[type] = handler; } },
     fetch: async request => {
       calls.push(request.url);
@@ -60,6 +60,20 @@ test("hashed CSS and JS are cache-first with header-free keys and FIFO eviction"
   assert.equal(rows.size, 768);
   assert.equal(rows.has("0"), false);
   assert.equal(rows.has("1"), false);
+});
+
+test("a font comes over the line once", async () => {
+  const { send, calls, rows, runtime } = fixture();
+  const font = origin + "/lens/fonts/google-sans/GoogleSansFlex-Variable.woff2";
+  runtime.fetch = async request => { calls.push(request.url); return asset("font/woff2"); };
+  for (let i = 0; i < 2; i++) {
+    const { response, saved } = send(font);
+    assert.equal((await response).status, 200);
+    await saved;
+  }
+  assert.deepEqual(calls, [font]);
+  assert.deepEqual([...rows.keys()], [font]);
+  assert.equal(send(origin + "/lens/fonts/google-sans/LICENSE.txt").response, undefined);
 });
 
 test("entry, sign-in, API, unversioned, cross-origin and partial requests bypass fetch handling", () => {
@@ -96,4 +110,53 @@ test("cache denial, stalled reads and quota failures cannot block a live respons
   assert.equal((await send(js).response).status, 200);
   caches.open = () => new Promise(() => {});
   assert.equal((await send(css).response).status, 200);
+});
+
+function download(chunks, { stops = false } = {}) {
+  const body = new ReadableStream({
+    start(stream) {
+      for (const chunk of chunks) stream.enqueue(new TextEncoder().encode(chunk));
+      if (!stops) stream.close(); // Otherwise: no bytes, no end, no error.
+    },
+  });
+  const response = new Response(body, { headers: { "Content-Type": "text/javascript" } });
+  Object.defineProperty(response, "type", { value: "basic" });
+  return response;
+}
+
+async function settle(t, work) {
+  let settled = false;
+  void work.then(() => { settled = true; }, () => { settled = true; });
+  for (let i = 0; i < 400 && !settled; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(1000);
+  }
+  assert(settled, "The download never settled");
+  return work;
+}
+
+test("a download that goes silent halfway is asked for again and arrives whole", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { send, rows, runtime } = fixture();
+  Object.assign(runtime, { Date, setTimeout, clearTimeout });
+  const answers = [() => new Promise(() => {}), () => download(["import ", "\"./a"], { stops: true }),
+    () => download(["imp", "ort \"./a.js", "\";"])];
+  let asked = 0;
+  runtime.fetch = async () => answers[asked++]();
+  const { response, saved } = send(js);
+  const text = settle(t, Promise.resolve(response).then(value => value.text()));
+  assert.equal(await text, "import \"./a.js\";");
+  assert.equal(asked, 3);
+  await saved;
+  assert.equal(await rows.get(js).text(), "import \"./a.js\";");
+});
+
+test("a link that stays dead ends in an error, not in endless waiting", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { send, rows, runtime } = fixture();
+  Object.assign(runtime, { Date, setTimeout, clearTimeout });
+  runtime.fetch = () => new Promise(() => {});
+  const { response } = send(js);
+  await assert.rejects(settle(t, Promise.resolve(response)), /stopped/);
+  assert.equal(rows.size, 0);
 });

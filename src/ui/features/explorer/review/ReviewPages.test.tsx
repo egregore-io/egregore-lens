@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { reviewEntry } from "./reviewEntryTestKit";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { useState } from "react";
@@ -412,7 +413,7 @@ it("tracks the mark and clamps at the pane edge while scrolling when auto-positi
     number: 1,
     version: 1,
     anchor: { page: 1, x: 0.2, y: 0.5, width: 0.2, height: 0.1 },
-    entries: [{ author: "Host", body: "Scroll track", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "Scroll track", time: "now" })],
     resolved: false,
     state: "unsent" as const,
   };
@@ -491,12 +492,13 @@ function makeCard(overrides?: {
 }) {
   return (
     <ReviewNoteCard
+      draftPlace="file"
       note={{
         id: overrides?.noteId ?? "n1",
         number: overrides?.number ?? 1,
         version: 1,
         anchor,
-        entries: [{ author: "Host", body: "Check spacing", time: "now" }],
+        entries: [reviewEntry({ author: "Host", body: "Check spacing", time: "now" })],
         resolved: false,
         state: "unsent",
       }}
@@ -523,7 +525,7 @@ it("places the card beside the mark without overlapping and drags/persists per f
     number: 1,
     version: 1,
     anchor: { page: 1, x: 0.2, y: 0.25, width: 0.25, height: 0.1 },
-    entries: [{ author: "Host", body: "Note one", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "Note one", time: "now" })],
     resolved: false,
     state: "unsent" as const,
   };
@@ -689,7 +691,7 @@ it("clears transform and capture cleanly on pointercancel, lostpointercapture, a
     number: 1,
     version: 1,
     anchor,
-    entries: [{ author: "Host", body: "Cancel test", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "Cancel test", time: "now" })],
     resolved: false,
     state: "unsent" as const,
   };
@@ -806,7 +808,7 @@ it("uses the unified floating card slot across PDF, Image, HTML, and detached mi
     number: 1,
     version: 1,
     anchor: { page: 1, x: 0.2, y: 0.2, width: 0.2, height: 0.1 },
-    entries: [{ author: "Host", body: "PDF note", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "PDF note", time: "now" })],
     resolved: false,
     state: "unsent" as const,
   };
@@ -815,7 +817,7 @@ it("uses the unified floating card slot across PDF, Image, HTML, and detached mi
     id: "n-missing",
     number: 2,
     anchor: { page: 2, x: 0.2, y: 0.2, width: 0.2, height: 0.1 },
-    entries: [{ author: "Host", body: "Missing page note", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "Missing page note", time: "now" })],
   };
 
   let sheetTop = 24;
@@ -981,7 +983,7 @@ it("clamps both position and rendered dimensions inside a narrow scroll pane whe
     number: 1,
     version: 1,
     anchor,
-    entries: [{ author: "Host", body: "Narrow clamp", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "Narrow clamp", time: "now" })],
     resolved: false,
     state: "unsent" as const,
   };
@@ -1038,7 +1040,7 @@ it("cancels an active drag cleanly when switching active notes on the same file"
     number: 1,
     version: 1,
     anchor,
-    entries: [{ author: "Host", body: "First note", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "First note", time: "now" })],
     resolved: false,
     state: "unsent" as const,
   };
@@ -1129,7 +1131,7 @@ it("maintains stable maxHeight across successive ResizeObserver notifications on
     number: 1,
     version: 1,
     anchor,
-    entries: [{ author: "Host", body: "Short pane resize", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "Short pane resize", time: "now" })],
     resolved: false,
     state: "unsent" as const,
   };
@@ -1249,7 +1251,7 @@ it.each([
       number: 1,
       version: 1,
       anchor: noteAnchor,
-      entries: [{ author: "Host", body: "Auto cap stability", time: "now" }],
+      entries: [reviewEntry({ author: "Host", body: "Auto cap stability", time: "now" })],
       resolved: false,
       state: "unsent" as const,
     };

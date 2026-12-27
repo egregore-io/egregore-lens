@@ -178,31 +178,6 @@
     outline-offset: 2px;
   }
 
-  .lens-chat-user-media-thumb {
-    display: block;
-    width: 100%;
-    max-height: 12rem;
-    border: 1px solid
-      color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
-    border-radius: var(--lens-radius-md);
-    background: var(--lens-surface-inset);
-    object-fit: contain;
-  }
-
-  .lens-chat-user-media-placeholder {
-    display: grid;
-    min-height: 7rem;
-    place-items: center;
-    border: 1px solid
-      color-mix(in srgb, var(--lens-border-subtle) 45%, transparent);
-    border-radius: var(--lens-radius-md);
-    background: color-mix(in srgb, var(--lens-surface-inset) 80%, transparent);
-    padding: var(--lens-space-3);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    color: var(--lens-text-muted);
-  }
-
   .lens-chat-user-media-label {
     margin-top: calc(var(--lens-space-1) * 0.75);
     overflow: hidden;
@@ -210,56 +185,6 @@
     line-height: 1.35;
     text-overflow: ellipsis;
     color: var(--lens-text-muted);
-  }
-
-  .lens-chat-attachments {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--lens-space-2);
-    margin-top: var(--lens-space-2);
-  }
-
-  .lens-chat-attachment-card {
-    display: inline-grid;
-    max-width: 13rem;
-    grid-template-columns: minmax(4.5rem, 7rem) minmax(0, 1fr);
-    align-items: center;
-    gap: var(--lens-space-2);
-    border: 1px solid
-      color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
-    border-radius: var(--lens-radius-md);
-    background: color-mix(in srgb, var(--lens-surface-raised) 62%, transparent);
-    padding: var(--lens-space-1);
-    color: var(--lens-text-primary);
-    text-decoration: none;
-  }
-
-  .lens-chat-attachment-card:hover {
-    border-color: color-mix(
-      in srgb,
-      var(--lens-border-default) 72%,
-      transparent
-    );
-    background: var(--lens-bg-hover);
-  }
-
-  .lens-chat-attachment-file-chip {
-    display: grid;
-    min-height: 4.5rem;
-    place-items: center;
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    background: var(--lens-surface-inset);
-    padding: var(--lens-space-2);
-    font-size: var(--lens-text-xs);
-    color: var(--lens-text-muted);
-  }
-
-  .lens-chat-attachment-label {
-    overflow: hidden;
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   /* chat.css declares this tint in @layer base, which the background above
@@ -502,6 +427,36 @@
     font-size: var(--lens-text-xs);
     line-height: 1.35;
     color: color-mix(in srgb, var(--lens-text-primary) 88%, transparent);
+  }
+
+  .lens-tool-row-file {
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: start;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      text-decoration: underline;
+    }
+  }
+
+  .lens-tool-row-words {
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-tool-row-said {
+    margin: 0 var(--lens-space-2) var(--lens-space-1) var(--lens-space-7);
+    border-inline-start: 2px solid var(--lens-border-subtle);
+    padding-inline-start: var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    overflow-wrap: anywhere;
   }
 
   .lens-tool-row-name {
@@ -876,6 +831,8 @@
   }
 
   .lens-tool-group-names {
+    /* Gives way before the label does. */
+    flex-shrink: 1000;
     color: var(--lens-text-muted);
   }
 

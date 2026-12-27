@@ -41,6 +41,7 @@ import {
   type ActionColumnsAdmin,
   type ActionColumnsResult,
 } from "./actionBoardColumns";
+import { said } from "@/lib/boardWord";
 
 const COLOUR_LABEL: Record<(typeof COLUMN_COLOURS)[number], string> = {
   "": "No colour",
@@ -229,20 +230,20 @@ export function ColumnMenu({ column, board, admin, state }: {
           <DropdownMenuItem disabled={index >= ids.length - 1} onSelect={() => move(1)}>Move right</DropdownMenuItem>
           <DropdownMenuCheckboxItem
             checked={column.counts_in_metrics !== false}
-            title="Off: its tickets stay here and are left out of the header, quick pills, scope counts, Overview and reports"
+            title={said(state.scope, "Off: its tickets stay here and are left out of the header, quick pills, scope counts, Overview and reports")}
             onCheckedChange={(checked) => state.run(openWith, () => admin.update(column.id, { counts_in_metrics: checked === true }))}
           >
             Count in metrics
           </DropdownMenuCheckboxItem>
           {column.kind === "not_started" ? (
             <DropdownMenuItem disabled={fallback} onSelect={() => state.run(openWith, () => admin.setFallback(column.id))}>
-              {fallback ? "New tickets start here" : "Start new tickets here"}
+              {fallback ? said(state.scope, "New tickets start here") : said(state.scope, "Start new tickets here")}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             disabled={fallback}
-            title={fallback ? "New tickets start here: choose another start column first" : undefined}
+            title={fallback ? said(state.scope, "New tickets start here: choose another start column first") : undefined}
             onSelect={() => state.setDeleting(column.id, openWith)}
           >
             Delete column
@@ -268,8 +269,8 @@ export function DeleteColumnPanel({ column, board, count, admin, state }: {
   return (
     <div className="lens-board-column-delete" role="group" aria-label={`Delete ${column.name}`}>
       {lastDone ? <LastDoneWarning /> : null}
-      <span className="lens-board-column-delete-count">{count === 1 ? "1 ticket" : `${count} tickets`}</span>
-      <Select aria-label="Move its tickets to" value={destination} onChange={(event) => setDestination(event.target.value)}>
+      <span className="lens-board-column-delete-count">{said(state.scope, count === 1 ? "1 ticket" : `${count} tickets`)}</span>
+      <Select aria-label={said(state.scope, "Move its tickets to")} value={destination} onChange={(event) => setDestination(event.target.value)}>
         {others.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
       </Select>
       <span className="lens-board-column-delete-actions">

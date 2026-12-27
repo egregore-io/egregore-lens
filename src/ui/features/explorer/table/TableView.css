@@ -1,0 +1,148 @@
+/* A table of a text file (TableView.tsx). The first column begins on the line of
+   the file's name; the numbers stand before it. */
+.table-view {
+  --table-pad: 0.875rem;
+  --table-line: var(--lens-border-width) solid var(--lens-border-subtle);
+
+  min-width: 0;
+  min-height: 0;
+  padding: 0.625rem var(--pane-m, 1rem) 3.75rem 0;
+  overflow: auto;
+  outline: 0;
+  color: var(--lens-text-secondary);
+  font-size: 0.875rem;
+  scrollbar-width: thin;
+
+  & table { min-width: min(100%, 38.75rem); border-spacing: 0; border-collapse: separate; table-layout: fixed; }
+  & :is(th, td) { overflow: hidden; padding: 0; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
+  & td { padding: 0 var(--table-pad); border-block-end: var(--table-line); }
+  & .table-view-space td { border: 0; padding: 0; }
+  & tbody tr:hover td { background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent); }
+  & tr[data-commented] td { background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent); }
+  &:focus-visible { box-shadow: inset 0 0 0 1.5px var(--lens-border-focus); }
+}
+
+/* Names of the columns stay in sight; a press sorts. */
+.table-view th {
+  position: sticky;
+  z-index: 2;
+  inset-block-start: -0.625rem;
+  height: 2.375rem;
+  border-block-end: var(--lens-border-width) solid var(--lens-border-strong);
+  background: var(--lens-bg-primary);
+  color: var(--lens-text-primary);
+  font-weight: 540;
+
+  & button {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    width: 100%;
+    height: 100%;
+    padding: 0 var(--table-pad);
+    border: 0;
+    border-radius: var(--lens-radius-md) var(--lens-radius-md) 0 0;
+    outline: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  & button:hover { background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent); }
+  & button:focus-visible { box-shadow: inset 0 0 0 1.5px var(--lens-border-focus); }
+  & button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  & svg { flex: none; width: 0.75rem; height: 0.75rem; opacity: 0; transition: rotate 0.2s, opacity 0.15s; }
+  & button:hover svg { opacity: 0.45; }
+  &[aria-sort] svg { opacity: 1; }
+  &[aria-sort="descending"] svg { rotate: 180deg; }
+}
+
+.table-view col.table-view-number { width: 2.375rem; }
+.table-view :is(th, td).table-view-number {
+  padding: 0;
+  border-block-end-color: transparent;
+  background: none;
+  color: var(--lens-text-faint);
+  font-size: 0.78125rem;
+  text-align: end;
+
+  & > span { display: none; }
+}
+.table-view td.table-view-number button {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: end;
+  cursor: pointer;
+
+  & svg {
+    position: absolute;
+    inset: calc(50% - 0.5625rem) 0 auto auto;
+    width: 1.125rem;
+    height: 1.125rem;
+    padding: 0.1875rem;
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-key-light, linear-gradient(color-mix(in srgb, var(--lens-text-primary) 96%, var(--lens-bg-primary)), color-mix(in srgb, var(--lens-text-primary) 82%, var(--lens-bg-primary))));
+    color: var(--lens-bg-primary);
+    opacity: 0;
+  }
+  &:is(:hover, :focus-visible) { & svg { opacity: 1; } & span { opacity: 0; } }
+}
+
+/* A field that is written in: its own dark well, and the caret. */
+.table-view[data-editing] {
+  & td:not(.table-view-number, .table-view-space td) { padding: 0; }
+  & textarea {
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0 var(--table-pad);
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    outline: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    line-height: 2.1875rem;
+    resize: none;
+    white-space: pre;
+  }
+  & textarea:hover { background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent); }
+  & textarea:focus { background: var(--lens-surface-inset); color: var(--lens-text-primary); }
+  & th:not(.table-view-number) { display: table-cell; }
+  & th textarea { width: calc(100% - 2rem); padding-inline-end: 0; float: inline-start; }
+  & th button { justify-content: center; width: 2rem; padding: 0; }
+  & th button svg { opacity: 0.45; }
+}
+
+/* Little room: the first column stays while the others move beside it. */
+.table-view[data-compact] {
+  padding: 0 0 3.75rem;
+
+  & table { min-width: 100%; }
+  & th { inset-block-start: 0; }
+  & :is(col, th, td).table-view-number { width: 0; font-size: 0; }
+  & td.table-view-number > * { display: none; }
+  & :is(th, td):nth-child(2) {
+    position: sticky;
+    z-index: 1;
+    inset-inline-start: 0;
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+    box-shadow: 1px 0 var(--lens-border-subtle);
+  }
+  & th:nth-child(2) { z-index: 3; }
+  & textarea { line-height: 2.4375rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .table-view svg { transition: none !important; }
+}

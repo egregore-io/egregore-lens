@@ -20,6 +20,12 @@ const PRUNED_STDLIB_DIRS = new Set([
   "lib2to3",
 ]);
 
+export function pythonExecutablePath(rootDir, platform = process.platform) {
+  return platform === "win32"
+    ? path.join(rootDir, "python.exe")
+    : path.join(rootDir, "bin", "python3");
+}
+
 /**
  * Package a self-contained, relocatable Python 3.11+ runtime + all non-editable
  * Lens dependencies into `<outDir>/resources/python`, then audit relocatability
@@ -38,12 +44,17 @@ export async function bundleElectronPython({
   await fs.rm(destDir, { recursive: true, force: true });
   await copyStandalonePython({ sourceDir: source.rootDir, destDir });
 
-  const pythonBin = path.join(destDir, "bin", "python3");
-  await ensurePythonSymlinks(destDir);
+  const pythonBin = pythonExecutablePath(destDir);
+  if (process.platform !== "win32") {
+    await ensurePythonSymlinks(destDir);
+  }
   await installBundleDependencies({ root, pythonBin, destDir, env });
   await materializeLocalPthPackages({ destDir, pythonBin });
+  await stageNexusSdk({ root, env, pythonBin, destDir });
   await stripPythonCaches(destDir);
-  await rewriteBinShebangs(path.join(destDir, "bin"));
+  if (process.platform !== "win32") {
+    await rewriteBinShebangs(path.join(destDir, "bin"));
+  }
 
   const version = await auditRelocatablePython({ destDir, hostRoot: root });
   await verifyBundledPythonImports({ pythonBin, destDir, appDir });
@@ -97,41 +108,55 @@ export async function resolveStandalonePythonRoot({ root, env = process.env }) {
     );
   }
   const realBin = await fs.realpath(foundBin.trim());
-  const rootDir = path.resolve(path.dirname(realBin), "..");
+  const rootDir =
+    process.platform === "win32" && path.basename(realBin).toLowerCase() === "python.exe"
+      ? path.dirname(realBin)
+      : path.resolve(path.dirname(realBin), "..");
   await assertRelocatableStandaloneRoot(rootDir, "uv managed python");
   return { rootDir, kind: "uv-managed" };
 }
 
 export async function assertRelocatableStandaloneRoot(dir, label) {
-  const python3 = path.join(dir, "bin", "python3");
-  if (!(await isExecutable(python3))) {
-    throw new Error(`${label} (${dir}) is missing executable bin/python3`);
+  const pythonBin = pythonExecutablePath(dir);
+  if (!(await isExecutable(pythonBin))) {
+    const expectedRel = process.platform === "win32" ? "python.exe" : "bin/python3";
+    throw new Error(`${label} (${dir}) is missing executable ${expectedRel}`);
   }
   const resolvedRoot = await fs.realpath(dir);
   if (
     resolvedRoot === "/usr" ||
     resolvedRoot === "/usr/local" ||
-    resolvedRoot === "/"
+    resolvedRoot === "/" ||
+    (process.platform === "win32" && /^c:\\windows(?:\\|$)/i.test(resolvedRoot))
   ) {
     throw new Error(
       `Refusing non-relocatable system Python prefix ${resolvedRoot} from ${label}.`,
     );
   }
-  const libDir = path.join(resolvedRoot, "lib");
-  const libEntries = await fs.readdir(libDir).catch(() => []);
-  const hasStdlib = libEntries.some((entry) => /^python3\.\d+$/.test(entry));
-  if (!hasStdlib) {
-    throw new Error(
-      `${label} (${resolvedRoot}) does not contain a bundled lib/python3.x stdlib directory`,
-    );
+  if (process.platform === "win32") {
+    const libDir = path.join(resolvedRoot, "Lib");
+    if (!(await isDirectory(libDir))) {
+      throw new Error(
+        `${label} (${resolvedRoot}) does not contain a bundled Lib stdlib directory`,
+      );
+    }
+  } else {
+    const libDir = path.join(resolvedRoot, "lib");
+    const libEntries = await fs.readdir(libDir).catch(() => []);
+    const hasStdlib = libEntries.some((entry) => /^python3\.\d+$/.test(entry));
+    if (!hasStdlib) {
+      throw new Error(
+        `${label} (${resolvedRoot}) does not contain a bundled lib/python3.x stdlib directory`,
+      );
+    }
   }
-  const version = readPythonVersion(python3);
+  const version = readPythonVersion(pythonBin);
   if (
     version.major < MIN_PYTHON_MAJOR ||
     (version.major === MIN_PYTHON_MAJOR && version.minor < MIN_PYTHON_MINOR)
   ) {
     throw new Error(
-      `${label} (${python3}) is Python ${version.raw}; >= ${MIN_PYTHON_MAJOR}.${MIN_PYTHON_MINOR} is required`,
+      `${label} (${pythonBin}) is Python ${version.raw}; >= ${MIN_PYTHON_MAJOR}.${MIN_PYTHON_MINOR} is required`,
     );
   }
   return version;
@@ -182,6 +207,9 @@ function shouldCopyStandalonePythonEntry(sourceRoot, srcPath) {
   ) {
     return false;
   }
+  if (parts[0] === "Lib" && parts.length >= 2 && PRUNED_STDLIB_DIRS.has(parts[1])) {
+    return false;
+  }
   return true;
 }
 
@@ -192,6 +220,27 @@ async function ensurePythonSymlinks(destDir) {
     await fs.lstat(pythonLink);
   } catch {
     await fs.symlink("python3", pythonLink);
+  }
+}
+
+export async function stageNexusSdk({ root, env, pythonBin, destDir }) {
+  const lock = path.join(root, "nexus-version-lock.json");
+  const { pythonSdk } = JSON.parse(await fs.readFile(lock, "utf8"));
+  const site = await findSitePackagesDir(destDir);
+  if (!site) throw new Error("Missing bundled Python site-packages");
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "lens-nexus-sdk-"));
+  try {
+    const input = env.LENS_BUNDLE_NEXUS_SDK_ZIP?.trim();
+    const archive = input ? path.resolve(root, input) : path.join(scratch, "sdk.zip");
+    if (!input) {
+      const repo = path.resolve(root, "../egregore-nexus");
+      await runProcess("git", ["-C", repo, "archive", "--format=zip", "-0", "-o", archive,
+        pythonSdk.sourceCommit, "sdk/python/src", "sdk/python/LICENSE"], { cwd: root, env });
+    }
+    runCapture(pythonBin, ["-I", "-B", path.join(root, "scripts/stage-nexus-sdk.py"), archive, lock, site],
+      { cwd: scratch, env });
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -214,14 +263,31 @@ async function installBundleDependencies({ root, pythonBin, destDir, env }) {
 
   // Resolve relative local source paths (e.g. ../egregore-v2, ../pactree-py)
   // against `root` so `uv pip install` installs them non-editably from any cwd.
+  // When LENS_BUNDLE_PACTREE_WHEEL is set, substitute the prebuilt wheel for
+  // the local pactree-py checkout so packaging does not need a Rust toolchain.
+  const pactreeWheel = env.LENS_BUNDLE_PACTREE_WHEEL?.trim()
+    ? path.resolve(env.LENS_BUNDLE_PACTREE_WHEEL.trim())
+    : null;
   const normalizedLines = reqText.split(/\r?\n/).map((line) => {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) return line;
+    if (
+      pactreeWheel &&
+      (trimmed === "../pactree-py" ||
+        trimmed.endsWith("/pactree-py") ||
+        trimmed.endsWith("\\pactree-py"))
+    ) {
+      return pactreeWheel;
+    }
     if (trimmed.startsWith("./") || trimmed.startsWith("../")) {
       return path.resolve(root, trimmed);
     }
     return line;
   });
+
+  if (process.platform === "win32" && !normalizedLines.some((line) => /^tzdata(?:[=<>!~\[\s]|$)/i.test(line.trim()))) {
+    normalizedLines.push("tzdata");
+  }
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "lens-py-reqs-"));
   const reqFile = path.join(tmpDir, "requirements.txt");
@@ -292,7 +358,13 @@ async function materializeLocalPthPackages({ destDir, pythonBin }) {
         }
         const src = path.join(targetDir, child.name);
         const dst = path.join(sitePackages, child.name);
-        if (child.isDirectory() || child.name.endsWith(".py") || child.name.endsWith(".so")) {
+        if (
+          child.isDirectory() ||
+          child.name.endsWith(".py") ||
+          child.name.endsWith(".so") ||
+          child.name.endsWith(".pyd") ||
+          child.name.endsWith(".dll")
+        ) {
           await fs.rm(dst, { recursive: true, force: true });
           await fs.cp(src, dst, {
             recursive: true,
@@ -303,7 +375,7 @@ async function materializeLocalPthPackages({ destDir, pythonBin }) {
                 return false;
               }
               // Drop extension modules built for other Python ABIs (e.g. cpython-311 in a 3.14 bundle).
-              const abiMatch = base.match(/\.(cpython-\d+[^.]*)\.so$/);
+              const abiMatch = base.match(/\.(cpython-\d+[^.]*|cp\d+-[^.]*)\.(?:so|pyd)$/);
               if (abiMatch && abiTag && abiMatch[1] !== abiTag) {
                 return false;
               }
@@ -360,7 +432,6 @@ async function rewriteBinShebangs(binDir) {
 export async function auditRelocatablePython({ destDir, hostRoot }) {
   const realDest = await fs.realpath(destDir);
   const realHostRoot = hostRoot ? await fs.realpath(hostRoot).catch(() => path.resolve(hostRoot)) : null;
-  const python3 = path.join(realDest, "bin", "python3");
   const version = await assertRelocatableStandaloneRoot(realDest, "bundled python");
 
   async function walk(dir) {
@@ -412,20 +483,38 @@ export async function verifyBundledPythonImports({ pythonBin, destDir, appDir })
   const pythonPath = [
     path.join(appDir, "src-tauri", "src-python"),
     path.join(appDir, "plugins", "lens.nexus"),
+    path.join(appDir, "plugins", "lens.action-board"),
+    path.join(appDir, "plugins", "lens.ext.build-queue"),
+    path.join(appDir, "plugins", "lens.activity"),
+    path.join(appDir, "plugins", "lens.slides"),
+    path.join(appDir, "plugins", "lens.video"),
   ].join(path.delimiter);
 
   const script = `
-import pathlib, sys, tempfile, tomllib
-import pydantic, aiohttp, anyio, PIL, markdown_it, mcp, dotenv, ag_ui, pactree, egregore
+import importlib.util, pathlib, sys, tempfile, tomllib
+import pydantic, aiohttp, anyio, PIL, markdown_it, mcp, dotenv, pactree
+import egregore.nexus
+from egregore.nexus import BufferLimitError, Client, GatewayError
 import lens.electron_bridge
 import lens_nexus_plugin.backend
+import lens_action_board.backend
+import lens_build_queue.backend
+import lens_activity.backend
+import lens_slides.backend
+import lens_video.backend
 from pactree import ContextTree, file as pact_file, pactree_engine
 
 assert sys.version_info >= (${MIN_PYTHON_MAJOR}, ${MIN_PYTHON_MINOR}), f"python too old: {sys.version}"
 expected_root = pathlib.Path(sys.argv[1]).resolve()
 actual_prefix = pathlib.Path(sys.prefix).resolve()
 assert actual_prefix == expected_root, f"prefix mismatch: {actual_prefix} != {expected_root}"
-for mod in (pydantic, aiohttp, anyio, pactree, egregore):
+namespace = pathlib.Path(egregore.nexus.__file__).resolve().parent.parent
+assert egregore.__spec__.origin is None, "full egregore runtime bundled"
+assert {pathlib.Path(p).resolve() for p in egregore.__path__} == {namespace}
+assert {p.name for p in namespace.iterdir()} == {"nexus"}, "unexpected egregore namespace contents"
+for forbidden in ("egregore_claude_code", "egregore_codex", "egregore_gemini_cli", "ag_ui"):
+    assert importlib.util.find_spec(forbidden) is None, f"forbidden package bundled: {forbidden}"
+for mod in (pydantic, aiohttp, anyio, pactree, egregore.nexus):
     mod_path = pathlib.Path(mod.__file__).resolve()
     assert expected_root in mod_path.parents, f"{mod.__name__} loaded outside bundle: {mod_path}"
 eng_file = getattr(pactree_engine, "__file__", None)
@@ -433,7 +522,7 @@ assert eng_file, "pactree_engine.__file__ missing"
 eng_path = pathlib.Path(eng_file).resolve()
 assert expected_root in eng_path.parents, f"pactree_engine loaded outside bundle: {eng_path}"
 assert b"PXR1" in eng_path.read_bytes(), (
-    f"bundled pactree_engine lacks T-1049 PXR1 extension index support: {eng_path}"
+    f"bundled pactree_engine lacks PXR1 extension index support: {eng_path}"
 )
 with tempfile.TemporaryDirectory() as tmp_dir:
     smoke_pact = pathlib.Path(tmp_dir) / "pxr1-smoke.pact"
@@ -465,14 +554,31 @@ print(f"OK {sys.version.split()[0]} prefix={actual_prefix} pactree=PXR1")
 `.trim();
 
   try {
-    const cleanEnv = {
-      HOME: cleanHome,
-      PATH: "/usr/bin:/bin",
-      PYTHONNOUSERSITE: "1",
-      PYTHONPATH: pythonPath,
-      LANG: "C.UTF-8",
-      LC_ALL: "C.UTF-8",
-    };
+    const cleanEnv =
+      process.platform === "win32"
+        ? {
+            USERPROFILE: cleanHome,
+            HOME: cleanHome,
+            LOCALAPPDATA: path.join(cleanHome, "AppData", "Local"),
+            APPDATA: path.join(cleanHome, "AppData", "Roaming"),
+            TEMP: cleanHome,
+            TMP: cleanHome,
+            SystemRoot: process.env.SystemRoot || "C:\\Windows",
+            SYSTEMROOT: process.env.SYSTEMROOT || "C:\\Windows",
+            COMSPEC: process.env.COMSPEC || "C:\\Windows\\System32\\cmd.exe",
+            PATH: `${process.env.SystemRoot || "C:\\Windows"}\\System32;${process.env.SystemRoot || "C:\\Windows"}`,
+            PYTHONNOUSERSITE: "1",
+            PYTHONPATH: pythonPath,
+            PYTHONUTF8: "1",
+          }
+        : {
+            HOME: cleanHome,
+            PATH: "/usr/bin:/bin",
+            PYTHONNOUSERSITE: "1",
+            PYTHONPATH: pythonPath,
+            LANG: "C.UTF-8",
+            LC_ALL: "C.UTF-8",
+          };
     const res = spawnSync(pythonBin, ["-c", script, realDest], {
       cwd: cleanHome,
       env: cleanEnv,
@@ -490,6 +596,10 @@ print(f"OK {sys.version.split()[0]} prefix={actual_prefix} pactree=PXR1")
 }
 
 async function findSitePackagesDir(destDir) {
+  if (process.platform === "win32") {
+    const winSp = path.join(destDir, "Lib", "site-packages");
+    if (await isDirectory(winSp)) return winSp;
+  }
   const libDir = path.join(destDir, "lib");
   const entries = await fs.readdir(libDir).catch(() => []);
   for (const entry of entries) {
@@ -502,9 +612,10 @@ async function findSitePackagesDir(destDir) {
 
 function resolveUvBinary(env) {
   if (env.UV && env.UV.trim()) return env.UV.trim();
-  const homeUv = path.join(os.homedir(), ".local", "bin", "uv");
-  const probe = spawnSync("uv", ["--version"], { env, encoding: "utf8" });
-  if (probe.status === 0) return "uv";
+  const uvName = process.platform === "win32" ? "uv.exe" : "uv";
+  const homeUv = path.join(os.homedir(), ".local", "bin", uvName);
+  const probe = spawnSync(uvName, ["--version"], { env, encoding: "utf8" });
+  if (probe.status === 0) return uvName;
   const homeProbe = spawnSync(homeUv, ["--version"], { env, encoding: "utf8" });
   if (homeProbe.status === 0) return homeUv;
   throw new Error(
@@ -578,7 +689,7 @@ async function isDirectory(dir) {
 
 async function isExecutable(filePath) {
   try {
-    await fs.access(filePath, fs.constants.X_OK);
+    await fs.access(filePath, process.platform === "win32" ? 0 /* F_OK */ : 1 /* X_OK */);
     return true;
   } catch {
     return false;

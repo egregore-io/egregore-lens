@@ -1,6 +1,11 @@
 import { useMemo, type ReactNode } from "react";
-import { DecisionDiscussion, useDecisionOutcomeSender, useDecisionNoteSender, useProjectCommentDelivery } from "@/ui/extensions/host";
-import type { AdmittedDecision, UseDecisionNoteSender } from "./projectDecisions";
+import { matchOwnerTarget, type CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
+import {
+  DecisionDiscussion, useDecisionOutcomeSender, useDecisionNoteSender, useProjectCommentDelivery, useSubjectNoteSender,
+  type CommentSubjectInput, type PersistedActionItem,
+} from "@/ui/extensions/host";
+import type { AgentAddress } from "./needsYouRequest";
+import type { AdmittedDecision, DecisionNoteSender, UseDecisionNoteSender } from "./projectDecisions";
 
 /**
  * Discuss on one decision card: the core comment threads for the decision
@@ -30,6 +35,32 @@ export function renderDecisionDiscuss(decision: AdmittedDecision): ReactNode {
   return <DecisionDiscussSlot decision={decision} />;
 }
 
+/** Where the agent with this stored id is reached now, or null. */
+function agentAddress(delivery: CommentDelivery | null, id: string | null | undefined): AgentAddress | null {
+  const target = matchOwnerTarget(delivery?.targets ?? [], delivery?.rosterTargets ?? [], id);
+  if (!target) return null;
+  return {
+    name: target.label.replace(/^@/, ""), agentId: target.direct?.agentId ?? target.recipient.targetId,
+    gatewayUrl: target.direct?.gatewayUrl ?? target.recipient.source, node: target.direct?.node,
+  };
+}
+
+/**
+ * Where words about a ticket go: onto its discussion, and to the agent who
+ * asked for the person. `threadId`: the thread they answer.
+ */
+export function useTicketNoteSender(
+  ticket: PersistedActionItem, askerId: string | null | undefined, threadId?: string,
+): Pick<DecisionNoteSender, "recipientLabel" | "agent" | "send"> {
+  const projectId = ticket.egregoreProjectId || null;
+  const delivery = useProjectCommentDelivery({ projectId, decisionAsker: askerId ? { kind: "agent", id: askerId } : { kind: "person", id: "" } });
+  const subject = useMemo<CommentSubjectInput>(
+    () => ({ kind: "task", taskId: ticket.id, alias: ticket.ref ?? null, title: ticket.title }), [ticket.id, ticket.ref, ticket.title],
+  );
+  const { recipientLabel, send } = useSubjectNoteSender({ subject, name: ticket.title, projectId, delivery, threadId });
+  return useMemo(() => ({ recipientLabel, agent: agentAddress(delivery, askerId), send }), [askerId, delivery, recipientLabel, send]);
+}
+
 /**
  * Where a decision card's notes and recorded answers go. A Discuss note is saved on the
  * decision's own comment thread and sent, as every comment is, to the
@@ -46,6 +77,9 @@ export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
     delivery,
   });
   const { ready, recipientLabel, note, audience, send } = sender;
+  const askerId = decision.asker ? (decision.asker.kind === "agent" ? decision.asker.id : null)
+    : decision.askedBy?.type === "agent" ? decision.askedBy.id : null;
+  const agent = useMemo(() => agentAddress(delivery, askerId), [askerId, delivery]);
   return useMemo(
     () => ({
       recipientLabel: ready ? recipientLabel : null,
@@ -54,6 +88,7 @@ export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
       outcomeUnreachableReason: outcome.unreachableReason,
       reason: note,
       audience,
+      agent,
       send: async (text: string, expected?: { recipientKey: string | null; purpose?: "outcome"; revision?: number }) => {
         if (expected?.purpose === "outcome") {
           const result = await outcome.notify(expected.revision!, expected);
@@ -63,6 +98,6 @@ export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
         return result.ok ? { ...result, threadRef: `${decision.ref}/${result.threadRef}` } : result;
       },
     }),
-    [decision.ref, note, ready, recipientLabel, audience, send, outcome],
+    [decision.ref, note, ready, recipientLabel, audience, agent, send, outcome],
   );
 };

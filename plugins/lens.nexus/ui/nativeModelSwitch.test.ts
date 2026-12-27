@@ -216,7 +216,7 @@ describe("native model switch authority and confirmation", () => {
       const projected = profile();
       expect(readSnapshot().nativeSwitch?.status).toBe("pending");
       expect(projected.presentation).toMatchObject({
-        label: "Opus", effortLabel: "Medium", readOnly: true,
+        label: "Changing to Opus", effortLabel: "Medium", readOnly: true,
       });
       expect(projected.presentation?.catalogWarning).toBeUndefined();
       expect(projected.presentation?.title).not.toMatch(/waiting|switches|not sent|pending/i);
@@ -286,4 +286,62 @@ describe("native model switch authority and confirmation", () => {
     store.settleNativeSwitch(binding, request.id, "unknown");
     expect(store.getSnapshot(binding).nativeSwitch).toBeUndefined();
   });
+});
+
+it("retires an unknown Opus 5.6 Medium switch on the matching report two minutes later", () => {
+  const payload = { ...headed, modelCatalog: { ...headed.modelCatalog,
+    options: [{ modelId: "opus", name: "Opus 5.6", alias: true, efforts: ["medium", "high"] }] } };
+  const store = state(payload);
+  const request = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!, "medium")!;
+  store.settleNativeSwitch(binding, request.id, "unknown");
+  expect(feedback(store)).toBeTruthy();
+  const report = { ...headed.reportedActive, modelId: "claude-opus-5-6", choiceId: "opus", effort: "medium" };
+  const observe = (observedAt: number, effort = "medium") =>
+    store.replaceCatalog(binding, { ...payload, reportedActive: { ...report, observedAt, effort } });
+  observe(report.observedAt);
+  expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+  store.dismissSelectionError(binding, request.id);
+  observe(report.observedAt + 500, "high"); // Made before the pick, first seen after it.
+  expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+  expect(feedback(store)).toBeUndefined();
+  observe(report.observedAt + 500, "high");
+  expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+  observe(report.observedAt + 60000, "high");
+  expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unchanged");
+  expect(feedback(store)).toBe("Still on Opus 5.6 · High.");
+  store.dismissSelectionError(binding, request.id);
+  expect(feedback(store)).toBeUndefined();
+  observe(report.observedAt + 90000, "high");
+  expect(feedback(store)).toBeUndefined();
+  observe(report.observedAt + 120000);
+  expect(store.getSnapshot(binding).nativeSwitch).toBeUndefined();
+  expect(feedback(store)).toBeUndefined();
+});
+
+it("offers a single explicit fresh attempt for a reported mismatch and retires it on confirmation", async () => {
+  const payload = { ...headed, modelCatalog: { ...headed.modelCatalog,
+    options: [{ modelId: "opus", name: "Opus 5.6", alias: true, efforts: ["medium", "high"] }] } };
+  const store = state(payload);
+  const readSnapshot = () => store.getSnapshot(binding);
+  const request = store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!, "medium")!;
+  store.settleNativeSwitch(binding, request.id, "unknown");
+  const observe = (effort: string, observedAt: number) => store.replaceCatalog(binding, {
+    ...payload, reportedActive: { ...headed.reportedActive, choiceId: "opus", effort, observedAt },
+  });
+  observe("high", 1500);
+  observe("high", 2000);
+  const calls: string[] = [];
+  const profile = createNexusSessionModelProfile({
+    snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
+    setDesired: () => false, configureNative: async (choice, effort) => { calls.push(choice.id + "/" + effort); },
+    dismissSelectionError: id => store.dismissSelectionError(binding, id),
+  }).presentation!;
+  expect(calls).toEqual([]);
+  profile.dismissSelectionError!();
+  await profile.retrySelection!();
+  expect(calls).toEqual(["opus/medium"]);
+  observe("medium", 121234);
+  expect(readSnapshot().nativeSwitch).toBeUndefined();
+  await profile.retrySelection!();
+  expect(calls).toEqual(["opus/medium"]);
 });

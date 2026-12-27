@@ -1,7 +1,6 @@
-# Shared Peek Protocol Contract (T-1735 / T-1739)
-
-Status: RATIFIED (Operator signed off T-1735 v2 / 18 checks, 2026-12-17) · authored Sender · host build Reviewer
-Hub: [00-index.md](./00-index.md) · Theme scoping: [overlay-host.md](./overlay-host.md#theme-inheritance-across-placements-t-1740)
+# Shared Peek Protocol Contract
+Status: RATIFIED (Operator signed off  v2 / 18 checks, 2026-12-17) · authored Sender · host build Reviewer
+Hub: [00-index.md](./00-index.md) · Theme scoping: [overlay-host.md](./overlay-host.md#theme-inheritance-across-placements)
 
 ## 1. Decision — one host frame, plugin-owned peeks, scoped themes
 
@@ -24,7 +23,7 @@ Plugins and built-in extensions declare peek kinds (`contributes.peeks[]` in `le
 - Unknown `actionId` invocations are rejected fail-closed without calling `visit.run`.
 - `markdown` uses the safe `TaskDescription` renderer with recursive preview suppression; `person` uses existing Lens `PersonChip` / `Identicon` without replacing or recolouring avatars; `priority` uses `PriorityGlyph`; `status` uses validated host vocabulary keys with neutral text fallback for unknown keys.
 
-## 4. Theme Scoping & Portals (reusing T-1740)
+## 4. Theme Scoping & Portals (reusing )
 
 - Project-owned peeks scope via `ProjectThemeScope(projectId, tab)` (explicit tab override -> project default -> Lens).
 - Plugin-themed peeks scope via `ThemeScope(resolvePeekThemeAttributes(...))` using semantic `data-*` attributes only (no global selectors or arbitrary CSS strings).

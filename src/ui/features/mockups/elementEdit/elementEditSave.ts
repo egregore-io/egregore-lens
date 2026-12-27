@@ -53,6 +53,8 @@ export type SavedEdit = {
   number: number;
   count: number;
   scripted: boolean;
+  /** The reviewed file has other content by now: the edits were made on the page before it. */
+  changedSince: boolean;
 };
 
 /** The change set, as the owner reads it (edits.json). */
@@ -115,7 +117,9 @@ export function buildSendMessage(input: {
       (saved.scripted ? ". The page builds its markup in its script, so change it there, then save the next version." : ", then save the next version."),
   );
   lines.push("");
-  lines.push(`Reviewed file, unchanged: ${saved.sourcePath}`);
+  lines.push(saved.changedSince
+    ? `Reviewed file: ${saved.sourcePath}. It has changed since: these edits were made on the page before that, so keep what is new in it.`
+    : `Reviewed file, unchanged: ${saved.sourcePath}`);
   lines.push(`Edited copy: ${saved.savedPath}`);
   lines.push(`Change set: ${saved.editsPath}`);
   lines.push("");
@@ -159,15 +163,33 @@ type Workspace = {
   }): Promise<{ path: string; status: string; message: string | null }>;
 };
 
+type Content = (path: string, version: number) => Promise<{ data_url: string; source_hash?: string | null }>;
+
 const MAX_PAGE_BYTES = 16 * 1024 * 1024;
 
+/** The page a person sees and edits: a review version by its number and the hash of its bytes. */
+export type ShownPage = { version: number; sourceHash: string };
+
+/** That page's own text, as kept with its version. The file itself may hold something newer by now. */
+async function shownText(content: Content, path: string, shown: ShownPage | null): Promise<string> {
+  const kept = shown && await content(path, shown.version).catch(() => null);
+  if (!kept?.data_url || kept.source_hash !== shown?.sourceHash) {
+    throw new Error("Not saved: Lens could not read the page as you saw it. Your changes are still here.");
+  }
+  const bytes = Uint8Array.from(atob(kept.data_url.slice(kept.data_url.indexOf(",") + 1)), (c) => c.charCodeAt(0));
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+}
+
 /**
- * Write `<stem>-edit-N.html` and its edits.json beside the reviewed file. Reads the reviewed file
- * (which admits it for this visit), never writes it, and creates each new file exclusively.
+ * Write `<stem>-edit-N.html` and its edits.json beside the reviewed file, from the page as it was
+ * shown. Reads the reviewed file (which admits it for this visit), never writes it, and creates
+ * each new file exclusively.
  */
 export async function saveEditVersion(input: {
   workspace: Workspace;
+  content: Content;
   sourcePath: string;
+  shown: ShownPage | null;
   draft: Pick<EditDraft, "ops">;
   savedBy: string;
   owner: string | null;
@@ -177,16 +199,18 @@ export async function saveEditVersion(input: {
   const visitId = `mockup-edit-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const read = await workspace.readFile(sourcePath, null, MAX_PAGE_BYTES, visitId);
   if (read.binary || read.truncated) throw new Error(`${nameOf(sourcePath)} is too large to save a copy of here.`);
+  const original = await shownText(input.content, sourcePath, input.shown);
+  const sourceHash = `sha256:${input.shown!.sourceHash}`;
   const folder = folderOf(sourcePath);
   const tree = await workspace.readTree(folder, { maxDepth: 1 });
   const names = (tree.root?.children ?? []).map((child) => child.name);
   const { name, number } = editFileName(nameOf(sourcePath), names);
   const savedPath = `${folder}/${name}`;
   const editsPath = `${savedPath}.edits.json`;
-  const scripted = buildsInScript(read.contents);
-  const html = buildSavedHtml(read.contents, draft, { source: nameOf(sourcePath), editsFile: nameOf(editsPath) });
+  const scripted = buildsInScript(original);
+  const html = buildSavedHtml(original, draft, { source: nameOf(sourcePath), editsFile: nameOf(editsPath) });
   const edits = buildEditsJson({
-    sourcePath, savedPath, sourceHash: read.content_hash ?? "", savedBy: input.savedBy, owner: input.owner, scripted, ops: draft.ops,
+    sourcePath, savedPath, sourceHash, savedBy: input.savedBy, owner: input.owner, scripted, ops: draft.ops,
   });
   const encode = (text: string) => new TextEncoder().encode(text);
   const action = `mockup-edit:${savedPath}:${Date.now().toString(36)}`;
@@ -196,5 +220,5 @@ export async function saveEditVersion(input: {
     sourcePath, copyPath: editsPath, bytes: encode(`${JSON.stringify(edits, null, 2)}\n`), actionId: `${action}:edits`, visitId,
   });
   if (json.status !== "saved") throw new Error(json.message || `Saved ${name}, but not its change set.`);
-  return { sourcePath, savedPath: page.path || savedPath, editsPath: json.path || editsPath, number, count: draft.ops.length, scripted };
+  return { sourcePath, savedPath: page.path || savedPath, editsPath: json.path || editsPath, number, count: draft.ops.length, scripted, changedSince: read.content_hash !== sourceHash };
 }

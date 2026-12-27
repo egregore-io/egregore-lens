@@ -1,0 +1,19 @@
+@layer lens-features {
+  .needs-you-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+  .needs-you-cards > .lens-button { justify-self: start; }
+  .lens-need .project-need-actions { display: contents; }
+  .lens-need .project-need-reply { flex: 1 1 100%; max-width: none; }
+  .lens-need .project-need-brief, .lens-need .project-need-description { max-width: none; }
+  .lens-need .lens-needs-you-open-chat { margin: 0; padding: 0; justify-content: flex-start; }
+  /* A bright key keeps its own ink, also in a room that quiets its keys. */
+  .lens-need .lens-button.lens-composer-auxbar-control-btn-primary[data-lens-variant]:not(:disabled) { background: var(--lens-key-light, var(--lens-text-primary)); color: var(--lens-key-ink); }
+  .needs-you-agent-request { display: grid; gap: 8px; min-width: 0; }
+  .needs-you-agents { display: flex; flex-wrap: wrap; gap: 6px; }
+  .needs-you-agents > button {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px 0 7px; border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-hover); color: var(--lens-text-primary); font: inherit; font-size: .84375rem;
+  }
+  .needs-you-agents > button:hover:not(:disabled) { background: var(--lens-surface-selected); }
+  .needs-you-agents svg { width: 16px; height: 16px; }
+  .needs-you-agents small { color: var(--lens-text-muted); font-size: inherit; }
+}

@@ -23,11 +23,28 @@ const NO_ALERTS: readonly AgentHealthAlert[] = [];
  */
 const UNREACHABLE_PRESENCE = new Set(["unreachable", "not_responding", "unresponsive"]);
 
-export function healthKind(presence: string | null | undefined): AgentHealthAlert["kind"] | null {
+export function healthKind(
+  presence: string | null | undefined,
+  options?: { remote?: boolean },
+): AgentHealthAlert["kind"] | null {
   const value = presence?.trim().toLowerCase() ?? "";
   if (isSignInRequiredPresence(value)) return "setup";
-  if (UNREACHABLE_PRESENCE.has(value)) return "unreachable";
+  if (UNREACHABLE_PRESENCE.has(value)) {
+    return options?.remote ? null : "unreachable";
+  }
   return null;
+}
+
+/**
+ * Health state for a roster member. A remote agent whose link is down is a
+ * computer connectivity problem, not an agent health alert; a remote agent
+ * whose computer is connected and reports sign-in required still alerts.
+ */
+export function memberHealthKind(
+  member: NexusMember | null | undefined,
+): AgentHealthAlert["kind"] | null {
+  if (!member || isHumanMember(member)) return null;
+  return healthKind(member.presence, { remote: isRemoteMember(member) });
 }
 
 /**
@@ -40,7 +57,7 @@ export function openAgentHealthLane(
   ui: Pick<NexusUi, "openConversation" | "isOwnerRemoteNode">,
   member: NexusMember,
 ): boolean {
-  if (isHumanMember(member) || healthKind(member.presence) === null) return false;
+  if (memberHealthKind(member) === null) return false;
   const sessionId = member.sessionId?.trim();
   if (!member.agentId || !sessionId) return false;
   const node = remoteNodeOf(member);
@@ -113,7 +130,7 @@ export function createAgentHealthSource(ui: NexusUi) {
     const nextSessions: string[] = [];
     const now = Date.now();
     const next = live ? visibleMembers(live.snapshot.members).flatMap((member): AgentHealthAlert[] => {
-      const kind = isHumanMember(member) ? null : healthKind(member.presence);
+      const kind = memberHealthKind(member);
       if (!kind || !member.agentId) return [];
       const memberNode = remoteNodeOf(member);
       const scope = memberNode ? `remote:${memberNode}` : "local";

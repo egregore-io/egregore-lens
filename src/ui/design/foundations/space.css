@@ -1,28 +1,27 @@
+/* Written from tokenRegistry.ts by `npm run tokens`. Change it there. */
 @layer base {
   :root {
-    --lens-space-0: 0;
-    /* rem: scales with the root zoom (type-scaling-root-fix.md). */
-    --lens-space-1: 0.25rem;
-    --lens-space-2: 0.5rem;
-    --lens-space-3: 0.75rem;
-    --lens-space-4: 1rem;
-    --lens-space-5: 1.25rem;
-    --lens-space-6: 1.5rem;
-    --lens-space-7: 1.75rem;
-    --lens-space-8: 2rem;
-    --lens-size-titlebar: 2rem;
-    --lens-size-header: 2.75rem;
-    --lens-size-left: 300px;
-    --lens-size-right: 560px;
-    --lens-size-bottom: 280px;
-    --lens-size-content-max: 1120px;
-    --lens-chat-max-width: 56rem;
-    --lens-chat-bar-max-width: 48rem;
-    --lens-scrollbar-gutter: 12px;
-    --lens-border-width: 1px;
+    --lens-space-0: 0; /* Step 0 of the distances. */
+    --lens-space-1: 0.25rem; /* Step 1 of the distances. */
+    --lens-space-2: 0.5rem; /* Step 2 of the distances. */
+    --lens-space-3: 0.75rem; /* Step 3 of the distances. */
+    --lens-space-4: 1rem; /* Step 4 of the distances. */
+    --lens-space-5: 1.25rem; /* Step 5 of the distances. */
+    --lens-space-6: 1.5rem; /* Step 6 of the distances. */
+    --lens-space-7: 1.75rem; /* Step 7 of the distances. */
+    --lens-space-8: 2rem; /* Step 8 of the distances. */
+    --lens-size-titlebar: 2rem; /* The bar of the window. */
+    --lens-size-header: 2.75rem; /* The bar of a pane. */
+    --lens-size-right: 560px; /* The right side when it first opens. */
+    --lens-rail-brief-width: max(27.75rem, 23.3vw); /* The right side while it shows a brief: always the same share of the window, and never too narrow to read. */
+    --lens-size-bottom: 280px; /* The lower dock when it first opens. */
+    --lens-size-content-max: 1120px; /* The widest a page gets. */
+    --lens-chat-max-width: 56rem; /* The widest a chat gets. */
+    --lens-chat-bar-max-width: 48rem; /* The widest the message box gets. */
+    --lens-scrollbar-gutter: 12px; /* The room of a scroll bar. */
+    --lens-border-width: 1px; /* How thick a line is. */
   }
 
-  /* Compact density (B-164): tightens row rhythm across rails, lists, and preview. */
   :root[data-density="compact"] {
     --lens-space-1: 3px;
     --lens-space-2: 6px;
@@ -31,3 +30,4 @@
     --lens-space-5: 16px;
   }
 }
+/* End of what is written. */

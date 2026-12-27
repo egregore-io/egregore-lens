@@ -222,7 +222,8 @@ export function useCrossProjectCommentDelivery({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rosterProviders, rosterEpoch]);
   const currentRoster = useRef(roster);
-  currentRoster.current = roster;
+  // What is still being sent goes on with these while a file of a project is shown.
+  if (enabled) currentRoster.current = roster;
   const owned = useMemo<Owned[]>(
     () =>
       enabled
@@ -237,7 +238,7 @@ export function useCrossProjectCommentDelivery({
     [enabled, providers, state.links],
   );
   const latest = useRef(owned);
-  latest.current = owned;
+  if (enabled) latest.current = owned;
 
   const [epoch, setEpoch] = useState(0);
   const signature = JSON.stringify(
@@ -247,7 +248,7 @@ export function useCrossProjectCommentDelivery({
     let live = true;
     const unsubscribes: Array<() => void> = [];
     const groups = new Map<Provider, ProjectRuntimeLink[]>();
-    for (const { link, provider } of latest.current) {
+    for (const { link, provider } of enabled ? latest.current : []) {
       groups.set(provider, [...(groups.get(provider) ?? []), link]);
     }
     for (const [provider, group] of groups) {

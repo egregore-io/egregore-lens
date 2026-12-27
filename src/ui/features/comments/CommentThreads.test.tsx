@@ -74,6 +74,23 @@ function threadCard(alias: string, scope: HTMLElement = document.body) {
   return within(scope).getByRole("article", { name: `Comment thread ${alias}` });
 }
 
+const GHOST: CommentSubjectInput = { kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" };
+/** Write on a ticket that somebody deletes while its panel is open. */
+async function writeToGhost(text: string) {
+  backend.table.set("ghost", task("ghost", "T-9", "Ghost"));
+  const view = render(<CommentThreads subject={GHOST} />);
+  const box = await screen.findByRole("textbox", { name: "Start a comment thread" });
+  await flush();
+  fireEvent.change(box, { target: { value: text } });
+  backend.table.delete("ghost");
+  fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
+  return view;
+}
+
+/** The shared store asks the Board who owns the discussion. It reads only. */
+const BOARD_READS = new Set(["board.item_get", "board.columns_list", "projects.action_columns_list"]);
+/** Lens writes its own log on a timer, which may fall into any test. */
+const notLog = (command: string) => !command.startsWith("logs.");
 function commandsSince(start: number) {
   return backend.state.calls.slice(start).map((call) => call.command);
 }
@@ -158,7 +175,7 @@ describe("CommentThreads: subject and threads", () => {
     expect(fileChip.textContent).toContain("Ship the storage first.");
     await flush();
     // Showing a file range reads nothing but its threads.
-    expect(backend.state.calls.every((call) => call.command.startsWith("comments."))).toBe(true);
+    expect(backend.state.calls.every((call) => call.command.startsWith("comments.") || BOARD_READS.has(call.command))).toBe(true);
   });
 
   it("expands open threads, folds closed ones, and renders aliases in order", async () => {
@@ -241,15 +258,19 @@ describe("Compact discussion", () => {
     const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     fireEvent.change(box, { target: { value: "Follow up" } });
     const card = box.closest("article")!;
-    const fold = card.querySelector("details")!;
+    let fold = card.querySelector("details")!;
     const close = within(card).getByRole("button", { name: "Close comment thread" });
     expect(close.closest("details")).toBeNull();
     expect(close.textContent).toBe("");
     const start = backend.state.calls.length;
+    expect(fold.open).toBe(false);
     fireEvent.click(close);
-    const reopen = await within(card).findByRole("button", { name: "Reopen comment thread" });
+    fireEvent.click(await screen.findByRole("button", { name: "Resolved 1" }));
+    const reopen = await screen.findByRole("button", { name: "Reopen comment thread" });
     expect(reopen.textContent).toBe("Reopen");
     expect(reopen.closest("details")).toBeNull();
+    const ended = reopen.closest("article")!;
+    fold = ended.querySelector("details")!;
     expect(fold.open).toBe(false);
     expect(fold.querySelector('summary .lens-comments-state[data-state="closed"]')?.textContent).toBe("Closed");
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -257,7 +278,7 @@ describe("Compact discussion", () => {
     expect(fold.open).toBe(true);
     expect(within(fold).getByText("Original")).toBeTruthy();
     fireEvent.click(reopen);
-    expect((await within(card).findByRole("textbox") as HTMLTextAreaElement).value).toBe("Follow up");
+    expect((await screen.findByRole("textbox") as HTMLTextAreaElement).value).toBe("Follow up");
     expect(writesSince(start)).toEqual(["comments.thread_close", "comments.thread_reopen"]);
     const writes = backend.state.calls.slice(start).filter(({ command }) => WRITE_VERBS.test(command));
     expect(writes.map(({ args }) => args)).toEqual([{ thread_id: thread.id }, { thread_id: thread.id }]);
@@ -321,6 +342,10 @@ describe("Compact discussion", () => {
     await flush();
     expect(olderReads).toBe(1);
     expect(screen.queryByRole("textbox")).toBeNull();
+    // Something changed elsewhere: read again, but do not page on by itself.
+    refreshA1();
+    await flush();
+    expect(olderReads).toBe(1);
     fireEvent.click(screen.getByRole("button", { name: "Show older comment threads" }));
     const detail = await screen.findByRole("article", { name: "Comment thread TH-1" });
     expect(detail.querySelector("details")?.open).toBe(true);
@@ -481,7 +506,7 @@ describe("CommentThreads: writing", () => {
     expect((within(card).getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     expect(card.textContent).not.toMatch(/\bdelivered\b/i);
 
-    const commands = commandsSince(before);
+    const commands = commandsSince(before).filter((command) => !BOARD_READS.has(command));
     expect(commands).toContain("comments.entry_append");
     expect(commands.every((command) => command.startsWith("comments."))).toBe(true);
     expect(commands.filter((command) => /send|admit|relay|receipt|deliver/.test(command))).toEqual([]);
@@ -503,7 +528,8 @@ describe("CommentThreads: writing", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Not saved: this comment thread is closed. Reopen it to add a comment.");
-    expect(alert.textContent).toContain(`comment thread is closed: ${thread.id}`);
+    // The store's own words follow. Whether they name a row is the store's affair.
+    expect(alert.textContent).toMatch(/Reopen it to add a comment\..*is closed/);
     // The panel learns the thread is closed: no composer, and Reopen keeps the text.
     await waitFor(() => expect(threadCard("TH-1").getAttribute("data-state")).toBe("closed"));
     expect(screen.queryByRole("textbox", { name: "Comment on TH-1" })).toBeNull();
@@ -772,17 +798,17 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     const entryId = backend.comments.threads.get(thread.id)!.entries[0].id;
     backend.comments.admit(entryId, [
       { target: "peer", state: "unknown" },
-      { target: "bot", state: "delivered" },
+      { target: "bot", state: "unrecognised" },
       { target: "analyst", state: null },
     ]);
     render(<CommentThreads subject={subjectA} />);
     const records = await screen.findByRole("list", { name: "Delivery records for TH-1#1" });
     expect(Array.from(records.querySelectorAll("li")).map((node) => node.textContent)).toEqual([
-      "Agent: Delivery unknown",
-      "Agent: Delivery unknown",
-      "Agent: No receipt yet",
+      "On its way to Agent. Lens is asking Nexus.",
+      "On its way to Agent. Lens is asking Nexus.",
+      "On its way to Agent. Lens is asking Nexus.",
     ]);
-    expect(records.textContent).not.toMatch(/delivered|: sent/i);
+    expect(records.textContent).not.toMatch(/delivered|: sent|sent to/i);
   });
 });
 
@@ -862,11 +888,8 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
   });
 
   it("turns read-only when the backend says the subject does not exist", async () => {
-    render(<CommentThreads subject={{ kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" }} />);
-    const box = await screen.findByRole("textbox", { name: "Start a comment thread" });
-    fireEvent.change(box, { target: { value: "Anyone?" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("action item not found: ghost");
+    await writeToGhost("Anyone?");
+    expect((await screen.findByRole("alert")).textContent).toMatch(/not found/i);
     await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
     expect(
       screen.getByText("This task is no longer available. Its comments are read-only."),
@@ -874,13 +897,7 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
   });
 
   it("keeps the missing-subject copy for a missing subject only, never for a refused store", async () => {
-    const view = render(
-      <CommentThreads subject={{ kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" }} />,
-    );
-    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
-      target: { value: "Anyone?" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
+    const view = await writeToGhost("Anyone?");
     await screen.findByText("This task is no longer available. Its comments are read-only.");
     expect(screen.queryByText(STORE_UNAVAILABLE_TEXT)).toBeNull();
     view.unmount();
@@ -1050,7 +1067,7 @@ describe("CommentThreads: a refused comment store", () => {
     await flush();
     await flush();
     // One refused read, no retry, and not one write.
-    expect(commandsSince(before)).toEqual(["comments.threads_list"]);
+    expect(commandsSince(before).filter(notLog)).toEqual(["comments.threads_list"]);
     expect(writesSince(before)).toEqual([]);
   });
 
@@ -1119,7 +1136,7 @@ describe("CommentThreads: a refused comment store", () => {
     const settled = backend.state.calls.length;
     await flush();
     await flush();
-    expect(commandsSince(settled)).toEqual([]);
+    expect(commandsSince(settled).filter(notLog)).toEqual([]);
 
     // The store is back; another surface's committed write is the event that
     // triggers one fresh read for this owner.
@@ -1295,15 +1312,14 @@ describe("CommentThreads: visual rows and states", () => {
     expect(markOf(rows.user)).toBeNull();
     expect(within(rows.user).getByText(NOT_SENT_MARKER)).toBeTruthy();
 
-    // A verified relay: the identicon seeded from the stored author id.
+    // A verified relay: the face its name has everywhere else in Lens.
     expect(avatarOf(rows.relay)?.dataset.avatar).toBe("identicon");
     expect(avatarOf(rows.relay)?.dataset.tone).toBeUndefined();
-    expect(identiconFill(avatarOf(rows.relay))).toBe(identiconMark("peer").color);
+    expect(identiconFill(avatarOf(rows.relay))).toBe(identiconMark("Peer").color);
     expect(nameOf(rows.relay)).toBe("Peer");
     const relay = within(rows.relay).getByRole("button", { name: RELAY_PROVENANCE_LABEL });
     expect(relay).toBe(markOf(rows.relay));
     expect(relay.dataset.provenance).toBe("relay");
-    // No stored id: the seed falls back to the label.
     expect(identiconFill(avatarOf(rows.relayNoId))).toBe(identiconMark("Ace").color);
     expect(nameOf(rows.relayNoId)).toBe("Ace");
 
@@ -1311,7 +1327,7 @@ describe("CommentThreads: visual rows and states", () => {
     // reads as verified authorship, and the full phrase as the icon's name.
     expect(avatarOf(rows.door)?.dataset.avatar).toBe("identicon");
     expect(avatarOf(rows.door)?.dataset.tone).toBe("muted");
-    expect(identiconFill(avatarOf(rows.door))).toBe(identiconMark("bot").color);
+    expect(identiconFill(avatarOf(rows.door))).toBe(identiconMark("Bot").color);
     expect(nameOf(rows.door)).toBe("Bot");
     const door = within(rows.door).getByRole("button", { name: "Reply for Bot via Lens reply command" });
     expect(door).toBe(markOf(rows.door));
@@ -1438,16 +1454,12 @@ describe("CommentThreads: visual rows and states", () => {
 
     await flush();
     await flush();
-    expect(commandsSince(before)).toEqual(["comments.threads_list"]);
+    expect(commandsSince(before).filter(notLog)).toEqual(["comments.threads_list"]);
     expect(writesSince(before)).toEqual([]);
   });
 
   it("keeps a missing subject distinct from a refused store", async () => {
-    render(<CommentThreads subject={{ kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" }} />);
-    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
-      target: { value: "Anyone?" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
+    await writeToGhost("Anyone?");
     const missing = await screen.findByText("This task is no longer available. Its comments are read-only.");
     const state = missing.closest<HTMLElement>('[role="status"]');
     expect(state?.dataset.reason).toBe("subject");

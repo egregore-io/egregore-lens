@@ -7,6 +7,7 @@ import {
 } from "@/ui/design/primitives";
 import type { ChatProjectScopeAction } from "@/ui/workbench/contracts";
 import { useChatContract } from "../chatContractContext";
+import { useBackToText, useComposerFrame } from "./composerFrame";
 import { useComposerHost } from "./composerHost";
 import {
   ProjectScopeMenuRows,
@@ -30,7 +31,9 @@ function useProjectPickerFolded(): boolean {
 /** The project picker chip, for a scope row. Null while folded into More. */
 export function ProjectScopeChip({ scope }: { scope: ChatProjectScopeAction }) {
   const folded = useProjectPickerFolded();
+  const framed = useComposerFrame() !== null;
   const choices = useProjectChoices(scope);
+  const back = useBackToText();
   if (folded) return null;
   const label = projectScopeLabel(scope, choices.choices);
   const disabled = Boolean(scope.disabledReason);
@@ -53,7 +56,7 @@ export function ProjectScopeChip({ scope }: { scope: ChatProjectScopeAction }) {
           <ChevronDown className="lens-composer-icon-sm u-shrink-0" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="lens-composer-scope-menu">
+      <DropdownMenuContent align="start" className={framed ? "lens-composer-scope-menu lens-composer-pop" : "lens-composer-scope-menu"} {...back}>
         <ProjectScopeMenuRows scope={scope} choices={choices} />
       </DropdownMenuContent>
     </DropdownMenu>

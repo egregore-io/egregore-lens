@@ -20,17 +20,21 @@ const host = vi.hoisted(() => ({
   report: vi.fn(),
 }));
 
-vi.mock("@/ui/extensions/host", () => ({
-  listRegisteredProjectIntegrations: () => host.integrations,
-  registeredExtensionsRevision: () => host.revision,
-  subscribeRegisteredExtensions: (listener: () => void) => {
-    host.listeners.add(listener);
-    return () => host.listeners.delete(listener);
-  },
-  useOpenDecisionsReader: () => host.reader,
-  useDecisionWriter: () => host.writer,
-  surfaceUserActionError: host.report,
-}));
+vi.mock("@/ui/extensions/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ui/extensions/host")>();
+  return {
+    ...actual,
+    listRegisteredProjectIntegrations: () => host.integrations,
+    registeredExtensionsRevision: () => host.revision,
+    subscribeRegisteredExtensions: (listener: () => void) => {
+      host.listeners.add(listener);
+      return () => host.listeners.delete(listener);
+    },
+    useOpenDecisionsReader: () => host.reader,
+    useDecisionWriter: () => host.writer,
+    surfaceUserActionError: host.report,
+  };
+});
 
 import { useProjectOpenDecisions, type ProjectOpenDecisions } from "./useProjectOpenDecisions";
 

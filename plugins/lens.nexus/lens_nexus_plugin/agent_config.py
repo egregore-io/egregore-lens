@@ -16,6 +16,7 @@ import copy
 import getpass
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -46,9 +47,26 @@ MAX_INSTRUCTIONS_AUTHOR_LEN = 120
 
 TEAM_RULES_FILENAME = "team-rules.md"
 BASE_SKILL_NAME = "lens-projects"
+#: Stands for an agent that has no id yet.
+_UNBORN_AGENT_ID = "new-agent"
 GLOBAL_ROLE_DEFAULTS_FILENAME = "role-defaults.json"
 PROJECT_ROLES_FILENAME = "roles.json"
 DEFAULT_PROJECT_BASE_SKILLS = ("nexus-bus", "lens-commands")
+#: Single registry of bundled Lens skills delivered to every agent via `launchConfig.skills`.
+#: Add a new skill directory under `plugins/lens.nexus/skills/` and one entry here.
+BUNDLED_LENS_SKILLS: tuple[str, ...] = (
+    "lens-commands",
+    "lens-pages",
+    "lens-mockups",
+)
+BUNDLED_SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
+HARNESS_HOME_SKILL_DIRS: dict[str, tuple[str, ...]] = {
+    "claude": (".claude/skills",),
+    "codex": (".codex/skills", ".agents/skills"),
+    "agy": (".agents/skills", ".gemini/skills"),
+    "opencode": (".opencode/skills", ".config/opencode/skills", ".agents/skills"),
+    "hermes": (".hermes/skills",),
+}
 MAX_ROLE_BUNDLE_FILE_BYTES = 256 * 1024
 
 SUPPORTED_HARNESSES = ("claude", "agy", "codex", "opencode", "hermes")
@@ -171,6 +189,67 @@ def _validate_skill_content(name: str, content: Any) -> str:
             f"launchConfig.skills[{name!r}] exceeds {MAX_LAUNCH_SKILL_BYTES} byte limit"
         )
     return content
+
+
+def _user_skill_search_dirs(harness: str | None, home: Path) -> tuple[Path, ...]:
+    """Return the home skill folders the given harness actually reads."""
+    key = (harness or "").strip().lower()
+    if key == "antigravity":
+        key = "agy"
+    dirs: list[Path] = [home / rel for rel in HARNESS_HOME_SKILL_DIRS.get(key, ())]
+    if key == "codex":
+        codex_home = os.environ.get("CODEX_HOME", "").strip()
+        if codex_home:
+            dirs.append(Path(codex_home) / "skills")
+    elif key == "opencode":
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if xdg:
+            dirs.append(Path(xdg) / "opencode" / "skills")
+    return tuple(dirs)
+
+
+def _user_has_skill(name: str, search_dirs: tuple[Path, ...]) -> bool:
+    for root in search_dirs:
+        if os.path.lexists(root / name):
+            return True
+    return False
+
+
+def load_bundled_lens_skills(
+    harness: str | None,
+    *,
+    home: Path | None = None,
+    skills_dir: Path | None = None,
+) -> list[dict[str, str]]:
+    """Load bundled Lens skills for `launchConfig.skills`, skipping any name the user already owns."""
+    if not harness:
+        return []
+    key = harness.strip().lower()
+    if key == "antigravity":
+        key = "agy"
+    if key not in HARNESS_HOME_SKILL_DIRS:
+        return []
+    base_dir = skills_dir if skills_dir is not None else BUNDLED_SKILLS_DIR
+    user_home = home if home is not None else Path.home()
+    search_dirs = _user_skill_search_dirs(key, user_home)
+    loaded: list[dict[str, str]] = []
+    for name in BUNDLED_LENS_SKILLS:
+        if _user_has_skill(name, search_dirs):
+            continue
+        skill_md = base_dir / name / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        raw = skill_md.read_text(encoding="utf-8")
+        content = _validate_skill_content(name, raw)
+        loaded.append({"name": name, "content": content})
+    return loaded
+
+
+def _validate_skill_from(name: str, said: Any) -> str:
+    """Where the page was taken from: an address or a few words. Agents never get it."""
+    if not isinstance(said, str) or not said.strip() or len(said) > 2048 or not said.isprintable():
+        raise ValueError(f"skills.{name}.from must be one short line")
+    return said.strip()
 
 
 def _validate_settings_size(settings: dict[str, Any]) -> None:
@@ -1801,155 +1880,187 @@ class AgentConfigStore:
         now: float | None = None,
     ) -> dict[str, Any]:
         scope_key = _validate_scope_key(scope)
+        return self._mutate(
+            lambda doc: self._patch_scope(
+                doc,
+                scope_key,
+                settings=settings,
+                mcp_servers=mcp_servers,
+                hub_grants=hub_grants,
+                skills=skills,
+                instructions=instructions,
+                clear_instructions=clear_instructions,
+                instructions_author=instructions_author,
+                expected_instructions_version=expected_instructions_version,
+                reset=reset,
+                now=now,
+            )
+        )
 
-        def _mut(doc: dict[str, Any]) -> dict[str, Any]:
-            if reset:
-                doc["scopes"].pop(scope_key, None)
-                return _empty_scope_layer()
+    @staticmethod
+    def _patch_scope(
+        doc: dict[str, Any],
+        scope_key: str,
+        *,
+        settings: dict[str, dict[str, Any]] | None = None,
+        mcp_servers: dict[str, dict[str, Any] | None] | None = None,
+        hub_grants: dict[str, str | None] | None = None,
+        skills: dict[str, dict[str, Any] | None] | None = None,
+        instructions: str | None = None,
+        clear_instructions: bool = False,
+        instructions_author: str | None = None,
+        expected_instructions_version: str | None = None,
+        reset: bool = False,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Change one scope inside `doc`. What is refused here is refused before anything is saved."""
+        if reset:
+            doc["scopes"].pop(scope_key, None)
+            return _empty_scope_layer()
 
-            layer = copy.deepcopy(doc["scopes"].get(scope_key, _empty_scope_layer()))
+        layer = copy.deepcopy(doc["scopes"].get(scope_key, _empty_scope_layer()))
 
-            if settings is not None:
-                if not isinstance(settings, dict):
-                    raise ValueError("settings must be a harness-keyed object")
-                layer_settings = layer.setdefault("settings", {})
-                for harness, patch in settings.items():
-                    if harness not in SUPPORTED_HARNESSES:
-                        raise ValueError(
-                            f"unsupported harness {harness!r}; expected one of {SUPPORTED_HARNESSES}"
-                        )
-                    if patch is None:
-                        layer_settings.pop(harness, None)
-                        continue
-                    if not isinstance(patch, dict):
-                        raise ValueError(f"settings.{harness} must be an object")
-                    existing_h = layer_settings.get(harness, {})
-                    merged_h = _merge_scope_patch(
-                        existing_h, patch, keep_nulls=(scope_key != "defaults")
-                    )
-                    _validate_settings_size(merged_h)
-                    if merged_h:
-                        layer_settings[harness] = merged_h
-                    else:
-                        layer_settings.pop(harness, None)
-
-            if mcp_servers is not None:
-                if not isinstance(mcp_servers, dict):
-                    raise ValueError("mcp_servers must be an object")
-                layer_mcp = layer.setdefault("mcpServers", {})
-                for name, entry in mcp_servers.items():
-                    _validate_mcp_server_name(name)
-                    if entry is None:
-                        layer_mcp.pop(name, None)
-                        continue
-                    if not isinstance(entry, dict):
-                        raise ValueError(f"mcpServers.{name} must be an object")
-                    existing_entry = copy.deepcopy(layer_mcp.get(name, {}))
-                    if "enabled" in entry:
-                        if not isinstance(entry["enabled"], bool):
-                            raise ValueError(f"mcpServers.{name}.enabled must be a boolean")
-                        existing_entry["enabled"] = entry["enabled"]
-                    if "spec" in entry and entry["spec"] is not None:
-                        existing_entry["spec"] = _validate_mcp_server_spec(name, entry["spec"])
-                    elif "spec" not in existing_entry and existing_entry.get("enabled", True):
-                        # On `defaults`, enabling a brand-new server requires a spec.
-                        # On higher override scopes (e.g. `project:<pid>/agent:<aid>`), `{"enabled": True}`
-                        # is allowed without repeating `spec` so a project can re-enable an inherited server
-                        # that the agent tombstoned globally.
-                        if scope_key == "defaults" and entry.get("enabled") is not False:
-                            raise ValueError(
-                                f"mcpServers.{name}.spec is required when enabling a new server"
-                            )
-                    layer_mcp[name] = existing_entry
-                if len(layer_mcp) > MAX_LAUNCH_MCP_SERVERS:
+        if settings is not None:
+            if not isinstance(settings, dict):
+                raise ValueError("settings must be a harness-keyed object")
+            layer_settings = layer.setdefault("settings", {})
+            for harness, patch in settings.items():
+                if harness not in SUPPORTED_HARNESSES:
                     raise ValueError(
-                        f"launchConfig.mcpServers exceeds limit of {MAX_LAUNCH_MCP_SERVERS}"
+                        f"unsupported harness {harness!r}; expected one of {SUPPORTED_HARNESSES}"
                     )
-
-            if hub_grants is not None:
-                raise ValueError(
-                    "hubGrants are owned by Nexus MCP Hub; use nexus.mcp_grants_* instead"
+                if patch is None:
+                    layer_settings.pop(harness, None)
+                    continue
+                if not isinstance(patch, dict):
+                    raise ValueError(f"settings.{harness} must be an object")
+                existing_h = layer_settings.get(harness, {})
+                merged_h = _merge_scope_patch(
+                    existing_h, patch, keep_nulls=(scope_key != "defaults")
                 )
+                _validate_settings_size(merged_h)
+                if merged_h:
+                    layer_settings[harness] = merged_h
+                else:
+                    layer_settings.pop(harness, None)
 
-            if skills is not None:
-                if not isinstance(skills, dict):
-                    raise ValueError("skills must be an object")
-                layer_skills = layer.setdefault("skills", {})
-                for name, entry in skills.items():
-                    _validate_skill_name(name)
-                    if entry is None:
-                        layer_skills.pop(name, None)
-                        continue
-                    if not isinstance(entry, dict):
-                        raise ValueError(f"skills.{name} must be an object")
-                    existing_skill = copy.deepcopy(layer_skills.get(name, {}))
-                    if "enabled" in entry:
-                        if not isinstance(entry["enabled"], bool):
-                            raise ValueError(f"skills.{name}.enabled must be a boolean")
-                        existing_skill["enabled"] = entry["enabled"]
-                    if "content" in entry and entry["content"] is not None:
-                        existing_skill["content"] = _validate_skill_content(name, entry["content"])
-                    layer_skills[name] = existing_skill
-                if len(layer_skills) > MAX_LAUNCH_SKILLS:
-                    raise ValueError(f"launchConfig.skills exceeds limit of {MAX_LAUNCH_SKILLS}")
-
-            if clear_instructions or instructions is not None:
-                history = _normalize_instructions_history(layer.get("instructionsHistory"))
-                latest_id = history[-1]["id"] if history else None
-                if expected_instructions_version is not None:
-                    expected_clean = expected_instructions_version.strip() or None
-                    if latest_id != expected_clean:
+        if mcp_servers is not None:
+            if not isinstance(mcp_servers, dict):
+                raise ValueError("mcp_servers must be an object")
+            layer_mcp = layer.setdefault("mcpServers", {})
+            for name, entry in mcp_servers.items():
+                _validate_mcp_server_name(name)
+                if entry is None:
+                    layer_mcp.pop(name, None)
+                    continue
+                if not isinstance(entry, dict):
+                    raise ValueError(f"mcpServers.{name} must be an object")
+                existing_entry = copy.deepcopy(layer_mcp.get(name, {}))
+                if "enabled" in entry:
+                    if not isinstance(entry["enabled"], bool):
+                        raise ValueError(f"mcpServers.{name}.enabled must be a boolean")
+                    existing_entry["enabled"] = entry["enabled"]
+                if "spec" in entry and entry["spec"] is not None:
+                    existing_entry["spec"] = _validate_mcp_server_spec(name, entry["spec"])
+                elif "spec" not in existing_entry and existing_entry.get("enabled", True):
+                    # On `defaults`, enabling a brand-new server requires a spec.
+                    # On higher override scopes (e.g. `project:<pid>/agent:<aid>`), `{"enabled": True}`
+                    # is allowed without repeating `spec` so a project can re-enable an inherited server
+                    # that the agent tombstoned globally.
+                    if scope_key == "defaults" and entry.get("enabled") is not False:
                         raise ValueError(
-                            "instructions changed since you opened them; reload and save again"
+                            f"mcpServers.{name}.spec is required when enabling a new server"
                         )
-                prev_raw = layer.get("instructions")
-                prev_text = prev_raw if isinstance(prev_raw, str) else ""
-                if clear_instructions:
-                    new_text = ""
-                else:
-                    validated = _validate_instructions_text(instructions)
-                    new_text = validated if validated.strip() else ""
-
-                is_noop = (
-                    new_text == prev_text
-                    and (
-                        (bool(history) and history[-1]["body"] == new_text)
-                        or (not new_text and not history)
-                    )
+                layer_mcp[name] = existing_entry
+            if len(layer_mcp) > MAX_LAUNCH_MCP_SERVERS:
+                raise ValueError(
+                    f"launchConfig.mcpServers exceeds limit of {MAX_LAUNCH_MCP_SERVERS}"
                 )
-                if not is_noop:
-                    author = _normalize_instructions_author(instructions_author)
-                    next_seq = (history[-1]["seq"] + 1) if history else 1
-                    body_bytes = new_text.encode("utf-8")
-                    ts_ms = int((now if now is not None else time.time()) * 1000)
-                    history.append(
-                        {
-                            "id": f"v{next_seq}-{hashlib.sha256(body_bytes).hexdigest()[:10]}",
-                            "seq": next_seq,
-                            "at": ts_ms,
-                            "by": author,
-                            "size": len(body_bytes),
-                            "body": new_text,
-                        }
+
+        if hub_grants is not None:
+            raise ValueError(
+                "hubGrants are owned by Nexus MCP Hub; use nexus.mcp_grants_* instead"
+            )
+
+        if skills is not None:
+            if not isinstance(skills, dict):
+                raise ValueError("skills must be an object")
+            layer_skills = layer.setdefault("skills", {})
+            for name, entry in skills.items():
+                _validate_skill_name(name)
+                if entry is None:
+                    layer_skills.pop(name, None)
+                    continue
+                if not isinstance(entry, dict):
+                    raise ValueError(f"skills.{name} must be an object")
+                existing_skill = copy.deepcopy(layer_skills.get(name, {}))
+                if "enabled" in entry:
+                    if not isinstance(entry["enabled"], bool):
+                        raise ValueError(f"skills.{name}.enabled must be a boolean")
+                    existing_skill["enabled"] = entry["enabled"]
+                if "content" in entry and entry["content"] is not None:
+                    existing_skill["content"] = _validate_skill_content(name, entry["content"])
+                if entry.get("from") is not None:
+                    existing_skill["from"] = _validate_skill_from(name, entry["from"])
+                layer_skills[name] = existing_skill
+            if len(layer_skills) > MAX_LAUNCH_SKILLS:
+                raise ValueError(f"launchConfig.skills exceeds limit of {MAX_LAUNCH_SKILLS}")
+
+        if clear_instructions or instructions is not None:
+            history = _normalize_instructions_history(layer.get("instructionsHistory"))
+            latest_id = history[-1]["id"] if history else None
+            if expected_instructions_version is not None:
+                expected_clean = expected_instructions_version.strip() or None
+                if latest_id != expected_clean:
+                    raise ValueError(
+                        "instructions changed since you opened them; reload and save again"
                     )
-                    if len(history) > MAX_INSTRUCTIONS_HISTORY:
-                        history = history[-MAX_INSTRUCTIONS_HISTORY:]
-                    layer["instructionsHistory"] = history
+            prev_raw = layer.get("instructions")
+            prev_text = prev_raw if isinstance(prev_raw, str) else ""
+            if clear_instructions:
+                new_text = ""
+            else:
+                validated = _validate_instructions_text(instructions)
+                new_text = validated if validated.strip() else ""
 
-                if new_text:
-                    layer["instructions"] = new_text
-                else:
-                    layer.pop("instructions", None)
+            is_noop = (
+                new_text == prev_text
+                and (
+                    (bool(history) and history[-1]["body"] == new_text)
+                    or (not new_text and not history)
+                )
+            )
+            if not is_noop:
+                author = _normalize_instructions_author(instructions_author)
+                next_seq = (history[-1]["seq"] + 1) if history else 1
+                body_bytes = new_text.encode("utf-8")
+                ts_ms = int((now if now is not None else time.time()) * 1000)
+                history.append(
+                    {
+                        "id": f"v{next_seq}-{hashlib.sha256(body_bytes).hexdigest()[:10]}",
+                        "seq": next_seq,
+                        "at": ts_ms,
+                        "by": author,
+                        "size": len(body_bytes),
+                        "body": new_text,
+                    }
+                )
+                if len(history) > MAX_INSTRUCTIONS_HISTORY:
+                    history = history[-MAX_INSTRUCTIONS_HISTORY:]
+                layer["instructionsHistory"] = history
 
-            has_history = bool(_normalize_instructions_history(layer.get("instructionsHistory")))
-            if scope_key != "defaults" and _scope_layer_is_empty(layer) and not has_history:
-                doc["scopes"].pop(scope_key, None)
-                return _empty_scope_layer()
+            if new_text:
+                layer["instructions"] = new_text
+            else:
+                layer.pop("instructions", None)
 
-            doc["scopes"][scope_key] = layer
-            return copy.deepcopy(layer)
+        has_history = bool(_normalize_instructions_history(layer.get("instructionsHistory")))
+        if scope_key != "defaults" and _scope_layer_is_empty(layer) and not has_history:
+            doc["scopes"].pop(scope_key, None)
+            return _empty_scope_layer()
 
-        return self._mutate(_mut)
+        doc["scopes"][scope_key] = layer
+        return copy.deepcopy(layer)
 
     def _effective_context(
         self,
@@ -2048,9 +2159,17 @@ class AgentConfigStore:
         discovered_skills: Iterable[dict[str, Any]] | None = None,
         known_hub_providers: Iterable[str] | None = None,
         member_account: dict[str, Any] | None = None,
+        agent_layer: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Resolve both the wire `launchConfig` revision 1 payload and rich per-item cascade provenance."""
+        """Resolve both the wire `launchConfig` revision 1 payload and rich per-item cascade provenance.
+
+        `agent_layer` is what was chosen for an agent that is about to start: it counts as that
+        agent's own settings here, and nothing is saved."""
         doc = self._load()
+        if agent_layer:
+            doc = copy.deepcopy(doc)
+            agent_id = agent_id or _UNBORN_AGENT_ID
+            self._patch_scope(doc, _validate_scope_key(f"agent:{agent_id}"), **agent_layer)
         eff_project, eff_role = self._effective_context(
             doc, project=project, role=role, agent_id=agent_id
         )
@@ -2391,6 +2510,18 @@ class AgentConfigStore:
                 _validate_skill_name(name)
                 content = _validate_skill_content(name, entry["content"])
                 resolved_skills.append({"name": name, "content": content})
+        existing_skill_names = {item["name"] for item in resolved_skills}
+        disabled_skill_names = {
+            name for name, entry in skills_merged.items() if not entry.get("enabled", True)
+        }
+        for bundled in load_bundled_lens_skills(harness):
+            bname = bundled["name"]
+            if bname in existing_skill_names or bname in disabled_skill_names:
+                continue
+            if len(resolved_skills) >= MAX_LAUNCH_SKILLS:
+                break
+            resolved_skills.append(bundled)
+            existing_skill_names.add(bname)
 
         # 5. Standing instructions (single-copy .md files on disk + scope/agent/member addenda, D-115/D-116)
         scope_addenda: list[tuple[str, str]] = []
@@ -2725,6 +2856,7 @@ class AgentConfigStore:
         group_ids: list[str] | None = None,
         agent_id: str | None = None,
         data_home: Path | None = None,
+        agent_layer: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Resolve one bounded wire `launchConfig` revision 1 dict, or `None` when empty."""
         return self.resolve_effective_view(
@@ -2734,6 +2866,7 @@ class AgentConfigStore:
             group_ids=group_ids,
             agent_id=agent_id,
             data_home=data_home,
+            agent_layer=agent_layer,
         )["launchConfig"]
 
     def compute_agent_tool_requirements(

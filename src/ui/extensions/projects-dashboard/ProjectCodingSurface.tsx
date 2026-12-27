@@ -20,6 +20,7 @@ import type {
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { Button, Spinner } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import "./projects-dashboard.css";
@@ -341,7 +342,7 @@ export function ProjectCodingSurface({
       const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
       const id = detail.id ?? detail.project_id;
       if (typeof id === "string" && id && id !== projectId) return;
-      if (detail.doc_kind !== "plans" && detail.source_kind !== "plans" && !detail.resync) return;
+      if (detail.doc_kind !== "plans" && detail.source_kind !== "plans" && !missedEvents(detail)) return;
       void listProjectDocs(projectId, "plans").then((result) => {
         if (cancelled) return;
         setPlans(result.docs);

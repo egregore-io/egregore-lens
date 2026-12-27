@@ -67,7 +67,7 @@ html[data-lens-mobile] body {
   border-radius: 50%;
   background: var(--lens-warning);
 }
-.lens-connection[data-state="connected"] .lens-connection-dot::after { background: var(--lens-good); }
+.lens-connection[data-state="connected"]:not([data-slow="true"]) .lens-connection-dot::after { background: var(--lens-good); }
 .lens-connection[data-state="reconnecting"][data-offline="true"] .lens-connection-dot::after {
   background: var(--lens-danger);
 }
@@ -204,15 +204,15 @@ html[data-lens-phone] {
     .lens-phone-title-slot .lens-phone-identity > span[aria-hidden] { display: none; }
   }
   .lens-phone-tabs {
-    margin: auto auto env(safe-area-inset-bottom);
-    width: 100%; max-width: 100%; max-height: 75dvh; padding: 12px 18px;
-    color: var(--lens-text-primary); background: var(--lens-bg-secondary);
-    border: 1px solid var(--lens-border-strong); border-radius: var(--lens-radius-xl) var(--lens-radius-xl) 0 0;
+    margin: auto auto 0;
+    max-height: 75dvh;
+    overflow: auto;
+    &:not([open]) { display: none; }
   }
-  .lens-phone-tabs::backdrop { background: color-mix(in srgb, var(--lens-bg-primary) 70%, transparent); }
-  .lens-phone-tabs > div { display: flex; justify-content: space-between; align-items: center; font-size: 18px; }
-  .lens-phone-tabs > button { justify-content: start; width: 100%; overflow-wrap: anywhere; text-align: left; padding: 10px; }
-  .lens-phone-tabs > button[aria-current] { background: var(--lens-surface-selected); border-radius: var(--lens-radius-lg); }
+  .lens-phone-tabs > button { flex: none; justify-content: start; margin-inline: -0.75rem; padding: 0.625rem 0.75rem; border-radius: var(--lens-dialog-row-corner); overflow-wrap: anywhere; text-align: start; }
+  .lens-phone-tabs > .lens-dialog-frame-head + button { margin-block-start: 1rem; }
+  .lens-phone-tabs > button[aria-current] { background: var(--lens-surface-selected); }
+  .lens-phone-confirm > p { flex: 1 1 100%; margin: 0; }
   .lens-phone-tabs button:disabled { opacity: .5; }
   & :is(.lens-shell-titlebar,.lens-app-header,.lens-corner-chat-anchor,
     .lens-tiled-rail-spacer,.lens-tiled-rail[data-rail-mode=spine],.lens-tile-split-handle,

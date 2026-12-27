@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { ChatTurn } from "../rows/ChatTurn";
 import { RegistryComponent } from "../rendering/componentRegistry";
@@ -11,6 +11,9 @@ import { AuxiliaryBubbleRow } from "./AuxiliaryBubbleRow";
 import { ThinkingDots } from "./ThinkingDots";
 import type {
   CodexTurn,
+  CodexTurnItem,
+  MessageItem,
+  ToolGroupItem,
   ToolLayoutState,
 } from "./types";
 import {
@@ -20,7 +23,18 @@ import {
 } from "./toolLayoutHelpers";
 import "./history.css";
 
+/** What a version of the chat draws in its own way. Everything it leaves out stays as it is here. */
+export type TurnParts = {
+  renderKind(row: MessageItem): MessageItem["renderKind"];
+  /** Draws a message whole, or null to leave it to the row. */
+  message(item: Extract<CodexTurnItem, { kind: "message" }>): ReactNode;
+  drawText(text: string, draw: (text: string) => ReactNode): ReactNode;
+  below?: ReactNode;
+  tools(item: ToolGroupItem): ReactNode;
+};
+
 export function renderCodexTurn({
+  parts,
   contentWidth,
   minimizedAuxiliaryRows,
   onAuxiliaryMinimizedChange,
@@ -28,6 +42,7 @@ export function renderCodexTurn({
   branchDisabled,
   branchDisabledReason,
   onEditFromMessage,
+  onLoadFullBlock,
   onToolCallOpenChange,
   onToolCallRawChange,
   onToolGroupOpenChange,
@@ -43,6 +58,7 @@ export function renderCodexTurn({
   toolLayout,
   turn,
 }: {
+  parts?: TurnParts;
   contentWidth: number;
   minimizedAuxiliaryRows: ReadonlySet<string>;
   onAuxiliaryMinimizedChange: (id: string, minimized: boolean) => void;
@@ -54,6 +70,7 @@ export function renderCodexTurn({
     messageId: string,
     content: string,
   ) => Promise<void>;
+  onLoadFullBlock?: (blockId: string) => Promise<boolean>;
   onToolCallOpenChange: (id: string, open: boolean) => void;
   onToolCallRawChange: (id: string, raw: boolean) => void;
   onToolGroupOpenChange: (id: string, open: boolean) => void;
@@ -70,6 +87,22 @@ export function renderCodexTurn({
   toolLayout: ToolLayoutState;
   turn: CodexTurn;
 }) {
+  if (turn.kind === "preview") {
+    return (
+      <div className="u-stack u-gap-3" data-assistant-preview="" {...{ inert: "" }}>
+        <ChatTurn
+          role="assistant"
+          content={turn.text}
+          layoutWidth={contentWidth}
+          streaming
+          preview
+          drawText={parts?.drawText}
+          assistantMarkdownComponents={assistantMarkdownComponents}
+          assistantMarkdownTransform={assistantMarkdownTransform}
+        />
+      </div>
+    );
+  }
   if (turn.kind === "boot-error") {
     return (
       <div className="lens-history-boot-error">
@@ -102,14 +135,16 @@ export function renderCodexTurn({
                 className="lens-chat-row"
                 data-chat-row-id={item.item.id}
               >
-                <ChatTurn
+                {parts?.message(item) ?? <ChatTurn
                   role={item.item.role}
                   content={item.item.content}
                   timestamp={item.item.timestamp}
                   metadata={item.item.metadata}
                   auxiliarySurface={item.item.auxiliarySurface}
                   chatKind={item.item.chatKind}
-                  renderKind={item.item.renderKind}
+                  renderKind={parts ? parts.renderKind(item.item) : item.item.renderKind}
+                  drawText={parts?.drawText}
+                  below={parts?.below}
                   xmlKind={item.item.xmlKind}
                   layoutWidth={contentWidth}
                   streaming={item.streaming}
@@ -145,12 +180,27 @@ export function renderCodexTurn({
                       : undefined
                   }
                   onUndoFromMessage={onUndoFromMessage}
-                />
+                />}
+                {item.item.metadata?.bridgeTruncated === true &&
+                typeof item.item.metadata?.bridgeBlockId === "string" &&
+                onLoadFullBlock ? (
+                  <TruncatedBlockExpand
+                    blockId={item.item.metadata.bridgeBlockId}
+                    onLoadFullBlock={onLoadFullBlock}
+                  />
+                ) : null}
+                {item.item.role !== "user" &&
+                item.item.metadata?.bridgeUnsaved === true &&
+                item.item.metadata?.turnEnded === true ? (
+                  <DelayedUnsavedMark
+                    finalizedAt={numberMetadata(item.item.metadata?.bridgeFinalizedAt)}
+                  />
+                ) : null}
                 <MessageComponents messageId={item.item.id} />
               </div>
             );
           case "tool-call-group":
-            return (
+            return parts?.tools(item.item) ?? (
               <ToolCallGroupRow
                 key={item.key}
                 calls={item.item.calls}
@@ -209,6 +259,95 @@ const MessageComponents = memo(function MessageComponents({ messageId }: { messa
   return (
     <div className="lens-chat-message-components">
       <RegistryComponent dto={dto} />
+    </div>
+  );
+});
+
+const TruncatedBlockExpand = memo(function TruncatedBlockExpand({
+  blockId,
+  onLoadFullBlock,
+}: {
+  blockId: string;
+  onLoadFullBlock: (blockId: string) => Promise<boolean>;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const handleExpand = async () => {
+    if (loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const ok = await onLoadFullBlock(blockId);
+      if (!ok) {
+        setError("Could not load the rest of this message.");
+      }
+    } catch (caught) {
+      const detail = caught instanceof Error && caught.message ? caught.message : "";
+      setError(detail ? `Could not load the rest of this message (${detail}).` : "Could not load the rest of this message.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <div className="lens-chat-long-end" data-truncated-block-expand={blockId}>
+      <button
+        type="button"
+        className="lens-chat-quiet-button"
+        disabled={loading}
+        onClick={() => void handleExpand()}
+      >
+        {loading ? "Loading..." : error ? "Try again" : "Show all"}
+      </button>
+      {error ? (
+        <span role="alert" data-truncated-block-error>
+          {error}
+        </span>
+      ) : null}
+    </div>
+  );
+});
+
+export const UNSAVED_HISTORY_GRACE_MS = 10_000;
+
+function unsavedGraceRemainingMs(
+  finalizedAt: number | null,
+  fallbackStartMs: number,
+  nowMs: number,
+): number {
+  const anchor = finalizedAt !== null && finalizedAt > 0 ? finalizedAt : fallbackStartMs;
+  const elapsed = nowMs - anchor;
+  if (elapsed >= UNSAVED_HISTORY_GRACE_MS) return 0;
+  return Math.max(0, UNSAVED_HISTORY_GRACE_MS - Math.max(0, elapsed));
+}
+
+export const DelayedUnsavedMark = memo(function DelayedUnsavedMark({
+  finalizedAt,
+}: {
+  finalizedAt: number | null;
+}) {
+  const fallbackStartRef = useRef<number>(Date.now());
+  const [visible, setVisible] = useState<boolean>(
+    () => unsavedGraceRemainingMs(finalizedAt, fallbackStartRef.current, Date.now()) === 0,
+  );
+
+  useEffect(() => {
+    const remaining = unsavedGraceRemainingMs(finalizedAt, fallbackStartRef.current, Date.now());
+    if (remaining === 0) {
+      setVisible(true);
+      return;
+    }
+    setVisible(false);
+    const timer = setTimeout(() => setVisible(true), remaining);
+    return () => clearTimeout(timer);
+  }, [finalizedAt]);
+
+  if (!visible) return null;
+  return (
+    <div
+      className="text-[11px] text-muted-foreground/65 mt-0.5 px-1"
+      data-bridge-unsaved="true"
+    >
+      Not saved to history yet
     </div>
   );
 });

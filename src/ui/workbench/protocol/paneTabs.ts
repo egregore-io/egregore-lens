@@ -1,3 +1,4 @@
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 import { TASK_DISCUSSION_RESOLVER_ID } from "@/ports/extensions/taskDiscussionTarget";
 import type {
   SurfaceInstance,
@@ -240,6 +241,21 @@ export function bottomPaneLeaf(tree: TileNode | null | undefined): TileLeaf | nu
 }
 
 /**
+ * Where panes do not split: the work-area pane a tab joins instead of making
+ * one beside `leaf`. A terminal belongs to the bottom pane (null when there is
+ * none yet), and nothing else is put among the terminals.
+ */
+export function paneInsteadOfSplit(
+  tree: TileNode,
+  leaf: TileLeaf,
+  isTerminal: boolean,
+): TileLeaf | null {
+  const bottom = bottomPaneLeaf(tree);
+  if (isTerminal) return bottom;
+  return bottom?.id === leaf.id ? treeLeaves(tree)[0]! : leaf;
+}
+
+/**
  * Where a new tab of `input` lands in the work area: the kind's default
  * (DEFAULT_PANE_TARGET) unless the opener names a target.
  */
@@ -247,12 +263,17 @@ export function resolvePaneTarget(
   state: WorkbenchLayoutState,
   input: SurfaceOpenInput,
   options: { target?: PaneTarget; from?: string | null; asTab?: boolean } = {},
+  splitting = paneSplittingEnabled,
 ): PaneTargetResolution | null {
   const tree = state.regions.main?.tree;
   if (!tree) return null;
   const target = options.target ?? defaultPaneTargetFor(input);
   const current = currentPaneLeaf(state, options.from);
   if (!current) return null;
+  if (!splitting && (target === "bottom" || target === "right" || target === "below")) {
+    const pane = paneInsteadOfSplit(tree, current, tabPlacementKindOf(input) === "terminal");
+    return pane ? { kind: "tab", leafId: pane.id } : { kind: "split-root", edge: "bottom" };
+  }
   switch (target) {
     case "rail":
       return { kind: "rail" };

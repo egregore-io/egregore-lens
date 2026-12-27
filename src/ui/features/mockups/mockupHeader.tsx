@@ -266,6 +266,7 @@ export function mockupHeaderDeclaration(
     });
   }
   return {
+    link: doc.path,
     identity: {
       ...(options?.onToggleList
         ? {

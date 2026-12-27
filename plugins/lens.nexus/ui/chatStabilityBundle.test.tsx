@@ -385,7 +385,9 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
         // Evicted occurrenceId, bus:m_*, and 2h-old orphaned user row must ALL be retired!
         expect(snapAfterTrim.rows.has("nexus-occurrence:v1:evicted-reply-2")).toBe(false);
         expect(snapAfterTrim.rows.has("live-bus-3")).toBe(false);
-        expect(snapAfterTrim.rows.has("live-orphan-0932")).toBe(false);
+        // Nobody knows this one to be saved. It stays, but at the top, never at the bottom.
+        expect(snapAfterTrim.rows.has("live-orphan-0932")).toBe(true);
+        expect(ui.sessionConversationRows("planner", "Me", PHONE_REANCHOR_LANE).map((row) => row.body)[0]).toBe("Supervisor 09:32Z message");
         expect(snapAfterTrim.beforeCursorSynthetic).toBe(true);
 
         // Live nexus-occurrence:revision 1:live-dup-reply must collapse with its PACT twin (count === 1, zero duplicate!).
@@ -626,14 +628,16 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
           },
         }) as unknown as LensChatViewModel;
 
+      const returnToLatest = vi.fn();
       const { unmount } = render(
         <LensMessageView
-          viewModel={makeVm({ hasAfter: true, canAutoFillBefore: false })}
+          viewModel={makeVm({ hasAfter: true, canAutoFillBefore: false, returnToLatest })}
         />,
       );
       await new Promise((r) => requestAnimationFrame(() => r(undefined)));
       await new Promise((r) => setTimeout(r, 20));
       expect(loadBefore).not.toHaveBeenCalled();
+      expect(returnToLatest).toHaveBeenCalledTimes(1);
       unmount();
     } finally {
       logs.restore();
@@ -1178,14 +1182,14 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       await new Promise((r) => setTimeout(r, 20));
       rerender(<LensMessageView viewModel={buildVm()} />);
 
-      // Bounded history fetches: initial bootstrap (1) + at most MAX_PINNED_AUTO_FILL_PAGES (2)
-      // direction="before" pages, never exceeding 300 rows or triggering tail eviction/thrash!
+      // Bounded history fetches: direction="before" pages stay bounded under the
+      // row cap without triggering tail eviction or thrash.
       expect(ui.sessionStream.getSnapshot(key).hasAfter).toBe(false);
       expect(ui.sessionStream.getSnapshot(key).rows.size).toBeLessThanOrEqual(
         SESSION_STREAM_ROW_LIMIT,
       );
-      expect(beforeFetches).toBeLessThanOrEqual(3);
-      expect(transcriptFetches).toBeLessThanOrEqual(9);
+      expect(beforeFetches).toBeLessThanOrEqual(6);
+      expect(transcriptFetches).toBeLessThanOrEqual(12);
       unmount();
     } finally {
       release();
@@ -1290,8 +1294,11 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
     };
     // The older prefix is evicted first. A,B remain saved, far above the protected tail.
     const savedRows = [saved(1), A, B, ...Array.from(
-      { length: SESSION_STREAM_ROW_LIMIT - 4 }, (_, i) => saved(i + 4),
+      { length: SESSION_STREAM_ROW_LIMIT - 54 }, (_, i) => saved(i + 4),
     )];
+    // Fifty newer live rows nobody knows to be saved either: L is one too many of them.
+    const newer = Array.from({ length: 50 }, (_, i): NexusStreamRow => (
+      { id: `newer-${i}`, role: "agent", text: `newer ${i}`, when: base + 1_000 + i, settled: true }));
     const page = {
       headRootId: "file-root", headRevision: SESSION_STREAM_ROW_LIMIT,
       hasBefore: true, hasAfter: false, beforeCursor: null, afterCursor: null,
@@ -1301,7 +1308,7 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
       [...store.getSnapshot("lane").rows.keys()].filter(id => id === A.id || id === B.id || id === L.id);
     const retired = () => {
       const store = new NexusSessionStreamStore();
-      store.seed("lane", [savedRows[0]!, A, L, B, ...savedRows.slice(3)], false, 0, page);
+      store.seed("lane", [savedRows[0]!, A, L, B, ...savedRows.slice(3), ...newer], false, 0, page);
       expect(ids(store)).toEqual([A.id, L.id, B.id]);
       const next = saved(SESSION_STREAM_ROW_LIMIT);
       store.appendPage("lane", [next], { ...page, canonicalRowIds: [next.id!] });

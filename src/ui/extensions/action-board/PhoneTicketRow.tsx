@@ -4,11 +4,12 @@ import { lensRuntimeVisit } from "@/runtime";
 import { CheckCircle2, ChevronRight, ListTodo, RotateCcw, Sparkles } from "lucide-react";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
-import { isTicketClosed } from "@/ui/extensions/host";
-import { actionDisplayTitle, statusLabel, type ActionItem } from "./actionBoardModel";
+import { isTicketClosed, useWholeTicket } from "@/ui/extensions/host";
+import { actionDisplayTitle, normalizeActionItem, statusLabel, type ActionItem } from "./actionBoardModel";
 import { descriptionPreviewText } from "./taskDescriptionText";
 import { TicketLifecycle } from "./TicketLifecycle";
 import "./action-board-mobile.css";
+import { said } from "@/lib/boardWord";
 
 type RowActions = {
   item: ActionItem;
@@ -18,6 +19,13 @@ type RowActions = {
   onReopenTicket?(item: ActionItem): void;
   onMoveToIdeas?(item: ActionItem): void;
 };
+
+function PhoneTicketText({ item }: { item: ActionItem }) {
+  const { state, ticket } = useWholeTicket(item, normalizeActionItem);
+  const text = state === "loading" ? "Loading the text…" : state === "failed" ? "The text could not be loaded."
+    : ticket?.description?.trim() ? descriptionPreviewText(ticket.description.slice(0, 800)).slice(0, 400) : "";
+  return text ? <p className="lens-board-phone-description">{text}</p> : null;
+}
 
 /** Both list projections already have a live ticket (even before it has an
  * alias). Use that record and the same open and write callbacks as desktop. */
@@ -45,19 +53,17 @@ export function usePhoneTicketRow({ item, enabled = true, onOpen, onCloseTicket,
   const sheet = (
     <PhoneSheet
       sheetGesture={sheetGesture}
-      label={item.ref || "Ticket"}
+      label={item.ref || said(item.egregoreProjectId, "Ticket")}
       subtitle={statusLabel(item.status, item)}
       mark={<ListTodo aria-hidden="true" size={20} />}
       onClose={close}
     >
       <p className="lens-board-phone-title">{actionDisplayTitle(item)}</p>
-      {item.description?.trim() && <p className="lens-board-phone-description">
-        {descriptionPreviewText(item.description.slice(0, 800)).slice(0, 400)}
-      </p>}
+      <PhoneTicketText item={item} />
       {menu ? <>
         {item.status === "in_progress" && <TicketLifecycle item={item} />}
         <button type="button" className="lens-phone-sheet-action" onClick={open}>
-          <ListTodo aria-hidden="true" size={20} /> Open ticket
+          <ListTodo aria-hidden="true" size={20} /> {said(item.egregoreProjectId, "Open ticket")}
         </button>
         {onCloseTicket && onReopenTicket && (isTicketClosed(item) ? (
           <button type="button" className="lens-phone-sheet-action" onClick={() => { close(); onReopenTicket(item); }}>

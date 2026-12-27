@@ -147,6 +147,12 @@ def credentials_dir_fd(*, create: bool) -> int | None:
     issuance (one per admitted comment, beside one fsync per credential
     file); reads (``create`` false) sync nothing.
     """
+    # A Windows profile binding can identify a cache, but cannot prove
+    # ownership or privacy of a legacy Unix reply key.
+    if not all(hasattr(os, name) for name in ("geteuid", "fchmod", "O_DIRECTORY", "O_NOFOLLOW")):
+        if create:
+            raise RuntimeError("Local reply keys require private Unix files.")
+        return None
     home = Path(os.path.abspath(_data_home()))
     try:
         _private_directory(home, "data home")
@@ -468,7 +474,7 @@ async def cancel_reply_capability(request_id: str, _app_handle: "AppHandle") -> 
     """Explicitly cancel an unused capability; returns its (terminal) state.
     Emits no change event (C39 adds only ``reply``)."""
     rid = entity_id(request_id, "request id")
-    with _comment_write() as conn:
+    with _comment_write(after_move="unaffected") as conn:
         row = conn.execute("SELECT state FROM comment_reply_capabilities WHERE request_id = ?", (rid,)).fetchone()
         if row is None:
             raise RuntimeError("reply capability not found")
@@ -489,7 +495,7 @@ async def revoke_for_authority(authority_ref: str, _app_handle: "AppHandle") -> 
     ref = str(authority_ref or "")
     if not ref or len(ref) > _AUTHORITY_REF_MAX:
         raise RuntimeError("invalid authority ref")
-    with _comment_write() as conn:
+    with _comment_write(after_move="unaffected") as conn:
         revoked = revoke_issued(conn, "authority_ref = ?", (ref,), "access_revoked")
     tidy_credentials(revoked)
     return len(revoked)
@@ -522,7 +528,7 @@ def reconcile_reply_credentials(*, max_entries: int = RECONCILE_MAX_ENTRIES) -> 
     changes or mints a row.
     """
     result = ReconcileResult()
-    with _comment_write() as conn:
+    with _comment_write(after_move="unaffected") as conn:
         dir_fd = credentials_dir_fd(create=False)
         if dir_fd is None:
             return result
@@ -647,7 +653,7 @@ async def admit_local_reply(
     recovered = False
     event: dict[str, Any] | None = None
     bus_event: dict[str, Any] | None = None
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         store_id = read_store_identity(conn)
         cap = conn.execute(
             f"SELECT {_CAPABILITY_COLUMNS} FROM comment_reply_capabilities WHERE request_id = ?",

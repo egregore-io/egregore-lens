@@ -11,7 +11,8 @@ import { createPortal } from "react-dom";
 // Mounted per workbench, never shared across windows. Keep the companion in
 // its owner's React tree so the original callbacks and providers still apply.
 export const MainRailOwner = createContext<string | null>(null);
-export type CompanionKind = "contents" | "files";
+/** "lists": the page's own lists, such as its groups or its sections. Only a rail that has a half for the open window takes them. */
+export type CompanionKind = "contents" | "files" | "lists";
 type Entry = { kind: CompanionKind };
 function createCompanions() {
   const byOwner = new Map<string, Entry>();
@@ -65,6 +66,16 @@ export function useRailCompanion(id: string | null) {
     store?.subscribe ?? noop,
     () => store?.read(id),
     () => undefined,
+  );
+}
+/** The rail shows what this page hands over, so the page does not draw it a second time. */
+export function useCompanionStands() {
+  const id = useContext(MainRailOwner);
+  const store = useContext(Companions);
+  return useSyncExternalStore(
+    store?.subscribe ?? noop,
+    () => Boolean(store?.target(id)),
+    () => false,
   );
 }
 export function CompanionContent({

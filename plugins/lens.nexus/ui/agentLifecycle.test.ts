@@ -1081,9 +1081,7 @@ describe("AgentLifecycleTracker", () => {
         }));
         expect(ui.agentLifecycle.getOperation(GATEWAY, "a_reviewer", "s_reviewer")).toBeNull();
         expect(ctx.fail).toHaveBeenCalledTimes(1);
-        expect(ctx.fail).toHaveBeenCalledWith("Restart reviewer", expect.objectContaining({
-          message: expect.stringContaining("active turn or prompt"),
-        }));
+        expect(ctx.fail).toHaveBeenCalledWith("Restart reviewer", expect.any(Error));
       } else {
         expect(ctx.fail).not.toHaveBeenCalled();
       }

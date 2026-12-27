@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Right-rail tab context menu targeting, pointer-hit / clipped-tab
 // guards, "Move to center" label, and single-surface move behavior.
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension } from "@/ports";
@@ -173,14 +173,15 @@ it("clicking the real titlebar Hide action stashes the narrow overlay", () => {
   }
 });
 
-it("the visible narrow overlay has a usable frame row without reserving main inset", () => {
+it("the visible narrow overlay has a usable frame row without reserving main inset", async () => {
   const harness = mountNarrowRail();
   try {
     harness.click(harness.titlebar.getByTitle("Show side panel"));
     const rail = harness.rail()!;
     expect(rail.dataset.narrowOverlay).toBe("true");
-    const inset = document.documentElement.style.getPropertyValue("--side-panel-width-px");
-    expect(inset).toBe("0px");
+    await waitFor(() => {
+      expect(document.documentElement.style.getPropertyValue("--side-panel-width-px")).toBe("0px");
+    });
     const seat = harness.view.container.querySelector(".lens-header-rail-seat");
     const outerWidth = seat?.closest<HTMLElement>(".lens-app-header")?.style.getPropertyValue("--lens-header-side-width");
     // A tile-local row is fine; an external row is fine only if it does not

@@ -361,7 +361,7 @@ describe("Open ticket section order and empty Discussion single-line collapse", 
     const item = makeItem();
     backend.table.set(item.id, item as never);
     const discussion = (verdict?: string) => (
-      <ActionBoardDiscussion presentation="card" label="Ticket comments"
+      <ActionBoardDiscussion presentation="card" onOwnPage label="Ticket comments"
         subject={{ kind: "task", taskId: item.id, title: item.title, alias: item.ref ?? null }}
         review={{ roundRef: "r2", round: 2, reviewerId: "tester", verdict }} />
     );

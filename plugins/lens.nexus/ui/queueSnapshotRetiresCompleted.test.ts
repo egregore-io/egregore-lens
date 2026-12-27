@@ -25,6 +25,7 @@ describe("retire completed sequence=0 queued prompts after queue-lane drop/reatt
         session: SESSION,
         op: "queue_transition",
         runtimeSessionId: "s_drafter",
+        correlationCurrent: true,
         command: {
           commandId: "cmd_725ec803",
           clientMessageId: "lens:nexus:Drafter:mxptu80z:t26f6gal",
@@ -73,6 +74,7 @@ describe("retire completed sequence=0 queued prompts after queue-lane drop/reatt
         session: SESSION,
         op: "queue_transition",
         runtimeSessionId: "s_drafter",
+        correlationCurrent: true,
         command: {
           commandId: "cmd_pact_done",
           clientMessageId: "cmsg_pact_done",

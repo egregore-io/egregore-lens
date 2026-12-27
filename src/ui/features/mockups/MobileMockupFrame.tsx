@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReviewAnchor } from "@/ui/features/explorer/review/reviewTypes";
 import picker from "./mobilePicker.js?raw";
 import engine from "../../../../electron/mockupEditEngine.cjs?raw";
+import marks from "../../../../electron/mockupMarks.cjs?raw";
 import { sanitizeInspect, type ElementInfo } from "./elementEdit/elementEditModel";
 
 /** what Lens tells a board's page while Edit is on (the desktop guest gets the same). */
@@ -102,8 +103,10 @@ export async function mobileDocument(entry: string, signal: AbortSignal, texts: 
   const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; worker-src 'none'";
   doc.head.insertAdjacentHTML("afterbegin", `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">`);
   const script = doc.createElement("script");
-  // the edit engine first (it only previews changes; Lens writes files), then the picker.
-  script.textContent = engine.replace(/\bif \(typeof module !== "undefined"[^\n]*\n?/, "") + "\n" + picker;
+  // the edit engine (it only previews changes; Lens writes files) and the measure of the marks, then the picker:
+  // all in one function, so the page itself sees none of them.
+  const parts = [engine, marks].map(part => part.replace(/\bif \(typeof module !== "undefined"[^\n]*\n?/, ""));
+  script.textContent = `(() => {\n${[...parts, picker].join("\n")}\n})();`;
   doc.head.querySelector("meta[http-equiv]")!.after(script);
   return "<!doctype html>" + doc.documentElement.outerHTML;
 }
@@ -123,7 +126,8 @@ type FrameProps = {
   targets?: { key: string; quote?: string }[];
   focusKey?: string;
   focusSerial?: number;
-  onAnchors?: (anchors: { key: string; rect: number[] | null }[]) => void;
+  /** `hidden`: in the page but out of sight. Neither a rect nor hidden: not found. */
+  onAnchors?: (anchors: { key: string; rect: number[] | null; hidden?: true }[]) => void;
   /** Edit is on: a tap selects, and the page previews the change set. */
   edit?: MockupEditSpec | null;
   onInspect?: (info: ElementInfo | null, failed: string[]) => void;
@@ -219,14 +223,16 @@ export function MobileMockupFrame(props: FrameProps) {
           const anchors = targets.map(({ key, quote }, i) => {
             const entry = data.anchors[i];
             if (entry === null) return { key, rect: null };
-            if (typeof entry?.quote !== "string" || entry.quote.length > 280 ||
-                !Array.isArray(entry.rect) || entry.rect.length !== 4) return null;
+            if (typeof entry?.quote !== "string" || entry.quote.length > 280) return null;
+            const same = !quote || quote === entry.quote;
+            if (entry.hidden === true) return { key, rect: null, ...(same ? { hidden: true as const } : {}) };
+            if (!Array.isArray(entry.rect) || entry.rect.length !== 4) return null;
             const rect: number[] = Array.from(entry.rect);
             if (!rect.every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return null;
-            return { key, rect: quote && quote !== entry.quote ? null : rect };
+            return { key, rect: same ? rect : null };
           });
           if (!anchors.every(a => a !== null)) return;
-          measured = new Set(anchors.filter(a => a.rect).map(a => a.key));
+          measured = new Set(anchors.filter(a => a.rect || "hidden" in a).map(a => a.key));
           orient();
           latest.current.onAnchors?.(anchors);
           return;

@@ -92,7 +92,7 @@ export function TitleBar({
       return;
     }
     if (!targetOpen) {
-      // Collapse to the 46px icon spine rather than hiding the rail completely.
+      // Collapse to the folded rail rather than hiding the rail completely.
       setRailShellMode("spine");
       if (layout.state.regions.left.mode !== "open") {
         layout.restoreRegion("left");

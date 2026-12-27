@@ -199,11 +199,11 @@
   }
 
   .lens-glance-tile[data-tone="working"] .lens-glance-tile-dot {
-    background: var(--lens-status-good);
+    background: var(--lens-good);
   }
 
   .lens-glance-tile[data-tone="review"] .lens-glance-tile-dot {
-    background: var(--lens-status-warning);
+    background: var(--lens-warning);
   }
 
   .lens-glance-tile-value {
@@ -253,7 +253,7 @@
     block-size: 6px;
     margin-inline-start: var(--lens-space-1);
     border-radius: var(--lens-radius-full);
-    background: var(--lens-status-warning);
+    background: var(--lens-warning);
     vertical-align: middle;
   }
 

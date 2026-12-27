@@ -178,6 +178,22 @@ def test_file_comment_reply_routes_through_lens_and_publishes_comment_added(stor
     }
 
 
+def test_a_note_on_a_mockup_and_an_agents_answer_to_it_name_the_file(store):
+    from lens.domains.comments.tests.test_file_reviews import note
+
+    page = store["tmp"] / "board.html"
+    page.write_text("<p>Old</p>")
+    seen = []
+    default_bus().subscribe("lens.core", "lens.core/comments", seen.append)
+    ref = note(page).marks[0].thread.ref
+    with _RunningIngress(_FakeHandle()):
+        res = _cli_no_sqlite(store["home"], "reply", ref, "Done.", who="engineer")
+    assert res.returncode == 0, res.stderr
+    told = [(ev.type, ev.payload["subjectKind"], ev.payload["subjectKey"]) for ev in seen]
+    assert told[0][1:] == ("file_mark", str(page.resolve()))
+    assert ("comment.added", "file_mark", str(page.resolve())) in told[1:]
+
+
 def test_stale_socket_refuses_cleanly_without_opening_sqlite(store):
     work = task()
     thread = open_thread(work.id)
@@ -213,7 +229,7 @@ def test_closed_or_unknown_thread_refuses_without_publishing_comment_added(store
     handle = _FakeHandle()
     with _RunningIngress(handle):
         closed_res = _cli_no_sqlite(store["home"], "reply", discussion, "Late reply", who="engineer")
-        unknown_res = _cli_no_sqlite(store["home"], "reply", "T-9999/TH-9999", "Wrong target", who="engineer")
+        unknown_res = _cli_no_sqlite(store["home"], "reply", "T-99/TH-99", "Wrong target", who="engineer")
 
     assert closed_res.returncode != 0
     assert unknown_res.returncode != 0

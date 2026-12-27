@@ -12,7 +12,7 @@ import { surfaceToPane } from "../surfacePaneBridge";
 import "@/ui/scaffolds";
 
 const { to } = vi.hoisted(() => ({ to: vi.fn() }));
-vi.mock("@/lib/buildFeatures", () => ({ egregoreChatEnabled: false }));
+vi.mock("@/lib/buildFeatures", () => ({ egregoreChatEnabled: false, paneSplittingEnabled: true }));
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async load => ({
   ...await load<typeof import("@/stores/workbench/navigation/NavigationProvider")>(),
   useNavigation: () => ({ to }),

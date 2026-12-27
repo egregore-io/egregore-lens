@@ -3,12 +3,17 @@ import { describe, expect, it, vi } from "vitest";
 import {
   VIRTUALIZE_THRESHOLD,
   chatScrollThreadKey,
+  computeInitialScreenfulTurnCount,
+  estimateTurnHeightPx,
   flatTurnsToRender,
   isNearBottom,
   measureRenderedVirtualRows,
   scheduleSettledLayoutMeasure,
   shouldVirtualizeTurns,
 } from "./messageViewLogic";
+import { createArranger } from "../../versions/turns";
+import type { ChatMessage } from "@/lib/types";
+import type { CodexTurn } from "../../history/types";
 
 const fakeEl = {} as HTMLElement;
 
@@ -109,5 +114,69 @@ describe("measureRenderedVirtualRows", () => {
       [12, 852],
       [13, 1288],
     ]);
+  });
+});
+
+describe("estimateTurnHeightPx for collapsed turns", () => {
+  it("estimates unfolded provider_reasoning turns at collapsed chip height instead of full raw text", () => {
+    const hugeReasoning = "Step-by-step reasoning line with many words.\n".repeat(120);
+    const reasoningMessage: ChatMessage & { kind: "message" } = {
+      id: "r-1",
+      kind: "message",
+      role: "assistant",
+      renderKind: "provider_reasoning",
+      content: hugeReasoning,
+      timestamp: 1_700_000_000_000,
+    };
+    const rawTurn: CodexTurn = {
+      key: "turn-r-1",
+      kind: "turn",
+      items: [{ key: "r-1", kind: "message", item: reasoningMessage, messageOrdinal: 0, streaming: false }],
+    };
+
+    // Folded mode wraps reasoning in turn.work (already 52px); unfolded mode keeps it as a message item.
+    const folded = createArranger()([rawTurn], { folded: true, inFlight: false });
+    expect(folded[0]?.kind === "turn" && Boolean(folded[0].work)).toBe(true);
+    expect(estimateTurnHeightPx(folded[0]!, 720, Infinity)).toBe(52);
+
+    const unfolded = createArranger()([rawTurn], { folded: false, inFlight: false });
+    expect(unfolded[0]?.kind === "turn" && !unfolded[0].work).toBe(true);
+    expect(estimateTurnHeightPx(unfolded[0]!, 720, Infinity)).toBeLessThanOrEqual(80);
+
+    // 20 collapsed reasoning turns on a 900px viewport must not stop at 5 turns (half-empty chat).
+    const twentyReasoning = Array.from({ length: 20 }, () => unfolded[0]!);
+    expect(computeInitialScreenfulTurnCount(twentyReasoning, 900, 720)).toBeGreaterThanOrEqual(15);
+  });
+
+  it("estimates collapsed event turns and collapsed LongWords user turns without unbounded growth", () => {
+    const eventTurn = {
+      kind: "turn",
+      events: true,
+      items: [
+        {
+          kind: "message",
+          item: {
+            role: "assistant",
+            content: "event payload\n".repeat(100),
+          },
+        },
+      ],
+    };
+    expect(estimateTurnHeightPx(eventTurn, 720, Infinity)).toBeLessThanOrEqual(80);
+
+    const longUserTurn = {
+      kind: "turn",
+      items: [
+        {
+          kind: "message",
+          item: {
+            role: "user",
+            content: "Long pasted log line for clamp test.\n".repeat(120),
+          },
+        },
+      ],
+    };
+    // Versioned chat clamps long user messages to 12 lines in CSS (.lens-chat-long[data-closed]).
+    expect(estimateTurnHeightPx(longUserTurn, 720, Infinity, { clampLongUser: true })).toBeLessThanOrEqual(420);
   });
 });

@@ -355,6 +355,10 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         # discussion: profile-bound, keeps `local_script` provenance and the
         # script's lifecycle rules, grants no provider identity and sends nothing.
         "comments.agent_reply",
+        "comments.thread_resolve",
+        "comments.design_run_read",
+        "comments.design_run_scope",
+        "comments.design_run_branch",
         # File-reader comments: compare a commented file with its baseline
         # (relocating anchors, logging the change) and page its change log.
         # Neither edits or deletes a comment.
@@ -566,7 +570,7 @@ def test_encoded_subject_is_bounded(tmp_path, events, monkeypatch):
 
 
 def test_listing_needs_a_filter(tmp_path, events):
-    with pytest.raises(RuntimeError, match="by subject, project_id or both"):
+    with pytest.raises(RuntimeError, match="by subject, project_id or thread_id"):
         _list()
     with pytest.raises(RuntimeError, match="unsupported comment subject kind"):
         _list(subject={"kind": "email"})
@@ -1191,10 +1195,10 @@ def test_batched_threads_list_inlines_recipients_repliers_and_skips_last_sent_on
     _append(t1.id, "note", "first")
     _append(t1.id, "note", "second")
     e2 = _append(t2.id, "ask", "question")
-    r1 = _add_recipient(t2.id, linked[0])
-    r2 = _add_recipient(t2.id, linked[1])
-    _remove_recipient(t2.id, r2.id)
-    (snap,) = _admit(e2.id, [{"thread_recipient_id": r1.id}])
+    first_recipient = _add_recipient(t2.id, linked[0])
+    second_recipient = _add_recipient(t2.id, linked[1])
+    _remove_recipient(t2.id, second_recipient.id)
+    (snap,) = _admit(e2.id, [{"thread_recipient_id": first_recipient.id}])
     _receipt(snap.id, "accepted_by_bus", provider_id="nexus", message_id="m_1")
 
     # Full page (entry_limit > 1): inline recipients (including removed) & repliers match recipients_list.
@@ -1255,3 +1259,52 @@ def test_project_surface_previews_are_bounded_scoped_and_pageable(tmp_path, even
     assert _entries(captured.id).entries[-1].body == "🎯" * 200
     with pytest.raises(RuntimeError, match="require a project filter"):
         _list(surface_previews=True, subject={"kind": "file", "path": str(path)})
+
+
+def test_file_thread_resolve_and_agent_reply_via_sdk_commands(events):
+    from lens.domains.comments import authority
+    from lens.domains.comments.service import CommentsService
+    from lens.schemas import CommentAgentReplyArgs, CommentThreadResolveArgs
+
+    service = CommentsService()
+    file_thread = _open({
+        "kind": "file", "v": 1, "path": "/repo/docs/spec.md",
+        "startLine": 10, "endLine": 12, "block": "paragraph", "anchor": "Sample block",
+    })
+    _append(file_thread.id, body="Initial file comment")
+    range_thread = _open(_file_subject())
+    _append(range_thread.id, body="Range comment")
+
+    resolved = _run(
+        service.thread_resolve(CommentThreadResolveArgs(ref=file_thread.ref), _FakeHandle())
+    )
+    assert resolved.thread.id == file_thread.id
+    assert resolved.thread.ref == file_thread.ref
+    assert resolved.location is not None
+    assert resolved.location["path"] == "/repo/docs/spec.md"
+
+    resolved_range = _run(
+        service.thread_resolve(CommentThreadResolveArgs(ref=range_thread.ref), _FakeHandle())
+    )
+    assert resolved_range.thread.id == range_thread.id
+    assert resolved_range.location is not None
+    assert resolved_range.location["path"] == "docs/plan.md"
+
+    replied = _run(
+        service.agent_reply(
+            CommentAgentReplyArgs(
+                ref=file_thread.ref,
+                body="Replied directly through Lens SDK command API.",
+                who="manager",
+                expected_profile_binding=authority.profile_binding(),
+            ),
+            _FakeHandle(),
+        )
+    )
+    assert replied.body == "Replied directly through Lens SDK command API."
+    assert replied.author.label == "manager"
+    entries = _entries(file_thread.id).entries
+    assert [e.body for e in entries] == [
+        "Initial file comment",
+        "Replied directly through Lens SDK command API.",
+    ]

@@ -157,7 +157,6 @@ describe("boot and lazy chunk CSS reachability", () => {
         "src/ui/extensions/action-board/ActionBoardDashboardWidget.tsx",
         [
           "src/ui/extensions/action-board/action-board.css",
-          "src/ui/extensions/projects-dashboard/projects-dashboard.css",
         ],
       ],
       [
@@ -285,7 +284,12 @@ describe("boot and lazy chunk CSS reachability", () => {
     expect(abRegister).toContain("children({ tracks: EMPTY_ACTION_ITEMS, status: UNAVAILABLE_TRACK_STATUS })");
 
     // NewPanePicker (and lazy panes) supply an explicit loading state instead of null.
+    const surfacePending = readFileSync(
+      resolve(ROOT, "src/ui/design/primitives/display/SurfacePending.tsx"),
+      "utf8",
+    );
     expect(scaffoldsIndex).toContain("Opening pane picker");
-    expect(scaffoldsIndex).toContain('role: "status"');
+    expect(scaffoldsIndex).toContain("SurfacePending");
+    expect(surfacePending).toContain('role: "status"');
   });
 });

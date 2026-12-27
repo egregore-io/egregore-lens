@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
+from lens.file_stamp import file_stamp, same_file_state
 from lens.schemas import (
     WorkspaceFileReadResult,
 )
@@ -101,13 +102,6 @@ def _automatic_preview_allowed(path: str, canonical: Path, project_id: str) -> b
     return False
 
 
-def _file_stamp(metadata: os.stat_result) -> str:
-    return ":".join(str(value) for value in (
-        metadata.st_dev, metadata.st_ino, metadata.st_size,
-        metadata.st_mtime_ns, metadata.st_ctime_ns,
-    ))
-
-
 def read_workspace_file(
     path: str,
     *,
@@ -119,7 +113,7 @@ def read_workspace_file(
 ) -> WorkspaceFileReadResult:
     resolved, metadata = _workspace_file_metadata(path, cwd or default_cwd, expected_path)
     size_bytes = metadata.st_size
-    stamp = _file_stamp(metadata) if preview_project_id is None else None
+    stamp = file_stamp(metadata) if preview_project_id is None else None
     automatic = preview_project_id is not None and _automatic_preview_allowed(path, resolved, preview_project_id)
     if max_bytes == 0 or (preview_project_id is not None and not automatic):
         return WorkspaceFileReadResult(
@@ -131,7 +125,7 @@ def read_workspace_file(
     limit = max(1, min(int(limit), 10 * 1024 * 1024))
 
     with _open_regular_file(resolved, metadata, expected_path) as f:
-        before = _file_stamp(os.fstat(f.fileno())) if stamp is not None else None
+        opened = os.fstat(f.fileno())
         probe_size = min(limit + 1, _BINARY_PREVIEW_PROBE_BYTES)
         head_bytes = f.read(probe_size)
         is_binary = (
@@ -143,7 +137,7 @@ def read_workspace_file(
         else:
             remaining = (limit + 1) - len(head_bytes)
             raw_bytes = head_bytes + (f.read(remaining) if remaining > 0 else b"")
-        if before != stamp or (stamp is not None and _file_stamp(os.fstat(f.fileno())) != stamp):
+        if not same_file_state(metadata, opened) or file_stamp(os.fstat(f.fileno())) != file_stamp(opened):
             stamp = None
 
     if is_binary:

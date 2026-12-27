@@ -563,20 +563,20 @@ def test_pact_incremental_cross_chunk_pairing_and_envelope_cap_progress(
     monkeypatch.setattr(pp, "_open_read_handle", lambda path, **kw: _FakePactHandle(traces))
 
     # Tick 1: reads trace 0 (in_progress only)
-    r1 = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=1, now_ms=now_ms)
-    assert r1["envelopesIngested"] == 0
+    first_scan = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=1, now_ms=now_ms)
+    assert first_scan["envelopesIngested"] == 0
     # Tick 2: reads trace 1 (completed) -> lookback pairs with trace 0's input!
-    r2 = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=1, now_ms=now_ms + 100)
-    assert r2["attributed"] == 1
+    second_scan = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=1, now_ms=now_ms + 100)
+    assert second_scan["attributed"] == 1
     assert any(l["toType"] == "branch" and l["toRef"] == f"feat/t{num1}-chunk-engineer" for l in board_store.list_links(t1["id"]))
     # Tick 3: reads traces 2..3 with max_envelopes=1 -> ingests trace 2 and advances cursor past trace 2
-    r3 = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=10, max_envelopes=1, now_ms=now_ms + 200)
-    assert r3["envelopesIngested"] == 1
-    assert r3["budgetExceeded"] is True
+    third_scan = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=10, max_envelopes=1, now_ms=now_ms + 200)
+    assert third_scan["envelopesIngested"] == 1
+    assert third_scan["budgetExceeded"] is True
     assert any(l["toRef"] == "1111aaa" for l in board_store.list_links(t1["id"]))
     # Tick 4: resumes at trace 3 -> ingests trace 3 and reaches EOF!
-    r4 = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=10, max_envelopes=1, now_ms=now_ms + 300)
-    assert r4["envelopesIngested"] == 1
+    fourth_scan = pgr.scan_pact_git_incremental(roots=[hooks_root], max_traces_per_file=10, max_envelopes=1, now_ms=now_ms + 300)
+    assert fourth_scan["envelopesIngested"] == 1
     assert any(l["toRef"] == "2222bbb" for l in board_store.list_links(t1["id"]))
 
 
@@ -884,11 +884,11 @@ def test_cli_parser_accepts_reattribute_and_backfill_git_work() -> None:
     from lens import cli
 
     p = cli.parser()
-    a1 = p.parse_args(["projects", "ticket", "reattribute", "deadbeef9", "T-1454", "--from", "T-1443", "--who", "engineer"])
+    a1 = p.parse_args(["projects", "ticket", "reattribute", "deadbeef9", "T-54", "--from", "T-43", "--who", "engineer"])
     assert a1.verb == "reattribute"
     assert a1.subject == "deadbeef9"
-    assert a1.target == "T-1454"
-    assert a1.from_ticket == "T-1443"
+    assert a1.target == "T-54"
+    assert a1.from_ticket == "T-43"
 
     a2 = p.parse_args(["projects", "ticket", "backfill-git-work", "--since", "7d", "--dry-run"])
     assert a2.verb == "backfill-git-work"
@@ -946,3 +946,37 @@ def test_extensions_fallback_logs_rate_limited_warning(caplog: pytest.LogCapture
         pgr.time.monotonic = orig_monotonic
         with pgr._ext_fallback_warn_lock:
             pgr._ext_fallback_warn_state.clear()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git branch --contains 01c88f626",
+        "git branch --contains=01c88f626",
+        "git branch --points-at 01c88f626",
+        "git branch --merged main",
+        "git branch --list 'feat/*'",
+        "git branch -u origin/main feat/x",
+        "git branch -D feat/x",
+        "git branch $name",
+        "git switch -c $name",
+    ],
+)
+def test_git_branch_that_makes_no_known_branch_is_not_reported(command: str) -> None:
+    assert attr.parse_git_command(command, cwd="/repo") is None
+
+
+@pytest.mark.parametrize(
+    ("command", "branch"),
+    [
+        ("git branch feat/new main", "feat/new"),
+        ("git branch -f feat/new main", "feat/new"),
+        ("git branch --track feat/new origin/main", "feat/new"),
+        ("git branch -m feat/old feat/new", "feat/new"),
+        ("git branch --copy feat/old feat/new", "feat/new"),
+        ("git worktree add -b feat/new /tmp/tree 01c88f626", "feat/new"),
+    ],
+)
+def test_git_command_that_makes_a_branch_reports_its_name(command: str, branch: str) -> None:
+    parsed = attr.parse_git_command(command, cwd="/repo")
+    assert parsed is not None and parsed["branch"] == branch

@@ -2,8 +2,7 @@
 // simplified).
 //
 // Shows when a file has waiting (saved, never sent) comments or just sent some:
-// - Agent owner: "Send N comments to @owner": each comment goes, on its own, to the owner
-//   plus whom it @mentions (one Nexus send per recipient); per comment, Nexus's answer.
+// - Agent owner shows the combined audience. Each comment uses its own recipients.
 // - Human owner (Operator): "Save N notes for Operator" (local only, zero agent ping)
 // - Unassigned: no-owner guard with optional "Assign PM @pm" + "Pick owner"
 import "./file-ownership.css";
@@ -28,6 +27,7 @@ export type FileOwnershipBarProps = {
   autoPickReason?: string | null;
   saving?: boolean;
   unsentCount: number;
+  unsentTo?: readonly string[];
   lastSend: FileLastSend | null;
   sending: boolean;
   sendError: string | null;
@@ -50,6 +50,7 @@ export function FileOwnershipBar({
   autoPickReason = null,
   saving = false,
   unsentCount,
+  unsentTo,
   lastSend,
   sending,
   sendError,
@@ -135,9 +136,7 @@ export function FileOwnershipBar({
         <div className="lens-file-batch-bar" data-state="sent" role="status">
           <div className="lens-file-batch-meta">
             <span className="lens-file-batch-badge">{`Saved ${lastSend.count} local ${sentNotePlural}`}</span>
-            <span className="lens-file-batch-provenance">
-              {`Stored locally for ${lastSend.ownerLabel} (no Nexus send)`}
-            </span>
+            <Reason>{`Stored locally for ${lastSend.ownerLabel} (no Nexus send)`}</Reason>
           </div>
         </div>
       );
@@ -158,11 +157,11 @@ export function FileOwnershipBar({
           <span className="lens-file-batch-badge">
             {unsentCount} {draftWord} · no owner
           </span>
-          <span className="lens-file-batch-provenance">
+          <Reason>
             {pmName
               ? `Comments never drop silently — pick an owner or fallback PM ${pmName}`
               : "Comments never drop silently — pick an owner before sending"}
-          </span>
+          </Reason>
         </div>
         <div className="lens-file-batch-actions">
           {pmTarget && pmName ? (
@@ -189,7 +188,7 @@ export function FileOwnershipBar({
           <span className="lens-file-batch-badge">
             {unsentCount} {draftWord}
           </span>
-          <span className="lens-file-batch-provenance">
+          <span className="lens-file-batch-provenance" title={`Owner is ${display} (human) — saves locally, no agent ping`}>
             Owner is <strong>{display}</strong> (human) — saves locally, no agent ping
           </span>
         </div>
@@ -223,22 +222,22 @@ export function FileOwnershipBar({
         ? "Synced from legacy .mockup-owner"
         : "Stored in Lens for this file";
   const provenanceNote = ownerLive
-    ? `${storageProvenance} · each comment goes to ${display} and whom it mentions`
+    ? `${storageProvenance} · each comment goes to its own recipients`
     : `The owner ${display} isn't a live agent, so it won't get these. Pick an owner, or send to whom they mention.`;
   const badgeText = ownerLive
     ? `${unsentCount} ${draftWord}`
     : `${unsentCount} ${draftWord} · owner not reachable`;
+  const names = unsentTo?.map(name => "@" + name) ?? (ownerLive ? [display] : []);
+  const audience = names.length < 2 ? names[0] : names.slice(0, -1).join(", ") + " and " + names.at(-1);
   const buttonText = sending
     ? `Sending ${unsentCount} ${plural}…`
-    : ownerLive
-      ? `Send ${unsentCount} ${plural} to ${display}`
-      : `Send ${unsentCount} ${plural} to whom they mention`;
+    : `Send ${unsentCount} ${plural}${audience ? " to " + audience : ""}`;
 
   return (
     <div className="lens-file-batch-bar" data-state={ownerLive ? "draft" : "unassigned"}>
       <div className="lens-file-batch-meta">
         <span className="lens-file-batch-badge">{badgeText}</span>
-        <span className="lens-file-batch-provenance">{provenanceNote}</span>
+        <Reason>{provenanceNote}</Reason>
       </div>
       <div className="lens-file-batch-actions">
         {!ownerLive ? renderPickOwnerControl() : null}
@@ -246,6 +245,7 @@ export function FileOwnershipBar({
           type="button"
           className="lens-file-batch-btn"
           data-variant="primary"
+          title={buttonText}
           disabled={sending || !canSend || unsentCount === 0}
           onClick={onSend}
         >
@@ -261,6 +261,11 @@ export function FileOwnershipBar({
     </div>
   );
 }
+
+/** Whole in its title: a narrow host cuts it short. */
+const Reason = ({ children }: { children: string }) => (
+  <span className="lens-file-batch-provenance" title={children}>{children}</span>
+);
 
 const at = (label: string) => `@${label.replace(/^@/, "").trim()}`;
 

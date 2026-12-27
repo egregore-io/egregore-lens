@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
 
+from lens.schemas.projects import TicketWorkLinkArgs, TicketDoneCheckArgs, TicketReviewArgs, TicketNudgeArgs
 from lens.runtime.command import CommandService, register_command
 
 
@@ -48,6 +49,9 @@ from lens.schemas import (
     ActionDecisionEventsListArgs,
     ActionDecisionEventsListResult,
     ActionDecisionReopenArgs,
+    ActionDecisionGetArgs,
+    ActionDecisionsGetArgs,
+    ActionDecisionsGetResult,
     ActionDecisionsListArgs,
     ActionDecisionsListResult,
     ActionDecisionWithdrawArgs,
@@ -90,6 +94,8 @@ from lens.schemas import (
     ActionItemLinkUpdateArgs,
     ActionItemLabelArgs,
     ActionItemUpdate,
+    ActionItemNotesMatchingArgs,
+    ActionItemNotesResult,
     ActionItemUpdateAddArgs,
     ActionItemUpdateArgs,
     ActionItemUpdatesListArgs,
@@ -825,18 +831,20 @@ class ProjectsService(CommandService):
     async def action_item_create(self, body: ActionItemCreateArgs, app_handle: "AppHandle") -> ActionItem:
         """wire: projects.action_item_create"""
         from lens.domains.projects.action_items import action_item_create_impl
-        return await action_item_create_impl(body, app_handle)
+        return await action_item_create_impl(body, app_handle, ticket=True)
 
     @register_command
     async def action_item_update(self, body: ActionItemUpdateArgs, app_handle: "AppHandle") -> ActionItem:
         """wire: projects.action_item_update"""
         from lens.domains.projects.action_items import action_item_update_impl
-        return await action_item_update_impl(body, app_handle)
+        return await action_item_update_impl(body, app_handle, ticket=True)
 
     @register_command
     async def action_item_label(self, body: ActionItemLabelArgs, app_handle: "AppHandle") -> ActionItem:
         """wire: projects.action_item_label"""
         from lens.domains.projects.action_items import action_item_label_impl
+        from lens.domains.projects.ticket_rules import require_ticket_targets
+        require_ticket_targets(body.id)
         return await action_item_label_impl(body, app_handle)
 
     @register_command
@@ -859,6 +867,8 @@ class ProjectsService(CommandService):
     ) -> ActionItem:
         """wire: projects.action_item_archive"""
         from lens.domains.projects.action_dedupe import action_item_archive_impl
+        from lens.domains.projects.ticket_rules import require_ticket_targets
+        require_ticket_targets(body.id, body.canonical_item_id)
         return await action_item_archive_impl(body, app_handle)
 
     @register_command
@@ -867,6 +877,8 @@ class ProjectsService(CommandService):
     ) -> ActionItem:
         """wire: projects.action_item_restore"""
         from lens.domains.projects.action_dedupe import action_item_restore_impl
+        from lens.domains.projects.ticket_rules import require_ticket_targets
+        require_ticket_targets(body.id)
         return await action_item_restore_impl(body, app_handle)
 
     @register_command
@@ -926,12 +938,54 @@ class ProjectsService(CommandService):
         return await action_items_group_into_story_impl(body, app_handle)
 
     @register_command
+    async def ticket_work_link(self, body: TicketWorkLinkArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: projects.ticket_work_link"""
+        from lens.domains.projects.ticket_rules import link_work
+        from lens.stores.blocking import run_blocking
+        return await run_blocking(link_work, body)
+
+    @register_command
+    async def ticket_nudge(self, body: TicketNudgeArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: projects.ticket_nudge"""
+        from lens.domains.projects.done_check import local_command
+        return await local_command(body, app_handle)
+
+    @register_command
+    async def ticket_review(self, body: TicketReviewArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: projects.ticket_review"""
+        from lens.domains.projects.done_check import local_command
+        return await local_command(body, app_handle)
+
+    @register_command
+    async def ticket_done_check(self, body: TicketDoneCheckArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: projects.ticket_done_check"""
+        from lens.domains.projects.done_check import local_command
+        return await local_command(body, app_handle)
+
+    @register_command
     async def action_item_updates_list(
         self, body: ActionItemUpdatesListArgs, app_handle: "AppHandle"
     ) -> ActionItemUpdatesListResult:
         """wire: projects.action_item_updates_list"""
         from lens.domains.projects.action_item_updates import action_item_updates_list_impl
+        from lens.domains.projects.ticket_rules import require_ticket_targets
+        require_ticket_targets(body.item_id)
         return await action_item_updates_list_impl(body, app_handle)
+
+    @register_command
+    async def action_item_notes_matching(
+        self, body: ActionItemNotesMatchingArgs, app_handle: "AppHandle"
+    ) -> ActionItemNotesResult:
+        """wire: projects.action_item_notes_matching"""
+        from lens.domains.projects.action_item_updates import notes_matching
+        from lens.domains.projects.action_items import _read_connection
+        from lens.stores.blocking import run_blocking
+
+        def read() -> ActionItemNotesResult:
+            with _read_connection() as conn:
+                return ActionItemNotesResult(notes=notes_matching(conn, body.forms, body.item_id))
+
+        return await run_blocking(read)
 
     @register_command
     async def action_item_update_add(
@@ -939,6 +993,8 @@ class ProjectsService(CommandService):
     ) -> ActionItemUpdate:
         """wire: projects.action_item_update_add"""
         from lens.domains.projects.action_item_updates import action_item_update_add_impl
+        from lens.domains.projects.ticket_rules import require_ticket_targets
+        require_ticket_targets(body.item_id)
         return await action_item_update_add_impl(body, app_handle)
 
     # ------------------------------------------------------------------
@@ -983,6 +1039,8 @@ class ProjectsService(CommandService):
     ) -> ActionItemLink:
         """wire: projects.action_item_link_add"""
         from lens.domains.projects.action_item_associations import action_item_link_add_impl
+        from lens.domains.projects.ticket_rules import require_ticket_targets
+        require_ticket_targets(body.source_item_id, body.target_item_id)
         return await action_item_link_add_impl(body, app_handle)
 
     @register_command
@@ -1079,6 +1137,18 @@ class ProjectsService(CommandService):
     # Action Board decisions (C43): insert-only create, revision-checked
     # transitions, bounded reads. No edit, delete or import verb.
     # ------------------------------------------------------------------
+
+    @register_command
+    async def action_decision_get(self, body: ActionDecisionGetArgs, app_handle: "AppHandle") -> ActionDecision:
+        """wire: projects.action_decision_get"""
+        from lens.domains.projects.action_decisions import action_decision_get_impl
+        return await action_decision_get_impl(body, app_handle)
+
+    @register_command
+    async def action_decisions_get(self, body: ActionDecisionsGetArgs, app_handle: "AppHandle") -> ActionDecisionsGetResult:
+        """wire: projects.action_decisions_get"""
+        from lens.domains.projects.action_decisions import action_decisions_get_impl
+        return await action_decisions_get_impl(body, app_handle)
 
     @register_command
     async def action_decisions_list(self, body: ActionDecisionsListArgs, app_handle: "AppHandle") -> ActionDecisionsListResult:
@@ -1195,6 +1265,15 @@ class ProjectsService(CommandService):
         """wire: projects.needs_you_push_unsubscribe"""
         from lens.domains.projects.phone_push import needs_you_push_unsubscribe_impl
         return await needs_you_push_unsubscribe_impl(body, app_handle)
+
+    @register_command
+    async def needs_you_push_deliver(
+        self, body: dict[str, Any], app_handle: "AppHandle"
+    ) -> dict[str, int]:
+        """wire: projects.needs_you_push_deliver"""
+        import asyncio
+        from lens.domains.projects.phone_push import deliver_needs_you_push_sync
+        return await asyncio.to_thread(deliver_needs_you_push_sync, dict(body))
 
     # ------------------------------------------------------------------
     # Display aliases (T-12, TR-3, TH-7, D-4)

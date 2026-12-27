@@ -222,6 +222,65 @@ export async function compactLane(
     }
     reservedClientCommandId = null;
   };
+  const readCompactStatus = async (
+    currentId: string,
+    args: {
+      name: string;
+      agentId: string | null | undefined;
+      sessionId: string | null | undefined;
+      expectedGatewayUrl: string | null | undefined;
+      node?: string;
+    },
+    useBridge: boolean,
+  ): Promise<CompactInvokeResult> => {
+    if (useBridge && typeof ui.bridgeCommandStatus === "function") {
+      const statusRes = await ui.bridgeCommandStatus(currentId);
+      if (!statusRes.ok) {
+        return {
+          ok: false,
+          status: statusRes.status === "not_sent" ? "refused" : "uncertain",
+          clientCommandId: currentId,
+          error: statusRes.message,
+        };
+      }
+      if (!statusRes.found || !statusRes.outcome) {
+        return {
+          ok: false,
+          status: "uncertain",
+          clientCommandId: currentId,
+          error: "Compaction status could not be confirmed; wait before trying again.",
+        };
+      }
+      if (statusRes.outcome.status === "done") {
+        return { ok: true, status: "done" };
+      }
+      if (statusRes.outcome.status === "checking") {
+        return { ok: false, status: "pending", clientCommandId: currentId };
+      }
+      if (statusRes.outcome.status === "rejected" || statusRes.outcome.status === "not_sent") {
+        return {
+          ok: false,
+          status: "refused",
+          clientCommandId: currentId,
+          error: statusRes.outcome.message,
+        };
+      }
+      return {
+        ok: false,
+        status: "uncertain",
+        clientCommandId: currentId,
+        error:
+          "message" in statusRes.outcome && statusRes.outcome.message
+            ? statusRes.outcome.message
+            : "Compaction outcome is not known.",
+      };
+    }
+    return ui.ctx.backend.invoke<CompactInvokeResult>(
+      "compact_status",
+      { ...args, clientCommandId: currentId },
+      { read: true },
+    );
+  };
   const pollUntilSettled = async (
     initialReply: CompactInvokeResult | void,
     args: {
@@ -232,6 +291,7 @@ export async function compactLane(
       node?: string;
     },
     fallbackClientCommandId: string,
+    useBridge = false,
   ): Promise<void> => {
     let reply = initialReply;
     const explicitPollInterval = options?.pollIntervalMs;
@@ -263,10 +323,7 @@ export async function compactLane(
         break;
       }
       try {
-        reply = await ui.ctx.backend.invoke<CompactInvokeResult>(
-          "compact_status",
-          { ...args, clientCommandId: currentId }, { read: true },
-        );
+        reply = await readCompactStatus(currentId, args, useBridge);
       } catch (pollError) {
         requireCapturedBinding(true);
         throw new CompactUncertainError(
@@ -341,11 +398,27 @@ export async function compactLane(
       ...(node ? { node } : {}),
     };
     let reply: CompactInvokeResult | void;
-    try {
-      reply = await ui.ctx.backend.invoke<CompactInvokeResult | void>("compact", {
-        ...args,
-        clientCommandId,
+    const useBridgeCompact =
+      !node &&
+      typeof ui.canUseBridgeSend === "function" &&
+      typeof ui.compactViaBridge === "function" &&
+      ui.canUseBridgeSend(agentId, sessionId, {
+        agentId: agentId ?? "",
+        sessionId: sessionId ?? "",
+        gatewayUrl: capturedGateway ?? "",
       });
+    try {
+      reply = useBridgeCompact
+        ? await ui.compactViaBridge({
+            callId: clientCommandId,
+            sessionId: sessionId ?? "",
+            agentId,
+            name,
+          })
+        : await ui.ctx.backend.invoke<CompactInvokeResult | void>("compact", {
+            ...args,
+            clientCommandId,
+          });
       requireCapturedBinding(true);
     } catch (submitError) {
       if (submitError instanceof CompactUncertainError) throw submitError;
@@ -356,10 +429,7 @@ export async function compactLane(
       requireCapturedBinding(true);
       let recovery: CompactInvokeResult | void;
       try {
-        recovery = await ui.ctx.backend.invoke<CompactInvokeResult>(
-          "compact_status",
-          { ...args, clientCommandId }, { read: true },
-        );
+        recovery = await readCompactStatus(clientCommandId, args, useBridgeCompact);
       } catch (recoveryError) {
         requireCapturedBinding(true);
         throw new CompactUncertainError(
@@ -378,7 +448,7 @@ export async function compactLane(
         releaseMyReservation(reason);
         throw new Error(reason);
       }
-      await pollUntilSettled(recovery, args, clientCommandId);
+      await pollUntilSettled(recovery, args, clientCommandId, useBridgeCompact);
       if (node && reservedAuthority && reservedClientCommandId && typeof ui.acceptCompactStartReceipt === "function") {
         ui.acceptCompactStartReceipt(reservedAuthority, reservedClientCommandId);
         reservedClientCommandId = null;
@@ -387,7 +457,7 @@ export async function compactLane(
       }
       return;
     }
-    await pollUntilSettled(reply, args, clientCommandId);
+    await pollUntilSettled(reply, args, clientCommandId, useBridgeCompact);
     if (node && reservedAuthority && reservedClientCommandId && typeof ui.acceptCompactStartReceipt === "function") {
       ui.acceptCompactStartReceipt(reservedAuthority, reservedClientCommandId);
       reservedClientCommandId = null;

@@ -1,3 +1,4 @@
+import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
 import { lazy, Suspense } from "react";
 import { SquareTerminal } from "lucide-react";
 import type { PaneContribution } from "@/ui/workbench/protocol";
@@ -26,7 +27,7 @@ export const terminalPaneContribution: PaneContribution = {
   headerInset: "offset",
   detachable: true,
   Render: ({ pane }) => (
-    <Suspense fallback={null}>
+    <Suspense fallback={<SurfacePending />}>
       <LazyTerminalPane pane={pane} />
     </Suspense>
   ),

@@ -18,9 +18,15 @@ import { setPanelDragActive } from "@/ui/workbench/routing/panelDragSignals";
 export function SplitHandle({
   axis,
   onResizeRatio,
+  onDoubleClick,
+  grip,
 }: {
   axis: TileDirection;
-  onResizeRatio: (ratio: number) => void;
+  /** `false` refuses the new ratio: both sides go back to where they were. */
+  onResizeRatio: (ratio: number) => void | false;
+  onDoubleClick?: () => void;
+  /** Shows where to take hold, also at rest. */
+  grip?: boolean;
 }) {
   const rafId = useRef<number | null>(null);
   const draggingRef = useRef(false);
@@ -174,7 +180,10 @@ export function SplitHandle({
         const finalRatio = ratioFor(releaseX, releaseY);
         lastRatio = finalRatio;
         writeLiveRatio(finalRatio);
-        onResizeRatio(finalRatio);
+        if (onResizeRatio(finalRatio) === false) {
+          if (prevEl) prevEl.style.flex = prevFlex;
+          if (nextEl) nextEl.style.flex = nextFlex;
+        }
       }
     };
 
@@ -218,11 +227,13 @@ export function SplitHandle({
   return (
     <div
       className={`lens-tile-split-handle lens-tile-split-handle-${axis}`}
+      data-grip={grip ? "" : undefined}
       role="separator"
       aria-orientation={axis === "row" ? "vertical" : "horizontal"}
       tabIndex={0}
       onPointerDown={handlePointerDown}
       onMouseDown={handleMouseDown}
+      onDoubleClick={onDoubleClick}
     />
   );
 }

@@ -46,11 +46,11 @@ describe("ordinary mentions link", () => {
   });
 
   it("a code span that is exactly a file path links, in documents and in chat (Operator: backticked paths open)", async () => {
-    const doc = await rendered("Read `/home/operator/x/plan.md` first.", { referencePathsInCode: true });
-    await waitFor(() => expect(doc.querySelector("a.lens-refchip--file")?.textContent).toBe("/home/operator/x/plan.md"));
+    const doc = await rendered("Read `/home/user/x/plan.md` first.", { referencePathsInCode: true });
+    await waitFor(() => expect(doc.querySelector("a.lens-refchip--file")?.textContent).toBe("/home/user/x/plan.md"));
     cleanup();
-    const chat = await rendered("Read `/home/operator/x/plan.md` first.");
-    await waitFor(() => expect(chat.querySelector("a.lens-refchip--file")?.textContent).toBe("/home/operator/x/plan.md"));
+    const chat = await rendered("Read `/home/user/x/plan.md` first.");
+    await waitFor(() => expect(chat.querySelector("a.lens-refchip--file")?.textContent).toBe("/home/user/x/plan.md"));
   });
 });
 
@@ -130,10 +130,10 @@ describe.each([["streamed blocks", {}], ["settled (static)", { mode: "static" as
   });
 
   it("a ticket token inside a file path is part of the path", async () => {
-    const root = await rendered("Open /home/operator/T-23/notes.md now, and `/home/operator/T-24/x.md` too.", modeProps);
+    const root = await rendered("Open /home/user/T-23/notes.md now, and `/home/user/T-24/x.md` too.", modeProps);
     expect(ticketButtons(root)).toEqual([]);
-    expect(root.textContent).toContain("/home/operator/T-23/notes.md");
-    expect(root.textContent).toContain("/home/operator/T-24/x.md");
+    expect(root.textContent).toContain("/home/user/T-23/notes.md");
+    expect(root.textContent).toContain("/home/user/T-24/x.md");
   });
 });
 
@@ -195,8 +195,8 @@ describe("large and streaming bodies", () => {
   });
 
   it("plain text skips URL and path words but links the ticket beside them", () => {
-    const { container } = render(<p><ReferenceText text="See https://example.org/issues/T-23, /home/operator/T-24/x.md, T-25." /></p>);
+    const { container } = render(<p><ReferenceText text="See https://example.org/issues/T-23, /home/user/T-24/x.md, T-25." /></p>);
     expect([...container.querySelectorAll("button.lens-ref-link")].map((b) => b.textContent)).toEqual(["T-25"]);
-    expect(container.textContent).toBe("See https://example.org/issues/T-23, /home/operator/T-24/x.md, T-25.");
+    expect(container.textContent).toBe("See https://example.org/issues/T-23, /home/user/T-24/x.md, T-25.");
   });
 });

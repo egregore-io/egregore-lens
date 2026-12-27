@@ -1,3 +1,4 @@
+import { isAbsoluteLocalPath } from "@/files/paths";
 import type { ToolCallChip } from "@/lib/types";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -61,5 +62,12 @@ export function toolOpenAction(
     };
   }
 
-  return null;
+  const path = touchedFile(chip);
+  return path === null ? null : { disabled: false, label: "Open file", run: () => { openChatFileInRail(path); } };
+}
+
+/** The file that a step read or wrote, where the step names it by its full path. */
+export function touchedFile(chip: ToolCallChip): string | null {
+  const { command, path } = chip.params;
+  return !command && typeof path === "string" && isAbsoluteLocalPath(path) ? path : null;
 }

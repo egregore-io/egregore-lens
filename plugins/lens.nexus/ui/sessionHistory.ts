@@ -1,3 +1,4 @@
+import { readableMessage } from "./messageThread";
 import type { ChatPlaneContract } from "@/plugin/chat-plane";
 import type { ChatRewindSnapshotMeta } from "@/ports";
 import type { SessionHistoryCapabilities } from "./acpModelCatalog";
@@ -230,7 +231,7 @@ export function buildNexusSessionHistoryAddOn(options: {
       }
     }
     if (userIdx < 0) return {};
-    const targetPromptText = promptSnippet(messageRows[userIdx]?.body);
+    const targetPromptText = promptSnippet(readableMessage(messageRows[userIdx]?.body ?? ""));
     let stepsFromNewest = 0;
     for (let i = userIdx + 1; i < messageRows.length; i += 1) {
       if (messageRows[i]?.mine) stepsFromNewest += 1;

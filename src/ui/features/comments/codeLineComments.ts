@@ -42,7 +42,7 @@ export const CODE_LINE_REFUSALS = {
   lineTooLong: `This line is longer than ${ANCHOR_MAX_CHARS} characters and cannot hold a comment.`,
   tooManyLines: `These lines are longer than ${ANCHOR_MAX_CHARS} characters together. Choose fewer lines.`,
   unstorable: "These lines hold control characters a comment cannot store. Choose other lines.",
-  changed: "The file changed under these lines. Choose them again.",
+  changed: "The text here changed or is gone. Choose the place again in the file: what you wrote comes along.",
 } as const;
 
 /** How the saved file was read: a truncated preview's last line is cut short. */
@@ -97,11 +97,23 @@ export function codeLineRefusal(
     ?? (text === placement.anchor ? null : CODE_LINE_REFUSALS.changed);
 }
 
+/**
+ * Lines picked for a new comment, where their text stands now: the file can change while somebody writes. Text that is
+ * gone, or that is there more than once, leaves the place as it was picked, and `codeLineRefusal` says why.
+ */
+export function movedPlacement(contents: string, placement: CommentFilePlacement, source: SavedSource = {}): CommentFilePlacement {
+  if (codeLineRefusal(contents, placement, source) !== CODE_LINE_REFUSALS.changed || !placement.anchor.trim()) return placement;
+  const lines = sourceLines(contents);
+  const height = placement.endLine - placement.startLine;
+  const found = lines.flatMap((_, at) => (linesText(lines, at + 1, at + 1 + height) === placement.anchor ? [at + 1] : []));
+  return found.length === 1 ? { ...placement, startLine: found[0]!, endLine: found[0]! + height } : placement;
+}
+
 export function codeLineThreads(marks: readonly FileCommentMark[], _contentHash?: string | null): CodeLineThread[] {
   const threads: CodeLineThread[] = [];
   for (const { thread, latest } of marks) {
     const location = thread.location;
-    if (!location) continue;
+    if (!location || location.block === "file" || location.revision) continue;
     const drift = location.state === "placed" ? undefined : location.state;
     const label = [`${thread.alias} on ${lineLabel(location.startLine, location.endLine)}`];
     if (thread.state !== "open") label.push("resolved");
@@ -188,7 +200,7 @@ export function codeLineFocus({
     placement: { ...exactLinesPlacement(lines, block, { truncated }), ...(words ? { quote: words } : {}) },
     exact: true,
     intent: opened.length ? "open" : "create",
-    ...(opened.length ? { threadAlias: opened[0] } : {}),
+    ...(opened.length ? { threadAlias: opened[0] } : { begun: {} }),
     ...(opened.length > 1 ? { threadAliases: opened } : {}),
   };
 }

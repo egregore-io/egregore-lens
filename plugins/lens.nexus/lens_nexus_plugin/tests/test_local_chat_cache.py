@@ -333,6 +333,7 @@ def test_store_projects_paint_only_tool_summaries_without_full_args_or_results(t
                 "status": "done",
                 "args": json.dumps({"command": f"cargo test --test slice{i}", "blob": huge_payload}),
                 "result": huge_payload,
+                **({"accepted": True} if i == 7 else {}),
             },
         }
         for i in range(50)
@@ -364,5 +365,6 @@ def test_store_projects_paint_only_tool_summaries_without_full_args_or_results(t
         tool = msg["tool"]
         assert tool["result"] == ""
         assert tool["detailsOmitted"] is True
+        assert ("accepted" in tool) is (idx == 7)
         assert tool["summary"] == f"cargo test --test slice{idx}"
         assert "RAW_TOOL_OUTPUT_" not in tool["args"]

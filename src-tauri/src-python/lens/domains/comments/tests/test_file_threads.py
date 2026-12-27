@@ -1141,3 +1141,141 @@ def test_plan_chapter_comments_follow_phase_four_after_an_earlier_edit(doc):
     for target, start in [(section, 6), (selection, 7)]:
         location = anchor_of(doc, target.id)
         assert (location.start_line, location.end_line, location.state) == (start, 7, "placed")
+
+
+def test_a_ticked_box_leaves_the_comments_on_its_item_where_they_are(doc, store):
+    items = "# Next\n\n- [ ] one\n- [ ] do\n- [ ] one\n"
+    write(doc, items, 1_000_000_000)
+    threads = [open_file_thread(file_subject(doc, line, line, items.split("\n")[line - 1], "list_item")) for line in (3, 4, 5)]
+    observe(doc)
+    write(doc, items.replace("- [ ] do\n- [ ] one", "- [x] do\n- [x] one"), 2_000_000_000)
+    observe(doc)
+    places = [anchor_of(doc, thread.id) for thread in threads]
+    assert [(place.start_line, place.end_line) for place in places] == [(3, 3), (4, 4), (5, 5)]
+    assert [place.state for place in places] == ["placed", "placed", "placed"]
+
+
+def test_file_subject_accepts_and_validates_optional_revision(store):
+    valid = file_subject(
+        Path("/repo/app.py"), 2, 2, "return True", "code",
+        revision={"commit": "a1b2c3d4e5f60718293a", "branch": "feat/topic"},
+    )
+    opened = open_file_thread(valid)
+    assert opened.subject["revision"] == {"commit": "a1b2c3d4e5f60718293a", "branch": "feat/topic"}
+    for bad in (
+        "a1b2c3d",
+        {"commit": "not-hex"},
+        {"commit": "abc1234", "branch": "bad branch"},
+        {"commit": "abc1234", "extra": "nope"},
+    ):
+        with pytest.raises(RuntimeError):
+            open_file_thread(file_subject(Path("/repo/app.py"), 2, 2, "return True", "code", revision=bad))
+
+
+def test_revision_comment_on_unmerged_worktree_branch_stays_placed_and_routes_at_send_time(store, monkeypatch):
+    import subprocess
+    from lens.domains.comments.delivery import comment_entry_address_impl
+    from lens.schemas import CommentEntryAddressArgs
+
+    monkeypatch.setattr("lens.domains.comments.file_threads.emit_change", _record(store))
+    monkeypatch.setattr("lens.domains.projects.folders.emit_change", lambda *_args: None)
+
+    main_repo = store["tmp"] / "main-repo"
+    wt_repo = store["tmp"] / "linked-wt"
+    main_repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Builder",
+        "GIT_AUTHOR_EMAIL": "builder@example.test",
+        "GIT_COMMITTER_NAME": "Builder",
+        "GIT_COMMITTER_EMAIL": "builder@example.test",
+    }
+
+    def git(cwd: Path, *args: str) -> str:
+        res = subprocess.run(["git", "-C", str(cwd), *args], env=git_env, capture_output=True, text=True, check=True)
+        return res.stdout.strip()
+
+    git(main_repo, "init", "-b", "main")
+    existing = main_repo / "app.py"
+    existing.write_text("def run():\n    return 1\n", encoding="utf-8")
+    git(main_repo, "add", "app.py")
+    git(main_repo, "commit", "-m", "Initial commit")
+
+    # Branch changed in a second worktree while main checkout stays on main.
+    git(main_repo, "worktree", "add", "-b", "feat/worktree-change", str(wt_repo))
+    (wt_repo / "app.py").write_text("def run():\n    value = 2\n    return value\n", encoding="utf-8")
+    (wt_repo / "added.py").write_text("NEW_FLAG = True\n", encoding="utf-8")
+    git(wt_repo, "add", "app.py", "added.py")
+    git(wt_repo, "commit", "-m", "Add value and new file")
+    head_oid = git(wt_repo, "rev-parse", "HEAD")
+    short_oid = head_oid[:9]
+
+    owner = project("MainRepo")
+    link_folder(owner.id, main_repo)
+    link(owner.id, "a_builder")
+
+    # Both threads belong to the main checkout path (never the worktree path).
+    on_new_line = open_file_thread(
+        file_subject(
+            existing, 2, 2, "    value = 2", "code",
+            quote="value = 2",
+            revision={"commit": head_oid, "branch": "feat/worktree-change"},
+        ),
+        [identity(owner.id, "a_builder")],
+    )
+    on_new_file = open_file_thread(
+        file_subject(
+            main_repo / "added.py", 1, 1, "NEW_FLAG = True", "code",
+            quote="NEW_FLAG = True",
+            revision={"commit": head_oid, "branch": "feat/worktree-change"},
+        ),
+        [identity(owner.id, "a_builder")],
+    )
+    assert on_new_line.project_id == owner.id
+    assert on_new_line.subject_key == str(existing)
+    assert on_new_file.project_id == owner.id
+    assert on_new_file.subject_key == str(main_repo / "added.py")
+
+    # Observing the main checkout (still on main, lacking the new line and new file) must never drift either thread.
+    observe(existing)
+    observe(main_repo / "added.py")
+    assert (anchor_of(existing, on_new_line.id).start_line, anchor_of(existing, on_new_line.id).state) == (2, "placed")
+    assert (anchor_of(main_repo / "added.py", on_new_file.id).start_line, anchor_of(main_repo / "added.py", on_new_file.id).state) == (1, "placed")
+
+    # At send time while the worktree exists, the agent message points at the worktree path + branch + commit + line.
+    for thread, expected_wt_path, expected_line in (
+        (on_new_line, wt_repo / "app.py", "2"),
+        (on_new_file, wt_repo / "added.py", "1"),
+    ):
+        entry = append(thread.id, "Please review this line.", kind="note")
+        (recipient,) = thread_recipients(thread.id)
+        addressed = run(comment_entry_address_impl(CommentEntryAddressArgs(
+            entry_id=entry.id,
+            recipients=[{"recipient": recipient.recipient.model_dump(), "label": "builder"}],
+        ), _FakeHandle()))
+        payload = json.loads(addressed.recipients[0].message)["payload"]
+        assert payload["at"] == f"{expected_wt_path}:{expected_line} (feat/worktree-change @ {short_oid})"
+
+    # After the worktree is deleted, the threads stay on the main repo and messages fall back to commit + branch + quote.
+    git(main_repo, "worktree", "remove", "--force", str(wt_repo))
+    assert (anchor_of(existing, on_new_line.id).start_line, anchor_of(existing, on_new_line.id).state) == (2, "placed")
+    assert (anchor_of(main_repo / "added.py", on_new_file.id).start_line, anchor_of(main_repo / "added.py", on_new_file.id).state) == (1, "placed")
+
+    follow_up = append(on_new_file.id, "Still needs a test.", kind="note")
+    (recipient,) = thread_recipients(on_new_file.id)
+    addressed_after = run(comment_entry_address_impl(CommentEntryAddressArgs(
+        entry_id=follow_up.id,
+        recipients=[{"recipient": recipient.recipient.model_dump(), "label": "builder"}],
+    ), _FakeHandle()))
+    payload_after = json.loads(addressed_after.recipients[0].message)["payload"]
+    assert payload_after["at"] == f'{main_repo / "added.py"}:1 (feat/worktree-change @ {short_oid}) — "NEW_FLAG = True"'
+
+    # Public comments.threads_list supports reading one thread by id or TH-ref with its entries.
+    from lens.domains.comments.threads import comment_threads_list_impl
+    from lens.schemas import CommentThreadsListArgs
+
+    by_id = run(comment_threads_list_impl(CommentThreadsListArgs(thread_id=on_new_file.id, entry_limit=10), _FakeHandle()))
+    assert [p.thread.id for p in by_id.threads] == [on_new_file.id]
+    assert len(by_id.threads[0].entries) == 2
+    by_ref = run(comment_threads_list_impl(CommentThreadsListArgs(thread_id=on_new_line.ref, entry_limit=10), _FakeHandle()))
+    assert [p.thread.id for p in by_ref.threads] == [on_new_line.id]

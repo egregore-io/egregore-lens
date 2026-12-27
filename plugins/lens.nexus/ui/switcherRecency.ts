@@ -64,8 +64,9 @@ export function useSwitcherRecency(ui: NexusUi, gateway: string | null, offline:
   const [, redraw] = useState(0);
   useEffect(() => {
     const invoke = ui.ctx?.backend?.invoke;
+    const hasBridgeRead = typeof ui.readDmRecency === "function";
     const previous = lastTimes.get(ui.store);
-    if (!gateway || offline || roster === "[]" || typeof invoke !== "function") return;
+    if (!gateway || offline || roster === "[]" || (!hasBridgeRead && typeof invoke !== "function")) return;
     if (previous?.scope === scope && previous.signal === signal && Date.now() - previous.at < MAX_AGE_MS) return;
     let live = true;
     const timer = setTimeout(() => {
@@ -74,8 +75,14 @@ export function useSwitcherRecency(ui: NexusUi, gateway: string | null, offline:
     }, DM_RECENCY_TIMEOUT_MS);
     async function refresh() {
       try {
-        const raw = await ui.ctx.backend.invoke("dm_recency",
-          { expectedGatewayUrl: gateway, names: JSON.parse(roster) }, { read: true });
+        const requestedNames = JSON.parse(roster) as string[];
+        const raw = hasBridgeRead
+          ? await ui.readDmRecency({ expectedGatewayUrl: gateway, names: requestedNames })
+          : await ui.ctx.backend.invoke(
+              "dm_recency",
+              { expectedGatewayUrl: gateway, names: requestedNames },
+              { read: true },
+            );
         if (!live) return;
         const times = parseTimes(raw);
         if (!times) throw new Error("Invalid DM recency");
@@ -92,7 +99,13 @@ export function useSwitcherRecency(ui: NexusUi, gateway: string | null, offline:
     return () => { live = false; clearTimeout(timer); };
   }, [ui, gateway, offline, roster, scope, signal]);
   if (cached?.scope === scope) return { state: "ready", times: cached.times };
-  if (failed === scope || !gateway || offline || !names.length || !ui.ctx?.backend?.invoke) {
+  if (
+    failed === scope ||
+    !gateway ||
+    offline ||
+    !names.length ||
+    (typeof ui.readDmRecency !== "function" && !ui.ctx?.backend?.invoke)
+  ) {
     return { state: "failed", times: null };
   }
   return { state: "loading", times: null };

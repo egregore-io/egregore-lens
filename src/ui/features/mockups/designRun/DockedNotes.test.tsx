@@ -39,6 +39,9 @@ vi.mock("@/runtime", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/runtime")>(),
   useLensRuntimeOptional: () => runtimeFixture.runtime,
 }));
+// Its own file covers Send; here only the notes themselves matter.
+vi.mock("./WaitingNotes", () => ({ WaitingNotes: () => null }));
+vi.mock("../useMockupOwner", () => ({ useMockupRecipients: () => ({ project: null, standalone: false, delivery: null }) }));
 vi.mock("../MobileMockupFrame", () => ({ MobileMockupFrame: () => null }));
 vi.mock("./boardPreviews", () => ({
   BoardPreviewRenderer: () => null,
@@ -251,8 +254,22 @@ describe("docked notes (variant A)", () => {
     setup(1280);
     const dock = await openDock();
     expect(card("n9")).toBeNull();
-    fireEvent.click(within(dock).getByRole("button", { name: "Resolved · 1" }));
-    expect(card("n9").className).toContain("is-dim");
+    // One line under every filter; its notes are one line each.
+    for (const filter of ["All", "Mine", "Open"]) {
+      fireEvent.click(within(dock).getByRole("button", { name: filter }));
+      expect(within(dock).getByRole("button", { name: "Resolved 1" }).getAttribute("aria-expanded")).toBe("false");
+    }
+    fireEvent.click(within(dock).getByRole("button", { name: "Resolved 1" }));
+    const row = within(dock).getByRole("button", { name: /Old heading/ });
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(card("n9")).toBeNull();
+    fireEvent.click(row);
+    expect(within(card("n9")).getByRole("button", { name: "Reopen" })).toBeTruthy();
+    expect(within(card("n9")).getByRole("button", { name: "Reply" })).toBeTruthy();
+    // What was opened is still open when the panel comes back.
+    fireEvent.click(within(dock).getByRole("button", { name: "Close notes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Notes" }));
+    expect(card("n9")).toBeTruthy();
     fireEvent.mouseEnter(card("n9"));
     expect(line()).toBeNull();
     fireEvent.click(card("n9"));
@@ -266,7 +283,7 @@ describe("docked notes (variant A)", () => {
     const dock = await openDock();
     fireEvent.click(document.querySelector<HTMLElement>('.dr-zoom [data-act="focus"]')!);
     const groups = [...dock.querySelectorAll(".dr-grp")].map((g) => g.textContent);
-    expect(groups).toEqual(["This board A3", "Other boards", "Resolved · 1"]);
+    expect(groups).toEqual(["This board A3", "Other boards"]);
     expect(card("n3").className).not.toContain("is-dim");
     expect(card("n1").className).toContain("is-dim");
     expect(card("n2").className).toContain("is-dim");
@@ -350,7 +367,7 @@ describe("docked notes (variant A)", () => {
     expect(card("n3").className).toContain("is-sel");
     fireEvent.change(box, { target: { value: "keep plain scroll" } });
     await act(async () => {
-      fireEvent.click(within(card("n3")).getByRole("button", { name: "Send" }));
+      fireEvent.click(within(card("n3")).getByRole("button", { name: "Save reply" }));
     });
     expect(port.append).toHaveBeenCalledWith("n3", { kind: "note", body: "keep plain scroll" });
     await waitFor(() => expect(within(card("n3")).queryByRole("textbox")).toBeNull());

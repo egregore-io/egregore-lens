@@ -93,6 +93,26 @@ export function BoardRowMenu({
   );
 }
 
+/** One write of a ticket's status from a row, with the intent of the control that was pressed. */
+export function writeBoardTicket(
+  items: readonly ActionItem[],
+  id: string,
+  patch: Parameters<TicketUpdateFn>[1],
+  options: Parameters<TicketUpdateFn>[2],
+  intent: BoardIntent,
+) {
+  return dispatchBoardGesture(
+    intent,
+    () => updateActionBoardItem(id, patch, gestureVisit(intent), options),
+    {
+      currentScope: () => {
+        const found = items.find((candidate) => candidate.id === id);
+        return found ? found.egregoreProjectId || "" : null;
+      },
+    },
+  );
+}
+
 type PendingRowAction = {
   nonce: number;
   kind: "close" | "reopen" | "reopen-notice";
@@ -127,16 +147,7 @@ export function useBoardRowCloseHost({
     const intent = active && active.item.id === id
       ? active.intent
       : captureBoardIntent(options.expectedProjectId ?? "", id);
-    return dispatchBoardGesture(
-      intent,
-      () => updateActionBoardItem(id, patch, gestureVisit(intent), options),
-      {
-        currentScope: () => {
-          const found = itemsRef.current.find((candidate) => candidate.id === id);
-          return found ? found.egregoreProjectId || "" : null;
-        },
-      },
-    );
+    return writeBoardTicket(itemsRef.current, id, patch, options, intent);
   }, []);
 
   const closeAction = useTicketCloseAction({

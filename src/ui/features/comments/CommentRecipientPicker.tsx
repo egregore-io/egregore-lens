@@ -6,7 +6,11 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { Check, ChevronDown, Crown, Search, User } from "lucide-react";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { Identicon, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
+import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import "./comment-threads.css";
+
+const faceOf = (target: CommentDeliveryTarget) =>
+  agentFaceSeed(target.label, target.direct?.agentId ?? target.recipient.targetId);
 
 export type RecipientPickerEntry = {
   value: string;
@@ -176,7 +180,7 @@ export function CommentRecipientPicker({
   const renderEntry = (entry: RecipientPickerEntry) => {
     const selected = entry.value === value;
     const highlighted = entry.value === activeValue;
-    const seed = entry.target.direct?.agentId ?? entry.target.recipient.targetId;
+    const seed = faceOf(entry.target);
     const isHuman = entry.target.memberKind === "human";
     const sub = entry.pm ? "PM" : isHuman ? "Human" : entry.target.state === "offline" ? "Offline" : null;
     return (
@@ -218,7 +222,7 @@ export function CommentRecipientPicker({
             {selectedEntry ? (
               <>
                 <Identicon
-                  seed={selectedEntry.target.direct?.agentId ?? selectedEntry.target.recipient.targetId}
+                  seed={faceOf(selectedEntry.target)}
                   className="lens-comments-avatar"
                 />
                 <span>@{selectedEntry.target.label}</span>

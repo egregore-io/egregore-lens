@@ -100,7 +100,7 @@ describe("Silent-failure instrumentation into unified Lens Logs", () => {
 
     const sub = await subscribeLane("lens.board/items", () => {}, {
       pluginId: "lens.viewer",
-      createChannelId: () => "t1549_c1",
+      createChannelId: () => "silent_channel_1",
     });
 
     const beforeLen = recentRendererEvents(500).length;

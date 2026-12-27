@@ -118,10 +118,15 @@ class AgentsResource(Resource):
                 "Nexus Gateway returned an invalid agent envelope"
             ) from error
 
-    async def runtimes(self, agent: str | None = None) -> RuntimesPage:
+    async def runtimes(
+        self, agent: str | None = None, *, include_stopped: bool = False
+    ) -> RuntimesPage:
+        """Running sessions; with `include_stopped`, the ended ones Nexus keeps too."""
         transport = await self._transport()
-        params = {"name": agent} if agent else None
-        payload = await transport.get("/api/v1/runtimes", params=params)
+        params = {"name": agent} if agent else {}
+        if include_stopped:
+            params["includeStopped"] = "true"
+        payload = await transport.get("/api/v1/runtimes", params=params or None)
         rows = payload.get("runtimes", payload) if isinstance(payload, dict) else payload
         return RuntimesPage(
             runtimes=[Runtime.model_validate(row) for row in rows]

@@ -163,6 +163,14 @@ def belongs_to_project(row, project, targets=()):
     return row.get("project") == project
 
 
+def _systemd_locking():
+    try:
+        import fcntl
+    except ImportError:
+        raise ValueError("This computer cannot manage systemd loops.") from None
+    return fcntl
+
+
 class LoopService:
     def __init__(self, state_dir=None, adapter=None):
         root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
@@ -171,7 +179,7 @@ class LoopService:
 
     @contextmanager
     def _mutation(self):
-        import fcntl
+        fcntl = _systemd_locking()
         self.state_dir.mkdir(exist_ok=True, parents=True, mode=0o700)
         with (self.state_dir / ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -183,7 +191,7 @@ class LoopService:
         if not (self.state_dir / ".lock").exists():
             yield
             return
-        import fcntl
+        fcntl = _systemd_locking()
         with (self.state_dir / ".lock").open("r") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
             yield
@@ -365,10 +373,14 @@ class LoopService:
                 before[manifest] = manifest.read_bytes()
             after[manifest] = json.dumps(record, ensure_ascii=False, indent=2).encode()
             # Deploy beside the manifests so moving the checkout does not break existing units.
-            program = self.state_dir / "loop-runner.py"
-            code = Path(__file__).with_name("nexus_loops_runner.py").read_bytes()
-            if not program.exists() or program.read_bytes() != code:
-                atomic_write(program, code)
+            for target_name, source_name in (
+                ("loop-runner.py", "nexus_loops_runner.py"),
+                ("nexus_cli.py", "nexus_cli.py"),
+            ):
+                target = self.state_dir / target_name
+                code = Path(__file__).with_name(source_name).read_bytes()
+                if not target.exists() or target.read_bytes() != code:
+                    atomic_write(target, code)
             registered = False
             try:
                 if old and enabled:

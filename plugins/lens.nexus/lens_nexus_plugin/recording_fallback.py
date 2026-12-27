@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,11 @@ def _private_dir(path: Path) -> bool:
         return False
     import stat
 
-    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    if os.name == "nt":
+        return True
+    return hasattr(os, "getuid") and info.st_uid == os.getuid()
 
 
 def _small_json(path: Path, limit: int) -> Any:
@@ -154,6 +159,9 @@ def discover_recorder_binary() -> Path | None:
 def _recorder_env() -> dict[str, str]:
     # Only what a plain process needs: no agent client key, no Lens or Gateway
     # credentials, no interpreter overrides.
+    if os.name == "nt":
+        keys = ("SystemRoot", "ComSpec", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "PATH")
+        return {key: os.environ[key] for key in keys if os.environ.get(key)}
     env = {"PATH": "/usr/bin:/bin", "LANG": os.environ.get("LANG", "C.UTF-8")}
     if os.environ.get("HOME"):
         env["HOME"] = os.environ["HOME"]
@@ -170,6 +178,9 @@ async def _request_page(binary: Path, root: Path, binding: dict, query: dict) ->
         {"version": 1, "request_id": "1", "op": "history", "binding": binding, "query": query},
         separators=(",", ":"),
     ).encode() + b"\n"
+    extra: dict[str, Any] = {}
+    if os.name == "nt":
+        extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     process = await asyncio.create_subprocess_exec(
         *recorder_argv(binary, root),
         stdin=asyncio.subprocess.PIPE,
@@ -178,6 +189,7 @@ async def _request_page(binary: Path, root: Path, binding: dict, query: dict) ->
         cwd=str(root),
         env=_recorder_env(),
         limit=_MAX_FRAME,
+        **extra,
     )
     try:
         process.stdin.write(frame)

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { isBridgeOnlyAuthority } from "../bridgeAgents";
 import { isNexusDeliveryConfirmed } from "../deliveryOrder";
 import type { NexusMember, NexusRuntime } from "../model";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
@@ -34,7 +35,7 @@ type AgentDoctorRpcResponse = {
 };
 
 function isLoopbackGatewayUrl(url: string | null | undefined): boolean {
-  if (!url) return true;
+  if (!url || isBridgeOnlyAuthority(url)) return true;
   try {
     const parsed = new URL(url);
     return (
@@ -391,7 +392,8 @@ export function SessionWedgeCheckBand({
       return;
     }
     const invoke = ui.ctx?.backend?.invoke;
-    if (typeof invoke !== "function") {
+    const hasBridgeDoctor = typeof ui.readAgentDoctor === "function";
+    if (!hasBridgeDoctor && typeof invoke !== "function") {
       setDoctorState({ sessionId, status: "unavailable", doctor: null, reason: "no_backend" });
       return;
     }
@@ -409,7 +411,13 @@ export function SessionWedgeCheckBand({
     if (gatewayUrl) args.expectedGatewayUrl = gatewayUrl;
 
     Promise.resolve(
-      invoke<AgentDoctorRpcResponse>("agent_doctor", args, { read: true }),
+      hasBridgeDoctor
+        ? ui.readAgentDoctor({
+            sessionId,
+            agentId,
+            expectedGatewayUrl: gatewayUrl,
+          })
+        : invoke!<AgentDoctorRpcResponse>("agent_doctor", args, { read: true }),
     )
       .then((res) => {
         if (cancelled || requestSeqRef.current !== seq) return;

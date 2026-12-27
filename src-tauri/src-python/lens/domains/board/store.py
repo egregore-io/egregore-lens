@@ -454,10 +454,10 @@ def extract_mentions(text: str) -> list[str]:
 def _hydrate_served_item_for_event(conn: Any, item_id: str) -> dict[str, Any] | None:
     """Hydrate one served ActionItem payload inside the open write transaction so
     live `lens.action-board/items` subscribers can patch the card in place with
-    zero follow-up RPCs. Fails soft (returns None) when legacy action_items is
-    absent in isolated board-only test fixtures."""
+    zero follow-up RPCs. Includes canonical boardLinks, linkedDocs, childIds,
+    and boardSeq so live pushes never wipe link/order state."""
     try:
-        from lens.domains.board.jira_sync import attach_jira_metadata_models_conn
+        from lens.domains.board.service import _max_board_seq, _project_lens_items_subset
         from lens.domains.projects.action_columns import ColumnsCache
         from lens.domains.projects.action_item_associations import attach_item_association_summaries
         from lens.domains.projects.action_item_updates import (
@@ -467,14 +467,16 @@ def _hydrate_served_item_for_event(conn: Any, item_id: str) -> dict[str, Any] | 
         )
         from lens.domains.projects.action_items import served_item_from_row
 
+        acols = {str(r[1]) for r in conn.execute("PRAGMA table_info(action_items)").fetchall()}
+        has_last_seq = "last_seq" in acols
         row = conn.execute(
-            "SELECT item_json, ref_number FROM action_items WHERE id = ?",
+            f"SELECT item_json, ref_number{', last_seq' if has_last_seq else ''} FROM action_items WHERE id = ?",
             (item_id,),
         ).fetchone()
         if row is None:
             return None
         columns = ColumnsCache(conn)
-        item = served_item_from_row(conn, row)
+        item = served_item_from_row(conn, (row[0], row[1]))
         latest, count = batch_update_summaries(conn, [item.id]).get(item.id, (None, 0))
         assigned_map = batch_latest_assigned_at(conn, [item.id])
         reviews = batch_project_active_reviews_conn(conn, [item.id])
@@ -484,10 +486,14 @@ def _hydrate_served_item_for_event(conn: Any, item_id: str) -> dict[str, Any] | 
                 "updateCount": count,
                 "assignedAt": resolve_assigned_at(item, assigned_map.get(item.id)),
                 "activeReview": reviews.get(item.id),
+                "boardSeq": _max_board_seq(row[2] if has_last_seq else None),
             }
         )
         item = attach_item_association_summaries(conn, columns, [item])[0]
-        item = attach_jira_metadata_models_conn(conn, [item])[0]
+        projected = _project_lens_items_subset(conn, [item], {item.id})
+        for entry in projected:
+            if entry.get("id") == item.id:
+                return entry
         return item.model_dump(mode="json")
     except Exception:
         return None
@@ -519,7 +525,9 @@ def _stage_board_event(
         if resolved_actor != actor:
             effective_actor = resolved_actor
             if payload.get("actor") == actor:
-                effective_payload = {**payload, "actor": resolved_actor}
+                effective_payload = {**payload, "actor": resolved_actor, "actorId": actor}
+            elif "actorId" not in payload:
+                effective_payload = {**payload, "actorId": actor}
 
     now = time.time()
     at_iso = _now_iso()
@@ -540,6 +548,8 @@ def _stage_board_event(
             "item.reassigned",
             "item.priority_changed",
             "item.planning_moved",
+            "link.added",
+            "link.removed",
         )
         and "item" not in effective_payload
     ):
@@ -710,7 +720,7 @@ def list_review_rounds_conn(conn: Any, item_id: str) -> list[dict[str, Any]]:
         """
         SELECT id, to_ref, to_version, state, metadata_json, created_at, updated_at
         FROM board_links
-        WHERE from_id = ? AND kind = 'review_round'
+        WHERE from_id = ? AND kind = 'review_round' AND state != 'pruned'
         ORDER BY created_at ASC, rowid ASC
         """,
         (item_id,),
@@ -731,18 +741,20 @@ def list_review_rounds_conn(conn: Any, item_id: str) -> list[dict[str, Any]]:
 
         verdict_row = conn.execute(
             """
-            SELECT to_ref, metadata_json FROM board_links
-            WHERE from_id = ? AND kind = 'verdict' AND to_type = 'verdict'
+            SELECT to_ref, metadata_json, created_at FROM board_links
+            WHERE from_id = ? AND kind = 'verdict' AND to_type = 'verdict' AND state = 'active'
               AND json_extract(metadata_json, '$.roundRef') = ?
-            ORDER BY created_at DESC LIMIT 1
+            ORDER BY created_at DESC, rowid DESC LIMIT 1
             """,
             (item_id, round_ref),
         ).fetchone()
         verdict = None
         verdict_meta: dict[str, Any] = {}
+        verdict_at = None
         if verdict_row:
             verdict_meta = json.loads(verdict_row[1]) if verdict_row[1] else {}
             verdict = str(verdict_meta.get("verdict") or verdict_row[0])
+            verdict_at = coerce_epoch_seconds(verdict_row[2], default=None)
 
         raw_reason = verdict_meta.get("holdReason") or verdict_meta.get("reasonTag") or verdict_meta.get("reason")
         raw_tags = verdict_meta.get("holdReasons") or verdict_meta.get("tags")
@@ -765,6 +777,10 @@ def list_review_rounds_conn(conn: Any, item_id: str) -> list[dict[str, Any]]:
                 "pin": str(pin) if pin else (str(meta.get("pin") or "") or None),
                 "reviewerId": reviewer_id,
                 "verdict": verdict,
+                "verdictActor": str(verdict_meta.get("actor") or "") or None,
+                "verdictActorName": str(verdict_meta.get("actorName") or "") or None,
+                "verdictAt": verdict_at,
+                "changeLink": str(verdict_meta.get("changeLink") or "") or None,
                 "holdReasons": reason_tags,
                 "body": str(verdict_meta.get("body") or ""),
                 "receipt": verdict_meta.get("receipt"),
@@ -787,8 +803,20 @@ def project_active_review_conn(conn: Any, item_id: str) -> dict[str, Any] | None
 def _project_active_review_from_rounds(rounds: list[dict[str, Any]]) -> dict[str, Any]:
     hold_count = 0
     hold_reasons: list[str] = []
+    last_verdict: dict[str, Any] | None = None
     for rnd in rounds:
         v = str(rnd.get("verdict") or "").strip().lower()
+        if v:
+            last_verdict = {
+                "verdict": str(rnd["verdict"]),
+                "roundRef": rnd["roundRef"],
+                "actor": rnd.get("verdictActor") or rnd.get("reviewerId"),
+                "actorName": rnd.get("verdictActorName"),
+                "at": rnd.get("verdictAt") or rnd.get("updatedAt"),
+                "body": str(rnd.get("body") or ""),
+                "holdReasons": list(rnd.get("holdReasons") or []),
+                "changeLink": rnd.get("changeLink"),
+            }
         if v in ("hold", "held"):
             hold_count += 1
             for tag in rnd.get("holdReasons") or []:
@@ -799,6 +827,7 @@ def _project_active_review_from_rounds(rounds: list[dict[str, Any]]) -> dict[str
     chosen = dict(active[-1] if active else rounds[-1])
     chosen["holdCount"] = hold_count
     chosen["holdReasons"] = hold_reasons
+    chosen["lastVerdict"] = last_verdict
     return chosen
 
 
@@ -843,24 +872,25 @@ def batch_project_active_reviews_conn(
         return {}
     round_rows_by_item: dict[str, list[tuple[Any, ...]]] = {}
     reviewers: dict[tuple[str, str], str] = {}
-    verdicts: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+    verdicts: dict[tuple[str, str], tuple[str, dict[str, Any], Any]] = {}
 
     for from_id, kind, lnk_id, to_type, to_ref, pin, state, meta_raw, created_at, updated_at in rows:
         iid = str(from_id)
         if kind == "review_round":
-            round_rows_by_item.setdefault(iid, []).append(
-                (lnk_id, to_ref, pin, state, meta_raw, created_at, updated_at)
-            )
+            if str(state) != "pruned":
+                round_rows_by_item.setdefault(iid, []).append(
+                    (lnk_id, to_ref, pin, state, meta_raw, created_at, updated_at)
+                )
         elif kind == "reviewed_by" and to_type == "agent":
             meta = json.loads(meta_raw) if meta_raw else {}
             rref = meta.get("roundRef")
             if rref is not None:
                 reviewers[(iid, str(rref))] = str(to_ref)
-        elif kind == "verdict" and to_type == "verdict":
+        elif kind == "verdict" and to_type == "verdict" and str(state) == "active":
             meta = json.loads(meta_raw) if meta_raw else {}
             rref = meta.get("roundRef")
             if rref is not None:
-                verdicts[(iid, str(rref))] = (str(to_ref), meta)
+                verdicts[(iid, str(rref))] = (str(to_ref), meta, created_at)
 
     projected: dict[str, dict[str, Any]] = {}
     for iid, item_rounds in round_rows_by_item.items():
@@ -872,9 +902,11 @@ def batch_project_active_reviews_conn(
             v_entry = verdicts.get((iid, rref))
             verdict = None
             verdict_meta: dict[str, Any] = {}
+            verdict_at = None
             if v_entry is not None:
                 verdict_meta = v_entry[1]
                 verdict = str(verdict_meta.get("verdict") or v_entry[0])
+                verdict_at = coerce_epoch_seconds(v_entry[2], default=None)
             raw_reason = verdict_meta.get("holdReason") or verdict_meta.get("reasonTag") or verdict_meta.get("reason")
             raw_tags = verdict_meta.get("holdReasons") or verdict_meta.get("tags")
             reason_tags: list[str] = []
@@ -895,6 +927,10 @@ def batch_project_active_reviews_conn(
                     "pin": str(pin) if pin else (str(meta.get("pin") or "") or None),
                     "reviewerId": reviewer_id,
                     "verdict": verdict,
+                    "verdictActor": str(verdict_meta.get("actor") or "") or None,
+                    "verdictActorName": str(verdict_meta.get("actorName") or "") or None,
+                    "verdictAt": verdict_at,
+                    "changeLink": str(verdict_meta.get("changeLink") or "") or None,
                     "holdReasons": reason_tags,
                     "body": str(verdict_meta.get("body") or ""),
                     "receipt": verdict_meta.get("receipt"),
@@ -1340,6 +1376,7 @@ def create_item(
     links: list[dict[str, Any]] | None = None,
     item_id: str | None = None,
     actor: str = "user",
+    validate_ticket: bool = False,
 ) -> dict[str, Any]:
     if item_type not in _VALID_TYPES:
         raise ValueError(f"Unsupported item type: {item_type}")
@@ -1371,7 +1408,29 @@ def create_item(
         if conn.execute("SELECT 1 FROM board_items WHERE id = ?", (eff_id,)).fetchone() is not None:
             raise ValueError(f"Item already exists: {eff_id}")
         clean_project_id = project_id.strip() if isinstance(project_id, str) and project_id.strip() else None
-        if clean_project_id:
+        if validate_ticket and item_type == "ticket":
+            from lens.domains.projects.ticket_rules import named_project, required_type, require_shape
+
+            metadata = dict(metadata or {})
+            require_shape({"metadata": metadata}, ticket=True)
+            subtype = required_type(subtype or metadata.get("ticketType"))
+            metadata["ticketType"] = subtype
+            if parent_id is not None:
+                if not isinstance(parent_id, str) or not parent_id.strip():
+                    raise ValueError("A non-empty parent ticket is required")
+                parent = _select_item_row(conn, parent_id.strip())
+                if parent is None:
+                    raise ValueError("Parent ticket not found")
+                story = _row_to_item(conn, parent)
+                require_shape(story, ticket=True)
+                if story["type"] != "ticket" or story["parentId"]:
+                    raise ValueError("A subtask needs a top-level ticket as its parent")
+                if project_id is None:
+                    clean_project_id = story["projectId"]
+            clean_project_id, _ = named_project(conn, clean_project_id)
+            if parent_id and clean_project_id != story["projectId"]:
+                raise ValueError("A subtask belongs to the same project as its parent")
+        elif clean_project_id:
             from lens.domains.projects.project_scope import resolve_project_scope_detailed
             from lens.trace_context import emit_lens_nexus_event
 
@@ -1535,6 +1594,7 @@ def update_item(
     park_current: bool = False,
     park_current_item_id: str | None = None,
     cause: str | None = None,
+    defer_discussion_close_ms: int | None = None,
 ) -> dict[str, Any]:
     conn = _connect_ui_cache_db()
     parked_item: dict[str, Any] | None = None
@@ -1545,7 +1605,7 @@ def update_item(
         if row is None:
             raise ValueError(f"Unknown board item: {item_id}")
         before = _row_to_item(conn, row)
-        now = max(time.time(), float(before["updatedAt"]) + 0.001)
+        now = max(time.time(), review_seconds(before["updatedAt"]) + 0.001)
         now_ms = int(now * 1000)
 
         new_title = title.strip() if title is not None else before["title"]
@@ -1582,6 +1642,10 @@ def update_item(
                     },
                 )
                 new_project = scope_res.canonical_id
+        if new_status != before["status"] or new_project != before["projectId"]:
+            from lens.domains.projects.action_column_rules import ColumnsCache
+            if ColumnsCache(conn).get(new_project or "").kind_of(new_status) == "done":
+                require_checked_merge(conn, item_id)
         new_track = before["trackId"] if track_id is ... else (track_id.strip() if isinstance(track_id, str) and track_id.strip() else None)
         new_labels = labels if labels is not None else before["labels"]
         new_meta = metadata if metadata is not None else before["metadata"]
@@ -1745,7 +1809,14 @@ def update_item(
                 completed_at=completed_at,
             )
         if new_status != before["status"] or new_project != before["projectId"]:
-            comment_lifecycle.close_for_subject(conn, "task", item_id, was_terminal, closed_discussions)
+            comment_lifecycle.close_for_subject(
+                conn,
+                "task",
+                item_id,
+                was_terminal,
+                closed_discussions,
+                defer_ms=defer_discussion_close_ms,
+            )
         if description is not None and before["type"] in ("ticket", "idea") and new_desc != before["description"]:
             from lens.domains.board.brief_links import sync_brief_links_conn
 
@@ -1918,6 +1989,7 @@ def add_link(
     expected_project_id: str | None = None,
     expected_updated_at: Any = None,
     event_ts_ms: int | None = None,
+    require_ticket: bool = False,
 ) -> dict[str, Any]:
     norm_origin = "auto" if str(origin).strip().lower() == "auto" else "manual"
     norm_rule = (rule or ("manual" if norm_origin == "manual" else "auto")).strip()
@@ -1938,6 +2010,11 @@ def add_link(
         if item_row is None:
             raise ValueError(f"Unknown board item: {from_id}")
         item = _row_to_item(conn, item_row)
+        if require_ticket:
+            from lens.domains.projects.ticket_rules import require_shape
+            require_shape(item, ticket=True)
+            if item["type"] != "ticket":
+                raise ValueError("A ticket is required to link work")
         if expected_project_id is not None:
             stored_proj = str(item.get("projectId") or "")
             if stored_proj != str(expected_project_id or ""):
@@ -2651,6 +2728,7 @@ def close_item(
     status: str | None = None,
     expected_updated_at: float | int | None = None,
     expected_project_id: str | None = None,
+    defer_discussion_close_ms: int | None = None,
 ) -> dict[str, Any]:
     """Close or abandon an item atomically inside a single BEGIN IMMEDIATE transaction.
 
@@ -2723,6 +2801,8 @@ def close_item(
             outcome=outcome,
             status=status,
         )
+        if target_kind == "done":
+            require_checked_merge(conn, item_id)
         is_operator, is_pm = _classify_close_caller(actor, actor_role)
         operator_override = False
 
@@ -2779,7 +2859,14 @@ def close_item(
             now=now,
             completed_at=completed_val,
         )
-        comment_lifecycle.close_for_subject(conn, "task", item_id, was_terminal, closed_discussions)
+        comment_lifecycle.close_for_subject(
+            conn,
+            "task",
+            item_id,
+            was_terminal,
+            closed_discussions,
+            defer_ms=defer_discussion_close_ms,
+        )
         after = _row_to_item(conn, _select_item_row(conn, item_id))
         canonical_item: dict[str, Any] | None = None
         tbl = conn.execute(
@@ -2982,6 +3069,48 @@ def request_ticket_switch(
     return {"requested": True, "event": ev, **payload}
 
 
+def review_seconds(value):
+    # Legacy action_items mirrors can contain epoch milliseconds.
+    return value / 1000 if value >= 1_000_000_000_000 else value
+
+
+def latest_check(conn, item_id, actions):
+    row = conn.execute(
+        "SELECT json_extract(payload_json, '$.doneCheck') FROM board_events "
+        "WHERE item_key=? AND json_extract(payload_json, '$.doneCheck.action') "
+        "IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC LIMIT 1",
+        (item_id, json.dumps(actions)),
+    ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def require_checked_merge(conn, item_id):
+    if not latest_check(conn, item_id, ["ask", "yes"]):
+        return
+    check = latest_check(conn, item_id, ["ask", "yes", "no", "reject", "pass", "merge"])
+    if not check:
+        return
+    review = project_active_review_conn(conn, item_id)
+    if not (review and review["state"] == "active" and review["verdict"] == "PASS"
+            and check["action"] == "merge" and check.get("mergeCommit")
+            and review["roundRef"] == check["roundRef"]):
+        raise ValueError("Done-check requires a recorded PASS and merge confirmation")
+
+
+def is_person(actor_id: str | None) -> bool:
+    """Whether an id means the person who uses Lens and not an agent."""
+    from lens.domains.projects.needs_badge import PERSON_ASSIGNEES
+    return (actor_id or "").strip().lower() in PERSON_ASSIGNEES
+
+
+def ask_reviewer_conn(conn: Any, *, item_id: str, reviewer_id: str, actor: str, status: str) -> None:
+    """Writes down who is asked to review a ticket. Somebody else, or nobody, starts a round of its own,
+    so what was asked before stays to be read."""
+    active = project_active_review_conn(conn, item_id)
+    if ((active or {}).get("reviewerId") or "") != reviewer_id or (active or {}).get("verdict"):
+        start_review_round_conn(conn, item_id=item_id, reviewer_id=reviewer_id or None, pin=(active or {}).get("pin"), actor=actor, status=status)
+
+
 def start_review_round(
     *,
     item_id: str,
@@ -2992,69 +3121,97 @@ def start_review_round(
     """Start a new review round on an item: supersedes prior active round link (preserving its
     reviewer and verdict intact), links the new round + optional reviewed_by agent + pin,
     moves status to in_review without changing item owner, and emits review.started."""
-    conn = _connect_ui_cache_db()
-    try:
+    from lens.domains.projects.action_items import _write_transaction
+    with _write_transaction() as conn:
         ensure_board_schema(conn)
-        conn.execute("BEGIN IMMEDIATE")
-        row = _select_item_row(conn, item_id)
-        if row is None:
-            raise ValueError(f"Unknown board item: {item_id}")
-        before = _row_to_item(conn, row)
-        now = max(time.time(), float(before["updatedAt"]) + 0.001)
-
-        prior_rounds = list_review_rounds_conn(conn, item_id)
-        next_round_num = (prior_rounds[-1]["round"] + 1) if prior_rounds else 1
-        round_ref = f"{item_id}:r{next_round_num}"
-
-        # Mark prior active review_round links superseded (their reviewed_by & verdict links remain intact).
-        conn.execute(
-            "UPDATE board_links SET state = 'superseded', updated_at = ? WHERE from_id = ? AND kind = 'review_round' AND state = 'active'",
-            (now, item_id),
+        return start_review_round_conn(
+            conn, item_id=item_id, reviewer_id=reviewer_id, pin=pin, actor=actor,
         )
-        round_link = _insert_link_conn(
+
+
+def start_review_round_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    reviewer_id: str | None = None,
+    pin: str | None = None,
+    actor: str = "user",
+    status: str = "in_review",
+    extra_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """``status``: the board's own column for review, when it is not the standard one."""
+    row = _select_item_row(conn, item_id)
+    if row is None:
+        raise ValueError(f"Unknown board item: {item_id}")
+    before = _row_to_item(conn, row)
+    now = max(time.time(), review_seconds(before["updatedAt"]) + 0.001)
+
+    prior_rounds = list_review_rounds_conn(conn, item_id)
+    next_round_num = (prior_rounds[-1]["round"] + 1) if prior_rounds else 1
+    round_ref = f"{item_id}:r{next_round_num}"
+
+    # Mark prior active review_round links superseded (their reviewed_by & verdict links remain intact).
+    conn.execute(
+        "UPDATE board_links SET state = 'superseded', updated_at = ? WHERE from_id = ? AND kind = 'review_round' AND state = 'active'",
+        (now, item_id),
+    )
+    round_meta: dict[str, Any] = {"round": next_round_num, "pin": pin, "reviewerId": reviewer_id}
+    if extra_metadata:
+        round_meta.update(extra_metadata)
+    round_link = _insert_link_conn(
+        conn,
+        from_id=item_id,
+        kind="review_round",
+        to_type="review_round",
+        to_ref=round_ref,
+        to_version=pin,
+        metadata=round_meta,
+        now=now,
+    )
+    if reviewer_id and reviewer_id.strip():
+        _insert_link_conn(
             conn,
             from_id=item_id,
-            kind="review_round",
-            to_type="review_round",
-            to_ref=round_ref,
-            to_version=pin,
-            metadata={"round": next_round_num, "pin": pin, "reviewerId": reviewer_id},
+            kind="reviewed_by",
+            to_type="person" if is_person(reviewer_id) else "agent",
+            to_ref=reviewer_id.strip(),
+            to_version=round_ref,
+            metadata={"roundRef": round_ref, "round": next_round_num},
             now=now,
         )
-        if reviewer_id and reviewer_id.strip():
-            _insert_link_conn(
-                conn,
-                from_id=item_id,
-                kind="reviewed_by",
-                to_type="agent",
-                to_ref=reviewer_id.strip(),
-                to_version=round_ref,
-                metadata={"roundRef": round_ref, "round": next_round_num},
-                now=now,
-            )
-        if pin and pin.strip():
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO board_links
-                (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json, revision, created_at, updated_at)
-                VALUES (?, ?, 'pin', ?, ?, 'implemented_in', 'active', ?, 1, ?, ?)
-                """,
-                (
-                    _new_id("lnk"),
-                    item_id,
-                    pin.strip(),
-                    round_ref,
-                    json.dumps({"roundRef": round_ref, "round": next_round_num}, ensure_ascii=False),
-                    now,
-                    now,
-                ),
-            )
-
+    if pin and pin.strip():
         conn.execute(
-            "UPDATE board_items SET status = 'in_review', status_changed_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-            (now, now, item_id),
+            """
+            INSERT OR IGNORE INTO board_links
+            (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json, revision, created_at, updated_at)
+            VALUES (?, ?, 'pin', ?, ?, 'implemented_in', 'active', ?, 1, ?, ?)
+            """,
+            (
+                _new_id("lnk"),
+                item_id,
+                pin.strip(),
+                round_ref,
+                json.dumps({"roundRef": round_ref, "round": next_round_num}, ensure_ascii=False),
+                now,
+                now,
+            ),
         )
-        # O12: handing a ticket to review frees the agent's active slot automatically.
+
+    conn.execute(
+        "UPDATE board_items SET status_changed_at = CASE WHEN status = ? THEN status_changed_at ELSE ? END, status = ?, "
+        "revision = revision + 1, updated_at = ? WHERE id = ?",
+        (status, now, status, now, item_id),
+    )
+    # O12: handing a ticket to review frees the agent's active slot automatically,
+    # but only when the ticket actually enters a review column.
+    from lens.domains.projects.action_column_rules import read_scope_columns
+
+    try:
+        scope_cols = read_scope_columns(conn, str(before.get("projectId") or ""))
+        entering_review = scope_cols.kind_of(status) == "review"
+    except Exception:
+        entering_review = status == "in_review"
+    if entering_review:
         _close_active_windows_for_item_conn(
             conn,
             item_id=item_id,
@@ -3062,38 +3219,30 @@ def start_review_round(
             end_reason="in_review",
             now_ms=int(now * 1000),
         )
-        after = _row_to_item(conn, _select_item_row(conn, item_id))
-        event = _stage_board_event(
-            conn,
-            event_type="review.started",
-            item_id=item_id,
-            actor=actor,
-            payload={
-                "itemId": item_id,
-                "itemRef": after["ref"] or item_id,
-                "itemType": after["type"],
-                "title": after["title"],
-                "projectId": after["projectId"],
-                "actor": actor,
-                "builderId": after["owner"],
-                "roundRef": round_ref,
-                "round": next_round_num,
-                "reviewerId": reviewer_id.strip() if reviewer_id and reviewer_id.strip() else None,
-                "pin": pin,
-            },
-        )
-        from lens.project_document_rules import check_turnover
-        checks = check_turnover({str(row[0]) for row in conn.execute(
-            "SELECT DISTINCT kind FROM board_links WHERE from_id=? AND state='active'", (item_id,)
-        )})
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        board_lane.discard()
-        raise
-    finally:
-        conn.close()
-    board_lane.committed()
+    after = _row_to_item(conn, _select_item_row(conn, item_id))
+    event = _stage_board_event(
+        conn,
+        event_type="review.started",
+        item_id=item_id,
+        actor=actor,
+        payload={
+            "itemId": item_id,
+            "itemRef": after["ref"] or item_id,
+            "itemType": after["type"],
+            "title": after["title"],
+            "projectId": after["projectId"],
+            "actor": actor,
+            "builderId": after["owner"],
+            "roundRef": round_ref,
+            "round": next_round_num,
+            "reviewerId": reviewer_id.strip() if reviewer_id and reviewer_id.strip() else None,
+            "pin": pin,
+        },
+    )
+    from lens.project_document_rules import check_turnover
+    checks = check_turnover({str(row[0]) for row in conn.execute(
+        "SELECT DISTINCT kind FROM board_links WHERE from_id=? AND state='active'", (item_id,)
+    )})
     return {
         "roundRef": round_ref,
         "round": next_round_num,
@@ -3115,88 +3264,307 @@ def record_review_verdict(
     repro: str | None = None,
     hold_reasons: list[str] | None = None,
     actor: str = "reviewer",
+    actor_name: str | None = None,
+    change_link: str | None = None,
+    change_builder_id: str | None = None,
+    change_key: str | None = None,
 ) -> dict[str, Any]:
     """Record PASS or HOLD on a specific review round, linking receipt and (on HOLD) repro,
     and emitting review.verdict on lens.action-board/items."""
+    from lens.domains.projects.action_items import _write_transaction
+    with _write_transaction() as conn:
+        ensure_board_schema(conn)
+        return record_review_verdict_conn(
+            conn,
+            item_id=item_id,
+            round_ref=round_ref,
+            verdict=verdict,
+            body=body,
+            receipt=receipt,
+            repro=repro,
+            hold_reasons=hold_reasons,
+            actor=actor,
+            actor_name=actor_name,
+            change_link=change_link,
+            change_builder_id=change_builder_id,
+            change_key=change_key,
+        )
+
+
+def record_review_verdict_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    round_ref: str,
+    verdict: str,
+    body: str = "",
+    receipt: str | None = None,
+    repro: str | None = None,
+    hold_reasons: list[str] | None = None,
+    actor: str = "reviewer",
+    actor_name: str | None = None,
+    change_link: str | None = None,
+    change_builder_id: str | None = None,
+    change_key: str | None = None,
+) -> dict[str, Any]:
     norm_verdict = verdict.strip().upper()
     if norm_verdict not in ("PASS", "HOLD"):
         raise ValueError("verdict must be PASS or HOLD")
-    conn = _connect_ui_cache_db()
-    try:
-        ensure_board_schema(conn)
-        conn.execute("BEGIN IMMEDIATE")
-        row = _select_item_row(conn, item_id)
-        if row is None:
-            raise ValueError(f"Unknown board item: {item_id}")
-        item = _row_to_item(conn, row)
-        now = max(time.time(), float(item["updatedAt"]) + 0.001)
+    row = _select_item_row(conn, item_id)
+    if row is None:
+        raise ValueError(f"Unknown board item: {item_id}")
+    item = _row_to_item(conn, row)
+    now = max(time.time(), review_seconds(item["updatedAt"]) + 0.001)
 
-        round_row = conn.execute(
-            "SELECT id, to_version, metadata_json FROM board_links WHERE from_id = ? AND kind = 'review_round' AND to_ref = ?",
-            (item_id, round_ref),
-        ).fetchone()
-        if round_row is None:
-            raise ValueError(f"Unknown review round {round_ref} for item {item_id}")
+    round_row = conn.execute(
+        "SELECT id, to_version, metadata_json FROM board_links WHERE from_id = ? AND kind = 'review_round' AND to_ref = ?",
+        (item_id, round_ref),
+    ).fetchone()
+    if round_row is None:
+        raise ValueError(f"Unknown review round {round_ref} for item {item_id}")
 
-        clean_hold_reasons = [
-            str(tag).strip()[:48]
-            for tag in (hold_reasons or [])
-            if str(tag or "").strip()
-        ]
-        verdict_ref = f"{round_ref}:verdict:{norm_verdict.lower()}"
-        _insert_link_conn(
-            conn,
-            from_id=item_id,
-            kind="verdict",
-            to_type="verdict",
-            to_ref=verdict_ref,
-            to_version=str(round_row[1]) if round_row[1] else None,
-            metadata={
-                "roundRef": round_ref,
-                "verdict": norm_verdict,
-                "body": body,
-                "receipt": receipt,
-                "repro": repro,
-                "holdReasons": clean_hold_reasons,
-                "actor": actor,
-            },
-            now=now,
+    clean_hold_reasons = [
+        str(tag).strip()[:48]
+        for tag in (hold_reasons or [])
+        if str(tag or "").strip()
+    ]
+    clean_change_link = str(change_link or "").strip() or None
+    clean_change_builder = str(change_builder_id or "").strip() or None
+    clean_change_key = str(change_key or "").strip() or None
+    clean_actor_name = str(actor_name or "").strip() or None
+    verdict_ref = f"{round_ref}:verdict:{norm_verdict.lower()}"
+    verdict_meta: dict[str, Any] = {
+        "roundRef": round_ref,
+        "verdict": norm_verdict,
+        "body": body,
+        "receipt": receipt,
+        "repro": repro,
+        "holdReasons": clean_hold_reasons,
+        "actor": actor,
+    }
+    if clean_actor_name:
+        verdict_meta["actorName"] = clean_actor_name
+    if clean_change_link:
+        verdict_meta["changeLink"] = clean_change_link
+    if clean_change_key:
+        verdict_meta["changeKey"] = clean_change_key
+    # Supersede any prior active verdict link on the same review round so repeated
+    # verdicts (such as second thoughts or rapid updates) keep history without colliding
+    # on the active link uniqueness index.
+    conn.execute(
+        """
+        UPDATE board_links
+        SET state = 'superseded', revision = revision + 1, updated_at = ?
+        WHERE from_id = ? AND kind = 'verdict' AND to_type = 'verdict' AND state = 'active'
+          AND json_extract(metadata_json, '$.roundRef') = ?
+        """,
+        (now, item_id, round_ref),
+    )
+    _insert_link_conn(
+        conn,
+        from_id=item_id,
+        kind="verdict",
+        to_type="verdict",
+        to_ref=verdict_ref,
+        to_version=str(round_row[1]) if round_row[1] else None,
+        metadata=verdict_meta,
+        now=now,
+    )
+    if receipt and receipt.strip():
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO board_links
+            (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json, revision, created_at, updated_at)
+            VALUES (?, ?, 'document', ?, ?, 'documented_by', 'active', ?, 1, ?, ?)
+            """,
+            (
+                _new_id("lnk"),
+                item_id,
+                receipt.strip(),
+                round_ref,
+                json.dumps({"docType": "review_receipt", "roundRef": round_ref, "verdict": norm_verdict}, ensure_ascii=False),
+                now,
+                now,
+            ),
         )
-        if receipt and receipt.strip():
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO board_links
-                (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json, revision, created_at, updated_at)
-                VALUES (?, ?, 'document', ?, ?, 'documented_by', 'active', ?, 1, ?, ?)
-                """,
-                (
-                    _new_id("lnk"),
-                    item_id,
-                    receipt.strip(),
-                    round_ref,
-                    json.dumps({"docType": "review_receipt", "roundRef": round_ref, "verdict": norm_verdict}, ensure_ascii=False),
-                    now,
-                    now,
-                ),
-            )
-        if repro and repro.strip():
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO board_links
-                (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json, revision, created_at, updated_at)
-                VALUES (?, ?, 'evidence', ?, ?, 'evidenced_by', 'active', ?, 1, ?, ?)
-                """,
-                (
-                    _new_id("lnk"),
-                    item_id,
-                    repro.strip(),
-                    round_ref,
-                    json.dumps({"kind": "hold_repro", "roundRef": round_ref}, ensure_ascii=False),
-                    now,
-                    now,
-                ),
-            )
+    if repro and repro.strip():
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO board_links
+            (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json, revision, created_at, updated_at)
+            VALUES (?, ?, 'evidence', ?, ?, 'evidenced_by', 'active', ?, 1, ?, ?)
+            """,
+            (
+                _new_id("lnk"),
+                item_id,
+                repro.strip(),
+                round_ref,
+                json.dumps({"kind": "hold_repro", "roundRef": round_ref}, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
 
+    event_payload: dict[str, Any] = {
+        "itemId": item_id,
+        "itemRef": item["ref"] or item_id,
+        "itemType": item["type"],
+        "title": item["title"],
+        "projectId": item["projectId"],
+        "actor": actor,
+        "actorId": actor,
+        "builderId": item["owner"],
+        "ownerId": item["owner"],
+        "roundRef": round_ref,
+        "verdict": norm_verdict,
+        "body": body,
+        "holdReasons": clean_hold_reasons,
+        "receipt": receipt,
+        "repro": repro,
+        "mentions": extract_mentions(body),
+    }
+    if clean_change_builder:
+        event_payload["changeBuilderId"] = clean_change_builder
+    if clean_change_link:
+        event_payload["changeLink"] = clean_change_link
+    if clean_change_key:
+        event_payload["changeKey"] = clean_change_key
+
+    event = _stage_board_event(
+        conn,
+        event_type="review.verdict",
+        item_id=item_id,
+        actor=actor,
+        payload=event_payload,
+    )
+    return {
+        "itemId": item_id,
+        "roundRef": round_ref,
+        "verdict": norm_verdict,
+        "receipt": receipt,
+        "repro": repro,
+        "event": event,
+    }
+
+
+def withdraw_review_verdict(
+    *,
+    item_id: str,
+    round_ref: str | None = None,
+    actor: str = "reviewer",
+    change_key: str | None = None,
+) -> dict[str, Any]:
+    """Withdraw a recorded review verdict on a ticket's review round."""
+    from lens.domains.projects.action_items import _write_transaction
+    with _write_transaction() as conn:
+        ensure_board_schema(conn)
+        return withdraw_review_verdict_conn(
+            conn,
+            item_id=item_id,
+            round_ref=round_ref,
+            actor=actor,
+            change_key=change_key,
+        )
+
+
+def withdraw_review_verdict_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    round_ref: str | None = None,
+    actor: str = "reviewer",
+    change_key: str | None = None,
+) -> dict[str, Any]:
+    row = _select_item_row(conn, item_id)
+    if row is None:
+        raise ValueError(f"Unknown board item: {item_id}")
+    item = _row_to_item(conn, row)
+    now = max(time.time(), review_seconds(item["updatedAt"]) + 0.001)
+
+    target_round = (round_ref or "").strip() or None
+    if target_round is None:
+        active = project_active_review_conn(conn, item_id)
+        if active is not None:
+            target_round = str(active["roundRef"])
+
+    clean_actor = (actor or "").strip()
+    clean_change_key = (change_key or "").strip() or None
+    verdict_rows = conn.execute(
+        """
+        SELECT id, metadata_json
+        FROM board_links
+        WHERE from_id = ? AND kind = 'verdict' AND to_type = 'verdict' AND state = 'active'
+        ORDER BY created_at DESC, rowid DESC
+        """,
+        (item_id,),
+    ).fetchall()
+
+    withdrawn_ids: list[str] = []
+    matched_round = target_round
+    for lnk_id, meta_raw in verdict_rows:
+        meta = json.loads(meta_raw) if meta_raw else {}
+        rref = str(meta.get("roundRef") or "")
+        if target_round and rref != target_round:
+            continue
+        if clean_change_key:
+            stored_ck = str(meta.get("changeKey") or "").strip()
+            if stored_ck != clean_change_key:
+                continue
+        stored_actor = str(meta.get("actor") or "").strip()
+        if clean_actor and stored_actor and stored_actor != clean_actor:
+            if not (is_person(clean_actor) and is_person(stored_actor)):
+                continue
+        withdrawn_ids.append(str(lnk_id))
+        if matched_round is None and rref:
+            matched_round = rref
+
+    for lnk_id in withdrawn_ids:
+        conn.execute(
+            "UPDATE board_links SET state = 'pruned', revision = revision + 1, updated_at = ? WHERE id = ?",
+            (now, lnk_id),
+        )
+
+    # If the round was auto-opened solely to hold this change's verdict and now has no active
+    # verdict left, prune that auto-opened round so it does not leave a stray reviewer lock.
+    if withdrawn_ids and matched_round:
+        remaining = conn.execute(
+            """
+            SELECT 1 FROM board_links
+            WHERE from_id = ? AND kind = 'verdict' AND to_type = 'verdict' AND state = 'active'
+              AND json_extract(metadata_json, '$.roundRef') = ?
+            LIMIT 1
+            """,
+            (item_id, matched_round),
+        ).fetchone()
+        if remaining is None:
+            rnd_row = conn.execute(
+                """
+                SELECT id, metadata_json FROM board_links
+                WHERE from_id = ? AND kind = 'review_round' AND to_ref = ? AND state = 'active'
+                LIMIT 1
+                """,
+                (item_id, matched_round),
+            ).fetchone()
+            if rnd_row is not None:
+                rnd_meta = json.loads(rnd_row[1]) if rnd_row[1] else {}
+                auto_ck = str(rnd_meta.get("autoOpenedForChangeKey") or "").strip()
+                same_origin = (not clean_change_key) or (not auto_ck) or (auto_ck == clean_change_key)
+                if rnd_meta.get("autoOpenedForVerdict") is True and same_origin:
+                    conn.execute(
+                        "UPDATE board_links SET state = 'pruned', revision = revision + 1, updated_at = ? WHERE id = ?",
+                        (now, str(rnd_row[0])),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE board_links SET state = 'pruned', revision = revision + 1, updated_at = ?
+                        WHERE from_id = ? AND kind = 'reviewed_by' AND state = 'active'
+                          AND json_extract(metadata_json, '$.roundRef') = ?
+                        """,
+                        (now, item_id, matched_round),
+                    )
+
+    event = None
+    if withdrawn_ids:
         event = _stage_board_event(
             conn,
             event_type="review.verdict",
@@ -3210,28 +3578,18 @@ def record_review_verdict(
                 "projectId": item["projectId"],
                 "actor": actor,
                 "builderId": item["owner"],
-                "roundRef": round_ref,
-                "verdict": norm_verdict,
-                "body": body,
-                "receipt": receipt,
-                "repro": repro,
-                "mentions": extract_mentions(body),
+                "ownerId": item["owner"],
+                "roundRef": matched_round or "",
+                "verdict": "WITHDRAWN",
+                "body": "",
+                "changeKey": clean_change_key,
+                "mentions": [],
             },
         )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        board_lane.discard()
-        raise
-    finally:
-        conn.close()
-    board_lane.committed()
     return {
         "itemId": item_id,
-        "roundRef": round_ref,
-        "verdict": norm_verdict,
-        "receipt": receipt,
-        "repro": repro,
+        "roundRef": matched_round,
+        "withdrawnCount": len(withdrawn_ids),
         "event": event,
     }
 
@@ -3302,7 +3660,7 @@ def sync_legacy_action_item(
     project_id = str(item_dict.get("egregoreProjectId") or item_dict.get("projectId") or "").strip() or None
     track_id = str(item_dict.get("trackId") or "").strip() or None
     owner = _extract_owner(item_dict)
-    subtype = _extract_subtype(item_dict)
+    subtype = (item_dict.get("metadata") or {}).get("ticketType") or _extract_subtype(item_dict)
     required_role = str(item_dict.get("requiredRole") or "").strip().lower()
     status = str(item_dict.get("status") or "todo")
     priority = str(item_dict.get("priority") or "medium").lower()
@@ -3375,6 +3733,41 @@ def sync_legacy_action_item(
             (scope_key, f"T-{int(ref_number)}", item_id, created_at),
         )
     alias = f"T-{int(ref_number)}" if ref_number is not None else (_primary_alias(conn, item_id) or item_id)
+
+    desired_parent = str(item_dict.get("parent_id") or "").strip() or None
+    active_parent_rows = conn.execute(
+        """
+        SELECT id, from_id
+        FROM board_links
+        WHERE kind = 'parent_of' AND to_type = 'item' AND to_ref = ?
+          AND state NOT IN ('removed', 'pruned')
+        """,
+        (item_id,),
+    ).fetchall()
+    has_desired_parent = False
+    for link_id, from_id in active_parent_rows:
+        if desired_parent is not None and str(from_id) == desired_parent and not has_desired_parent:
+            has_desired_parent = True
+        else:
+            conn.execute(
+                "UPDATE board_links SET state = 'pruned', updated_at = ? WHERE id = ?",
+                (now, link_id),
+            )
+    if (
+        desired_parent is not None
+        and not has_desired_parent
+        and desired_parent != item_id
+        and conn.execute("SELECT 1 FROM board_items WHERE id = ?", (desired_parent,)).fetchone() is not None
+    ):
+        _insert_link_conn(
+            conn,
+            from_id=desired_parent,
+            kind="parent_of",
+            to_type="item",
+            to_ref=item_id,
+            metadata={"origin": "manual"},
+            now=now,
+        )
 
     if sync_brief_links and item_type in ("ticket", "idea"):
         prev_desc = str(before_dict.get("description") or "") if before_dict is not None else None

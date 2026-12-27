@@ -116,7 +116,7 @@ describe("Ideas", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(tab().getByText("Agents react with an emoji")).toBeTruthy());
     const created = backend.state.calls.find((call) => call.command === "board.item_create")!;
-    expect(created.args.item).toMatchObject({ title: "Agents react with an emoji", idea: true, egregoreProjectId: "p1" });
+    expect(created.args.item).toMatchObject({ title: "Agents react with an emoji", idea: true, metadata: { ticketType: "idea" }, egregoreProjectId: "p1" });
   });
 
   // Reviewer's source hold (32dd21dd, P1): a refused save never erases the jot;
@@ -210,19 +210,16 @@ describe("Ideas", () => {
   // Gate 2 (Visitor, fix 5): in Ideas the only way in is the jot box.
   it("shows no New action and no New ticket in Ideas, only the jot box", async () => {
     renderTab();
-    await waitFor(() => expect(tab().getByRole("button", { name: "New action" })).toBeTruthy());
-    expect(tab().getByRole("button", { name: "New ticket" })).toBeTruthy();
+    await waitFor(() => expect(tab().getAllByRole("button", { name: "New ticket" })).toHaveLength(2));
     fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
     expect(tab().getByRole("textbox", { name: "New idea" })).toBeTruthy();
     expect(tab().queryByRole("button", { name: "New action" })).toBeNull();
-    // Nor the toolbar's New ticket (coordinator's ruling on Reviewer's question).
     expect(tab().queryByRole("button", { name: "New ticket" })).toBeNull();
     fireEvent.click(tab().getByRole("button", { name: "List" }));
-    expect(tab().getByRole("button", { name: "New action" })).toBeTruthy();
-    expect(tab().getByRole("button", { name: "New ticket" })).toBeTruthy();
+    expect(tab().getAllByRole("button", { name: "New ticket" })).toHaveLength(2);
     for (const view of ["Board", "Calendar view"]) {
       fireEvent.click(tab().getByRole("button", { name: view }));
-      expect(tab().getByRole("button", { name: "New ticket" })).toBeTruthy();
+      expect(tab().getAllByRole("button", { name: "New ticket" })).toHaveLength(2);
     }
   });
 

@@ -1,0 +1,68 @@
+/* What only the list of files has: names typed in a row, and what a file is marked with. */
+.files-unsaved,
+.files-menu-file i {
+  flex: none;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  background: var(--lens-text-primary);
+}
+
+.list-row .file-context-eye svg { width: 0.75rem; height: 0.75rem; }
+
+.files-name {
+  margin-inline: calc(var(--pane-m) - 0.625rem);
+  padding-inline-start: calc(0.625rem + var(--depth, 0) * 1rem);
+
+  & > p { margin: 0.125rem 0.25rem 0.375rem 1.625rem; color: var(--lens-text-muted); font-size: 0.8125rem; }
+  & > p[role="alert"] { color: var(--lens-danger); }
+}
+.files-name-line {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 2.375rem;
+
+  & > svg { flex: none; width: 1rem; height: 1rem; color: var(--lens-text-faint); }
+  & input {
+    flex: 1;
+    min-width: 0;
+    height: 1.75rem;
+    padding: 0 0.375rem;
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    outline: 0;
+    background: var(--lens-surface-inset);
+    box-shadow: var(--pane-well);
+    color: var(--lens-text-primary);
+    font: inherit;
+  }
+  & input[aria-invalid] { box-shadow: 0 0 0 1.5px var(--lens-danger); }
+}
+
+.pane-list .files-list-path { margin-block: 0 0.25rem; overflow-wrap: anywhere; }
+
+/* The projects speak the same language as the rest of the list. */
+.pane-list .editor-project-files {
+  padding: 0;
+
+  & .editor-project-files-children { margin: 0; padding: 0; border: 0; }
+  & .editor-project-files-notice {
+    padding: 0.25rem var(--pane-m) 0.25rem calc(var(--pane-m) + 1.375rem + (var(--depth, 1) - 1) * 1rem);
+    color: var(--lens-text-faint);
+    font-size: 0.8125rem;
+  }
+}
+
+.list-pane[data-wide] .files-name-line { height: 2rem; }
+
+/* A page keeps a readable width, in the middle of a wide pane. Writing has the same measures. */
+.list-pane .file-preview-main .markdown-file-preview {
+  padding: 1.125rem max(var(--pane-m), calc(var(--lens-space-5) + var(--lens-space-8))) 5rem var(--pane-text);
+}
+.list-pane[data-wide] .file-preview-main .markdown-file-preview {
+  padding: 1.75rem var(--pane-text) 5.625rem;
+
+  /* On what is inside, so the scrollbar takes its room here as it does while writing. */
+  & > * { max-width: 47.5rem; margin-inline: auto; }
+}

@@ -933,7 +933,7 @@ try {
   await once(server.httpServer, "listening");
   const origin = "http://127.0.0.1:" + server.httpServer.address().port;
   const profiles = await server.ssrLoadModule("/src/runtime/implementations/appTestProfile.ts");
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.LENS_TEST_CHROMIUM || undefined });
   if (!release && !composerProbe && !boardProbe && !replicaProbe) await interruptedStartup(origin);
   for (const width of editor || restoreHistory || boardProbe || process.env.LENS_PROBE_PEEK ? [390] : probe || replicaProbe || composerProbe ? [360] : [390, 360, 430]) await smoke(width, origin, profiles);
 } finally {

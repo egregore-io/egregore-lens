@@ -1,0 +1,3 @@
+@layer lens-primitives {
+  .lens-engraved { display: block; color: var(--lens-text-primary); }
+}

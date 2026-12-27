@@ -31,10 +31,12 @@ const routingMocks = vi.hoisted(() => ({
   requestPaneActivation: vi.fn(),
 }));
 
-vi.mock("@/ui/extensions/host", () => {
+vi.mock("@/ui/extensions/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ui/extensions/host")>();
   const storageKey = (namespace: string, key: string) =>
     `lens:extension:${namespace}:${key}`;
   return {
+    ...actual,
     listActionItems: hostMocks.listActionItems,
     currentActionItemsDoor: () => hostMocks.door ?? hostMocks.defaultDoor,
     currentActionItemsVisit: () => 1,
@@ -111,6 +113,7 @@ describe("Action Board item persistence migration", () => {
       {
         id: "legacy-1",
         title: "Migrate me",
+        egregoreProjectId: "p1",
         description: "Old localStorage row",
         status: "doing",
         priority: "high",
@@ -133,7 +136,7 @@ describe("Action Board item persistence migration", () => {
         status: "in_progress",
         priority: "high",
         assignee: { type: "user", id: "builder" },
-        metadata: { waiting_on: "reviewer" },
+        metadata: { waiting_on: "reviewer", ticketType: "issue" },
       }),
     );
     expect(loaded).toHaveLength(1);
@@ -157,6 +160,21 @@ describe("Action Board item persistence migration", () => {
         }),
       ]),
     );
+  });
+
+  it("keeps legacy rows together when one has no project", async () => {
+    const key = storageKey("items:v1");
+    const rows = JSON.stringify([
+      { id: "linked", title: "Linked", egregoreProjectId: "p1" },
+      { id: "unlinked", title: "Unlinked" },
+    ]);
+    hostMocks.storage.set(key, rows);
+    hostMocks.listActionItems.mockResolvedValue({ items: [] });
+
+    await __actionBoardStoreTest.loadPersistedItems();
+
+    expect(hostMocks.createActionItem).not.toHaveBeenCalled();
+    expect(hostMocks.storage.get(key)).toBe(rows);
   });
 
   it("does not rerun migration once the migrated flag is set", async () => {
@@ -190,6 +208,20 @@ describe("Action Board detail route", () => {
 });
 
 describe("Action Board item cache read memoization", () => {
+  // A pane reads this as a React snapshot: a new object on every read is an endless update.
+  it("hands out one and the same empty list until the desktop cache has loaded", async () => {
+    vi.stubGlobal("indexedDB", { open: () => ({}) });
+    vi.resetModules();
+    try {
+      const starting = await import("./actionBoardStore");
+      const first = starting.readActionBoardItems();
+      expect(first).toEqual([]);
+      expect(starting.readActionBoardItems()).toBe(first);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("serves readActionBoardItems from memory while subscribed and invalidates on cache change or unsubscribe", () => {
     const cacheKey = storageKey("items:cache:v2");
     hostMocks.storage.set(
@@ -758,6 +790,127 @@ describe("Action Board item cache read memoization", () => {
       expect(readActionBoardItems().map((r) => r.id)).toEqual(["ticket-a"]);
     } finally {
       unsub();
+      hostMocks.door = null;
+    }
+  });
+});
+
+describe("moving tickets back to planning columns and guarded detail saves", () => {
+  it("routes moves from non-planning statuses to todo or backlog through owner.update instead of movePlanning", async () => {
+    const inProgress = {
+      id: "ticket-active",
+      title: "Active work",
+      status: "in_progress" as const,
+      priority: "medium" as const,
+      egregoreProjectId: "p1",
+      assignee: { id: "", name: "", kind: "none" as const },
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+    const inReview = {
+      id: "ticket-review",
+      title: "Reviewed work",
+      status: "review" as const,
+      priority: "medium" as const,
+      egregoreProjectId: "p1",
+      assignee: { id: "", name: "", kind: "none" as const },
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+    const backlogItem = {
+      id: "ticket-planning",
+      title: "Planned work",
+      status: "backlog" as const,
+      priority: "medium" as const,
+      egregoreProjectId: "p1",
+      assignee: { id: "", name: "", kind: "none" as const },
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+    hostMocks.listActionItems.mockResolvedValue({ items: [inProgress, inReview, backlogItem], headSeq: 10 });
+    const movePlanning = vi.fn(async (id: string, target: "backlog" | "todo") => ({
+      ...backlogItem,
+      id,
+      status: target,
+      updatedAt: 3000,
+    }));
+    const update = vi.fn(async (id: string, patch: Record<string, unknown>, _options?: unknown) => ({
+      ...(id === "ticket-review" ? inReview : inProgress),
+      ...patch,
+      id,
+      updatedAt: 3000,
+    }));
+    hostMocks.door = {
+      movePlanning,
+      update,
+    } as unknown as typeof hostMocks.door;
+    try {
+      await refreshActionBoardItems({ full: true });
+      await updateActionBoardItem("ticket-active", { status: "todo" });
+      expect(movePlanning).not.toHaveBeenCalled();
+      expect(update).toHaveBeenCalledWith("ticket-active", { status: "todo" });
+
+      update.mockClear();
+      await updateActionBoardItem("ticket-review", { status: "backlog" });
+      expect(movePlanning).not.toHaveBeenCalled();
+      expect(update).toHaveBeenCalledWith("ticket-review", { status: "backlog" });
+
+      // Planning-to-planning moves still use movePlanning and preserve caller project/version fences.
+      await updateActionBoardItem("ticket-planning", { status: "todo" }, undefined, {
+        expectedProjectId: "p-caller",
+        expectedUpdatedAt: 1999,
+      });
+      expect(movePlanning).toHaveBeenCalledTimes(1);
+      expect(movePlanning).toHaveBeenCalledWith("ticket-planning", "todo", {
+        expectedProjectId: "p-caller",
+        expectedUpdatedAt: 1999,
+      });
+    } finally {
+      hostMocks.door = null;
+    }
+  });
+
+  it("saveActionBoardItem passes expectedUpdatedAt/expectedProjectId and only edited fields when supplied", async () => {
+    const existing = {
+      id: "ticket-edit",
+      title: "Original title",
+      description: "Old description",
+      status: "todo" as const,
+      priority: "medium" as const,
+      labels: ["alpha"],
+      egregoreProjectId: "p1",
+      assignee: { id: "a1", type: "profile" as const },
+      metadata: { custom: "keep" },
+      createdAt: 1000,
+      updatedAt: 4000,
+    };
+    hostMocks.listActionItems.mockResolvedValue({ items: [existing], headSeq: 12 });
+    const update = vi.fn(async (id: string, patch: Record<string, unknown>, _options?: unknown) => ({
+      ...existing,
+      ...patch,
+      id,
+      updatedAt: 5000,
+    }));
+    hostMocks.door = { update } as unknown as typeof hostMocks.door;
+    const { saveActionBoardItem } = await import("./actionBoardStore");
+    try {
+      await refreshActionBoardItems({ full: true });
+      const current = readActionBoardItems().find((row) => row.id === "ticket-edit")!;
+      await saveActionBoardItem(
+        { ...current, description: "Updated description" },
+        undefined,
+        {
+          editedFields: new Set(["description"]),
+          expectedUpdatedAt: 4000,
+          expectedProjectId: "p1",
+        },
+      );
+      expect(update).toHaveBeenCalledTimes(1);
+      const [calledId, calledPatch, calledOpts] = update.mock.calls[0]!;
+      expect(calledId).toBe("ticket-edit");
+      expect(calledPatch).toEqual({ description: "Updated description" });
+      expect(calledOpts).toEqual({ expectedUpdatedAt: 4000, expectedProjectId: "p1" });
+    } finally {
       hostMocks.door = null;
     }
   });

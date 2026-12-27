@@ -1,7 +1,10 @@
 export { useExplorerPortImpl } from "./explorerPortImpl";
 export { useExplorerSurfaceState } from "./useExplorerSurfaceState";
+export { fileSaveFailureMessage } from "./fileSaveFailure";
+export { readTableWidths, writeTableWidths } from "./tableWidths";
 export {
   useFileEditing,
+  withoutBom,
   type FileEditBinding,
   type FileEditWriter,
   type FileSaveOutcome,

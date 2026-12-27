@@ -1,0 +1,285 @@
+/* A file's comments as a column of cards (FileCommentsColumn.tsx). It stands in
+   the aside of a two-size pane, whose margin (--pane-m) it shares. Unlayered,
+   like the host's own overrides: what is inside a card comes from the shared
+   comments shards. */
+.file-comments-column {
+  --comments-m: var(--pane-m, 1rem);
+  --comments-raised: var(--lens-plate-top-light, none), var(--lens-surface-raised);
+  --comments-raised-edge: var(--lens-rim, inset 0 1px var(--lens-border-strong)), 0 1px 2px color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+  --comments-pick: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--lens-text-secondary);
+  font-size: 0.875rem;
+
+  & > header {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 0.5rem;
+    height: 3rem;
+    padding-inline: var(--comments-m) 0.5rem;
+  }
+  & h2 { flex: 1; margin: 0; overflow: hidden; color: var(--lens-text-primary); font-size: 0.875rem; font-weight: 540; text-overflow: ellipsis; }
+  & :where(header button) { border: 0; outline: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+  & button:focus-visible { box-shadow: 0 0 0 1.5px var(--lens-border-focus); outline: 0; }
+}
+.file-comments-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.125rem;
+  height: 2.125rem;
+  border-radius: var(--lens-radius-lg);
+  color: var(--lens-text-muted);
+
+  & svg { width: 1rem; height: 1rem; }
+  &:hover { background: var(--comments-pick); color: var(--lens-text-primary); }
+}
+.file-comments-cards {
+  flex: 1;
+  min-height: 0;
+  padding: 0 calc(var(--comments-m) - 0.75rem) 0.75rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+
+  & > ul { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+  & > ul + ul { margin-block-start: 0.5rem; }
+  & > p { margin: 0; padding: 0.375rem 0.75rem; color: var(--lens-text-faint); }
+}
+
+/* One comment: the words it is on, then who said what. */
+.file-comment-card { min-width: 0; border-radius: var(--lens-radius-xl); }
+.file-comment-card[data-picked] {
+  padding: 0.75rem 0.75rem 0.625rem;
+  background: var(--comments-raised);
+  box-shadow: var(--comments-raised-edge);
+}
+.file-comment-card-main {
+  display: block;
+  width: 100%;
+  padding: 0.75rem;
+  border: 0;
+  border-radius: inherit;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1.45;
+  text-align: start;
+  cursor: pointer;
+
+  &:hover { background: var(--comments-pick); }
+  & b { color: var(--lens-text-primary); font-weight: 560; }
+}
+.file-comment-card q,
+.file-comments-column .file-note-card .lens-file-comment-panel-quote {
+  display: -webkit-box;
+  margin-block-end: 0.4375rem;
+  padding-inline-start: 0.625rem;
+  overflow: hidden;
+  border-inline-start: 2px solid var(--lens-border-strong);
+  color: var(--lens-text-faint);
+  font-size: 0.8125rem;
+  font-style: normal;
+  quotes: none;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.file-comment-card-body {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.file-comment-card-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+  margin-block-start: 0.375rem;
+  color: var(--lens-text-faint);
+  font-size: 0.78125rem;
+
+  & small { font-size: inherit; }
+}
+
+/* It was meant for somebody and has not arrived: whom, and the way to send it. */
+.file-comment-card-missed {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0 0.75rem 0.625rem;
+  color: var(--lens-warning);
+  font-size: 0.78125rem;
+
+  & svg { flex: none; width: 0.875rem; height: 0.875rem; }
+  & span { flex: 1; min-width: 0; }
+  & button {
+    flex: none;
+    height: 1.625rem;
+    padding: 0 0.625rem;
+    border: 0;
+    border-radius: var(--lens-radius-pill);
+    background: var(--comments-raised);
+    box-shadow: inset 0 1px var(--lens-border-strong);
+    color: var(--lens-text-secondary);
+    font: inherit;
+    cursor: pointer;
+  }
+  & button:hover:not(:disabled) { color: var(--lens-text-primary); }
+}
+
+/* The picked one: the same card, opened. */
+.file-comments-column .file-note-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+
+  & .lens-file-comment-panel-head { flex-wrap: wrap; gap: 0.375rem; min-height: 0; color: var(--lens-text-faint); }
+  & .lens-file-comment-panel-quote { order: -1; flex: 1 0 100%; box-sizing: border-box; }
+  & .lens-file-comment-panel-lines { padding: 0; background: none; color: inherit; font-family: inherit; font-size: 0.78125rem; }
+  & .lens-file-comment-panel-icon { width: 0.875rem; height: 0.875rem; }
+  & .file-note-owner { margin: 0; color: var(--lens-text-faint); font-size: 0.78125rem; }
+  /* Send names the owner. */
+  & .file-note-owner[data-known] { display: none; }
+  & .lens-comments-input {
+    padding: 0.5625rem 0.6875rem;
+    border: 0;
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-surface-inset);
+    font-size: 0.875rem;
+  }
+  & .lens-comments-input, & .lens-comments-input:focus { outline: 0; box-shadow: var(--pane-well, none); }
+  & .lens-comments-conversation { display: flex; flex-direction: column; gap: 0.5rem; }
+  & :is(.lens-comments-entries, .lens-comments-entry) { flex: none; overflow: visible; }
+  & .lens-comments-delivery { min-height: 1.125rem; }
+}
+
+/* What is at the foot: other files that wait, then this file's Send. */
+.files-comments { display: flex; flex-direction: column; min-height: 0; }
+.files-comments > .lens-file-comment-panel { flex: 1; background: none; }
+.file-comments-elsewhere {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.5rem var(--pane-m, 1rem);
+  border-block-start: var(--lens-border-width) solid var(--lens-border-subtle);
+  color: var(--lens-text-faint);
+  font-size: 0.8125rem;
+
+  & button {
+    max-width: 100%;
+    height: 1.75rem;
+    padding: 0 0.5rem;
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    outline: 0;
+    background: none;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  & button:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent); color: var(--lens-text-primary); }
+  & small { color: var(--lens-text-faint); font-size: inherit; }
+}
+/* Send, at the foot of the column and above the file while the column is shut:
+   the plate, a hairline, plain words and one light key. Only what went wrong has
+   a colour of its own. */
+:is(.files-comments, .file-viewer[data-files-bar]) > .lens-file-batch-bar {
+  flex: none;
+  border: 0;
+  color: var(--lens-text-muted);
+  font-size: 0.8125rem;
+
+  &[data-state] { border-color: var(--lens-border-subtle); background: none; }
+  & .lens-file-batch-btn {
+    min-width: 0;
+    height: 2rem;
+    padding: 0 0.8125rem;
+    border: 0;
+    border-radius: var(--lens-radius-pill);
+    background: var(--lens-plate-top-light, none), var(--lens-surface-raised);
+    box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-strong));
+    color: var(--lens-text-secondary);
+    font-size: 0.8125rem;
+  }
+  & .lens-file-batch-btn:hover:not(:disabled) { color: var(--lens-text-primary); }
+  & .lens-file-batch-btn:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 2px; }
+  /* The next step is the raised key: Send, or whatever it still needs. */
+  & .lens-file-batch-btn:last-child {
+    background: var(--lens-key-light, linear-gradient(color-mix(in srgb, var(--lens-text-primary) 96%, var(--lens-bg-primary)), color-mix(in srgb, var(--lens-text-primary) 82%, var(--lens-bg-primary))));
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--lens-bg-primary) 60%, transparent);
+    color: var(--lens-bg-primary);
+    font-weight: 560;
+  }
+  & .lens-file-batch-btn:last-child:hover:not(:disabled) { background: var(--lens-text-primary); color: var(--lens-bg-primary); }
+  & .lens-file-batch-badge { padding: 0; border: 0; background: none; font-size: inherit; font-weight: 540; }
+  & .lens-file-batch-provenance { color: inherit; font-size: 0.78125rem; }
+}
+.files-comments > .lens-file-batch-bar {
+  max-height: 45%;
+  padding: 0.5625rem var(--pane-m, 1rem);
+  overflow: auto;
+
+  &[data-state] { border-block-start: var(--lens-border-width) solid var(--lens-border-subtle); }
+  & .lens-file-batch-actions { flex: 1 0 100%; order: -1; }
+  & .lens-file-batch-btn { max-width: 100%; height: auto; min-height: 2rem; white-space: normal; }
+}
+/* Above the file: one row, and two where the pane is small. Words that do not fit
+   end in dots; they are whole in the title. */
+.file-viewer[data-files-bar] > .lens-file-batch-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.125rem 0.75rem;
+  min-height: 2.875rem;
+  padding: 0.375rem var(--pane-m, 1rem) 0.375rem var(--pane-text, 1rem);
+
+  &[data-state] { border-block-end: var(--lens-border-width) solid var(--lens-border-subtle); }
+  & .lens-file-batch-meta { display: contents; }
+  & .lens-file-batch-provenance { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & .lens-file-batch-actions { flex-wrap: nowrap; min-width: 0; }
+  & .lens-file-batch-btn { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; display: block; }
+  & > :is(.lens-file-batch-error, .lens-file-batch-outcomes) { grid-column: 1 / -1; max-height: 2.625rem; overflow: auto; }
+}
+.list-pane:not([data-wide]) .file-viewer[data-files-bar] > .lens-file-batch-bar {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.5rem;
+  padding-inline: var(--pane-m, 1rem);
+
+  & .lens-file-batch-btn { padding-inline: 0.625rem; font-size: 0.78125rem; }
+  & .lens-file-batch-actions { grid-area: 2 / 1 / auto / -1; }
+  /* What went wrong takes the place of the reason. */
+  &:has(> .lens-file-batch-error) .lens-file-batch-provenance { display: none; }
+}
+
+/* Over selected words, in the pane that has the column. */
+.file-viewer[data-files-bar] .lens-file-comment-select {
+  gap: 0.4375rem;
+  height: 2.125rem;
+  padding: 0 0.8125rem 0 0.625rem;
+  border: 0;
+  background: var(--lens-key-light, linear-gradient(color-mix(in srgb, var(--lens-text-primary) 96%, var(--lens-bg-primary)), color-mix(in srgb, var(--lens-text-primary) 82%, var(--lens-bg-primary))));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--lens-bg-primary) 60%, transparent);
+  color: var(--lens-bg-primary);
+  font-size: 0.84375rem;
+  font-weight: 540;
+
+  & > svg { width: 0.9375rem; height: 0.9375rem; }
+  &:is(:hover, :focus-visible) { background: var(--lens-text-primary); color: var(--lens-bg-primary); }
+  &:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 2px; }
+}

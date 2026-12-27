@@ -3,6 +3,7 @@
   "name": "Action Board",
   "version": "0.1.0",
   "description": "MCP tools for reading and managing Lens Action Board tickets, updates, discussions, and links.",
+  "uses": ["threads"],
   "capabilities": [
     "mcp:tools"
   ],
@@ -24,6 +25,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
             "projectId": { "type": "string", "maxLength": 128 },
             "status": { "type": "string", "maxLength": 64 },
             "trackId": { "type": "string", "maxLength": 128 },
@@ -54,7 +56,7 @@
       {
         "id": "get_item",
         "title": "Get Action Board ticket details",
-        "description": "Fetch a single Action Board ticket by UUID or T-N reference, including progress updates, associations, and task discussions.",
+        "description": "Fetch a single Action Board ticket by UUID or T-N reference, including progress updates, associations, and task discussions. With threadsError, threads is empty because they could not be read, not because there are none.",
         "command": "action_board.get_item",
         "effect": "read",
         "resourceScope": "mcp:action_board/read",
@@ -64,6 +66,7 @@
           "additionalProperties": false,
           "required": ["itemId"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
             "itemId": { "type": "string", "minLength": 1, "maxLength": 128 }
           }
         },
@@ -81,14 +84,15 @@
             "threads": {
               "type": "array",
               "items": { "type": "object", "additionalProperties": true }
-            }
+            },
+            "threadsError": { "type": "string" }
           }
         }
       },
       {
         "id": "create_item",
         "title": "Create an Action Board ticket",
-        "description": "Create a new Action Board ticket attributed to the calling agent.",
+        "description": "Create a project ticket with title, type and projectId (inherited for a subtask), or specify workShape general for a general task-board item.",
         "command": "action_board.create_item",
         "effect": "write",
         "resourceScope": "mcp:action_board/write/{projectId}",
@@ -98,6 +102,10 @@
           "additionalProperties": false,
           "required": ["title"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
+            "type": { "type": "string", "enum": ["issue", "bug", "feature", "idea", "research", "other"] },
+            "scheduledStart": { "type": "string", "maxLength": 64 },
+            "scheduledEnd": { "type": "string", "maxLength": 64 },
             "title": { "type": "string", "minLength": 1, "maxLength": 300 },
             "description": { "type": "string", "maxLength": 20000 },
             "projectId": { "type": "string", "maxLength": 128 },
@@ -130,7 +138,7 @@
       {
         "id": "update_item",
         "title": "Update an Action Board ticket",
-        "description": "Update an existing Action Board ticket's status or fields, attributing status/assignee changes and notes to the calling agent.",
+        "description": "Update an existing Action Board ticket's status or fields, attributing status/assignee changes and notes to the calling agent. With status in_review always name reviewerId: the agent who is asked to review it, or you for the operator.",
         "command": "action_board.update_item",
         "effect": "write",
         "resourceScope": "mcp:action_board/write/{projectId}",
@@ -140,10 +148,14 @@
           "additionalProperties": false,
           "required": ["itemId"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
+            "scheduledStart": { "type": "string", "maxLength": 64 },
+            "scheduledEnd": { "type": "string", "maxLength": 64 },
             "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "title": { "type": "string", "minLength": 1, "maxLength": 300 },
             "description": { "type": "string", "maxLength": 20000 },
             "status": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "reviewerId": { "type": "string", "maxLength": 128 },
             "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
             "projectId": { "type": "string", "maxLength": 128 },
             "trackId": { "type": "string", "maxLength": 128 },
@@ -186,6 +198,7 @@
           "additionalProperties": false,
           "required": ["itemId", "action", "label"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
             "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "action": { "type": "string", "enum": ["add", "remove"] },
             "label": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -219,6 +232,7 @@
           "additionalProperties": false,
           "required": ["itemId", "note"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
             "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "note": { "type": "string", "minLength": 1, "maxLength": 500 },
             "disposition": { "type": "string", "enum": ["done", "dropped"] },
@@ -253,6 +267,7 @@
           "additionalProperties": false,
           "required": ["itemId", "body"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
             "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "body": { "type": "string", "minLength": 1, "maxLength": 8000 },
             "threadRef": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -287,6 +302,7 @@
           "additionalProperties": false,
           "required": ["itemId", "kind", "body"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
             "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "kind": {
               "type": "string",
@@ -312,6 +328,82 @@
         }
       },
       {
+        "id": "done_check",
+        "title": "Answer a ticket completion request",
+        "description": "Assignee only. Use updatedAt from get_item. Yes requests independent review, no keeps work in progress.",
+        "command": "action_board.done_check",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "expectedUpdatedAt", "answer"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "expectedUpdatedAt": { "type": "integer", "minimum": 0 },
+            "expectedProjectId": { "type": "string", "maxLength": 128 },
+            "note": { "type": "string", "maxLength": 200 },
+            "answer": { "type": "string", "enum": ["yes", "no"] },
+            "requestId": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "reviewerId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "action", "status", "assignee", "note"],
+          "properties": {
+            "itemId": { "type": "string" },
+            "action": { "type": "string" },
+            "status": { "type": "string" },
+            "assignee": { "type": "string" },
+            "note": { "type": "string" },
+            "requestId": { "type": "string" },
+            "roundRef": { "type": "string" },
+            "mergeCommit": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "review",
+        "title": "Record an independent review or merge receipt",
+        "description": "Reviewer or project manager only. Use updatedAt from get_item and the roundRef from the yes claim. Merge requires PASS and a full mergeCommit SHA.",
+        "command": "action_board.review",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "expectedUpdatedAt", "verdict", "roundRef"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "expectedUpdatedAt": { "type": "integer", "minimum": 0 },
+            "expectedProjectId": { "type": "string", "maxLength": 128 },
+            "note": { "type": "string", "maxLength": 200 },
+            "verdict": { "type": "string", "enum": ["pass", "reject", "merge"] },
+            "roundRef": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "mergeCommit": { "type": "string", "minLength": 40, "maxLength": 64 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "action", "status", "assignee", "note"],
+          "properties": {
+            "itemId": { "type": "string" },
+            "action": { "type": "string" },
+            "status": { "type": "string" },
+            "assignee": { "type": "string" },
+            "note": { "type": "string" },
+            "requestId": { "type": "string" },
+            "roundRef": { "type": "string" },
+            "mergeCommit": { "type": "string" }
+          }
+        }
+      },
+      {
         "id": "link_item",
         "title": "Link a ticket or document to an Action Board ticket",
         "description": "Attach a ticket-to-ticket relationship (relates_to, blocks, blocked_by, duplicates, causes) or a file/URL artifact link attributed to the calling agent.",
@@ -324,6 +416,7 @@
           "additionalProperties": false,
           "required": ["itemId"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
             "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "targetItemId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "linkKind": {
@@ -369,6 +462,7 @@
           "additionalProperties": false,
           "required": ["itemId"],
           "properties": {
+            "workShape": { "type": "string", "enum": ["ticket", "general"] },
             "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "deleteThreads": { "type": "boolean" }
           }

@@ -140,7 +140,6 @@
   }
 
   .lens-window-frame,
-  .lens-modal-frame,
   .lens-popover-frame,
   .lens-toast {
     min-width: 0;
@@ -157,7 +156,6 @@
     border-radius: var(--lens-radius-lg);
   }
 
-  .lens-modal-frame,
   .lens-popover-frame,
   .lens-toast {
     border-radius: var(--lens-radius-lg);
@@ -252,97 +250,6 @@
 
 @layer components {
   /* ------------------------------------------------------------------ */
-  /* PromptDialog / ConfirmDialog                                        */
-  /* ------------------------------------------------------------------ */
-
-  /* Overlay: fixed fullscreen, flex center.
-     lens-modal-overlay sets bg/blur in projects.css — we add positioning + layout. */
-  .lens-prompt-dialog-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: var(--lens-z-modal);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--lens-space-8) var(--lens-space-6);
-  }
-
-  /* Panel body */
-  .lens-prompt-dialog-panel {
-    width: 100%;
-    /* max-w-[420px] literal */
-    /* lens-style-allow: max-w-[420px] legacy fixed dialog width */
-    max-width: 420px;
-    border: 1px solid var(--lens-border-subtle);
-    background: var(--lens-bg-secondary);
-    padding: var(--lens-space-4);
-  }
-
-  /* Title */
-  .lens-prompt-dialog-title {
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-    font-weight: 600;
-  }
-
-  /* Description */
-  .lens-prompt-dialog-description {
-    margin-top: var(--lens-space-2);
-    font-size: var(--lens-text-sm);
-    /* leading-6 = 1.5rem */
-    line-height: 1.5rem;
-    color: var(--lens-text-muted);
-  }
-
-  /* Label text above input */
-  .lens-prompt-dialog-label-text {
-    display: block;
-    margin-bottom: calc(var(--lens-space-1) * 1.5);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    color: var(--lens-text-muted);
-  }
-
-  /* Label wrapper (wraps input/textarea) */
-  .lens-prompt-dialog-field {
-    margin-top: var(--lens-space-4);
-    display: block;
-  }
-
-  /* Input sizing */
-  .lens-prompt-dialog-input {
-    /* h-9 = 36px */
-    height: 36px;
-    width: 100%;
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-  }
-
-  /* Textarea */
-  .lens-prompt-dialog-textarea {
-    width: 100%;
-    font-family: var(--lens-font-code);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-  }
-
-  /* Inline error */
-  .lens-prompt-dialog-error {
-    margin-top: var(--lens-space-2);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    color: var(--lens-danger);
-  }
-
-  /* Footer */
-  .lens-prompt-dialog-footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--lens-space-2);
-    margin-top: var(--lens-space-5);
-  }
-
-  /* ------------------------------------------------------------------ */
   /* PanelSurface                                                        */
   /* ------------------------------------------------------------------ */
 
@@ -372,11 +279,11 @@
 
   .lens-toast {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--lens-space-3);
     min-width: 240px;
-    max-width: 380px;
-    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    max-width: 440px;
+    border: var(--lens-border-width) solid var(--lens-ring, var(--lens-border-subtle));
     border-radius: var(--lens-radius-lg);
     background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
     color: var(--lens-text-primary);
@@ -384,6 +291,42 @@
     font-size: var(--lens-text-sm);
     box-shadow: 0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent);
     pointer-events: auto;
+  }
+
+  .lens-toast-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-toast-message {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+  }
+
+  .lens-toast-details {
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-toast-details > summary {
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .lens-toast-details-text {
+    margin: var(--lens-space-1) 0 0;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 8rem;
+    overflow: auto;
   }
 
   .lens-toast[data-lens-tone="error"] {
@@ -395,76 +338,11 @@
   }
 }
 
-/* Modal dialog & Radix menu/popover component variants.
+/* Radix menu/popover component variants.
    Placed in @layer lens-features so they outrank base/components/utilities
    without !important while yielding to @layer lens-theme, @layer lens-user,
-   component-owned modal variants, and unlayered plugin stylesheets. */
+   and unlayered plugin stylesheets. */
 @layer lens-features {
-  .lens-modal-overlay {
-    background: color-mix(in srgb, var(--lens-chrome-bg) 72%, transparent);
-    backdrop-filter: blur(4px);
-  }
-
-  .lens-modal-panel {
-    border-color: var(--lens-border-strong);
-    border-radius: var(--lens-radius-xl);
-    /* Obsidian Void — modals sit on pure black, not a raised grey (Operator). */
-    /* lens-style-allow: pre-hydration fallback for the registered pure-black modal token. */
-    background: var(--lens-bg-primary, #000);
-    color: var(--lens-text-secondary);
-    box-shadow:
-      0 24px 72px color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent);
-  }
-
-  .lens-modal-titlebar {
-    border-color: var(--lens-border-strong);
-    background: transparent;
-  }
-
-  .lens-modal-panel :where(input, textarea, select) {
-    border-color: var(--lens-border-strong);
-    border-radius: var(--lens-radius-control);
-    background: var(--lens-surface-panel-alt);
-    color: var(--lens-text-primary);
-    transition:
-      border-color 200ms ease,
-      background-color 200ms ease,
-      box-shadow 200ms ease;
-  }
-
-  .lens-modal-panel :where(input:focus, textarea:focus, select:focus) {
-    /* Focus feedback is the border brightening only — no glow halo (Operator). */
-    border-color: var(--lens-text-muted);
-    box-shadow: none;
-  }
-
-  .lens-modal-panel :where(button:not([class*="bg-destructive"]):not(.nx-btn):not(.nx-hc-btn)) {
-    border-color: var(--lens-surface-muted);
-    transition:
-      border-color 200ms ease,
-      background-color 200ms ease,
-      color 200ms ease,
-      opacity 200ms ease;
-  }
-
-  .lens-modal-panel :where(button[type="submit"]:not([class*="bg-destructive"]):not(.nx-btn):not(.nx-hc-btn)) {
-    background: var(--lens-surface-muted);
-    color: var(--lens-text-muted);
-    border-color: var(--lens-border-strong);
-    font-weight: 600;
-  }
-
-  .lens-modal-panel :where(button[type="submit"]:not([class*="bg-destructive"]):not(.nx-btn):not(.nx-hc-btn):hover:not(:disabled)) {
-    background: var(--lens-border-strong);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-modal-panel :where(button[type="submit"]:not([class*="bg-destructive"]):not(.nx-btn):not(.nx-hc-btn):disabled) {
-    background: var(--lens-row-selected);
-    color: var(--lens-text-muted);
-  }
-
   :where(
     [data-slot="dropdown-menu-content"],
     [data-slot="dropdown-menu-sub-content"],
@@ -472,7 +350,7 @@
     [data-slot="context-menu-sub-content"],
     [data-slot="popover-content"]
   ) {
-    border-color: var(--lens-border-subtle);
+    border-color: var(--lens-ring, var(--lens-border-subtle));
     border-radius: var(--lens-radius-lg);
     background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
     box-shadow:

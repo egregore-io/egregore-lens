@@ -141,7 +141,7 @@ describe("buildTitlebarContract", () => {
   it("derives optional profile and cwd breadcrumbs plus fixed window control order", () => {
     const contract = build({
       activeProfileName: "Haiku test",
-      cwd: "/home/operator/Projects/egregore-lens",
+      cwd: "/home/user/Projects/egregore-lens",
       leftOpen: false,
       rightOpen: false,
     });
@@ -150,7 +150,7 @@ describe("buildTitlebarContract", () => {
     expect(contract.breadcrumbs.profile).toEqual({ label: "Haiku test" });
     expect(contract.breadcrumbs.cwd).toEqual({
       label: "~/Projects/egregore-lens",
-      title: "/home/operator/Projects/egregore-lens",
+      title: "/home/user/Projects/egregore-lens",
     });
     expect(contract.windowControls).toEqual(["minimize", "maximize", "close"]);
   });

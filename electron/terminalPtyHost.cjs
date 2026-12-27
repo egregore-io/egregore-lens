@@ -592,8 +592,13 @@ function resolveProfile(profile, input, system) {
   throw new TerminalAccessError(`Unknown terminal profile: ${String(profile)}`);
 }
 
+/** Whether this computer can start the person's own shell. The window offers none where it cannot. */
+function localShellsSupported(system = {}) {
+  return (system.platform ?? process.platform) !== "win32" || Boolean(system.forcePosix);
+}
+
 function resolveUserShellPlan(input, system) {
-  if (process.platform === "win32" && !system.forcePosix) {
+  if (!localShellsSupported(system)) {
     throw new TerminalAccessError("Local shells are not supported on Windows yet.");
   }
   const user = system.userInfo();
@@ -779,6 +784,7 @@ function boundedGeometry(value) {
 
 module.exports = {
   createTerminalPtyHost,
+  localShellsSupported,
   TerminalAccessError,
   USER_SHELL_PROFILE,
   USER_SHELL_IMPORT_PROFILE,

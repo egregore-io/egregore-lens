@@ -131,6 +131,8 @@ def _project_tool_for_cache(tool: dict[str, Any]) -> dict[str, Any]:
     }
     if summary:
         projected["summary"] = summary
+    if tool.get("accepted") is True:
+        projected["accepted"] = True
     return projected
 
 

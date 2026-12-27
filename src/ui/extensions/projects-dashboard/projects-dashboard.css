@@ -2823,6 +2823,6 @@
     .lens-actionables-reason { max-inline-size: 6.5rem; }
     .lens-actionables-row { gap: var(--lens-space-1); }
   }
-  .lens-actionables-popup { inline-size: min(40rem, 100%); overflow: auto; }
-  .lens-actionables-popup-note { margin: 0; padding: var(--lens-space-4); color: var(--lens-text-muted); }
+  .lens-actionables-popup { --dialog-width: 40rem; }
+  .lens-actionables-popup-note { margin: 0; color: var(--lens-text-muted); }
 }

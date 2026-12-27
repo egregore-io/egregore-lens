@@ -5,9 +5,9 @@
 //   - nothing overflows the rail or a section (scrollWidth <= clientWidth);
 //   - interactive hit targets never overlap;
 //   - the footer Edit control is on screen, uncovered, and a click opens Edit;
-//   - Channels and Projects stack below the breakpoint and sit side by side above it;
+//   - sections stand one below the other at every width;
 //   - there is no "Open tabs" section;
-//   - dock glyphs scale with the UI text size (38px at default desktop size,
+//   - dock glyphs scale with the UI text size (44px at default desktop size,
 //     44px touch targets on the phone).
 //
 //
@@ -19,7 +19,7 @@
 // and after it is restored, always beside the open Workspace rail:
 //   - the Files toolbar and body stay inside the rail's box, and nothing of
 //     the rail paints over (or takes clicks from) the chat column;
-//   - Read and Edit are inside the rail and uncovered; the file body shows;
+//   - the file list button, Edit and More are inside the rail and uncovered; the file body shows;
 //   - the rail holds between 16rem and what leaves the centre 24rem;
 //   - the centre pane's title row is not covered or cut;
 //   - after a reload with the chat expanded and the rail open, the rail comes
@@ -44,10 +44,9 @@ export const RAIL_GATE_DESKTOP_WIDTHS = ["min", 244, 260, 264, 280, 300, 304, 31
 export const RAIL_GATE_PHONE_WIDTHS = [360, 390, 430];
 /** UI text sizes: the default 17px and the enlarged Appearance size. */
 export const RAIL_GATE_TEXT_SIZES = { default: 17, large: 22 };
-/** Channels and Projects stack at a rail of 301px or less and sit side by side
- * from about 304px, at the default size (Tide); both scale with the root font. */
-export const RAIL_GATE_STACK_RANGE = [301, 304];
-export const RAIL_GATE_DOCK_DESKTOP_PX = 38;
+/** Drag sweeps cross this rail width, at the default text size. */
+export const RAIL_GATE_SWEEP_MIDDLE = 304;
+export const RAIL_GATE_DOCK_DESKTOP_PX = 44;
 /** The docked rail's drag limits: 244px, and 492px at the default size (30.75rem). */
 export const RAIL_GATE_MIN_PX = 244;
 export const RAIL_GATE_MAX_REM = 30.75;
@@ -211,6 +210,8 @@ function replyFor(fixture, cmd, args = {}) {
       return { decisions: [] };
     case "projects.list_projects": return { projects };
     case "projects.needs_badge_count": return { total: 3, count: 3, decisions: 0, tickets: 3, revision: 1 };
+    // Comments come from the backend itself, without a bridge of their own.
+    case "comments.capabilities": return null;
     case "comments.task_summaries": return { summaries: {} };
     // The plugin gate expects its own reply inside the IPC result.
     case "plugins.interop_bootstrap":
@@ -262,7 +263,7 @@ export async function startRailFixtureServer(distDir, fixture = buildWorkspaceRa
         if (frame.type === "ping") { ws.send(JSON.stringify({ type: "pong", cacheKey: "1".repeat(64) })); return; }
         if (frame.type !== "invoke" && frame.type !== "desktop") return;
         commands.set(frame.command, (commands.get(frame.command) || 0) + 1);
-        const value = replyFor(fixture, frame.command, frame.args || {});
+        const value = fixture.reply?.(frame.command, frame.args || {}) ?? replyFor(fixture, frame.command, frame.args || {});
         setTimeout(() => {
           if (ws.readyState === ws.OPEN) {
             ws.send(JSON.stringify({ type: "result", id: frame.id, envelope: { __lensInvokeResult: true, value } }));
@@ -317,9 +318,7 @@ export function evaluateRailLayout(report, { phone = false, uiSize = 17 } = {}) 
   if (report.settings && (!report.settings.inViewport || !report.settings.hit))
     failures.push(`Settings is not reachable (${report.settings.hitBy})`);
   if (report.pair) {
-    const wantStacked = report.pair.expectStacked;
-    if (wantStacked !== null && report.pair.stacked !== wantStacked)
-      failures.push(`Channels/Projects ${report.pair.stacked ? "stacked" : "side by side"} at a ${report.railWidth}px rail; expected ${wantStacked ? "stacked" : "side by side"}`);
+    if (!report.pair.stacked) failures.push(`Channels and Projects are not stacked at a ${report.railWidth}px rail`);
   } else failures.push("Channels and Projects sections are not both rendered");
   if (report.dock) {
     const { bar, tabWidth, tabHeight, rootScale } = report.dock;
@@ -327,7 +326,7 @@ export function evaluateRailLayout(report, { phone = false, uiSize = 17 } = {}) 
       if (Math.min(tabWidth, tabHeight) < RAIL_GATE_TOUCH_PX - 0.5)
         failures.push(`phone dock tab ${tabWidth}x${tabHeight}px is under the ${RAIL_GATE_TOUCH_PX}px touch target`);
     } else {
-      // The dock follows the rail typography: 38px at the default size, scaled with the root font.
+      // The dock follows the rail typography: 44px at the default size, scaled with the root font.
       const target = RAIL_GATE_DOCK_DESKTOP_PX * rootScale;
       if (Math.abs(bar - target) > 1.5)
         failures.push(`desktop dock is ${bar}px tall; expected ${target.toFixed(1)}px at UI size ${uiSize}`);
@@ -378,7 +377,7 @@ export function evaluateRightRailLayout(report, { state }) {
 }
 
 /** Runs in the page: measures the rail. Kept self-contained for page.evaluate. */
-function measureRail({ stackRange }) {
+function measureRail() {
   const rail = document.querySelector('[data-testid="merged-rail"]');
   if (!rail) return { rail: false };
   const railRect = rail.getBoundingClientRect();
@@ -496,15 +495,7 @@ function measureRail({ stackRange }) {
   if (ch && pr) {
     const a = ch.getBoundingClientRect();
     const b = pr.getBoundingClientRect();
-    const sideBySide = Math.abs(a.top - b.top) < 2 && b.left >= a.right - 1;
-    const stacked = b.top >= a.bottom - 1;
-    pair = {
-      stacked: stacked && !sideBySide,
-      sideBySide,
-      expectStacked: !stackRange ? null
-        : railRect.width <= stackRange[0] * rootScale ? true
-        : railRect.width >= stackRange[1] * rootScale ? false : null,
-    };
+    pair = { stacked: b.top >= a.bottom - 1 };
   }
   const bar = rail.querySelector(".lens-dock-bar");
   const tile = bar?.querySelector(".lens-dock-tab");
@@ -611,11 +602,11 @@ function measureRightRail({ minRem, centreMinRem }) {
     }
     return { inside, hit, hitBy, height: Math.round(r.height) };
   };
-  const head = document.querySelector(".lens-tiled-side .files-rail-head") ?? document.querySelector(".files-rail-head");
+  const head = document.querySelector(".lens-tiled-side .files-bar") ?? document.querySelector(".files-bar");
   const filesHeadPainted = !!head && painted(head) && area(clipped(head)) > 4;
   const actions = side
-    ? ["Read mode", "Edit file"].map((label) => {
-        const el = sideEl.querySelector(`.files-rail-head button[aria-label="${label}"], .file-mode-switch button[aria-label="${label}"]`);
+    ? ["All files", "Edit file", "More"].map((label) => {
+        const el = sideEl.querySelector(`.files-bar button[aria-label="${label}"]`);
         return el && painted(el) ? { name: label, found: true, ...reach(el, sideEl) } : { name: label, found: false };
       })
     : [];
@@ -711,7 +702,7 @@ const results = [];
 const failures = [];
 
 async function record(page, label, opts, shots) {
-  const report = await page.evaluate(measureRail, { stackRange: opts.stackRange ?? null });
+  const report = await page.evaluate(measureRail);
   report.minWidth = !!opts.minWidth;
   report.maxWidth = !!opts.maxWidth;
   report.edit && (report.edit.opens = await checkEditOpens(page, opts.scope));
@@ -791,13 +782,14 @@ async function rightRailPage(browser, server, viewport, size, pageErrors, label)
   try {
     for (const path of RAIL_GATE_FILES) {
       const file = path.slice(path.lastIndexOf("/") + 1);
-      let item = side.getByText(file, { exact: true }).first();
-      if (!(await item.isVisible().catch(() => false))) {
-        await side.getByRole("button", { name: "All files", exact: true }).first().click({ timeout: 5000 });
-        item = side.getByText(file, { exact: true }).first();
-      }
+      // With nothing open the list is the page and has no button.
+      const list = side.getByRole("button", { name: "All files", exact: true, expanded: false });
+      if (await list.count()) await list.click({ timeout: 5000 });
+      const folder = side.locator('.pane-list [data-folder-path="/fixture/work"][aria-expanded="false"]');
+      if (await folder.count()) await folder.click({ timeout: 5000 });
+      const item = side.locator(".pane-list").getByText(file, { exact: true }).last();
       await item.click({ timeout: 5000 });
-      await side.locator(".file-preview-tab-list").getByText(file, { exact: true }).first().waitFor({ timeout: 5000 });
+      await side.locator(".files-bar-name").getByText(file, { exact: true }).first().waitFor({ timeout: 5000 });
     }
   } catch (error) {
     // The checks that follow report what the rail shows; note why files did not open.
@@ -951,8 +943,25 @@ async function runRightRailChecks(browser, server, shots, pageErrors) {
     await dragRightHandleTo(page, viewport.width - 6);
     await recordRight(page, `${tag}-dragged-tiny`, "expanded", shots);
     const rail = await page.locator(".lens-tiled-root > .lens-tiled-rail").boundingBox();
-    await dragRightHandleTo(page, (rail ? rail.x + rail.width : 0) + 40);
+    const centreLeft = rail ? rail.x + rail.width : 0;
+    // As wide as the dock goes: past its limit, short of where Files goes large.
+    await dragRightHandleTo(page, Math.round(centreLeft + (viewport.width - centreLeft) * 0.26));
     await recordRight(page, `${tag}-dragged-wide`, "expanded", shots);
+    // Files is made for two sizes: pulled across the centre it takes all of it,
+    // and Restore puts it back beside the chat.
+    await dragRightHandleTo(page, centreLeft + 40);
+    const pulled = page.locator('[data-in-place="large"]');
+    const largeFails = [];
+    if (!(await pulled.waitFor({ timeout: 5000 }).then(() => true, () => false))) largeFails.push("Files pulled across the centre did not go large");
+    else {
+      const large = await pulled.boundingBox();
+      if (large.x < centreLeft - 1 || large.x + large.width > viewport.width + 1) largeFails.push("the large Files pane leaves the centre");
+      await page.locator('[data-frame-size] button[aria-label="Restore"]').first().click({ timeout: 5000 });
+      await page.locator("[data-in-place]").waitFor({ state: "detached", timeout: 5000 });
+    }
+    if (largeFails.length) failures.push({ label: `${tag}-pulled-large`, railWidth: 0, fails: largeFails });
+    console.log(`${largeFails.length ? "FAIL" : "pass"} ${tag}-pulled-large${largeFails.map((f) => `\n  - ${f}`).join("")}`);
+    await recordRight(page, `${tag}-back-beside`, "expanded", shots);
     await dragRightHandleTo(page, Math.round(viewport.width * 0.7));
     await recordRight(page, `${tag}-both-rails`, "expanded", shots);
     // The chat expanded over the rail (Operator's state), then restored.
@@ -1010,6 +1019,8 @@ export async function runRailGate() {
       const page = await ctx.newPage();
       page.on("pageerror", (e) => pageErrors.push(e.message));
       await page.goto(`${server.origin}/lens/`, { waitUntil: "domcontentloaded" });
+      // A first launch shows the folded rail.
+      await page.getByRole("button", { name: "Expand rail" }).click({ timeout: 30000 });
       await page.waitForSelector('[data-testid="merged-rail"]', { timeout: 30000 });
       await waitForSections(page);
       for (const [sizeName, uiSize] of Object.entries(RAIL_GATE_TEXT_SIZES)) {
@@ -1018,13 +1029,13 @@ export async function runRailGate() {
           const want = w === "min" ? 0 : w === "max" ? 4000 : w;
           await dragRailTo(page, want);
           await record(page, `desktop-${w}-${sizeName}`, {
-            phone: false, uiSize, scope: '[data-testid="merged-rail"]', stackRange: RAIL_GATE_STACK_RANGE,
+            phone: false, uiSize, scope: '[data-testid="merged-rail"]',
             minWidth: w === "min", maxWidth: w === "max",
           }, shots);
         }
         // Continuous drag across the breakpoint, both ways: every step must hold.
         const scale = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize) / 16);
-        const mid = Math.round(RAIL_GATE_STACK_RANGE[1] * scale);
+        const mid = Math.round(RAIL_GATE_SWEEP_MIDDLE * scale);
         await dragRailTo(page, mid + 40, { exact: false });
         // One held pointer: measure at every 2px of travel, out and back.
         const handle = await page.locator(".lens-tiled-rail ~ .lens-tile-split-handle").first().boundingBox();
@@ -1040,13 +1051,13 @@ export async function runRailGate() {
         for (const dx of offsets) {
           await page.mouse.move(x0 + dx, y);
           await frames(page, 2);
-          const report = await page.evaluate(measureRail, { stackRange: RAIL_GATE_STACK_RANGE });
+          const report = await page.evaluate(measureRail);
           const f = evaluateRailLayout({ ...report, edit: report.edit && { ...report.edit, opens: true } }, { phone: false, uiSize });
           sweep.push(report.railWidth);
           if (f.length) failures.push({ label: `desktop-sweep-${report.railWidth}-${sizeName}`, railWidth: report.railWidth, fails: f });
         }
         await page.mouse.up();
-        assert(Math.min(...sweep) < mid - 30 && Math.max(...sweep) > mid + 30, `sweep did not cross the breakpoint: ${sweep}`);
+        assert(Math.min(...sweep) < mid - 30 && Math.max(...sweep) > mid + 30, `sweep was too short: ${sweep}`);
         console.log(`sweep ${sizeName}: ${sweep.join(",")}`);
       }
       await ctx.close();
@@ -1070,7 +1081,7 @@ export async function runRailGate() {
         (node) => Promise.all(node.getAnimations().map((a) => a.finished)));
       await waitForSections(page);
       await record(page, `phone-${width}`, {
-        phone: true, uiSize: 17, scope: ".lens-tiled-rail[data-narrow-overlay]", stackRange: RAIL_GATE_STACK_RANGE,
+        phone: true, uiSize: 17, scope: ".lens-tiled-rail[data-narrow-overlay]",
       }, shots);
       await ctx.close();
     }

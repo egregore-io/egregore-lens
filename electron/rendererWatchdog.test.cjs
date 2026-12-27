@@ -19,6 +19,20 @@ function createFakeWindow() {
   return win;
 }
 
+test("a window that is destroyed outright is let go without asking it for anything", () => {
+  const win = new EventEmitter();
+  const contents = new EventEmitter();
+  let gone = false;
+  Object.defineProperty(win, "webContents", { get() { if (gone) throw new TypeError("Object has been destroyed"); return contents; } });
+  installRendererWatchdog(win, { writeLog: () => {} });
+  let reached = false;
+  win.on("closed", () => { reached = true; });
+  gone = true;
+  win.emit("closed");
+  assert.equal(reached, true);
+  assert.deepEqual([contents.listenerCount("destroyed"), win.listenerCount("unresponsive")], [0, 0]);
+});
+
 test("rendererWatchdog logs and reports unresponsive/responsive transitions without polling", () => {
   const win = createFakeWindow();
   const logs = [];
@@ -144,12 +158,17 @@ test("main.cjs logs unexpected SIGBUS bridge exit, notifies windows, and records
         },
       };
     }
+    if (id === "./mainWindowPlacement.cjs") return { mainWindowPlacement: () => ({ options: {}, attach() {} }) };
     if (id === "./artifactServer.cjs") return { createArtifactServerRegistry: () => ({}) };
     if (id === "./browserGuestHost.cjs") return { createBrowserGuestHost: () => ({}) };
     if (id === "./browserGuestSecurity.cjs") return { installBrowserGuestSecurity() {} };
     if (id === "./mockupHost.cjs") return { installMockupHost: () => ({ isPartition: () => false, guardGuest() {} }) };
+    if (id === "./sharedDiscussions.cjs") return require("./__tests__/quietDiscussions.cjs");
+    if (id === "./sharedProjects.cjs") return require("./__tests__/quietProjects.cjs");
+    if (id === "./coreSettings.cjs") return require("./__tests__/quietSettings.cjs");
     if (id === "./terminalPtyHost.cjs") return { createTerminalPtyHost: () => ({}) };
     if (id === "./exportSlidesPdf.cjs") return { exportSlidesPdf: async () => ({}) };
+    if (id === "./dataHome.cjs") return { ...require("./dataHome.cjs"), prepareDataHome() {} };
     if (id === "./nexusSupervisor.cjs") {
       return {
         createNexusSupervisor: () => ({

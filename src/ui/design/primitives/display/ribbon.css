@@ -1,0 +1,9 @@
+@layer lens-primitives {
+  .lens-ribbon {
+    display: block;
+    pointer-events: none;
+    & > canvas { display: block; width: 100%; height: 100%; }
+    & i { color: var(--activity-ink); }
+    & i[data-activity-tone="neutral"] { color: var(--lens-ribbon-ink-rest, var(--lens-text-primary)); }
+  }
+}

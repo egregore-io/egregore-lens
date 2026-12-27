@@ -1,4 +1,6 @@
+import { keepLookedAt, withoutLookedAt } from "@/lib/lookedAt";
 import { BannerControl } from "../../notifications/PhoneBanner";
+import { fileNameOf } from "@/files/paths";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   useCallback,
@@ -39,6 +41,8 @@ import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatDuration } from "@/ui/design/utils/duration";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { Button, IconButton, Identicon, Input, Spinner } from "@/ui/design/primitives";
+import { createPortal } from "react-dom";
+import { ConfirmDialog } from "@/ui/design/patterns/frames";
 import type { AgentHealthAlert } from "@/ports/attention";
 import { useAgentHealthAlerts } from "@/stores/attention";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
@@ -82,6 +86,7 @@ import {
 import { parseReplyMessage } from "../quotes/chatReplies";
 import { useChatQuoteTraySlot } from "../quotes/chatAuxQuoteContext";
 import {
+  composerStopLaneKey,
   ComposerStopProvider,
   useComposerStopCoordinator,
 } from "./composerStopContext";
@@ -89,6 +94,7 @@ import { ProjectScopeBar, ProjectScopeChip } from "./ProjectScopeBar";
 import { ComposerHostProvider, useComposerHostValue } from "./composerHost";
 import { ChannelScopeFooter, WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
 import { selectOperatorQueue, withoutBusQueueMessages } from "./operatorQueue";
+import { ComposerFrame, runningCommands, useComposerFrame, useFramedComposer, type ComposerActivity } from "./composerFrame";
 import "./composer.css";
 
 /** the write-in box on every question card, in place of the harness description. */
@@ -389,7 +395,7 @@ function ControlRequestActionSection({
   );
 }
 
-function AuxQuoteBand({ chatId }: { chatId: string }) {
+export function AuxQuoteBand({ chatId }: { chatId: string }) {
   const quoteSlot = useChatQuoteTraySlot();
   const claimantId = useId();
   const canClaim = quoteSlot !== null && quoteSlot.chatId === chatId;
@@ -461,6 +467,7 @@ function ContractAuxiliaryChatBar({
   pressGuard,
 }: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
   const contract = useChatContract();
+  const framed = useFramedComposer();
   const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
   const composerHost = useComposerHostValue(hostElement);
   const runtimeQueue =
@@ -524,9 +531,9 @@ function ContractAuxiliaryChatBar({
   const controlPager = useControlRequestPager(controlItems, settledNotice);
   const inFlight = contract.core.lifecycle.inFlight;
   const backgroundWorkActive = Boolean(contract.core.lifecycle.backgroundWorkActive);
-  const elapsed = useElapsed(Boolean(showWorkingState && inFlight));
   const stopCoordinator = useComposerStopCoordinator(contract);
   const stopPhase = stopCoordinator.stopPhase;
+  const elapsed = useElapsed(Boolean(showWorkingState && inFlight && stopPhase !== "stopped"));
   const showWorkingRow =
     showWorkingState &&
     (inFlight || stopPhase !== "idle" || backgroundWorkActive);
@@ -554,28 +561,57 @@ function ContractAuxiliaryChatBar({
           ? "lens-aux-working-dot lens-aux-working-dot--failed"
           : "lens-aux-working-dot";
 
+  const { rows } = contract.core.transcript;
+  const activity = useMemo<ComposerActivity>(() => ({
+    chatId: contract.core.identity.chatId,
+    visit: composerStopLaneKey(contract),
+    inFlight: showWorkingState && inFlight,
+    backgroundWork: showWorkingState && backgroundWorkActive,
+    stopPhase: showWorkingState ? stopPhase : "idle",
+    commands: framed ? runningCommands(rows, inFlight) : [],
+    queue: runtimeQueue,
+    // An agent's program does not report its files reliably.
+    changedFiles: [],
+    contextFiles: [],
+  }), [backgroundWorkActive, contract, framed, inFlight, rows, runtimeQueue, showWorkingState, stopPhase]);
+  const above = (
+    <>
+        <ControlRequestActionSection
+          pager={controlPager}
+          pressGuard={pressGuard}
+          onToggleTranscript={onToggleTranscript}
+          transcriptOpen={transcriptOpen}
+        />
+        {actionBand ? (
+          <div className="lens-composer-auxbar-action-band">{actionBand}</div>
+        ) : null}
+        {!controlPager.activeRequest && controlPager.settledNotice ? (
+          <SettledControlRequestRow
+            key={controlPager.settledNotice.key}
+            notice={controlPager.settledNotice}
+          />
+        ) : null}
+        {noticeBand ? (
+          <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
+        ) : null}
+    </>
+  );
+
+  if (framed) return (
+    <ComposerStopProvider coordinator={stopCoordinator}>
+      <ComposerHostProvider value={composerHost}>
+        <div ref={setHostElement} className={cn("lens-composer-auxbar", className)} data-framed="true">
+          <ComposerFrame activity={activity} above={above}>{children}</ComposerFrame>
+        </div>
+      </ComposerHostProvider>
+    </ComposerStopProvider>
+  );
+
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
       <ComposerHostProvider value={composerHost}>
         <div ref={setHostElement} className={cn("lens-composer-auxbar", className)}>
-          <ControlRequestActionSection
-            pager={controlPager}
-            pressGuard={pressGuard}
-            onToggleTranscript={onToggleTranscript}
-            transcriptOpen={transcriptOpen}
-          />
-          {actionBand ? (
-            <div className="lens-composer-auxbar-action-band">{actionBand}</div>
-          ) : null}
-          {!controlPager.activeRequest && controlPager.settledNotice ? (
-            <SettledControlRequestRow
-              key={controlPager.settledNotice.key}
-              notice={controlPager.settledNotice}
-            />
-          ) : null}
-          {noticeBand ? (
-            <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
-          ) : null}
+          {above}
           <AuxQuoteBand chatId={contract.core.identity.chatId} />
           {runtimeQueue ? (
             <DurableQueueRows
@@ -644,6 +680,7 @@ function SessionAuxiliaryChatBar({
   pressGuard,
 }: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
   const contract = useChatContract();
+  const framed = useFramedComposer();
   const [hostElement, setHostElement] = useState<HTMLDivElement | null>(null);
   const composerHost = useComposerHostValue(hostElement);
   const chat = useChatPort();
@@ -769,31 +806,57 @@ function SessionAuxiliaryChatBar({
     : null;
   const canShowDetails =
     runningTerminals.length > 0 || modifiedFiles.length > 0 || files.length > 0;
+  const activity = useMemo<ComposerActivity>(() => ({
+    chatId: contract.core.identity.chatId,
+    visit: composerStopLaneKey(contract),
+    inFlight: showWorkingState && inFlight,
+    backgroundWork: showWorkingState && backgroundWorkActive,
+    stopPhase: showWorkingState ? stopPhase : "idle",
+    commands: runningTerminals.map(terminalLabel),
+    queue: sessionQueue,
+    changedFiles: modifiedFiles,
+    contextFiles: files,
+  }), [backgroundWorkActive, contract, files, inFlight, modifiedFiles, runningTerminals, sessionQueue, showWorkingState, stopPhase]);
+  const above = (
+    <>
+        {showTop ? (
+          <ControlRequestActionSection
+            pager={controlPager}
+            pressGuard={pressGuard}
+            onToggleTranscript={onToggleTranscript}
+            transcriptOpen={transcriptOpen}
+          />
+        ) : null}
+        {actionBand ? (
+          <div className="lens-composer-auxbar-action-band">{actionBand}</div>
+        ) : null}
+        {showTop && !controlPager.activeRequest && controlPager.settledNotice ? (
+          <SettledControlRequestRow
+            key={controlPager.settledNotice.key}
+            notice={controlPager.settledNotice}
+          />
+        ) : null}
+        {noticeBand ? (
+          <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
+        ) : null}
+    </>
+  );
+
+  if (framed) return (
+    <ComposerStopProvider coordinator={stopCoordinator}>
+      <ComposerHostProvider value={composerHost}>
+        <div ref={setHostElement} className={cn("lens-composer-auxbar", className)} data-framed="true">
+          <ComposerFrame activity={activity} above={above}>{children}</ComposerFrame>
+        </div>
+      </ComposerHostProvider>
+    </ComposerStopProvider>
+  );
 
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
       <ComposerHostProvider value={composerHost}>
         <div ref={setHostElement} className={cn("lens-composer-auxbar", className)}>
-          {showTop ? (
-            <ControlRequestActionSection
-              pager={controlPager}
-              pressGuard={pressGuard}
-              onToggleTranscript={onToggleTranscript}
-              transcriptOpen={transcriptOpen}
-            />
-          ) : null}
-          {actionBand ? (
-            <div className="lens-composer-auxbar-action-band">{actionBand}</div>
-          ) : null}
-          {showTop && !controlPager.activeRequest && controlPager.settledNotice ? (
-            <SettledControlRequestRow
-              key={controlPager.settledNotice.key}
-              notice={controlPager.settledNotice}
-            />
-          ) : null}
-          {noticeBand ? (
-            <div className="lens-composer-auxbar-notice-band">{noticeBand}</div>
-          ) : null}
+          {above}
           <AuxQuoteBand chatId={contract.core.identity.chatId} />
           {showTop && (
             <>
@@ -910,7 +973,7 @@ type RuntimeQueueCapability = Extract<
   { available: true }
 >;
 
-function DurableQueueRows({
+export function DurableQueueRows({
   queue: sourceQueue,
 }: {
   queue: RuntimeQueueCapability;
@@ -1032,6 +1095,7 @@ function DurableQueueRows({
   return (
     <div
       className="lens-composer-auxbar-queue u-stack"
+      data-plain={!nativeQueueSummary && !attentionCount && !inProgressCount && !overflowCount && !(hasNativeQueued && sendQueuedNow) ? "true" : undefined}
       data-testid="durable-command-queue"
     >
       <div className="lens-composer-auxbar-queue-head u-row">
@@ -1203,7 +1267,7 @@ function DurableQueueRow({
 }) {
   const [editing, setEditing] = useState(false);
   const phone = usePhoneLayout();
-  const [draft, setDraft] = useState(message.content);
+  const [draft, setDraft] = useState(() => withoutLookedAt(message.content));
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState(false);
   const pendingActionRef = useRef(false);
@@ -1230,7 +1294,7 @@ function DurableQueueRow({
     isQueuedWaiting && message.timestamp > 0 ? message.timestamp : null,
   );
   const parsedReply = parseReplyMessage(message.content);
-  const displayContent = parsedReply.reply ? parsedReply.body : message.content;
+  const displayContent = withoutLookedAt(parsedReply.reply ? parsedReply.body : message.content);
   // bus rows never reach here (selectOperatorQueue drops them).
   const originBadge = message.queueOrigin === "terminal" ? "TUI" : null;
   const uncertain =
@@ -1239,7 +1303,7 @@ function DurableQueueRow({
     message.deliveryEvidence === "terminal_uncertain";
   const displayLabel =
     message.deliveryEvidence === "reconciling"
-      ? "Reconnecting"
+      ? document.documentElement.hasAttribute("data-lens-mobile") ? "Checking whether it arrived" : "Reconnecting"
       : uncertain
         ? isClientQueue
           ? "Delivery unknown"
@@ -1279,13 +1343,19 @@ function DurableQueueRow({
       editButtonRef.current?.focus();
     }
   }, [effectiveEditing, pendingAction]);
+  const framed = useComposerFrame() !== null;
+  const [askingCancel, setAskingCancel] = useState(false);
   const redirectLabel =
-    redirectMode === "interrupt_and_send"
+    framed
+      ? "Send now"
+      : redirectMode === "interrupt_and_send"
       ? "Interrupt & send"
       : isClientQueue
         ? "Steer"
         : "Steer now";
-  const redirectTitle = isClientQueue
+  const redirectTitle = framed
+    ? redirectMode === "interrupt_and_send" ? "Interrupts the turn and sends this now" : "Tells the agent this now, while it works"
+    : isClientQueue
     ? "Steer this queued message into the running turn"
     : `${redirectLabel} using the runtime's atomic adapter`;
   const cancelLabel = isClientQueue
@@ -1337,7 +1407,7 @@ function DurableQueueRow({
     const content = draft.trim();
     if (!canEdit || pendingActionRef.current || !content || !onEdit) return;
     invoke(async () => {
-      await onEdit(content);
+      await onEdit(keepLookedAt(message.content, content));
       restoreEditFocusRef.current = true;
       setEditing(false);
     }, "edit");
@@ -1345,7 +1415,7 @@ function DurableQueueRow({
 
   const discardEdit = () => {
     if (pendingActionRef.current) return;
-    setDraft(message.content);
+    setDraft(withoutLookedAt(message.content));
     restoreEditFocusRef.current = true;
     setEditing(false);
   };
@@ -1482,7 +1552,7 @@ function DurableQueueRow({
               disabled={pendingAction !== null}
               onClick={() => {
                 if (!canEdit || pendingActionRef.current) return;
-                setDraft(message.content);
+                setDraft(withoutLookedAt(message.content));
                 setEditing(true);
               }}
               size="icon-xs"
@@ -1504,11 +1574,11 @@ function DurableQueueRow({
               {redirectLabel}
             </Button>
           ) : null}
-          {onCancel && phone ? (
+          {onCancel && phone ? (<>
             <Button
               type="button"
               onClick={() => {
-                if (window.confirm(`${cancelLabel}? This can’t be undone.`)) invoke(onCancel, "cancel");
+                setAskingCancel(true);
               }}
               disabled={pendingAction !== null}
               aria-label={cancelLabel}
@@ -1517,6 +1587,10 @@ function DurableQueueRow({
             >
               {isClientQueue ? "Remove" : "Cancel"}
             </Button>
+            {createPortal(<ConfirmDialog open={askingCancel} destructive title={`${cancelLabel}?`} description="This can’t be undone."
+              confirmLabel={cancelLabel} onCancel={() => setAskingCancel(false)}
+              onConfirm={() => { setAskingCancel(false); void invoke(onCancel, "cancel"); }} />, document.body)}
+          </>
           ) : onCancel ? (
             <IconButton
               type="button"
@@ -1747,6 +1821,7 @@ export function WaitingControlRequest({
   submitLabel,
   answerSingleChoice,
   layout,
+  signInHost,
 }: {
   request: ControlRequestContract;
   pressGuard: ControlPressGuard;
@@ -1758,6 +1833,8 @@ export function WaitingControlRequest({
   /** "composer": draw the row exactly as the chat composer bar does (header, collapsed
    * one-line preview, its own labels and icons), for the Needs you badge. */
   layout?: "composer";
+  /** False: where a sign-in leads is opened, never written out. */
+  signInHost?: boolean;
 }) {
   return (
     <ControlRequestRow
@@ -1767,7 +1844,7 @@ export function WaitingControlRequest({
       respond={request.respond}
       pressGuard={pressGuard}
       transcriptOpen={false}
-      waitingView={{ quickActions, approvalActions, alwaysAction, submitLabel, answerSingleChoice, layout }}
+      waitingView={{ quickActions, approvalActions, alwaysAction, submitLabel, answerSingleChoice, layout, signInHost }}
     />
   );
 }
@@ -1846,6 +1923,7 @@ function ControlRequestRow({
     submitLabel?: string;
     answerSingleChoice?: boolean;
     layout?: "composer";
+    signInHost?: boolean;
   };
 }) {
   // The composer layout keeps the waiting row's safety (no global shortcuts) but its
@@ -2581,7 +2659,7 @@ function ControlRequestRow({
 
       {kind === "sign-in" ? (
         <div className="lens-composer-auxbar-sign-in">
-          {signInUrl && (
+          {signInUrl && waitingView?.signInHost !== false && (
             <span className="lens-composer-auxbar-sign-in-host">
               <ExternalLink aria-hidden="true" />
               {signInUrl.host}
@@ -3082,7 +3160,7 @@ function FilePillList({ files }: { files: FileBlock[] }) {
     <div className="lens-composer-file-pills">
       {files.map((file, index) => {
         const path = file.path ?? "";
-        const name = path.split("/").pop() || path || "untitled";
+        const name = fileNameOf(path) || path || "untitled";
         // A pathless block falls back to the name ("untitled"); two of them would
         // collide on the key, so disambiguate with the index. Real paths stay
         // stable keys.
@@ -3127,7 +3205,7 @@ function formatTokens(n: number): string {
   return `${(n / 1000).toFixed(0)}k`;
 }
 
-function useElapsed(running: boolean): number {
+export function useElapsed(running: boolean): number {
   const [start, setStart] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -3143,5 +3221,5 @@ function useElapsed(running: boolean): number {
   }, [running]);
 
   if (start == null) return 0;
-  return Math.floor((now - start) / 1000);
+  return Math.max(0, Math.floor((now - start) / 1000));
 }

@@ -3,21 +3,23 @@ import { useLensRuntimeOptional } from "../../runtime";
 import { Button } from "../design/primitives";
 import { FileChip } from "./host";
 
-const kinds = {
+export const reportKinds = {
   report: "Report", technical: "Technical report", post_mortem: "Post-mortem",
   review_failure: "Review-failure report", stale_test: "Stale-test report", "24_hour": "24-hour report",
 };
 
 type Target = { projectId: string } | { itemId: string };
 
-export function ReportAction({ target, refresh }: { target: Target; refresh?(): void }) {
+export type ReportKind = keyof typeof reportKinds;
+
+/** Writes one report at a time. Null where Lens cannot write any. */
+export function useBoardReport(target: Target, refresh?: () => void) {
   const generate = useLensRuntimeOptional()?.actionItems?.generateBoardReport;
-  const [kind, select] = useState<keyof typeof kinds>("report");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ path: string; warnings: string[] }>();
   const [failed, setFailed] = useState(false);
   if (!generate) return null;
-  async function run() {
+  async function run(kind: ReportKind) {
     if (!generate || busy) return;
     setBusy(true);
     setFailed(false);
@@ -32,17 +34,29 @@ export function ReportAction({ target, refresh }: { target: Target; refresh?(): 
       setBusy(false);
     }
   }
+  return { run, busy, result, failed };
+}
+
+export function ReportSaved({ path, warnings }: { path: string; warnings: string[] }) {
+  return <div role="status">
+    {warnings.map((warning, index) => <p key={index}>{warning}</p>)}
+    <FileChip path={path} written={path} label={path.split("/").pop() || path} documentKind="report" />
+  </div>;
+}
+
+export function ReportAction({ target, refresh }: { target: Target; refresh?(): void }) {
+  const [kind, select] = useState<ReportKind>("report");
+  const report = useBoardReport(target, refresh);
+  if (!report) return null;
+  const { run, busy, result, failed } = report;
   return <details>
     <summary>Report</summary>
     <select aria-label="Report type" value={kind} disabled={busy}
-      onChange={event => select(event.target.value as keyof typeof kinds)}>
-      {Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      onChange={event => select(event.target.value as ReportKind)}>
+      {Object.entries(reportKinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
     </select>
-    <Button disabled={busy} size="sm" onClick={run}>{busy ? "Generating…" : "Generate"}</Button>
+    <Button disabled={busy} size="sm" onClick={() => run(kind)}>{busy ? "Generating…" : "Generate"}</Button>
     {failed && <p role="alert">Could not generate report.</p>}
-    {result && <div role="status">
-      {result.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
-      <FileChip path={result.path} written={result.path} label={result.path.split("/").pop() || result.path} documentKind="report" />
-    </div>}
+    {result && <ReportSaved {...result} />}
   </details>;
 }

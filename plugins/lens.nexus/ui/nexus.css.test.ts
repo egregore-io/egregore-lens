@@ -37,6 +37,25 @@ describe("Agents and channels widget", () => {
   });
 });
 
+describe("agent chat widths", () => {
+  it("ends the person's messages at the message box, and leaves answers their wide text", () => {
+    const box = cssRule("html:not([data-lens-phone]) .nx-session-chat .lens-composer-auxbar");
+    const mine = cssRule("html:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user");
+    // One width for both: the box's, never past the Chat width chosen in Appearance.
+    expect(box).toMatch(/max-inline-size: min\(var\(--lens-chat-max-width\), 42rem,/);
+    expect(mine).toMatch(/padding-inline-end: max\(0px, \(100% - min\(var\(--lens-chat-max-width\), 42rem\)\) \/ 2\)/);
+    expect(cssRule("html:not([data-lens-phone]) .nx-session-chat .lens-copilot__column")).toMatch(/max\(42rem, 26rem \+ 26cqi\)/);
+  });
+  it("ends them where the text ends in Obsidian Deco", () => {
+    expect(cssRule('html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .lens-chat-turn-user')).toMatch(/padding-inline-end: 0;/);
+  });
+  it("keeps the box at that width in every design, framed or not", () => {
+    expect(css).not.toMatch(/obsidian-deco[^{]*\.lens-composer-auxbar[^}]*max-inline-size/);
+    const frame = readFileSync(new URL("../../../src/ui/features/chat/composer/composerFrame.css", import.meta.url), "utf8");
+    expect(frame).toMatch(/^  \.lens-composer-auxbar\[data-framed="true"\] \{[^}]*max-width: 42rem;/m);
+  });
+});
+
 describe("signal tile disclosure caret", () => {
   it("is an atomic inline box so its collapsed rotation draws inside the toggle button", () => {
     expect(cssRule(".nx-signal-caret")).toMatch(/display:\s*inline-block/);

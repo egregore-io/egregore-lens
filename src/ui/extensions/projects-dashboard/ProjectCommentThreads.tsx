@@ -4,6 +4,7 @@ import "./control-center-tabs.css";
 import "./projectWorkspace.css";
 import "./threadCollections.css";
 import "./threadDeco.css";
+import { isAbsolutePath } from "@/files/paths";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { sources, threadCollections, ThreadCollections, type Source } from "./ThreadCollections";
 import { SurfaceThreadPanel } from "./SurfaceThreadPanel";
@@ -21,7 +22,7 @@ import {
   useProjectCommentDelivery, useRuntimeCommentsPort, useOperatorIdentity,
   type CommentSubjectInput,
   type PersistedActionItem,
-  PeekFor, openFileInApp,
+  PeekFor, openFileInApp, opensWrittenTarget, openWrittenTarget,
 } from "@/ui/extensions/host";
 import { fullTime, isoTime } from "./projectDecisions";
 
@@ -361,7 +362,7 @@ function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, b
   // Only a classified project page may take the Nerve Center route.
   // A captured range carries no authority to open the referenced path.
   const path = "path" in entry.row && entry.kind !== "file_range" ? entry.row.path : "";
-  const page = entry.kind === "page" && path.match(/\/(plans|docs|reports)\/([^/]+)\.md$/);
+  const page = entry.kind === "page" && path.match(/[\\/](plans|docs|reports)[\\/]([^\\/]+)\.md$/);
   const openLinked = () => {
     if (page && onOpenPage) onOpenPage({ kind: page[1], slug: page[2], title: entry.title });
     else openFileInApp(path);
@@ -372,9 +373,12 @@ function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, b
   const LinkedIcon = sources[entry.kind].Icon;
   const deco = useDecoConversation();
   const [details, setDetails] = useState(false);
+  // A link that nothing here opens gets no button.
+  const link = "link" in entry.row ? entry.row.link : undefined;
+  const openElement = link && opensWrittenTarget(link) ? () => void openWrittenTarget(link) : undefined;
   const viewSource = entry.kind === "task" ? () => onOpen(entry.row.task.id, entry.row.threadId)
     : entry.kind === "decision" && entry.ref && onOpenDecision ? () => onOpenDecision(entry.ref)
-    : path.startsWith("/") ? openLinked : undefined;
+    : isAbsolutePath(path) ? openLinked : openElement;
   const threadId = entry.kind === "decision" ? null : entry.row.threadId;
   const [authors, setContributors] = useState<Comment["author"][]>([]);
   useEffect(() => {
@@ -398,14 +402,14 @@ function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, b
           <button type="button" aria-label={`Open linked ticket ${label}`} onClick={() => onOpen(entry.row.task.id, entry.row.threadId)}>
             <LinkedIcon aria-hidden="true" /><span>{entry.ref || "Ticket"}<small>{entry.title}</small></span><ChevronRight />
           </button>
-        ) : path.startsWith("/") ? (
-          <button type="button" onClick={openLinked}><LinkedIcon aria-hidden="true" /><span>{entry.title}</span><ChevronRight /></button>
+        ) : isAbsolutePath(path) || openElement ? (
+          <button type="button" onClick={openElement ?? openLinked}><LinkedIcon aria-hidden="true" /><span>{entry.title}</span><ChevronRight /></button>
         ) : <span>{label}</span>}
         {onLaunch && entry.state === "open" && (
           <button type="button" onClick={() => {
             const source = entry.kind === "task" ? `Ticket ${entry.row.task.id} · Thread ${entry.row.threadId}`
               : entry.kind === "decision" ? `Decision ${entry.row.decisionId}`
-              : `${sources[entry.kind].name} · ${entry.row.alias} · ${entry.row.location}`;
+              : [sources[entry.kind].name, entry.row.alias, entry.row.location || entry.row.link].filter(Boolean).join(" · ");
             onLaunch([`Review ${label}`, source, latest?.preview && `Latest comment: ${latest.preview.slice(0, 500)}`].filter(Boolean).join("\n"));
           }}>
             <Rocket /><span>Launch agent<small>Use this discussion as context</small></span><ChevronRight />
@@ -437,7 +441,7 @@ function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, b
       <small>{entry.ref} · {entry.state === "open" ? "Open" : "Closed"}</small><h3>{entry.title}</h3>
       </>}
       {deco && details && sidebar}
-      {"location" in entry.row && <p className="pc-thread-location">{entry.row.location}</p>}
+      {"location" in entry.row && entry.row.location && <p className="pc-thread-location">{entry.row.location}</p>}
       {entry.kind === "task"
         ? <TaskThreadPanel localAuthorLabel={localAuthorLabel} task={entry.row.task} threadId={entry.row.threadId} />
         : entry.kind === "decision"

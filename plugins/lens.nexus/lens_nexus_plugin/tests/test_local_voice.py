@@ -65,7 +65,7 @@ def test_zero_config_local_stt_autostart_and_e2e_dictation(tmp_path):
                     type=stt.type,
                     revision=stt.revision,
                     before="hello",
-                    recent="T-1742",
+                    recent="T-42",
                 )
             )
             await hub.model_upload(
@@ -83,7 +83,7 @@ def test_zero_config_local_stt_autostart_and_e2e_dictation(tmp_path):
             assert result.text == "desktop dictation works"
             assert len(received) == 1
             assert received[0][0] == b"fake-audio-bytes"
-            assert received[0][2] and "T-1742" in received[0][2]
+            assert received[0][2] and "T-42" in received[0][2]
 
             # TTS must not falsely report ready on the STT-only local supervisor.
             tts_route = Route(name=tts.name, type=tts.type, revision=tts.revision)
@@ -290,7 +290,7 @@ def test_streaming_preview_updates_and_preempts_for_accurate_final(tmp_path):
             assert (await hub.model_ready(route)).warming is False
 
             stream = await hub.model_listen(
-                Dictation(name=stt.name, type=stt.type, revision=stt.revision, recent="T-1783")
+                Dictation(name=stt.name, type=stt.type, revision=stt.revision, recent="T-83")
             )
             session = hub.streams[stream.stream]
 

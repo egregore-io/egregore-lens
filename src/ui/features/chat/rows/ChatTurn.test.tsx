@@ -272,7 +272,7 @@ describe("ChatTurn", () => {
           "please inspect",
           "",
           "Attachments:",
-          "- wire.png: /home/operator/Pictures/wire.png",
+          "- wire.png: /home/user/Pictures/wire.png",
           "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
         ].join("\n")}
         timestamp={1}
@@ -286,7 +286,7 @@ describe("ChatTurn", () => {
     });
     expect(screen.queryByText("Attachments:")).toBeNull();
     expect(
-      screen.queryByText("- wire.png: /home/operator/Pictures/wire.png"),
+      screen.queryByText("- wire.png: /home/user/Pictures/wire.png"),
     ).toBeNull();
     expect(screen.getByText("please inspect")).toBeTruthy();
     expect(screen.getByRole("link", { name: /wire\.png/u })).toBeTruthy();
@@ -303,7 +303,7 @@ describe("ChatTurn", () => {
           "I wrote this manually:",
           "",
           "Attachments:",
-          "- wire.png: /home/operator/Pictures/wire.png",
+          "- wire.png: /home/user/Pictures/wire.png",
           "thumbnail: /tmp/not-canonical.jpg",
         ].join("\n")}
         timestamp={1}
@@ -312,7 +312,7 @@ describe("ChatTurn", () => {
 
     expect(document.body.textContent).toContain("Attachments:");
     expect(document.body.textContent).toContain(
-      "/home/operator/Pictures/wire.png",
+      "/home/user/Pictures/wire.png",
     );
   });
 

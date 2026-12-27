@@ -33,6 +33,11 @@ function nonEmptyText(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** The helpers that still work beside the agent's own turn. Null when none is known. */
+export function helpersInWords(items: readonly unknown[] | undefined): string | null {
+  return items?.length ? `${items.length} ${items.length === 1 ? "helper" : "helpers"} working` : null;
+}
+
 export function formatSubagentsRunningLabel(count: number): string {
   const safe = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
   return safe === 1 ? "1 subagent running" : `${safe} subagents running`;

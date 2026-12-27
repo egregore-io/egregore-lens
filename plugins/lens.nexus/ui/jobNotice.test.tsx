@@ -6,7 +6,7 @@ import { buildNexusChatContract, type NexusConversationRow } from "./chatContrac
 import { classifyJobNotice, noticeHeadline, summarizeStructuredNotice } from "./jobNotice";
 import { parseInjectedSystemNotice } from "./injectedSystemNotice";
 import { SystemNoticeTurn } from "./harnessNotice";
-import { LaneInbox, useLaneInboxState } from "./LaneInbox";
+import { LaneInbox, useLaneInboxState } from "./LaneInboxPanel";
 import type { InboxItem, InboxReads } from "./laneInbox";
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
@@ -22,7 +22,7 @@ afterEach(() => {
 
 describe("Job notification classification and structured JSON summary", () => {
   it("classifies watchers, routines, reminders, and generic notices distinctly", () => {
-    expect(classifyJobNotice("buildbox-watch")).toMatchObject({ kind: "watcher", badgeLabel: "Watcher", isJobSource: true });
+    expect(classifyJobNotice("builder-watch")).toMatchObject({ kind: "watcher", badgeLabel: "Watcher", isJobSource: true });
     expect(classifyJobNotice("pr-watch")).toMatchObject({ kind: "watcher", badgeLabel: "Watcher", isJobSource: true });
     expect(classifyJobNotice("pm-notice")).toMatchObject({ kind: "routine", badgeLabel: "Routine", isJobSource: true });
     expect(classifyJobNotice("mockup-comments")).toMatchObject({ kind: "routine", badgeLabel: "Routine", isJobSource: true });
@@ -46,12 +46,12 @@ describe("Job notification classification and structured JSON summary", () => {
     expect(noticeHeadline(withTitle, "pm-notice")).toBe("Board digest — 2 blocked · 4 ready");
   });
 
-  it("never renders buildbox-watch alerts or watcher/reminder notices as operator user bubbles", () => {
+  it("never renders builder-watch alerts or watcher/reminder notices as operator user bubbles", () => {
     const buildboxAlert =
-      "Build box alert (buildbox-watch):\n- /work is 83% full on buildbox-1\nLog: /home/localuser/Builds/logs/buildbox-watch.log";
+      "Build box alert (builder-watch):\n- /work is 83% full on builder-1\nLog: /home/localuser/Builds/logs/builder-watch.log";
     const parsed = parseInjectedSystemNotice(buildboxAlert);
     expect(parsed).not.toBeNull();
-    expect(parsed!.sender).toBe("buildbox-watch");
+    expect(parsed!.sender).toBe("builder-watch");
     expect(parsed!.kind).toBe("system");
     expect(parsed!.jobKind).toBe("watcher");
 
@@ -82,7 +82,7 @@ describe("Job notification classification and structured JSON summary", () => {
         makeRow("r1", buildboxAlert),
         makeRow("r2", reminder),
         makeRow("r3", 'pm-notice: {"status_changes":3,"verdicts":2,"unowned":1}'),
-        makeRow("r4", "Please check buildbox-watch later"),
+        makeRow("r4", "Please check builder-watch later"),
       ],
       inFlight: false,
       onSubmit: async () => {},
@@ -96,7 +96,7 @@ describe("Job notification classification and structured JSON summary", () => {
       expect(r.role).toBe("system");
       expect(r.renderKind).toBe("nexus_system_notice");
     }
-    // Operator's own prose mentioning buildbox-watch stays a user bubble.
+    // Operator's own prose mentioning builder-watch stays a user bubble.
     const operatorRow = rows[3]!;
     if (operatorRow.kind !== "message") throw new Error("expected message");
     expect(operatorRow.role).toBe("user");
@@ -150,12 +150,12 @@ describe("LaneInbox job notification chip, readable JSON detail, and Open job ac
       {
         id: "n_watch",
         rowKey: "r_watch",
-        from: "buildbox-watch",
+        from: "builder-watch",
         kind: "notification",
         scope: "dm",
         thread: null,
         category: "notification",
-        body: "Build box alert (buildbox-watch): /work is 83% full on buildbox-1",
+        body: "Build box alert (builder-watch): /work is 83% full on builder-1",
         when: T0 + 60_000,
         delivery: "delivered",
       },
@@ -197,7 +197,7 @@ describe("LaneInbox job notification chip, readable JSON detail, and Open job ac
     const chips = within(list).getAllByTestId("nexus-inbox-job-chip");
     expect(chips.map((c) => c.textContent)).toEqual(["Routine", "Watcher"]);
     expect(chips[0]!.getAttribute("title")).toBe("Sent by routine pm-notice");
-    expect(chips[1]!.getAttribute("title")).toBe("Sent by watcher buildbox-watch");
+    expect(chips[1]!.getAttribute("title")).toBe("Sent by watcher builder-watch");
 
     // Detail pane renders structured key/value facts and Open job button.
     const detail = screen.getByTestId("nexus-inbox-detail");

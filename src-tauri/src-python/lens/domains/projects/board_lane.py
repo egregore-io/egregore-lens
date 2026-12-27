@@ -25,6 +25,8 @@ board writes behind the host data API.
 from __future__ import annotations
 
 import logging
+import os
+import socket
 import threading
 from pathlib import Path
 from typing import Any
@@ -131,6 +133,15 @@ def committed() -> None:
     search_dirty = getattr(_local, "search_dirty", None)
     if search_dirty:
         _local.search_dirty = []
+        # Optional local consumer. An invalidation carries no ticket content or authority.
+        if os.environ.get("LENS_DONE_CHECK_KEY") and hasattr(socket, "AF_UNIX") and hasattr(os, "getuid"):
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as signal:
+                    signal.setblocking(False)
+                    for item_id in {row[1] for row in search_dirty}:
+                        signal.sendto(item_id.encode(), f"\0lens-ticket-change-{os.getuid()}")
+            except OSError:
+                logger.debug("No local ticket change listener")
         try:
             from lens.domains.projects import ticket_search_index
 
@@ -444,12 +455,14 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
         # Hydrate changed items with the exact same projection as board.items_list.
         hydrated_items: list[dict[str, Any]] = []
         if item_ids and not full_reload:
-            from lens.domains.board.service import _project_lens_items_subset
+            from lens.domains.board.service import _max_board_seq, _project_lens_items_subset
 
             ordered_ids = sorted(item_ids)
             placeholders = ",".join("?" for _ in ordered_ids)
+            acols = {str(r[1]) for r in conn.execute("PRAGMA table_info(action_items)").fetchall()}
+            has_last_seq = "last_seq" in acols
             item_rows = conn.execute(
-                f"SELECT item_json, ref_number FROM action_items WHERE id IN ({placeholders})",
+                f"SELECT item_json, ref_number{', last_seq' if has_last_seq else ''} FROM action_items WHERE id IN ({placeholders})",
                 ordered_ids,
             ).fetchall()
             columns = ColumnsCache(conn)
@@ -458,7 +471,7 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
             active_reviews = batch_project_active_reviews_conn(conn, ordered_ids)
             item_models: list[Any] = []
             for row in item_rows:
-                served = served_item(columns, _action_item_from_row(row))
+                served = served_item(columns, _action_item_from_row((row[0], row[1])))
                 latest, count = summaries.get(served.id, (None, 0))
                 active_review = active_reviews.get(served.id)
                 item_models.append(
@@ -468,6 +481,7 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
                             "updateCount": count,
                             "activeReview": active_review,
                             "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
+                            "boardSeq": _max_board_seq(row[2] if has_last_seq else None),
                         }
                     )
                 )

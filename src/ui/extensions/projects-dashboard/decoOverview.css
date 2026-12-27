@@ -43,8 +43,8 @@
       & > b { display: block; white-space: nowrap; text-overflow: ellipsis; }
       & > svg:last-child { color: var(--m); width: 1em; }
       & .deco-state[data-state=done] { color: var(--t2); }
-      & .deco-state[data-state=review] { color: var(--lens-warning); }
-      & .deco-state[data-state=blocked] { color: var(--lens-danger); }
+      & .deco-state[data-state=review] { color: var(--lens-status-review, var(--lens-warning)); }
+      & .deco-state[data-state=blocked] { color: var(--lens-status-blocked, var(--lens-danger)); }
       & .deco-state:is([data-state=done],[data-state=review],[data-state=blocked]) {
         background: color-mix(in srgb,currentColor 10%,var(--base));
       }

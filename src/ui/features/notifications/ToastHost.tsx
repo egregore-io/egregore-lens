@@ -1,5 +1,6 @@
 import {
   dismissToast,
+  holdToast,
   runToastAction,
   useToasts,
 } from "@/stores/toasts";
@@ -37,8 +38,44 @@ export function ToastHost() {
     <ToastViewport viewportRef={mount ? setLane : undefined}>
       {mount && <div className="lens-phone-controls" ref={mount} />}
       {toasts.map((entry) => (
-        <Toast key={entry.id} tone={entry.kind}>
-          <span className="u-min-w-0 u-flex-1 u-truncate">{entry.message}</span>
+        <Toast key={entry.id} tone={entry.kind}
+          onPointerEnter={() => holdToast(entry.id, true)}
+          onPointerLeave={(event) => {
+            const el = event.currentTarget;
+            if (!el.contains(document.activeElement) && !el.querySelector("details[open]")) {
+              holdToast(entry.id, false);
+            }
+          }}
+          onFocus={() => holdToast(entry.id, true)}
+          onBlur={(event) => {
+            const { currentTarget, relatedTarget } = event;
+            if (
+              !currentTarget.contains(relatedTarget) &&
+              !currentTarget.matches(":hover") &&
+              !currentTarget.querySelector("details[open]")
+            ) {
+              holdToast(entry.id, false);
+            }
+          }}>
+          <div className="u-min-w-0 u-flex-1 lens-toast-body">
+            <span className="lens-toast-message">{entry.message}</span>
+            {entry.details ? (
+              <details
+                className="lens-toast-details"
+                onToggle={(event) => {
+                  const open = event.currentTarget.open;
+                  const toastEl = event.currentTarget.closest(".lens-toast");
+                  holdToast(
+                    entry.id,
+                    open || Boolean(toastEl && (toastEl.matches(":hover") || toastEl.contains(document.activeElement))),
+                  );
+                }}
+              >
+                <summary>Details</summary>
+                <pre className="lens-toast-details-text">{entry.details}</pre>
+              </details>
+            ) : null}
+          </div>
           {entry.actionLabel ? (
             <ToastAction
               label={entry.actionLabel}

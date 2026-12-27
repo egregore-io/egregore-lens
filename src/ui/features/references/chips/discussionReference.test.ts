@@ -35,6 +35,29 @@ describe("a discussion alias and its stored owner", () => {
     expect(entries).not.toHaveBeenCalled();
   });
 
+  it("finds a file's discussion by its path, and none of a kind that nobody opens", async () => {
+    const file = { ...thread, subject_ref: null, subject_kind: "file", subject_key: "file-1", subject: { kind: "file", v: 1, path: "/work/plan.md" } };
+    lookup.mockResolvedValue({ ...threadReply, thread: file });
+    expect(await loadDiscussionReference("TH-8", activeRuntime)).toEqual({
+      ownerKind: "file", ownerId: "file-1", ownerRef: "/work/plan.md", threadId: thread.id, threadRef: "TH-8",
+    });
+    expect(await loadDiscussionReference("T-9/TH-8", activeRuntime)).toBeNull();
+    lookup.mockResolvedValue({ ...threadReply, thread: { ...file, subject_kind: "file_range", subject: { ...file.subject, kind: "file_range" } } });
+    expect(await loadDiscussionReference("TH-8", activeRuntime)).toBeNull();
+  });
+
+  it("asks the shared store which message is meant", async () => {
+    const find = vi.fn(async (ref: string) => ({ thread, entry: ref.includes(":") ? { id: "entry-5" } : null }));
+    const shared = createTestRuntime({ projects: { lookupRef: lookup }, comments: { listEntries: entries, lookup: find } } as never);
+    installLensRuntime(shared);
+    expect(await loadDiscussionReference("T-9/TH-8:005", shared)).toMatchObject({ ownerRef: "T-9", threadRef: "TH-8", entryId: "entry-5" });
+    expect(find).toHaveBeenCalledWith("T-9/TH-8:005");
+    expect(await loadDiscussionReference("TH-8", shared)).not.toHaveProperty("entryId");
+    // The former store cannot say. Then it is no marker.
+    installLensRuntime(activeRuntime);
+    expect(await loadDiscussionReference("TH-8:005", activeRuntime)).toBeNull();
+  });
+
   it("resolves a decision through its own stable id and current project", async () => {
     lookup.mockResolvedValueOnce({ ...threadReply, thread: {
       ...thread, subject_kind: "decision", subject_key: decision.id, subject_ref: decision.ref,

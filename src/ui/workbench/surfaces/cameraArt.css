@@ -1,0 +1,79 @@
+.camera-art {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--lens-text-primary);
+  --camera-paper: var(--lens-stage-base);
+  --camera-flash: var(--lens-text-primary);
+  --camera-top: color-mix(in srgb, var(--lens-text-primary) 80%, var(--lens-text-muted));
+  --camera-bottom: var(--lens-text-muted);
+  --camera-rim: color-mix(in srgb, var(--lens-text-primary) 30%, transparent);
+  --camera-shadow: black;
+}
+[data-theme="light"] .camera-art {
+  --camera-paper: var(--lens-plate-center);
+  --camera-flash: white;
+  --camera-top: var(--lens-text-muted);
+  --camera-bottom: color-mix(in srgb, var(--lens-text-primary) 70%, var(--lens-text-muted));
+  --camera-rim: white;
+  --camera-shadow: color-mix(in srgb, var(--lens-text-primary) 42%, transparent);
+}
+.camera-art > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.camera-veil { background: var(--camera-paper); }
+[data-theme="light"] .camera-veil:not([data-lit]) {
+  background: color-mix(in srgb, var(--camera-paper) 63%, currentColor);
+}
+.camera-exposure { background: var(--camera-flash); opacity: 0; }
+.camera-glow {
+  opacity: 0;
+  background: radial-gradient(circle farthest-corner at var(--flash-x) 50%,
+    var(--camera-flash), color-mix(in srgb, var(--camera-flash) 61%, transparent) 12%,
+    color-mix(in srgb, var(--camera-flash) 38%, transparent) 25%,
+    color-mix(in srgb, var(--camera-flash) 24%, transparent) 38%,
+    color-mix(in srgb, var(--camera-flash) 17%, transparent) 50%,
+    color-mix(in srgb, var(--camera-flash) 9%, transparent) 75%,
+    color-mix(in srgb, var(--camera-flash) 6%, transparent));
+}
+.camera-art > .camera-brand {
+  width: min(62%, 560px);
+  height: auto;
+  aspect-ratio: 4.625;
+  inset: 0 auto auto 0;
+  transform-origin: 0 0;
+  opacity: 0;
+}
+.camera-brand > * { position: absolute; inset: 0; }
+.camera-brand svg { width: 100%; height: 100%; overflow: visible; transform-origin: 11.5% 50%; }
+.camera-brand path { transform-origin: 50px 50px; }
+
+/* Keep the rail button usable while its moving mark occupies the canvas. */
+body:has(> [data-lens-opening="later"][data-moving="true"]) .lens-rail-mark svg {
+  opacity: 0;
+}
+
+/* While content loads the canvas is static. Animate only composited layers. */
+[data-lens-opening][data-waiting] .camera-glow {
+  will-change: opacity;
+  animation: camera-breathe 2.8s ease-in-out infinite;
+}
+[data-lens-opening][data-waiting] .camera-brand svg {
+  will-change: transform, opacity;
+  animation: camera-search 2.8s ease-in-out infinite;
+}
+@keyframes camera-search {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.025); opacity: .72; }
+}
+@keyframes camera-breathe {
+  0%, 100% { opacity: .17; }
+  50% { opacity: .31; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-lens-opening][data-waiting] :is(.camera-glow, .camera-brand svg) { animation: none; }
+}

@@ -330,6 +330,7 @@ const page = {
 };
 
 function validResults(command: string): unknown {
+  if (command === "projects.action_decision_get") return decision;
   if (command === "projects.action_decisions_list") return page;
   if (command === "projects.action_decision_create") return decision;
   if (command === "projects.action_decision_events_list") {
@@ -487,6 +488,15 @@ describe("action board runtime domain: decisions", () => {
       next_cursor: null,
     } as never);
     await expect(listActionDecisionEvents("decision-1")).rejects.toThrow("invalid action decision events page");
+  });
+
+  it("reads only the requested decision by ID and rejects mismatched or malformed results", async () => {
+    const { getDecision } = createTauriPythonRuntime().actionItems;
+    await expect(getDecision!("decision-1")).resolves.toEqual(decision);
+    expect(invokeBackend).toHaveBeenCalledWith("projects.action_decision_get", { id: "decision-1" });
+    await expect(getDecision!("other")).rejects.toThrow("invalid action decision result");
+    vi.mocked(invokeBackend).mockResolvedValueOnce({ ...decision, project_id: 42 } as never);
+    await expect(getDecision!("decision-1")).rejects.toThrow("invalid action decision result");
   });
 
   it("routes the runtime contract's decision methods to the decision wires", async () => {

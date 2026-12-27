@@ -1,0 +1,447 @@
+/**
+ * Thin subscriber hook for Settings > Machines and Devices.
+ *
+ * Subscribes strictly to `NexusStore`, `DevicesStore`, and `PeerLinksStore` and
+ * holds only ephemeral view state (`view`, `search`, `selectedKey`,
+ * `expandedSections`, `sheet`, `busyKey`, `notice`). Zero polling timers; data
+ * and commands stay strictly separated.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { DeviceScope } from "./devicesApi";
+import { useDevicesFact } from "./devicesStore";
+import { useNexusSnapshot } from "./hooks";
+import type { PeerInviteCreateResult, PeerLinkMode } from "./linksApi";
+import {
+  acceptPeerInviteCommand,
+  approveOwnerPhoneEnrollmentCommand,
+  approvePendingDeviceCommand,
+  createPeerInviteCommand,
+  declinePendingDeviceCommand,
+  DeviceApprovalRollbackError,
+  linkPeerByTokenCommand,
+  openRemoteAgentChatCommand,
+  removePeerLinkCommand,
+  revokeDeviceCommand,
+  revokeOwnerPasskeyCommand,
+  revokePeerInviteCommand,
+  sanitizeReachError,
+  saveRemoteAccessWayCommand,
+  toggleRemoteAccessCommand,
+  toggleSharedThreadCommand,
+  updateDeviceScopesCommand,
+  type SaveRemoteAccessWayInput,
+} from "./machinesDevicesCommands";
+import {
+  buildMachinesDevicesViewModel,
+  type MachinesDevicesViewModel,
+} from "./machinesDevicesModel";
+import type { NexusMember } from "./model";
+import {
+  consumePendingMachinesSettingsIntent,
+  subscribePendingMachinesSettingsIntent,
+} from "./nexusSettingsCommands";
+import { usePeerLinksFact } from "./peerLinksStore";
+import type { NexusUi } from "./runtime";
+
+export type MachinesDevicesViewMode = "map" | "cards" | "list";
+
+export type MachinesDevicesSelectionKey =
+  | "door"
+  | "me"
+  | "you"
+  | `req:${string}`
+  | `dev:${string}`
+  | `machine:${string}`
+  | `invite:${string}`;
+
+export type MachinesDevicesSheet =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "detail"; key: MachinesDevicesSelectionKey }>
+  | Readonly<{ kind: "add"; step?: "phone" | "mine" | "talk" | "join" | null }>
+  | Readonly<{ kind: "removed" }>;
+
+export type MachinesDevicesNotice = Readonly<{
+  tone: "good" | "error";
+  text: string;
+  removeDeviceId?: string;
+  openDevicesList?: boolean;
+}>;
+
+export type MachinesDevicesHookState = Readonly<{
+  loading: boolean;
+  error: string | null;
+  view: MachinesDevicesViewMode;
+  search: string;
+  selectedKey: MachinesDevicesSelectionKey;
+  sheet: MachinesDevicesSheet;
+  busyKey: string | null;
+  notice: MachinesDevicesNotice | null;
+  model: MachinesDevicesViewModel;
+}>;
+
+export type MachinesDevicesHookActions = Readonly<{
+  setView: (view: MachinesDevicesViewMode) => void;
+  setSearch: (query: string) => void;
+  openItem: (key: MachinesDevicesSelectionKey) => void;
+  openAdd: (step?: "phone" | "mine" | "talk" | "join" | null) => void;
+  openRemoved: () => void;
+  closeSheet: () => void;
+  toggleWayIn: (enabled: boolean) => Promise<void>;
+  saveWayIn: (input: SaveRemoteAccessWayInput) => Promise<void>;
+  updateDeviceScopes: (deviceId: string, scopes: DeviceScope[]) => Promise<void>;
+  revokeDevice: (deviceId: string) => Promise<void>;
+  approveRequest: (
+    enrollmentId: string,
+    confirmationCode: string,
+    scopes: DeviceScope[],
+  ) => Promise<void>;
+  approveOwnerPhone: (
+    enrollmentId: string,
+    confirmationCode: string,
+    ownerName: string,
+  ) => Promise<void>;
+  declineRequest: (enrollmentId: string) => Promise<void>;
+  revokePasskey: (deviceId?: string) => Promise<void>;
+  createInvite: (input: {
+    node?: string;
+    mode: PeerLinkMode;
+    expiresInMs: number;
+    publicUrl?: string;
+  }) => Promise<PeerInviteCreateResult>;
+  revokeInvite: (inviteId: string) => Promise<void>;
+  /** Whether it is linked now. */
+  acceptInvite: (inviteCode: string) => Promise<boolean>;
+  linkByToken: (input: {
+    node: string;
+    url: string;
+    token: string;
+    mode?: PeerLinkMode;
+  }) => Promise<boolean>;
+  removeMachine: (node: string) => Promise<void>;
+  toggleSharedThread: (
+    node: string,
+    thread: string,
+    share: boolean,
+  ) => Promise<void>;
+  openRemoteChat: (member: NexusMember) => void;
+}>;
+
+export type UseMachinesDevicesOptions = Readonly<{
+  initialNode?: string | null;
+  /**
+   * Whether this instance is the Settings > Machines and Devices host and may
+   * consume pending Settings deep-link intents. Background/Dashboard mounts
+   * pass `false` so they never steal intents meant for Settings.
+   */
+  acceptSettingsIntent?: boolean;
+}>;
+
+export function useMachinesDevices(
+  ui: NexusUi,
+  options?: UseMachinesDevicesOptions,
+): Readonly<{
+  state: MachinesDevicesHookState;
+  actions: MachinesDevicesHookActions;
+}> {
+  const initialNode = options?.initialNode ?? null;
+  const acceptSettingsIntent = options?.acceptSettingsIntent ?? true;
+  const snapshot = useNexusSnapshot(ui.store);
+  const initialSelectionRef = useRef<string | null | undefined>(undefined);
+  if (initialSelectionRef.current === undefined) {
+    const pending = acceptSettingsIntent
+      ? consumePendingMachinesSettingsIntent()?.node ?? ""
+      : "";
+    const fromProp = initialNode?.trim() ?? "";
+    initialSelectionRef.current = pending || fromProp || null;
+  }
+  const appliedInitialNodeRef = useRef<string | null>(
+    initialNode?.trim().toLowerCase() || null,
+  );
+  const [view, setViewState] = useState<MachinesDevicesViewMode>("map");
+  const [search, setSearch] = useState("");
+  const [selectedKey, setSelectedKey] = useState<MachinesDevicesSelectionKey>(() =>
+    initialSelectionRef.current ? `machine:${initialSelectionRef.current}` : "door",
+  );
+  const [sheet, setSheet] = useState<MachinesDevicesSheet>(() =>
+    initialSelectionRef.current
+      ? { kind: "detail", key: `machine:${initialSelectionRef.current}` }
+      : { kind: "none" },
+  );
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [notice, setNotice] = useState<MachinesDevicesNotice | null>(null);
+
+  const activeMachineNode = useMemo(() => {
+    const key = sheet.kind === "detail" ? sheet.key : selectedKey;
+    return key.startsWith("machine:") ? key.slice("machine:".length) : null;
+  }, [sheet, selectedKey]);
+
+  const devicesState = useDevicesFact(ui, { enabled: true });
+  const peerLinksState = usePeerLinksFact(ui, {
+    enabled: true,
+    detailNode: activeMachineNode,
+  });
+
+  const model = useMemo(
+    () =>
+      buildMachinesDevicesViewModel({
+        connected: Boolean(snapshot.status?.connected && !snapshot.gatewayOffline),
+        members: snapshot.members,
+        runtimes: snapshot.runtimes,
+        threads: snapshot.threads,
+        devicesState,
+        peerLinksState,
+        search,
+      }),
+    [
+      snapshot.status?.connected,
+      snapshot.gatewayOffline,
+      snapshot.members,
+      snapshot.runtimes,
+      snapshot.threads,
+      devicesState,
+      peerLinksState,
+      search,
+    ],
+  );
+
+  /** Whether it worked; what went wrong is said in the notice. */
+  const tryMutation = useCallback(
+    async (key: string, okText: string, fn: () => Promise<void>): Promise<boolean> => {
+      setBusyKey(key);
+      setNotice(null);
+      try {
+        await fn();
+        if (okText) setNotice({ tone: "good", text: okText });
+        return true;
+      } catch (error) {
+        if (
+          error instanceof DeviceApprovalRollbackError &&
+          error.kind === "left_active_wider_rights"
+        ) {
+          setNotice({
+            tone: "error",
+            text: sanitizeReachError(error),
+            removeDeviceId: error.deviceId,
+          });
+        } else if (
+          error instanceof DeviceApprovalRollbackError &&
+          error.kind === "missing_device_id"
+        ) {
+          setNotice({
+            tone: "error",
+            text: sanitizeReachError(error),
+            openDevicesList: true,
+          });
+        } else {
+          setNotice({
+            tone: "error",
+            text: sanitizeReachError(error),
+          });
+        }
+        return false;
+      } finally {
+        setBusyKey(null);
+      }
+    },
+    [],
+  );
+
+  const runMutation = useCallback(async (key: string, okText: string, fn: () => Promise<void>) => {
+    await tryMutation(key, okText, fn);
+  }, [tryMutation]);
+
+  const setView = useCallback((next: MachinesDevicesViewMode) => {
+    setViewState(next);
+    setSheet({ kind: "none" });
+  }, []);
+
+  const openItem = useCallback(
+    (key: MachinesDevicesSelectionKey) => {
+      setSelectedKey(key);
+      if (view === "list") {
+        setSheet({ kind: "none" });
+      } else {
+        setSheet({ kind: "detail", key });
+      }
+    },
+    [view],
+  );
+
+  const machinesRef = useRef(model.machines);
+  machinesRef.current = model.machines;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  const openMachineNode = useCallback((node: string) => {
+    const trimmed = node.trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    const matched = machinesRef.current.find(
+      (m) => m.node.toLowerCase() === lower,
+    );
+    const key: MachinesDevicesSelectionKey = `machine:${matched?.node ?? trimmed}`;
+    setSelectedKey(key);
+    if (viewRef.current === "list") {
+      setSheet({ kind: "none" });
+    } else {
+      setSheet({ kind: "detail", key });
+    }
+  }, []);
+
+  useEffect(() => {
+    const trimmed = initialNode?.trim() ?? "";
+    const normalized = trimmed.toLowerCase() || null;
+    if (normalized === appliedInitialNodeRef.current) return;
+    appliedInitialNodeRef.current = normalized;
+    if (trimmed) openMachineNode(trimmed);
+  }, [initialNode, openMachineNode]);
+
+  useEffect(() => {
+    if (!acceptSettingsIntent) return;
+    return subscribePendingMachinesSettingsIntent(() => {
+      const next = consumePendingMachinesSettingsIntent();
+      if (next?.node) openMachineNode(next.node);
+    });
+  }, [acceptSettingsIntent, openMachineNode]);
+
+  useEffect(() => {
+    const key = sheet.kind === "detail" ? sheet.key : selectedKey;
+    if (!key.startsWith("machine:")) return;
+    const node = key.slice("machine:".length);
+    const matched = model.machines.find(
+      (m) => m.node.toLowerCase() === node.toLowerCase(),
+    );
+    if (!matched || matched.node === node) return;
+    const canonical: MachinesDevicesSelectionKey = `machine:${matched.node}`;
+    setSelectedKey(canonical);
+    if (sheet.kind === "detail" && sheet.key === key) {
+      setSheet({ kind: "detail", key: canonical });
+    }
+  }, [model.machines, selectedKey, sheet]);
+
+  const actions: MachinesDevicesHookActions = useMemo(
+    () => ({
+      setView,
+      setSearch,
+      openItem,
+      openAdd: (step = null) => setSheet({ kind: "add", step }),
+      openRemoved: () => setSheet({ kind: "removed" }),
+      closeSheet: () => setSheet({ kind: "none" }),
+      toggleWayIn: (enabled) =>
+        runMutation(
+          "way:toggle",
+          enabled
+            ? "The way in is open."
+            : "Closed. Phones and browsers are cut off.",
+          () => toggleRemoteAccessCommand(ui, enabled),
+        ),
+      saveWayIn: (input) =>
+        runMutation("way:save", "Way in saved.", () =>
+          saveRemoteAccessWayCommand(ui, input),
+        ),
+      updateDeviceScopes: (deviceId, scopes) =>
+        runMutation(`dev:scopes:${deviceId}`, "Saved.", () =>
+          updateDeviceScopesCommand(ui, deviceId, scopes),
+        ),
+      revokeDevice: (deviceId) =>
+        runMutation(`dev:rm:${deviceId}`, "Device removed.", async () => {
+          await revokeDeviceCommand(ui, deviceId);
+          setSelectedKey("door");
+          setSheet({ kind: "none" });
+        }),
+      approveRequest: (enrollmentId, confirmationCode, scopes) =>
+        runMutation(`req:yes:${enrollmentId}`, "Device approved.", async () => {
+          await approvePendingDeviceCommand(
+            ui,
+            enrollmentId,
+            confirmationCode,
+            scopes,
+          );
+          setSheet({ kind: "none" });
+        }),
+      approveOwnerPhone: (enrollmentId, confirmationCode, ownerName) =>
+        runMutation(`req:owner:${enrollmentId}`, "Phone passkey added.", async () => {
+          await approveOwnerPhoneEnrollmentCommand(
+            ui,
+            enrollmentId,
+            confirmationCode,
+            ownerName,
+          );
+          setSheet({ kind: "none" });
+        }),
+      declineRequest: (enrollmentId) =>
+        runMutation(
+          `req:no:${enrollmentId}`,
+          "Declined. It learns nothing about this computer.",
+          async () => {
+            await declinePendingDeviceCommand(ui, enrollmentId);
+            setSelectedKey("door");
+            setSheet({ kind: "none" });
+          },
+        ),
+      revokePasskey: (deviceId) =>
+        runMutation(
+          deviceId ? `pk:rm:${deviceId}` : "pk:rm:all",
+          deviceId ? "Passkey removed." : "All passkeys taken back.",
+          () => revokeOwnerPasskeyCommand(ui, deviceId),
+        ),
+      // The panel that asked shows the code, or why there is none: it is never put into this state.
+      createInvite: async (input) => {
+        setBusyKey("inv:create");
+        setNotice(null);
+        try {
+          return await createPeerInviteCommand(ui, input);
+        } finally {
+          setBusyKey(null);
+        }
+      },
+      revokeInvite: (inviteId) =>
+        runMutation(`inv:rm:${inviteId}`, "The invitation no longer works.", async () => {
+          await revokePeerInviteCommand(ui, inviteId);
+          setSelectedKey("door");
+          setSheet({ kind: "none" });
+        }),
+      acceptInvite: (inviteCode) =>
+        tryMutation("inv:accept", "Computer linked.", async () => {
+          await acceptPeerInviteCommand(ui, inviteCode);
+          setSheet({ kind: "none" });
+        }),
+      linkByToken: (input) =>
+        tryMutation("link:token", "Computer linked.", async () => {
+          await linkPeerByTokenCommand(ui, input);
+          setSheet({ kind: "none" });
+        }),
+      removeMachine: (node) =>
+        runMutation(`mac:rm:${node}`, `${node} is no longer linked.`, async () => {
+          await removePeerLinkCommand(ui, node);
+          setSelectedKey("door");
+          setSheet({ kind: "none" });
+        }),
+      toggleSharedThread: (node, thread, share) =>
+        runMutation(`mac:ch:${node}:${thread}`, "", () =>
+          toggleSharedThreadCommand(ui, node, thread, share),
+        ),
+      openRemoteChat: (member) => openRemoteAgentChatCommand(ui, member),
+    }),
+    [setView, openItem, runMutation, tryMutation, ui],
+  );
+
+  const state: MachinesDevicesHookState = {
+    loading:
+      devicesState.status === "idle" ||
+      devicesState.status === "loading" ||
+      peerLinksState.status === "idle" ||
+      peerLinksState.status === "loading",
+    error: devicesState.error ?? peerLinksState.error,
+    view,
+    search,
+    selectedKey,
+    sheet,
+    busyKey,
+    notice,
+    model,
+  };
+
+  return { state, actions };
+}

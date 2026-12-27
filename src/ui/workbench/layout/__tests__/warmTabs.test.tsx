@@ -425,6 +425,8 @@ describe("TiledLayout keep-warm integration (Rules 4, 7 & 8)", () => {
     const hiddenBrowserPanel = document.querySelector<HTMLElement>(
       `[data-surface-panel-id="${browser.surfaceId}"]`,
     )!;
+    expect(hiddenBrowserPanel.hasAttribute("data-lens-opening-pane")).toBe(false);
+    expect(document.querySelector(`[data-surface-panel-id="${files.surfaceId}"][data-lens-opening-pane]`)).toBeTruthy();
     expect(hiddenBrowserPanel.dataset.warmPanel).toBe("warm");
     expect(hiddenBrowserPanel.getAttribute("aria-hidden")).toBe("true");
     await act(async () => {

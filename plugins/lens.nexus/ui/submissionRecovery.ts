@@ -1,4 +1,5 @@
-/** Scheduling only: the callback inspects original IDs, never dispatches input. */
+/** Scheduling only: the callback inspects original IDs, never dispatches input. It runs once, and again only while it
+ * says so or fails. */
 export class SubmissionRecoveryLoop {
   wake(
     key: string,
@@ -80,16 +81,6 @@ export class SubmissionRecoveryLoop {
       else if (lane.attempt >= this.delays.length) lane.exhausted?.();
       else this.schedule(key);
     }, this.delays[lane.attempt]);
-  }
-
-  reconnect(): void {
-    for (const [key, lane] of this.lanes) {
-      lane.attempt = 0;
-      lane.generation += 1;
-      if (lane.timer !== undefined) clearTimeout(lane.timer);
-      lane.timer = undefined;
-      this.schedule(key);
-    }
   }
 
   stop(key: string): void {

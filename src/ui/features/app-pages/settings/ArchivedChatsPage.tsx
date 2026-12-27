@@ -15,6 +15,7 @@ import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { surfaceUserActionError } from "@/stores/userActions";
 import { createMockChatPort, type ChatPort, type ProjectMeta, type SessionMeta } from "@/ports";
+import { useSettingsLook } from "@/ui/design/patterns/settingRows";
 import { LensChatHistory, chatPortToContract } from "@/ui/features/chat/lens-copilot";
 
 export function ArchivedTranscriptView({ chat }: { chat: ChatPort }) {
@@ -31,6 +32,7 @@ export function ArchivedTranscriptView({ chat }: { chat: ChatPort }) {
 }
 
 export function ArchivedChatsPage() {
+  const quiet = useSettingsLook();
   const [query, setQuery] = useState("");
   const archivePort = useSessionArchivePort();
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
@@ -262,7 +264,7 @@ export function ArchivedChatsPage() {
   return (
     <div className="lens-native-panels lens-archive-panel">
       <header className="u-row u-gap-2">
-        <h2 className="lens-settings-group-title u-flex-1" data-settings-row="conversations">Conversations <small>{archivedSessions.length}</small></h2>
+        <h2 className="lens-settings-group-title u-flex-1" data-settings-row="conversations">{quiet ? "Chats" : "Conversations"} <small>{archivedSessions.length}</small></h2>
         {archivedSessions.length > 0 ? (
           <Button
             type="button"
@@ -285,7 +287,7 @@ export function ArchivedChatsPage() {
       {archivedSessions.length > 0 && (
         <label className="lens-archive-search" data-settings-row="search-archived-chats">
           <Search aria-hidden="true" />
-          <Input type="search" aria-label="Search archived chats" placeholder="Search archived chats"
+          <Input type="search" aria-label="Search archived chats" placeholder={quiet ? "Find an archived chat" : "Search archived chats"}
             value={query} onChange={(event) => setQuery(event.target.value)} />
         </label>
       )}
@@ -300,7 +302,7 @@ export function ArchivedChatsPage() {
           loading={loading}
           isEmpty={matches.length === 0}
           loadingFallback={
-            <LoadingPlaceholder
+            quiet ? <div className="lens-settings-state-row" data-lens-opening-pending="" /> : <LoadingPlaceholder
               className="lens-settings-state-row"
               label="Loading archived chats"
               spinner
@@ -310,7 +312,7 @@ export function ArchivedChatsPage() {
           emptyFallback={
             <EmptyState
               className="lens-settings-empty-row"
-              body={archivedSessions.length ? "No matching chats." : "No archived chats."}
+              body={archivedSessions.length ? quiet ? "No chat like that." : "No matching chats." : "No archived chats."}
             />
           }
         >
@@ -361,7 +363,7 @@ export function ArchivedChatsPage() {
                         ) : (
                           <ArchiveRestore className="lens-settings-glyph-sm" />
                         )}
-                        Unarchive
+                        {quiet ? "Bring back" : "Unarchive"}
                       </Button>
                       <Button
                         type="button"
@@ -510,12 +512,6 @@ function ArchivedChatsDeleteDialog({
       confirmLabel="Delete"
       destructive
       busy={busy}
-      overlayClassName="lens-settings-modal-overlay"
-      panelClassName="lens-settings-modal-panel"
-      titleClassName="lens-settings-section-title"
-      descriptionClassName="lens-settings-dialog-body"
-      footerClassName="lens-settings-dialog-actions"
-      confirmButtonClassName="lens-settings-delete-btn"
       confirmContent={
         <>
           {busy ? <Spinner size="sm" className="lens-settings-spin-md" /> : null}

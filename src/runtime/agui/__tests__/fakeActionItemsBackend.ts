@@ -28,7 +28,7 @@ import type {
   PersistedActionItem,
   ProjectMeta,
 } from "../../implementations/tauriDomains";
-import { createFakeCommentsStore } from "./fakeCommentsStore";
+import { commentsOverNexus, createFakeCommentsStore } from "./fakeCommentsStore";
 import { builtInColumns } from "@/stores/actionColumns/actionColumns";
 import { isPersonAssignee } from "@/stores/actionables/actionables";
 import { needsOversight } from "../../types/boardStatus";
@@ -61,6 +61,8 @@ const DECISION_TRANSITION_REFUSALS: Record<string, string> = {
 };
 /** Each verb's argument fields; anything else is refused, as `extra="forbid"`. */
 const DECISION_FIELDS: Record<string, ReadonlySet<string>> = {
+  "projects.action_decision_get": new Set(["id"]),
+  "projects.action_decisions_get": new Set(["ids", "refs"]),
   "projects.action_decisions_list": new Set(["project_id", "state", "limit", "cursor"]),
   "projects.action_decision_create": new Set([
     "project_id",
@@ -153,6 +155,7 @@ type Handler = (payload: unknown) => void;
 export function domainActionItemsRuntime(): LensActionItemsRuntime {
   return {
     list: domain.listActionItems,
+    get: domain.getActionItem,
     create: domain.createActionItem,
     createWithLinks: domain.createBoardItemWithLinks,
     movePlanning: domain.moveBoardPlanning,
@@ -181,6 +184,7 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
     deleteColumn: domain.deleteActionColumn,
     setColumnFallback: domain.setActionColumnFallback,
     groupIntoStory: domain.groupActionItemsIntoStory,
+    getDecision: domain.getActionDecision,
     listDecisions: domain.listActionDecisions,
     createDecision: domain.createActionDecision,
       updateDecisionMetadata: domain.updateActionDecisionMetadata,
@@ -198,6 +202,7 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
 export function domainCommentsRuntime(): LensCommentsRuntime {
   return {
     review: fileReview,
+    ...(commentsOverNexus.use ? { subscribeSubject: commentsOverNexus.use.subscribeSubject, subscribeChanges: commentsOverNexus.use.subscribeChanges } : {}),
     getReplyStatus: domain.getCommentReplyStatus,
     latestEntryId: domain.latestCommentEntryId,
     listThreads: domain.listCommentThreads,
@@ -240,6 +245,9 @@ export function createFakeActionItemsBackend() {
   const decisionCounter = { value: 0 };
   /** action_item_updates: newest first by insertion / clock. */
   const updates = new Map<string, ActionItemUpdate[]>();
+  // Only the shared-store fixture uses reversible ticket deletion. Nexus keeps its rows.
+  const deletedTickets = new Map<string, { deletion: string; item: PersistedActionItem; updates: ActionItemUpdate[] }>();
+  const lastUndo = new Map<string, string>();
   const updateCounter = { value: 0 };
   /** Scopes a test gave columns of their own (anything else reads the built-ins). */
   const columns = new Map<string, ReturnType<typeof builtInColumns>>();
@@ -276,6 +284,7 @@ export function createFakeActionItemsBackend() {
   }
   const state = {
     listCalls: 0,
+    headSeq: 1,
     updateCalls: [] as Array<{ id: string; patch: Record<string, unknown> }>,
     hold: false,
     held: [] as Array<() => void>,
@@ -636,7 +645,7 @@ export function createFakeActionItemsBackend() {
   }
 
   /** As _transition: not found, then a stale revision (conflict), then `decide`. */
-  function transitionDecision(
+  async function transitionDecision(
     command: string,
     id: string,
     expected: number,
@@ -676,9 +685,19 @@ export function createFakeActionItemsBackend() {
       decided_at: decided ? state.clock : null,
     });
     const updated = decisionView(decisions.get(id)!);
+    if (commentsOverNexus.use) await commentsOverNexus.use.decisionChanged(updated);
     comments.subjectStateChanged("decision", id, wasTerminal);
     emitFrame("action_items_changed", { ...decisionEvent(updated), change: change.change });
     return { status: "ok", decision: updated };
+  }
+
+  async function changeTicketDiscussions(item: PersistedActionItem, previous: PersistedActionItem) {
+    try {
+      await commentsOverNexus.use?.ticketChanged(item);
+    } catch (error) {
+      if (table.get(item.id) === item) table.set(item.id, previous);
+      throw error;
+    }
   }
 
   async function heldDecisionWrite() {
@@ -727,14 +746,63 @@ export function createFakeActionItemsBackend() {
       case "board.items_list": {
         state.listCalls += 1;
         if (state.failList) throw state.failList;
+        const snapshotSeq = state.headSeq;
         const items = [...table.values()]
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .map(projectItemUpdates);
         if (state.hold) await new Promise<void>((resolve) => state.held.push(resolve));
-        return { items };
+        return { items, headSeq: snapshotSeq };
+      }
+      case "board.item_get": {
+        const rawId = typeof args.id === "string" ? args.id.trim() : "";
+        const rawRef = typeof args.ref === "string" ? args.ref.trim().toUpperCase() : "";
+        const item =
+          (rawId ? table.get(rawId) : undefined) ??
+          (rawRef ? [...table.values()].find((it) => it.ref?.toUpperCase() === rawRef) : undefined);
+        if (!item) {
+          throw Object.assign(new Error(`${command}: Unknown board item: ${rawId || rawRef}`), {
+            code: "NOT_FOUND",
+          });
+        }
+        return projectItemUpdates(item);
+      }
+      case "board.items_get": {
+        const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
+        const refs = Array.isArray(args.refs) ? args.refs.map((r) => String(r).toUpperCase()) : [];
+        const found: PersistedActionItem[] = [];
+        const seen = new Set<string>();
+        for (const id of ids) {
+          const item = table.get(id);
+          if (item && !seen.has(item.id)) {
+            seen.add(item.id);
+            found.push(projectItemUpdates(item));
+          }
+        }
+        for (const ref of refs) {
+          const item = [...table.values()].find((it) => it.ref?.toUpperCase() === ref);
+          if (item && !seen.has(item.id)) {
+            seen.add(item.id);
+            found.push(projectItemUpdates(item));
+          }
+        }
+        return { items: found };
+      }
+      case "board.items_links": {
+        const pid = String(args.projectId ?? "");
+        const kinds = Array.isArray(args.kinds) ? new Set(args.kinds.map(String)) : null;
+        const linksByItemId: Record<string, unknown[]> = {};
+        for (const item of table.values()) {
+          if (item.egregoreProjectId !== pid) continue;
+          const active = (item.boardLinks ?? []).filter(
+            (lnk) => lnk.state === "active" && (!kinds || kinds.has(lnk.kind)),
+          );
+          if (active.length) linksByItemId[item.id] = clone(active);
+        }
+        return { projectId: pid, linksByItemId };
       }
       case "board.item_create": {
         const item = clone(args.item as PersistedActionItem);
+        if (deletedTickets.has(item.id)) fail(command, "Deleted ticket ID is reserved");
         const trackId = typeof item.trackId === "string" && item.trackId.trim() ? item.trackId.trim() : null;
         if (trackId) requireTrackOfProject(command, trackId, item.egregoreProjectId ?? "");
         item.trackId = trackId;
@@ -778,6 +846,7 @@ export function createFakeActionItemsBackend() {
         const wasTerminal = comments.terminal("task", id) !== null;
         table.set(id, item);
         if (previous.status !== item.status) {
+          if (commentsOverNexus.use) await changeTicketDiscussions(item, previous);
           pushUpdate(id, {
             kind: "status_change",
             body: `Status: ${previous.status || "none"} -> ${item.status}`,
@@ -837,6 +906,7 @@ export function createFakeActionItemsBackend() {
         const wasTerminal = comments.terminal("task", id) !== null;
         table.set(id, item);
         if (previous.status !== item.status) {
+          if (commentsOverNexus.use) await changeTicketDiscussions(item, previous);
           pushUpdate(id, {
             kind: "status_change",
             body: `Status: ${previous.status || "none"} -> ${item.status}`,
@@ -872,6 +942,7 @@ export function createFakeActionItemsBackend() {
         if (state.holdGroups) await new Promise<void>((resolve) => state.heldGroups.push(resolve));
         state.clock += 1000;
         const storyId = `story-${state.clock}`;
+        if (deletedTickets.has(storyId)) fail(command, "Deleted ticket ID is reserved");
         const story = {
           ...clone(table.get(ids[0]!)!),
           id: storyId, ref: null, title, description: "", kind: "story", idea: false, parent_id: null,
@@ -911,8 +982,8 @@ export function createFakeActionItemsBackend() {
         const id = String(args.id);
         if (state.holdDeletes) await new Promise<void>((resolve) => state.heldDeletes.push(resolve));
         if (state.failDelete) throw state.failDelete;
-        // As the backend: a task with comment threads is deleted only with
-        // delete_threads, and then its threads go in the same write.
+        const item = table.get(id);
+        if (commentsOverNexus.use && !item) fail(command, `Unknown board item: ${id}`);
         const threadCount = comments.taskThreadCount(id);
         if (threadCount > 0 && args.deleteThreads !== true) {
           const noun = threadCount === 1 ? "comment thread" : "comment threads";
@@ -920,24 +991,51 @@ export function createFakeActionItemsBackend() {
             `${command}: action item ${id} has ${threadCount} ${noun}; pass delete_threads to delete them with it`,
           );
         }
-        const threadsDeleted = threadCount > 0 ? comments.deleteTaskThreads(id) : 0;
+        const deletion = commentsOverNexus.use ? crypto.randomUUID() : undefined;
+        if (deletion && item) {
+          deletedTickets.set(id, { deletion, item: clone(item), updates: clone(updates.get(id) ?? []) });
+        } else if (threadCount) {
+          comments.deleteTaskThreads(id);
+        }
         updates.delete(id);
         table.delete(id);
         emitFrame("action_items_changed", {
           id,
           deleted: true,
-          ...(threadsDeleted ? { threadsDeleted } : {}),
+          ...(threadCount && !commentsOverNexus.use ? { threadsDeleted: threadCount } : {}),
         });
-        if (threadsDeleted) {
+        if (threadCount) {
           emitFrame("comment_threads_changed", {
             threadId: null,
             subjectKind: "task",
             subjectKey: id,
             change: "subject_deleted",
-            threadCount: threadsDeleted,
+            threadCount,
           });
         }
-        return { ok: true, deleted: true, id };
+        return { ok: true, deleted: true, id, ...(deletion && { deletion }) };
+      }
+      case "board.item_undo_delete": {
+        const { id, deletion } = args;
+        if (typeof id !== "string" || !id || typeof deletion !== "string" || !deletion) {
+          return { ok: false, code: "INVALID_ARGS", message: "Missing ticket ID or deletion" };
+        }
+        const saved = deletedTickets.get(id);
+        const restored = { ok: true, restored: true, id, deletion, skippedLinks: [] };
+        if (!saved) {
+          if (lastUndo.get(id) === deletion) return restored;
+          if (lastUndo.has(id)) return { ok: false, code: "CHANGED", message: "This ticket changed after deletion" };
+          return { ok: false, code: "NOT_FOUND", message: "There is no saved deletion for this ticket" };
+        }
+        if (saved.deletion !== deletion) return { ok: false, code: "DELETED_AGAIN", message: "The ticket was deleted again" };
+        if (table.has(id)) return { ok: false, code: "CHANGED", message: "This ticket changed after deletion" };
+        table.set(id, saved.item);
+        updates.set(id, saved.updates);
+        deletedTickets.delete(id);
+        lastUndo.set(id, deletion);
+        emitFrame("action_items_changed", { id, restored: true });
+        emitFrame("comment_threads_changed", { threadId: null, subjectKind: "task", subjectKey: id, change: "subject_state" });
+        return restored;
       }
       case "projects.action_tracks_list": {
         state.trackListCalls += 1;
@@ -1032,6 +1130,13 @@ export function createFakeActionItemsBackend() {
         );
         trackEvent("deleted", track, { clearedTaskCount: cleared });
         return { id: track.id, project_id: track.project_id, cleared_task_count: cleared };
+      }
+      case "projects.action_decision_get": {
+        rejectExtra(command, args, DECISION_FIELDS[command]);
+        const id = entityId(command, args.id, "decision id");
+        const stored = decisions.get(id);
+        if (!stored) fail(command, `action decision not found: ${id}`);
+        return clone(decisionView(stored));
       }
       case "projects.action_decisions_list": {
         rejectExtra(command, args, DECISION_FIELDS[command]);
@@ -1282,6 +1387,8 @@ export function createFakeActionItemsBackend() {
     reset() {
       channels.clear();
       table.clear();
+      deletedTickets.clear();
+      lastUndo.clear();
       columns.clear();
       state.listCalls = 0;
       state.updateCalls = [];

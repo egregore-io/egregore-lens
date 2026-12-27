@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
 import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
@@ -20,7 +20,7 @@ import {
   openSurface,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
-import { BrowserSurface, browserPaneContribution } from "./BrowserSurface";
+import { BrowserSurface, browserPaneContribution } from "./BrowserSurfaceView";
 import { BROWSER_SURFACE_ID } from "./browserSurface";
 import {
   browserSurfaceState,
@@ -75,8 +75,33 @@ function tabUrl(tab: BrowserTab): string {
   return tab.source.url;
 }
 
+/** With little room the sites are a drawer; it stays while a row in it is closed. */
+function showSites() {
+  if (!document.querySelector('.list-pane[data-list="drawer"]')) fireEvent.click(screen.getByRole("button", { name: "Sites" }));
+}
+
+function siteRow(name: string | RegExp): HTMLElement {
+  showSites();
+  return within(screen.getByRole("region", { name: "Open sites" })).getByRole("button", { name });
+}
+
+const inFront = (name: string | RegExp) => siteRow(name).getAttribute("aria-current") === "true";
+
+function openNewPage() {
+  showSites();
+  fireEvent.click(screen.getByRole("button", { name: "New" }));
+}
+
+/** The field one types in: of the new page, or of the bar, called with its key. */
+function addressField(): HTMLInputElement {
+  const there = screen.queryByRole("textbox", { name: /^(Where to\?|Address)$/ });
+  if (!there) fireEvent.keyDown(screen.getByRole("region", { name: "Browser" }), { key: "l", ctrlKey: true });
+  return (there ?? screen.getByRole("textbox", { name: "Address" })) as HTMLInputElement;
+}
+
 describe("BrowserSurface", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     window.lensElectron = {
       browserResolveGuest: vi.fn(async ({ binding }) => ({
         identity: `url:${binding.guest.source.url}`,
@@ -92,51 +117,67 @@ describe("BrowserSurface", () => {
     vi.unstubAllGlobals();
   });
 
-  it("remembers the address pin across remounts separately from new tabs", () => {
+  const barState = () => screen.getByRole("region", { name: "Browser" }).getAttribute("data-bar");
+
+  it("remembers that the bar stays, also for a new page", () => {
     const tab = browserTabFromSource("https://one.example/");
     const params = { tabs: [tab], activeTabId: tab.id };
     const first = renderBrowser(params);
-    expect(first.container.querySelector(".browser-address")?.getAttribute("data-fixed")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "Pin address bar" }));
+    expect(barState()).toBe("away");
+    fireEvent.click(screen.getByRole("button", { name: "Keep the bar open" }));
     first.unmount();
     const second = renderBrowser(params);
-    expect(second.container.querySelector(".browser-address")?.getAttribute("data-fixed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "Unpin address bar" }));
-    expect(second.container.querySelector(".browser-address")?.getAttribute("data-fixed")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    expect(barState()).toBe("stays");
+    fireEvent.click(screen.getByRole("button", { name: "Keep the bar open" }));
+    expect(barState()).not.toBe("stays");
+    openNewPage();
     second.rerender(<BrowserSurface contract={second.contract} />);
-    expect(document.activeElement).toBe(screen.getByRole("textbox"));
-    expect(second.container.querySelector(".browser-address")?.getAttribute("data-fixed")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Where to?" }));
+    expect(barState()).toBe("stays");
   });
 
-  it("selects the URL from the focused Browser and cancels edits on Escape", () => {
+  it("selects the whole address with Ctrl+L and lets go of it on Escape", () => {
     const tab = browserTabFromSource("https://one.example/");
     renderBrowser({ tabs: [tab], activeTabId: tab.id });
-    fireEvent.keyDown(screen.getByRole("tab"), { key: "l", ctrlKey: true });
-    const field = screen.getByRole("textbox") as HTMLInputElement;
+    const field = addressField();
     expect(document.activeElement).toBe(field);
-    expect(field.selectionEnd).toBe(field.value.length);
+    expect(field.value).toBe(tab.source.url);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
     fireEvent.change(field, { target: { value: "unsent.example" } });
     fireEvent.keyDown(field, { key: "Escape" });
-    expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe(tab.source.url);
+    expect(screen.queryByRole("textbox", { name: "Address" })).toBeNull();
+    expect(addressField().value).toBe(tab.source.url);
   });
 
-  it("ignores address shortcuts from other guests", async () => {
-    let shortcut!: (id: number) => void;
+  it("answers keys pressed in its own page, and ignores other guests", async () => {
+    let address!: (id: number) => void;
+    let walk!: (id: number, direction: "back" | "forward") => void;
     const off = vi.fn();
     window.lensElectron!.onBrowserAddressShortcut = callback => {
-      shortcut = callback;
+      address = callback;
+      return off;
+    };
+    window.lensElectron!.onBrowserWalkShortcut = callback => {
+      walk = callback;
       return off;
     };
     const tab = browserTabFromSource("https://one.example/");
     const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
-    Object.assign(await screen.findByTestId("browser-webview"), { getWebContentsId: () => 7 });
-    shortcut(9);
-    expect(document.activeElement).not.toBe(screen.getByRole("textbox"));
-    shortcut(7);
-    expect(document.activeElement).toBe(screen.getByRole("textbox"));
+    const page = { getWebContentsId: () => 7, goBack: vi.fn(), goForward: vi.fn() };
+    Object.assign(await screen.findByTestId("browser-webview"), page);
+    act(() => address(9));
+    act(() => walk(9, "back"));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(page.goBack).not.toHaveBeenCalled();
+    act(() => walk(7, "back"));
+    act(() => walk(7, "forward"));
+    expect(page.goBack).toHaveBeenCalledTimes(1);
+    expect(page.goForward).toHaveBeenCalledTimes(1);
+    expect(barState()).toBe("away");
+    act(() => address(7));
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Address" }));
     view.unmount();
-    expect(off).toHaveBeenCalled();
+    expect(off).toHaveBeenCalledTimes(2);
   });
 
   it("renders one phone drawer address, copies the active URL and dismisses without closing pages", async () => {
@@ -236,23 +277,22 @@ describe("BrowserSurface", () => {
     });
   });
 
-  it("starts as a web shell with the shared address bar", () => {
-    const { container } = renderBrowser();
-
-    expect(container.querySelector(".file-path-bar")).toBeTruthy();
-    expect(screen.getByRole("textbox", { name: "Web URL" })).toBeTruthy();
-    expect(screen.getByText("Open a website")).toBeTruthy();
-    expect(screen.queryByText("Web URL")).toBeNull();
+  it("starts with one field and nothing it does not know", () => {
+    renderBrowser();
+    expect(screen.getByRole("heading", { name: "Where to?" })).toBeTruthy();
+    expect(screen.getAllByRole("textbox")).toEqual([screen.getByRole("textbox", { name: "Where to?" })]);
+    expect(screen.queryByText("On this computer")).toBeNull();
+    expect(screen.queryByText(/Last visited/)).toBeNull();
   });
 
-  it("shares one address field between the start card and the phone drawer header", () => {
+  it("has one address field, on the start page and in the phone drawer header", () => {
     const { container, contract, rerender } = renderBrowser();
-    expect(container.querySelector(".browser-start-card input")).toBe(screen.getByRole("textbox"));
+    expect(container.querySelector(".browser-start-page input")).toBe(screen.getByRole("textbox"));
     rerender(<PhoneDrawerContext.Provider value={vi.fn()}>
       <BrowserSurface contract={contract} />
     </PhoneDrawerContext.Provider>);
     expect(container.querySelector("[data-phone-drawer-header] input")).toBe(screen.getByRole("textbox"));
-    expect(container.querySelector(".browser-start-card input")).toBeNull();
+    expect(container.querySelector(".browser-content input")).toBeNull();
   });
 
   it("survives a guest that is not ready during refresh and detached on close", async () => {
@@ -261,10 +301,11 @@ describe("BrowserSurface", () => {
     const guest = await screen.findByTestId("browser-webview");
     const execute = vi.fn(() => { throw new Error("WebView must be attached"); });
     Object.assign(guest, { executeJavaScript: execute });
-    view.rerender(<BrowserSurface contract={view.contract} />);
-    expect(execute).toHaveBeenCalled();
-    execute.mockClear();
+    fireEvent.focusOut(guest);
+    expect(execute).toHaveBeenCalledTimes(1);
     view.unmount();
+    execute.mockClear();
+    await act(async () => {});
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -272,16 +313,19 @@ describe("BrowserSurface", () => {
     const tabs = ["one", "two"].map(host => browserTabFromSource(`https://${host}.example/`));
     const view = renderBrowser({ tabs, activeTabId: tabs[1]!.id });
     const click = (name: string) => {
+      showSites();
       fireEvent.click(screen.getByRole("button", { name }));
       view.rerender(<BrowserSurface contract={view.contract} />);
     };
     click(`Close ${tabs[0]!.title}`);
     expect(readBrowserSurfaceState(view.contract.instanceState).activeTabId).toBe(tabs[1]!.id);
-    click("New tab");
-    click("Close new tab");
-    expect(screen.queryByRole("tab", { name: "New tab" })).toBeNull();
+    click("New");
+    expect(screen.getByText("Where to?")).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Where to?" }), { key: "Escape" });
+    view.rerender(<BrowserSurface contract={view.contract} />);
+    expect(screen.queryByText("Where to?")).toBeNull();
     click(`Close ${tabs[1]!.title}`);
-    expect(screen.getByText("Open a website")).toBeTruthy();
+    expect(screen.getByText("Where to?")).toBeTruthy();
     expect(readBrowserSurfaceState(view.contract.instanceState).tabs).toEqual([]);
   });
 
@@ -290,18 +334,18 @@ describe("BrowserSurface", () => {
     const view = renderBrowser({ tabs, activeTabId: tabs[1]!.id });
     const guests = await screen.findAllByTestId("browser-webview");
     if (selected === "draft") {
-      fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+      openNewPage();
       view.rerender(<BrowserSurface contract={view.contract} />);
     }
-    const inactive = screen.getByRole("tab", { name: tabs[2]!.title });
+    const inactive = siteRow(tabs[2]!.title);
     inactive.focus();
     fireEvent.keyDown(inactive, { key: "w", ctrlKey: true });
     view.rerender(<BrowserSurface contract={view.contract} />);
     expect(readBrowserSurfaceState(view.contract.instanceState)).toMatchObject({
       tabs: [tabs[0], tabs[1]], activeTabId: tabs[1]!.id, draftOpen: selected === "draft",
     });
-    expect(screen.getByRole("tab", { name: selected === "draft" ? "New tab" : tabs[1]!.title })
-      .getAttribute("aria-selected")).toBe("true");
+    if (selected === "draft") expect(screen.getByText("Where to?")).toBeTruthy();
+    else expect(inFront(tabs[1]!.title)).toBe(true);
     expect(screen.getAllByTestId("browser-webview")).toEqual(guests.slice(0, 2));
   });
 
@@ -328,7 +372,7 @@ describe("BrowserSurface", () => {
     const [survivingGuest] = await screen.findAllByTestId("browser-webview");
     expect(layout.state.activeSurfaceId).toBe(opened.surfaceId);
     const key = { key: "w", code: "KeyW", ctrlKey: true };
-    screen.getByRole("tab", { name: tabs[1].title }).focus();
+    siteRow(tabs[1].title).focus();
     fireEvent.keyDown(document.activeElement!, key);
     view.rerender(shell());
     expect(document.activeElement).toBe(document.body);
@@ -340,23 +384,24 @@ describe("BrowserSurface", () => {
     expect(screen.getByTestId("browser-webview")).toBe(survivingGuest);
 
     fireEvent.keyUp(document.activeElement!, key);
-    screen.getByRole("tab", { name: tabs[0].title }).focus();
+    siteRow(tabs[0].title).focus();
     fireEvent.keyDown(document.activeElement!, key);
     view.rerender(shell());
     expect(readBrowserSurfaceState(contract.instanceState).tabs).toEqual([]);
     expect(layout.state.surfaces[opened.surfaceId]).toBeDefined();
-    expect(screen.getByText("Open a website")).toBeTruthy();
+    expect(screen.getByText("Where to?")).toBeTruthy();
   });
 
-  it.each(["website", "draft"])("closes the selected %s from the New tab button", async (selected) => {
+  it.each(["website", "draft"])("closes the selected %s from the New button", async (selected) => {
     const tabs = ["one", "two", "three"].map(host => browserTabFromSource(`https://${host}.example/`));
     const view = renderBrowser({ tabs, activeTabId: tabs[1].id });
     const guests = await screen.findAllByTestId("browser-webview");
-    const add = screen.getByRole("button", { name: "New tab" });
     if (selected === "draft") {
-      fireEvent.click(add);
+      openNewPage();
       view.rerender(<BrowserSurface contract={view.contract} />);
     }
+    showSites();
+    const add = screen.getByRole("button", { name: "New" });
     add.focus();
     fireEvent.keyDown(add, { key: "w", ctrlKey: true });
     view.rerender(<BrowserSurface contract={view.contract} />);
@@ -368,7 +413,7 @@ describe("BrowserSurface", () => {
       activeTabId: expectedTab.id,
       draftOpen: false,
     });
-    expect(screen.getByRole("tab", { name: expectedTab.title }).getAttribute("aria-selected")).toBe("true");
+    expect(inFront(expectedTab.title)).toBe(true);
     expect(screen.getAllByTestId("browser-webview").filter(guest => guest.getAttribute("aria-hidden") === "false"))
       .toEqual([expectedGuest]);
   });
@@ -378,7 +423,7 @@ describe("BrowserSurface", () => {
     const view = renderBrowser({ tabs: tabs.slice(0, 2), activeTabId: tabs[0].id });
     await screen.findAllByTestId("browser-webview");
     view.contract.instanceState.patch({ tabs, activeTabId: tabs[2].id });
-    fireEvent.keyDown(screen.getByRole("tab", { name: tabs[1].title }), { key: "w", ctrlKey: true });
+    fireEvent.keyDown(siteRow(tabs[1].title), { key: "w", ctrlKey: true });
     expect(readBrowserSurfaceState(view.contract.instanceState)).toMatchObject({
       tabs: [tabs[0], tabs[2]], activeTabId: tabs[2].id,
     });
@@ -389,13 +434,13 @@ describe("BrowserSurface", () => {
     const view = renderBrowser({ tabs: [original], activeTabId: original.id });
     const firstGuest = await screen.findByTestId("browser-webview");
 
-    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    openNewPage();
     view.rerender(<BrowserSurface contract={view.contract} />);
 
-    const input = screen.getByRole("textbox", { name: "Web URL" }) as HTMLInputElement;
+    const input = addressField();
     expect(input.value).toBe("");
     expect(document.activeElement).toBe(input);
-    expect(screen.getByRole("tab", { name: "New tab" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("Where to?")).toBeTruthy();
     expect(screen.getByTestId("browser-webview")).toBe(firstGuest);
     expect(firstGuest.getAttribute("aria-hidden")).toBe("true");
     expect(window.lensElectron!.browserResolveGuest).toHaveBeenCalledTimes(1);
@@ -409,8 +454,8 @@ describe("BrowserSurface", () => {
     expect(readBrowserSurfaceState(view.contract.instanceState).tabs.map(tabUrl)).toEqual([
       "https://example.com/", "https://docs.example.com/",
     ]);
-    expect(screen.queryByRole("tab", { name: "New tab" })).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "example.com" }));
+    expect(screen.queryByText("Where to?")).toBeNull();
+    fireEvent.click(siteRow("example.com"));
     view.rerender(<BrowserSurface contract={view.contract} />);
     expect(firstGuest.getAttribute("aria-hidden")).toBe("false");
   });
@@ -418,15 +463,15 @@ describe("BrowserSurface", () => {
   it("retains a blank tab across remount and rejects unsafe URLs without making a guest", () => {
     const contract = createBrowserContract("browser-new-tab", {});
     const view = render(<BrowserSurface contract={contract} />);
-    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    openNewPage();
     view.unmount();
     render(<BrowserSurface contract={contract} />);
 
-    expect(screen.getByRole("tab", { name: "New tab" }).getAttribute("aria-selected")).toBe("true");
-    const input = screen.getByRole("textbox", { name: "Web URL" });
+    expect(screen.getByText("Where to?")).toBeTruthy();
+    const input = addressField();
     fireEvent.change(input, { target: { value: "file:///tmp/private.html" } });
     fireEvent.submit(input.closest("form")!);
-    expect(screen.getByText("Enter a valid URL.")).toBeTruthy();
+    expect(screen.getByText("Only http and https addresses open here.")).toBeTruthy();
     expect(screen.queryByTestId("browser-webview")).toBeNull();
     expect(window.lensElectron!.browserResolveGuest).not.toHaveBeenCalled();
   });
@@ -441,14 +486,14 @@ describe("BrowserSurface", () => {
     guest.getTitle = () => "Updated page title";
     fireEvent(guest, new Event("page-title-updated"));
     view.rerender(<BrowserSurface contract={view.contract} />);
-    expect(screen.getByRole("tab", { name: second.title }).getAttribute("aria-selected")).toBe("true");
+    expect(inFront(second.title)).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    openNewPage();
     view.rerender(<BrowserSurface contract={view.contract} />);
     fireEvent(guest, new Event("page-title-updated"));
     view.rerender(<BrowserSurface contract={view.contract} />);
-    expect(screen.getByRole("tab", { name: "New tab" }).getAttribute("aria-selected")).toBe("true");
-    expect((screen.getByRole("textbox", { name: "Web URL" }) as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("Where to?")).toBeTruthy();
+    expect((addressField()).value).toBe("");
     expect(screen.getAllByTestId("browser-webview")[0]).toBe(guest);
   });
 
@@ -461,14 +506,14 @@ describe("BrowserSurface", () => {
       const [guest] = await screen.findAllByTestId("browser-webview") as Array<HTMLElement & {
         getURL: () => string; getTitle: () => string;
       }>;
-      fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+      openNewPage();
       view.rerender(<BrowserSurface contract={view.contract} />);
       guest!.getURL = () => "https://example.com/redirected";
       guest!.getTitle = () => "Redirected";
       fireEvent(guest!, new Event(eventName));
       view.rerender(<BrowserSurface contract={view.contract} />);
 
-      expect(screen.getByRole("tab", { name: "New tab" }).getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByText("Where to?")).toBeTruthy();
       expect(readBrowserSurfaceState(view.contract.instanceState)).toMatchObject({
         activeTabId: second.id,
         draftOpen: true,
@@ -484,7 +529,7 @@ describe("BrowserSurface", () => {
   it("restores browser tabs for the same surface id after remount", async () => {
     const contract = createBrowserContract("browser-right", {});
     const first = render(<BrowserSurface contract={contract} />);
-    const input = screen.getByRole("textbox", { name: "Web URL" });
+    const input = addressField();
     fireEvent.change(input, { target: { value: "https://example.com" } });
     fireEvent.submit(input.closest("form")!);
     first.unmount();
@@ -516,18 +561,16 @@ describe("BrowserSurface", () => {
     ]);
   });
 
-  it("opens typed URLs as Web subtabs without rendering an orphan URL row", async () => {
+  it("opens a typed address as one site of the list", async () => {
     const view = renderBrowser();
 
-    const urlInput = screen.getByRole("textbox", { name: "Web URL" });
+    const urlInput = addressField();
     fireEvent.change(urlInput, { target: { value: "example.com" } });
     fireEvent.submit(urlInput.closest("form")!);
     view.rerender(<BrowserSurface contract={view.contract} />);
 
-    expect(screen.queryByRole("tablist", { name: "Browser items" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: /^web$/i })).toBeNull();
-    expect(screen.getByRole("tablist", { name: "Open websites" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /example\.com/i })).toBeTruthy();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(siteRow("example.com")).toBeTruthy();
     expect((await screen.findByTestId("browser-webview")).getAttribute("src")).toBe("https://example.com/");
     expect(screen.queryByText("https://example.com/")).toBeNull();
   });
@@ -653,11 +696,11 @@ describe("BrowserSurface", () => {
   it("rejects explicit non-http URL schemes instead of coercing them", () => {
     renderBrowser();
 
-    const urlInput = screen.getByRole("textbox", { name: "Web URL" });
+    const urlInput = addressField();
     fireEvent.change(urlInput, { target: { value: "file:///tmp/index.html" } });
     fireEvent.submit(urlInput.closest("form")!);
 
-    expect(screen.getByText("Enter a valid URL.")).toBeTruthy();
+    expect(screen.getByText("Only http and https addresses open here.")).toBeTruthy();
     expect(screen.queryByTestId("browser-webview")).toBeNull();
   });
 
@@ -667,7 +710,7 @@ describe("BrowserSurface", () => {
       activeTabId: "url:https://example.com/",
     });
 
-    const urlInput = screen.getByRole("textbox", { name: "Web URL" });
+    const urlInput = addressField();
     fireEvent.change(urlInput, { target: { value: "docs.example.com" } });
     fireEvent.submit(urlInput.closest("form")!);
     view.rerender(<BrowserSurface contract={view.contract} />);
@@ -677,8 +720,8 @@ describe("BrowserSurface", () => {
         "https://docs.example.com/",
       );
     });
-    expect(screen.getByRole("tab", { name: /docs\.example\.com/i })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: /^example\.com$/i })).toBeNull();
+    expect(siteRow("docs.example.com")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "example.com" })).toBeNull();
   });
 
   it("opens a requested URL in another tab without replacing the current guest", async () => {
@@ -694,13 +737,13 @@ describe("BrowserSurface", () => {
     expect(readBrowserSurfaceState(view.contract.instanceState).tabs.map(tabUrl)).toEqual([
       original.source.url, "https://docs.example.com/",
     ]);
-    expect(screen.getByRole("tab", { name: "docs.example.com" }).getAttribute("aria-selected")).toBe("true");
+    expect(inFront("docs.example.com")).toBe(true);
 
     // A repeated request focuses the original tab, without losing the other one.
     act(() => requestBrowserUrlOpen(original.source.url));
     view.rerender(<BrowserSurface contract={view.contract} />);
     expect(readBrowserSurfaceState(view.contract.instanceState).tabs).toHaveLength(2);
-    expect(screen.getByRole("tab", { name: original.title }).getAttribute("aria-selected")).toBe("true");
+    expect(inFront(original.title)).toBe(true);
     expect(screen.getAllByTestId("browser-webview")[0]).toBe(originalGuest);
     expect(window.lensElectron!.browserDisposeGuest).not.toHaveBeenCalled();
   });
@@ -770,12 +813,12 @@ describe("BrowserSurface", () => {
     view.rerender(<BrowserSurface contract={view.contract} />);
 
     await waitFor(() => {
-      expect((screen.getByRole("textbox", { name: "Web URL" }) as HTMLInputElement).value).toBe(
+      expect((addressField()).value).toBe(
         "https://example.com/docs",
       );
     });
-    expect(screen.getByRole("tab", { name: /^docs$/i })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: /^example\.com$/i })).toBeNull();
+    expect(siteRow("Docs")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "example.com" })).toBeNull();
     // The tab keeps its identity, so its webview (history, session) stays.
     expect(view.contract.instanceState.snapshot).toEqual({
       tabs: [
@@ -831,6 +874,36 @@ describe("BrowserSurface", () => {
     },
   );
 
+  it("offers the site that led to Google's sign-in in the person's own browser, and the way back", async () => {
+    const openExternal = vi.fn(async () => ({ ok: true }));
+    Object.assign(window.lensElectron!, { openExternal });
+    const tab = browserTabFromSource("https://shop.example/login");
+    const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
+    const webview = await screen.findByTestId("browser-webview") as HTMLElement & { getTitle: () => string; getURL: () => string };
+    const goBack = vi.fn();
+    Object.assign(webview, { goBack, canGoBack: () => true });
+    const follow = (url: string) => {
+      webview.getURL = () => url;
+      webview.getTitle = () => "";
+      fireEvent(webview, new Event("did-navigate"));
+      view.rerender(<BrowserSurface contract={view.contract} />);
+    };
+    expect(screen.queryByRole("button", { name: "Open in your browser" })).toBeNull();
+    follow("https://accounts.google.com/v3/signin/identifier?state=private");
+    expect(screen.getByRole("heading", { name: "Sign in with Google in your own browser" })).toBeTruthy();
+    expect(screen.getByText("You will be signed in to shop.example there, not in this pane.")).toBeTruthy();
+    expect(openExternal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Open in your browser" }));
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith("https://shop.example/login");
+    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    expect(goBack).toHaveBeenCalledOnce();
+    follow("https://shop.example/login");
+    expect(screen.queryByRole("button", { name: "Open in your browser" })).toBeNull();
+    // Only Google's own address, not one that looks like it.
+    follow("https://accounts.google.com.example/");
+    expect(screen.queryByRole("button", { name: "Open in your browser" })).toBeNull();
+  });
+
   it("a followed redirect into another scope keeps the guest and its history, both ways; Back acts on it", async () => {
     const tab = browserTabFromSource("http://127.0.0.1:18431/start");
     expect(tab.contentType).toBe("live");
@@ -838,7 +911,8 @@ describe("BrowserSurface", () => {
     const webview = await screen.findByTestId("browser-webview") as HTMLElement & {
       getTitle: () => string; getURL: () => string; goBack: () => void;
     };
-    webview.goBack = vi.fn();
+    Object.assign(webview, { goBack: vi.fn(), canGoBack: () => true });
+    expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
     const follow = async (url: string) => {
       webview.getURL = () => url;
       webview.getTitle = () => "";
@@ -857,7 +931,7 @@ describe("BrowserSurface", () => {
     expect((window.lensElectron!.browserResolveGuest as ReturnType<typeof vi.fn>).mock.calls[0]![0].binding.guest).toMatchObject({
       source: { url: "http://127.0.0.1:18431/start" }, allowlistScope: "browser:live",
     });
-    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(webview.goBack).toHaveBeenCalledTimes(1);
 
     // Reopening (a remount) opens the destination directly, in its own scope.
@@ -876,7 +950,7 @@ describe("BrowserSurface", () => {
     const rejection = (code: string, errno: number, url: string) =>
       Object.assign(new Error(`${code} (${errno}) loading '${url}'`), { code, errno, url });
     const type = (value: string) => {
-      const input = screen.getByRole("textbox", { name: "Web URL" });
+      const input = addressField();
       fireEvent.change(input, { target: { value } });
       fireEvent.submit(input.closest("form")!);
       view.rerender(<BrowserSurface contract={view.contract} />);
@@ -916,7 +990,7 @@ describe("BrowserSurface", () => {
       const { view, webview } = await mounted();
       let rejectA!: (reason: Error) => void;
       webview.loadURL = vi.fn(() => new Promise<void>((_, reject) => { rejectA = reject; }));
-      const input = screen.getByRole("textbox", { name: "Web URL" });
+      const input = addressField();
       fireEvent.change(input, { target: { value: "https://example.com/A" } });
       fireEvent.submit(input.closest("form")!);
       webview.getURL = () => "https://example.com/B";
@@ -937,7 +1011,7 @@ describe("BrowserSurface", () => {
     });
 
     const typeAddress = (url: string) => {
-      const input = screen.getByRole("textbox", { name: "Web URL" });
+      const input = addressField();
       fireEvent.change(input, { target: { value: url } });
       fireEvent.submit(input.closest("form")!);
     };
@@ -1027,7 +1101,7 @@ describe("BrowserSurface", () => {
       .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectA = reject; }))
       .mockResolvedValue(undefined);
     for (const url of ["https://example.com/A", "https://example.com/B"]) {
-      const input = screen.getByRole("textbox", { name: "Web URL" });
+      const input = addressField();
       fireEvent.change(input, { target: { value: url } });
       fireEvent.submit(input.closest("form")!);
       fireEvent(webview, new Event("did-start-loading"));
@@ -1044,7 +1118,7 @@ describe("BrowserSurface", () => {
     const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
     const webview = await screen.findByTestId("browser-webview") as HTMLElement & { loadURL: (url: string) => void };
     webview.loadURL = vi.fn();
-    const input = () => screen.getByRole("textbox", { name: "Web URL" });
+    const input = () => addressField();
 
     fireEvent.change(input(), { target: { value: "https://example.com/docs" } });
     fireEvent.submit(input().closest("form")!);
@@ -1065,16 +1139,16 @@ describe("BrowserSurface", () => {
     const tab = { ...browserTabFromSource("https://example.com/"), source: { kind: "url" as const, url: "https://example.com/docs" } };
     const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
     await screen.findByTestId("browser-webview");
-    const input = screen.getByRole("textbox", { name: "Web URL" });
+    const input = addressField();
     fireEvent.change(input, { target: { value: "https://example.com/" } });
     fireEvent.submit(input.closest("form")!);
     view.rerender(<BrowserSurface contract={view.contract} />);
     await waitFor(() => expect(screen.getByTestId("browser-webview").getAttribute("src")).toBe("https://example.com/"));
     expect(readBrowserSurfaceState(view.contract.instanceState).tabs.map(tabUrl)).toEqual(["https://example.com/"]);
 
-    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+    openNewPage();
     view.rerender(<BrowserSurface contract={view.contract} />);
-    const draft = screen.getByRole("textbox", { name: "Web URL" });
+    const draft = addressField();
     fireEvent.change(draft, { target: { value: "example.com" } });
     fireEvent.submit(draft.closest("form")!);
     view.rerender(<BrowserSurface contract={view.contract} />);
@@ -1135,7 +1209,7 @@ describe("BrowserSurface", () => {
     expect(readBrowserSurfaceState(view.contract.instanceState).tabs.map(tabUrl)).toEqual(["http://erp.localhost/"]);
   });
 
-  it("switches active website tabs through the shared tab strip and persists instance state", () => {
+  it("switches sites in the list and persists instance state", () => {
     const tabs = [
       {
         id: "url:https://example.com/",
@@ -1169,16 +1243,12 @@ describe("BrowserSurface", () => {
       "browser-pane",
     );
 
-    const first = screen.getByRole("tab", { name: /^example\.com$/i });
-    const second = screen.getByRole("tab", { name: /docs\.example\.com/i });
-    expect(first.getAttribute("aria-selected")).toBe("true");
-    expect(second.getAttribute("aria-selected")).toBe("false");
+    expect([inFront("example.com"), inFront("docs.example.com")]).toEqual([true, false]);
 
-    fireEvent.click(second);
+    fireEvent.click(siteRow("docs.example.com"));
     view.rerender(<BrowserSurface contract={view.contract} />);
 
-    expect(first.getAttribute("aria-selected")).toBe("false");
-    expect(second.getAttribute("aria-selected")).toBe("true");
+    expect([inFront("example.com"), inFront("docs.example.com")]).toEqual([false, true]);
     expect(view.contract.instanceState.snapshot).toEqual({
       tabs,
       activeTabId: "url:https://docs.example.com/",
@@ -1225,7 +1295,7 @@ describe("BrowserSurface", () => {
     expect(webviews[0].getAttribute("aria-hidden")).toBe("false");
     expect(webviews[1].getAttribute("aria-hidden")).toBe("true");
 
-    fireEvent.click(screen.getByRole("tab", { name: /docs\.example\.com/i }));
+    fireEvent.click(siteRow("docs.example.com"));
     view.rerender(<BrowserSurface contract={view.contract} />);
 
     webviews = screen.getAllByTestId("browser-webview");
@@ -1254,7 +1324,7 @@ describe("BrowserSurface", () => {
     });
 
     expect(screen.queryByText("report.pdf")).toBeNull();
-    expect(screen.getByText("Open a website")).toBeTruthy();
+    expect(screen.getByText("Where to?")).toBeTruthy();
   });
 
   it("filters unsafe persisted browser tab URLs before rendering webviews", () => {
@@ -1290,7 +1360,7 @@ describe("BrowserSurface", () => {
     });
 
     expect(screen.queryByTestId("browser-webview")).toBeNull();
-    expect(screen.getByText("Open a website")).toBeTruthy();
+    expect(screen.getByText("Where to?")).toBeTruthy();
   });
 
   it("renders a keyboard reachable open-in-new-pane affordance for URL tabs", () => {
@@ -1301,7 +1371,8 @@ describe("BrowserSurface", () => {
       { openSurface },
     );
 
-    screen.getByRole("button", { name: "Open example.com in new pane" }).click();
+    fireEvent.contextMenu(siteRow("example.com"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in a new pane" }));
     expect(openSurface).toHaveBeenCalledWith({
       kind: "browser",
       title: "example.com",
@@ -1328,17 +1399,15 @@ describe("BrowserSurface", () => {
     });
   });
 
-  it("keeps the full long website title available while its in-shell action stays separate", () => {
+  it("keeps the full long title and address of a site at hand, beside its Close", () => {
     const title = "Setting guidelines for repository contributors - GitHub Docs";
     const source = browserTabFromSource("https://docs.github.com/contributing");
     renderBrowser({ tabs: [{ ...source, title }] });
 
-    const tab = screen.getByRole("tab", { name: title });
-    const action = screen.getByRole("button", { name: `Open ${title} in new pane` });
-    expect(tab.title).toBe(`${title}\n${source.source.url}`);
-    expect(tab.querySelector("span")?.textContent).toBe(title);
-    expect(tab.parentElement).toBe(action.parentElement);
-    expect(tab.contains(action)).toBe(false);
-    expect(tab.parentElement?.classList.contains("browser-web-tab-shell")).toBe(true);
+    const row = siteRow(title);
+    const action = screen.getByRole("button", { name: `Close ${title}` });
+    expect(row.title).toBe(`${title}\n${source.source.url}`);
+    expect(row.parentElement).toBe(action.parentElement);
+    expect(row.contains(action)).toBe(false);
   });
 });

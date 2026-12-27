@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { watchRenderer } = require("./rendererWatch.cjs");
 
-function fixture(shared = false) {
+function fixture(shared = false, internal = true) {
   const actions = [], entries = [];
   const url = "file:///fixture/index.html";
   const mainFrame = { url, collectJavaScriptCallStack: async () =>
@@ -16,7 +16,8 @@ function fixture(shared = false) {
   const win = { webContents: wc, isVisible: () => true, isMinimized: () => false };
   let time = 0, callback;
   const bridge = { pending: new Map(), child: {}, invoke: async (_, {entries: [entry]}) => entries.push(entry.data) };
-  watchRenderer(win, bridge, {
+  const diagnostics = watchRenderer(win, bridge, {
+    internal,
     appEntry: { packagedEntry: "/fixture/index.html" },
     getContents: () => shared ? [wc, { ...wc }] : [wc],
     now: () => time, schedule(fn) { callback = fn; return { unref() {} }; },
@@ -30,7 +31,7 @@ function fixture(shared = false) {
     beat();
   }
   navigate();
-  return { win, wc, actions, entries, beat, unsafe, navigate, bridge,
+  return { diagnostics, win, wc, actions, entries, beat, unsafe, navigate, bridge,
     tick(n, step = 500) { for (; n > 0; n -= step) { time += step; callback(); } } };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -95,4 +96,44 @@ test("subframes cannot cancel recovery and navigation discards a stale stack", a
   a.beat(true, {url: a.wc.mainFrame.url});
   a.tick(1500);
   assert.equal(a.actions.length, 1);
+});
+
+function sample(a, pane, usedHeapSize, senderFrame = a.wc.mainFrame) {
+  a.wc.emit("ipc-message", { senderFrame }, "lens:renderer-heartbeat", true,
+    { pane, usedHeapSize, totalHeapSize: 600000, heapSizeLimit: 4194048, url: "/private" });
+}
+
+test("heap budget warns once in development, without forcing recovery", async () => {
+  const a = fixture();
+  sample(a, "chat", 512 * 1024);
+  await flush();
+  assert.equal(a.entries.length, 0);
+  sample(a, "mockups", 512 * 1024 + 1);
+  sample(a, "mockups", 550000);
+  await flush();
+  assert.equal(a.entries.length, 1);
+  assert.equal(a.entries[0].usedHeapKiB, 524289);
+  assert.deepEqual(a.actions, []);
+});
+
+test("production retains only safe main-frame measurements across a crash until navigation", async () => {
+  const a = fixture(false, false);
+  sample(a, "chat", 10000);
+  sample(a, "mockups", 550000);
+  sample(a, "terminal", 42, { url: a.wc.mainFrame.url });
+  a.wc.emit("render-process-gone");
+  await flush();
+  assert.deepEqual(a.entries, []);
+  assert.deepEqual(a.diagnostics(), { activePane: "mockups", previousPane: "chat", navigationAgeMs: 0,
+    sampleAgeMs: 0, usedHeapKiB: 550000, totalHeapKiB: 600000, heapLimitKiB: 4194048 });
+  a.navigate();
+  assert.equal(a.diagnostics(), null);
+  sample(a, "/private", NaN);
+  assert.equal(a.diagnostics().activePane, "other");
+  assert.equal(a.diagnostics().usedHeapKiB, null);
+});
+
+test("startup leaves Chromium and V8 heap flags alone", () => {
+  const source = require("node:fs").readFileSync(require.resolve("./main.cjs"), "utf8");
+  assert.doesNotMatch(source, /max[-_]old[-_]space[-_]size|LENS_RENDERER_MAX_OLD_SPACE_MB/);
 });

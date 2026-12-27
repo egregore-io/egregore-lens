@@ -5,6 +5,11 @@ import {
   editCommentDraft,
   readCommentDraft,
   settleCommentDraft,
+  inWords,
+  NO_FILES,
+  readDraftFiles,
+  settleDraftFiles,
+  writeDraftFiles,
 } from "./commentDrafts";
 
 const a1 = commentDraftKey("task|a1", "th1");
@@ -52,5 +57,29 @@ describe("comment drafts", () => {
     // Never over a draft the target thread already has.
     const occupied = editCommentDraft(drafts, a1, "Already here");
     expect(settleCommentDraft(occupied, a1New, "First words", "failed", a1)).toBe(occupied);
+  });
+});
+
+describe("the files of a draft", () => {
+  const file = (id: string) => ({ id, name: `${id}.pdf`, type: "application/pdf", size: 1 });
+  const [one, two, late] = [file("one"), file("two"), file("late")];
+
+  it("go with what was sent, keep what was added meanwhile, and stay when it was refused", () => {
+    const files = writeDraftFiles(NO_FILES, a1, [one, two, late]);
+    expect(readDraftFiles(settleDraftFiles(files, a1, [one, two], "saved"), a1)).toEqual([late]);
+    expect(settleDraftFiles(files, a1, [one, two, late], "saved")).toEqual({});
+    expect(settleDraftFiles(files, a1, [one], "failed")).toBe(files);
+    expect(settleDraftFiles(files, b1, [one], "saved")).toBe(files);
+  });
+
+  it("move to the discussion that was opened, behind the files it already has", () => {
+    const files = writeDraftFiles(writeDraftFiles(NO_FILES, a1New, [one]), a1, [two]);
+    expect(settleDraftFiles(files, a1New, [one], "failed", a1)).toEqual({ [a1]: [two, one] });
+  });
+
+  it("stand for the text only when there is none", () => {
+    expect(inWords("Look", [one])).toBe("Look");
+    expect(inWords(" ", [one, two])).toBe("one.pdf, two.pdf");
+    expect(inWords("", undefined)).toBe("");
   });
 });

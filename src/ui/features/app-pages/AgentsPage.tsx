@@ -439,7 +439,7 @@ function AgentBuilder({
 
   if (loading || !draft) {
     return (
-      <div className="lens-page-loading-fill">
+      <div data-lens-opening-pending="" className="lens-page-loading-fill">
         <Spinner className="lens-agents-spin" />
         Loading agent
       </div>

@@ -485,6 +485,12 @@ def _project_doc_owner_matches(
     return owner in {candidate for candidate in candidates if candidate}
 
 
+def _page_write_lock():
+    from lens.domains.projects.docs import _PAGE_WRITE_LOCK
+
+    return _PAGE_WRITE_LOCK
+
+
 def _stamp_project_plan_comment_round(
     *,
     project_id: str,
@@ -494,17 +500,18 @@ def _stamp_project_plan_comment_round(
     author: str | None = None,
     profile_id: str | None = None,
 ) -> ProjectPlanCommentsResult:
-    result = _project_plan_comments_payload(project_id, kind, slug)
-    if kind != "plans" or not result.comments:
-        return result
-    if not _project_doc_owner_matches(
-        content=content,
-        author=author,
-        profile_id=profile_id,
-    ):
-        return result
-    result.round = max(result.round + 1, 1)
-    return _write_project_plan_comments_payload(result)
+    with _page_write_lock():
+        result = _project_plan_comments_payload(project_id, kind, slug)
+        if kind != "plans" or not result.comments:
+            return result
+        if not _project_doc_owner_matches(
+            content=content,
+            author=author,
+            profile_id=profile_id,
+        ):
+            return result
+        result.round = max(result.round + 1, 1)
+        return _write_project_plan_comments_payload(result)
 
 
 # --- command implementations ---
@@ -520,24 +527,25 @@ async def plan_comments_add_impl(
     body: ProjectPlanCommentAddArgs,
     app_handle: "AppHandle",
 ) -> ProjectPlanCommentsResult:
-    result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
-    now = int(time.time() * 1000)
-    round_value = _comment_round(body.round, result.round)
-    result.comments.append(
-        ProjectPlanComment(
-            id=uuid.uuid4().hex,
-            quote=str(body.quote or ""),
-            quote_offset=body.quote_offset,
-            anchor=str(body.anchor or ""),
-            body=str(body.body or ""),
-            author=body.author,
-            created_at=now,
-            updated_at=now,
-            round=round_value,
+    with _page_write_lock():
+        result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
+        now = int(time.time() * 1000)
+        round_value = _comment_round(body.round, result.round)
+        result.comments.append(
+            ProjectPlanComment(
+                id=uuid.uuid4().hex,
+                quote=str(body.quote or ""),
+                quote_offset=body.quote_offset,
+                anchor=str(body.anchor or ""),
+                body=str(body.body or ""),
+                author=body.author,
+                created_at=now,
+                updated_at=now,
+                round=round_value,
+            )
         )
-    )
-    result.round = max(result.round, round_value)
-    written = _write_project_plan_comments_payload(result)
+        result.round = max(result.round, round_value)
+        written = _write_project_plan_comments_payload(result)
     _route_project_plan_comment_notification(
         written,
         written.comments[-1],
@@ -566,22 +574,23 @@ async def plan_comments_reply_impl(
     body: ProjectPlanCommentReplyArgs,
     app_handle: "AppHandle",
 ) -> ProjectPlanCommentsResult:
-    result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
-    comment = _find_project_plan_comment(result.comments, body.comment_id)
-    now = int(time.time() * 1000)
-    round_value = _comment_round(body.round, result.round)
-    comment.replies.append(
-        ProjectPlanCommentReply(
-            id=uuid.uuid4().hex,
-            author=body.author,
-            body=str(body.body or ""),
-            round=round_value,
-            created_at=now,
+    with _page_write_lock():
+        result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
+        comment = _find_project_plan_comment(result.comments, body.comment_id)
+        now = int(time.time() * 1000)
+        round_value = _comment_round(body.round, result.round)
+        comment.replies.append(
+            ProjectPlanCommentReply(
+                id=uuid.uuid4().hex,
+                author=body.author,
+                body=str(body.body or ""),
+                round=round_value,
+                created_at=now,
+            )
         )
-    )
-    comment.updated_at = now
-    result.round = max(result.round, round_value)
-    written = _write_project_plan_comments_payload(result)
+        comment.updated_at = now
+        result.round = max(result.round, round_value)
+        written = _write_project_plan_comments_payload(result)
     _route_project_plan_comment_notification(
         written,
         _find_project_plan_comment(written.comments, body.comment_id),
@@ -611,15 +620,16 @@ async def plan_comments_resolve_impl(
     body: ProjectPlanCommentResolveArgs,
     app_handle: "AppHandle",
 ) -> ProjectPlanCommentsResult:
-    result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
-    comment = _find_project_plan_comment(result.comments, body.comment_id)
-    now = int(time.time() * 1000)
-    round_value = _comment_round(body.round, result.round)
-    comment.resolved = bool(body.resolved)
-    comment.resolved_round = round_value if comment.resolved else None
-    comment.updated_at = now
-    result.round = max(result.round, round_value)
-    written = _write_project_plan_comments_payload(result)
+    with _page_write_lock():
+        result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
+        comment = _find_project_plan_comment(result.comments, body.comment_id)
+        now = int(time.time() * 1000)
+        round_value = _comment_round(body.round, result.round)
+        comment.resolved = bool(body.resolved)
+        comment.resolved_round = round_value if comment.resolved else None
+        comment.updated_at = now
+        result.round = max(result.round, round_value)
+        written = _write_project_plan_comments_payload(result)
     from lens.domains.projects.docs import _emit_project_doc_bus_fact
     _emit_project_doc_bus_fact(
         kind=(

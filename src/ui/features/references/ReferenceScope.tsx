@@ -18,6 +18,9 @@ export const InActionBoardHost = createContext(false);
 
 export const TicketReferenceTarget = createContext<"rail" | "popup">("popup");
 
+/** Draws a name that no owner knows in this scope, for a surface that knows it by itself. Null: plain text. */
+export const KnownNamesContext = createContext<((written: string) => ReactNode) | null>(null);
+
 const ScopeContext = createContext<ReferenceScopeValue | null>(null);
 
 /**

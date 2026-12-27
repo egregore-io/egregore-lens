@@ -1,88 +1,172 @@
 /* Workspace rail, Tide Meridian. Sizes follow the mock at the
    default 17px UI size (1rem = 16px) and scale with the UI font knob. */
 @layer lens-features {
+  /* One strip for faces and icons, then the words. Folding takes the words
+     away and leaves the strip where it is. */
   .lens-rail-merged:has(.lens-ws-body) {
+    --rail-strip: 3.5rem;
     padding: 0;
-    background: linear-gradient(
-      to bottom,
-      color-mix(in srgb, var(--lens-text-primary) 3%, transparent),
-      transparent 28%
-    );
+    background: none;
     container-type: inline-size;
   }
-  .lens-rail-merged:has(.lens-ws-body) .lens-rl-head {
-    min-height: 2.9375rem;
-    padding: 0 0.875rem 0 1.3125rem;
-    gap: 0.375rem;
-    border: none;
-  }
-  .lens-rail-merged:has(.lens-ws-body) .lens-rl-head .lens-rl-ib {
-    width: 1.875rem;
-    height: 1.875rem;
-    color: var(--lens-ws-sub);
-    border-radius: var(--rail-radius-control);
-  }
-  .lens-rl-head strong {
-    font-weight: 550;
-    flex: 1;
-    margin-left: 0.3125rem;
-    font-size: var(--lens-text-xs);
-    letter-spacing: -0.03125rem;
-    color: var(--lens-ws-ink);
-  }
 
-  /* The headline band: full bleed, hairline pattern, quiet title. */
   .lens-ws-title {
     flex: none;
     display: flex;
     align-items: center;
-    gap: 0.375rem;
     min-width: 0;
-    height: 5.1875rem;
-    margin: 0 0 0.75rem;
-    padding: 0 1rem 0 1.25rem;
-    border-block: 1px solid var(--lens-ws-band-rule);
-    background:
-      linear-gradient(95deg, var(--lens-ws-band-from), transparent),
-      repeating-linear-gradient(
-        90deg,
-        var(--lens-ws-band-hairline) 0 1px,
-        transparent 1px 1.5rem
-      );
+    height: 3.25rem;
+    padding-inline-end: 0.625rem;
   }
   .lens-ws-title h2 {
     flex: 1;
     margin: 0;
     min-width: 0;
-    font-size: 1.4375rem;
-    font-weight: 550;
-    letter-spacing: -0.0625rem;
-    line-height: 1.2;
-    color: var(--lens-ws-ink);
-    white-space: nowrap;
+    padding-inline-start: 0.5rem;
     overflow: hidden;
+    color: var(--lens-ws-ink);
+    font-size: 0.9375rem;
+    font-weight: 560;
+    line-height: 1.2;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .lens-ws-title button {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 1.875rem;
-    min-height: 1.875rem;
-    padding: 0 0.6875rem;
-    color: var(--lens-ws-settings-ink);
-    border: 1px solid var(--lens-ws-line);
-    border-radius: var(--rail-radius-pill);
-    background: transparent;
-    font-size: var(--lens-text-micro);
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 1.875rem;
+    height: 1.875rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--rail-radius-control);
+    background: none;
+    color: var(--lens-ws-sub);
     cursor: pointer;
   }
   .lens-ws-title button:hover {
-    background: var(--lens-ws-tile-active);
+    color: var(--lens-ws-ink);
+    background: var(--lens-ws-hover);
   }
   .lens-ws-title svg {
-    width: 0.875rem;
-    height: 0.875rem;
+    width: 0.9375rem;
+    height: 0.9375rem;
+  }
+  .lens-ws-title .lens-rail-mark {
+    width: var(--rail-strip);
+    height: 100%;
+  }
+  .lens-ws-title .lens-rail-mark:hover {
+    background: none;
+  }
+  .lens-rail-mark .lens-stamped {
+    width: 1.3125rem;
+    height: 1.3125rem;
+    opacity: 0.9;
+  }
+  .lens-rail-mark:hover .lens-stamped {
+    opacity: 1;
+  }
+
+  .lens-rail-newsession {
+    flex: none;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 3rem;
+    margin-block-end: 0.375rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-ws-ink);
+    font: 520 0.90625rem/1 var(--lens-font-ui);
+    text-align: start;
+    cursor: pointer;
+  }
+  .lens-rail-newsession > span:last-child {
+    padding-inline-start: 0.5rem;
+    white-space: nowrap;
+  }
+  /* The one raised key: light from the upper left, a fine rim. */
+  .lens-rail-key {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 2.375rem;
+    height: 2.375rem;
+    margin-inline: calc((var(--rail-strip) - 2.375rem) / 2);
+    border-radius: var(--rail-radius);
+    background: var(--lens-plate-top-light, none), var(--lens-surface-raised);
+    box-shadow: var(--lens-top-edge, inset 0 1px var(--lens-border-strong)), inset 0 0 0 1px var(--lens-border-default), var(--lens-rail-lift);
+  }
+  .lens-rail-key .lens-stamped {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+  .lens-rail-newsession:hover .lens-rail-key {
+    background-color: var(--lens-surface-selected, var(--lens-surface-raised));
+  }
+  .lens-rail-newsession:active .lens-rail-key {
+    box-shadow: var(--lens-rail-press);
+  }
+  :is(.lens-rail-newsession, .lens-rail-place, .lens-ws-title button):focus-visible {
+    outline: 2px solid var(--lens-ws-pressed);
+    outline-offset: -3px;
+    border-radius: var(--rail-radius);
+  }
+
+  .lens-rail-place {
+    flex: none;
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: calc(100% - 1rem);
+    min-height: 2.25rem;
+    margin: 0 0.5rem 0.375rem;
+    padding: 0 0.625rem 0 0;
+    border: 0;
+    border-radius: var(--rail-radius);
+    background: none;
+    color: var(--lens-ws-sub);
+    font: 500 0.875rem/1.2 var(--lens-font-ui);
+    text-align: start;
+    cursor: pointer;
+    transition: background var(--lens-duration-fast) var(--lens-easing-standard), color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+  .lens-rail-place:hover {
+    background: var(--lens-ws-hover);
+    color: var(--lens-ws-ink);
+  }
+  .lens-rail-place[aria-current="page"] {
+    color: var(--lens-ws-ink);
+    background: var(--lens-row-face, linear-gradient(120deg, var(--lens-ws-selected-from), var(--lens-ws-selected-to)));
+    box-shadow: inset 0 0 0 1px var(--lens-ws-selected-ring);
+  }
+  .lens-rail-place-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: calc(var(--rail-strip) - 0.5rem);
+    color: inherit;
+  }
+  .lens-rail-place-icon svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  .lens-rail-place-label {
+    flex: 1;
+    min-width: 0;
+    padding-inline-start: 0.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-rail-place-count {
+    margin-inline-start: auto;
+    font-size: 0.8125rem;
+    font-weight: 450;
+    color: var(--lens-ws-sub);
+    font-variant-numeric: tabular-nums;
   }
 
   .lens-ws-body {
@@ -93,15 +177,9 @@
     padding: 0 15px;
     overscroll-behavior: contain;
   }
-  /* Sections sit on a two-column grid: full sections span both columns,
-     Channels and Projects share a row while both fit. */
   .lens-ws-body[data-view="workspace"] {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-auto-rows: max-content;
-    align-content: start;
-    gap: 0.375rem;
-    padding: 0 0.875rem 1rem;
+    padding: 0 0 1.25rem;
+    scrollbar-width: none;
   }
   .lens-rail-merged[data-editing] .lens-ws-body[data-view="workspace"] {
     display: block;
@@ -136,50 +214,81 @@
     background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
   }
 
+  /* One highlight for the whole rail. It is tied to the open row and glides
+     when another row opens. */
+  .lens-ws-glide { display: none; }
+  @supports (anchor-name: --rail-open-row) {
+    .lens-ws-body[data-view="workspace"] { position: relative; isolation: isolate; }
+    .lens-ws-section-body:not([hidden]) :is(.nx-sess-row[data-selected], .nx-chan-item:has(> .nx-chan-row[data-active="true"])),
+    .lens-ws-body:not(:has(.nx-sess-row[data-selected], .nx-chan-row[data-active="true"])) .lens-ws-section-body:not([hidden]) .lens-ws-entry[aria-current] {
+      anchor-name: --rail-open-row;
+    }
+    .lens-ws-body:has(.lens-ws-section-body:not([hidden]) :is(.nx-sess-row[data-selected], .nx-chan-row[data-active="true"], .lens-ws-entry[aria-current])) > .lens-ws-glide {
+      position: absolute;
+      position-anchor: --rail-open-row;
+      z-index: -1;
+      top: calc(anchor(top) + 1px);
+      display: block;
+      inset-inline: 0.5rem;
+      height: calc(anchor-size(height) - 2px);
+      border-radius: var(--rail-radius);
+      background: var(--lens-row-face, linear-gradient(120deg, var(--lens-ws-selected-from), var(--lens-ws-selected-to)));
+      box-shadow: inset 0 0 0 1px var(--lens-ws-selected-ring);
+      pointer-events: none;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .lens-ws-glide { transition: top 0.46s cubic-bezier(0.32, 0.72, 0, 1), height 0.46s cubic-bezier(0.32, 0.72, 0, 1); }
+    }
+    /* While the rail folds, its plate is drawn with the moving edge. */
+    [data-plate-moves] .lens-ws-glide { visibility: hidden; transition: none; }
+  }
+
+  /* Without anchors the open row carries the highlight itself, at rest. */
+  @supports not (anchor-name: --rail-open-row) {
+    .lens-ws-body[data-view="workspace"] :is(.nx-sess-row[data-selected], .nx-chan-item:has(> .nx-chan-row[data-active="true"])),
+    .lens-ws-entry[aria-current] {
+      border-radius: var(--rail-radius);
+      background: var(--lens-row-face, linear-gradient(120deg, var(--lens-ws-selected-from), var(--lens-ws-selected-to)));
+      box-shadow: inset 0 0 0 1px var(--lens-ws-selected-ring);
+    }
+  }
+
   .lens-ws-section {
-    grid-column: span 2;
     min-width: 0;
-    padding: 0 0.125rem 0.25rem;
   }
-  .lens-ws-section[data-section="agents"] {
-    padding: 0 0.25rem;
-  }
-  .lens-ws-section[data-half] {
-    grid-column: span 1;
-  }
-  .lens-ws-section[data-half] + .lens-ws-section[data-half] {
-    padding-inline-start: 0.6875rem;
-    border-inline-start: 1px solid var(--lens-ws-line);
+  .lens-ws-section + .lens-ws-section {
+    margin-block-start: 0.875rem;
   }
   .lens-ws-section .lens-rail-domain-panel {
     overflow: visible;
+  }
+  /* All agents takes the middle of the rail; the places stay. */
+  .lens-ws-body:has([data-rail-everyone]) > :is(.lens-ws-section:not(:has([data-rail-everyone])), .lens-ws-add-section) {
+    display: none;
   }
 
   .lens-ws-bar {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
     min-width: 0;
     /* min-height: the 44px touch heading must grow the bar, not spill onto the first row. */
-    min-height: 1.75rem;
-    margin: 0 0 0.1875rem;
+    min-height: 1.875rem;
+    padding-inline-end: 1rem;
+  }
+  .lens-ws-bar[hidden] {
+    display: none;
   }
   .lens-ws-bar button {
     display: flex;
     align-items: center;
     gap: 0.3125rem;
     min-width: 0;
-    max-width: 100%;
-    min-height: 1.75rem;
-    padding: 0 0.1875rem;
+    min-height: 1.875rem;
+    padding: 0;
     border: 0;
-    border-radius: var(--rail-radius-entry);
-    background: transparent;
-    color: var(--lens-ws-heading);
-    font-size: 0.6875rem;
-    font-weight: 600;
-    letter-spacing: 0.075rem;
-    text-transform: uppercase;
+    background: none;
+    color: var(--lens-ws-glyph);
+    font-size: 0.78125rem;
     cursor: pointer;
   }
   .lens-ws-bar button span {
@@ -189,45 +298,46 @@
     white-space: nowrap;
   }
   .lens-ws-bar button:hover {
-    background: var(--lens-ws-hover);
+    color: var(--lens-ws-ink);
   }
   .lens-ws-bar button svg {
     flex: none;
-    width: 0.8125rem;
-    height: 0.8125rem;
-    color: var(--lens-ws-glyph);
+    width: 0.6875rem;
+    height: 0.6875rem;
+    opacity: 0;
+    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+  :is(.lens-ws-bar:hover, .lens-ws-bar:focus-within) button svg:last-child,
+  .lens-ws-bar button[aria-expanded="false"] svg:last-child {
+    opacity: 1;
+  }
+  /* The section's icon keeps its seat for the folded rail; open, it rests. */
+  .lens-ws-bar button .lens-ws-bar-icon {
+    width: var(--rail-strip);
+    height: 1.0625rem;
+    margin-inline-end: 0.1875rem;
   }
   .lens-ws-rule {
-    position: relative;
     flex: 1;
-    height: 1px;
-    background: linear-gradient(90deg, var(--lens-ws-rule-start), var(--lens-ws-rule-end));
   }
-  .lens-ws-rule::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: -1px;
-    width: 3px;
-    height: 3px;
-    transform: rotate(45deg);
-    background: var(--lens-ws-glyph);
+  .lens-ws-bar .lens-ws-bar-search {
+    flex: none;
+    justify-content: center;
+    width: 1.875rem;
+    margin-inline-end: 0.25rem;
   }
-  .lens-ws-section[data-half] .lens-ws-bar {
-    gap: 0;
+  .lens-ws-bar .lens-ws-bar-search svg {
+    width: 0.875rem;
+    height: 0.875rem;
+    opacity: 1;
   }
-  .lens-ws-section[data-half] .lens-ws-bar button {
-    padding-inline: 1px;
-  }
-  .lens-ws-section[data-half] .lens-ws-rule {
-    visibility: hidden;
+  .lens-ws-body:has([data-rail-everyone]) .lens-ws-bar-search {
+    display: none;
   }
   .lens-ws-count {
     flex: none;
-    margin-left: auto;
-    font: 0.6875rem var(--lens-font-mono);
-    letter-spacing: 0;
-    color: var(--lens-ws-sub);
+    color: var(--lens-ws-glyph);
+    font-size: 0.78125rem;
     font-variant-numeric: tabular-nums;
   }
 
@@ -235,31 +345,28 @@
   .lens-ws-entry {
     display: flex;
     align-items: center;
-    gap: 0.625rem;
+    gap: 0.5rem;
     width: 100%;
     min-width: 0;
-    min-height: 1.875rem;
-    padding: 0.3125rem;
+    min-height: 2.125rem;
+    padding: 0 1rem 0 0;
     border: 0;
-    border-radius: var(--rail-radius-entry);
-    background: transparent;
+    background: none;
     color: var(--lens-ws-entry);
-    font-size: 0.8125rem;
-    letter-spacing: -0.00625rem;
+    font-size: 0.875rem;
     line-height: 1.35;
     text-align: left;
     cursor: pointer;
   }
   .lens-ws-entry:hover {
-    background: var(--lens-ws-hover);
+    color: var(--lens-ws-ink);
   }
   .lens-ws-entry[aria-current] {
-    background: linear-gradient(120deg, var(--lens-ws-selected-from), var(--lens-ws-selected-to));
-    box-shadow: inset 0 0 0 1px var(--lens-ws-selected-ring);
+    color: var(--lens-ws-ink);
   }
   .lens-ws-entry > svg {
     flex: none;
-    width: 0.9375rem;
+    width: var(--rail-strip);
     height: 0.9375rem;
     color: var(--lens-ws-entry-icon);
   }
@@ -272,52 +379,40 @@
   .lens-ws-entry em {
     margin-left: auto;
     font-style: normal;
-    font-size: 0.6875rem;
+    font-size: 0.78125rem;
     color: var(--lens-ws-sub);
     white-space: nowrap;
   }
   .lens-ws-dot {
     flex: none;
-    width: 7px;
-    height: 7px;
-    margin: 0 0.25rem;
+    width: 6px;
+    height: 6px;
+    margin-inline: calc((var(--rail-strip) - 6px) / 2);
     border-radius: 50%;
-    background: var(--lens-ws-dot-active);
-    box-shadow:
-      0 0 0 2px var(--lens-ws-dot-gap),
-      0 0 0 3px var(--lens-ws-dot-ring);
+    background: var(--lens-status-active, var(--lens-ws-dot-active));
+  }
+  .lens-ws-dot[data-status="in_review"] {
+    background: var(--lens-status-review, var(--lens-ws-dot-active));
   }
   .lens-ws-dot:is([data-status="review"], [data-status="blocked"]) {
     background: var(--lens-ws-dot-review);
   }
+  .lens-ws-dot[data-status="blocked"] {
+    background: var(--lens-status-blocked, var(--lens-ws-dot-review));
+  }
   .lens-ws-dot[data-status="todo"] {
     background: var(--lens-ws-dot-idle);
-  }
-  .lens-ws-section[data-half] .lens-ws-entry {
-    min-height: 1.625rem;
-    gap: 0.4375rem;
-    padding-inline: 0.25rem;
-    font-size: 0.75rem;
-  }
-  .lens-ws-section[data-half] .lens-ws-entry > svg {
-    width: 0.8125rem;
-    height: 0.8125rem;
-    opacity: 0.75;
-  }
-  .lens-ws-section[data-half] .lens-ws-entry em {
-    display: none;
   }
   .lens-ws-more {
     display: flex;
     align-items: center;
     gap: 0.3125rem;
-    min-height: 1.5rem;
-    padding: 0 0.25rem;
+    min-height: 2rem;
+    padding: 0 1rem 0 calc(var(--rail-strip) + 0.5rem);
     border: 0;
-    border-radius: var(--rail-radius-entry);
-    background: transparent;
+    background: none;
     color: var(--lens-ws-sub);
-    font-size: 0.75rem;
+    font-size: 0.8125rem;
     white-space: nowrap;
     cursor: pointer;
   }
@@ -327,14 +422,25 @@
   }
   .lens-ws-empty {
     display: block;
-    padding: 0.5rem 0.25rem;
-    color: var(--lens-ws-sub);
-    font-size: 0.75rem;
+    padding: 0.375rem 1rem 0.375rem calc(var(--rail-strip) + 0.5rem);
+    color: var(--lens-ws-glyph);
+    font-size: 0.84375rem;
     line-height: 1.5;
+  }
+
+  .lens-ws-retry {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-ws-ink);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
 
   /* Edit: the section list replaces the sections in place. */
   .lens-ws-editor {
+    padding-inline: 0.875rem;
     font-size: 0.8125rem;
     color: var(--lens-ws-ink);
   }
@@ -422,11 +528,15 @@
     font-size: 0.75rem;
     cursor: pointer;
   }
+  /* Adding is for the moment you look for it. */
   .lens-ws-add-section {
-    grid-column: 1 / -1;
-    justify-self: start;
-    min-height: 1.5rem;
-    margin: 0;
+    margin: 0.75rem 0 0 calc(var(--rail-strip) + 0.125rem);
+    opacity: 0;
+    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+  .lens-rail-merged:hover .lens-ws-add-section,
+  .lens-ws-add-section:focus-visible {
+    opacity: 1;
   }
   .lens-ws-add svg {
     width: 0.8125rem;
@@ -441,53 +551,47 @@
   .lens-ws-footer {
     flex: none;
     margin-top: auto;
-    padding: 0 0.875rem 0.375rem;
-    background: linear-gradient(transparent, var(--lens-ws-footer-fade) 67%);
+    padding: 0 0 0.375rem;
   }
   .lens-ws-footer .lens-workspace-dock {
-    padding: 0;
-  }
-  .lens-rail-merged .lens-rl-foot {
-    flex-direction: row;
-    align-items: center;
-    margin: 0;
-    background: none;
-    border: 0;
-    padding: 0 0.5625rem;
-    min-height: 2.125rem;
-  }
-  .lens-rl-foot .lens-rl-footer-plugins {
-    flex: 1;
-    min-width: 0;
+    padding: 0 0.625rem;
   }
   .lens-rl-foot-row.lens-ws-utilities {
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 0.5rem;
+    margin-block-start: 0.25rem;
+    padding-inline-end: 0.625rem;
+  }
+  .lens-rail-merged .lens-rl-foot {
+    flex: none;
+    margin: 0;
+    padding: 0.375rem 1rem 0.5rem;
+    border: 0;
+    background: none;
   }
   .lens-ws-utilities .lens-rl-row {
     flex: 1;
     min-width: 0;
-    min-height: 2.5rem;
-    padding: 0 0.625rem;
-    gap: 0.6875rem;
-    font-size: 0.8125rem;
-    font-weight: 500;
+    min-height: 2.25rem;
+    padding: 0;
+    gap: 0.5rem;
+    font-size: 0.875rem;
+    font-weight: 450;
     color: var(--lens-ws-settings-ink);
-    border-radius: var(--rail-radius-entry);
+    background: none;
   }
   .lens-ws-utilities .lens-rl-row:hover {
-    background: var(--lens-ws-hover);
+    color: var(--lens-ws-ink);
+    background: none;
   }
   .lens-ws-utilities .lens-rl-row > svg {
-    width: 1rem;
-    height: 1rem;
+    flex: none;
+    width: var(--rail-strip);
+    height: 1.0625rem;
   }
   .lens-ws-utilities .lens-rl-kbd {
-    margin-left: auto;
-    opacity: 1;
-    color: var(--lens-ws-glyph);
+    display: none;
   }
   .lens-ws-customize,
   .lens-ws-cancel {
@@ -573,61 +677,54 @@
     stroke-width: 1.65;
   }
 
-  /* Narrow rail: tighter gutters; half rows drop their icons. */
-  @container (max-width: 22.5rem) {
-    .lens-ws-body[data-view="workspace"] {
-      padding-inline: 0.5625rem;
-      column-gap: 0.25rem;
-    }
-    .lens-ws-section[data-half] .lens-ws-entry {
-      gap: 0.25rem;
-      padding-inline: 0.125rem;
-    }
-    .lens-ws-section[data-half] + .lens-ws-section[data-half] {
-      padding-inline-start: 0.3125rem;
-    }
-    .lens-ws-section[data-half] .lens-ws-bar button {
-      letter-spacing: 0.028rem;
-      gap: 0.1875rem;
-    }
-    .lens-ws-section[data-half] .lens-ws-entry > svg {
-      display: none;
-    }
-    .lens-rail-merged:has(.lens-ws-body) .lens-rl-head {
-      padding-inline: 0.75rem;
-    }
-    .lens-ws-footer {
-      padding-inline: 0.625rem;
+  /* Laid over the page, the words arrive just after the edge has passed them. */
+  @keyframes lens-rail-words { from { opacity: 0; } }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-narrow-overlay] :is(.lens-ws-title h2, .lens-rail-newsession > span:last-child, .lens-rail-place-label, .lens-rail-place-count, .lens-ws-bar button span, .lens-ws-count,
+      .lens-ws-entry, .lens-rl-row-txt, .lens-workspace-dock) {
+      animation: lens-rail-words 0.3s ease-out 0.1s backwards;
     }
   }
-  /* At a rail of 301px or less at the default size (Tide), the pair stacks
-     in reading order. In rem, so a larger UI font stacks earlier. */
-  @container (max-width: 18.8125rem) {
-    .lens-ws-section[data-half] {
-      grid-column: 1 / -1;
-    }
-    .lens-ws-section[data-half] + .lens-ws-section[data-half] {
-      border-inline-start: 0;
-      padding-inline-start: 0.125rem;
-    }
-    .lens-ws-section[data-half] .lens-ws-entry {
-      gap: 0.4375rem;
-    }
-    .lens-ws-section[data-half] .lens-ws-entry > svg {
-      display: block;
-    }
-    .lens-ws-section[data-half] .lens-ws-rule {
-      visibility: visible;
-    }
-    .lens-ws-section[data-half] .lens-ws-bar {
-      gap: 0.5rem;
-    }
-    .lens-ws-title h2 {
-      font-size: 1.25rem;
-    }
-    .lens-ws-utilities .lens-rl-kbd {
+
+  /* Folded: the words are gone, the strip stays. */
+  .lens-rail-merged[data-folded] {
+    width: var(--rail-strip);
+    flex: none;
+
+    & :is(.lens-ws-title h2, .lens-rail-newsession > span:last-child, .lens-rail-place-label, .lens-ws-bar button span,
+      .lens-ws-bar button svg:last-child, .lens-ws-rule, .lens-rl-row-txt) {
       display: none;
     }
+    & .lens-rail-place {
+      width: var(--rail-strip);
+      margin-inline: 0;
+      padding: 0;
+      justify-content: center;
+    }
+    & .lens-rail-place-icon {
+      width: var(--rail-strip);
+    }
+    & .lens-rail-place-count {
+      position: absolute;
+      inset: 0.125rem auto auto calc(var(--rail-strip) / 2 + 0.375rem);
+      font-size: 0.6875rem;
+      pointer-events: none;
+    }
+    & .lens-ws-body { display: flex; flex-direction: column; overflow: hidden auto; }
+    & .lens-ws-section { flex: none; margin: 0; }
+    & .lens-ws-bar { position: relative; padding: 0; min-height: 2.375rem; }
+    & .lens-ws-bar button { width: 100%; min-height: 2.375rem; color: var(--lens-ws-entry-icon); }
+    & .lens-ws-bar button .lens-ws-bar-icon { margin: 0; opacity: 0.7; }
+    & .lens-ws-bar button:hover .lens-ws-bar-icon { opacity: 1; }
+    & .lens-ws-count {
+      position: absolute;
+      inset: 0.125rem auto auto calc(var(--rail-strip) / 2 + 0.375rem);
+      font-size: 0.6875rem;
+      pointer-events: none;
+    }
+    & .lens-ws-footer { display: flex; flex-direction: column; align-items: center; }
+    & .lens-ws-utilities { padding: 0; }
+    & .lens-ws-utilities .lens-rl-row { width: var(--rail-strip); }
   }
 
   @media (pointer: coarse) {

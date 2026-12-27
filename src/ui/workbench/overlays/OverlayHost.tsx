@@ -21,7 +21,9 @@ import {
   type OverlayComponent,
   type OverlayDismissal,
 } from "./overlayRegistry";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { buildEscapeCoordinator, isTopModalLayer } from "./escapeCoordinator";
+import { workbenchShortcutOwner } from "./workbenchShortcutOwner";
 import "./overlays.css";
 
 // L7 I1 — single-mount counter. OverlayHost owns the one escape coordinator over
@@ -51,7 +53,7 @@ function OverlayBandItem({
   Component: OverlayComponent<OverlayInstance["ref"]["kind"]>;
   dismissal: OverlayDismissal | null;
   bandClassName?: string;
-  bandPlacement?: "center" | "sheet";
+  bandPlacement?: "center" | "top" | "sheet";
   isTop: boolean;
   close: (options?: CloseOverlayOptions) => void;
 }) {
@@ -154,6 +156,9 @@ export function OverlayHost() {
   // listener is registered exactly once).
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  const phone = usePhoneLayout();
+  const phoneRef = useRef(phone);
+  phoneRef.current = phone;
 
   // Single, always-armed Escape coordinator. No dependency on stack.length —
   // the coordinator itself reads overlay + takeover state at event time.
@@ -194,7 +199,18 @@ export function OverlayHost() {
       return resolveRegionExit(surface.exit, ports);
     }
 
-    return buildEscapeCoordinator({ getExclusiveRegionExit });
+    function getLargePaneExit(event: KeyboardEvent): (() => void) | null {
+      const port = layoutRef.current;
+      if (!port || phoneRef.current || port.state.maximized?.regionId !== "right") return null;
+      // A field that Escape has just taken away used the key, whether or not it said so.
+      if (event.target instanceof Node && !event.target.isConnected) return null;
+      // A field beside the pane (the Workspace rail's) keeps its own Escape.
+      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable]") &&
+        !event.target.closest('.lens-tile-maximized-layer[data-region="right"], [data-in-place]')) return null;
+      return workbenchShortcutOwner(event.target) === "pane" ? port.restoreMaximizedSurface : null;
+    }
+
+    return buildEscapeCoordinator({ getExclusiveRegionExit, getLargePaneExit });
   }, []);
 
   const bands =

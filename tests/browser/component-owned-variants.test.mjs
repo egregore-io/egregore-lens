@@ -27,7 +27,7 @@ test("projects.css has zero !important and shell-base.css retains only drag/free
   const shellImp = shellBaseCss.match(/!important/g) ?? [];
   assert.equal(shellImp.length, 6, `expected 6 necessary shell constraint !important in shell-base.css, found ${shellImp.length}`);
   assert.doesNotMatch(projectsCss, /\.lens-settings-page\b/);
-  assert.doesNotMatch(projectsCss, /\.lens-modal-panel\b/);
+  assert.doesNotMatch(projectsCss, /\.lens-dialog-frame\b/);
   assert.doesNotMatch(projectsCss, /\.lens-create-project-modal\b/);
   assert.doesNotMatch(shellBaseCss, /\.lens-rail-label\b/);
 });
@@ -43,6 +43,7 @@ const stylesBundle = [
   read("src/app/styles/shell-base.css"),
   read("src/app/styles/projects.css"),
   read("src/ui/design/patterns/patterns.css"),
+  read("src/ui/design/patterns/frames/dialogFrame.css"),
   read("src/ui/workbench/chrome/header/header-controls.css"),
   read("src/ui/features/projects/projects-rail.css"),
   read("src/ui/features/app-pages/app-pages.css"),
@@ -88,10 +89,10 @@ try {
               <button class="lens-settings-nav-item" data-active="true" id="settings-active">General</button>
             </div>
           </section>
-          <div class="lens-modal-panel lens-create-project-modal" id="create-modal">
-            <button type="submit" class="lens-create-project-submit" id="create-submit">Create</button>
+          <div class="lens-dialog-frame lens-create-project-modal" id="create-modal">
+            <button type="submit" class="lens-button" id="create-submit">Create</button>
           </div>
-          <div class="lens-modal-panel" id="plugin-modal">
+          <div class="lens-dialog-frame" id="plugin-modal">
             <button type="submit" class="nx-btn nx-btn-primary" id="plugin-submit">Plugin Submit</button>
           </div>
         `;

@@ -96,7 +96,7 @@ def test_provider_catalog_disk_cache_reads_without_egregore_and_tracks_live_env(
     assert "env_vars" not in by_provider["openai"]
 
     # Setting the env var flips available=True immediately on cached read.
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-t1824-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-cold-start-test")
     cached_after = provider_catalog.read_cached_provider_catalog(now=now + 20)
     assert cached_after is not None
     groups_after, is_stale_after = cached_after
@@ -173,9 +173,9 @@ def test_lazy_domain_dispatch_runs_loader_once_under_concurrency() -> None:
     calls = 0
     gate = threading.Event()
     lock = threading.Lock()
-    domain = "t1824_lazy_probe"
+    domain = "cold_lazy_probe"
 
-    command_runtime.register_wire_domain(domain, owner="test.t1824")
+    command_runtime.register_wire_domain(domain, owner="test.cold")
     try:
         class _ProbeService(command_runtime.CommandService):
             name = domain
@@ -339,12 +339,12 @@ def test_lazy_dispatch_waits_for_slow_init_and_post_init_hooks() -> None:
     post-init hooks finish before invoking the command."""
     snapshot = dict(command_runtime._LAZY_DOMAIN_LOADERS)
     orig_cmds = dict(command_runtime._REGISTRY)
-    domain = "t1824_slow_init"
+    domain = "cold_slow_init"
     entered_init = threading.Event()
     release_init = threading.Event()
     post_init_done = False
 
-    command_runtime.register_wire_domain(domain, owner="test.t1824.r2")
+    command_runtime.register_wire_domain(domain, owner="test.cold.alt")
     try:
         class _SlowService(command_runtime.CommandService):
             name = domain
@@ -446,10 +446,10 @@ def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
     from lens.plugin.loader import _TransientPluginImportError, register_lazy_bundled_plugins
     from lens.plugin.tools import PluginToolRegistry
 
-    plugin_id = "lens.t1846-retry"
-    ns = "t1846_retry"
+    plugin_id = "lens.plugin-retry"
+    ns = "plugin_retry"
     plugin_dir = tmp_path / plugin_id
-    pkg_dir = plugin_dir / "t1846_retry_mod"
+    pkg_dir = plugin_dir / "retry_plugin_mod"
     pkg_dir.mkdir(parents=True)
     (plugin_dir / "lens-plugin.json").write_text(
         json.dumps(
@@ -459,7 +459,7 @@ def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
                 "description": "Transient import retry regression fixture",
                 "version": "0.1.0",
                 "kernel": ">=1 <2",
-                "backend": {"kind": "python", "module": "t1846_retry_mod.backend"},
+                "backend": {"kind": "python", "module": "retry_plugin_mod.backend"},
             }
         ),
         encoding="utf-8",
@@ -469,7 +469,7 @@ def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
         "def register(host):\n"
         "    @host.command\n"
         "    def ping():\n"
-        "        return {'ok': True, 'plugin': 't1846'}\n",
+        "        return {'ok': True, 'plugin': 'retry_plugin'}\n",
         encoding="utf-8",
     )
 
@@ -486,7 +486,7 @@ def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
 
     def flaky_import(name: str, package: str | None = None) -> Any:
         nonlocal remaining_failures
-        if name == "t1846_retry_mod.backend" and remaining_failures > 0:
+        if name == "retry_plugin_mod.backend" and remaining_failures > 0:
             remaining_failures -= 1
             raise deadlock_cls("deadlock detected by _ModuleLock('lens.schemas.themes')")
         return real_import(name, package)
@@ -514,7 +514,7 @@ def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
 
         # Second attempt succeeds cleanly via dispatch() and reconciles cleanly.
         res = asyncio.run(command_runtime.dispatch(f"{ns}.ping", {}, None))
-        assert res == {"ok": True, "plugin": "t1846"}
+        assert res == {"ok": True, "plugin": "retry_plugin"}
         loaded = coordinator.registry.get(plugin_id)
         assert loaded is not None and loaded.ok is True
         assert ns not in command_runtime._LAZY_DOMAIN_LOADERS
@@ -522,8 +522,8 @@ def test_transient_import_deadlock_does_not_mark_plugin_failed_and_retries(
         assert coordinator._reconciled is True
     finally:
         import sys
-        sys.modules.pop("t1846_retry_mod.backend", None)
-        sys.modules.pop("t1846_retry_mod", None)
+        sys.modules.pop("retry_plugin_mod.backend", None)
+        sys.modules.pop("retry_plugin_mod", None)
         if str(plugin_dir) in sys.path:
             sys.path.remove(str(plugin_dir))
         with command_runtime._REGISTRY_LOCK:
@@ -601,11 +601,11 @@ print(json.dumps({
     #    (including re-entrant nested loading like plugins -> action_board).
     snapshot = dict(command_runtime._LAZY_DOMAIN_LOADERS)
     orig_cmds = dict(command_runtime._REGISTRY)
-    domains = [f"t1846_d{i}" for i in range(6)]
-    nested_parent = "t1846_plugins"
+    domains = [f"retry_d{i}" for i in range(6)]
+    nested_parent = "retry_plugins"
     all_domains = [*domains, nested_parent]
     for dom in all_domains:
-        command_runtime.register_wire_domain(dom, owner="test.t1846.stress")
+        command_runtime.register_wire_domain(dom, owner="test.retry.stress")
 
     try:
         for run_idx in range(50):

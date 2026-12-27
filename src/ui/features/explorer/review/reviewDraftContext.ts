@@ -21,11 +21,18 @@ export const ReviewFileDraftContext =
 export interface ReviewNoteDraft {
   draft: { anchor: import("./reviewTypes").ReviewAnchor; version: number } | null;
   composerTexts: Record<string, string>;
+  /** New notes that were begun and left. They wait here until the person goes on with them or discards them. */
+  left?: readonly ReviewNoteLeft[];
 }
+
+/** A new note that was begun and left: its place and its words. */
+export type ReviewNoteLeft = { readonly anchor: import("./reviewTypes").ReviewAnchor; readonly words: string };
 
 export interface ReviewNoteDraftStore {
   get: () => ReviewNoteDraft | null;
   set: (draft: ReviewNoteDraft | null) => void;
+  /** What was written before a restart came in after the layer was shown, together with what is written now. */
+  onRestored?: (listener: (restored: ReviewNoteDraft) => void) => () => void;
 }
 
 /** Optional: a host that remounts the review layer (design run views) keeps note drafts here. */

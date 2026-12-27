@@ -25,6 +25,16 @@ import {
   viewerCacheKey,
   writeCachedFleetStatus,
 } from "./nexusStatusCache";
+import {
+  canBridgeTakeOverLocalNode,
+  isBridgeOnlyAuthority,
+  isLocalHttpGatewayUrl,
+  LOCAL_BRIDGE_AUTHORITY,
+  readPersistedLocalNodeAddress,
+  writePersistedLocalNodeAddress,
+  type BridgeFleetUpdate,
+  type BridgeOpenQuestion,
+} from "./bridgeAgents";
 
 export type NexusAvatar =
   | {
@@ -46,6 +56,12 @@ export type NexusSnapshot = {
   status: NexusStatus | null;
   /** The proved viewer's last in-memory view during a scoped transport outage. */
   gatewayOffline?: boolean;
+  /** Presentation only. A supervisor event cannot authorize a Gateway read. */
+  localStarting?: boolean;
+  /** True while the bundled daemon is starting on a fresh install for the first time. */
+  localFirstStart?: boolean;
+  /** Last supervised origin, only during desktop startup. Never a connection target. */
+  bootGateway?: string;
   /** True when the connected Gateway rejected sys.agent.lifecycle as unsupported (pre-). */
   gatewayPushUnsupported?: boolean;
   gatewayPushUnsupportedError?: string | null;
@@ -57,6 +73,8 @@ export type NexusSnapshot = {
   /** True only when `runtimes` came from a fresh, un-truncated live fleet read. */
   runtimesAuthoritative?: boolean;
   runtimesReadStartedAt?: number;
+  /** Open questions reported per agent by the local bridge roster/live stream. */
+  bridgeOpenQuestions?: Readonly<Record<string, readonly BridgeOpenQuestion[]>>;
   avatars: ReadonlyMap<string, NexusAvatar>;
   conversationRevisions: Readonly<Record<string, number>>;
   /** Load/refresh failures, keyed by read — surfaces render these LOUDLY. */
@@ -396,8 +414,37 @@ export class NexusStore {
         : DEFAULT_UNKNOWN_SESSION_REFRESH_COOLDOWN_MS;
   }
 
+  private lastRuntimesObservedAt: number | undefined;
+  private readonly runtimesObservedListeners = new Set<
+    (event: {
+      gatewayUrl: string;
+      runtimes: readonly NexusRuntime[];
+      authoritative: boolean;
+      observedAt: number;
+    }) => void
+  >();
+
+  get lastRuntimesReadStartedAt(): number | undefined {
+    return this.lastRuntimesObservedAt;
+  }
+
+  onRuntimesObserved(
+    listener: (event: {
+      gatewayUrl: string;
+      runtimes: readonly NexusRuntime[];
+      authoritative: boolean;
+      observedAt: number;
+    }) => void,
+  ): () => void {
+    this.runtimesObservedListeners.add(listener);
+    return () => {
+      this.runtimesObservedListeners.delete(listener);
+    };
+  }
+
   dispose(): void {
     this.disposed = true;
+    this.runtimesObservedListeners.clear();
     this.clearPendingStatusFlush();
     this.clearPendingConversationFlush();
     this.clearPendingRosterRefresh();
@@ -435,6 +482,15 @@ export class NexusStore {
       this.conversationCoalesceTimer = null;
     }
     this.pendingConversationRevisions.clear();
+  }
+
+  /**
+   * Report whether a coalesced conversation revision increment is already
+   * queued to flush for the given key, so mounted panes can skip a redundant
+   * mid-burst history read and read once after the trailing commit lands.
+   */
+  hasPendingConversationRevision(key: string): boolean {
+    return (this.pendingConversationRevisions.get(key) ?? 0) > 0;
   }
 
   /**
@@ -631,6 +687,9 @@ export class NexusStore {
     const authorityChanged =
       prev.status !== next.status ||
       prev.gatewayOffline !== next.gatewayOffline ||
+      prev.localStarting !== next.localStarting ||
+      prev.localFirstStart !== next.localFirstStart ||
+      prev.bootGateway !== next.bootGateway ||
       prev.gatewayPushUnsupported !== next.gatewayPushUnsupported ||
       prev.sourceEpoch !== next.sourceEpoch ||
       prev.rosterEpoch !== next.rosterEpoch;
@@ -990,6 +1049,372 @@ export class NexusStore {
   // not yet published (it is published with its roster).
   private announcedAuthority: string | null | undefined = undefined;
   private announcedStatus?: NexusStatus;
+  private lastKnownLocalGatewayUrl: string | null = null;
+  private lastKnownLocalNodeId: string | null = null;
+  private bridgeAgentsSource: {
+    isActive(): boolean;
+    nodeId(): string | null;
+    refresh(): Promise<void>;
+    isSendReady?: () => boolean;
+    isLifecycleReady?: () => boolean;
+    isTerminalReady?: () => boolean;
+    isAgentOpsReady?: () => boolean;
+  } | null = null;
+  private bridgeChannelsSource: {
+    isActive(): boolean;
+    refresh(): Promise<void>;
+  } | null = null;
+
+  setBridgeChannelsSource(
+    source: {
+      isActive(): boolean;
+      refresh(): Promise<void>;
+    } | null,
+  ): void {
+    this.bridgeChannelsSource = source;
+  }
+
+  private useBridgeForThreads(status: NexusStatus, useBridgeAgents: boolean): boolean {
+    return (
+      isBridgeOnlyAuthority(status.gatewayUrl) ||
+      Boolean(useBridgeAgents && this.bridgeChannelsSource?.isActive())
+    );
+  }
+
+  private recordLocalNodeAddress(
+    nodeId: string | null | undefined,
+    url: string | null | undefined,
+  ): void {
+    const cleanNode = (nodeId ?? "").trim();
+    const cleanUrl = (url ?? "").trim();
+    if (isLocalHttpGatewayUrl(cleanUrl)) {
+      const normalized = normalizeGatewayUrl(cleanUrl);
+      if (normalized) {
+        this.lastKnownLocalGatewayUrl = normalized;
+        if (cleanNode) {
+          this.lastKnownLocalNodeId = cleanNode;
+          writePersistedLocalNodeAddress(cleanNode, normalized);
+        }
+      }
+    } else if (cleanNode && cleanUrl && cleanUrl !== LOCAL_BRIDGE_AUTHORITY) {
+      const normalized = normalizeGatewayUrl(cleanUrl);
+      if (normalized) {
+        writePersistedLocalNodeAddress(cleanNode, normalized);
+      }
+    }
+  }
+
+  private knownGatewayUrlForNode(bridgeNodeId: string): string | null {
+    const currentStatus = this.snapshot.status;
+    if (
+      currentStatus?.nodeId?.trim() === bridgeNodeId &&
+      currentStatus.gatewayUrl &&
+      currentStatus.gatewayUrl !== LOCAL_BRIDGE_AUTHORITY
+    ) {
+      return normalizeGatewayUrl(currentStatus.gatewayUrl);
+    }
+    if (
+      currentStatus?.nodeId?.trim() === bridgeNodeId &&
+      currentStatus.offlineGatewayUrl &&
+      currentStatus.offlineGatewayUrl !== LOCAL_BRIDGE_AUTHORITY
+    ) {
+      return normalizeGatewayUrl(currentStatus.offlineGatewayUrl);
+    }
+    if (this.lastKnownLocalNodeId === bridgeNodeId && this.lastKnownLocalGatewayUrl) {
+      return this.lastKnownLocalGatewayUrl;
+    }
+    const persisted = readPersistedLocalNodeAddress();
+    if (persisted && persisted.nodeId === bridgeNodeId) {
+      return normalizeGatewayUrl(persisted.gatewayUrl);
+    }
+    if (
+      currentStatus?.connected !== true &&
+      isLocalHttpGatewayUrl(currentStatus?.offlineGatewayUrl)
+    ) {
+      return normalizeGatewayUrl(currentStatus!.offlineGatewayUrl!);
+    }
+    if (isLocalHttpGatewayUrl(this.snapshot.bootGateway)) {
+      return normalizeGatewayUrl(this.snapshot.bootGateway!);
+    }
+    return null;
+  }
+
+  private omitErrorKeys(
+    current: Readonly<Record<string, string>>,
+    keys: readonly string[],
+  ): Readonly<Record<string, string>> {
+    let changed = false;
+    const next: Record<string, string> = {};
+    for (const [k, v] of Object.entries(current)) {
+      if (keys.includes(k)) {
+        changed = true;
+        continue;
+      }
+      next[k] = v;
+    }
+    return changed ? next : current;
+  }
+
+  attachBridgeAgents(
+    source: {
+      isActive(): boolean;
+      nodeId(): string | null;
+      refresh(): Promise<void>;
+      isSendReady?: () => boolean;
+      isLifecycleReady?: () => boolean;
+      isTerminalReady?: () => boolean;
+      isAgentOpsReady?: () => boolean;
+    } | null,
+  ): void {
+    this.bridgeAgentsSource = source;
+  }
+
+  /** Re-sync writeAuthenticated and agentLifecycleAuthorized when the local bridge switches or capabilities change. */
+  syncBridgeSendAuth(): void {
+    if (this.disposed) return;
+    const status = this.snapshot.status;
+    if (!status?.connected) return;
+    const bridgeOwned =
+      status.recordingMode === "bridge" || status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY;
+    const bridgeSendReady = this.bridgeAgentsSource?.isSendReady?.() === true;
+    const bridgeLifecycleReady = this.bridgeAgentsSource?.isLifecycleReady?.() === true;
+    const bridgeTerminalReady = this.bridgeAgentsSource?.isTerminalReady?.() === true;
+    const bridgeAgentOpsReady = this.bridgeAgentsSource?.isAgentOpsReady?.() === true;
+    const localBridgeMatch =
+      bridgeOwned ||
+      (this.bridgeAgentsSource?.isActive() === true &&
+        Boolean(status.nodeId?.trim()) &&
+        this.bridgeAgentsSource.nodeId() === status.nodeId?.trim());
+    if (
+      localBridgeMatch &&
+      (bridgeSendReady || bridgeLifecycleReady || bridgeTerminalReady || bridgeAgentOpsReady)
+    ) {
+      const nextWrite = status.writeAuthenticated === true || bridgeSendReady;
+      const nextLifecycle = status.agentLifecycleAuthorized === true || bridgeLifecycleReady;
+      const nextLaunchModel = status.launchModelAvailable === true || (bridgeOwned && bridgeLifecycleReady);
+      const nextReturnStarting = status.returnWhenStartingAvailable === true || (bridgeOwned && bridgeLifecycleReady);
+      const nextLocalTerminals = status.localAgentTerminals === true || bridgeTerminalReady;
+      const nextAvatar = status.agentAvatarAvailable === true || bridgeAgentOpsReady;
+      if (
+        (status.writeAuthenticated === true) === nextWrite &&
+        (status.agentLifecycleAuthorized === true) === nextLifecycle &&
+        (status.launchModelAvailable === true) === nextLaunchModel &&
+        (status.returnWhenStartingAvailable === true) === nextReturnStarting &&
+        (status.localAgentTerminals === true) === nextLocalTerminals &&
+        (status.agentAvatarAvailable === true) === nextAvatar
+      ) {
+        return;
+      }
+      const nextStatus: NexusStatus = {
+        ...status,
+        ...(nextWrite ? { writeAuthenticated: true } : {}),
+        ...(nextLifecycle ? { agentLifecycleAuthorized: true } : {}),
+        ...(nextLaunchModel ? { launchModelAvailable: true } : {}),
+        ...(nextReturnStarting ? { returnWhenStartingAvailable: true } : {}),
+        ...(nextLocalTerminals ? { localAgentTerminals: true } : {}),
+        ...(nextAvatar ? { agentAvatarAvailable: true } : {}),
+      };
+      this.commitChanged({ status: sameValue(this.snapshot.status, nextStatus) });
+      return;
+    }
+    if (!bridgeOwned) return;
+    if (status.writeAuthenticated !== true && status.agentLifecycleAuthorized !== true) return;
+    const nextStatus: NexusStatus = {
+      ...status,
+      writeAuthenticated: undefined,
+      agentLifecycleAuthorized: undefined,
+    };
+    this.commitChanged({ status: sameValue(this.snapshot.status, nextStatus) });
+  }
+
+  /** Record a bridge agent-list read failure without clearing unrelated errors or pretending the list is empty. */
+  applyBridgeRosterError(message: string): void {
+    if (this.disposed) return;
+    const currentStatus = this.snapshot.status;
+    if (
+      currentStatus?.connected === true &&
+      !canBridgeTakeOverLocalNode({
+        bridgeNodeId: this.bridgeAgentsSource?.nodeId(),
+        gatewayStatus: currentStatus,
+      })
+    ) {
+      return;
+    }
+    const previous = this.snapshot;
+    const nextErrors =
+      previous.errors.members === message
+        ? previous.errors
+        : { ...previous.errors, members: message };
+    this.commitChanged({
+      loading: false,
+      errors: sameValue(previous.errors, nextErrors),
+    });
+  }
+
+  /** Apply a local bridge agent roster/status snapshot into the single fleet store. */
+  applyBridgeRoster(update: BridgeFleetUpdate): void {
+    if (this.disposed) return;
+    const currentStatus = this.snapshot.status;
+    const bridgeNodeId = update.viewer?.nodeId?.trim() || null;
+    if (!canBridgeTakeOverLocalNode({ bridgeNodeId, gatewayStatus: currentStatus })) {
+      // Different node (e.g., loopback tunnel to another computer) or missing node id:
+      // never hijack an active Gateway; if Gateway is disconnected and bridge omitted nodeId, fail loudly.
+      if (currentStatus?.connected !== true && !bridgeNodeId) {
+        this.applyBridgeRosterError("Could not confirm which Nexus node this bridge belongs to.");
+      }
+      return;
+    }
+    const localOperatorName = update.viewer?.localOperatorName?.trim() || null;
+    const localOperatorProject = update.viewer?.localOperatorProject?.trim() || null;
+    if (!localOperatorName || !localOperatorProject || !bridgeNodeId) {
+      this.applyBridgeRosterError("Could not confirm your identity on Nexus.");
+      return;
+    }
+    const knownAddress = this.knownGatewayUrlForNode(bridgeNodeId);
+    const resolvedGatewayUrl = knownAddress ?? LOCAL_BRIDGE_AUTHORITY;
+    if (knownAddress) {
+      this.recordLocalNodeAddress(bridgeNodeId, knownAddress);
+    }
+    const bridgeSendReady = this.bridgeAgentsSource?.isSendReady?.() === true;
+    const bridgeLifecycleReady = this.bridgeAgentsSource?.isLifecycleReady?.() === true;
+    const bridgeTerminalReady = this.bridgeAgentsSource?.isTerminalReady?.() === true;
+    const bridgeAgentOpsReady = this.bridgeAgentsSource?.isAgentOpsReady?.() === true;
+    const nextStatus: NexusStatus =
+      currentStatus?.connected === true && currentStatus.nodeId?.trim() === bridgeNodeId
+        ? {
+            ...currentStatus,
+            nodeId: bridgeNodeId,
+            gatewayUrl: resolvedGatewayUrl,
+            localOperatorName,
+            localOperatorProject,
+            ...(currentStatus.writeAuthenticated === true || bridgeSendReady
+              ? { writeAuthenticated: true }
+              : {}),
+            ...(currentStatus.agentLifecycleAuthorized === true || bridgeLifecycleReady
+              ? { agentLifecycleAuthorized: true }
+              : {}),
+            ...(currentStatus.launchModelAvailable === true ||
+            (resolvedGatewayUrl === LOCAL_BRIDGE_AUTHORITY && bridgeLifecycleReady)
+              ? { launchModelAvailable: true }
+              : {}),
+            ...(currentStatus.returnWhenStartingAvailable === true ||
+            (resolvedGatewayUrl === LOCAL_BRIDGE_AUTHORITY && bridgeLifecycleReady)
+              ? { returnWhenStartingAvailable: true }
+              : {}),
+            ...(currentStatus.localAgentTerminals === true || bridgeTerminalReady
+              ? { localAgentTerminals: true }
+              : {}),
+            ...(currentStatus.agentAvatarAvailable === true || bridgeAgentOpsReady
+              ? { agentAvatarAvailable: true }
+              : {}),
+          }
+        : {
+            configured: true,
+            connected: true,
+            nodeId: bridgeNodeId,
+            recordingMode: currentStatus?.recordingMode ?? "bridge",
+            gatewayUrl: resolvedGatewayUrl,
+            localOperatorName,
+            localOperatorProject,
+            ...(bridgeSendReady ? { writeAuthenticated: true } : {}),
+            ...(bridgeLifecycleReady
+              ? {
+                  agentLifecycleAuthorized: true,
+                  launchModelAvailable: true,
+                  returnWhenStartingAvailable: true,
+                }
+              : {}),
+            ...(bridgeTerminalReady ? { localAgentTerminals: true } : {}),
+            ...(bridgeAgentOpsReady ? { agentAvatarAvailable: true } : {}),
+          };
+    if (this.offlineViewer) this.revokeOfflineView();
+    this.announceAuthority(nextStatus);
+    const currentGateway = nextStatus.gatewayUrl?.trim() ?? "";
+    const visibleMembers = update.members.filter(
+      (member) => !this.isMemberTombstoned(member, currentGateway),
+    );
+    const previous = this.snapshot;
+    const nextMembers = sameRows(previous.members, visibleMembers, memberRowKey);
+    const nextRuntimes = sameValue(previous.runtimes, update.runtimes);
+    const nextQuestions = sameValue(previous.bridgeOpenQuestions, update.openQuestionsByAgent);
+    const nextErrors = this.omitErrorKeys(previous.errors, ["members"]);
+    this.commitChanged(
+      {
+        loading: false,
+        gatewayOffline: false,
+        ...(previous.statusRetryPending ? { statusRetryPending: false } : {}),
+        ...(previous.hydratedFromCache ? { hydratedFromCache: false } : {}),
+        status: sameValue(previous.status, nextStatus),
+        members: nextMembers,
+        runtimes: nextRuntimes,
+        runtimesAuthoritative: true,
+        avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
+        bridgeOpenQuestions: nextQuestions,
+        errors: sameValue(previous.errors, nextErrors),
+      },
+      { rosterRead: true },
+    );
+    const now = Date.now();
+    this.lastProvedRefresh = {
+      seq: ++this.refreshSeq,
+      sourceEpoch: this.snapshot.sourceEpoch ?? 0,
+      status: nextStatus,
+    };
+    this.lastStatusVerifiedAt = now;
+    this.lastRosterRefreshAt = now;
+  }
+
+  /** Apply a local bridge channel list update into the single fleet store. */
+  applyBridgeThreads(threads: readonly NexusThread[]): void {
+    if (this.disposed) return;
+    const currentStatus = this.snapshot.status;
+    if (
+      currentStatus?.connected === true &&
+      !canBridgeTakeOverLocalNode({
+        bridgeNodeId: this.bridgeAgentsSource?.nodeId(),
+        gatewayStatus: currentStatus,
+      })
+    ) {
+      return;
+    }
+    const previous = this.snapshot;
+    const nextThreads = sameRows(previous.threads, threads, threadRowKey);
+    const nextErrors = this.omitErrorKeys(previous.errors, ["threads"]);
+    this.lastThreadsRefreshedAt = Date.now();
+    this.commitChanged({
+      threads: nextThreads,
+      errors: sameValue(previous.errors, nextErrors),
+    });
+  }
+
+  /** Bump a channel's live revision & lastAt when a bridge `live.message` arrives. */
+  bumpBridgeThreadRevision(threadName: string, lastAt?: number): void {
+    if (this.disposed) return;
+    const clean = threadName.trim();
+    if (!clean) return;
+    const previous = this.snapshot;
+    const key = `thread:${clean}`;
+    const nextRevs: Record<string, number> = {
+      ...previous.conversationRevisions,
+      [key]: (previous.conversationRevisions[key] ?? 0) + 1,
+    };
+    let nextThreads = previous.threads;
+    if (typeof lastAt === "number" && Number.isFinite(lastAt)) {
+      const idx = previous.threads.findIndex((t) => t.name === clean);
+      if (idx >= 0) {
+        const cur = previous.threads[idx]!;
+        if (cur.lastAt === null || lastAt >= cur.lastAt) {
+          const copy = [...previous.threads];
+          copy[idx] = { ...cur, lastAt };
+          nextThreads = copy;
+        }
+      }
+    }
+    this.commitChanged({
+      threads: nextThreads,
+      conversationRevisions: nextRevs,
+    });
+  }
 
   // A cold phone can already paint its exact cached roster while the live
   // roster loads. Use the same live status proof for display reads only;
@@ -1032,6 +1457,13 @@ export class NexusStore {
   reportGatewayFailure(error: unknown, gateway: string | null | undefined,
     epoch: number | undefined, probe?: RecoveryProbe): boolean {
     if (this.disposed) return false;
+    const currentStatus = this.snapshot.status;
+    if (
+      currentStatus?.recordingMode === "bridge" ||
+      currentStatus?.gatewayUrl === LOCAL_BRIDGE_AUTHORITY
+    ) {
+      return false;
+    }
     if (!gateway || (epoch !== this.snapshot.sourceEpoch &&
         !(this.offlineViewer && epoch === this.offlineReadEpoch))) return false;
     if (isGatewayTransportFailure(error, gateway) || isMobileTransportFailure(error)) {
@@ -1069,6 +1501,12 @@ export class NexusStore {
   private holdOffline(gateway: string, error: string, probe?: RecoveryProbe): boolean {
     if (this.disposed) return false;
     const viewer = this.offlineViewer ?? this.snapshot.status;
+    if (
+      viewer?.recordingMode === "bridge" ||
+      viewer?.gatewayUrl === LOCAL_BRIDGE_AUTHORITY
+    ) {
+      return false;
+    }
     if (this.replacingPublishedAuthority || !viewer?.connected || !viewer.writeAuthenticated ||
         !viewer.localOperatorName || !viewer.localOperatorProject || viewer.gatewayUrl !== gateway) return false;
     if (!this.offlineViewer && this.snapshot.rosterEpoch !== this.snapshot.sourceEpoch) return false;
@@ -1196,6 +1634,8 @@ export class NexusStore {
     data?: {
       t?: string;
       presence?: string;
+      error?: string;
+      currentWork?: string | null;
       subagents?: unknown;
       turnActive?: boolean;
       backgroundTasks?: number;
@@ -1340,10 +1780,40 @@ export class NexusStore {
       return;
     }
     const presence = event.data?.presence;
-    const hasCurrentWork = Object.prototype.hasOwnProperty.call(
+    const rawHasCurrentWork =
+      Object.prototype.hasOwnProperty.call(event, "currentWork") ||
+      (event.data !== undefined &&
+        Object.prototype.hasOwnProperty.call(event.data, "currentWork"));
+    const rawCurrentWork = Object.prototype.hasOwnProperty.call(
       event,
       "currentWork",
-    );
+    )
+      ? event.currentWork
+      : event.data?.currentWork;
+    const erroredDetail =
+      presence === "errored"
+        ? (typeof event.data?.error === "string" && event.data.error.trim()
+            ? event.data.error.trim()
+            : typeof event.error === "string" && event.error.trim()
+              ? event.error.trim()
+              : undefined)
+        : undefined;
+    const matchedMemberBefore = event.sessionId
+      ? this.snapshot.members.find(
+          (member) => member.sessionId === event.sessionId,
+        )
+      : undefined;
+    const clearStaleErrorWork =
+      !rawHasCurrentWork &&
+      presence === "online" &&
+      matchedMemberBefore?.presence === "errored";
+    const hasCurrentWork =
+      rawHasCurrentWork || erroredDetail !== undefined || clearStaleErrorWork;
+    const resolvedCurrentWork = rawHasCurrentWork
+      ? (rawCurrentWork ?? null)
+      : erroredDetail !== undefined
+        ? erroredDetail
+        : null;
     const rawHasSubagents =
       Object.prototype.hasOwnProperty.call(event, "subagents") ||
       (event.data !== undefined && Object.prototype.hasOwnProperty.call(event.data, "subagents"));
@@ -1387,7 +1857,7 @@ export class NexusStore {
         ...previousPatch,
         revision,
         ...(typeof presence === "string" ? { presence } : {}),
-        ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
+        ...(hasCurrentWork ? { currentWork: resolvedCurrentWork } : {}),
         ...(hasTurnActive ? { turnActive: rawTurnActive } : {}),
         ...(hasBackgroundTasks ? { backgroundTasks: rawBackgroundTasks } : {}),
       });
@@ -1470,6 +1940,52 @@ export class NexusStore {
     }
   }
 
+  /** Seed a newly launched `"starting"` member before the next roster refresh
+   * catches up so its chat and fleet entry appear at once. Never overwrites an
+   * already-present member or crosses Gateways. */
+  seedStartingMember(input: {
+    name: string;
+    agentId: string;
+    sessionId: string;
+    agent: string;
+    project?: string | null;
+    role?: string | null;
+    gatewayUrl?: string | null;
+  }): void {
+    if (this.disposed || this.snapshot.gatewayOffline) return;
+    const expectedGateway = input.gatewayUrl
+      ? normalizeGatewayUrl(input.gatewayUrl)
+      : "";
+    const activeGateway = normalizeGatewayUrl(
+      this.snapshot.status?.gatewayUrl ?? "",
+    );
+    if (expectedGateway && activeGateway && expectedGateway !== activeGateway) {
+      return;
+    }
+    if (
+      this.snapshot.members.some(
+        (member) => member.sessionId === input.sessionId,
+      )
+    ) {
+      return;
+    }
+    const livePatch = this.memberLivePatches.get(input.sessionId);
+    const seeded: NexusMember = {
+      agentId: input.agentId,
+      name: input.name,
+      sessionId: input.sessionId,
+      agent: input.agent,
+      role: input.role ?? null,
+      ...(input.project ? { project: input.project } : {}),
+      presence: livePatch?.presence ?? "starting",
+      currentWork:
+        livePatch && Object.prototype.hasOwnProperty.call(livePatch, "currentWork")
+          ? (livePatch.currentWork ?? null)
+          : null,
+    };
+    this.commit({ members: [...this.snapshot.members, seeded] });
+  }
+
   /** One refresh cycle: status first (gateway down = first-class state that
    * short-circuits the rest), then the reads in parallel. */
   /** sequence number of the most recently STARTED refresh (see provedStatusSince). */
@@ -1489,6 +2005,92 @@ export class NexusStore {
     if (proof === null || proof.seq <= since) return null;
     if (proof.sourceEpoch !== this.snapshot.sourceEpoch || !isRosterCurrentForAuthority(this.snapshot)) return null;
     return proof.status;
+  }
+
+  watchDesktopStartup(host: NonNullable<Window["lensElectron"]>): () => void {
+    if (!host.onNexusStatus) return () => {};
+    const STARTUP_GRACE_MS = 120_000;
+    let revision = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let grace = true;
+    let startupExpired = false;
+    const bootCutoff = setTimeout(() => {
+      grace = false;
+      if (this.snapshot.bootGateway) this.commit({ bootGateway: undefined });
+    }, 20_000);
+    let startupCutoff: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+      startupExpired = true;
+      if (this.snapshot.localStarting || this.snapshot.localFirstStart) {
+        this.commit({ localStarting: false, localFirstStart: false });
+      }
+    }, STARTUP_GRACE_MS);
+    const armStartupCutoff = (ms: number) => {
+      if (startupCutoff) clearTimeout(startupCutoff);
+      startupCutoff = setTimeout(() => {
+        startupExpired = true;
+        if (this.snapshot.localStarting || this.snapshot.localFirstStart) {
+          this.commit({ localStarting: false, localFirstStart: false });
+        }
+      }, Math.max(0, ms));
+    };
+    const update = (starting: boolean, firstStart = false) => {
+      if (starting && startupExpired) return;
+      const nextFirst = starting && firstStart;
+      if (!!this.snapshot.localStarting !== starting || !!this.snapshot.localFirstStart !== nextFirst) {
+        this.commit({ localStarting: starting, localFirstStart: nextFirst });
+      }
+    };
+    const receive: Parameters<typeof host.onNexusStatus>[0] = status => {
+      const current = ++revision;
+      clearTimeout(timer);
+      if (grace && status.bundledGatewayUrl && !this.snapshot.bootGateway) {
+        const normalizedBoot = normalizeGatewayUrl(status.bundledGatewayUrl);
+        this.recordLocalNodeAddress(null, normalizedBoot);
+        this.commit({ bootGateway: normalizedBoot });
+      }
+      const supervised = status.ownership === "supervised";
+      const settingUp = status.state === "unhealthy" && status.lastHealth?.reason === "gateway_not_published";
+      let young = !startupExpired;
+      if (typeof status.startedAt === "number" && Number.isFinite(status.startedAt)) {
+        const remaining = STARTUP_GRACE_MS - (Date.now() - status.startedAt);
+        young = remaining > 0;
+        if (young) {
+          startupExpired = false;
+          armStartupCutoff(remaining);
+        } else {
+          startupExpired = true;
+        }
+      }
+      const starting = supervised && young && (status.state === "starting" || status.state === "restarting" || settingUp);
+      const firstStart = Boolean(status.firstStart);
+      if (!starting && !startupExpired) startupExpired = false;
+      if (!supervised || status.state !== "healthy") update(starting, firstStart);
+      const connected = () => this.snapshot.status?.connected && !this.snapshot.gatewayOffline;
+      if (connected()) return update(false, false);
+      if (!this.snapshot.bootGateway && (!supervised || status.state !== "healthy")) return;
+      // Do not wait for offline backoff. Only the ordinary status + roster
+      // refresh establishes a viewer. A negative Python health probe lasts 2s.
+      const read = async (retry: boolean) => {
+        try { await this.refresh(); } catch { /* The store reports read errors. */ }
+        if (revision !== current) return;
+        if (!connected() && (retry || this.snapshot.bootGateway)) {
+          timer = setTimeout(() => void read(false), 2100);
+        } else update(!connected() && starting, firstStart);
+      };
+      if (status.state === "healthy") void read(true);
+      else timer = setTimeout(() => void read(false), 2100);
+    };
+    const unsubscribe = host.onNexusStatus(receive);
+    void host.getNexusStatus?.().then(status => {
+      if (!revision) receive(status);
+    }).catch(() => {});
+    return () => { ++revision; clearTimeout(timer); clearTimeout(bootCutoff); if (startupCutoff) clearTimeout(startupCutoff); unsubscribe(); };
+  }
+
+  // Restoring several panes is one read, even across separate React commits.
+  // Explicit retries and invalidations still queue a trailing refresh.
+  refreshForMount(): Promise<void> {
+    return this.refreshInFlight ?? this.refresh();
   }
 
   refresh(): Promise<void> {
@@ -1676,15 +2278,25 @@ export class NexusStore {
     const fleetRevisionAtStart = this.fleetRevision;
     const now = Date.now();
     this.lastRosterRefreshAt = now;
+    const useBridgeAgents = Boolean(
+      this.bridgeAgentsSource?.isActive() &&
+        canBridgeTakeOverLocalNode({
+          bridgeNodeId: this.bridgeAgentsSource.nodeId(),
+          gatewayStatus: status,
+        }),
+    );
     const includeMembers =
-      keys.has("fleet-roster") ||
-      keys.has("agent-metadata") ||
-      [...keys].some((k) => k.startsWith("agent-metadata:"));
-    const includeRuntimes = keys.has("runtimes");
+      !useBridgeAgents &&
+      (keys.has("fleet-roster") ||
+        keys.has("agent-metadata") ||
+        [...keys].some((k) => k.startsWith("agent-metadata:")));
+    const includeRuntimes = !useBridgeAgents && keys.has("runtimes");
+    const useBridgeThreads = this.useBridgeForThreads(status, useBridgeAgents);
     const includeThreads =
-      keys.has("threads") ||
-      (this.threadsFallbackRevalidateMs > 0 &&
-        now - this.lastThreadsRefreshedAt >= this.threadsFallbackRevalidateMs);
+      !useBridgeThreads &&
+      (keys.has("threads") ||
+        (this.threadsFallbackRevalidateMs > 0 &&
+          now - this.lastThreadsRefreshedAt >= this.threadsFallbackRevalidateMs));
     if (!includeMembers && !includeRuntimes && !includeThreads) return;
 
     emitNexusPluginLog({
@@ -1862,6 +2474,10 @@ export class NexusStore {
       status = confirmedStatus ?? await this.ctx.backend.invoke<NexusStatus>("status");
     } catch (error) {
       if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
+      if (this.bridgeAgentsSource?.isActive()) {
+        await this.bridgeAgentsSource.refresh();
+        return;
+      }
       if (this.reportGatewayFailure(error, this.snapshot.status?.gatewayUrl, requestEpoch)) return;
       if (this.offlineViewer) this.revokeOfflineView();
       this.ctx.fail("nexus.status", error);
@@ -1877,7 +2493,16 @@ export class NexusStore {
       return;
     }
     if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
+    this.recordLocalNodeAddress(status.nodeId, status.gatewayUrl ?? status.offlineGatewayUrl);
     if (!status.connected) {
+      const bridgeNodeId = this.bridgeAgentsSource?.nodeId();
+      if (
+        this.bridgeAgentsSource?.isActive() &&
+        (!bridgeNodeId || canBridgeTakeOverLocalNode({ bridgeNodeId, gatewayStatus: status }))
+      ) {
+        await this.bridgeAgentsSource.refresh();
+        return;
+      }
       const unavailable = status.offlineGatewayUrl ||
         (status.gatewayUrl && isGatewayTransportFailure(status.error, status.gatewayUrl) ? status.gatewayUrl : null);
       const previous = this.offlineViewer ?? this.snapshot.status;
@@ -1892,6 +2517,12 @@ export class NexusStore {
         status: sameValue(this.snapshot.status, status),
         errors: sameValue(this.snapshot.errors, {}),
       });
+      return;
+    }
+    if (status.recordingMode === "bridge") {
+      if (this.bridgeAgentsSource?.isActive()) {
+        await this.bridgeAgentsSource.refresh();
+      }
       return;
     }
     // A status that names another source or authority retires the old one at
@@ -1917,11 +2548,11 @@ export class NexusStore {
         const visibleCachedMembers = cached.members.filter(
           (member) => !this.isMemberTombstoned(member, gw),
         );
+        this.lastRuntimesObservedAt = undefined;
         this.commit({
           members: visibleCachedMembers,
           threads: cached.threads,
           runtimes: cached.runtimes,
-          runtimesReadStartedAt: undefined,
           avatars: buildAvatars(visibleCachedMembers),
           hydratedFromCache: true,
         });
@@ -1935,6 +2566,46 @@ export class NexusStore {
       ...(recovering && status.writeAuthenticated && status.localOperatorName && status.localOperatorProject ? { expectedViewer: { localOperatorName: status.localOperatorName,
         localOperatorProject: status.localOperatorProject } } : {}),
     } : undefined;
+    const useBridgeForLocalAgents = Boolean(
+      this.bridgeAgentsSource?.isActive() &&
+        canBridgeTakeOverLocalNode({
+          bridgeNodeId: this.bridgeAgentsSource.nodeId(),
+          gatewayStatus: status,
+        }),
+    );
+    if (useBridgeForLocalAgents) {
+      const useBridgeThreads = this.useBridgeForThreads(status, true);
+      const [threads] = await Promise.all([
+        useBridgeThreads
+          ? Promise.resolve(null)
+          : this.read<{ threads: NexusThread[] }>("threads", errors, rosterArgs),
+        this.bridgeAgentsSource!.refresh(),
+        ...(useBridgeThreads && this.bridgeChannelsSource?.isActive()
+          ? [this.bridgeChannelsSource.refresh()]
+          : []),
+      ]);
+      if (this.disposed || this.snapshot.sourceEpoch !== startedUnder) return;
+      const previous = this.snapshot;
+      const mergedErrors: Record<string, string> = { ...previous.errors };
+      if (threads !== null) delete mergedErrors.threads;
+      else if (errors.threads) mergedErrors.threads = errors.threads;
+      this.commitChanged(
+        {
+          loading: false,
+          gatewayOffline: false,
+          ...(previous.statusRetryPending ? { statusRetryPending: false } : {}),
+          status: sameValue(previous.status, status),
+          threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
+          ...(previous.hydratedFromCache ? { hydratedFromCache: false } : {}),
+          errors: sameValue(previous.errors, mergedErrors),
+        },
+        { rosterRead: !mergedErrors.members },
+      );
+      if (threads !== null && this.snapshot.sourceEpoch === startedUnder) {
+        this.lastThreadsRefreshedAt = Date.now();
+      }
+      return;
+    }
     const runtimesReadStartedAt = Date.now();
     const [threads, members, runtimesResult] = await Promise.all([
       this.read<{ threads: NexusThread[] }>("threads", errors, rosterArgs),
@@ -2065,7 +2736,8 @@ export class NexusStore {
     // that did not change), so views and their keyed rows see no change.
     const previous = this.snapshot;
     const nextMembers = sameRows(previous.members, reconciledMembers, memberRowKey);
-    this.commitChanged(
+    this.lastRuntimesObservedAt = runtimesReadStartedAt;
+    const committed = this.commitChanged(
       {
         loading: false,
         gatewayOffline: false,
@@ -2076,7 +2748,6 @@ export class NexusStore {
         members: nextMembers,
         runtimes: sameValue(previous.runtimes, reconciledRuntimes),
         runtimesAuthoritative: runtimesResult.authoritative,
-        runtimesReadStartedAt,
         avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
         errors: sameValue(previous.errors, errors),
       },
@@ -2084,6 +2755,15 @@ export class NexusStore {
       // current, proves its roster: a retired completion proves nothing.
       { rosterRead: members !== null },
     );
+    if (!committed && status.connected === true && status.gatewayUrl) {
+      const event = {
+        gatewayUrl: status.gatewayUrl,
+        runtimes: this.snapshot.runtimes,
+        authoritative: runtimesResult.authoritative,
+        observedAt: runtimesReadStartedAt,
+      };
+      for (const listener of [...this.runtimesObservedListeners]) listener(event);
+    }
     if (members !== null && this.snapshot.sourceEpoch === startedUnder) {
       this.lastProvedRefresh = { seq, sourceEpoch: startedUnder, status };
       const now = Date.now();
@@ -2100,15 +2780,16 @@ export class NexusStore {
   private commitChanged(
     patch: Partial<NexusSnapshot>,
     options: { rosterRead?: boolean } = {},
-  ): void {
+  ): boolean {
     const current = this.snapshot;
     const unchanged =
       (Object.keys(patch) as (keyof NexusSnapshot)[]).every((key) => Object.is(patch[key], current[key])) &&
       (!options.rosterRead || current.rosterEpoch === (current.sourceEpoch ?? 0)) &&
       // A status that was announced (its epoch begun) is published with it.
       !("status" in patch && this.announcedAuthority !== undefined);
-    if (unchanged) return;
+    if (unchanged) return false;
     this.commit(patch, options);
+    return true;
   }
 
   /** `expectedGatewayUrl`: a linked thread's captured Gateway. The backend
@@ -2135,6 +2816,9 @@ export class NexusStore {
       lastAt?: unknown;
     }[]
   > {
+    if (isBridgeOnlyAuthority(expectedGatewayUrl ?? this.snapshot.status?.gatewayUrl)) {
+      return [];
+    }
     const result = await this.ctx.backend.invoke<{
       entries: {
         messageId?: string | null;

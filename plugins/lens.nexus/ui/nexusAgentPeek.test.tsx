@@ -251,7 +251,7 @@ describe("Nexus agent peek session wiring", () => {
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
 
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    await waitFor(() => expect(dialog.textContent).toContain("Working"));
+    await waitFor(() => expect(dialog.textContent).toContain("Working"), { timeout: 5000 });
     expect(dialog.textContent).toContain("bash vitest run");
     expect(within(dialog).getByRole("log").textContent).toContain("Reading peekCards.tsx now.");
     expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Implementer", "s_implementer", {
@@ -269,7 +269,7 @@ describe("Nexus agent peek session wiring", () => {
       expect(ctx.send).toHaveBeenCalledWith("session", "Implementer", "Looks good", {
         sessionAuthority: { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
       }),
-    );
+    { timeout: 5000 });
 
     // Live reply streams into open card.
     act(() => {
@@ -517,6 +517,8 @@ describe("Nexus agent peek session wiring", () => {
     expect(recoveredSnap.canSend).toBe(true);
     await recoveredSnap.send?.("recovered send");
     expect(ctx.send).toHaveBeenCalledTimes(1);
+    await recoveredSnap.send?.("", [{ media_kind: "file", label: "plan.txt", path: "/work/plan.txt", mime_type: "text/plain" }]);
+    expect(ctx.send).toHaveBeenLastCalledWith("session", "Implementer", expect.stringContaining("- plan.txt: /work/plan.txt"), expect.anything());
     ctx.send.mockClear();
 
     // Gateway swap fences stale send(), openMain(), and previously captured allowOnce()

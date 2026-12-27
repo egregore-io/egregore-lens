@@ -1,0 +1,98 @@
+.nx-first-roles {
+  margin: auto 0 auto var(--gutter);
+  padding: 18px 0;
+  width: min(480px, calc(100% - 2 * var(--gutter)));
+}
+.nx-first-role-grid {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  justify-content: start;
+  gap: clamp(2px, .8cqh, 8px) clamp(18px, 4.6cqw, 36px);
+}
+.nx-first-roles .nx-first-role-grid button {
+  gap: 10px;
+  justify-content: flex-start;
+  padding: 8px 0;
+  color: var(--lens-text-secondary);
+  font-size: 0.9375rem;
+  font-weight: 480;
+  line-height: 1.45;
+  text-align: left;
+}
+.nx-first-role-grid svg {
+  flex: none;
+  opacity: .75;
+}
+.nx-first-roles .nx-first-role-grid button:is(:hover, :focus-visible, [aria-pressed=true]) {
+  color: var(--ink);
+}
+.nx-first-role-grid button[aria-pressed=true] svg { opacity: 1; }
+.nx-first-role-grid button[aria-pressed=true] span { box-shadow: 0 1.5px currentColor; }
+.nx-first-role-project {
+  margin: 16px 0 0;
+  min-height: 46px;
+  font-size: 0.84375rem;
+  line-height: 1.45;
+}
+.nx-first-role-project label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  vertical-align: bottom;
+  gap: 4px;
+  color: var(--lens-text-secondary);
+}
+.nx-first-role-project label:hover { color: var(--ink); }
+/* No frame after picking. The keyboard gets the line a chosen role has. */
+.nx-first-chat:not([data-pointer]) .nx-first-role-project label:has(select:focus-visible) { color: var(--ink); }
+.nx-first-chat:not([data-pointer]) .nx-first-role-project label:has(select:focus-visible) span { box-shadow: 0 1.5px currentColor; }
+.nx-first-role-project label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nx-first-role-project svg { opacity: .5; flex: none; }
+.nx-first-role-project select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.nx-first-role-project select:disabled { cursor: default; }
+@media (prefers-reduced-motion: no-preference) {
+  .nx-first-roles[data-opening=true] .nx-first-role-grid button {
+    animation: nx-first-role-in 520ms cubic-bezier(.2,.7,.2,1) backwards;
+  }
+  @keyframes nx-first-role-in {
+    from { opacity: 0; transform: translateY(6px); }
+  }
+}
+.nx-first-roles .nx-first-role-project button {
+  color: var(--ink);
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 38%, transparent);
+}
+.nx-first-roles .nx-first-role-project button:hover { border-color: var(--ink); }
+.nx-first-role-project input {
+  display: block;
+  height: 24px;
+  width: min(200px, 100%);
+  padding: 0 8px;
+  margin: 0;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  outline: none;
+  font: inherit;
+  font-weight: 480;
+  background: var(--lens-surface-inset, #060708);
+  color: var(--ink);
+}
+.nx-first-role-project input:focus { border-color: var(--focus); }
+.nx-first-role-project [role=alert] {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.nx-first-role-project [role=alert] { color: var(--ink); }
+@keyframes nx-role-in { from { opacity: 0; } }
+.nx-first-role-greeting { color: var(--ink); font-weight: 560; }
+@media (prefers-reduced-motion: no-preference) {
+  .nx-first-role-greeting { animation: nx-role-in 320ms ease-out; }
+}

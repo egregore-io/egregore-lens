@@ -53,6 +53,7 @@ from lens.schemas import (
     ReadFileVersionArgs,
     ReplaceUiRowsArgs,
     ReserveBranchSessionArgs,
+    OpenControlsResult,
     RespondControlArgs,
     RewindSessionArgs,
     RewindSessionResult,
@@ -549,6 +550,15 @@ class SessionsService(CommandService):
         return control.respond_control(
             agent, body.request_id, body.action, args=body.args, reason=body.reason
         )
+
+    @register_command
+    async def open_controls(self) -> OpenControlsResult:
+        """The system_control requests that wait for an answer now, in every live session.
+
+        Read by a window that missed facts on the controls lane.  wire: sessions.open_controls
+        """
+        from lens.runtime.egregore_adapter import control, runtime_registry
+        return OpenControlsResult(requests=control.open_controls(runtime_registry.live_agents()))
 
     @register_command
     async def rewind_session(

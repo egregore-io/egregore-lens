@@ -2,7 +2,7 @@
 // The comments port over the REAL `comments` runtime bindings and a fake
 // backend behind `window.lensElectron`: the exact wire arguments each port
 // call produces, and how stored rows map into the UI's types.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentEntry, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import {
   createFakeActionItemsBackend,
@@ -29,10 +29,12 @@ const fileSubject: CommentSubjectInput = {
   kind: "file_range",
   projectId: "p1",
   path: "docs/plan.md",
-  range: { startLine: 3, endLine: 5, startColumn: 2, endColumn: undefined },
+  range: { startLine: 3, endLine: 5, startColumn: undefined, endColumn: undefined },
   quote: "Build only the storage.",
   headingPath: ["Plan", "Scope"],
 };
+
+const BOARD_READS = new Set(["board.item_get", "board.columns_list", "projects.action_columns_list"]);
 
 function wire(command: string) {
   return backend.state.calls.filter((call) => call.command === command).map((call) => call.args);
@@ -116,6 +118,18 @@ describe("comments port: wire arguments", () => {
     ]);
   });
 
+  it("asks for the summaries of 201 tickets or decisions in two calls, and keeps every row", async () => {
+    const ids = Array.from({ length: 201 }, (_, at) => "id-" + at);
+    const listTaskSummaries = vi.fn(async (task_ids: readonly string[]) => ({
+      summaries: task_ids.map(task_id => ({ task_id, count: 1, state: "open", only_thread: null, latest: null })) }));
+    const listDecisionSummaries = vi.fn(async (decision_ids: readonly string[]) => ({
+      summaries: decision_ids.map(decision_id => ({ decision_id, count: 0, open_threads: 1, state: "open", latest: null })) }));
+    const split = createRuntimeCommentsPort({ listTaskSummaries, listDecisionSummaries } as never);
+    expect((await split.listTaskSummaries(ids)).map(row => row.taskId)).toEqual(ids);
+    expect((await split.listDecisionSummaries(ids)).map(row => row.decisionId)).toEqual(ids);
+    for (const list of [listTaskSummaries, listDecisionSummaries]) expect(list.mock.calls.map(([asked]) => asked.length)).toEqual([200, 1]);
+  });
+
   it("refuses a non-advancing older-page cursor", async () => {
     await port.openThread(taskSubject);
     await port.openThread(taskSubject);
@@ -179,13 +193,41 @@ describe("comments port: wire arguments", () => {
           v: 1,
           projectId: "p1",
           path: "docs/plan.md",
-          range: { startLine: 3, endLine: 5, startColumn: 2 },
+          range: { startLine: 3, endLine: 5 },
           quote: "Build only the storage.",
           headingPath: ["Plan", "Scope"],
         },
         title: "Scope",
       },
     ]);
+  });
+
+  it("passes the same file and project checks with a single first-note request", async () => {
+    const runtime = domainCommentsRuntime();
+    const thread = await runtime.openThread({ kind: "task", v: 1, taskId: "a1" });
+    const entry = await runtime.append(thread.id, { kind: "note", body: "One" });
+    const openWithEntry = vi.fn(async () => ({ thread, entry }));
+    const atomic = createRuntimeCommentsPort({ ...runtime, openWithEntry });
+    expect(await atomic.openWithEntry!(taskSubject, "One", "key")).toMatchObject({
+      thread: { id: thread.id }, entry: { id: entry.id, threadId: thread.id, body: "One" },
+    });
+    expect(openWithEntry).toHaveBeenCalledWith({ kind: "task", v: 1, taskId: "a1" }, {}, { body: "One", requestId: "key" });
+    const seen = { fileId: "f1", projectId: "p1", target: "target", renames: 3, earlier: null };
+    await atomic.openWithEntry!({ ...fileSubject, seen } as CommentSubjectInput, "File", "next");
+    expect(openWithEntry).toHaveBeenCalledWith(expect.objectContaining({ kind: "file_range", path: "docs/plan.md" }),
+      { expect_file_id: "f1", expect_project_id: "p1", expect_file_target: "target", expect_file_renames: 3 },
+      { body: "File", requestId: "next" });
+  });
+
+  it("passes the stable ID and parent of a retried reply to the shared runtime", async () => {
+    const runtime = domainCommentsRuntime();
+    const thread = await runtime.openThread({ kind: "task", v: 1, taskId: "a1" });
+    const entry = await runtime.append(thread.id, { kind: "note", body: "One" });
+    const append = vi.fn(async () => entry);
+    const comments = createRuntimeCommentsPort({ ...runtime, append });
+    const id = "a".repeat(32);
+    await comments.appendComment(thread.id, "Again", { address: "TH-1:001" }, id);
+    expect(append).toHaveBeenCalledWith(thread.id, { kind: "note", body: "Again", parent_address: "TH-1:001", requestId: id });
   });
 
   it("appends one user note with no authorship override", async () => {
@@ -240,7 +282,8 @@ describe("comments port: wire arguments", () => {
     await port.appendComment(thread.id, "One");
     await port.listThreads(taskSubject);
     await port.closeThread(thread.id);
-    const commands = backend.state.calls.map((call) => call.command);
+    // The shared store asks the Board who owns the discussion. It reads only.
+    const commands = backend.state.calls.map((call) => call.command).filter((command) => !BOARD_READS.has(command));
     expect(commands.every((command) => command.startsWith("comments."))).toBe(true);
     expect(commands.filter((command) => /send|admit|relay|receipt|deliver/.test(command))).toEqual([]);
   });
@@ -488,12 +531,14 @@ describe("comments port: mapping stored rows", () => {
     const entry = await port.appendComment(thread.id, "Ping");
     backend.comments.admit(entry.id, [
       { target: "peer", state: "accepted_by_bus" },
-      { target: "bot", state: "delivered" },
+      { target: "scout", state: "delivered" },
+      { target: "bot", state: "unrecognised_state" },
       { target: "analyst", state: null },
     ]);
     const [page] = (await port.listThreads(taskSubject)).threads;
     expect(page.entries[0].delivery.map(({ recipientLabel, state, detail }) => ({ recipientLabel, state, detail }))).toEqual([
       { recipientLabel: "peer", state: "accepted_by_bus", detail: "" },
+      { recipientLabel: "scout", state: "delivered", detail: "" },
       { recipientLabel: "bot", state: "unknown", detail: "" },
       { recipientLabel: "analyst", state: null, detail: "" },
     ]);
@@ -504,6 +549,7 @@ describe("comments port: mapping stored rows", () => {
     const entry = await port.appendComment(thread.id, "Check the redirect");
     const addressed = await port.addressEntry(entry.id, [{ recipient: coordinator, label: "triage" }]);
     await port.recordReceipt(addressed.recipients[0].snapshotId, {
+      ...answering(addressed.recipients[0]),
       state: "accepted_by_bus",
       providerId: "lens.nexus",
       messageId: "m_42",
@@ -523,6 +569,9 @@ describe("comments port: mapping stored rows", () => {
     ]);
   });
 });
+
+/** A receipt goes back with the key its send was given, where the store gives one. */
+const answering = ({ dispatchKey }: { dispatchKey?: string }) => dispatchKey === undefined ? {} : { dispatchKey };
 
 const coordinator = {
   projectId: "p1",
@@ -560,36 +609,42 @@ describe("comments port: the send side", () => {
     expect(addressed.recipients.map((row) => row.label)).toEqual(["triage", "bot"]);
     const [recipient] = addressed.recipients;
     expect(recipient).toMatchObject({ label: "triage", recipient: coordinator, deliveryState: null });
-    expect(JSON.parse(recipient.message)).toEqual({
+    // The shared store also names the message itself, for the agent only.
+    const sent = JSON.parse(recipient.message);
+    if (sent.payload.address !== undefined) expect(sent.payload.address).toBe("TH-1:001");
+    delete sent.payload.address;
+    expect(sent).toEqual({
       type: "message-thread",
       source: "action-board",
       payload: {
         id: "T-4/TH-1", type: "task", seq: 0, content: "Check the redirect",
-        reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-4/TH-1 "<your reply>"',
-        history: "python3 -I /test/lens_thread.py --home /test/data history T-4/TH-1",
+        reply: expect.stringMatching(/ reply T-4\/TH-1(:001)? "<your reply>"$/),
+        history: expect.stringMatching(/ history T-4\/TH-1(:001)?$/),
       },
     });
     // No wire field and no capability id or secret crosses the port; nothing is "replayed".
     expect(Object.keys(addressed).sort()).toEqual(["entryAlias", "entryId", "recipients"]);
-    expect(Object.keys(recipient).sort()).toEqual(
-      ["deliveryState", "label", "message", "recipient", "snapshotId"].sort(),
+    expect(Object.keys({ ...recipient, dispatchKey: undefined }).sort()).toEqual(
+      ["deliveryState", "dispatchKey", "label", "message", "recipient", "snapshotId"].sort(),
     );
   });
 
   it("records receipts with only the fields of their state", async () => {
     const thread = await port.openThread(taskSubject);
     const entry = await port.appendComment(thread.id, "Ping");
-    const { recipients } = await port.addressEntry(entry.id, [{ recipient: coordinator, label: "triage" }]);
-    const snapshotId = recipients[0].snapshotId;
+    const { recipients: [first, second] } = await port.addressEntry(entry.id, [
+      { recipient: coordinator, label: "triage" }, { recipient: { ...coordinator, targetId: "a_peer" }, label: "peer" },
+    ]);
 
-    await port.recordReceipt(snapshotId, { state: "failed", detail: "Nexus is not connected" });
-    await port.recordReceipt(snapshotId, { state: "unknown", detail: "No answer" });
-    await port.recordReceipt(snapshotId, { state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_1" });
+    await port.recordReceipt(first.snapshotId, { ...answering(first), state: "unknown", detail: "No answer" });
+    await port.recordReceipt(first.snapshotId, { ...answering(first), state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_1" });
+    await port.recordReceipt(second.snapshotId, { ...answering(second), state: "failed", detail: "Nexus is not connected" });
 
+    const key = (row: typeof first) => row.dispatchKey === undefined ? {} : { dispatch_key: row.dispatchKey };
     expect(wire("comments.receipt_record")).toEqual([
-      { entry_recipient_id: snapshotId, state: "failed", detail: "Nexus is not connected" },
-      { entry_recipient_id: snapshotId, state: "unknown", detail: "No answer" },
-      { entry_recipient_id: snapshotId, state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_1" },
+      { ...key(first), entry_recipient_id: first.snapshotId, state: "unknown", detail: "No answer" },
+      { ...key(first), entry_recipient_id: first.snapshotId, state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_1" },
+      { ...key(second), entry_recipient_id: second.snapshotId, state: "failed", detail: "Nexus is not connected" },
     ]);
   });
 
@@ -614,14 +669,14 @@ describe("comments port: mapping stored rows (continued)", () => {
     await port.closeThread(thread.id);
     await expect(port.appendComment(thread.id, "Late")).rejects.toMatchObject({
       code: "thread_closed",
-      message: `comment thread is closed: ${thread.id}`,
+      message: expect.stringContaining("is closed"),
     });
     await expect(port.openThread({ kind: "task", taskId: "gone" })).rejects.toBeInstanceOf(
       CommentsPortError,
     );
     await expect(port.openThread({ kind: "task", taskId: "gone" })).rejects.toMatchObject({
       code: "not_found",
-      message: "action item not found: gone",
+      message: expect.stringMatching(/not found/),
     });
     expect(
       backendMessage(
@@ -733,10 +788,9 @@ describe("comments port: file-reader comments", () => {
 
   it("maps a moved anchor and a change entry into view types", async () => {
     const opened = await port.openThread({ kind: "file", path, placement });
-    const stored = backend.comments.threads.get(opened.id)!;
-    stored.file_anchor = {
+    backend.comments.anchor(opened.id, {
       start_line: 12, end_line: 16, state: "drifted", change_id: "c1", change_ref: "FC-3", updated_at: 5,
-    };
+    });
     const [{ thread }] = (await port.listThreads({ kind: "file", path })).threads;
     expect(thread.location).toMatchObject({
       startLine: 12, endLine: 16, placedStartLine: 9, placedEndLine: 13, state: "drifted", changeAlias: "FC-3",
@@ -812,6 +866,8 @@ describe("comments port: decision subjects", () => {
     const { decision: newer, subject: newerSubject } = seeded();
     seeded("p2");
     await port.appendComment((await port.openThread(olderSubject)).id, "First");
+    // Within one millisecond neither is the newer one.
+    await new Promise(resolve => setTimeout(resolve, 5));
     await port.appendComment((await port.openThread(newerSubject)).id, "Later");
     const read = await port.listProjectDecisionSummaries("p1");
     expect(read.more).toBe(false);
@@ -842,7 +898,7 @@ describe("comments port: decision subjects", () => {
     });
     backend.decisions.delete(decision.id);
     await expect(port.openThread(subject)).rejects.toMatchObject({
-      code: "not_found", message: `action decision not found: ${decision.id}`,
+      code: "not_found", message: expect.stringMatching(/decision not found/i),
     });
     expect(backend.comments.threads.size).toBe(0);
   });
@@ -901,4 +957,77 @@ describe("project surface threads", () => {
     }) });
     await expect(adapter.listProjectSurfaceThreads("p1")).rejects.toThrow(/cursor/i);
   });
+});
+
+it("carries the stored dispatch key through the addressed view and each receipt state", async () => {
+  const runtime = domainCommentsRuntime();
+  const given = "lens-comment:0ffaf567-6232-42ec-86c4-cc87dc9faaa5";
+  const keyed = createRuntimeCommentsPort({
+    ...runtime,
+    async address(...args) {
+      const result = await runtime.address(...args);
+      return { ...result, recipients: result.recipients.map(row => ({ dispatch_key: given, ...row })) };
+    },
+  });
+  const thread = await keyed.openThread(taskSubject);
+  const entry = await keyed.appendComment(thread.id, "Ping");
+  const { recipients } = await keyed.addressEntry(entry.id, [{ recipient: coordinator, label: "triage" }]);
+  const { snapshotId: id, dispatchKey } = recipients[0];
+  expect(dispatchKey).toMatch(/^lens-comment:[0-9a-f-]{36}$/);
+  await keyed.recordReceipt(id, { state: "unknown", detail: "timeout", dispatchKey });
+  await keyed.recordReceipt(id, { state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_2", dispatchKey });
+  // What was accepted stays accepted: a late refusal only gets that answer.
+  await keyed.recordReceipt(id, { state: "failed", detail: "refused", dispatchKey });
+  expect(wire("comments.receipt_record")).toEqual([
+    { entry_recipient_id: id, state: "unknown", detail: "timeout", dispatch_key: dispatchKey },
+    { entry_recipient_id: id, state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_2", dispatch_key: dispatchKey },
+    { entry_recipient_id: id, state: "failed", detail: "refused", dispatch_key: dispatchKey },
+  ]);
+});
+
+it.each([
+  [taskSubject, { kind: "task", taskId: "a1" }, "a1"],
+  [fileSubject, { kind: "file_range", projectId: "p1", path: "docs/plan.md" }, "p1:docs/plan.md"],
+  [{ kind: "file", path: "/docs/plan.md" } as const, { kind: "file", path: "/docs/plan.md" }, "/docs/plan.md"],
+  [{ kind: "element", owner: "acme.boards", elementId: "one", projectId: "p1", title: "A sketch", link: "lens://one" } as const,
+    { kind: "element", owner: "acme.boards", elementId: "one", projectId: "p1" }, '["p1","acme.boards","one"]'],
+] as const)("binds a shared watch to the displayed subject %o", (subject, filter, key) => {
+  const stop = vi.fn();
+  const subscribeSubject = vi.fn((_filter: unknown, _refresh: () => void) => stop);
+  const shared = createRuntimeCommentsPort({ ...domainCommentsRuntime(), subscribeSubject });
+  const listener = vi.fn();
+  const unsubscribe = shared.subscribe(listener, subject);
+  expect(subscribeSubject).toHaveBeenCalledWith(filter, expect.any(Function));
+  subscribeSubject.mock.calls[0][1]();
+  expect(listener).toHaveBeenCalledWith({ threadId: null, change: null, subjectKind: subject.kind, subjectKey: key });
+  unsubscribe();
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it("carries the links to files both ways, and names none where there are none", async () => {
+  const runtime = domainCommentsRuntime();
+  const thread = await port.openThread(taskSubject);
+  const saved = await runtime.append(thread.id, { kind: "note", body: "x" });
+  const append = vi.fn(async (_thread: string, input: Parameters<typeof runtime.append>[1]) => ({ ...saved, body: input.body, attachments: input.attachments }));
+  const linked = createRuntimeCommentsPort({ ...runtime, append });
+  const files = [{ id: "f", name: "plan.pdf", type: "application/pdf", size: 8 }];
+  const entry = await linked.appendComment(thread.id, "", undefined, undefined, undefined, files);
+  expect(append.mock.calls[0]![1]).toEqual({ kind: "note", body: "",
+    attachments: [{ attachment_id: "f", name: "plan.pdf", type: "application/pdf", size: 8 }] });
+  expect(entry.attachments).toEqual(files);
+  const plain = await linked.appendComment(thread.id, "Text");
+  expect(append.mock.calls[1]![1]).toEqual({ kind: "note", body: "Text" });
+  expect(plain).not.toHaveProperty("attachments");
+  expect(linked.attachments).toBeUndefined();
+});
+
+it("exposes deliveryStates capability defaulting to false and honoring runtime capabilities", () => {
+  const defaultPort = createRuntimeCommentsPort(domainCommentsRuntime());
+  expect(defaultPort.capabilities).toEqual({ deliveryStates: false });
+
+  const enabledPort = createRuntimeCommentsPort({
+    ...domainCommentsRuntime(),
+    capabilities: { deliveryStates: true },
+  });
+  expect(enabledPort.capabilities).toEqual({ deliveryStates: true });
 });

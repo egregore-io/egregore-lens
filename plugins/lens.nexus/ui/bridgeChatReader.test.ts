@@ -1,0 +1,1354 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  BridgeChatReader,
+  BridgeLiveHub,
+  anyBridgeChatEnabled,
+  isBridgeChatEnabled,
+  isBridgeHeadedChatEnabled,
+  joinHistoryWithBridgeRows,
+  resetBridgeChatEnabledCacheForTests,
+  setBridgeChatEnabled,
+  setBridgeHeadedChatEnabled,
+  shouldReadChatOverBridge,
+  shouldReadHeadedChatOverBridge,
+  type BridgeLiveTransport,
+} from "./bridgeChatReader";
+import type { NexusConversationRow } from "./chatContract";
+import { NexusUi } from "./runtime";
+import type { PluginContext } from "./plugin-api";
+import { resetNexusStatusCacheForTest } from "./nexusStatusCache";
+
+const phone = vi.hoisted(() => ({ data: new Map<string, unknown>(), active: false }));
+vi.mock("@/lib/phoneCache", () => ({
+  phoneRead: async (key: string) => structuredClone(phone.data.get(key)),
+  phoneWrite: async (key: string, value: unknown) => { phone.data.set(key, structuredClone(value)); },
+  phoneCacheActive: () => phone.active,
+  subscribePhoneCacheReset: () => () => undefined,
+  phoneStorage: {
+    getItem: (key: string) => phone.data.get(key) ?? null,
+    setItem: (key: string, value: string) => phone.data.set(key, value),
+    removeItem: (key: string) => phone.data.delete(key),
+  },
+}));
+
+function memoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() { return map.size; },
+    clear() { map.clear(); },
+    getItem(k: string) { return map.get(k) ?? null; },
+    key(i: number) { return [...map.keys()][i] ?? null; },
+    removeItem(k: string) { map.delete(k); },
+    setItem(k: string, v: string) { map.set(k, v); },
+  };
+}
+
+const instances: NexusUi[] = [];
+afterEach(() => {
+  while (instances.length) instances.pop()?.dispose();
+  resetBridgeChatEnabledCacheForTests();
+  resetNexusStatusCacheForTest();
+});
+
+describe("headless bridge chat reader", () => {
+  it("gates reading over the bridge on per-agent switch, headless mode, and live capability", () => {
+    const storage = memoryStorage();
+    expect(isBridgeChatEnabled("a_scout", storage)).toBe(false);
+    expect(anyBridgeChatEnabled(storage)).toBe(false);
+    expect(
+      shouldReadChatOverBridge({ agentId: "a_scout", isHeadless: true, bridgeAvailable: true, storage }),
+    ).toBe(false);
+
+    setBridgeChatEnabled("a_scout", true, storage);
+    expect(isBridgeChatEnabled("a_scout", storage)).toBe(true);
+    expect(anyBridgeChatEnabled(storage)).toBe(true);
+    expect(
+      shouldReadChatOverBridge({ agentId: "a_scout", isHeadless: true, bridgeAvailable: true, storage }),
+    ).toBe(true);
+    expect(
+      shouldReadChatOverBridge({ agentId: "a_scout", isHeadless: false, bridgeAvailable: true, storage }),
+    ).toBe(false);
+    expect(
+      shouldReadChatOverBridge({ agentId: "a_scout", isHeadless: true, bridgeAvailable: false, storage }),
+    ).toBe(false);
+    expect(
+      shouldReadChatOverBridge({ agentId: "a_other", isHeadless: true, bridgeAvailable: true, storage }),
+    ).toBe(false);
+  });
+
+  it("starts after restart when at least one agent is enabled, and never connects when none are enabled", async () => {
+    const storage = memoryStorage();
+    const onEventSpy = vi.fn(() => () => {});
+    const statusSpy = vi.fn(async () => ({ available: true, reason: "connected" }));
+    const transport: BridgeLiveTransport = {
+      status: statusSpy,
+      onEvent: onEventSpy,
+    };
+
+    // With no agents enabled: ensureStartedIfEnabled does nothing and never connects.
+    const idleHub = new BridgeLiveHub(transport);
+    expect(idleHub.ensureStartedIfEnabled(storage)).toBe(false);
+    expect(idleHub.isStarted()).toBe(false);
+    expect(onEventSpy).not.toHaveBeenCalled();
+
+    // Persist an enabled agent, then simulate a fresh Lens restart with a new hub instance.
+    setBridgeChatEnabled("a_scout", true, storage);
+    const restartedHub = new BridgeLiveHub(transport);
+    expect(restartedHub.ensureStartedIfEnabled(storage)).toBe(true);
+    expect(restartedHub.isStarted()).toBe(true);
+    expect(onEventSpy).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(restartedHub.isAvailable()).toBe(true);
+
+    // Disabling the last agent stops the hub cleanly.
+    restartedHub.setAgentEnabled("a_scout", false, storage);
+    expect(restartedHub.isStarted()).toBe(false);
+  });
+
+  it("isolates two sessions of the same agent in one replay and excludes helper sub-streams", () => {
+    const replay = [
+      {
+        walKey: "s_old:t_1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 1,
+            bridgeSeq: 1,
+            agentId: "a_scout",
+            sessionId: "s_old",
+            step: 100,
+            data: { pieceKind: "text", turnId: "t_1", payload: { text: "Old session reply" } },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 2,
+            bridgeSeq: 2,
+            agentId: "a_scout",
+            sessionId: "s_new",
+            step: 200,
+            data: { pieceKind: "text", turnId: "t_2", payload: { text: "New session reply" } },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 3,
+            bridgeSeq: 3,
+            agentId: "a_scout",
+            sessionId: "s_new",
+            helperId: "helper_1",
+            step: 201,
+            data: { pieceKind: "text", turnId: "t_2", payload: { text: "Helper sub-stream" } },
+          },
+        ],
+      },
+    ];
+
+    const oldReader = new BridgeChatReader("a_scout", "s_old");
+    const newReader = new BridgeChatReader("a_scout", "s_new");
+    oldReader.ingestReplay(replay);
+    newReader.ingestReplay(replay);
+
+    expect(oldReader.rows().map((r) => r.body)).toEqual(["Old session reply"]);
+    expect(newReader.rows().map((r) => r.body)).toEqual(["New session reply"]);
+  });
+
+  it("rebuilds cleanly after a live.gap in the middle of an answer with no missing chunks or duplicates", async () => {
+    const storage = memoryStorage();
+    setBridgeChatEnabled("a_scout", true, storage);
+    type EmitFn = Parameters<BridgeLiveTransport["onEvent"]>[0];
+    const emitRef: { current: EmitFn | null } = { current: null };
+    const transport: BridgeLiveTransport = {
+      async status() {
+        return { available: true, reason: "connected" };
+      },
+      onEvent(listener) {
+        emitRef.current = listener;
+        return () => { emitRef.current = null; };
+      },
+    };
+    const hub = new BridgeLiveHub(transport);
+    hub.ensureStartedIfEnabled(storage);
+    await Promise.resolve();
+
+    // First half of an answer arrives live
+    emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot-1",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_scout",
+        sessionId: "s_scout",
+        step: 100,
+        data: { pieceKind: "text", turnId: "t_1", payload: { text: "First half " } },
+      },
+    });
+    expect(hub.rowsForHeadlessSession("a_scout", "s_scout", true, storage)?.[0]?.body).toBe("First half ");
+
+    // Gap arrives, followed by a fresh subscribed replay containing the complete answer
+    emitRef.current?.({ type: "gap" });
+    emitRef.current?.({
+      type: "subscribed",
+      replay: [
+        {
+          walKey: "s_scout:t_1",
+          frames: [
+            {
+              event: "live.piece",
+              bootId: "boot-1",
+              liveSeq: 1,
+              bridgeSeq: 1,
+              agentId: "a_scout",
+              sessionId: "s_scout",
+              step: 100,
+              data: { pieceKind: "text", turnId: "t_1", payload: { text: "First half " } },
+            },
+            {
+              event: "live.piece",
+              bootId: "boot-1",
+              liveSeq: 2,
+              bridgeSeq: 2,
+              agentId: "a_scout",
+              sessionId: "s_scout",
+              step: 100,
+              data: { pieceKind: "text", turnId: "t_1", payload: { text: "and second half." } },
+            },
+          ],
+        },
+      ],
+    });
+
+    const rebuilt = hub.rowsForHeadlessSession("a_scout", "s_scout", true, storage);
+    expect(rebuilt).toHaveLength(1);
+    expect(rebuilt?.[0]?.body).toBe("First half and second half.");
+    hub.stop();
+  });
+
+  it("draws tool steps as tool rows and logs unknown piece kinds without rendering them", () => {
+    const unknownLogged: string[] = [];
+    const reader = new BridgeChatReader("a_scout", "s_scout", {
+      onUnknownPiece: (piece) => unknownLogged.push(piece.pieceKind),
+    });
+
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 1,
+      bridgeSeq: 1,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 100,
+      data: {
+        pieceKind: "tool_use",
+        turnId: "t_1",
+        payload: { toolCallId: "call_1", name: "read_file", input: { path: "README.md" } },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 2,
+      bridgeSeq: 2,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 101,
+      data: {
+        pieceKind: "tool_result",
+        turnId: "t_1",
+        payload: { toolCallId: "call_1", result: "ok" },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot-1",
+      liveSeq: 3,
+      bridgeSeq: 3,
+      agentId: "a_scout",
+      sessionId: "s_scout",
+      step: 102,
+      data: {
+        pieceKind: "mystery_future_kind",
+        turnId: "t_1",
+        payload: { foo: "bar" },
+      },
+    });
+
+    const rows = reader.rows({ author: "scout", me: "operator" });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      tool: {
+        id: "call_1",
+        name: "read_file",
+        status: "done",
+        args: '{"path":"README.md"}',
+        result: "ok",
+      },
+    });
+    expect(unknownLogged).toEqual(["mystery_future_kind"]);
+  });
+
+  it("joins pre-WAL legacy history and pending local sends cleanly at the bridge seam", () => {
+    const legacyRows: (NexusConversationRow & { outgoingStatus?: "waiting" | "not_delivered" })[] = [
+      {
+        key: "old-1",
+        author: "operator",
+        authorKind: "human",
+        sessionId: "s_scout",
+        mine: true,
+        when: 1000,
+        body: "Older question before WAL",
+        messageId: "m_old",
+      },
+      {
+        key: "seam-user",
+        author: "operator",
+        authorKind: "human",
+        sessionId: "s_scout",
+        mine: true,
+        when: 2000,
+        body: "Confirmed in bridge",
+        messageId: "m_seam",
+      },
+      {
+        key: "inflight-user",
+        author: "operator",
+        authorKind: "human",
+        sessionId: "s_scout",
+        mine: true,
+        when: 3000,
+        body: "Still sending",
+        clientMessageId: "c_pending",
+        outgoingStatus: "waiting",
+      },
+    ];
+    const bridgeRows: NexusConversationRow[] = [
+      {
+        key: "bridge:100:m_seam",
+        rowSource: "live",
+        order: { kind: "step", step: 100, liveSeq: 1, bridgeSeq: 1 },
+        author: "operator",
+        authorKind: "human",
+        sessionId: "s_scout",
+        mine: true,
+        when: 2000,
+        body: "Confirmed in bridge",
+        messageId: "m_seam",
+      },
+      {
+        key: "bridge:101",
+        rowSource: "live",
+        order: { kind: "step", step: 101, liveSeq: 2, bridgeSeq: 2 },
+        author: "scout",
+        authorKind: "agent",
+        sessionId: "s_scout",
+        mine: false,
+        when: 2100,
+        body: "Bridge answer",
+      },
+    ];
+
+    const joined = joinHistoryWithBridgeRows(legacyRows, bridgeRows);
+    expect(joined.map((r) => r.body)).toEqual([
+      "Older question before WAL",
+      "Confirmed in bridge",
+      "Bridge answer",
+      "Still sending",
+    ]);
+  });
+
+  it("updates revision and notifies listeners per session without invalidating unrelated sessions", async () => {
+    const storage = memoryStorage();
+    setBridgeChatEnabled("a_one", true, storage);
+    setBridgeChatEnabled("a_two", true, storage);
+    type EmitFn = Parameters<BridgeLiveTransport["onEvent"]>[0];
+    const emitRef: { current: EmitFn | null } = { current: null };
+    const transport: BridgeLiveTransport = {
+      async status() {
+        return { available: true, reason: "connected" };
+      },
+      onEvent(listener) {
+        emitRef.current = listener;
+        return () => { emitRef.current = null; };
+      },
+    };
+    const hub = new BridgeLiveHub(transport);
+    hub.ensureStartedIfEnabled(storage);
+    await Promise.resolve();
+
+    hub.readerFor("a_one", "s_one");
+    hub.readerFor("a_two", "s_two");
+
+    let oneHits = 0;
+    let twoHits = 0;
+    const offOne = hub.subscribeSession("a_one", "s_one", () => { oneHits += 1; });
+    const offTwo = hub.subscribeSession("a_two", "s_two", () => { twoHits += 1; });
+    const revOneBefore = hub.sessionRevision("a_one", "s_one");
+    const revTwoBefore = hub.sessionRevision("a_two", "s_two");
+
+    emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot-1",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_one",
+        sessionId: "s_one",
+        step: 100,
+        data: { pieceKind: "text", turnId: "t_1", payload: { text: "Only for session one" } },
+      },
+    });
+
+    expect(oneHits).toBe(1);
+    expect(twoHits).toBe(0);
+    expect(hub.sessionRevision("a_one", "s_one")).toBeGreaterThan(revOneBefore);
+    expect(hub.sessionRevision("a_two", "s_two")).toBe(revTwoBefore);
+    offOne();
+    offTwo();
+    hub.stop();
+  });
+
+  it("parity gate: same recorded headless turn read the present way and over the bridge gives the same rows in the same order", async () => {
+    const gateway = "https://node.test";
+    const lane = { agentId: "a_scout", sessionId: "s_scout", gatewayUrl: gateway };
+    const member = { ...lane, name: "scout", agent: "claude", role: null, presence: "online", currentWork: null };
+    const binding = { gateway, agentId: lane.agentId, sessionId: lane.sessionId };
+
+    const hookEvent = (revision: number, kind: string, doc: Record<string, unknown>, when: number) => ({
+      id: `nexus-hook:v1:h${revision}`,
+      occurrenceId: `nexus-hook:v1:h${revision}`,
+      role: "evidence",
+      messageId: null,
+      tool: null,
+      text: "",
+      when,
+      source: "pact" as const,
+      evidence: {
+        binding,
+        recordingId: "rec-parity",
+        nativeVersion: { fileIdentity: "file", branchId: "main", revision },
+        kind,
+        label: "agent hook observation",
+        entry: {
+          branch_id: "main",
+          revision,
+          ordinal: 0,
+          created_at_ms: when,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `hook_${revision}`,
+            content_refs: [],
+            external_refs: [],
+            index_keys: [],
+            created_at_ms: when,
+            payload: {
+              version: 1,
+              binding,
+              generation: "gen-1",
+              event: {
+                protocol: "nexus.agent-hook/v1",
+                invocationId: `inv_${revision}`,
+                binding: { agentId: lane.agentId, runtimeId: lane.sessionId, sessionId: lane.sessionId },
+                document: doc,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return { gatewayUrl: gateway, localOperatorName: "operator", localOperatorProject: "default", connected: true, configured: true, writeAuthenticated: true, recordingMode: "gateway" };
+      }
+      if (verb === "members") return { members: [member] };
+      if (verb === "threads") return { threads: [] };
+      if (verb === "session_transcript_cached") return null;
+      if (verb === "session_transcript") {
+        return {
+          mode: "replace",
+          events: [
+            hookEvent(1, "user_input", { kind: "user_input", data: { text: "Check README", messageId: "m_1" } }, 10_000),
+            hookEvent(2, "thinking", { kind: "thinking", data: { itemId: "i_think", text: "Reading file first" } }, 10_100),
+            hookEvent(3, "text", { kind: "text", data: { itemId: "i_ans", text: "README looks clean." } }, 10_200),
+          ],
+          hasMore: false,
+          sourceRevision: "rev-1",
+          historyFromRecording: true,
+        };
+      }
+      if (verb === "observe_tail") return { events: [], live: true };
+      if (verb === "queue_snapshot") return { sessionId: lane.sessionId, commands: [] };
+      return {};
+    });
+
+    const ctx = {
+      backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v },
+      events: { on: () => () => {} },
+      fail: () => {},
+    } as unknown as PluginContext;
+
+    const ui = new NexusUi(ctx);
+    instances.push(ui);
+    await ui.store.refresh();
+    await ui.bootstrapSession("scout", lane.sessionId, true, lane);
+    const presentRows = ui.sessionConversationRows("scout", "operator", lane);
+
+    const bridgeReader = new BridgeChatReader(lane.agentId, lane.sessionId);
+    bridgeReader.ingestReplay([
+      {
+        walKey: "s_scout:t_1",
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 1,
+            bridgeSeq: 1,
+            agentId: lane.agentId,
+            sessionId: lane.sessionId,
+            step: 100,
+            occurredAt: 10_000,
+            data: { pieceKind: "user_input", turnId: "t_1", messageId: "m_1", payload: { text: "Check README" } },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 2,
+            bridgeSeq: 2,
+            agentId: lane.agentId,
+            sessionId: lane.sessionId,
+            step: 101,
+            occurredAt: 10_100,
+            data: { pieceKind: "thinking", turnId: "t_1", payload: { text: "Reading file first" } },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot-1",
+            liveSeq: 3,
+            bridgeSeq: 3,
+            agentId: lane.agentId,
+            sessionId: lane.sessionId,
+            step: 102,
+            occurredAt: 10_200,
+            data: { pieceKind: "text", turnId: "t_1", payload: { text: "README looks clean." } },
+          },
+        ],
+      },
+    ]);
+    const bridgeRows = bridgeReader.rows({ author: "scout", me: "operator" });
+
+    const normalize = (rows: readonly NexusConversationRow[]) =>
+      rows.map((r) => ({
+        mine: r.mine,
+        channel: r.channel ?? null,
+        body: r.body.trim(),
+      }));
+
+    expect(normalize(bridgeRows)).toEqual(normalize(presentRows));
+  });
+
+  it("gates headed chats on their own per-agent switch, stays inert until Nexus emits headed frames, and preserves thinking+text sharing a step", async () => {
+    const storage = memoryStorage();
+    expect(isBridgeHeadedChatEnabled("a_headed", storage)).toBe(false);
+    expect(
+      shouldReadHeadedChatOverBridge({ agentId: "a_headed", isHeaded: true, bridgeAvailable: true, storage }),
+    ).toBe(false);
+
+    // Enabling headless does NOT enable headed.
+    setBridgeChatEnabled("a_headed", true, storage);
+    expect(
+      shouldReadHeadedChatOverBridge({ agentId: "a_headed", isHeaded: true, bridgeAvailable: true, storage }),
+    ).toBe(false);
+
+    // Enabling headed activates headed only when bridge is available and headed frames arrive.
+    setBridgeHeadedChatEnabled("a_headed", true, storage);
+    expect(
+      shouldReadHeadedChatOverBridge({ agentId: "a_headed", isHeaded: true, bridgeAvailable: true, storage }),
+    ).toBe(true);
+    expect(
+      shouldReadHeadedChatOverBridge({ agentId: "a_headed", isHeaded: false, bridgeAvailable: true, storage }),
+    ).toBe(false);
+
+    type EmitFn = Parameters<BridgeLiveTransport["onEvent"]>[0];
+    const emitRef: { current: EmitFn | null } = { current: null };
+    const hub = new BridgeLiveHub({
+      async status() {
+        return { available: true, reason: "connected" };
+      },
+      onEvent(listener) {
+        emitRef.current = listener;
+        return () => { emitRef.current = null; };
+      },
+    });
+    hub.ensureStartedIfEnabled(storage);
+    await Promise.resolve();
+
+    // No headed frames emitted yet -> returns null so Lens stays on the present headed path.
+    expect(hub.rowsForSession("a_headed", "s_headed", "headed", storage)).toBeNull();
+
+    // Once Nexus publishes headed frames (including turnId: null and thinking + text sharing one step), both render cleanly.
+    emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot-1",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_headed",
+        sessionId: "s_headed",
+        step: 500,
+        data: { pieceKind: "thinking", turnId: null, stepId: "st_500", payload: { text: "Checking state" } },
+      },
+    });
+    emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot-1",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_headed",
+        sessionId: "s_headed",
+        step: 500,
+        data: { pieceKind: "text", turnId: null, stepId: "st_500", payload: { text: "State looks good." } },
+      },
+    });
+
+    const headedRows = hub.rowsForSession("a_headed", "s_headed", "headed", storage, { author: "headed", me: "operator" });
+    expect(headedRows).toHaveLength(2);
+    expect(headedRows?.map((r) => ({ channel: r.channel ?? null, body: r.body }))).toEqual([
+      { channel: "reasoning", body: "Checking state" },
+      { channel: null, body: "State looks good." },
+    ]);
+    hub.stop();
+  });
+
+  it("captures tool output and normalized status from a completed tool_call piece as Nexus sends it", () => {
+    const reader = new BridgeChatReader("a_worker", "s_worker");
+
+    // Exact Nexus CoreEventFrame wire shape for an opening tool_call followed by a completed tool_call.
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 10,
+      bridgeSeq: 10,
+      filterEpoch: 1,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      helperId: null,
+      parentTurnId: null,
+      step: 12,
+      messageId: null,
+      clientMessageId: null,
+      streamEventId: 10,
+      occurredAt: 1700000001000,
+      data: {
+        pieceKind: "tool_call",
+        program: "claude",
+        turnId: "turn-1",
+        stepId: null,
+        payload: {
+          id: "toolu_bash_1",
+          tool: "Bash",
+          title: "Bash",
+          status: "in_progress",
+          input: { command: "echo tool-out:token_abc" },
+        },
+      },
+    });
+    expect(reader.rows({ author: "worker", me: "operator" })[0]?.tool).toEqual({
+      id: "toolu_bash_1",
+      name: "Bash",
+      status: "running",
+      args: '{"command":"echo tool-out:token_abc"}',
+      result: "",
+    });
+
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 11,
+      bridgeSeq: 11,
+      filterEpoch: 1,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      helperId: null,
+      parentTurnId: null,
+      step: 12,
+      messageId: null,
+      clientMessageId: null,
+      streamEventId: 11,
+      occurredAt: 1700000002000,
+      data: {
+        pieceKind: "tool_call",
+        program: "claude",
+        turnId: "turn-1",
+        stepId: null,
+        payload: {
+          id: "toolu_bash_1",
+          status: "completed",
+          content: "tool-out:token_abc",
+        },
+      },
+    });
+
+    // Also handle a single-frame completed tool_call carrying ACP content blocks and an errored tool_call.
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 12,
+      bridgeSeq: 12,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      step: 13,
+      occurredAt: 1700000003000,
+      data: {
+        pieceKind: "tool_call",
+        program: "claude",
+        turnId: "turn-1",
+        payload: {
+          toolCallId: "toolu_read_2",
+          title: "Read",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "file-body-ok" } }],
+        },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 13,
+      bridgeSeq: 13,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      step: 14,
+      occurredAt: 1700000004000,
+      data: {
+        pieceKind: "tool_call",
+        program: "claude",
+        turnId: "turn-1",
+        payload: {
+          id: "toolu_fail_3",
+          tool: "Bash",
+          status: "failed",
+          rawOutput: { text: "exit code 1" },
+        },
+      },
+    });
+
+    const rows = reader.rows({ author: "worker", me: "operator" });
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.tool).toEqual({
+      id: "toolu_bash_1",
+      name: "Bash",
+      status: "done",
+      args: '{"command":"echo tool-out:token_abc"}',
+      result: "tool-out:token_abc",
+    });
+    expect(rows[1]?.tool).toEqual({
+      id: "toolu_read_2",
+      name: "Read",
+      status: "done",
+      args: "",
+      result: "file-body-ok",
+    });
+    expect(rows[2]?.tool).toEqual({
+      id: "toolu_fail_3",
+      name: "Bash",
+      status: "error",
+      args: "",
+      result: "exit code 1",
+    });
+  });
+
+  it("marks a completed tool_call with empty output as done and refuses a late in_progress downgrade", () => {
+    const reader = new BridgeChatReader("a_worker", "s_worker");
+
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 20,
+      bridgeSeq: 20,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      step: 20,
+      occurredAt: 1700000005000,
+      data: {
+        pieceKind: "tool_call",
+        program: "claude",
+        turnId: "turn-2",
+        payload: {
+          id: "toolu_empty_1",
+          tool: "Bash",
+          status: "completed",
+          content: "",
+        },
+      },
+    });
+    expect(reader.rows({ author: "worker", me: "operator" })[0]?.tool).toEqual({
+      id: "toolu_empty_1",
+      name: "Bash",
+      status: "done",
+      args: "",
+      result: "",
+    });
+
+    // Late in_progress frame for the same callId must not revert a finished step back to running.
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 21,
+      bridgeSeq: 21,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      step: 20,
+      occurredAt: 1700000006000,
+      data: {
+        pieceKind: "tool_call",
+        program: "claude",
+        turnId: "turn-2",
+        payload: {
+          id: "toolu_empty_1",
+          tool: "Bash",
+          status: "in_progress",
+          input: { command: "true" },
+        },
+      },
+    });
+
+    // Also verify a failed step refuses a late in_progress or done overwrite.
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 22,
+      bridgeSeq: 22,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      step: 21,
+      occurredAt: 1700000007000,
+      data: {
+        pieceKind: "tool_call",
+        program: "claude",
+        turnId: "turn-2",
+        payload: {
+          id: "toolu_err_2",
+          tool: "Bash",
+          status: "failed",
+          output: "",
+        },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "boot_1",
+      liveSeq: 23,
+      bridgeSeq: 23,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      step: 21,
+      occurredAt: 1700000008000,
+      data: {
+        pieceKind: "tool_call",
+        program: "claude",
+        turnId: "turn-2",
+        payload: {
+          id: "toolu_err_2",
+          tool: "Bash",
+          status: "in_progress",
+        },
+      },
+    });
+
+    const rows = reader.rows({ author: "worker", me: "operator" });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.tool).toEqual({
+      id: "toolu_empty_1",
+      name: "Bash",
+      status: "done",
+      args: '{"command":"true"}',
+      result: "",
+    });
+    expect(rows[1]?.tool).toEqual({
+      id: "toolu_err_2",
+      name: "Bash",
+      status: "error",
+      args: "",
+      result: "",
+    });
+  });
+
+  it("preserves finished turns across a subsequent subscribed replay with empty WAL and ingests snapshot openTurns frames", async () => {
+    const storage = memoryStorage();
+    setBridgeChatEnabled("a_worker", true, storage);
+    type EmitFn = Parameters<BridgeLiveTransport["onEvent"]>[0];
+    const emitRef: { current: EmitFn | null } = { current: null };
+    const hub = new BridgeLiveHub({
+      async status() {
+        return { available: true, reason: "connected" };
+      },
+      onEvent(listener) {
+        emitRef.current = listener;
+        return () => { emitRef.current = null; };
+      },
+    });
+    hub.ensureStartedIfEnabled(storage);
+    await Promise.resolve();
+
+    emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_same",
+      replay: [],
+    });
+
+    // Turn 1 streams and finishes (turn_end + turn_recorded cuts off live.wal).
+    for (const frame of [
+      {
+        event: "live.piece",
+        bootId: "boot_same",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 100,
+        messageId: "m_user_1",
+        clientMessageId: "cm_1",
+        occurredAt: 1700000010000,
+        data: { pieceKind: "user_input", program: "claude", turnId: "t_1", payload: { text: "Run check" } },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_same",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 101,
+        occurredAt: 1700000011000,
+        data: { pieceKind: "text", program: "claude", turnId: "t_1", payload: { text: "answer:done_1" } },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_same",
+        liveSeq: 3,
+        bridgeSeq: 3,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 101,
+        occurredAt: 1700000012000,
+        data: { pieceKind: "turn_end", program: "claude", turnId: "t_1", payload: {} },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_same",
+        liveSeq: 4,
+        bridgeSeq: 4,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 101,
+        occurredAt: 1700000013000,
+        data: { pieceKind: "turn_recorded", program: "claude", turnId: "t_1", payload: {} },
+      },
+    ]) {
+      emitRef.current?.({ type: "event", event: "live.piece", data: frame });
+    }
+
+    const beforeReconnect = hub.rowsForSession("a_worker", "s_worker", "headless", storage, {
+      author: "worker",
+      me: "operator",
+    });
+    expect(beforeReconnect?.map((r) => r.body)).toEqual(["Run check", "answer:done_1"]);
+    expect(beforeReconnect?.[0]?.messageId).toBe("m_user_1");
+    expect(beforeReconnect?.[0]?.clientMessageId).toBe("cm_1");
+
+    // Subsequent subscribed on the same daemonBootId arrives with empty replay (Turn 1 already cut off from WAL)
+    // and an open Turn 2 frame inside snapshot.openTurns.
+    emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_same",
+      replay: [],
+      snapshot: {
+        event: "live.snapshot",
+        bootId: "boot_same",
+        data: {
+          openTurns: [
+            {
+              agentId: "a_worker",
+              sessionId: "s_worker",
+              turnId: "t_2",
+              step: 200,
+              ended: false,
+              frames: [
+                {
+                  event: "live.piece",
+                  bootId: "boot_same",
+                  liveSeq: 5,
+                  bridgeSeq: 5,
+                  agentId: "a_worker",
+                  sessionId: "s_worker",
+                  step: 200,
+                  occurredAt: 1700000020000,
+                  data: { pieceKind: "text", program: "claude", turnId: "t_2", payload: { text: "turn 2 live" } },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    const afterReconnect = hub.rowsForSession("a_worker", "s_worker", "headless", storage, {
+      author: "worker",
+      me: "operator",
+    });
+    expect(afterReconnect?.map((r) => r.body)).toEqual(["Run check", "answer:done_1", "turn 2 live"]);
+    hub.stop();
+  });
+
+  it("tracks live turn activity and never fabricates activeTurnId from stepId when turnId is absent", () => {
+    const reader = new BridgeChatReader("a_1", "s_1");
+    expect(reader.isTurnActive()).toBe(false);
+    expect(reader.activeTurnId()).toBeNull();
+
+    // Piece without turnId (only stepId) activates the turn but leaves activeTurnId null.
+    expect(
+      reader.ingest({
+        event: "live.piece",
+        bootId: "b1",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_1",
+        sessionId: "s_1",
+        step: 10,
+        data: { pieceKind: "text", stepId: "st_10", payload: { text: "working..." } },
+      }),
+    ).toBe(true);
+    expect(reader.isTurnActive()).toBe(true);
+    expect(reader.activeTurnId()).toBeNull();
+
+    // Explicit turnId from Nexus is exposed by activeTurnId().
+    reader.ingest({
+      event: "live.piece",
+      bootId: "b1",
+      liveSeq: 2,
+      bridgeSeq: 2,
+      agentId: "a_1",
+      sessionId: "s_1",
+      step: 11,
+      data: { pieceKind: "text", turnId: "turn_real_1", stepId: "st_11", payload: { text: "more" } },
+    });
+    expect(reader.activeTurnId()).toBe("turn_real_1");
+
+    // live.turn_recorded NEVER ends the turn or clears activeTurnId; only its own turn_end does.
+    expect(
+      reader.ingest({
+        event: "live.turn_recorded",
+        bootId: "b1",
+        liveSeq: 3,
+        bridgeSeq: 3,
+        agentId: "a_1",
+        sessionId: "s_1",
+        data: { turnId: "turn_real_1", complete: true, dropped: false },
+      }),
+    ).toBe(false);
+    expect(reader.isTurnActive()).toBe(true);
+    expect(reader.activeTurnId()).toBe("turn_real_1");
+
+    // turn_end for a DIFFERENT turnId does not end turn_real_1.
+    expect(
+      reader.ingest({
+        event: "live.piece",
+        bootId: "b1",
+        liveSeq: 4,
+        bridgeSeq: 4,
+        agentId: "a_1",
+        sessionId: "s_1",
+        step: 12,
+        data: { pieceKind: "turn_end", turnId: "turn_other_99", payload: { status: "completed" } },
+      }),
+    ).toBe(false);
+    expect(reader.isTurnActive()).toBe(true);
+    expect(reader.activeTurnId()).toBe("turn_real_1");
+
+    // turn_real_1's own turn_end ends the turn and clears activeTurnId.
+    expect(
+      reader.ingest({
+        event: "live.piece",
+        bootId: "b1",
+        liveSeq: 5,
+        bridgeSeq: 5,
+        agentId: "a_1",
+        sessionId: "s_1",
+        step: 12,
+        data: { pieceKind: "turn_end", turnId: "turn_real_1", payload: { status: "completed" } },
+      }),
+    ).toBe(true);
+    expect(reader.isTurnActive()).toBe(false);
+    expect(reader.activeTurnId()).toBeNull();
+  });
+
+  it("emits a Stopped. row on interrupted turn_end and preserves saved stopped rows in place", () => {
+    const reader = new BridgeChatReader("a_1", "s_1");
+    reader.ingest({
+      event: "live.piece",
+      bootId: "b1",
+      liveSeq: 1,
+      bridgeSeq: 1,
+      agentId: "a_1",
+      sessionId: "s_1",
+      step: 10,
+      data: { pieceKind: "user_input", stepId: "st_10", payload: { text: "hold this", clientMessageId: "c1" } },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "b1",
+      liveSeq: 2,
+      bridgeSeq: 2,
+      agentId: "a_1",
+      sessionId: "s_1",
+      step: 11,
+      data: { pieceKind: "text", stepId: "st_11", payload: { text: "working" } },
+    });
+    expect(
+      reader.ingest({
+        event: "live.piece",
+        bootId: "b1",
+        liveSeq: 3,
+        bridgeSeq: 3,
+        agentId: "a_1",
+        sessionId: "s_1",
+        step: 0,
+        data: { pieceKind: "turn_end", payload: { status: "interrupted", reason: "interrupted" } },
+      }),
+    ).toBe(true);
+
+    const liveRows = reader.rows({ author: "claude", me: "operator" });
+    expect(liveRows.map((r) => r.body)).toEqual(["hold this", "working", "Stopped."]);
+    expect(liveRows[2]?.systemLine).toBe(true);
+    expect(liveRows[2]?.turnFailed).toBe(true);
+
+    // Joining with a saved stopped row at the same step keeps one Stopped. row in place (never duplicates or sinks).
+    const savedRows: NexusConversationRow[] = [
+      {
+        key: "bridge:step:main:st_10",
+        rowSource: "pact" as const,
+        order: { kind: "step" as const, step: 10 },
+        channel: null,
+        author: "operator",
+        authorKind: "human" as const,
+        sessionId: "s_1",
+        bridgeAgentId: "a_1",
+        bridgeStepId: "st_10",
+        bridgeFinished: true,
+        mine: true,
+        when: 100,
+        body: "hold this",
+        clientMessageId: "c1",
+      },
+      {
+        key: "bridge:step:main:st_11",
+        rowSource: "pact" as const,
+        order: { kind: "step" as const, step: 11 },
+        channel: null,
+        author: "claude",
+        authorKind: "agent" as const,
+        sessionId: "s_1",
+        bridgeAgentId: "a_1",
+        bridgeStepId: "st_11",
+        bridgeFinished: true,
+        mine: false,
+        when: 150,
+        body: "working",
+      },
+      {
+        key: "bridge:turn-stopped:t1",
+        rowSource: "pact" as const,
+        order: { kind: "step" as const, step: 11, liveSeq: Number.MAX_SAFE_INTEGER },
+        channel: null,
+        author: "claude",
+        authorKind: "agent" as const,
+        sessionId: "s_1",
+        bridgeAgentId: "a_1",
+        bridgeFinished: true,
+        mine: false,
+        when: 200,
+        body: "Stopped.",
+        systemLine: true,
+        turnFailed: true,
+      },
+    ];
+    const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
+    expect(joined.filter((r) => r.body === "Stopped.")).toHaveLength(1);
+    expect(joined.map((r) => r.body)).toEqual(["hold this", "working", "Stopped."]);
+  });
+
+  it("drops whitespace-only live text pieces, reclassifies stopped tools without boilerplate, and collapses adjacent Stopped. rows across step drift", () => {
+    const reader = new BridgeChatReader("a_1", "s_1");
+    reader.ingest({
+      event: "live.piece",
+      bootId: "b1",
+      liveSeq: 1,
+      bridgeSeq: 1,
+      agentId: "a_1",
+      sessionId: "s_1",
+      step: 20,
+      data: { pieceKind: "text", stepId: "st_20_empty", payload: { text: "  \n\n " } },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "b1",
+      liveSeq: 2,
+      bridgeSeq: 2,
+      agentId: "a_1",
+      sessionId: "s_1",
+      step: 21,
+      data: {
+        pieceKind: "tool_use",
+        stepId: "st_21",
+        payload: { toolCallId: "toolu_hold", name: "Bash", input: { command: "sleep 35" } },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "b1",
+      liveSeq: 3,
+      bridgeSeq: 3,
+      agentId: "a_1",
+      sessionId: "s_1",
+      step: 22,
+      data: {
+        pieceKind: "tool_result",
+        stepId: "st_22",
+        payload: {
+          toolCallId: "toolu_hold",
+          is_error: true,
+          output:
+            "The user doesn't want to proceed with this tool use. The tool use was rejected. Correction to the text above: this call was stopped while running, not refused before it ran.",
+        },
+      },
+    });
+    reader.ingest({
+      event: "live.piece",
+      bootId: "b1",
+      liveSeq: 4,
+      bridgeSeq: 4,
+      agentId: "a_1",
+      sessionId: "s_1",
+      step: 0,
+      data: { pieceKind: "turn_end", payload: { status: "interrupted", reason: "interrupted" } },
+    });
+    // Duplicate live turn_end at same turn must not emit a second Stopped. row.
+    reader.ingest({
+      event: "live.piece",
+      bootId: "b1",
+      liveSeq: 5,
+      bridgeSeq: 5,
+      agentId: "a_1",
+      sessionId: "s_1",
+      step: 0,
+      data: { pieceKind: "turn_end", payload: { status: "interrupted", reason: "interrupted" } },
+    });
+
+    const liveRows = reader.rows({ author: "claude", me: "operator" });
+    expect(liveRows.filter((r) => !r.tool && !r.systemLine && !r.body.trim())).toHaveLength(0);
+    expect(liveRows.filter((r) => r.body === "Stopped.")).toHaveLength(1);
+    const liveTool = liveRows.find((r) => r.tool?.id === "toolu_hold");
+    expect(liveTool?.tool?.status).toBe("stopped");
+    expect(liveTool?.tool?.result).toBe("");
+
+    // Even if saved history places Stopped. on a different step number, join keeps strictly 1 Stopped. row.
+    const savedRows: NexusConversationRow[] = [
+      {
+        key: "bridge:tool:main:toolu_hold",
+        rowSource: "pact" as const,
+        order: { kind: "step" as const, step: 21 },
+        channel: null,
+        author: "claude",
+        authorKind: "agent" as const,
+        sessionId: "s_1",
+        bridgeAgentId: "a_1",
+        bridgeFinished: true,
+        mine: false,
+        when: 100,
+        body: "",
+        tool: {
+          id: "toolu_hold",
+          name: "Bash",
+          status: "stopped",
+          args: "{\"command\":\"sleep 35\"}",
+          result: "",
+        },
+      },
+      {
+        key: "bridge:turn-stopped:t_hold",
+        rowSource: "pact" as const,
+        order: { kind: "step" as const, step: 24, liveSeq: Number.MAX_SAFE_INTEGER },
+        channel: null,
+        author: "claude",
+        authorKind: "agent" as const,
+        sessionId: "s_1",
+        bridgeAgentId: "a_1",
+        bridgeFinished: true,
+        mine: false,
+        when: 200,
+        body: "Stopped.",
+        systemLine: true,
+        turnFailed: true,
+      },
+    ];
+    const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
+    expect(joined.filter((r) => r.body === "Stopped.")).toHaveLength(1);
+    expect(joined.find((r) => r.tool?.id === "toolu_hold")?.tool?.status).toBe("stopped");
+    expect(joined.find((r) => r.tool?.id === "toolu_hold")?.tool?.result).toBe("");
+  });
+
+  it("deduplicates repeated Stopped. markers even when liveRows is empty or turnFailed differs", () => {
+    const legacyStopped: NexusConversationRow = {
+      key: "legacy:stopped:1",
+      rowSource: "live",
+      channel: null,
+      author: "claude",
+      authorKind: "agent",
+      sessionId: "s_1",
+      mine: false,
+      when: 200,
+      body: "Stopped.",
+      systemLine: true,
+    };
+    const bridgeStopped: NexusConversationRow = {
+      key: "bridge:turn-stopped:turn_1",
+      rowSource: "pact",
+      channel: null,
+      author: "claude",
+      authorKind: "agent",
+      sessionId: "s_1",
+      bridgeAgentId: "a_1",
+      bridgeFinished: true,
+      mine: false,
+      when: 205,
+      body: "Stopped.",
+      systemLine: true,
+      turnFailed: true,
+    };
+
+    expect(
+      joinHistoryWithBridgeRows([legacyStopped, bridgeStopped], []).filter(
+        (r) => r.body === "Stopped.",
+      ),
+    ).toHaveLength(1);
+    expect(
+      joinHistoryWithBridgeRows([legacyStopped], [bridgeStopped]).filter(
+        (r) => r.body === "Stopped.",
+      ),
+    ).toHaveLength(1);
+  });
+});

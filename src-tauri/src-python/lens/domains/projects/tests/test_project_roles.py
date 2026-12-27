@@ -55,7 +55,7 @@ def test_global_role_defaults_and_project_roles_round_trip_0600_and_conflict(hom
     saved_global = save_global_role_defaults(
         {
             "builder-backend": {
-                "skills": ["buildbox-ops", "rust-check"],
+                "skills": ["builder-ops", "rust-check"],
                 "mcpServers": {
                     "docs": {
                         "enabled": True,

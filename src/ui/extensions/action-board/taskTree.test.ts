@@ -43,7 +43,10 @@ describe("task tree", () => {
 
   it("reads the type from a type: label and the criteria from the card's own field", () => {
     expect(taskType(ticket("a", { labels: ["nexus", "type:bug"] }))).toBe("bug");
-    expect(taskType(ticket("a", { labels: ["nexus"] }))).toBeNull();
+    expect(taskType(ticket("a", { labels: ["nexus"] }))).toBe("issue");
+    expect(taskType(ticket("a", { labels: ["type:chore"] }))).toBe("chore");
+    expect(taskType(ticket("a", { labels: ["type:bug"], metadata: { ticketType: "research" } }))).toBe("research");
+    expect(taskType(ticket("a", { metadata: { workShape: "general" } }))).toBe("general");
     expect(criteriaLines("- [x] Writes first\n- [ ] Never stalls\n\n* plain\n2. numbered\nbare")).toEqual([
       { text: "Writes first", done: true }, { text: "Never stalls", done: false },
       { text: "plain", done: false }, { text: "numbered", done: false }, { text: "bare", done: false },

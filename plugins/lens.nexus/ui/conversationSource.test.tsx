@@ -5,11 +5,12 @@
 // rebound) when the connected Gateway is a different one. Harness shape as
 // in conversationProvenance.test.tsx: fake backend invoke, real NexusUi,
 // real makeConversation.
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
-import { makeConversation } from "./components/Conversation";
+import { handDraftToSession, makeConversation } from "./components/Conversation";
 import { NexusUi } from "./runtime";
 import type { PluginContext, ProjectIntegrationRuntimeLink } from "./plugin-api";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
@@ -39,25 +40,30 @@ afterEach(() => {
 type Pending = { resolve(value: unknown): void };
 
 async function harness(initialGateway = A, models?: unknown) {
-  const backend = { gateway: initialGateway, holdTranscript: false };
+  const backend = { gateway: initialGateway, holdTranscript: false, waitForAnswer: false, kept: null as unknown };
   const held: Pending[] = [];
   // The SAME agent name and ids exist on both Gateways.
   const roster = { members: [{ name: "one", ...IDS, agent: "claude", presence: "online" }] };
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     if (verb === "status") {
-      return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: backend.gateway, recordingMode: "gateway" };
+      return { configured: true, connected: !!backend.gateway, writeAuthenticated: true, gatewayUrl: backend.gateway, recordingMode: "gateway" };
     }
     if (verb === "members") return roster;
     if (verb === "threads") return { threads: [] };
+    if (verb === "chat_cache_read" && backend.kept) return {
+      kind: args?.kind, conversationKey: args?.conversationKey, target: "one", updatedAt: 1, messages: backend.kept,
+      viewer: { gatewayUrl: A, localOperatorName: "me", localOperatorProject: "default" },
+    };
     if (verb === "models") return models ?? {};
     if (verb === "configure_model") return { status: "acknowledged", method: "session/set_config_option", catalog: null };
     if (verb === "observe_tail") {
+      if (backend.waitForAnswer) return { events: [], turnActive: false };
       return { events: [{ id: `live-${backend.gateway}`, role: "agent", when: 2, text: `live from ${backend.gateway}` }], turnActive: false };
     }
     if (verb === "queue_snapshot") return { target: "one", sessionId: IDS.sessionId, commands: [], seq: 0, revision: 0 };
     if (verb === "session_transcript") {
-      const page = { events: [{ id: `saved-${backend.gateway}`, role: "agent", when: 1, text: `saved from ${backend.gateway}` }] };
-      if (backend.holdTranscript) return new Promise((resolve) => held.push({ resolve: () => resolve(page) }));
+      const page = { events: [{ id: `saved-${backend.gateway}`, role: "agent", when: 1, text: backend.waitForAnswer ? "First answer" : `saved from ${backend.gateway}` }] };
+      if (backend.holdTranscript) return new Promise((resolve) => held.push({ resolve: value => resolve(value ?? page) }));
       return page;
     }
     if (["prompt", "steer", "interrupt"].includes(verb)) {
@@ -110,6 +116,70 @@ async function mount(ui: NexusUi, params: Record<string, unknown>) {
 }
 
 describe("linked session pane on its captured Gateway", () => {
+  it("replaces a display-only assistant preview with one actionable message in the same paint", async () => {
+    const { ui, emit } = await harness();
+    const Conversation = makeConversation(ui);
+    const lane = { session: "one", gateway: A, ...IDS, runtimeSessionId: IDS.sessionId };
+    const paints: number[] = [];
+    let swapping = false;
+    const { container } = render(
+      <Profiler id="session" onRender={() => {
+        if (swapping) paints.push((document.body.textContent ?? "").split("Early reply").length - 1);
+      }}>
+        <Conversation params={LINKED} active updateParams={() => {}} />
+      </Profiler>,
+    );
+    await screen.findByText(`live from ${A}`);
+    const show = (preview: unknown) => act(() =>
+      emit("session-stream", { ...lane, op: "text_preview", preview }));
+    show({ id: "part-1", offset: 0, delta: "Early **reply**" });
+    const provisional = await waitFor(() => {
+      const node = container.querySelector("[data-assistant-preview]");
+      expect(node?.querySelector(".lens-chat-assistant-bounds strong")?.textContent).toBe("reply");
+      return node!;
+    });
+    expect(provisional.hasAttribute("inert")).toBe(true);
+    expect(provisional.querySelector("button, [data-chat-row-id]")).toBeNull();
+    expect(ui.sessionConversationRows("one", "me", LINKED).some(row => row.body.includes("Early"))).toBe(false);
+    show({ id: "part-1", messageId: "answer" });
+    const answerRow = { id: "answer", messageId: "answer", role: "agent", when: 3 };
+    const initialTurnCount = container.querySelectorAll("[data-lens-copilot-messages] .lens-copilot__turn").length;
+    swapping = true;
+    act(() => emit("session-stream", { ...lane, op: "upsert", row: { ...answerRow, text: "" } }));
+    await waitFor(() => expect(ui.sessionConversationRows("one", "me", LINKED)
+      .some(row => row.messageId === "answer")).toBe(true));
+    expect(container.contains(provisional)).toBe(true);
+    expect(container.querySelectorAll("[data-lens-copilot-messages] .lens-copilot__turn")).toHaveLength(initialTurnCount);
+    act(() => emit("session-stream", {
+      ...lane, op: "append_text", rowId: "answer", delta: "Early **reply**",
+    }));
+    await waitFor(() => expect(container.contains(provisional)).toBe(false));
+    const answer = screen.getByText("reply").closest("[data-chat-row-id]");
+    expect(answer?.querySelector(".lens-chat-action-row button")).toBeTruthy();
+    expect(answer?.closest("[data-turn-enter]")).toBeNull();
+    expect(paints.length).toBeGreaterThan(0);
+    expect(new Set(paints)).toEqual(new Set([1]));
+  });
+
+  it("keeps the first Send cue and project row until the agent answers without inventing a turn", async () => {
+    const { ui, backend, held } = await harness();
+    backend.waitForAnswer = backend.holdTranscript = true;
+    const when = Date.now();
+    ui.rememberFirstMessage("one", LINKED, { prompt: "Hello", text: "Hello", when });
+    handDraftToSession(ui, LINKED, "", null, true, true, { program: "Claude Code", when });
+    vi.spyOn(ui, "consumeDraftTransferForSession").mockReturnValue(true);
+    await mount(ui, LINKED);
+    await waitFor(() => expect(held.length).toBeGreaterThan(0));
+    expect(screen.getByText("Working")).toBeTruthy();
+    expect(screen.getByText("No project")).toBeTruthy();
+    expect(screen.queryByText("Model not reported")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    await act(async () => { for (const request of held) request.resolve(null); });
+    await screen.findByText("First answer");
+    expect(screen.queryByText("Model not reported")).toBeNull();
+    expect(screen.queryByText("Working")).toBeNull();
+  });
+
   it("review: last real pane release preserves pending switch across remount and settles on pushed session_model with zero polling", async () => {
     const initialCatalog = { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } };
     const { ui, invoke, emit } = await harness(A, initialCatalog);
@@ -479,4 +549,213 @@ describe("the plugin's own thread open (not a project link)", () => {
       },
     });
   });
+});
+
+it.each(["saved", "empty", "never"])("waits for restored local history after the roster arrives (%s)", async result => {
+  const { ui, backend, held } = await harness();
+  backend.waitForAnswer = backend.holdTranscript = true;
+  vi.useFakeTimers();
+  try {
+    const { container } = await mount(ui, LINKED);
+    await act(async () => vi.advanceTimersByTimeAsync(result === "never" ? 60_000 : 15_000));
+    expect(held.length).toBeGreaterThan(0);
+    expect(container.querySelector("[data-lens-opening-pending][data-lens-opening-starting] .lens-chat-skeleton-shell")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/Start with an instruction|Model not reported/);
+    if (result === "never") return;
+    await act(async () => {
+      held.forEach(request => request.resolve(result === "empty" ? { events: [] } : null));
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(container.querySelector("[data-lens-opening-pending]")).toBeNull();
+    expect(container.textContent).toContain(result === "empty" ? "Start with an instruction." : "First answer");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function mountOpening() {
+  const opening = document.createElement("div");
+  opening.dataset.lensOpening = "later";
+  document.body.append(opening);
+  disposers.push(() => opening.remove());
+}
+
+it("shows the stored copy at once and gives way to the fresh history in one step, with what was written", async () => {
+  mountOpening();
+  vi.stubGlobal("lensElectron", {
+    onNexusStatus: () => () => {}, getNexusStatus: async () => ({ ownership: "supervised", state: "starting", bundledGatewayUrl: A }),
+  });
+  const { ui, backend, held, switchTo } = await harness("");
+  backend.waitForAnswer = backend.holdTranscript = true;
+  backend.kept = [{ key: "kept", author: "one", authorKind: "claude", sessionId: IDS.sessionId, mine: false, when: 1, body: "Stored answer", messageId: "saved" }];
+  const { container } = await mount(ui, LINKED);
+  await screen.findByText("Stored answer");
+  // The opening need not wait: the chat stands there and one can write.
+  const conversation = () => screen.getByTestId("nexus-conversation");
+  expect(conversation().hasAttribute("data-lens-opening-pending")).toBe(false);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  box.focus();
+  fireEvent.change(box, { target: { value: "half a sentence" } });
+  box.setSelectionRange(5, 5);
+
+  await switchTo(A);
+  await waitFor(() => expect(held.length).toBeGreaterThan(0));
+  // Connected, and the history is still on its way: nothing has changed.
+  expect(screen.getByText("Stored answer")).toBeTruthy();
+  expect(container.querySelector(".lens-chat-skeleton-shell[aria-busy]")).toBeNull();
+  expect(screen.getByRole("textbox")).toBe(box);
+
+  await act(async () => { for (const request of held) request.resolve(null); });
+  await screen.findByText("First answer");
+  await waitFor(() => expect(container.querySelector(".lens-chat-still")).toBeNull());
+  expect(screen.queryByText("Stored answer")).toBeNull();
+  const live = screen.getByRole<HTMLTextAreaElement>("textbox");
+  expect(live).not.toBe(box);
+  expect([live.value, live.selectionStart, document.activeElement === live]).toEqual(["half a sentence", 5, true]);
+});
+
+it("lets the desktop opening reveal a failed history read without claiming the chat is empty", async () => {
+  mountOpening();
+  const { ui, backend, held } = await harness();
+  backend.waitForAnswer = backend.holdTranscript = true;
+  await mount(ui, LINKED);
+  expect(document.querySelector("[data-lens-opening-pending]")).toBeTruthy();
+  expect(held.length).toBeGreaterThan(0);
+  await act(async () => {
+    held.forEach(request => request.resolve(Promise.reject(new Error("History read failed"))));
+  });
+  expect(document.querySelector("[data-lens-opening-pending]")).toBeNull();
+  expect(document.querySelector('[data-lens-opening-chat="ready"]')).toBeTruthy();
+  expect(document.querySelector(".lens-chat-skeleton-shell")).toBeNull();
+  expect(document.body.textContent).not.toContain("Start with an instruction.");
+});
+
+it("keeps a quiet composer only for a supervised local chat until health or failure", async () => {
+  mountOpening();
+  let emit!: (s: unknown) => void;
+  let finish!: () => void;
+  const restartNexus = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const getNexusStatus = vi.fn(async () => ({ ownership: "supervised", state: "starting" }));
+  vi.stubGlobal("lensElectron", {
+    onNexusStatus(fn: typeof emit) { emit = fn; return () => {}; },
+    getNexusStatus, restartNexus,
+  });
+  const { ui, invoke, backend } = await harness("");
+  await mount(ui, LINKED);
+  expect(screen.getByRole("textbox").closest("[data-lens-opening-starting]")).toBeTruthy();
+  expect(document.querySelector(".lens-chat-skeleton-shell")).toBeTruthy();
+  expect(document.body.textContent).toContain("Loading model…");
+  expect(document.body.textContent).not.toMatch(/Start with an instruction|Model not reported/);
+  expect(screen.queryByText(/Starting|Working/)).toBeNull();
+  expect(screen.queryByText(/127\.0\.0\.1/)).toBeNull();
+  await mount(ui, { ...LINKED, gatewayUrl: "https://other.example" });
+  expect(screen.getByText(/other\.example/)).toBeTruthy();
+  getNexusStatus.mockResolvedValue({ownership: "supervised", state: "failed"});
+  act(() => emit({ ownership: "supervised", state: "failed" }));
+  expect(screen.getByText(/couldn’t reconnect/)).toBeTruthy();
+  expect(document.querySelector("[data-lens-opening-pending]")).toBeNull();
+  expect(document.querySelector('[data-lens-opening-chat="ready"]')).toBeTruthy();
+  expect(document.body.textContent).not.toContain("Start with an instruction.");
+  expect(calls(invoke, "session_transcript")).toHaveLength(0);
+  backend.gateway = A;
+  const retry = screen.getByRole("button", {name: "Try again"}) as HTMLButtonElement;
+  fireEvent.click(retry);
+  await waitFor(() => expect(restartNexus).toHaveBeenCalledWith("restore-retry"));
+  expect(retry.disabled).toBe(true);
+  fireEvent.click(retry);
+  expect(restartNexus).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  await waitFor(() => expect(calls(invoke, "session_transcript").length).toBeGreaterThan(0));
+});
+
+it.each(["unhealthy", "failed", "healthy"])("waits for a known bundled origin even when adopted (%s)", async state => {
+  vi.stubGlobal("lensElectron", {
+    onNexusStatus: () => () => {},
+    getNexusStatus: async () => ({ ownership: "adopted", state, bundledGatewayUrl: A }),
+  });
+  const { ui } = await harness("");
+  await mount(ui, LINKED);
+  expect(screen.getByRole("textbox").closest("[data-lens-opening-starting]")).toBeTruthy();
+  await mount(ui, { ...LINKED, gatewayUrl: B });
+  expect(screen.getByText(/8888/)).toBeTruthy();
+  expect(screen.queryByText(/7777/)).toBeNull();
+});
+
+it("lets a silent local Gateway recover on demand without starting a process", async () => {
+  const { ui, backend, invoke } = await harness("");
+  await mount(ui, LINKED);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(calls(invoke, "session_transcript")).toHaveLength(0);
+  backend.gateway = A;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(calls(invoke, "session_transcript").length).toBeGreaterThan(0));
+  expect(screen.queryByText("Try again")).toBeNull();
+  expect(calls(invoke, "prompt")).toHaveLength(0);
+});
+
+it("bounds supervised startup even with repeated starting events and returns held sends to the draft", async () => {
+  vi.useFakeTimers();
+  try {
+    let emit!: (s: unknown) => void;
+    const startup = { ownership: "supervised", state: "starting", bundledGatewayUrl: A };
+    vi.stubGlobal("lensElectron", {
+      onNexusStatus(fn: typeof emit) { emit = fn; return () => {}; },
+      getNexusStatus: async () => startup,
+    });
+    const { ui, invoke } = await harness("");
+    await mount(ui, LINKED);
+    await act(async () => { await vi.advanceTimersByTimeAsync(8500); });
+    expect(screen.getByText(/still connecting to Nexus/)).toBeTruthy();
+    expect(screen.queryByText("Try again")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(12000); emit(startup); });
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.getByDisplayValue("draft")).toBeTruthy();
+    expect(calls(invoke, "prompt")).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("holds local restore sends in order until the exact session is back", async () => {
+  vi.stubGlobal("lensElectron", {
+    onNexusStatus: () => () => {},
+    getNexusStatus: async () => ({ ownership: "supervised", state: "starting", bundledGatewayUrl: A }),
+  });
+  const { ui, invoke, switchTo } = await harness("");
+  await mount(ui, LINKED);
+  const input = screen.getByRole("textbox");
+  fireEvent.paste(input, {clipboardData: {files:[new File(["x"], "image.png", {type:"image/png"})]}});
+  expect(await screen.findByText("Attachments are available when the chat reconnects.")).toBeTruthy();
+  for (const message of ["first", "second"]) {
+    fireEvent.change(input, { target: { value: message } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(message);
+  }
+  expect(screen.getByText("Working")).toBeTruthy();
+  expect(calls(invoke, "prompt")).toEqual([]);
+  fireEvent.change(input, { target: { value: "keep this draft" } });
+  await switchTo(A);
+  await waitFor(() => expect(calls(invoke, "prompt")).toHaveLength(2));
+  expect(calls(invoke, "prompt")).toMatchObject(["first", "second"].map(message => ({
+    ...IDS, expectedGatewayUrl: A, message,
+  })));
+  expect(screen.getByDisplayValue("keep this draft")).toBeTruthy();
+});
+
+it("never transfers restore sends to a different Gateway with identical agent IDs", async () => {
+  vi.stubGlobal("lensElectron", {
+    onNexusStatus: () => () => {},
+    getNexusStatus: async () => ({ ownership: "supervised", state: "starting", bundledGatewayUrl: A }),
+  });
+  const { ui, invoke, switchTo } = await harness("");
+  await mount(ui, LINKED);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "stay here" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await screen.findByText("stay here");
+  await switchTo(B);
+  expect(screen.getByTestId("nexus-linked-source-unavailable")).toBeTruthy();
+  await switchTo(A);
+  expect(calls(invoke, "prompt")).toHaveLength(0);
 });

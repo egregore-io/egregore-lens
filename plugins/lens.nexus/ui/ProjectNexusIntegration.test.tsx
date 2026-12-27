@@ -8,7 +8,7 @@ import { createNexusReferenceOwners, NexusLoadedMessages } from "./nexusReferenc
 import { agentAttentionEndpoint, reportLaneAttention } from "./laneAttention";
 import { NexusStore, type NexusSnapshot } from "./store";
 import type { NexusMember, NexusStatus, NexusThread } from "./model";
-import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
+import { ProjectWidgetManagerContext } from "@lens/plugin";
 import { ProjectLinkPickerHostContext, type ProjectLinkPickerHost } from "@/ui/features/projects/rail/projectLinkPickerHost";
 import type {
   PluginContext,

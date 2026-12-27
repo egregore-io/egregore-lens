@@ -101,10 +101,8 @@ def emit_change(app_handle: Any, kind: str, payload: dict | None = None) -> None
     except Exception:
         logger.debug("[pubsub] lane publish for %s failed", kind, exc_info=True)
     try:
-        from ag_ui.core import CustomEvent
+        from lens.runtime.events.emitter import EventEmitter, make_custom_event
 
-        from lens.runtime.events.emitter import EventEmitter
-
-        EventEmitter(app_handle).emit(CustomEvent(name=kind, value=body))
+        EventEmitter(app_handle).emit(make_custom_event(name=kind, value=body))
     except Exception:
         logger.debug("[pubsub] emit %s failed", kind, exc_info=True)

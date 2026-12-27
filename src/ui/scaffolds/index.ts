@@ -29,6 +29,7 @@ import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { registerNativeSettingsContributions } from "@/ui/features/app-pages/settings/nativeSettingsContributions";
 import { Info } from "lucide-react";
 import { ProjectsRail } from "@/ui/features/projects";
+import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
 import { registerTerminalPane } from "@/ui/terminal/register";
 import { registerBrowserPane } from "@/ui/features/browser/register";
 import { registerMockupsPane } from "@/ui/features/mockups/register";
@@ -39,9 +40,7 @@ function lazyPane(
 ): ComponentType<PaneContributionRenderProps> {
   const LazyComponent = lazy(loader);
   return function LazyPaneSurface(props: PaneContributionRenderProps) {
-    const fallback = loadingLabel
-      ? createElement("div", { role: "status", "aria-busy": "true" }, loadingLabel)
-      : null;
+    const fallback = loadingLabel ? createElement(SurfacePending, { label: loadingLabel }) : null;
     return createElement(Suspense, { fallback }, createElement(LazyComponent, props));
   };
 }
@@ -79,7 +78,7 @@ const AgentsPane = lazyPane(
 );
 const ExtensionsPane = lazyPane(
   () => import("@/ui/features/app-pages").then((m) => ({ default: m.ExtensionsPane })),
-  "Opening Extensions…",
+  "Opening Plugins…",
 );
 const ProfilesPane = lazyPane(
   () => import("@/ui/features/app-pages").then((m) => ({ default: m.ProfilesPane })),
@@ -197,7 +196,7 @@ registerPaneContribution({
   detachable: true,
   instanceState: filesSurfaceState,
   Render: props => createElement(Suspense, {
-    fallback: createElement("div", { role: "status" }, "Opening Files…"),
+    fallback: createElement(SurfacePending, { label: "Opening Files…" }),
   }, createElement(FilesSurface, props)),
 });
 
@@ -269,7 +268,7 @@ registerPaneContribution({
 registerPaneContribution({
   id: "extensions",
   kind: "native",
-  title: "Extensions",
+  title: "Plugins",
   Icon: Puzzle,
   defaultPane: {
     kind: "extensions",

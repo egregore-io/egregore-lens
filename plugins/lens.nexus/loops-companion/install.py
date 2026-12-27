@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 
 PACKAGE = Path(__file__).resolve().parent
-MODULES = ("loop_companion", "nexus_loops", "nexus_loops_fallback", "nexus_loops_systemd",
-           "nexus_loops_runner", "nexus_sdk_jobs", "pending_installs")
+MODULES = ("job_facts", "loop_companion", "nexus_cli", "nexus_loops", "nexus_loops_fallback",
+           "nexus_loops_systemd", "nexus_loops_runner", "nexus_sdk_jobs", "pending_installs")
 SERVICE = "lens-nexus-loops-companion.service"
 DROPIN = "70-lens-nexus-loops.conf"
 OWNER = "# Installed by the Nexus Loops companion\n"
@@ -91,9 +91,15 @@ def install(args):
                 path.rmdir()
         return
 
-    nexus = shutil.which("nexus")
-    if not nexus:
-        raise SystemExit("Install Nexus and put its CLI on PATH first.")
+    import sys as _sys
+    plugin_root = str(PACKAGE.parent / "lens_nexus_plugin")
+    if plugin_root not in _sys.path:
+        _sys.path.insert(0, plugin_root)
+    from nexus_cli import NexusCliError, resolve_nexus_executable
+    try:
+        nexus = resolve_nexus_executable()
+    except NexusCliError as error:
+        raise SystemExit(str(error)) from error
     cli_dir = str(Path(nexus).absolute().parent)
     settings = dict(nexus_bin_dir=cli_dir, nexus_home=os.environ.get("NEXUS_HOME"),
                     state_home=os.environ.get("XDG_STATE_HOME"))

@@ -22,7 +22,7 @@ vi.mock("@/stores/extensions/extensionStore", async (original) => ({
   }],
 }));
 
-const task = { id: "task-242", ref: "T-242", title: "Message refused", description: "", status: "in_review", assignee: { type: "profile", id: "navigator" }, project: "Nexus", egregoreProjectId: "p1", updatedAt: 0 };
+const task = { id: "task-242", ref: "T-42", title: "Message refused", description: "", status: "in_review", assignee: { type: "profile", id: "navigator" }, project: "Nexus", egregoreProjectId: "p1", updatedAt: 0 };
 
 let port: ReturnType<typeof useLayoutPort> | null = null;
 function Probe() {
@@ -35,7 +35,7 @@ beforeEach(() => {
   installLensRuntime(createTestRuntime({
     projects: {
       lookupRef: async (ref: string) => {
-        if (ref === "T-242") return { ref, kind: "task", task };
+        if (ref === "T-42") return { ref, kind: "task", task };
         throw new Error("reference not found");
       },
       list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
@@ -57,7 +57,7 @@ describe("a ticket chip's Open as tab in main", () => {
           <LayoutStoreProvider ephemeral>
             <Probe />
             <ReferenceScope value={{ gateway: "g" }}>
-              <ReferenceText text="see !T-242" />
+              <ReferenceText text="see !T-42" />
             </ReferenceScope>
           </LayoutStoreProvider>
         </WindowStoreProvider>
@@ -73,9 +73,9 @@ describe("a ticket chip's Open as tab in main", () => {
 
     const state = port!.state;
     const leaf = mainPaneLeaf(state)!;
-    expect(leafTabIds(leaf)).toEqual([chat, "task:T-242"]);
-    expect(state.regions.main.activeSurfaceId).toBe("task:T-242");
-    expect(state.surfaces["task:T-242"]?.tabbedIn).toBe(true);
+    expect(leafTabIds(leaf)).toEqual([chat, "task:T-42"]);
+    expect(state.regions.main.activeSurfaceId).toBe("task:T-42");
+    expect(state.surfaces["task:T-42"]?.tabbedIn).toBe(true);
     expect(paneShowsTabStrip(state, leaf, false)).toBe(true);
   });
 });

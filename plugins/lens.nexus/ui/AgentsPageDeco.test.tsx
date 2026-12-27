@@ -1,0 +1,494 @@
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  AgentAccountStore,
+  setAgentAccountStoreForTest,
+} from "./agentAccountStore";
+import {
+  AgentActivityStore,
+  setAgentActivityStoreForTest,
+} from "./agentActivityStore";
+import {
+  AgentRamStore,
+  setAgentRamStoreForTest,
+} from "./agentRamStore";
+import { bindSettingsLinkOpener } from "@/ui/features/app-pages/settings/settingsLinks";
+import {
+  consumePendingMachinesSettingsIntent,
+  NEXUS_MACHINES_SETTINGS_PAGE_ID,
+} from "./nexusSettingsCommands";
+import { AgentsView } from "./components/AgentDirectory";
+import { openAgentPage, openProfile } from "./components/NexusDirectory";
+import type { NexusMember, NexusRuntime } from "./model";
+import type { AccountView } from "./nexusManagerApi";
+import type { NexusUi } from "./runtime";
+import { NexusSessionStreamStore } from "./sessionStreamStore";
+import type { NexusSnapshot } from "./store";
+
+vi.mock("./components/NexusDirectory", async () => {
+  const actual = await vi.importActual<typeof import("./components/NexusDirectory")>(
+    "./components/NexusDirectory",
+  );
+  return {
+    ...actual,
+    openProfile: vi.fn(),
+    openAgentPage: vi.fn(),
+  };
+});
+
+function makeMember(over: Partial<NexusMember> = {}): NexusMember {
+  return {
+    agentId: "agent-harbor",
+    name: "Harbor",
+    agent: "codex",
+    sessionId: "sess-harbor",
+    role: "Builder",
+    presence: "busy",
+    currentWork: "Wiring places and list",
+    ...over,
+  };
+}
+
+function makeRuntime(over: Partial<NexusRuntime> = {}): NexusRuntime {
+  return {
+    agentId: "agent-harbor",
+    runtimeId: "sess-harbor",
+    harness: "codex",
+    active: true,
+    presence: "busy",
+    transport: "pty",
+    cwd: "/work/lens",
+    ...over,
+  } as NexusRuntime;
+}
+
+function makeAccount(): AccountView {
+  return {
+    id: "acc-codex",
+    harness: "codex",
+    label: "Work",
+    profileMode: "isolated",
+    status: "active",
+    configVersion: 1,
+    configDrifted: false,
+    authRevision: 1,
+    attachedIdentities: [{ agentId: "agent-harbor", name: "Harbor" }],
+    usage: {
+      windows: [{ label: "Week", weekly: true, percentLeft: 62, resetsAt: null }],
+      observedAt: null,
+      stale: false,
+    },
+  };
+}
+
+function makeUi(
+  members: NexusMember[],
+  runtimes: NexusRuntime[],
+  overrides: Partial<NexusSnapshot> = {},
+) {
+  const stream = new NexusSessionStreamStore();
+  const snapshot: NexusSnapshot = {
+    status: {
+      connected: true,
+      gatewayUrl: "http://local-test",
+    } as NexusSnapshot["status"],
+    gatewayOffline: false,
+    sourceEpoch: 1,
+    threads: [],
+    members,
+    runtimes,
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+    ...overrides,
+  };
+  const openSurface = vi.fn();
+  const ui = {
+    store: {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      refresh: vi.fn(async () => {}),
+    },
+    sessionStream: stream,
+    openConversation: vi.fn(),
+    ctx: {
+      nav: { openSurface },
+      fail: vi.fn(),
+    },
+  } as unknown as NexusUi;
+  return { ui, openSurface };
+}
+
+const cleanupUis = new Set<NexusUi>();
+
+beforeEach(() => {
+  document.documentElement.dataset.lensTheme = "obsidian-deco";
+});
+
+afterEach(() => {
+  cleanup();
+  for (const ui of cleanupUis) {
+    setAgentActivityStoreForTest(ui, null);
+    setAgentRamStoreForTest(ui, null);
+    setAgentAccountStoreForTest(ui, null);
+  }
+  cleanupUis.clear();
+  delete document.documentElement.dataset.lensTheme;
+  vi.mocked(openProfile).mockReset();
+  vi.mocked(openAgentPage).mockReset();
+  vi.restoreAllMocks();
+});
+
+describe("AgentsPageDeco in Obsidian Deco", () => {
+  it("renders Places with used-only harnesses, switches to List on search, and opens Harness and RAM sheets", async () => {
+    const members = [
+      makeMember({
+        agentId: "agent-harbor",
+        name: "Harbor",
+        agent: "codex",
+        presence: "busy",
+        currentWork: "Building Agents page",
+      }),
+      makeMember({
+        agentId: "agent-beacon",
+        name: "Beacon",
+        agent: "claude",
+        sessionId: "sess-beacon",
+        role: "Reviewer",
+        presence: "online",
+        currentWork: undefined,
+      }),
+    ];
+    const runtimes = [
+      makeRuntime({ agentId: "agent-harbor", runtimeId: "sess-harbor", harness: "codex" }),
+      makeRuntime({ agentId: "agent-beacon", runtimeId: "sess-beacon", harness: "claude", presence: "online" }),
+    ];
+
+    const { ui, openSurface } = makeUi(members, runtimes);
+    cleanupUis.add(ui);
+
+    const saveSettings = vi.fn(async (update) => ({
+      defaults: { memoryHigh: "6G", memoryMax: "8G", harnesses: {} },
+      applyPolicy: "next_natural_restart",
+      ...update,
+    }));
+
+    setAgentActivityStoreForTest(
+      ui,
+      new AgentActivityStore({
+        readActivity: async () => ({
+          available: true,
+          points: [{ start: "2026-01-01T10:00:00Z", count: 7 }],
+        }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setAgentRamStoreForTest(
+      ui,
+      new AgentRamStore({
+        readRam: async () => ({
+          usage: {
+            available: true,
+            machine: { currentBytes: 4 * 1024 ** 3, peakBytes: 4 * 1024 ** 3, limitBytes: null, history: [] },
+            agents: [
+              {
+                agentId: "agent-harbor",
+                name: "Harbor",
+                state: "running",
+                currentBytes: 2.5 * 1024 ** 3,
+                peakBytes: 3 * 1024 ** 3,
+                limitBytes: null,
+              },
+              {
+                agentId: "agent-beacon",
+                name: "Beacon",
+                state: "running",
+                currentBytes: 1.5 * 1024 ** 3,
+                peakBytes: 2 * 1024 ** 3,
+                limitBytes: null,
+              },
+            ],
+            restarts: [],
+          },
+          settings: {
+            defaults: { memoryHigh: "6G", memoryMax: "8G", harnesses: {} },
+            global: { memoryHigh: "6G", memoryMax: "8G" },
+            harnesses: {},
+            agents: {},
+            applyPolicy: "next_natural_restart",
+          },
+        }),
+        saveSettings,
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setAgentAccountStoreForTest(
+      ui,
+      new AgentAccountStore({
+        readAccounts: async () => ({
+          providerAvailable: true,
+          accounts: [makeAccount()],
+        }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+
+    render(<AgentsView ui={ui} />);
+
+    // Places view opens by default with used-only harnesses (Codex + Claude Code, not OpenCode/Hermes)
+    expect(screen.getByTestId("nexus-agents-places")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Codex, 1 agent/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Claude Code, 1 agent/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /OpenCode/i })).toBeNull();
+
+    // RAM pill appears once RAM reading arrives
+    await waitFor(() => {
+      expect(screen.getByTestId("nexus-agents-ram-btn").textContent).toContain("4 GB RAM");
+    });
+
+    // Clicking a floating program medallion opens Harness pull-over sheet
+    fireEvent.click(screen.getByRole("button", { name: /Codex, 1 agent/i }));
+    const harnessSheet = screen.getByTestId("nexus-agents-harness-sheet");
+    expect(within(harnessSheet).getByText(/1 agent runs on it, 1 working now/i)).toBeTruthy();
+    await waitFor(() => {
+      expect(within(harnessSheet).getByText("Work")).toBeTruthy();
+    });
+
+    // Escape already prevented by another handler does NOT close the sheet
+    const preventedEscape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    preventedEscape.preventDefault();
+    window.dispatchEvent(preventedEscape);
+    expect(screen.getByTestId("nexus-agents-harness-sheet")).toBeTruthy();
+
+    // Unhandled Escape closes the sheet
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("nexus-agents-harness-sheet")).toBeNull();
+
+    // Opening RAM overview sheet and stepping global limit saves through command
+    fireEvent.click(screen.getByTestId("nexus-agents-ram-btn"));
+    const ramSheet = screen.getByTestId("nexus-agents-ram-sheet");
+    fireEvent.click(within(ramSheet).getByRole("button", { name: "More global slow down limit" }));
+    await waitFor(() => {
+      expect(saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          global: { memoryHigh: "6.5G", memoryMax: "8G" },
+        }),
+      );
+    });
+    fireEvent.click(within(ramSheet).getByRole("button", { name: "Close" }));
+
+    // Clicking an agent face on Places opens the Agent side drawer (not straight to chat)
+    fireEvent.click(screen.getByRole("button", { name: /Harbor,/i }));
+    const agentSheet = screen.getByTestId("nexus-agents-agent-sheet");
+    expect(within(agentSheet).getByRole("heading", { name: "Harbor" })).toBeTruthy();
+    expect(within(agentSheet).getByText("Builder, Codex, This computer")).toBeTruthy();
+    expect(within(agentSheet).getByText("Building Agents page")).toBeTruthy();
+    await waitFor(() => {
+      expect(within(agentSheet).getByText(/7 messages/i)).toBeTruthy();
+      expect(within(agentSheet).getByText(/2\.5 GB of 8 GB/i)).toBeTruthy();
+    });
+    // Profile button inside drawer opens Profile
+    fireEvent.click(within(agentSheet).getByRole("button", { name: "Profile" }));
+    expect(openProfile).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(agentSheet).getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("nexus-agents-agent-sheet")).toBeNull();
+
+    // Typing in search switches automatically to List and renders sparkline
+    const input = screen.getByLabelText("Find an agent");
+    fireEvent.change(input, { target: { value: "harb" } });
+    const list = screen.getByTestId("nexus-agents-list");
+    expect(within(list).getByText("1 found")).toBeTruthy();
+    expect(within(list).getByText("Harbor")).toBeTruthy();
+    await waitFor(() => {
+      expect(within(list).getByRole("img", { name: /7 messages in the last 42 hours/i })).toBeTruthy();
+    });
+
+    // Pressing Enter opens the first matching agent in the side drawer
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByTestId("nexus-agents-agent-sheet")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("nexus-agents-agent-sheet")).toBeNull();
+
+    // Clearing search returns to Places
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.getByTestId("nexus-agents-places")).toBeTruthy();
+
+    // New agent button opens new-agent surface
+    fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+    expect(openSurface).toHaveBeenCalledWith(
+      "nexus",
+      { view: "new-agent" },
+      { title: "New agent" },
+    );
+  });
+
+  it("shows pending permission request with Allow once and Don't allow inside the Agent side drawer", async () => {
+    const members = [
+      makeMember({
+        agentId: "agent-harbor",
+        name: "Harbor",
+        agent: "codex",
+        sessionId: "sess-harbor",
+        presence: "waiting",
+        currentWork: "Waiting for approval",
+      }),
+    ];
+    const runtimes = [
+      makeRuntime({
+        agentId: "agent-harbor",
+        runtimeId: "sess-harbor",
+        harness: "codex",
+        presence: "waiting",
+      }),
+    ];
+    const { ui } = makeUi(members, runtimes);
+    cleanupUis.add(ui);
+
+    const pendingRequest = {
+      gatewayUrl: "http://local-test",
+      agentId: "agent-harbor",
+      sessionId: "sess-harbor",
+      streamIncarnation: "inc-1",
+      offerSeq: 1,
+      requestId: "req-1",
+      method: "session/request_permission" as const,
+      toolCall: { toolCallId: "tc-1", title: "Run build test in workspace" },
+      options: [
+        { optionId: "opt-allow", name: "Allow once", kind: "allow_once" as const },
+        { optionId: "opt-deny", name: "Don't allow", kind: "reject_once" as const },
+      ],
+      harness: "codex",
+      createdAtMs: 1000,
+      state: "pending" as const,
+      submitting: false,
+    };
+    const reply = vi.fn(async () => ({
+      requestId: "req-1",
+      state: "settled" as const,
+      resolvedBy: "lens",
+      settledAtMs: 2000,
+    }));
+    const pendingRows = [pendingRequest];
+    (ui as unknown as { hookRequests: unknown }).hookRequests = {
+      watchLane: () => () => {},
+      subscribe: () => () => {},
+      forLane: () => pendingRows,
+      reply,
+    };
+
+    setAgentActivityStoreForTest(
+      ui,
+      new AgentActivityStore({
+        readActivity: async () => ({ available: true, points: [] }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setAgentRamStoreForTest(
+      ui,
+      new AgentRamStore({
+        readRam: async () => ({ usage: null, settings: null }),
+        saveSettings: vi.fn(),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setAgentAccountStoreForTest(
+      ui,
+      new AgentAccountStore({
+        readAccounts: async () => ({ providerAvailable: true, accounts: [] }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+
+    render(<AgentsView ui={ui} />);
+    fireEvent.click(screen.getByRole("button", { name: /Harbor,/i }));
+
+    const askBox = screen.getByTestId("nexus-agents-agent-ask");
+    expect(within(askBox).getByText("Run build test in workspace")).toBeTruthy();
+
+    fireEvent.click(within(askBox).getByRole("button", { name: "Allow once" }));
+    await waitFor(() => {
+      expect(reply).toHaveBeenCalledWith(pendingRequest, {
+        outcome: { outcome: "selected", optionId: "opt-allow" },
+      });
+    });
+  });
+
+  it("keeps the classic Agents view untouched on non-Deco themes", () => {
+    delete document.documentElement.dataset.lensTheme;
+    const { ui } = makeUi([makeMember()], [makeRuntime()]);
+    render(<AgentsView ui={ui} />);
+    expect(screen.queryByTestId("nexus-agents-places")).toBeNull();
+    expect(screen.getByPlaceholderText("Search agents, roles or harnesses")).toBeTruthy();
+  });
+
+  it("shows Could not read the agent list with Try again instead of No agents yet when roster reading fails", () => {
+    const { ui } = makeUi([], [], {
+      errors: { members: "Could not read the agent list (bridge unavailable)." },
+    });
+    const refreshSpy = vi.spyOn(ui.store, "refresh").mockResolvedValue(undefined);
+    render(<AgentsView ui={ui} />);
+    expect(screen.getByText("Could not read the agent list")).toBeTruthy();
+    expect(screen.queryByText("No agents yet")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows <machine> can't be reached with click-to-Settings and right-click Open <machine> in Settings for remote unreachable agents while keeping local unreachable as Not responding", async () => {
+    const remoteUnreachable = makeMember({
+      name: "worker@other-computer",
+      agentId: "ag-remote-down",
+      sessionId: "s-remote-down",
+      presence: "unreachable",
+      remote: true,
+      node: "other-computer",
+    });
+    const localUnreachable = makeMember({
+      name: "local-helper",
+      agentId: "ag-local-down",
+      sessionId: "s-local-down",
+      presence: "unreachable",
+    });
+    const { ui } = makeUi([remoteUnreachable, localUnreachable], []);
+    render(<AgentsView ui={ui} />);
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+
+    expect(screen.getByText("Not responding")).toBeTruthy();
+    const machineLink = screen.getByTestId("nexus-agents-unreachable-worker");
+    expect(machineLink.textContent).toBe("other-computer can't be reached");
+
+    const openedSettings: unknown[] = [];
+    const unbind = bindSettingsLinkOpener((target) => {
+      openedSettings.push(target);
+      return true;
+    });
+    try {
+      fireEvent.click(machineLink);
+      expect(openedSettings).toEqual([{ pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID }]);
+      expect(consumePendingMachinesSettingsIntent()).toEqual({ node: "other-computer" });
+
+      const rowButton = machineLink.closest("button");
+      expect(rowButton).toBeTruthy();
+      fireEvent.contextMenu(rowButton!, { clientX: 20, clientY: 20 });
+      const menuItem = await screen.findByRole("menuitem", {
+        name: "Open other-computer in Settings",
+      });
+      fireEvent.click(menuItem);
+      expect(openedSettings).toEqual([
+        { pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID },
+        { pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID },
+      ]);
+      expect(consumePendingMachinesSettingsIntent()).toEqual({ node: "other-computer" });
+    } finally {
+      unbind();
+    }
+  });
+});

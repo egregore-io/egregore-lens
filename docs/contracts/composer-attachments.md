@@ -218,6 +218,9 @@ flattening them to text.
 
 I9. Unsupported image format, unsupported model, or missing runtime surfaces a
 visible composer error or user-action error before discarding any attachment.
+An inline attachment notice clears on removal, the next send from the draft,
+a successful attachment or after eight seconds. The timeout continues while
+a retained draft is off screen. Automatic queue drains leave later notices alone.
 
 I10. `ComposerInput` disables image attachment acceptance when
 `contract.addOns.attachments.available === false`, even if the selected model

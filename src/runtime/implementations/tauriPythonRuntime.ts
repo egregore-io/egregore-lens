@@ -1,5 +1,8 @@
 import { usageTransport } from "./usage";
 import { fileReview } from "./fileReview";
+import { sharedComments } from "./sharedComments";
+import { sharedProjects } from "./sharedProjects";
+import { sharedProfiles } from "./sharedProfiles";
 import { pluginInteropRuntime } from "./pluginInterop";
 import * as ipc from "./tauriCommands";
 import * as domain from "./tauriDomains";
@@ -114,7 +117,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       readSnippetCss: domain.readSnippetCss,
       openFolder: domain.openThemesFolder,
     },
-    projects: {
+    projects: sharedProjects({
       list: domain.listProjects,
       discover: mobile ? undefined : domain.discoverProjectSetup,
       create: domain.createProject,
@@ -179,6 +182,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       addScopedRuntimeLink: domain.addScopedProjectRuntimeLink,
       removeScopedRuntimeLink: domain.removeScopedProjectRuntimeLink,
       relinkRuntimeLink: domain.relinkProjectRuntimeLink,
+      waitingDiscussions: domain.waitingDiscussions,
       getManager: domain.getProjectManager,
       initialiseManager: domain.initialiseProjectManager,
       setManager: domain.setProjectManager,
@@ -187,10 +191,14 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       setSessionProject: domain.setSessionProject,
       lookupRef: domain.lookupRef,
       listActivity: domain.listProjectActivity,
-    },
+    }),
     actionItems: {
       searchBoardItems: domain.searchBoardItems,
       list: domain.listActionItems,
+      get: domain.getActionItem,
+      getBatch: domain.getActionItemsBatch,
+      listProjectLinks: domain.listProjectItemLinks,
+      listAssigned: domain.listAssignedActionItems,
       changesSince: domain.actionBoardChangesSince,
       create: domain.createActionItem,
       createWithLinks: domain.createBoardItemWithLinks,
@@ -198,6 +206,9 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       reorderTodo: domain.reorderBoardTodo,
       update: domain.updateActionItem,
       delete: domain.deleteActionItem,
+      sharedDiscussionsEnabled: domain.sharedDiscussionsEnabled,
+      deleteWithUndo: domain.deleteActionItemWithUndo,
+      undoDelete: domain.undoActionItemDelete,
       checkDuplicates: domain.checkActionItemDuplicates,
       archive: domain.archiveActionItem,
       restore: domain.restoreActionItem,
@@ -257,6 +268,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       deleteColumn: domain.deleteActionColumn,
       setColumnFallback: domain.setActionColumnFallback,
       groupIntoStory: domain.groupActionItemsIntoStory,
+      getDecision: domain.getActionDecision,
+      getDecisionsBatch: domain.getActionDecisionsBatch,
       listDecisions: domain.listActionDecisions,
       createDecision: domain.createActionDecision,
       updateDecisionMetadata: domain.updateActionDecisionMetadata,
@@ -275,7 +288,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       subscribeNeedsYouPush: domain.subscribeNeedsYouPush,
       unsubscribeNeedsYouPush: domain.unsubscribeNeedsYouPush,
     },
-    comments: {
+    comments: sharedComments({
       review: fileReview,
       getReplyStatus: domain.getCommentReplyStatus,
       latestEntryId: domain.latestCommentEntryId,
@@ -298,8 +311,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       getFileOwner: domain.getCommentFileOwner,
       setFileOwner: domain.setCommentFileOwner,
       listFileUnsent: domain.listCommentFileUnsent,
-    },
-    profiles: {
+    }),
+    profiles: sharedProfiles({
       list: domain.listProfiles,
       getManagerSnapshot: domain.getProfileManagerSnapshot,
       save: domain.saveProfile,
@@ -318,7 +331,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       saveScaffoldProfileBundle: domain.saveScaffoldProfileBundle,
       applyScaffoldProfile: domain.applyScaffoldProfile,
       deleteScaffoldProfile: domain.deleteScaffoldProfile,
-    },
+    }),
     usage: usageTransport,
     providers: {
       list: ipc.listProviders,
@@ -341,6 +354,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       readImageThumbnail: ipc.readWorkspaceImageThumbnail,
       beginFileEdit: ipc.beginWorkspaceFileEdit,
       saveFileEdit: ipc.saveWorkspaceFileEdit,
+      ...(mobile ? {} : { createFile: ipc.createWorkspaceFile, renameFile: ipc.renameWorkspaceFile, readFileRecords: ipc.readFileRecords }),
       beginBinaryFileEdit: ipc.beginWorkspaceBinaryFileEdit,
       readBinaryFile: ipc.readWorkspaceBinaryFile,
       saveBinaryFileEdit: ipc.saveWorkspaceBinaryFileEdit,

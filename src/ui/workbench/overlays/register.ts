@@ -41,7 +41,7 @@ export function registerDefaultOverlays(): void {
       "reference-overlay",
       ReferenceOverlayModal,
       { escape: true, backdrop: true },
-      { bandClassName: "lens-refoverlay-layer" },
+      { bandClassName: "lens-dialog-frame-overlay lens-refoverlay-layer", bandPlacement: "top" },
     );
   }
 }

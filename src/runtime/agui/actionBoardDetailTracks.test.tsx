@@ -135,9 +135,10 @@ describe("Action Board task detail", () => {
     expect((composer as HTMLTextAreaElement).value).toBe("A read-only view can take a comment");
     const status = screen.getByRole("button", { name: /^Change status/ });
     fireEvent.keyDown(status, { key: "Enter" });
-    const done = await screen.findByRole("menuitem", { name: "Done" });
-    expect((done as HTMLButtonElement).disabled || done.getAttribute("aria-disabled") === "true").toBe(true);
-    fireEvent.click(done);
+    // Detail status menus offer only real planning/lifecycle commands, never raw writes to workflow columns like Done.
+    expect(await screen.findByRole("menuitem", { name: "Backlog" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Close…" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Done" })).toBeNull();
     expect(backend.state.updateCalls).toHaveLength(0);
     expect(screen.queryByRole("tablist")).toBeNull();
   });
@@ -261,14 +262,14 @@ describe("Action Board detail: alias and delete", () => {
     await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
+    const dialog = await screen.findByRole("dialog", { name: "Delete this ticket and its comment threads?" });
     expect(dialog.textContent).toContain("T-4 has 2 comment threads.");
     expect(backend.table.has("a1")).toBe(true);
     const deletes = () =>
       backend.state.calls.filter((call) => call.command === "board.item_delete").map((call) => call.args);
     expect(deletes()).toEqual([{ id: "a1" }]);
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete task and 2 comment threads" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete ticket and 2 comment threads" }));
     await waitFor(() => expect(backend.table.has("a1")).toBe(false));
     expect(deletes()).toEqual([{ id: "a1" }, { id: "a1", deleteThreads: true }]);
     expect(backend.comments.taskThreadCount("a1")).toBe(0);
@@ -279,7 +280,7 @@ describe("Action Board detail: alias and delete", () => {
     renderDetail();
     await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    const dialog = await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
+    const dialog = await screen.findByRole("dialog", { name: "Delete this ticket and its comment threads?" });
     expect(dialog.textContent).toContain("T-4 has 1 comment thread.");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await flush();
@@ -375,7 +376,7 @@ describe("Action Board detail: the delete-with-threads confirmation", () => {
     renderDetail();
     await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
+    await screen.findByRole("dialog", { name: "Delete this ticket and its comment threads?" });
 
     await act(async () => {
       writeSelectedActionId("b1");

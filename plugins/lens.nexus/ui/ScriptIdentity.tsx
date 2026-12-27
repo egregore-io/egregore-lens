@@ -2,9 +2,9 @@
 // The only control is Revoke or Restore of the whole script; every action shows
 // its `nexus admin scripts` counterpart.
 import { useState, type ReactNode } from "react";
-import { Dialog } from "radix-ui";
-import { Copy, Hash, History, RotateCcw, ShieldCheck, ShieldOff, Terminal, X } from "lucide-react";
-import { Button } from "@/ui/design/primitives/controls";
+import { createPortal } from "react-dom";
+import { Copy, Hash, History, RotateCcw, ShieldCheck, ShieldOff, Terminal } from "lucide-react";
+import { Button, ModalDialog } from "@lens/plugin";
 import { KeyValueRow, Panel, StatusPill } from "./components/kit";
 import {
   activityWords,
@@ -114,21 +114,10 @@ export function IdentityRecord({ identity }: { identity: SystemIdentity }) {
 export function ConfirmOverlay({ title, busy, close, actions, children }: {
   title: string; busy: boolean; close(): void; actions: ReactNode; children: ReactNode;
 }) {
-  return <Dialog.Root open onOpenChange={open => { if (!open && !busy) close(); }}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="nxl-overlay" />
-      <Dialog.Content className="nxl-dialog nxj-confirm-dialog" aria-describedby={undefined}>
-        <div className="nxl-confirm nxj-confirm">
-          <header>
-            <Dialog.Title>{title}</Dialog.Title>
-            <Dialog.Close className="nxj-confirm-close" aria-label="Close" disabled={busy}><X size={16} aria-hidden="true" /></Dialog.Close>
-          </header>
-          {children}
-          <footer className="nx-page-actions">{actions}</footer>
-        </div>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>;
+  if (typeof document === "undefined") return null;
+  return createPortal(<ModalDialog title={title} closeDisabled={busy} closeOnOverlayMouseDown onClose={close} footer={actions}>
+    {children}
+  </ModalDialog>, document.body);
 }
 
 /** Confirm Revoke or Restore over the page, with its CLI counterpart. */
@@ -152,6 +141,6 @@ export function IdentityConfirm({ identity, scheduled, busy, error, keep, confir
         </>}
     </div>
     <CliLine command={scriptsCli(revoked ? "restore" : "revoke", identity.name)} />
-    {error && <p className="nxl-error" role="alert">{error}</p>}
+    {error && <p className="lens-dialog-error" role="alert">{error}</p>}
   </ConfirmOverlay>;
 }

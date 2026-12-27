@@ -862,3 +862,368 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
     }
   });
 });
+
+describe("prependPage bottom-eviction read-on cursor preservation", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("preserves the exact bottom-eviction boundary when reaching hasBefore=false so scrolling back down recovers the evicted tail", async () => {
+    const afterCalls: Array<{ direction?: unknown; anchorRowId?: unknown }> = [];
+    const page2 = Array.from({ length: 150 }, (_, i) => savedRow(1, 301 + i));
+    const page1 = Array.from({ length: 300 }, (_, i) => savedRow(1, 1 + i));
+
+    const { ctx } = makeCtx((verb, args) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "supervisor",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") {
+        return {
+          members: [{ name: "checker", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+        };
+      }
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_stop") return { ok: true };
+      if (verb === "session_transcript") {
+        afterCalls.push({ direction: args?.direction, anchorRowId: args?.anchorRowId });
+        if (args?.direction === "after" && args?.anchorRowId === "p-300") {
+          return {
+            mode: "append",
+            events: page2,
+            has_before: true,
+            has_after: false,
+            cursors: {
+              before: { row_id: "p-300", seq: null },
+              after: { row_id: "p-450", seq: null },
+            },
+            head: { root_id: "file-1", revision: 450 },
+          };
+        }
+        return {
+          mode: "replace",
+          events: page2,
+          has_before: true,
+          has_after: false,
+          cursors: {
+            before: { row_id: "p-300", seq: null },
+            after: { row_id: "p-450", seq: null },
+          },
+          head: { root_id: "file-1", revision: 450 },
+        };
+      }
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const auth = lane(1);
+      const laneKey = ui.sessionLaneKey("checker", auth);
+      const release = ui.retainSessionObserver("checker", auth.sessionId, auth);
+
+      ui.sessionStream.seed(laneKey, page2, false, undefined, {
+        pageCut: {
+          firstRowId: page2[0]!.id,
+          beforeCursor: { rowId: "p-300", seq: null },
+          hasBefore: true,
+        },
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "p-300", seq: null },
+        afterCursor: { rowId: "p-450", seq: null },
+        headRootId: "file-1",
+        headRevision: 450,
+      });
+
+      // Prepend the start of the chat (300 rows, hasBefore=false) which evicts all of page2 (301..450).
+      ui.sessionStream.prependPage(laneKey, page1, {
+        pageCut: null,
+        hasBefore: false,
+        hasAfter: true,
+        beforeCursor: null,
+        afterCursor: { rowId: "p-300", seq: null },
+        headRootId: "file-1",
+        headRevision: 450,
+      });
+
+      const afterEvict = ui.sessionStream.getSnapshot(laneKey);
+      expect(afterEvict.hasAfter).toBe(true);
+      expect(afterEvict.afterCursor).toEqual({ rowId: "p-300", seq: null });
+      expect(ui.sessionStream.readOnCursor(laneKey)).toEqual({ rowId: "p-300", seq: null });
+
+      // Scrolling back down must read on from p-300 and recover rows 301..450 without gapFailed.
+      const moved = await ui.fillGap("checker", auth, "below");
+      expect(moved).toBe(true);
+      expect(afterCalls[0]).toEqual({ direction: "after", anchorRowId: "p-300" });
+      const recovered = ui.sessionStream.getSnapshot(laneKey);
+      expect(recovered.gapFailed).not.toBe(true);
+      expect(recovered.hasAfter).toBe(false);
+      expect(recovered.rows.has(page2[page2.length - 1]!.id)).toBe(true);
+      release();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("keeps the exact tail eviction boundary across multi-page scroll-up instead of overwriting afterCursor with the older prepended page", async () => {
+    const { ctx } = makeCtx((verb) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "supervisor",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") {
+        return {
+          members: [{ name: "checker", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+        };
+      }
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_stop") return { ok: true };
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const auth = lane(1);
+      const laneKey = ui.sessionLaneKey("checker", auth);
+
+      const page4 = Array.from({ length: 100 }, (_, i) => savedRow(1, 301 + i));
+      const page3 = Array.from({ length: 100 }, (_, i) => savedRow(1, 201 + i));
+      const page2 = Array.from({ length: 100 }, (_, i) => savedRow(1, 101 + i));
+      const page1 = Array.from({ length: 100 }, (_, i) => savedRow(1, 1 + i));
+
+      ui.sessionStream.seed(laneKey, page4, false, undefined, {
+        pageCut: { firstRowId: page4[0]!.id, beforeCursor: { rowId: "p-300", seq: null }, hasBefore: true },
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "p-300", seq: null },
+        afterCursor: { rowId: "p-400", seq: null },
+        headRootId: "file-1",
+        headRevision: 400,
+      });
+      ui.sessionStream.prependPage(laneKey, page3, {
+        pageCut: { firstRowId: page3[0]!.id, beforeCursor: { rowId: "p-200", seq: null }, hasBefore: true },
+        hasBefore: true,
+        hasAfter: true,
+        beforeCursor: { rowId: "p-200", seq: null },
+        afterCursor: { rowId: "p-300", seq: null },
+        headRootId: "file-1",
+        headRevision: 400,
+      });
+      ui.sessionStream.prependPage(laneKey, page2, {
+        pageCut: { firstRowId: page2[0]!.id, beforeCursor: { rowId: "p-100", seq: null }, hasBefore: true },
+        hasBefore: true,
+        hasAfter: true,
+        beforeCursor: { rowId: "p-100", seq: null },
+        afterCursor: { rowId: "p-200", seq: null },
+        headRootId: "file-1",
+        headRevision: 400,
+      });
+
+      // Prepending page1 (1..100) exceeds the 300-row limit and evicts page4 (301..400), leaving 1..300.
+      ui.sessionStream.prependPage(laneKey, page1, {
+        pageCut: null,
+        hasBefore: false,
+        hasAfter: true,
+        beforeCursor: null,
+        afterCursor: { rowId: "p-100", seq: null },
+        headRootId: "file-1",
+        headRevision: 400,
+      });
+
+      const snap = ui.sessionStream.getSnapshot(laneKey);
+      expect(snap.hasAfter).toBe(true);
+      expect(snap.rows.has(page3[page3.length - 1]!.id)).toBe(true);
+      expect(snap.rows.has(page4[0]!.id)).toBe(false);
+      // Must point to the exact cut between surviving page3 (..300) and evicted page4 (301..),
+      // NOT page1.afterCursor ("p-100") and NOT page3.beforeCursor ("p-200").
+      expect(snap.afterCursor).toEqual({ rowId: "p-300", seq: null });
+      expect(ui.sessionStream.readOnCursor(laneKey)).toEqual({ rowId: "p-300", seq: null });
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("uses the tightest surviving page boundary on partial mid-page eviction without skipping evicted rows", async () => {
+    const { ctx } = makeCtx((verb) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "supervisor",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") {
+        return {
+          members: [{ name: "checker", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+        };
+      }
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_stop") return { ok: true };
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const auth = lane(1);
+      const laneKey = ui.sessionLaneKey("checker", auth);
+
+      const page3 = Array.from({ length: 150 }, (_, i) => savedRow(1, 201 + i));
+      const page2 = Array.from({ length: 100 }, (_, i) => savedRow(1, 101 + i));
+      const page1 = Array.from({ length: 100 }, (_, i) => savedRow(1, 1 + i));
+
+      ui.sessionStream.seed(laneKey, page3, false, undefined, {
+        pageCut: { firstRowId: page3[0]!.id, beforeCursor: { rowId: "p-200", seq: null }, hasBefore: true },
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "p-200", seq: null },
+        afterCursor: { rowId: "p-350", seq: null },
+        headRootId: "file-1",
+        headRevision: 350,
+      });
+      ui.sessionStream.prependPage(laneKey, page2, {
+        pageCut: { firstRowId: page2[0]!.id, beforeCursor: { rowId: "p-100", seq: null }, hasBefore: true },
+        hasBefore: true,
+        hasAfter: true,
+        beforeCursor: { rowId: "p-100", seq: null },
+        afterCursor: { rowId: "p-200", seq: null },
+        headRootId: "file-1",
+        headRevision: 350,
+      });
+      // Prepending page1 (1..100) makes 350 > 300, evicting 301..350 (mid-page cut of page3, keeping 201..300).
+      ui.sessionStream.prependPage(laneKey, page1, {
+        pageCut: null,
+        hasBefore: false,
+        hasAfter: true,
+        beforeCursor: null,
+        afterCursor: { rowId: "p-100", seq: null },
+        headRootId: "file-1",
+        headRevision: 350,
+      });
+
+      const snap = ui.sessionStream.getSnapshot(laneKey);
+      expect(snap.hasAfter).toBe(true);
+      expect(snap.rows.has(page3[0]!.id)).toBe(true);
+      expect(snap.rows.has(page3[149]!.id)).toBe(false);
+      // Mid-page cut inside page3 (201..300 kept, 301..350 evicted) must anchor at p-200
+      // (start of page3, guaranteed <= 301), never p-100 (page1) and never p-350 (past evicted rows).
+      expect(snap.afterCursor).toEqual({ rowId: "p-200", seq: null });
+      expect(ui.sessionStream.readOnCursor(laneKey)).toEqual({ rowId: "p-200", seq: null });
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("preserves existing saved tail cursor when giveUpLast evicts only trailing live rows", async () => {
+    const { ctx } = makeCtx((verb) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway",
+          localOperatorName: "supervisor",
+          localOperatorProject: "egregore",
+        };
+      }
+      if (verb === "members") {
+        return {
+          members: [{ name: "checker", kind: "agent", agentId: "a_1", sessionId: "s_1", presence: "idle" }],
+        };
+      }
+      if (verb === "threads") return { threads: [] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "observe_stop") return { ok: true };
+      return {};
+    });
+
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const auth = lane(1);
+      const laneKey = ui.sessionLaneKey("checker", auth);
+      ui.sessionStream.setReadFurtherUp(laneKey, true);
+
+      // Seed 1,100 saved rows (201..1300) + 100 trailing live rows (1200 total = LARGE_ROW_LIMIT).
+      const savedTail = Array.from({ length: 1100 }, (_, i) => savedRow(1, 201 + i));
+      ui.sessionStream.seed(laneKey, savedTail, false, undefined, {
+        pageCut: { firstRowId: savedTail[0]!.id, beforeCursor: { rowId: "p-200", seq: null }, hasBefore: true },
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "p-200", seq: null },
+        afterCursor: { rowId: "p-1300", seq: null },
+        headRootId: "file-1",
+        headRevision: 1300,
+      });
+      for (let i = 0; i < 100; i += 1) {
+        ui.sessionStream.apply({
+          session: laneKey,
+          op: "upsert",
+          row: {
+            id: `live-tail-${i}`,
+            occurrenceId: `live-tail-${i}`,
+            role: "agent",
+            when: 2000 + i,
+            text: `Live tail ${i}`,
+            settled: true,
+          },
+        });
+      }
+      expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(1200);
+
+      // Prepending 80 older saved rows (121..200) causes giveUpLast to evict 80 trailing live rows only;
+      // all 1,100 saved rows (201..1300) survive, so afterCursor / readOnCursor must stay p-1300.
+      const olderPage = Array.from({ length: 80 }, (_, i) => savedRow(1, 121 + i));
+      ui.sessionStream.prependPage(laneKey, olderPage, {
+        pageCut: { firstRowId: olderPage[0]!.id, beforeCursor: { rowId: "p-120", seq: null }, hasBefore: true },
+        hasBefore: true,
+        hasAfter: true,
+        beforeCursor: { rowId: "p-120", seq: null },
+        afterCursor: { rowId: "p-200", seq: null },
+        headRootId: "file-1",
+        headRevision: 1300,
+      });
+
+      const snap = ui.sessionStream.getSnapshot(laneKey);
+      expect(snap.hasAfter).toBe(true);
+      expect(snap.rows.has(savedTail[savedTail.length - 1]!.id)).toBe(true);
+      expect(snap.afterCursor).toEqual({ rowId: "p-1300", seq: null });
+      expect(ui.sessionStream.readOnCursor(laneKey)).toEqual({ rowId: "p-1300", seq: null });
+    } finally {
+      ui.dispose();
+    }
+  });
+});

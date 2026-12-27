@@ -1,4 +1,4 @@
-"""Prototype ``lens projects ticket|thread`` commands.
+"""Lens project, ticket, task-board and communication commands.
 
 The running Lens owns all data access. This command never opens its database.
 """
@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import json
 import os
 import re
@@ -17,12 +18,17 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+_TICKET_COMMANDS = {
+    "done-check": "projects.ticket_done_check",
+    "review": "projects.ticket_review",
+    "nudge": "projects.ticket_nudge",
+}
 STATES = ("backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled")
 KINDS = ("note", "started", "sent_to_review", "held", "passed", "shipped", "blocked")
 
@@ -35,6 +41,42 @@ class CliError(RuntimeError):
 
 class UnsupportedSocketKindError(CliError):
     """Raised when the running Lens reply.sock predates ``cli_invoke`` support."""
+
+
+def _supports_unix_peer_socket() -> bool:
+    return hasattr(os, "geteuid") and hasattr(socket, "AF_UNIX")
+
+
+def _supports_win32_peer_pipe() -> bool:
+    return os.name == "nt" and os.environ.get("LENS_DISABLE_WIN32_PIPE") != "1"
+
+
+def _supports_local_peer_transport() -> bool:
+    return _supports_unix_peer_socket() or _supports_win32_peer_pipe()
+
+
+def _windows_unsupported_message(
+    plugin: str | None = None,
+    noun: str | None = None,
+    method: str | None = None,
+) -> str:
+    if (
+        plugin == "task-board"
+        or (plugin == "projects" and noun == "ticket")
+        or (method and method.startswith(("board.", "projects.ticket")))
+    ):
+        return "This lens-cmd ticket command does not work on Windows yet; tell the person what needs updating instead."
+    if (plugin == "projects" and noun == "page") or (method and method.startswith("projects.page")):
+        return "This lens-cmd page command does not work on Windows yet; save a Markdown file in the project and send the path instead."
+    if (plugin == "projects" and noun == "mockups") or (method and method.startswith("projects.project_mockups_")):
+        return "This lens-cmd mockups command does not work on Windows yet; use bare 'lens-cmd mockups check|publish' or ask the person for the folder instead."
+    if (
+        plugin in ("thread", "msg", "inbox")
+        or noun == "thread"
+        or (method and method.startswith("comments."))
+    ):
+        return "This lens-cmd thread command does not work on Windows yet; answer in the chat instead."
+    return "This lens-cmd command does not work on Windows yet; tell the person in the chat instead."
 
 
 def _match_project_entry(projects: list[dict[str, Any]], hint: str) -> dict[str, Any] | None:
@@ -150,7 +192,7 @@ def check_manual_entry(kind: str, text: str) -> None:
     for issue in check_message(kind, text):
         if issue.level == "error":
             raise CliError(str(issue))
-        print(f"lens: {issue}", file=sys.stderr)
+        print(f"lens-cmd: {issue}", file=sys.stderr)
 
 
 def ticket_ref(value: str) -> str:
@@ -231,16 +273,25 @@ class LensClient:
                 try:
                     context = await self.invoke("projects.cli_context", {})
                     if context.get("profile_binding") == self.binding:
-                        matches.append(candidate)
+                        matches.append((candidate, urlsplit(target.get("url", ""))))
                     else:
                         await candidate.close()
                 except (CliError, aiohttp.ClientError, TimeoutError, ValueError):
                     await candidate.close()
+            if len(matches) > 1:
+                # Windows popped out of one app load its address with their own id.
+                # They are that app, and its main window answers for it.
+                main = [match for match in matches if "lensWindow" not in parse_qs(match[1].query)]
+                if len(main) == 1 and all(address[:3] == main[0][1][:3] for _, address in matches):
+                    for candidate, _ in matches:
+                        if candidate is not main[0][0]:
+                            await candidate.close()
+                    matches = main
             if len(matches) != 1:
-                for candidate in matches:
+                for candidate, _ in matches:
                     await candidate.close()
                 raise CliError("expected one compatible Lens for --home; missing, incompatible or ambiguous app (no write sent)")
-            self.ws = matches[0]
+            self.ws = matches[0][0]
             return self
         except BaseException:
             await self.session.close()
@@ -250,6 +301,9 @@ class LensClient:
         await self.session.close()
 
     async def invoke(self, method: str, args: dict):
+        if method == "comments.entries_list" and getattr(self, "shared_discussions", None) is False:
+            if await self.invoke("board.shared_discussions_enabled", {}) is not False:
+                raise CliError("Discussion store changed while reading history")
         self.sequence += 1
         request_id = self.sequence
         expression = "window.lensElectron.invoke(" + json.dumps(method) + "," + json.dumps(args, ensure_ascii=True) + ")"
@@ -320,6 +374,12 @@ class UnixSocketBoardClient:
         "projects.action_item_archive",
         "projects.action_item_restore",
         "projects.action_item_link_add",
+        "projects.ticket_done_check",
+        "projects.ticket_review",
+        "projects.ticket_work_link",
+        "task_board.invoke",
+        "plugins.tool_invoke",
+        "projects.ticket_nudge",
         "projects.action_item_check_duplicates",
         "projects.action_dedupe_sweep",
         "projects.action_dedupe_sweep_schedule_get",
@@ -328,9 +388,11 @@ class UnixSocketBoardClient:
         "projects.project_doc_rename",
         "projects.project_mockups_path",
         "projects.project_mockups_new",
+        "comments.thread_resolve",
         "comments.threads_list",
         "comments.entries_list",
         "comments.agent_reply",
+        "board.links_list",
         "board.link_reattribute",
         "board.backfill_git_work",
         "board.jira_connections",
@@ -352,8 +414,12 @@ class UnixSocketBoardClient:
     def __init__(self, home: Path):
         self.home = Path(os.path.abspath(home.expanduser()))
         self.sock_path = self.home / "comment-reply" / "reply.sock"
+        self.shared_discussions: bool | None = None
 
     def _call(self, method: str, args: dict) -> Any:
+        use_win32_pipe = _supports_win32_peer_pipe()
+        if not use_win32_pipe and not _supports_unix_peer_socket():
+            raise CliError(_windows_unsupported_message(method=method))
         kind = self._METHOD_TO_KIND.get(method)
         is_cli_invoke = False
         if kind is not None:
@@ -361,38 +427,68 @@ class UnixSocketBoardClient:
             max_resp = self._LEGACY_RESPONSE_FRAME_MAX
         elif method in self._CLI_INVOKE_METHODS:
             is_cli_invoke = True
+            if method == "comments.entries_list" and self.shared_discussions is not None:
+                args = {**args, "expected_shared_discussions": self.shared_discussions}
             payload = {"v": 1, "kind": "cli_invoke", "method": method, "args": args}
             max_resp = self._CLI_RESPONSE_FRAME_MAX
         else:
             raise CliError(f"unsupported board unix-socket method {method!r}")
-        try:
-            st = os.lstat(self.sock_path)
-        except FileNotFoundError as exc:
-            raise CliError(
-                f"Lens is not running for {self.home} (missing {self.sock_path}); start Lens first"
-            ) from exc
-        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077):
-            raise CliError("Lens local endpoint has unsafe ownership or permissions")
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         frame = struct.pack(">I", len(encoded)) + encoded
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(30.0 if is_cli_invoke else 15.0)
-                sock.connect(str(self.sock_path))
-                sock.sendall(frame)
-                header = _recv_exact(sock, 4)
-                (length,) = struct.unpack(">I", header)
-                if length == 0 or length > max_resp:
-                    raise CliError("Invalid response length from Lens local endpoint")
-                raw = _recv_exact(sock, length)
-        except (FileNotFoundError, ConnectionRefusedError) as exc:
-            raise CliError(f"Lens is not running for {self.home}; start Lens first") from exc
-        except OSError as exc:
-            raise CliError(f"Could not reach Lens local endpoint: {exc}") from exc
-        try:
-            response = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise CliError("Invalid JSON response from Lens local endpoint") from exc
+        if use_win32_pipe:
+            from lens.domains.comments.win32_peer_pipe import (
+                pipe_name_for_home,
+                win32_named_pipe_round_trip,
+            )
+
+            pipe_path = pipe_name_for_home(self.home)
+            try:
+                response = win32_named_pipe_round_trip(
+                    pipe_path,
+                    frame,
+                    timeout=30.0 if is_cli_invoke else 15.0,
+                    max_response=max_resp,
+                )
+            except FileNotFoundError as exc:
+                raise CliError(
+                    f"Lens is not running for {self.home} (missing {pipe_path}); start Lens first"
+                ) from exc
+            except (EOFError, TimeoutError, OSError, ValueError) as exc:
+                raise CliError(f"Could not reach Lens local endpoint: {exc}") from exc
+        else:
+            try:
+                st = os.lstat(self.sock_path)
+            except FileNotFoundError as exc:
+                raise CliError(
+                    f"Lens is not running for {self.home} (missing {self.sock_path}); start Lens first"
+                ) from exc
+            if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077):
+                raise CliError("Lens local endpoint has unsafe ownership or permissions")
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(30.0 if is_cli_invoke else 15.0)
+                    sock.connect(str(self.sock_path))
+                    sock.sendall(frame)
+                    header = _recv_exact(sock, 4)
+                    (length,) = struct.unpack(">I", header)
+                    if length == 0 or length > max_resp:
+                        raise CliError("Invalid response length from Lens local endpoint")
+                    raw = _recv_exact(sock, length)
+            except (FileNotFoundError, ConnectionRefusedError) as exc:
+                raise CliError(f"Lens is not running for {self.home}; start Lens first") from exc
+            except OSError as exc:
+                raise CliError(f"Could not reach Lens local endpoint: {exc}") from exc
+            try:
+                response = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CliError("Invalid JSON response from Lens local endpoint") from exc
+        if method in {"comments.thread_resolve", "comments.entries_list"} and isinstance(response, dict):
+            mode = response.get("shared_discussions")
+            if method == "comments.thread_resolve":
+                # Only a positive legacy answer may use the former task lookup.
+                self.shared_discussions = mode if type(mode) is bool else None
+            elif self.shared_discussions is not None and mode is not self.shared_discussions:
+                raise CliError("Discussion store changed while reading history")
         if not isinstance(response, dict) or not response.get("ok"):
             message = response.get("message") if isinstance(response, dict) else None
             code = response.get("code") if isinstance(response, dict) else None
@@ -412,7 +508,28 @@ async def load(client, ref: str) -> dict:
     item = result.get("task")
     if not item:
         raise CliError(f"{ref} not found")
+    if not _ticket(item):
+        raise CliError(f"{ref} is a general item. Use lens-cmd task-board get {item['id']}")
     return item
+
+
+def _ticket(item):
+    return (item.get("metadata") or {}).get("workShape") != "general"
+
+
+async def _required_project(client, project):
+    hint = project.strip() if project is not None else next((os.getenv(k, "").strip() for k in
+                            ("LENS_PROJECT_ID", "LENS_PROJECT", "NEXUS_PROJECT")
+                            if os.getenv(k, "").strip()), "")
+    projects = (await client.invoke("projects.list_projects", {}))["projects"]
+    names = sorted(p["name"] for p in projects if p.get("id") and (p.get("name") or "").strip())
+    match = _match_project_entry(projects, hint) if hint else None
+    if not match or not match.get("id") or not (match.get("name") or "").strip():
+        if not hint:
+            raise CliError("missing --project. Valid projects: " + (", ".join(names) or "(none)"))
+        nearest = difflib.get_close_matches(hint, names, n=5, cutoff=0)
+        raise CliError(f"unknown project {hint!r}. Nearest projects: " + (", ".join(nearest) or "(none)"))
+    return match["id"], match["name"]
 
 
 async def threads(client, item: dict) -> list[dict]:
@@ -431,11 +548,86 @@ async def threads(client, item: dict) -> list[dict]:
         before = next_before
 
 
+_THREAD_REF_RE = re.compile(r"(?:([TD]-[1-9][0-9]{0,15})/)?(TH-[1-9][0-9]{0,15})(?::(?!000)[0-9a-f]{3}){0,32}")
+
+
+async def _execute_thread_command(args: argparse.Namespace, client: Any, stdin: Any) -> None:
+    root, colon, suffix = args.ref.strip().partition(":")
+    # Only legacy root aliases are case-insensitive. Preserve the suffix
+    # byte-for-byte for the shared address parser in the host.
+    ref = root.upper() + colon + suffix
+    match = _THREAD_REF_RE.fullmatch(ref)
+    if not match or any(int(part.split("-")[1]) > 2**53 - 1 for part in match.groups() if part):
+        raise CliError("name a discussion like TH-628, T-123/TH-4, or D-12/TH-3")
+    if args.verb == "reply":
+        raw_text = getattr(args, "text", None)
+        body = raw_text if raw_text is not None else stdin.read()
+        if not body.strip() or len(body) > 8000:
+            raise CliError("reply body must contain 1–8000 characters")
+        result = await client.invoke("comments.agent_reply", {
+            "ref": ref,
+            "body": body,
+            "who": args.who,
+            "expected_profile_binding": client.binding,
+        })
+        print(json.dumps(result, ensure_ascii=False))
+        return
+
+    subject_ref, thread_ref = match.group(1), match.group(2)
+    resolved_thread: dict[str, Any] | None = None
+    details: dict[str, Any] = {}
+    try:
+        resolved = await client.invoke("comments.thread_resolve", {"ref": ref})
+        if isinstance(resolved, dict) and isinstance(resolved.get("thread"), dict):
+            resolved_thread = resolved["thread"]
+            details = {k: resolved[k] for k in ("location", "entry", "pendingFor") if resolved.get(k) is not None}
+    except (CliError, RuntimeError, ValueError, KeyError) as exc:
+        if (not colon and getattr(client, "shared_discussions", None) is False
+                and subject_ref and subject_ref.startswith("T-") and "invalid" in str(exc).lower()):
+            item = await load(client, subject_ref)
+            page = next((p for p in await threads(client, item) if p["thread"]["ref"] == thread_ref), None)
+            if page is not None:
+                resolved_thread = page["thread"]
+        else:
+            raise
+    if resolved_thread is None:
+        raise CliError(f"{ref} not found")
+    # Where it is and what it is about come first: the message to the agent names only the place.
+    header = {**{k: details[k] for k in ("location",) if k in details}, **resolved_thread, **details}
+    entries, before = [], None
+    while True:
+        request = {"thread_id": resolved_thread["id"], "limit": 100}
+        if before is not None:
+            request["before"] = before
+        result = await client.invoke("comments.entries_list", request)
+        if (result.get("thread_id") != resolved_thread["id"] and
+                ("thread_id" in result or getattr(client, "shared_discussions", None) is True)):
+            raise CliError("Lens returned history for another discussion")
+        entries = result["entries"] + entries
+        next_before = result.get("before")
+        if next_before is None:
+            break
+        if type(next_before) is not int or next_before < 1 or (before is not None and next_before >= before):
+            raise CliError("Lens returned a non-advancing entry cursor")
+        before = next_before
+    print(json.dumps(header, ensure_ascii=False))
+    for entry in entries:
+        print(json.dumps(entry, ensure_ascii=False))
+
+
 async def execute(args, client, stdin) -> None:
-    verb = args.verb
+    verb = getattr(args, "verb", None)
+    if args.plugin == "task-board":
+        from lens import cli_task_board
+        return await cli_task_board.execute(args, client)
+    if args.plugin == "activity":
+        from lens import cli_activity
+        return await cli_activity.execute(args, client)
+    if args.plugin == "thread":
+        return await _execute_thread_command(args, client, stdin)
     if args.plugin == "msg":
         body_text = args.message if args.message is not None else stdin.read().strip()
-        if not body_text:
+        if not body_text.strip():
             raise CliError("provide a message with -m or stdin")
         res = await client.invoke("board.msg_send", {
             "to": args.to,
@@ -726,40 +918,7 @@ async def execute(args, client, stdin) -> None:
                 raise CliError(str(res.get("error") or "Jira sync finished with errors"))
             return
     if args.noun == "thread":
-        match = re.fullmatch(r"(T-[1-9][0-9]*)/(TH-[1-9][0-9]*)", args.ref.upper())
-        if not match:
-            raise CliError("name a discussion like T-123/TH-4")
-        if verb == "reply":
-            body = stdin.read()
-            if not body.strip() or len(body) > 8000:
-                raise CliError("reply stdin must contain 1–8000 characters")
-            result = await client.invoke("comments.agent_reply", {
-                "ref": args.ref.upper(), "body": body, "who": args.who,
-                "expected_profile_binding": client.binding,
-            })
-            print(json.dumps(result, ensure_ascii=False))
-            return
-        item = await load(client, match[1])
-        page = next((p for p in await threads(client, item) if p["thread"]["ref"] == match[2]), None)
-        if page is None:
-            raise CliError(f"{args.ref} not found")
-        print(json.dumps(page["thread"], ensure_ascii=False))
-        entries, before = [], None
-        while True:
-            request = {"thread_id": page["thread"]["id"], "limit": 100}
-            if before is not None:
-                request["before"] = before
-            result = await client.invoke("comments.entries_list", request)
-            entries = result["entries"] + entries
-            next_before = result.get("before")
-            if next_before is None:
-                break
-            if before is not None and next_before >= before:
-                raise CliError("Lens returned a non-advancing entry cursor")
-            before = next_before
-        for entry in entries:
-            print(json.dumps(entry, ensure_ascii=False))
-        return
+        return await _execute_thread_command(args, client, stdin)
 
     if verb == "reattribute":
         target = ticket_ref(args.target)
@@ -829,6 +988,7 @@ async def execute(args, client, stdin) -> None:
             "project_id": getattr(args, "project", None),
             "query": "",
         }))["items"]
+        items = [i for i in items if _ticket(i)]
         items.sort(key=lambda i: int(ticket_ref(i["ref"])[2:]) if i.get("ref") else 0, reverse=True)
         page = items[:args.limit]
         if getattr(args, "as_json", False):
@@ -843,7 +1003,7 @@ async def execute(args, client, stdin) -> None:
 
     if verb == "list":
         items = (await client.invoke("projects.action_items_list", {}))["items"]
-        items = [i for i in items if (args.all or (i.get("status") not in ("done", "cancelled") and not is_idea(i)))
+        items = [i for i in items if _ticket(i) and (args.all or args.status or (i.get("status") not in ("done", "cancelled") and not is_idea(i)))
                  and (not args.status or i.get("status") == args.status)
                  and (not args.assignee or assignee(i).lower() == args.assignee.lower())]
         items.sort(key=lambda i: int(ticket_ref(i["ref"])[2:]), reverse=True)
@@ -878,7 +1038,7 @@ async def execute(args, client, stdin) -> None:
             if "unknown" not in str(exc).lower() and "not allowed" not in str(exc).lower() and "method" not in str(exc).lower():
                 raise
             items = (await client.invoke("projects.action_items_list", {}))["items"]
-            print_hits(search(items, args.words, args.all), args.words, args.limit)
+            print_hits(search([i for i in items if _ticket(i)], args.words, args.all), args.words, args.limit)
             return
         if getattr(args, "as_json", False):
             print(json.dumps(res, ensure_ascii=False))
@@ -911,8 +1071,17 @@ async def execute(args, client, stdin) -> None:
                 "--force bypass is removed (D-111a); choose --add-update-to T-N, --link-to T-N, or --distinct-reason '...'",
                 3,
             )
-        explicit_project = getattr(args, "project", None) or ""
-        project_id, project_name = await _resolve_ticket_project(client, explicit_project)
+        parent = await load(client, args.parent) if args.parent else None
+        if parent:
+            if parent.get("parent_id"):
+                raise CliError("subtasks cannot have subtasks")
+            if not parent.get("egregoreProjectId"):
+                raise CliError("set the parent ticket project first")
+            project_id, project_name = await _required_project(client, args.project if args.project is not None else parent["egregoreProjectId"])
+            if project_id != parent["egregoreProjectId"]:
+                raise CliError("subtask project must match its parent")
+        else:
+            project_id, project_name = await _required_project(client, args.project)
         has_resolution = bool(
             getattr(args, "add_update_to", None)
             or getattr(args, "link_to", None)
@@ -962,7 +1131,8 @@ async def execute(args, client, stdin) -> None:
         now = int(time.time() * 1000)
         item = {"id": "board-" + uuid.uuid4().hex, "title": args.title, "description": description,
                 "createdAt": now, "updatedAt": now, "status": args.status, "priority": args.priority,
-                "labels": validated_labels, "parent_id": None,
+                "labels": validated_labels, "parent_id": parent["id"] if parent else None,
+                "metadata": {"ticketType": args.type}, "idea": args.type == "idea",
                 "egregoreProjectId": project_id, "project": project_name,
                 "origin": {"type": "agent", "id": args.who}}
         if args.assignee:
@@ -971,38 +1141,102 @@ async def execute(args, client, stdin) -> None:
         if dedupe_resolution is not None:
             create_payload["dedupe_resolution"] = dedupe_resolution
         result = await client.invoke("projects.action_item_create", create_payload)
-        if not project_id:
-            print(
-                "lens: created ticket with no project (pass --project <id-or-name> or set NEXUS_PROJECT)",
-                file=sys.stderr,
-            )
+        print(("Inherited project" if parent else "Project") + f": {project_name}", file=sys.stderr)
         print(result["ref"])
         return
 
     item = await load(client, args.a if verb == "link" else args.ref)
     if verb == "show":
-        updates = await client.invoke("projects.action_item_updates_list", {"item_id": item["id"]})
-        pages = await threads(client, item)
+        updates = await client.invoke("projects.action_item_updates_list", {"item_id": item["id"], "include_done_check": True})
+        # The ticket is worth reading without its comments, but never as if it had none.
+        pages, unread = [], ""
+        try:
+            pages = await threads(client, item)
+        except CliError as exc:
+            unread = f"Comments cannot be read now. {exc}"
+        links = None
+        if getattr(args, "links", False):
+            links = (await client.invoke("board.links_list", {"itemId": item["id"]}))["links"]
         if getattr(args, "as_json", False):
             payload = dict(item)
+            if links is not None:
+                payload["workLinks"] = links
+            payload["doneCheck"] = updates.get("doneCheck")
             payload["updates"] = (updates.get("updates") or [])[:args.updates]
             payload["threads"] = [p["thread"] for p in pages]
+            if unread:
+                payload["threadsError"] = unread
             print(json.dumps(payload, ensure_ascii=False))
             return
         print(row(item))
+        for link in links or []:
+            print(f"{link['toType']}: {link['toRef']}")
+        print("type: " + ((item.get("metadata") or {}).get("ticketType") or "issue"))
         jira_meta = (item.get("metadata") or {}).get("jira") if isinstance(item.get("metadata"), dict) else None
         if isinstance(jira_meta, dict) and jira_meta.get("issueKey"):
             print(f"jira: {jira_meta['issueKey']} ({jira_meta.get('syncState', 'synced')}) {jira_meta.get('url', '')}")
         print(f"labels: {', '.join(item.get('labels') or [])}   idea: {is_idea(item)}")
+        active_review = item.get("activeReview") if isinstance(item.get("activeReview"), dict) else None
+        last_verdict = (
+            active_review.get("lastVerdict")
+            if isinstance(active_review, dict) and isinstance(active_review.get("lastVerdict"), dict)
+            else None
+        )
+        if last_verdict and last_verdict.get("verdict"):
+            v_kind = str(last_verdict["verdict"]).upper()
+            v_who = str(last_verdict.get("actorName") or last_verdict.get("actor") or "unknown").strip()
+            v_at_raw = last_verdict.get("at")
+            v_when = ""
+            if isinstance(v_at_raw, (int, float)) and v_at_raw > 0:
+                sec = v_at_raw / 1000.0 if v_at_raw >= 1_000_000_000_000 else float(v_at_raw)
+                v_when = time.strftime("%Y-%m-%d %H:%M", time.localtime(sec))
+            verdict_parts = [f"last verdict: {v_kind} by {v_who}"]
+            if v_when:
+                verdict_parts.append(f"at {v_when}")
+            reason_bits: list[str] = []
+            v_body = " ".join(str(last_verdict.get("body") or "").split())
+            if v_body:
+                reason_bits.append(v_body)
+            for tag in last_verdict.get("holdReasons") or []:
+                clean_tag = str(tag or "").strip()
+                if clean_tag and clean_tag not in v_body:
+                    reason_bits.append(clean_tag)
+            verdict_line = " ".join(verdict_parts)
+            if reason_bits:
+                verdict_line += " — " + "; ".join(reason_bits)
+            print(verdict_line)
         print("\n" + (item.get("description") or "(no description)").strip() + "\n")
         if updates["updates"] and args.updates:
             print("Recent updates:")
             for update in updates["updates"][:args.updates]:
                 print(f"  {update['author'] or '-'}: {' '.join(update['body'].split())[:220]}")
+        if unread:
+            print(unread)
         if pages:
             print("Comment threads: " + ", ".join(f"{p['thread']['ref']} ({p['thread']['state']}) {p['thread'].get('title') or ''}" for p in pages))
         return
-    if verb == "update":
+    if verb in _TICKET_COMMANDS:
+        limit = 500 if verb == "nudge" else 200
+        if len(args.note) > limit:
+            raise CliError(f"note must contain at most {limit} characters")
+        payload = {
+            "item_id": item["id"],
+            "expected_project_id": item.get("egregoreProjectId") or "",
+            "expected_updated_at": item["updatedAt"],
+            "note": args.note,
+        }
+        for field in ("answer", "request_id", "reviewer_id", "verdict", "round_ref",
+                      "merge_commit", "assignee", "operation"):
+            value = getattr(args, field, None)
+            if value is not None:
+                payload[field] = value
+        result = await client.invoke(_TICKET_COMMANDS[verb], payload)
+    elif verb == "link-work":
+        result = await client.invoke("projects.ticket_work_link", {
+            "item_id": item["id"], "kind": args.kind, "target": args.target, "author": args.who,
+            "expected_project_id": item.get("egregoreProjectId") or "", "expected_updated_at": item["updatedAt"],
+        })
+    elif verb == "update":
         body = " ".join(args.text.split())
         if not body or len(body) > 500:
             raise CliError("update must contain 1–500 characters after whitespace normalization")
@@ -1057,6 +1291,13 @@ async def execute(args, client, stdin) -> None:
         note: str | None = None
         if verb == "status":
             patch = {"status": args.state}
+            if args.reviewer:
+                if args.state != "in_review":
+                    raise CliError("--reviewer goes with in_review")
+                patch["reviewerId"] = args.reviewer
+        elif verb == "project":
+            project_id, name = await _required_project(client, args.project)
+            patch, note = {"egregoreProjectId": project_id}, f"Project changed to {name}"
         elif verb == "describe":
             text = stdin.read().strip()
             if not text:
@@ -1092,16 +1333,20 @@ def positive(value: str) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="lens", description=__doc__)
+    root = argparse.ArgumentParser(prog="lens-cmd", description=__doc__)
     root.add_argument("--home", type=Path, help="Lens data home (must match the running Lens)")
     plugins = root.add_subparsers(dest="plugin", required=True)
+    from lens import cli_task_board
+    cli_task_board.add_parser(plugins)
+    from lens import cli_activity
+    cli_activity.add_parser(plugins)
     nouns = plugins.add_parser("projects").add_subparsers(dest="noun", required=True)
     pages = nouns.add_parser("page").add_subparsers(dest="verb", required=True)
     save = pages.add_parser("save", help="Write a page from stdin after validation")
     save.add_argument("project", type=nonempty)
     save.add_argument("kind", choices=("plans", "docs", "reports", "templates"))
     save.add_argument("slug", nargs="?", type=nonempty, help="Optional on --create-only (generated from title)")
-    save.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    save.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
     guard = save.add_mutually_exclusive_group(required=True)
     guard.add_argument("--create-only", action="store_true")
     guard.add_argument("--expected-sha256", type=nonempty)
@@ -1109,7 +1354,7 @@ def parser() -> argparse.ArgumentParser:
     links.add_argument("project", type=nonempty)
     links.add_argument("slug", type=nonempty)
     links.add_argument("--expected-sha256", required=True, type=nonempty)
-    links.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    links.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
     rename = pages.add_parser("rename", help="Rename a page and keep a redirect from its old slug")
     rename.add_argument("project", type=nonempty)
     rename.add_argument("kind", choices=("plans", "docs", "reports", "templates"))
@@ -1117,7 +1362,7 @@ def parser() -> argparse.ArgumentParser:
     rename.add_argument("new_slug", nargs="?", type=nonempty, help="Optional when --title is provided (generated from title)")
     rename.add_argument("--title", type=nonempty)
     rename.add_argument("--expected-sha256", type=nonempty)
-    rename.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    rename.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
     pages.add_parser("check", help="Check Markdown or print a starter without contacting Lens")
     tickets = nouns.add_parser("ticket").add_subparsers(dest="verb", required=True)
     for verb in (
@@ -1130,6 +1375,8 @@ def parser() -> argparse.ArgumentParser:
         "describe",
         "title",
         "assign",
+        "project",
+        "link-work",
         "link",
         "archive",
         "restore",
@@ -1138,6 +1385,7 @@ def parser() -> argparse.ArgumentParser:
         "reattribute",
         "backfill-git-work",
         "label",
+        *_TICKET_COMMANDS,
     ):
         command = tickets.add_parser(verb)
         if verb not in ("list", "search", "check-duplicates", "dedupe-sweep", "create", "link", "reattribute", "backfill-git-work", "label"):
@@ -1170,6 +1418,7 @@ def parser() -> argparse.ArgumentParser:
             sched_group.add_argument("--pause", action="store_true", help="Pause the weekly duplicate sweep")
             sched_group.add_argument("--resume", action="store_true", help="Resume the weekly duplicate sweep")
         if verb == "show":
+            command.add_argument("--links", action="store_true", help="Include active board links")
             command.add_argument("--updates", type=positive, default=8)
             command.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
         if verb == "search":
@@ -1177,16 +1426,37 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--project", default=None, help="Filter search to one project id or name")
             command.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
             command.add_argument("--rebuild", action="store_true", help="Rebuild the local ticket search index from scratch")
+        if verb in _TICKET_COMMANDS:
+            command.add_argument("--note", default="", required=verb == "nudge")
+        if verb in ("done-check", "nudge"):
+            command.add_argument("--request", dest="request_id", required=verb == "nudge", type=nonempty)
+        if verb == "done-check":
+            command.add_argument("answer", choices=("yes", "no"), help="Yes requests review. No keeps work active.")
+            command.add_argument("--reviewer", dest="reviewer_id", type=nonempty, help="Independent agent ID for a yes claim")
+        if verb == "review":
+            command.add_argument("verdict", choices=("pass", "reject", "merge"))
+            command.add_argument("--round", dest="round_ref", default=None, type=nonempty, help="Optional review round ref (defaults to the open review round)")
+            command.add_argument("--merge-commit", type=nonempty, help="Full merge SHA for the merge verdict")
+        if verb == "nudge":
+            command.add_argument("--assignee", required=True, type=nonempty)
+            command.add_argument("--reviewer", dest="reviewer_id", type=nonempty)
+            command.add_argument("--operation", choices=("ask", "expire", "sent", "escalate"), default="ask")
         if verb == "update":
             command.add_argument("text")
             command.add_argument("--kind", choices=KINDS, default="note")
         if verb == "status":
             command.add_argument("state", choices=STATES)
+            command.add_argument("--reviewer", type=nonempty, help="With in_review: who is asked to review it, an agent, or 'you' for the person who uses Lens. Name somebody, or the ticket says that nobody is asked yet.")
         if verb in ("title", "create"):
             if verb == "create":
                 command.add_argument("--title", required=True, type=nonempty)
             else:
                 command.add_argument("title", type=nonempty)
+        if verb == "project":
+            command.add_argument("project", type=nonempty)
+        if verb == "link-work":
+            command.add_argument("kind", choices=("branch", "worktree"))
+            command.add_argument("target", type=nonempty)
         if verb == "assign":
             command.add_argument("agent", type=nonempty)
         if verb == "link":
@@ -1208,21 +1478,23 @@ def parser() -> argparse.ArgumentParser:
                 lcmd = label_actions.add_parser(laction)
                 lcmd.add_argument("ref")
                 lcmd.add_argument("label", type=nonempty)
-                lcmd.add_argument("--who", default=os.environ.get("LENS_WHO"))
+                lcmd.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
         if verb == "create":
+            command.add_argument("--type", required=True, choices=("issue","bug","feature","idea","research","other"))
+            command.add_argument("--parent", type=nonempty)
             command.add_argument("--assignee", type=nonempty)
             command.add_argument("--priority", default="medium")
             command.add_argument("--status", choices=STATES, default="todo")
             command.add_argument("--label", action="append")
-            command.add_argument("--project", type=nonempty)
+            command.add_argument("--project")
             command.add_argument("--add-update-to", type=nonempty, help="Append update to an existing ticket instead of filing a duplicate")
             command.add_argument("--link-to", type=nonempty, help="Create new ticket and link it to an existing ticket ref")
             command.add_argument("--link-kind", choices=("relates_to", "regression_of", "supersedes", "duplicates"), default="relates_to")
             command.add_argument("--distinct-reason", type=nonempty, help="Required rationale when filing a distinct ticket despite a strong match")
             command.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
-        if verb not in ("list", "show", "search", "check-duplicates", "backfill-git-work", "label"):
-            command.add_argument("--who", default=os.environ.get("LENS_WHO"))
-    mockups = nouns.add_parser("mockups", help="A project's own mock-ups folder (T-1747)").add_subparsers(dest="verb", required=True)
+        if verb not in ("list", "show", "search", "check-duplicates", "backfill-git-work", "label", *_TICKET_COMMANDS):
+            command.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO"))
+    mockups = nouns.add_parser("mockups", help="A project's own mock-ups folder").add_subparsers(dest="verb", required=True)
     mockups_path = mockups.add_parser("path", help="Print the project's mock-ups folder")
     mockups_path.add_argument("project", type=nonempty, help="Project id or name")
     mockups_new = mockups.add_parser("new", help="Create <topic>-mockups/ with .mockup-owner (idempotent) and print its path")
@@ -1230,12 +1502,14 @@ def parser() -> argparse.ArgumentParser:
     mockups_new.add_argument("topic", type=mockup_topic, help="kebab-case topic, e.g. t1747-project-folder")
     mockups_new.add_argument("--owner", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME") or "",
                              help="Who made the mock-ups (default: LENS_WHO or NEXUS_NAME)")
-    discussion = nouns.add_parser("thread").add_subparsers(dest="verb", required=True)
-    for verb in ("history", "reply"):
-        command = discussion.add_parser(verb)
-        command.add_argument("ref")
-        if verb == "reply":
-            command.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    for owner in (nouns, plugins):
+        discussion = owner.add_parser("thread", help="Read or reply on a Lens comment thread").add_subparsers(dest="verb", required=True)
+        for verb in ("history", "reply"):
+            command = discussion.add_parser(verb)
+            command.add_argument("ref", type=nonempty)
+            if verb == "reply":
+                command.add_argument("text", nargs="?", default=None, help="Reply body (reads stdin when omitted)")
+                command.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME"))
     jira_cmds = nouns.add_parser("jira", help="Action Board <-> Jira Cloud sync").add_subparsers(dest="verb", required=True)
     for jverb in (
         "connections",
@@ -1280,7 +1554,7 @@ def parser() -> argparse.ArgumentParser:
     msg_cmd.add_argument("--priority", choices=("urgent", "normal"), default="normal")
     msg_cmd.add_argument("--topic", required=True, type=nonempty)
     msg_cmd.add_argument("-m", "--message")
-    msg_cmd.add_argument("--who", default=os.environ.get("LENS_WHO", "user"))
+    msg_cmd.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO", "user"))
     inbox_cmds = plugins.add_parser("inbox").add_subparsers(dest="verb", required=True)
     default_recipient = os.environ.get("NEXUS_NAME") or os.environ.get("LENS_WHO") or ""
     inbox_list = inbox_cmds.add_parser("list")
@@ -1308,7 +1582,7 @@ def parser() -> argparse.ArgumentParser:
     att_req.add_argument("--ask-user", default=None, help="JSON object of an AskUser question set")
     att_req.add_argument("--ask-user-set-id", default=None, help="Reference to an AskUser set id")
     att_req.add_argument("--metadata", default=None, help="JSON object of extra metadata")
-    att_req.add_argument("--who", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME"))
+    att_req.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME"))
     att_res = attention_cmds.add_parser("resolve", help="Clear or dismiss an open Needs-you item")
     att_res.add_argument("--id", default=None)
     att_res.add_argument("--dedupe-key", default=None)
@@ -1317,13 +1591,131 @@ def parser() -> argparse.ArgumentParser:
     att_res.add_argument("--verify", action="store_true", default=None, help="Verify action completion before clearing")
     att_res.add_argument("--force", action="store_true", help="Clear even if verification fails (marks unverified)")
     att_res.add_argument("--notify-agent", action="store_true", default=None, help="Notify requesting agent over Nexus")
-    att_res.add_argument("--who", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME") or "user")
+    att_res.add_argument("--who", help="Deprecated attribution label. Nexus will supply caller identity.", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME") or "user")
     att_list = attention_cmds.add_parser("list", help="List cross-project Needs-you items oldest-first")
     att_list.add_argument("--project", default=None)
     att_list.add_argument("--type", choices=("decision", "conversation", "action"), default=None)
     att_list.add_argument("--include-resolved", action="store_true")
     att_list.add_argument("--limit", type=positive, default=None)
+    ask_cmd = plugins.add_parser(
+        "ask",
+        help="Print an ask-user Nexus chat card envelope without contacting Lens",
+        description=(
+            "Print one ask-user Lens command. Send the printed line, unchanged and alone, as an "
+            "ordinary message to the operator. Answers come back as a message starting "
+            "[lens_ask_user <id> · answers]."
+        ),
+    )
+    ask_cmd.add_argument("--source", default="agent", help="Who is asking (your name or role)")
+    ask_cmd.add_argument("--id", help="The set id answers will name (default: a new ask_<hex>)")
+    ask_cmd.add_argument("--file", help='JSON: {"questions": [...]} as for lens_ask_user, or a list; - for stdin')
+    ask_cmd.add_argument("--header", help="One question: its chip, at most 12 characters")
+    ask_cmd.add_argument("--question", help="One question: the full question")
+    ask_cmd.add_argument("--option", action="append", help="One question: an option (2-4); end one with (Recommended)")
+    ask_cmd.add_argument("--multi", action="store_true", help="One question: allow several options")
+    ask_cmd.add_argument("--mode", choices=("interactive", "sterile"), help="sterile: shown, nothing sent back")
+    ask_cmd.add_argument("--expires", type=int, help="Seconds until the questions count as cancelled")
     return root
+
+
+def _run_ask_command(argv: list[str]) -> int:
+    """Offline ``lens-cmd ask``: print one validated ask-user command envelope for Nexus chat."""
+    import re
+    import secrets
+    from lens.mcp import ask_user as ask_rules
+
+    max_command_bytes = 65_536
+    control_re = re.compile(r"[\x00-\x1f\x7f]")
+    set_id_re = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+    ask_parser = argparse.ArgumentParser(
+        prog="lens-cmd ask",
+        description=(
+            "Print one ask-user Lens command. Send the printed line, unchanged and alone, as an "
+            "ordinary message to the operator. Answers come back as a message starting "
+            "[lens_ask_user <id> · answers]."
+        ),
+    )
+    ask_parser.add_argument("--source", default="agent", help="Who is asking (your name or role)")
+    ask_parser.add_argument("--id", help="The set id answers will name (default: a new ask_<hex>)")
+    ask_parser.add_argument("--file", help='JSON: {"questions": [...]} as for lens_ask_user, or a list; - for stdin')
+    ask_parser.add_argument("--header", help="One question: its chip, at most 12 characters")
+    ask_parser.add_argument("--question", help="One question: the full question")
+    ask_parser.add_argument("--option", action="append", help="One question: an option (2-4); end one with (Recommended)")
+    ask_parser.add_argument("--multi", action="store_true", help="One question: allow several options")
+    ask_parser.add_argument("--mode", choices=("interactive", "sterile"), help="sterile: shown, nothing sent back")
+    ask_parser.add_argument("--expires", type=int, help="Seconds until the questions count as cancelled")
+    args = ask_parser.parse_args(argv)
+    try:
+        if args.file is not None:
+            if args.header or args.question or args.option:
+                raise CliError("give either --file or --header/--question/--option, not both")
+            raw_text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+            try:
+                data = json.loads(raw_text)
+            except json.JSONDecodeError as error:
+                raise CliError(f"{args.file}: not JSON ({error.msg})") from None
+            data = {"questions": data} if isinstance(data, list) else data
+        else:
+            if not (args.header and args.question and args.option):
+                raise CliError("give --file, or --header, --question and at least two --option")
+            data = {
+                "questions": [
+                    {
+                        "header": args.header,
+                        "question": args.question,
+                        "options": [{"label": label} for label in args.option],
+                        **({"multiSelect": True} if args.multi else {}),
+                    }
+                ]
+            }
+        if not isinstance(data, dict):
+            raise CliError('the questions file holds {"questions": [...]} or a list of questions')
+        if args.mode is not None:
+            data["mode"] = args.mode
+        if args.expires is not None:
+            data["expires_in_seconds"] = args.expires
+        try:
+            ask_rules.validate_ask_user(data)
+        except ask_rules.AskUserInputError as error:
+            raise CliError(str(error)) from None
+        set_id = args.id or f"ask_{secrets.token_hex(6)}"
+        if not set_id_re.fullmatch(set_id):
+            raise CliError("--id: 1-64 letters, digits, '_' or '-'")
+        source = (args.source or "").strip()
+        if not source or len(source) > 64 or control_re.search(source):
+            raise CliError("source: one line, 1-64 characters (who is sending)")
+        body = json.dumps(
+            {"type": "ask-user", "source": source, "payload": {"id": set_id, **data}},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        if len(body.encode("utf-8")) > max_command_bytes:
+            raise CliError(f"the command is longer than {max_command_bytes} bytes")
+        print(body)
+        return 0
+    except (CliError, OSError) as error:
+        print(f"lens-cmd ask: {error}", file=sys.stderr)
+        return 2
+
+
+def _command_home(explicit: Path | None) -> Path:
+    """Use the active release profile, never guess from build cache timestamps."""
+    from lens.appspace import resolve_lens_data_home
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    profile = state / "lens-lane-tools" / "data-home"
+    if not profile.is_symlink():
+        return explicit or resolve_lens_data_home()
+    selected = profile.resolve()
+    override = os.environ.get("LENS_DATA_HOME") or os.environ.get("EGREGORE_LENS_DATA_HOME")
+    target = explicit or (Path(override) if override else selected)
+    target = target.expanduser().resolve()
+    if target != selected:
+        message = f"selected data home {target} differs from the Lens release data home {selected}"
+        if not explicit:
+            raise CliError(message + ". Pass --home explicitly to use another board.")
+        print(f"lens-cmd: {message}", file=sys.stderr)
+    return target
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1335,29 +1727,49 @@ def main(argv: list[str] | None = None) -> int:
         # Design runs publish on disk (C47 R3); no running Lens is needed.
         from lens.domains.design_runs.manifest import main as mockups
         return mockups(words[1:])
+    if words[:1] == ["ask"]:
+        # Build ask-user Nexus chat envelopes offline (works identically on Linux, macOS, Windows).
+        return _run_ask_command(words[1:])
     args = parser().parse_args(argv)
     try:
+        if not _supports_local_peer_transport() and not os.environ.get("LENS_CDP_URL"):
+            raise CliError(
+                _windows_unsupported_message(
+                    plugin=getattr(args, "plugin", None),
+                    noun=getattr(args, "noun", None),
+                )
+            )
         if hasattr(args, "who"):
             args.who = (args.who or "").strip()
             if not args.who or len(args.who) > 120 or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in args.who):
                 raise CliError("--who NAME or LENS_WHO is required for writes (1–120 characters, no controls)")
-        from lens.appspace import resolve_lens_data_home
-        home = args.home or resolve_lens_data_home()
+        home = _command_home(args.home)
 
-        if args.plugin in ("inbox", "msg", "attention"):
+        if args.plugin in ("inbox", "msg", "attention", "task-board", "activity"):
             # Pure-stdlib path over the running Lens's 0600 Unix socket: works on Python 3.10+
             # with zero third-party deps (no aiohttp, no pydantic, no CDP port needed).
             board_client = UnixSocketBoardClient(home)
             asyncio.run(execute(args, board_client, sys.stdin))
             return 0
 
+        if args.plugin == "projects" and args.noun == "ticket" and args.verb in _TICKET_COMMANDS:
+            # A CDP caller has no kernel peer identity. Never downgrade these writes.
+            asyncio.run(execute(args, UnixSocketBoardClient(home), sys.stdin))
+            return 0
+
+        thread = args.plugin == "thread" or getattr(args, "noun", None) == "thread"
+        if thread and (":" in args.ref or not os.environ.get("LENS_CDP_URL")):
+            # A shared reply is bound to the kernel peer. Never retry through CDP.
+            asyncio.run(execute(args, UnixSocketBoardClient(home), sys.stdin))
+            return 0
+
         use_fast_socket = (
-            args.plugin == "projects"
+            args.plugin in ("projects","thread")
             and not os.environ.get("LENS_CDP_URL")
             and not (getattr(args, "noun", None) == "page" and getattr(args, "verb", None) == "link-decisions")
         )
         if use_fast_socket:
-            # route `lens projects ticket|thread|page save|rename` through the pure-stdlib
+            # route `lens-cmd projects ticket|thread|page save|rename` through the pure-stdlib
             # 0600 Unix socket (`reply.sock`), avoiding ~320ms of pydantic/aiohttp/CDP overhead.
             # Falls back to CDP ONLY if the running Lens predates `cli_invoke` (before execution).
             sock_client = UnixSocketBoardClient(home)
@@ -1372,6 +1784,10 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 async def _inner():
                     async with LensClient(home.expanduser(), os.environ.get("LENS_CDP_URL", "http://127.0.0.1:9463")) as client:
+                        if thread:
+                            if await client.invoke("board.shared_discussions_enabled", {}) is not False:
+                                raise CliError("Shared discussions require the local Lens socket. Unset LENS_CDP_URL.")
+                            client.shared_discussions = False
                         await execute(args, client, sys.stdin)
                 await asyncio.wait_for(_inner(), timeout=60)
             except (aiohttp.ClientError, TimeoutError, asyncio.TimeoutError) as exc:
@@ -1379,7 +1795,7 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(run())
         return 0
     except (CliError, OSError, RuntimeError, ValueError, TimeoutError, asyncio.TimeoutError) as exc:
-        print(f"lens: {exc}", file=sys.stderr)
+        print(f"lens-cmd: {exc}", file=sys.stderr)
         return exc.code if isinstance(exc, CliError) else 2
 
 

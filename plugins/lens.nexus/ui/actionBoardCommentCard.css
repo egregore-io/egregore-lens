@@ -34,11 +34,6 @@
   font-size: inherit;
   font-weight: 575;
 }
-.nx-abc-thread {
-  flex: none;
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-micro);
-}
 .nx-abc-body {
   min-width: 0;
   padding: var(--lens-space-1, 4px) var(--lens-space-2, 8px);
@@ -65,5 +60,55 @@
 }
 .nx-abc-open:hover,
 .nx-abc-open:focus-visible {
+  text-decoration: underline;
+}
+.nx-abc-more {
+  min-width: 0;
+  padding: 0 var(--lens-space-2, 8px) var(--lens-space-1, 4px);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  overflow-wrap: anywhere;
+}
+.nx-abc-more summary {
+  width: fit-content;
+  color: var(--lens-text-muted);
+  cursor: pointer;
+}
+.nx-abc-more summary:hover {
+  color: var(--lens-text-primary);
+}
+.nx-abc-more blockquote {
+  margin: var(--lens-space-1, 4px) 0;
+  border-inline-start: 2px solid var(--lens-border-subtle);
+  padding-inline-start: var(--lens-space-2, 8px);
+  white-space: pre-wrap;
+}
+.nx-abc-earlier {
+  margin-block: var(--lens-space-1, 4px);
+}
+.nx-abc-files,
+.nx-abc-unplaced {
+  margin: 0;
+  padding: 0 var(--lens-space-2, 8px) var(--lens-space-1, 4px);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+
+/* What a person wrote on a place, in the chat: one quiet line that leads there. */
+.nx-commented {
+  margin-block: var(--lens-space-1, 4px);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nx-commented button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.nx-commented button:hover {
   text-decoration: underline;
 }

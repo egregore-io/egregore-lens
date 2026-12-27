@@ -22,7 +22,8 @@ from lens.domains.comments.lens_thread import (
     file_location,
     lookup_thread,
 )
-from lens.domains.comments.threads import _comment_write, record_comment_receipt
+from lens.domains.comments.threads import _comment_read, _comment_write, record_comment_receipt
+from lens.stores.comments_moved import discussions_moved
 from lens.domains.projects.action_board_rules import entity_id, single_line_text
 from lens.stores.comment_replies import append_agent_reply
 from lens.schemas import (
@@ -155,7 +156,7 @@ async def comment_entry_address_impl(
             if item.agent_id is not None else None
         )
         wanted.append((identity, label, agent_id))
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         entry = conn.execute(
             "SELECT thread_id, number, body, kind, source FROM comment_entries WHERE id = ?", (entry_id,)
         ).fetchone()
@@ -276,7 +277,12 @@ async def file_thread_reply(
     if envelope is None or not all((provider_id, integration_id, kind, source, sender_id, message_id)):
         return False
     discussion, subject_type, content = envelope
-    with _comment_write() as conn:
+    with _comment_read() as conn:
+        if discussions_moved(conn):
+            # The host takes the answer in from the message itself, also one to a
+            # question from before. Here it is only known not to be a chat message.
+            return lookup_thread(conn, discussion) is not None
+    with _comment_write(after_move="refused") as conn:
         subject = lookup_thread(conn, discussion)
         if subject is None or subject[1] != subject_type:
             return False

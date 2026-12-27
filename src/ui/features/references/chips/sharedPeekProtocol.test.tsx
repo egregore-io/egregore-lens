@@ -238,7 +238,7 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
           subtitle: "Action Board · Lens",
           mark: "ticket",
           status: "in_progress",
-          copyValue: "T-1739",
+          copyValue: "T-39",
         },
         theme: { variant: "board", projectId: "alpha", tab: "board" },
         sections: [
@@ -249,7 +249,7 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
               { label: "Assignee", value: { kind: "person", target: { plugin: "lens.nexus", kind: "agent", id: "Tech" } } },
               { label: "Priority", value: { kind: "priority", key: "high" } },
               { label: "Custom priority", value: { kind: "priority", key: "p0-unknown-label" } },
-              { label: "Linked", value: { kind: "ref", target: { plugin: "lens.action-board", kind: "ticket", id: "T-1735" } } },
+              { label: "Linked", value: { kind: "ref", target: { plugin: "lens.action-board", kind: "ticket", id: "T-35" } } },
             ],
           },
           {
@@ -273,7 +273,7 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
 
     const { container } = render(
       <ProtocolPeekCard
-        target={{ plugin: "lens.action-board", kind: "ticket", id: "T-1739" }}
+        target={{ plugin: "lens.action-board", kind: "ticket", id: "T-39" }}
         scope={{ projectId: "alpha" }}
         actions={{ open: onOpen, label: "Open" }}
         expanded={false}
@@ -295,15 +295,15 @@ describe("Shared Peek Protocol Host (18 acceptance checks)", () => {
     expect(container.querySelector("[data-peek-shell]")?.getAttribute("data-pc-finish")).toBe("Glass");
 
     // Inline copy confirmation works
-    fireEvent.click(screen.getByRole("button", { name: "Copy T-1739" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy T-39" }));
     await screen.findByText("Copied");
-    expect(writeText).toHaveBeenCalledWith("T-1739");
+    expect(writeText).toHaveBeenCalledWith("T-39");
 
     // Rich content: status ring, known PriorityGlyph, neutral unknown priority, ref chip, PersonChip avatar
     expect(container.querySelector('[data-status-key="in_progress"]')).toBeTruthy();
     expect(container.querySelector('[data-priority-key="high"]')).toBeTruthy();
     expect(container.querySelector('[data-priority-neutral="true"]')?.textContent).toBe("p0-unknown-label");
-    expect(container.querySelector('[data-peek-ref="lens.action-board:ticket:T-1735"]')).toBeTruthy();
+    expect(container.querySelector('[data-peek-ref="lens.action-board:ticket:T-35"]')).toBeTruthy();
     const avatarBefore = container.querySelector(".lens-identicon, svg")?.outerHTML;
     expect(screen.getByText("Tech")).toBeTruthy();
 

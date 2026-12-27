@@ -116,6 +116,10 @@ export type NexusRuntime = {
   model?: string | null;
   /** Canonical optional report; decode before using IPC data as display evidence. */
   modelReport?: unknown;
+  /** The login handle the running process reports, when Nexus sends it. Never the configured account. */
+  accountLoginHandle?: string | null;
+  /** Readable running-session sign-in name from Nexus (0.3.4+); null means explicitly unknown. */
+  accountLoginName?: string | null;
   /** True when projected from a linked remote Nexus Gateway node. */
   remote?: boolean | null;
   /** Peer node slug when projected from a linked remote Gateway. */
@@ -301,6 +305,8 @@ export function machineSubagentsFromSnapshot(snapshot: {
 export type NexusStatus = {
   localOperatorName?: string | null;
   localOperatorProject?: string | null;
+  /** Durable Nexus node identity used to match the local bridge to the same Nexus. */
+  nodeId?: string | null;
   recordingMode?: string;
   configured: boolean;
   connected: boolean;
@@ -311,6 +317,12 @@ export type NexusStatus = {
   sendNowAvailable?: boolean;
   /** True only when Gateway `/api/v1/capabilities` advertises `features.agentAvatar === true`. */
   agentAvatarAvailable?: boolean;
+  /** Nexus lists models before an agent exists, and takes one at launch. */
+  launchModelAvailable?: boolean;
+  /** True only when Gateway `/api/v1/capabilities` advertises `features.returnWhenStarting === true`. */
+  returnWhenStartingAvailable?: boolean;
+  /** False where Lens cannot open the terminal of an agent on this computer; absent where it can. */
+  localAgentTerminals?: boolean;
   error?: string | null;
   /** Send-readiness, NOT connectivity: true iff the backend holds the
    * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.
@@ -333,14 +345,36 @@ export function isLivePresence(presence: string | null | undefined): boolean {
   return presence === "online" || presence === "busy";
 }
 
+/** Agent runtime is alive but paused on provider quota/rate limit (never stopped). */
+export function isQuotaExhaustedPresence(presence: string | null | undefined): boolean {
+  return presence === "quota_exhausted";
+}
+
+/** Agent has been accepted by Nexus and is starting its runtime. */
+export function isStartingPresence(presence: string | null | undefined): boolean {
+  return presence === "starting";
+}
+
+/** Agent failed while starting or running. */
+export function isErroredPresence(presence: string | null | undefined): boolean {
+  return presence === "errored";
+}
+
 /** Remote agent whose peer link is disconnected or not yet synced. */
 export function isUnreachablePresence(presence: string | null | undefined): boolean {
   return presence === "unreachable";
 }
 
 /** Presence words the daemon uses when an agent's harness is on a setup or
- * sign-in screen. `needs_setup` is the one Nexus sends today. */
-const SIGN_IN_PRESENCE = new Set(["needs_setup", "setup_required", "needs_login", "login_required", "needs_sign_in"]);
+ * sign-in screen. `needs_setup` and `sign_in` are the words Nexus sends. */
+const SIGN_IN_PRESENCE = new Set([
+  "sign_in",
+  "needs_setup",
+  "setup_required",
+  "needs_login",
+  "login_required",
+  "needs_sign_in",
+]);
 
 /** the agent needs the person to sign in (or finish setup) in its
  * terminal. Never live, never plain offline: every surface (Fleet rail,
@@ -356,7 +390,7 @@ export const SIGN_IN_REQUIRED_LABEL = "Sign-in required";
 export type PresenceBucket = "working" | "idle" | "sign_in" | "offline";
 
 export function presenceBucket(presence: string | null | undefined): PresenceBucket {
-  if (presence === "busy") return "working";
+  if (presence === "busy" || isStartingPresence(presence)) return "working";
   if (isLivePresence(presence)) return "idle";
   if (isSignInRequiredPresence(presence)) return "sign_in";
   return "offline";
@@ -403,6 +437,8 @@ export function memberShortName(
 export function presenceLabel(presence: string | null | undefined): string {
   if (isUnreachablePresence(presence)) return "Unreachable";
   if (isSignInRequiredPresence(presence)) return SIGN_IN_REQUIRED_LABEL;
+  if (isStartingPresence(presence)) return "Starting";
+  if (isErroredPresence(presence)) return "Error";
   if (presence === "busy") return "Busy";
   if (presence === "online") return "Online";
   if (isWaitingPresence(presence)) return "Waiting";
@@ -418,9 +454,11 @@ export function isWaitingPresence(presence: string | null | undefined): boolean 
 /** Launchable harnesses. pi is NOT offered — unsupported for now (Operator
  *; the daemon has the enum but no working arm: headed → "no TUI
  * binary", headless → "not found: Pi"). */
-export type LaunchableHarness = "claude" | "codex" | "opencode" | "hermes";
+export type LaunchableHarness = "claude" | "codex" | "agy" | "opencode" | "hermes";
 
 export type NexusAgentLaunchArgs = {
+  role?: string;
+  displayRoleOnly?: boolean;
   expectedGatewayUrl?: string;
   expectedSourceGeneration?: string;
   kind: LaunchableHarness;
@@ -431,11 +469,49 @@ export type NexusAgentLaunchArgs = {
   project?: string;
   /** Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY). */
   headless?: boolean;
+  /** Ask Nexus to return once the starting session exists (only when Gateway supports it). */
+  returnWhenStarting?: boolean;
+  /** Left out, the program uses its own. Taken only by a Nexus that lists models. */
+  model?: string;
+  effort?: string;
+  /** The new agent's own settings, by name: they go with its start and stay with it. */
+  setup?: {
+    skills?: Record<string, boolean>;
+    mcpServers?: Record<string, boolean>;
+    instructions?: string;
+  };
+};
+
+/** A model a program offers before any agent runs. */
+export type HarnessModel = {
+  id: string;
+  name: string;
+  provider?: string | null;
+  free: boolean;
+  /** Needs a sign-in now. */
+  requiresSignIn: boolean;
+  /** Low to high. */
+  efforts: string[];
+  defaultEffort?: string | null;
+};
+export type HarnessModels = {
+  kind: LaunchableHarness;
+  status: "ok" | "not_installed" | "sign_in_required" | "unsupported" | "unavailable";
+  refreshing: boolean;
+  defaultModel?: string | null;
+  /** The effort configured with `defaultModel`. */
+  defaultEffort?: string | null;
+  suggestedModel?: string | null;
+  /** What to start on right after a provider was connected. */
+  suggestedByProvider?: Record<string, string>;
+  models: HarnessModel[];
 };
 
 export type NexusAgentLaunchResult = {
   name: string;
   sessionId: string;
+  agentId?: string;
+  state?: string;
 };
 
 /** "all" or one harness kind (any kind the roster reports). */
@@ -503,6 +579,15 @@ export function runtimeCapabilities(
   return attachable ? ["prompt", "observe", "attach"] : ["prompt", "observe"];
 }
 
+/** Whether to offer an agent's terminal at all. The terminal of an agent on a linked computer comes
+ * over the Gateway; one on this computer must also be one that Lens can open here. */
+export const offersAgentTerminal = (
+  runtime: Pick<NexusRuntime, "transport" | "capabilities" | "harness"> | null | undefined,
+  onLinkedComputer: boolean,
+  status: Pick<NexusStatus, "localAgentTerminals"> | null | undefined,
+): boolean => Boolean(runtime) && (onLinkedComputer || status?.localAgentTerminals !== false) &&
+  runtimeCapabilities(runtime!).includes("attach");
+
 /** Rail threads have no canonical project-link input yet, so their only
  * truthful grouping is the default/global bucket. */
 export function groupUnlinkedThreads(
@@ -561,10 +646,16 @@ export function filterAndSortMembers(
     ) {
       return false;
     }
-    const live = isLivePresence(member.presence);
+    const live = isLivePresence(member.presence) || isStartingPresence(member.presence);
     if (filter.presence === "online" && !live) return false;
-    if (filter.presence === "busy" && member.presence !== "busy") return false;
-    if (filter.presence === "idle" && (!live || member.presence === "busy")) return false;
+    if (
+      filter.presence === "busy" &&
+      member.presence !== "busy" &&
+      !isStartingPresence(member.presence)
+    ) {
+      return false;
+    }
+    if (filter.presence === "idle" && (!isLivePresence(member.presence) || member.presence === "busy")) return false;
     return true;
   });
   const lastSeen = (member: NexusMember) => {
@@ -589,13 +680,26 @@ export function filterAndSortMembers(
   });
 }
 
+export function remoteMachineUnreachableLabel(
+  node: string | null | undefined,
+): string {
+  const trimmed = node?.trim();
+  return trimmed ? `${trimmed} can't be reached` : "Remote computer can't be reached";
+}
+
 export function agentActivityLine(member: NexusMember): string {
   if (isUnreachablePresence(member.presence)) {
     const node = remoteNodeOf(member);
-    return node ? `Unreachable — link to ${node} is offline` : "Unreachable — peer link offline";
+    return node ? remoteMachineUnreachableLabel(node) : "Not responding";
   }
   if (isSignInRequiredPresence(member.presence)) {
     return `${SIGN_IN_REQUIRED_LABEL} — open its terminal to finish`;
+  }
+  if (isStartingPresence(member.presence)) {
+    return member.currentWork?.trim() || "Starting…";
+  }
+  if (isErroredPresence(member.presence)) {
+    return member.currentWork?.trim() || "Failed to start";
   }
   const work = member.currentWork?.trim();
   if (work) return work;
@@ -668,7 +772,7 @@ const FIRST_NAMES = [
   "emma",
   "enzo",
   "esme",
-  "ezra",
+  "briar",
   "fabian",
   "faye",
   "felix",
@@ -692,7 +796,7 @@ const FIRST_NAMES = [
   "iris",
   "isaac",
   "ivan",
-  "ivy",
+  "fern",
   "jack",
   "jade",
   "jasper",
@@ -729,8 +833,8 @@ const FIRST_NAMES = [
   "nell",
   "neil",
   "nina",
-  "noah",
-  "nora",
+  "cedar",
+  "lark",
   "olive",
   "omar",
   "opal",
@@ -739,11 +843,11 @@ const FIRST_NAMES = [
   "paloma",
   "pedro",
   "percy",
-  "piper",
+  "moss",
   "quinn",
   "rafe",
   "remy",
-  "rhea",
+  "reed",
   "rita",
   "roman",
   "rosa",
@@ -757,7 +861,7 @@ const FIRST_NAMES = [
   "simon",
   "sofia",
   "tara",
-  "theo",
+  "flint",
   "tilda",
   "tobias",
   "uma",
@@ -766,7 +870,7 @@ const FIRST_NAMES = [
   "viola",
   "wade",
   "willa",
-  "wren",
+  "vale",
   "yara",
   "yuki",
   "zane",

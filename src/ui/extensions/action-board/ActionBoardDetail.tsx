@@ -4,6 +4,8 @@ import { FileFollowUp } from "./FileFollowUp";
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { TicketProjectAudit } from "./TicketProjectAudit";
 import { TicketPage } from "./TicketPage";
+import { TicketHalves } from "./TicketHalves";
+import { useDecoTicket } from "./useDecoTicket";
 import { cn } from "@/lib/utils";
 import {
   Archive,
@@ -24,9 +26,11 @@ import {
 } from "@/ui/design/primitives";
 import {
   archiveActionItem,
+  CommentPanelStateProvider,
   restoreActionItem,
   TicketCloseNoticeBanner,
   TicketClosePanel,
+  useDocumentNoteMentions,
   useProjectCommentDelivery,
   useTicketCloseAction,
   type CommentSubjectInput,
@@ -71,6 +75,7 @@ import {
 } from "./ActionBoardTaskOpen";
 import { ActionBoardAssociations, hasDraggedFilePath, LENS_FILE_PATH_MIME } from "./ActionBoardAssociations";
 import { TicketStoryStrip } from "./TicketStoryStrip";
+import { said, wordOf } from "@/lib/boardWord";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   title: "Title",
@@ -155,7 +160,10 @@ function draftValueText(
   return String(value);
 }
 
-/** The detail's delete flow: a task with comment threads asks first. */
+/**
+ * The detail's delete flow. Where a deleted ticket can come back it always asks
+ * (`confirm-hide`). Elsewhere a task with comment threads asks first.
+ */
 export type ActionDeleteState =
   | { phase: "idle"; error: string | null }
   | { phase: "busy"; taskId: string }
@@ -169,7 +177,23 @@ export type ActionDeleteState =
       count: number | null;
       busy: boolean;
       error: string | null;
+    }
+  | {
+      phase: "confirm-hide";
+      taskId: string;
+      intent: BoardIntent;
+      alias: string | null;
+      /** How many comments go out of sight with it; null when that is not known. */
+      comments: number | null;
+      busy: boolean;
+      error: string | null;
     };
+
+function hiddenWith(comments: number | null): string {
+  if (comments === 0) return "It leaves the board.";
+  if (comments === null) return "It leaves the board, and its comments are hidden.";
+  return `It leaves the board, and its ${comments === 1 ? "comment is" : `${comments} comments are`} hidden.`;
+}
 
 function threadCountText(count: number | null): string {
   if (count === null) return "comment threads";
@@ -201,6 +225,7 @@ export function ActionDetail({
   onChange,
   onClose,
   onConfirmDeleteThreads,
+  onConfirmDelete,
   onDelete,
   onSave,
   onUseOtherVersion,
@@ -220,6 +245,7 @@ export function ActionDetail({
   changingOwner = false,
   onAssign,
   onLifecycleUpdate,
+  onPatch,
   onAddSubtask = null,
   pathProgress = null,
   headerActions = null,
@@ -261,6 +287,8 @@ export function ActionDetail({
   onAssign?: (id: string) => void;
   /** Operator close/reopen write adapter bound to the board's intent/store. */
   onLifecycleUpdate?: TicketUpdateFn;
+  /** Changes single fields of the ticket where they stand. Refused, it rejects with why. Absent: only the form changes them. */
+  onPatch?: (patch: Partial<DraftAction>) => Promise<void>;
   placement?: ActionDetailPlacement;
   initialThreadRef?: string;
   threadOpenRequest?: string;
@@ -288,6 +316,7 @@ export function ActionDetail({
   onChange: (patch: Partial<DraftAction>) => void;
   onClose: () => void;
   onConfirmDeleteThreads?: () => void;
+  onConfirmDelete?: () => void;
   onDelete: () => void;
   onSave: () => void;
   onUseOtherVersion?: (field: DraftField) => void;
@@ -320,9 +349,8 @@ export function ActionDetail({
   const showHeader = showHeading || (form && placement !== "card");
   const [tab, setTab] = useState("Details");
   const [fileDropActive, setFileDropActive] = useState(false);
-  // The Discussion and Updates composers keep their drafts in their own
-  // mount: a reply typed and not sent is lost if this card closes, so Move to
-  // Ideas asks here (live) before it closes the card.
+  // A reply or an update not sent belongs to work in hand: Move to Ideas asks
+  // here (live) first.
   const discussionRef = useRef<HTMLDivElement>(null);
   const unsentReply = () =>
     Array.from(discussionRef.current?.querySelectorAll("textarea") ?? []).some((field) => field.value.trim() !== "") ||
@@ -361,6 +389,7 @@ export function ActionDetail({
     performUpdate: onLifecycleUpdate ?? defaultLifecycleUpdate,
   });
   const [closePanelOpen, setClosePanelOpen] = useState(false);
+  const [closeOutcome, setCloseOutcome] = useState<"done" | "abandoned">("done");
   const closeTriggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     setClosePanelOpen(false);
@@ -371,6 +400,8 @@ export function ActionDetail({
   const [archiveError, setArchiveError] = useState("");
   const resolveCachedOwner = useTicketOwnerDisplay();
   const themeProps = useThemeScopeProps();
+  const deco = useDecoTicket();
+  const mentionControl = useDocumentNoteMentions(stored?.egregoreProjectId || null).control;
   if (!selected) {
     return null;
   }
@@ -437,6 +468,29 @@ export function ActionDetail({
   };
 
   const ticketPage = placement === "companion" || placement === "page";
+  const halves = ticketPage && deco;
+  const archiving = async (work: () => Promise<void>) => {
+    setArchiveBusy(true);
+    setArchiveError("");
+    try {
+      await work();
+      return true;
+    } catch (err) {
+      setArchiveError(backendRefusalText(err));
+      return false;
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+  const archive = (reason: string) => archiving(async () => {
+    await archiveActionItem({ id: selected.id, reason, actor: "user", expected_project_id: stored.egregoreProjectId || "" });
+    await refreshActionBoardItems();
+    onClose?.();
+  });
+  const restore = () => void archiving(async () => {
+    await restoreActionItem({ id: selected.id, actor: "user", note: "Restored from ticket detail" });
+    await refreshActionBoardItems();
+  });
   const lifecycle = closeAction.available && !editing ? {
     closed: closeAction.closed,
     run: () => {
@@ -444,6 +498,7 @@ export function ActionDetail({
         void closeAction.reopenTicket();
       } else {
         closeAction.clearFeedback();
+        setCloseOutcome("done");
         setClosePanelOpen(open => !open);
       }
     },
@@ -452,15 +507,15 @@ export function ActionDetail({
   <div className="lens-task-col-text">
     {inPlace ? (
       <TaskTextField label="Description" placeholder="Add a description" value={draft.description}
-        onChange={(description) => onChange({ description })} onSave={onSave} onCancel={escape} />
+        control={mentionControl} onChange={(description) => onChange({ description })} onSave={onSave} onCancel={escape} />
     ) : stored.description.trim() ? (
       <TaskCut cut={placement === "card" || placement === "nested"}>
         <TaskDescription text={stored.description} />
       </TaskCut>
     ) : ticketPage ? <small>No story recorded</small> : null}
     {inPlace && stored.acceptance_criteria.trim() ? (
-      <TaskTextField label="Acceptance criteria" placeholder="What must be true for this ticket to be done..."
-        value={draft.acceptance_criteria} onChange={(acceptance_criteria) => onChange({ acceptance_criteria })}
+      <TaskTextField label="Acceptance criteria" placeholder={said(stored.egregoreProjectId, "What must be true for this ticket to be done...")}
+        value={draft.acceptance_criteria} control={mentionControl} onChange={(acceptance_criteria) => onChange({ acceptance_criteria })}
         onSave={onSave} onCancel={escape} />
     ) : inPlace ? null : ticketPage && !stored.acceptance_criteria.trim() ? (
       <div><h4>Turn over when</h4><small>No acceptance criteria recorded</small></div>
@@ -494,13 +549,158 @@ export function ActionDetail({
   );
   const auditing = ticketPage && !editing && auditId === selected.id && !!stored.egregoreProjectId;
   const manager = commentDelivery?.targets.find(t => t.linkId === commentDelivery.projectManagerLinkId)?.label;
+  /** What a person has to know about the ticket's texts and changes. */
+  const notes = <>
+    {saveError ? (
+      <p className="lens-board-detail-error" role="alert">
+        {saveError}
+      </p>
+    ) : null}
+    {notice ? (
+      <p className="lens-board-detail-notice" role="status">
+        {notice}
+      </p>
+    ) : null}
+    {editing && conflicts.length ? (
+      <section
+        className="lens-board-detail-section u-stack u-gap-2"
+        role="status"
+        aria-label="Changed elsewhere"
+      >
+        {conflicts.map(({ field, otherValue }) => {
+          const label = DRAFT_FIELD_LABEL[field] ?? field;
+          return (
+            <div key={field} className="u-row u-gap-2">
+              <Pill tone="amber">Changed elsewhere</Pill>
+              <span className="u-min-w-0 u-flex-1">
+                {label} is now "{draftValueText(field, otherValue, {
+                  item: selected,
+                  ownerDisplay: (id) => ticketOwnerDisplay(owners, id),
+                })}". Your text is kept;
+                {" "}{halves ? "Done" : "Save"} replaces it.
+              </span>
+              {onUseOtherVersion ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`Use other version of ${label}`}
+                  onClick={() => onUseOtherVersion(field)}
+                >
+                  Use other version
+                </Button>
+              ) : null}
+            </div>
+          );
+        })}
+      </section>
+    ) : null}
+  </>;
+  const closingNotes = <>
+    {closePanelOpen && !closeAction.closed ? (
+      <TicketClosePanel
+        word={wordOf(stored.egregoreProjectId)}
+        ticketLabel={selected.ref ? `${selected.ref} · ${actionDisplayTitle(stored)}` : actionDisplayTitle(stored)}
+        owner={closeAction.owner}
+        busy={closeAction.busy}
+        error={closeAction.error}
+        doneBlocked={closeAction.doneBlocked}
+        initialOutcome={closeOutcome}
+        onSubmit={async (outcome, note) => {
+          const result = await closeAction.closeTicket(outcome, note);
+          if (result.ok) setClosePanelOpen(false);
+        }}
+        onCancel={() => {
+          closeAction.clearFeedback();
+          setClosePanelOpen(false);
+          closeTriggerRef.current?.focus({ preventScroll: true });
+        }}
+      />
+    ) : null}
+    {!closePanelOpen && closeAction.error ? (
+      <p className="lens-board-detail-error" role="alert">
+        {closeAction.error}
+      </p>
+    ) : null}
+    <TicketCloseNoticeBanner
+      notice={closeAction.notice}
+      retrying={closeAction.retryingNotify}
+      onRetry={closeAction.retryNotify}
+      onDismiss={closeAction.clearFeedback}
+    />
+  </>;
+  const dialogs = <>
+    <ConfirmDialog
+      open={deleteState.phase === "confirm-threads"}
+      title={said(stored.egregoreProjectId, "Delete this ticket and its comment threads?")}
+      description={
+        deleteState.phase === "confirm-threads"
+          ? `${deleteState.alias ?? said(stored.egregoreProjectId, "This ticket")} has ${threadCountText(deleteState.count)}. Deleting the ${wordOf(stored.egregoreProjectId)} deletes ${
+              deleteState.count === 1 ? "it" : "them"
+            } and every comment in ${deleteState.count === 1 ? "it" : "them"}. This cannot be undone.`
+          : undefined
+      }
+      confirmLabel={`Delete ${wordOf(stored.egregoreProjectId)} and ${threadCountText(deleteState.phase === "confirm-threads" ? deleteState.count : null)}`}
+      destructive
+      busy={deleteState.phase === "confirm-threads" && deleteState.busy}
+      error={deleteState.phase === "confirm-threads" ? deleteState.error : null}
+      onCancel={() => onCancelDelete?.()}
+      onConfirm={() => onConfirmDeleteThreads?.()}
+    />
+    <ConfirmDialog
+      open={deleteState.phase === "confirm-hide"}
+      title={`Delete ${deleteState.phase === "confirm-hide" && deleteState.alias ? deleteState.alias : "this ticket"}?`}
+      description={deleteState.phase === "confirm-hide" ? hiddenWith(deleteState.comments) : undefined}
+      confirmLabel="Delete"
+      destructive
+      busy={deleteState.phase === "confirm-hide" && deleteState.busy}
+      error={deleteState.phase === "confirm-hide" ? deleteState.error : null}
+      onCancel={() => onCancelDelete?.()}
+      onConfirm={() => onConfirmDelete?.()}
+    />
+  </>;
+  const page = <TicketHalves
+    item={{ ...selected, ...stored, id: selected.id, createdAt: selected.createdAt, updatedAt: selected.updatedAt }}
+    path={depth === 0 ? path : []} pathProgress={pathProgress} subtasks={subtasks}
+    owner={{ name: ownerName, control: ownerControl, assign: onAssign }}
+    manager={manager} project={storedProject} projects={projects} tracks={tracks} track={storedTrack?.name}
+    busy={changingStatus || pendingSave || closeAction.busy}
+    edit={{
+      active: editing, blocked: changingStatus || closeAction.busy, draft, dirty, saving: pendingSave,
+      start: onEdit, save: dirty ? onSave : onCancel, change: onChange,
+      escape, asking: confirmDiscard, discard: onCancel, goOn: () => setConfirmDiscard(false),
+    }}
+    onStatus={onStatusChange}
+    onMoveToIdeas={onMoveToIdeas ? (opened) => onMoveToIdeas(opened, unsentReply) : null}
+    closing={closeAction.available && !editing ? {
+      closed: closeAction.closed, busy: closeAction.busy, reopen: () => void closeAction.reopenTicket(),
+      close: (outcome) => {
+        closeAction.clearFeedback();
+        setCloseOutcome(outcome);
+        setClosePanelOpen(true);
+      },
+    } : null}
+    onPatch={onPatch}
+    onAddSubtask={onAddSubtask} onOpenTask={onOpenTask} onOpenOwn={onOpenOwn}
+    onAudit={stored.egregoreProjectId ? () => setAuditId(selected.id) : null}
+    onDelete={deleteState.phase === "idle" && !pendingSave ? onDelete : null}
+    archive={{ busy: archiveBusy, error: archiveError, run: archive, restore }}
+    comments={{ subject: commentSubject, delivery: commentDelivery, initialThreadRef, threadOpenRequest }}
+    dropped={fileDropRequest}
+    notes={<>
+      {notes}
+      {deleteState.phase === "idle" && deleteState.error ? <p className="lens-board-detail-error" role="alert">{deleteState.error}</p> : null}
+      {closingNotes}
+    </>}
+    bar={{ ...(showBack ? { back: onClose } : {}), actions: headerActions }}
+    extensions={<>{sections?.documents}{sections?.related}{sections?.updates}</>}
+  />;
   const detail = (
     <aside
       {...themeProps}
       ref={detailRef}
       className={cn("lens-board-detail-aside lens-task-open", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}
       data-placement={placement}
-      data-ticket-detail={ticketPage || undefined}
+      data-ticket-detail={(ticketPage && !halves) || undefined}
       data-depth={depth}
       data-editing={editing ? (form ? "form" : "inline") : undefined}
       data-file-drop={fileDropActive ? "true" : undefined}
@@ -510,11 +710,12 @@ export function ActionDetail({
     >
       {auditing && <TicketProjectAudit item={selected} project={storedProject || "Project"}
         manager={manager} onBack={() => setAuditId(undefined)} />}
+      {halves ? <div className="ticket-halves-host" ref={discussionRef} hidden={auditing}>{page}{dialogs}</div> :
       <div className="u-stack u-min-h-0" hidden={auditing}>
         <div className="lens-board-detail-header" hidden={!showHeader}>
           {/* A task on its own: its story is the first line, above its title (the mock-up, screen 10). */}
           {depth === 0 && showHeading && !form && path.length ? (
-            <TicketStoryStrip ticketId={selected.id} path={path} progress={pathProgress} onOpen={(item) => onOpenTask?.(item)} />
+            <TicketStoryStrip ticketId={selected.id} path={path} progress={pathProgress} outsideBoard={outsideBoard} onOpen={(item) => onOpenTask?.(item)} />
           ) : null}
           <div className="lens-board-detail-header-row u-row" data-inline-controls={!showHeading || undefined}>
             {showHeading && showBack && (
@@ -553,58 +754,16 @@ export function ActionDetail({
           </div>
         </div>
         <div className="lens-board-detail-body u-flex-1 u-min-h-0 u-stack u-gap-4">
-          {saveError ? (
-            <p className="lens-board-detail-error" role="alert">
-              {saveError}
-            </p>
-          ) : null}
-          {notice ? (
-            <p className="lens-board-detail-notice" role="status">
-              {notice}
-            </p>
-          ) : null}
-          {editing && conflicts.length ? (
-            <section
-              className="lens-board-detail-section u-stack u-gap-2"
-              role="status"
-              aria-label="Changed elsewhere"
-            >
-              {conflicts.map(({ field, otherValue }) => {
-                const label = DRAFT_FIELD_LABEL[field] ?? field;
-                return (
-                  <div key={field} className="u-row u-gap-2">
-                    <Pill tone="amber">Changed elsewhere</Pill>
-                    <span className="u-min-w-0 u-flex-1">
-                      {label} is now "{draftValueText(field, otherValue, {
-                        item: selected,
-                        ownerDisplay: (id) => ticketOwnerDisplay(owners, id),
-                      })}". Your text is kept;
-                      Save replaces it.
-                    </span>
-                    {onUseOtherVersion ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={`Use other version of ${label}`}
-                        onClick={() => onUseOtherVersion(field)}
-                      >
-                        Use other version
-                      </Button>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </section>
-          ) : null}
+          {notes}
           {form ? (
             <>
-              <TabStrip className="lens-board-detail-tabs" ariaLabel="Edit task" activeId={tab} items={editTabs} onSelect={setTab} />
+              <TabStrip className="lens-board-detail-tabs" ariaLabel={said(stored.egregoreProjectId, "Edit ticket")} activeId={tab} items={editTabs} onSelect={setTab} />
               <section className="lens-board-detail-section" role="tabpanel" aria-label={tab}>
                 {tab === "Details" && (
                   <div className="u-stack u-gap-3">
                     <Field label="Title">
                       <Input
-                        placeholder="New action"
+                        placeholder="Title"
                         value={draft.title}
                         onChange={(event) => onChange({ title: event.target.value })}
                       />
@@ -622,7 +781,7 @@ export function ActionDetail({
                     <Field label="Acceptance criteria">
                       <Textarea
                         className="lens-board-textarea"
-                        placeholder="What must be true for this ticket to be done..."
+                        placeholder={said(stored.egregoreProjectId, "What must be true for this ticket to be done...")}
                         value={draft.acceptance_criteria}
                         onChange={(event) =>
                           onChange({ acceptance_criteria: event.target.value })
@@ -923,28 +1082,10 @@ export function ActionDetail({
                           variant="ghost"
                           size="sm"
                           disabled={archiveBusy || !archiveReasonInput.trim()}
-                          onClick={async () => {
-                            setArchiveBusy(true);
-                            setArchiveError("");
-                            try {
-                              await archiveActionItem({
-                                id: selected.id,
-                                reason: archiveReasonInput.trim(),
-                                actor: "user",
-                                expected_project_id: stored.egregoreProjectId || "",
-                              });
-                              setArchiveReasonInput("");
-                              await refreshActionBoardItems();
-                              onClose?.();
-                            } catch (err) {
-                              setArchiveError(backendRefusalText(err));
-                            } finally {
-                              setArchiveBusy(false);
-                            }
-                          }}
+                          onClick={async () => { if (await archive(archiveReasonInput.trim())) setArchiveReasonInput(""); }}
                         >
                           <Archive className="lens-board-rail-heading-glyph" />
-                          {archiveBusy ? "Archiving…" : "Archive ticket"}
+                          {archiveBusy ? "Archiving…" : said(stored.egregoreProjectId, "Archive ticket")}
                         </Button>
                         {archiveError ? <p className="lens-board-detail-error" role="alert">{archiveError}</p> : null}
                       </div>
@@ -995,18 +1136,7 @@ export function ActionDetail({
                     size="sm"
                     variant="ghost"
                     disabled={archiveBusy}
-                    onClick={async () => {
-                      setArchiveBusy(true);
-                      setArchiveError("");
-                      try {
-                        await restoreActionItem({ id: selected.id, actor: "user", note: "Restored from ticket detail" });
-                        await refreshActionBoardItems();
-                      } catch (err) {
-                        setArchiveError(backendRefusalText(err));
-                      } finally {
-                        setArchiveBusy(false);
-                      }
-                    }}
+                    onClick={restore}
                   >
                     <RotateCcw size={13} aria-hidden="true" />
                     {archiveBusy ? "Restoring…" : "Restore"}
@@ -1049,8 +1179,8 @@ export function ActionDetail({
                       <button
                         type="button"
                         className="lens-task-chip lens-task-chip-action"
-                        aria-label="Reopen ticket"
-                        title="Reopen ticket"
+                        aria-label={said(stored.egregoreProjectId, "Reopen ticket")}
+                        title={said(stored.egregoreProjectId, "Reopen ticket")}
                         disabled={changingStatus || pendingSave || closeAction.busy}
                         onClick={lifecycle.run}
                       >
@@ -1062,15 +1192,15 @@ export function ActionDetail({
                         ref={closeTriggerRef}
                         type="button"
                         className="lens-task-chip lens-task-chip-action"
-                        aria-label="Close ticket"
-                        title="Close or abandon ticket"
+                        aria-label={said(stored.egregoreProjectId, "Close ticket")}
+                        title={said(stored.egregoreProjectId, "Close or abandon ticket")}
                         aria-expanded={closePanelOpen}
                         disabled={changingStatus || pendingSave || closeAction.busy}
                         onClick={lifecycle.run}
                       >
                         <CheckCircle2 aria-hidden="true" className="lens-project-action-glyph" />
                         {/* The ticket's status, not the window: the frame's × closes the window. */}
-                        <span>Close ticket</span>
+                        <span>{said(stored.egregoreProjectId, "Close ticket")}</span>
                       </button>
                     )
                   ) : null
@@ -1078,35 +1208,7 @@ export function ActionDetail({
                 // Editing in place, Save and Cancel sit under the edited text (below), never off screen.
                 editActions={inPlace ? <></> : undefined}
               />
-              {closePanelOpen && !closeAction.closed ? (
-                <TicketClosePanel
-                  ticketLabel={selected.ref ? `${selected.ref} · ${actionDisplayTitle(stored)}` : actionDisplayTitle(stored)}
-                  owner={closeAction.owner}
-                  busy={closeAction.busy}
-                  error={closeAction.error}
-                  doneBlocked={closeAction.doneBlocked}
-                  onSubmit={async (outcome, note) => {
-                    const result = await closeAction.closeTicket(outcome, note);
-                    if (result.ok) setClosePanelOpen(false);
-                  }}
-                  onCancel={() => {
-                    closeAction.clearFeedback();
-                    setClosePanelOpen(false);
-                    closeTriggerRef.current?.focus({ preventScroll: true });
-                  }}
-                />
-              ) : null}
-              {!closePanelOpen && closeAction.error ? (
-                <p className="lens-board-detail-error" role="alert">
-                  {closeAction.error}
-                </p>
-              ) : null}
-              <TicketCloseNoticeBanner
-                notice={closeAction.notice}
-                retrying={closeAction.retryingNotify}
-                onRetry={closeAction.retryNotify}
-                onDismiss={closeAction.clearFeedback}
-              />
+              {closingNotes}
               {ticketPage ? (
                 <TicketPage item={selected} hasChildren={subtasks.length > 0} ownerName={ownerName} project={storedProject} track={storedTrack?.name}
                   onLinkProject={projects.length && !changingStatus && !closeAction.busy ? () => {
@@ -1125,9 +1227,10 @@ export function ActionDetail({
                     threadOpenRequest={threadOpenRequest}
                     presentation="card"
                     tight={false}
-                    label="Ticket comments"
+                    onOwnPage
+                    label={said(stored.egregoreProjectId, "Ticket comments")}
                     entryAction={comment => <FileFollowUp item={selected} source={comment.alias}
-                      sourceLabel={comment.alias ? `Comment ${comment.alias}` : "Comment"}
+                      sourceLabel={comment.alias && !comment.address ? `Comment ${comment.alias}` : "Comment"}
                       author={comment.author.kind === "user" ? "You" : comment.author.label} body={comment.body}/>}
                     subject={commentSubject}
                     delivery={commentDelivery}
@@ -1165,7 +1268,7 @@ export function ActionDetail({
                     threadOpenRequest={threadOpenRequest}
                     presentation="card"
                     tight={placement === "card"}
-                    label="Task comments"
+                    label={said(stored.egregoreProjectId, "Ticket comments")}
                     subject={commentSubject}
                     delivery={commentDelivery}
                   />
@@ -1181,25 +1284,11 @@ export function ActionDetail({
             <Button size="sm" variant="ghost" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
           </div>
         )}
-        <ConfirmDialog
-          open={deleteState.phase === "confirm-threads"}
-          title="Delete this task and its comment threads?"
-          description={
-            deleteState.phase === "confirm-threads"
-              ? `${deleteState.alias ?? "This task"} has ${threadCountText(deleteState.count)}. Deleting the task deletes ${
-                  deleteState.count === 1 ? "it" : "them"
-                } and every comment in ${deleteState.count === 1 ? "it" : "them"}. This cannot be undone.`
-              : undefined
-          }
-          confirmLabel={`Delete task and ${threadCountText(deleteState.phase === "confirm-threads" ? deleteState.count : null)}`}
-          destructive
-          busy={deleteState.phase === "confirm-threads" && deleteState.busy}
-          error={deleteState.phase === "confirm-threads" ? deleteState.error : null}
-          onCancel={() => onCancelDelete?.()}
-          onConfirm={() => onConfirmDeleteThreads?.()}
-        />
-      </div>
+        {dialogs}
+      </div>}
     </aside>
   );
-  return <ProjectReferenceScope inActionBoard={!outsideBoard} ticketTarget={outsideBoard ? "popup" : "rail"} projectId={stored.egregoreProjectId || null}>{detail}</ProjectReferenceScope>;
+  return <ProjectReferenceScope inActionBoard={!outsideBoard} ticketTarget={outsideBoard ? "popup" : "rail"} projectId={stored.egregoreProjectId || null}>
+    <CommentPanelStateProvider kept>{detail}</CommentPanelStateProvider>
+  </ProjectReferenceScope>;
 }

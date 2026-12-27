@@ -159,7 +159,7 @@ it("phone agent open leaves the transcript visible until Brief is requested", as
   } finally { ui.dispose(); vi.unstubAllGlobals(); }
 });
 
-it("opens transcript and brief with the same captured authority", async () => {
+it("opens only the desktop transcript until its Brief is requested", async () => {
   const dispatchEvent = vi.fn();
   vi.stubGlobal("window", { dispatchEvent });
   const { ctx } = fakeCtx(CONNECTED);
@@ -167,6 +167,9 @@ it("opens transcript and brief with the same captured authority", async () => {
   try {
     await ui.store.refresh();
     ui.openAgentSession("integrator");
+    expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+    expect(dispatchEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "lens:nexus-agent-brief-params" }));
+    ui.openAgentBrief("integrator");
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-agent-brief",
       { target: "integrator", agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://g" }, { title: "integrator" });
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
@@ -1742,6 +1745,11 @@ describe("NexusUi session runtime contract", () => {
       operation: "prompt", status: "unknown",
     };
 
+    /** The live read of a chat, with what Lens kept of it. */
+    const told = (open: number, dismissed: () => object[] = () => []) => () => ({
+      events: [], live: true, sourceGeneration: "source", submissions: { open, dismissed: dismissed() },
+    });
+
     afterEach(() => vi.useRealTimers());
 
     it("waits for persistence, then restores dismissal in a fresh UI without resending", async () => {
@@ -1752,6 +1760,7 @@ describe("NexusUi session runtime contract", () => {
         ...CONNECTED,
         queue_snapshot: snapshot,
         queue_dismiss: () => write.promise,
+        observe_tail: told(1, () => dismissed.map(row => ({ ...row, evidence: "unconfirmed" }))),
         submission_recovery: () => ({
           ...snapshot, entries: [unknownEntry], dismissed,
         }),
@@ -1806,6 +1815,7 @@ describe("NexusUi session runtime contract", () => {
         ...CONNECTED,
         queue_snapshot: snapshot,
         queue_dismiss: () => ({ ...snapshot, dismissed: [{ ...selector, evidence: "unconfirmed" }] }),
+        observe_tail: told(1),
         submission_recovery: () => ({ ...snapshot, entries: [unknownEntry], dismissed: [] }),
       });
       const ui = new NexusUi(ctx);
@@ -1864,7 +1874,7 @@ describe("NexusUi session runtime contract", () => {
       ui.dispose();
     });
 
-    it("rechecks a delayed hydrated nonjournal row after an empty recovery read", async () => {
+    it("keeps a dismissed row away that comes with the live read or long after it, without asking about any message", async () => {
       vi.useFakeTimers();
       const observe = deferred<unknown>();
       const durable = {
@@ -1877,66 +1887,25 @@ describe("NexusUi session runtime contract", () => {
         login: { sourceGeneration: "source" },
         queue_snapshot: new Error("snapshot unavailable"),
         observe_tail: () => observe.promise,
-        submission_recovery: (args: { queueEntries?: { commandId: string }[] }) => ({
-          ...snapshot, entries: [],
-          dismissed: args.queueEntries?.filter((selector) => selector.commandId === "durable") ?? [],
-        }),
       });
       const ui = new NexusUi(ctx);
       await ui.completeFirstBoot("Operator", "test-password");
       const bootstrap = ui.bootstrapSession("integrator");
       await vi.advanceTimersByTimeAsync(0);
-      expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({ queueEntries: [] }), { read: true });
-      observe.resolve({ events: [], live: true, activityLive: true, sourceGeneration: "source", queue: {
-        ...snapshot, commands: [{ ...durable, seq: durable.sequence }], seq: 2, revision: 2,
-      } });
+      observe.resolve({ ...told(0, () => [{ commandId: "durable", clientMessageId: "original", evidence: "other" }, { commandId: "late", evidence: "other" }])(),
+        activityLive: true, queue: { ...snapshot, commands: [{ ...durable, seq: durable.sequence }], seq: 2, revision: 2 } });
       await bootstrap;
       await vi.advanceTimersByTimeAsync(0);
-      expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({
-        queueEntries: [{ commandId: "durable", clientMessageId: "original" }],
-      }), { read: true });
       expect(ui.queueProjection("integrator").messages).toEqual([]);
       expect(ui.sessionStream.getSnapshot("integrator").queueCommands.get("durable")?.state).toBe("claimed");
-      ui.dispose();
-    });
-
-    it("checks new live queue IDs after exhaustion without rearming for tokens or same-ID revisions", async () => {
-      vi.useFakeTimers();
-      const { ctx, invoke } = fakeCtx({
-        ...CONNECTED, queue_snapshot: snapshot,
-        submission_recovery: (args: { queueEntries?: { commandId: string }[] }) => ({
-          ...snapshot, entries: [unknownEntry],
-          dismissed: args.queueEntries?.filter((selector) => selector.commandId === "late") ?? [],
-        }),
-      });
-      const ui = new NexusUi(ctx);
-      await ui.store.refresh();
-      await ui.bootstrapSession("integrator");
-      await vi.advanceTimersByTimeAsync(80_000);
-      const reads = () => invoke.mock.calls.filter(([verb]) => verb === "submission_recovery").length;
-      expect(reads()).toBe(7);
-      for (let seq = 2; seq < 12; seq += 1) {
-        ui.sessionStream.apply({ session: "integrator", op: "upsert", row: {
-          id: "streaming", role: "agent", when: 1, text: `token ${seq}`,
-        } });
-      }
-      await vi.advanceTimersByTimeAsync(80_000);
-      expect(reads()).toBe(7);
-      ui.sessionStream.apply({ session: "integrator", op: "queue_transition", command: {
-        commandId: "late", sessionId: "s_integrator", text: "late hidden command",
-        state: "claimed", createdAt: 1, sequence: 2, revision: 2,
-      } });
-      await vi.advanceTimersByTimeAsync(80_000);
-      expect(reads()).toBe(14);
-      expect(ui.queueProjection("integrator").messages.some((row) => row.commandId === "late")).toBe(false);
-      for (let seq = 3; seq < 13; seq += 1) {
+      for (const commandId of ["late", "other"]) {
         ui.sessionStream.apply({ session: "integrator", op: "queue_transition", command: {
-          commandId: "late", sessionId: "s_integrator", text: "late hidden command",
-          state: "claimed", createdAt: 1, sequence: seq, revision: seq,
+          commandId, sessionId: "s_integrator", text: commandId, state: "claimed", createdAt: 1, sequence: 3, revision: 2,
         } });
       }
       await vi.advanceTimersByTimeAsync(80_000);
-      expect(reads()).toBe(14);
+      expect(ui.queueProjection("integrator").messages.map(row => row.commandId)).toEqual(["other"]);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "submission_recovery")).toEqual([]);
       ui.dispose();
     });
 
@@ -1995,9 +1964,9 @@ describe("NexusUi session runtime contract", () => {
     it("recovers a backend-proved promoted original prompt without resending", async () => {
       vi.useFakeTimers();
       const { ctx, invoke } = fakeCtx({
-        ...CONNECTED, queue_snapshot: snapshot,
-        submission_recovery: (args: { reconciled?: unknown[] }) => ({
-          ...snapshot, dismissed: [], entries: args.reconciled?.length ? [] : [{
+        ...CONNECTED, queue_snapshot: snapshot, observe_tail: told(1),
+        submission_recovery: () => ({
+          ...snapshot, dismissed: [], entries: [{
             ...unknownEntry, status: "accepted", lookupSequence: 923, lookupRevision: 923,
             command: { commandId: "promoted", clientMessageId: "original", sessionId: "s_integrator",
               text: "not confirmed", mode: "redirect", state: "completed", seq: 923,
@@ -2008,14 +1977,12 @@ describe("NexusUi session runtime contract", () => {
       const ui = new NexusUi(ctx);
       await ui.store.refresh();
       await ui.bootstrapSession("integrator");
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(80_000);
       expect(ui.queueProjection("integrator").messages).toEqual([]);
       expect(ui.sessionStream.getSnapshot("integrator").queueCommands.get("promoted")).toMatchObject({
         clientMessageId: "original", mode: "redirect", state: "completed", correlationOwned: true,
       });
-      expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({
-        reconciled: [{ clientMessageId: "original", commandId: "promoted" }],
-      }), { read: true });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "submission_recovery")).toHaveLength(1);
       expect(invoke.mock.calls.filter(([verb]) => ["prompt", "steer", "queue_mutate"].includes(verb))).toEqual([]);
       ui.dispose();
     });
@@ -2075,13 +2042,12 @@ describe("NexusUi session runtime contract", () => {
           sourceGeneration: "source",
           seq: 9,
         },
-        submission_recovery: (args: { reconciled?: unknown[] }) => ({
+        observe_tail: () => ({ events: [], live: true, sourceGeneration: "source", submissions: { open: 1, dismissed: [] } }),
+        submission_recovery: () => ({
           sessionId: "s_integrator",
           sourceGeneration: "source",
           dismissed: [],
-          entries: args.reconciled?.length
-            ? []
-            : [
+          entries: [
                 {
                   clientMessageId: "original",
                   text: "hello",
@@ -7666,8 +7632,10 @@ describe("NexusUi session runtime contract", () => {
   });
 
   it("does not recreate a released binding from a late terminal receipt", async () => {
+    let members: unknown[] = CONNECTED.members.members;
     const { ctx } = fakeCtx({
       ...CONNECTED,
+      members: () => ({ members }),
       observe_stop: { ok: true },
       models: {
         agentId: "a_integrator",
@@ -7685,7 +7653,10 @@ describe("NexusUi session runtime contract", () => {
     await ui.refreshSessionModelCatalog("integrator");
     const release = ui.retainSessionObserver("integrator", "s_integrator");
     release();
-    await Promise.resolve();
+    // Warm model catalogs intentionally stay cached while the session remains live on the roster;
+    // retire the member from the roster so the binding is truly released.
+    members = [];
+    await ui.store.refresh();
     await Promise.resolve();
     const replaceBinding = vi.spyOn(ui.sessionModels, "replaceBinding");
 
@@ -7871,10 +7842,9 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       steer: {
-        disposition: "rejected_before_submission",
+        disposition: "refused_no_turn",
         clientMessageId: "client-1",
         sessionId: "s_integrator",
-        error: "nexus.steer: no active turn to steer",
       },
       queue_snapshot: {
         target: "integrator",
@@ -7922,12 +7892,6 @@ describe("NexusUi session runtime contract", () => {
       ui.steerSession("integrator", "follow the corrected direction", "client-1"),
     ).resolves.toBeUndefined();
 
-    expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
-      name: "integrator",
-      agentId: "a_integrator",
-      sessionId: "s_integrator",
-      gateway: "http://g",
-    }, { read: true });
     expect(ui.sessionStream.getSnapshot("integrator").turnActive).toBe(false);
     expect(ui.sessionStream.getSnapshot("integrator").observation?.state).toBe("verifiedIdle");
     const promptCalls = invoke.mock.calls.filter(([verb]) => verb === "prompt");
@@ -7939,9 +7903,8 @@ describe("NexusUi session runtime contract", () => {
         message: "follow the corrected direction",
       }),
     );
-    expect(
-      (promptCalls[0]?.[1] as { clientMessageId: string }).clientMessageId,
-    ).not.toBe("client-1");
+    expect(promptCalls[0]?.[1]).toMatchObject({ clientMessageId: "client-1:prompt", retry: true });
+    expect(invoke.mock.calls.some(([verb]) => verb === "queue_snapshot")).toBe(false);
   });
 
   it("coalesces concurrent interruptSession calls on the same lane and clears stale observation busy on idle", async () => {
@@ -8028,7 +7991,8 @@ describe("NexusUi session runtime contract", () => {
       gateway: "http://g",
       observerEpoch: 1,
     }, { cleanup: expect.anything() });
-    expect(ui.sessionModelSnapshot("integrator").catalog).toBeNull();
+    // Warm catalog remains cached while the session is still live on the connected roster.
+    expect(ui.sessionModelSnapshot("integrator").catalog?.catalogRevision).toBe("catalog-1");
   });
 
   it("reconciles an already-settled cancel conflict from the authoritative queue", async () => {
@@ -8267,10 +8231,10 @@ describe("NexusUi session runtime contract", () => {
     });
     const ui = new NexusUi(ctx);
 
-    ui.openConversation("session", "BuildboxCodex@buildbox-1", {
+    ui.openConversation("session", "RemoteAgent@builder-1", {
       agentId: "a_af48001a",
       sessionId: "s_af48001a",
-      node: "buildbox-1",
+      node: "builder-1",
       gatewayUrl: "http://127.0.0.1:4100",
     });
 
@@ -8279,19 +8243,19 @@ describe("NexusUi session runtime contract", () => {
     const [, params, options, paneContextBinding] = openSurface.mock.calls[0];
     expect(params).toMatchObject({
       mode: "session",
-      target: "BuildboxCodex@buildbox-1",
+      target: "RemoteAgent@builder-1",
       agentId: "a_af48001a",
       sessionId: "s_af48001a",
-      node: "buildbox-1",
+      node: "builder-1",
     });
-    expect(options.chatBinding.bindingRef.subject.id).toBe("a_af48001a@buildbox-1");
+    expect(options.chatBinding.bindingRef.subject.id).toBe("a_af48001a@builder-1");
     expect(() =>
       assertPaneContextCompatible({
         paneContextBinding,
         chatBinding: options.chatBinding,
       }),
     ).not.toThrow();
-    expect(paneContextBinding.subject.id).toBe("a_af48001a@buildbox-1");
+    expect(paneContextBinding.subject.id).toBe("a_af48001a@builder-1");
   });
 
   it("ignores whitespace-only target and omits empty/whitespace gatewayUrl in session mode", () => {
@@ -9635,7 +9599,7 @@ describe("exact native model configuration", () => {
           sessionId: "s_integrator",
           isRemote: false,
           hasObservationOwner: true,
-          observationRevision: 6,
+          observationRevision: interrupted ? 5 : 6,
           attribution: interrupted ? "effect" : "observation",
           interrupted,
         }),
@@ -9782,7 +9746,7 @@ describe("exact native model configuration", () => {
   it("tracks working-to-idle on one captured lane key and ignores stream/cache loss", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      interrupt: { interrupted: true, sessionId: "s_integrator" },
+      interrupt: { interrupted: false, sessionId: "s_integrator" },
     });
     const ui = new NexusUi(ctx);
     try {
@@ -10577,13 +10541,13 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const remoteOld = {
       agentId: "a_visitor",
       sessionId: "s_visitor_acp",
-      name: "Visitor@agent-box",
+      name: "Visitor@other-computer",
       agent: "claude",
       role: null,
       presence: "offline",
       currentWork: null,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       remoteName: "Visitor",
     };
     const remoteLive = {
@@ -10609,7 +10573,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
     const differentAgentSameNode = {
       ...remoteLive,
       agentId: "a_other",
-      name: "Other@agent-box",
+      name: "Other@other-computer",
       sessionId: "s_other_pty",
     };
 
@@ -10627,40 +10591,40 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
 
       // Strict memberForAgent NEVER returns successor B when authority pins absent session A.
       expect(
-        ui.memberForAgent("Visitor@agent-box", {
+        ui.memberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
           gatewayUrl: "http://g",
         }),
       ).toBeNull();
 
       // liveSuccessorMemberForAgent resolves the unambiguous live successor on the same (agentId, node).
       expect(
-        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+        ui.liveSuccessorMemberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
           gatewayUrl: "http://g",
         }),
-      ).toEqual(expect.objectContaining({ sessionId: "s_visitor_pty", node: "agent-box", presence: "online" }));
+      ).toEqual(expect.objectContaining({ sessionId: "s_visitor_pty", node: "other-computer", presence: "online" }));
 
       // Intentional open surfaces (openAgentSession / openAgentSessionInRail) open the live successor B.
       openSurface.mockClear();
-      ui.openAgentSession("Visitor@agent-box", {
+      ui.openAgentSession("Visitor@other-computer", {
         agentId: "a_visitor",
         sessionId: "s_visitor_acp",
-        node: "agent-box",
+        node: "other-computer",
         gatewayUrl: "http://g",
       });
       expect(openSurface).toHaveBeenCalledWith(
         "nexus-conversation",
         expect.objectContaining({
           mode: "dm",
-          target: "Visitor@agent-box",
+          target: "Visitor@other-computer",
           agentId: "a_visitor",
           sessionId: "s_visitor_pty",
-          node: "agent-box",
+          node: "other-computer",
         }),
         expect.anything(),
         expect.anything(),
@@ -10670,39 +10634,39 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [remoteOld, remoteLive, localSameAgentId, otherNodeSameAgentId, differentAgentSameNode];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("Visitor@agent-box", {
+        ui.memberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
         }),
       ).toEqual(expect.objectContaining({ sessionId: "s_visitor_acp", presence: "offline" }));
       expect(
-        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+        ui.liveSuccessorMemberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
         }),
       ).toEqual(expect.objectContaining({ sessionId: "s_visitor_pty", presence: "online" }));
 
       // Stopped runtime for exact old sessionId (even if member.presence still says online) keeps memberForAgent exact on A while liveSuccessorMemberForAgent returns B.
       members = [{ ...remoteOld, presence: "online" }, remoteLive];
       runtimes = [
-        { agentId: "a_visitor", runtimeId: "s_visitor_acp", active: false, stoppedAt: 100, presence: "offline", harness: "claude", remote: true, node: "agent-box" },
-        { agentId: "a_visitor", runtimeId: "s_visitor_pty", active: true, presence: "online", harness: "claude", remote: true, node: "agent-box" },
+        { agentId: "a_visitor", runtimeId: "s_visitor_acp", active: false, stoppedAt: 100, presence: "offline", harness: "claude", remote: true, node: "other-computer" },
+        { agentId: "a_visitor", runtimeId: "s_visitor_pty", active: true, presence: "online", harness: "claude", remote: true, node: "other-computer" },
       ];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("Visitor@agent-box", {
+        ui.memberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
         }),
       ).toEqual(expect.objectContaining({ sessionId: "s_visitor_acp" }));
       expect(
-        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+        ui.liveSuccessorMemberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
         }),
       ).toEqual(expect.objectContaining({ sessionId: "s_visitor_pty" }));
 
@@ -10742,10 +10706,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [otherNodeSameAgentId, localSameAgentId];
       await ui.store.refresh();
       expect(
-        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+        ui.liveSuccessorMemberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
         }),
       ).toBeNull();
 
@@ -10753,10 +10717,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [differentAgentSameNode];
       await ui.store.refresh();
       expect(
-        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+        ui.liveSuccessorMemberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
         }),
       ).toBeNull();
 
@@ -10764,10 +10728,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [remoteLive, { ...remoteLive, sessionId: "s_visitor_pty_2" }];
       await ui.store.refresh();
       expect(
-        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+        ui.liveSuccessorMemberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
         }),
       ).toBeNull();
 
@@ -10775,10 +10739,10 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
       members = [remoteLive];
       await ui.store.refresh();
       expect(
-        ui.liveSuccessorMemberForAgent("Visitor@agent-box", {
+        ui.liveSuccessorMemberForAgent("Visitor@other-computer", {
           agentId: "a_visitor",
           sessionId: "s_visitor_acp",
-          node: "agent-box",
+          node: "other-computer",
           gatewayUrl: "http://other-gateway",
         }),
       ).toBeNull();

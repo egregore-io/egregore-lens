@@ -97,20 +97,20 @@ describe("a reference inside an inline code span links, still code", () => {
 
   it("decisions, root paths and web addresses inside a longer code span link only their own part", async () => {
     const root = await rendered([
-      "Per `D-8 approved` run `cat /home/operator/x/plan.md | wc -l` then `curl https://example.org/api now`.",
+      "Per `D-8 approved` run `cat /home/user/x/plan.md | wc -l` then `curl https://example.org/api now`.",
     ].join("\n"));
     expect(buttonTexts(root)).toEqual(["D-8"]);
-    expect(pathLinks(root)).toEqual(["/home/operator/x/plan.md"]);
+    expect(pathLinks(root)).toEqual(["/home/user/x/plan.md"]);
     expect(webLinks(root)).toEqual(["https://example.org/api"]);
     for (const link of root.querySelectorAll("a[href], button.lens-ref-link")) expect(link.closest("code")).not.toBeNull();
     const codes = [...root.querySelectorAll("code")].map((code) => code.textContent);
-    expect(codes).toEqual(["D-8 approved", "cat /home/operator/x/plan.md | wc -l", "curl https://example.org/api now"]);
+    expect(codes).toEqual(["D-8 approved", "cat /home/user/x/plan.md | wc -l", "curl https://example.org/api now"]);
   });
 
   it("a code span that is exactly a path or a ticket is that reference's chip, not a chip in a code box (approved styles)", async () => {
-    const root = await rendered("Read `/home/operator/x/plan.md` and `T-22`.");
+    const root = await rendered("Read `/home/user/x/plan.md` and `T-22`.");
     const file = root.querySelector("a.lens-refchip--file")!;
-    expect(file.textContent).toBe("/home/operator/x/plan.md");
+    expect(file.textContent).toBe("/home/user/x/plan.md");
     expect(file.querySelector("code")).toBeNull();
     expect(file.closest("code")).toBeNull();
     const ticket = screen.getByRole("button", { name: "T-22" });
@@ -128,7 +128,7 @@ describe("a reference inside an inline code span links, still code", () => {
   });
 
   it("fenced and multi-line code blocks are not touched", async () => {
-    const root = await rendered("```\nT-242 r4 Research Scout\n/home/operator/x/plan.md\n```\n\n````md\n`T-9 inside`\n````");
+    const root = await rendered("```\nT-242 r4 Research Scout\n/home/user/x/plan.md\n```\n\n````md\n`T-9 inside`\n````");
     expect(buttonTexts(root)).toEqual([]);
     expect(root.querySelectorAll("pre a, pre button").length).toBe(0);
     expect(root.innerHTML).not.toContain("lens-ref");
@@ -186,7 +186,7 @@ describe("codeSpanReferences", () => {
   it("finds what prose finds, plus root paths and web addresses, inside one code span", () => {
     expect(parts("T-242 r4 Research Scout")).toEqual(["T-242"]);
     expect(parts("T-156 r2 Builder")).toEqual(["T-156"]);
-    expect(parts("cat /home/operator/x.md")).toEqual(["/home/operator/x.md"]);
+    expect(parts("cat /home/user/x.md")).toEqual(["/home/user/x.md"]);
     expect(parts("open https://example.org/x, then")).toEqual(["https://example.org/x"]);
     expect(parts("see ~/notes/plan.md")).toEqual(["~/notes/plan.md"]);
     expect(parts("visit lens.localhost:1463/x")).toEqual(["lens.localhost:1463/x"]);
@@ -199,9 +199,9 @@ describe("codeSpanReferences", () => {
   });
 
   it("handles balanced brackets and trailing punctuation/quotes inside inline code spans", () => {
-    expect(parts("cat /home/operator/report(1).pdf!")).toEqual(["/home/operator/report(1).pdf"]);
-    expect(parts('"/home/operator/x.md"')).toEqual(["/home/operator/x.md"]);
-    expect(parts("(/home/operator/x[1].md):")).toEqual(["/home/operator/x[1].md"]);
-    expect(parts("(/home/operator/dir(1))")).toEqual(["/home/operator/dir(1)"]);
+    expect(parts("cat /home/user/report(1).pdf!")).toEqual(["/home/user/report(1).pdf"]);
+    expect(parts('"/home/user/x.md"')).toEqual(["/home/user/x.md"]);
+    expect(parts("(/home/user/x[1].md):")).toEqual(["/home/user/x[1].md"]);
+    expect(parts("(/home/user/dir(1))")).toEqual(["/home/user/dir(1)"]);
   });
 });

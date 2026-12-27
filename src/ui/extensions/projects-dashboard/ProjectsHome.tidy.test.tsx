@@ -42,7 +42,7 @@ vi.mock("./ProjectsHomeFleet", async () => ({
 }));
 vi.mock("@/ui/extensions/host", async () => ({
   ...(await vi.importActual<typeof import("@/ui/extensions/host")>("@/ui/extensions/host")),
-  TaskDiscussionSummaries: { useProject: () => ({ threads: [] }) },
+  TaskDiscussionSummaries: Object.assign(({ children }: { children: React.ReactNode }) => children, { useProject: () => ({ threads: [] }) }),
   projectActionables: () => [],
   useActionColumnScopes: () => {},
   useActionColumnsRevision: () => 0,

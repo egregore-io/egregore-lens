@@ -1,3 +1,5 @@
+const { guardBrowserGuestDownloads } = require("./browserGuestDownloads.cjs");
+
 const BROWSER_GUEST_PARTITION = "persist:lens-browser";
 
 function isAllowedBrowserGuestUrl(value) {
@@ -43,6 +45,8 @@ function installBrowserGuestSecurity(win, electronSession, options = {}) {
     callback(false);
   });
   guestSession.setPermissionCheckHandler?.(() => false);
+  guestSession.setDevicePermissionHandler?.(() => false);
+  guardBrowserGuestDownloads(guestSession, options.downloadsFolder);
 
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     if (hardenWebviewAttach(webPreferences, params, options)) return;
@@ -58,6 +62,7 @@ function attachBrowserGuestNavigationGuards(guestContents) {
   guestContents.on("will-navigate", guardBrowserGuestNavigation);
   guestContents.on("will-frame-navigate", guardBrowserGuestNavigation);
   guestContents.on("will-redirect", guardBrowserGuestNavigation);
+  guestContents.on("will-attach-webview", (event) => event.preventDefault());
   guestContents.setWindowOpenHandler?.(() => ({ action: "deny" }));
 }
 

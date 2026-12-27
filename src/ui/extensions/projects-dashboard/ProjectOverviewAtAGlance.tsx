@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { DecoOverview } from "./DecoOverview";
+import { OverviewDial, type OverviewDialProps } from "./overview-dial/OverviewDial";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { ControlLayouts } from "./ControlLayouts";
 import type { Appearance, GlanceWidget } from "./projectAppearance";
 import { countedActionItems, knownActionItemKind, useActionColumns, type ProjectActivityEntry } from "@/ui/extensions/host";
@@ -33,7 +35,8 @@ type Props = Pick<ProjectOverviewProps,
   onStatistics?(): void;
   onOpenReport?(slug: string): void;
   onOpenTicket(id: string): void;
-};
+  threads?: OverviewDialProps["threads"];
+} & Pick<OverviewDialProps, "onThread" | "onSection" | "onPage">;
 
 const NO_TRACK_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -95,6 +98,20 @@ export function ProjectOverviewAtAGlance(props: Props) {
   };
   const activity = <RecentActivity projectId={projectId} actions={projectActions} open={openActivity} />;
   const deco = useThemeScopeProps()["data-pc-design"] === "deco";
+  const phone = usePhoneLayout();
+  const tracks = <OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
+    integrations={props.integrations} />;
+  if (deco && !phone && props.layout === "horizon" && !props.widgets) {
+    return <div className="lens-glance pc-workspace">
+      <OverviewDial projectId={projectId} tickets={tickets} current={current} closed={closed}
+        total={partial || actionsUnavailable ? null : included.length} unavailable={actionsUnavailable}
+        fleet={fleet} needs={needs} threads={props.threads ?? null} tracks={tracks} folders={content.folders}
+        onOpen={props.onOpenTicket} onActivity={openActivity} onQueue={queue} onStatistics={props.onStatistics} onTeam={props.showAgents}
+        onJobs={props.navigate && (() => props.navigate?.("jobs"))} onThreads={props.navigate && (() => props.navigate?.("threads"))}
+        onThread={props.onThread} onSection={props.onSection} onPage={props.onPage} />
+      {header}
+    </div>;
+  }
   if (deco && props.layout === "horizon" && !props.widgets) {
     return <div className="lens-glance pc-workspace">
       <DecoOverview projectId={projectId} name={detail?.project.name ?? "Project"}
@@ -104,8 +121,7 @@ export function ProjectOverviewAtAGlance(props: Props) {
         onStatistics={props.onStatistics} now={needs.now}
         needs={(needs.count > 0 || needs.receipts.length > 0) && content.needs}
         folders={content.folders}
-        tracks={<OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
-          integrations={props.integrations} />} />
+        tracks={tracks} />
       {header}
     </div>;
   }

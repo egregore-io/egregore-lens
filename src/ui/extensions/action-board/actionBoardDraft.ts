@@ -286,6 +286,28 @@ export function takeOtherDraftValue(editor: DraftEditor, field: DraftField): Dra
   };
 }
 
+/**
+ * Every field edited by the user that has not yet been committed by an accepted
+ * save: current edits plus edits carried by any unaccepted save newer than the
+ * latest accepted save. Keeps sparse saves from dropping fields that an earlier
+ * in-flight save has not landed yet, while never re-sending untouched fields.
+ */
+export function unacceptedEditedFields(editor: DraftEditor): Set<DraftField> {
+  const latestAcceptedRevision = editor.saves.reduce(
+    (max, save) => (save.state === "accepted" && save.revision > max ? save.revision : max),
+    0,
+  );
+  const fields = new Set<DraftField>(editor.edited);
+  for (const save of editor.saves) {
+    if (save.revision > latestAcceptedRevision) {
+      for (const field of save.edited) {
+        fields.add(field);
+      }
+    }
+  }
+  return fields;
+}
+
 /** "Unsaved": a field the user owns holds something other than its base. */
 export function isDraftDirty(editor: DraftEditor): boolean {
   return [...editor.edited].some((field) => !sameValue(editor.draft[field], editor.base[field]));

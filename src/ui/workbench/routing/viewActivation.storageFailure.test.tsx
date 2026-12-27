@@ -157,4 +157,21 @@ describe("takeover restore when storage fails", () => {
     deactivate();
     expect(mainTitle()).toBe(WORKSPACE_TITLE);
   });
+
+  it("switching directly from Coding Mode to Settings keeps the original workspace snapshot and updates viewId", () => {
+    mount();
+    setMainTitle(WORKSPACE_TITLE);
+    activate("coding");
+    expect(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
+
+    activate("settings");
+    expect(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
+    const stored = JSON.parse(localStorage.getItem(RESTORE_KEY) ?? "null") as { viewId?: string; layout?: string } | null;
+    expect(stored?.viewId).toBe("settings");
+    expect(stored?.layout).toContain(WORKSPACE_TITLE);
+
+    deactivate("settings");
+    expect(mainTitle()).toBe(WORKSPACE_TITLE);
+    expect(activeWorkbenchViewIdFromSnapshot()).toBeNull();
+  });
 });

@@ -108,7 +108,7 @@ describe("a click on a row", () => {
   it("routes owner clicks through the project's person peek without opening the ticket", () => {
     render(<Tab items={[ticket("todo", { assignee: { type: "profile", id: "navigator" } })]} />);
     fireEvent.click(screen.getByTitle("Owner: navigator"));
-    expect(openedPerson).toHaveBeenCalledWith({ name: "navigator", role: "Owner of this task", projectId: "p1" });
+    expect(openedPerson).toHaveBeenCalledWith({ name: "navigator", role: "Owner of this ticket", projectId: "p1" });
     expect(openInRail).not.toHaveBeenCalled();
   });
 

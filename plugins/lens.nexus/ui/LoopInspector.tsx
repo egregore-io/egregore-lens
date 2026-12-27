@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { AlarmClock, Bell, Check, CircleCheck, CodeXml, Hash, Inbox, Pause, Pencil, Play, Radio, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
-import { Button } from "@/ui/design/primitives/controls";
+import { Button } from "@lens/plugin";
 import { DetailPage, KeyValueRow, ListRow, PageHeader, Panel, StatePanel, StatusPill } from "./components/kit";
 import { Identicon, identiconMark } from "./identicon";
 import { BackLink, JobPill, RelatedLinks, dayStamp, machineTimeZone, scheduleParts } from "./JobParts";

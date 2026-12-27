@@ -605,6 +605,52 @@ def _read_plan_open_comment_count_fast(comments_dir: Path, slug: str) -> tuple[i
     return open_count, int(st.st_mtime_ns), int(st.st_size)
 
 
+_BOTTOM_LINE_RE = re.compile(r"<BottomLine\b[^>]*>([\s\S]*?)</BottomLine>", re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"```[\s\S]*?```", re.MULTILINE)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _plain_snippet(text: str, limit: int = 240) -> str | None:
+    cleaned = _MD_LINK_RE.sub(r"\1", text)
+    cleaned = _TAG_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"[`*_~]+", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return None
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(" ,;:")
+    return (cut or cleaned[:limit]) + "…"
+
+
+def _doc_lead(body: str) -> str | None:
+    match = _BOTTOM_LINE_RE.search(body)
+    if match:
+        snippet = _plain_snippet(match.group(1))
+        if snippet:
+            return snippet
+    stripped = _CODE_FENCE_RE.sub("", body)
+    paragraph: list[str] = []
+    for raw_line in stripped.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if paragraph:
+                break
+            continue
+        if line.startswith(("#", "---", "```", "|", ">", "-", "*", "<")) and not paragraph:
+            continue
+        if re.match(r"^\d+\.\s", line) and not paragraph:
+            continue
+        paragraph.append(line)
+    return _plain_snippet(" ".join(paragraph)) if paragraph else None
+
+
+def _doc_word_count(body: str) -> int:
+    cleaned = _TAG_RE.sub(" ", _MD_LINK_RE.sub(r"\1", body))
+    return len(re.findall(r"\S+", cleaned))
+
+
 def _project_doc_summary(
     project_id: str,
     kind: str,
@@ -688,6 +734,8 @@ def _project_doc_summary(
         contributors=page_authors(header, body),
         checklist_done=done,
         checklist_total=total,
+        lead=_doc_lead(body),
+        word_count=_doc_word_count(body),
         section=_page_section(kind, header, slug),
         sha256=_sha256_bytes(raw),
         decision_refs=_decision_refs(body),
@@ -1359,7 +1407,7 @@ async def _notify_agent_auto_rename(
             idempotency_key=key,
         )
     except Exception as exc:  # noqa: BLE001 - best-effort notice, never fails the saved page
-        logger.debug("T-1419 auto-rename Nexus notice skipped for %s: %s", recipient, exc)
+        logger.debug("auto-rename Nexus notice skipped for %s: %s", recipient, exc)
 
 
 async def _resolve_doc_author(
@@ -1576,6 +1624,7 @@ def _project_doc_write_locked(
                 temporary.unlink(missing_ok=True)
     if auto_rename_from is not None:
         _record_project_doc_redirect(project_id, kind, auto_rename_from, kind, target_slug)
+        _move_project_plan_comments_file(project_id, kind, auto_rename_from, target_slug)
     if kind in _PROJECT_COMMENT_KINDS:
         # Quote comments exist only on plans; for any other kind the comment
         # store refuses the kind, which used to fail a write already on disk.
@@ -1617,7 +1666,36 @@ def _project_doc_write_locked(
         "page_saved": True,
         **({"author": body.author} if body.author else {}),
     })
-    return saved.model_copy(update={"redirected_from": auto_rename_from}) if auto_rename_from is not None else saved
+    return (
+        saved.model_copy(
+            update={
+                "redirected_from": auto_rename_from,
+                "renamed_from_path": str(path),
+            }
+        )
+        if auto_rename_from is not None
+        else saved
+    )
+
+
+def _move_project_plan_comments_file(
+    project_id: str,
+    kind: str,
+    old_slug: str,
+    new_slug: str,
+) -> None:
+    """Move legacy plan comments JSON alongside a renamed plan file."""
+    if kind != "plans" or not old_slug or not new_slug or old_slug == new_slug:
+        return
+    from lens.domains.projects.plan_comments import _project_plan_comments_path
+
+    old_comments = _project_plan_comments_path(project_id, kind, old_slug)
+    if not old_comments.exists():
+        return
+    new_comments = _project_plan_comments_path(project_id, kind, new_slug)
+    if new_comments.exists():
+        return
+    os.replace(old_comments, new_comments)
 
 
 async def project_doc_rename_impl(
@@ -1702,6 +1780,7 @@ def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> Pro
                     temporary.unlink(missing_ok=True)
         if new_slug != old_slug:
             _record_project_doc_redirect(project_id, kind, old_slug, kind, new_slug)
+            _move_project_plan_comments_file(project_id, kind, old_slug, new_slug)
         if kind in _PROJECT_DOC_INDEX_KINDS:
             _write_project_doc_indexes(project_id)
         saved = _project_doc_from_path(project_id, kind, new_path)
@@ -1724,7 +1803,16 @@ def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> Pro
             "page_saved": True,
             **({"author": body.author} if body.author else {}),
         })
-        return saved.model_copy(update={"redirected_from": old_slug if new_slug != old_slug else None})
+        return (
+            saved.model_copy(
+                update={
+                    "redirected_from": old_slug,
+                    "renamed_from_path": str(old_path),
+                }
+            )
+            if new_slug != old_slug
+            else saved
+        )
 
 
 def search_project_docs(

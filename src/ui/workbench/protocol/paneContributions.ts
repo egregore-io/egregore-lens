@@ -81,6 +81,8 @@ export interface PaneContribution {
   instanceState?: SurfaceInstanceStateDefinition;
   // Center title-area override in the app header.
   HeaderControls?: ComponentType<PaneContributionHeaderProps>;
+  /** Those controls say nothing that the page does not say itself: the mark, the name. */
+  headerOnlyNames?: boolean;
   // Right-zone items in the app header. THE header contract: the header
   // renders only what the active main surface's contribution declares —
   // nothing is hard-coded per feature in AppHeader (`active` is false while

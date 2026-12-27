@@ -137,12 +137,12 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
     start = int(subject["startLine"])
     end = int(subject["endLine"])
     state = "placed"
-    baseline = conn.execute(
+    baseline = None if isinstance(subject.get("revision"), dict) else conn.execute(
         "SELECT content_hash, content FROM file_comment_baselines WHERE path = ?",
         (subject["path"],),
     ).fetchone()
     disk_snapshot: tuple[str, str] | None = None
-    if baseline is None:
+    if baseline is None and not isinstance(subject.get("revision"), dict):
         # Seed the bounded last-seen snapshot immediately on first thread
         # creation so an edit made while Lens is closed or before file_observe
         # runs still diffs by position instead of falling back to text matching.
@@ -302,6 +302,8 @@ def _relocate_all(
             continue
         if not isinstance(subject, dict) or not isinstance(subject.get("anchor"), str):
             continue
+        if isinstance(subject.get("revision"), dict):
+            continue
         start = int(start if start is not None else subject["startLine"])
         end = int(end if end is not None else subject["endLine"])
         state = str(state or "placed")
@@ -402,7 +404,7 @@ def _comment_file_observe_sync(path: str) -> tuple[CommentFileObserveResult, boo
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     now = time.time()
     change: CommentFileChange | None = None
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         db_key = _db_key(conn)
         # A replaced or rewritten file must not let a slow observation commit
         # stale bytes after another observation. The next poll reads it again.

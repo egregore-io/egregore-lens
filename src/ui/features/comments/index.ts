@@ -1,13 +1,18 @@
 export { TaskDiscussionMark, TaskDiscussionSummaries, useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "./TaskDiscussionMark";
 export { CommentThreads, type CommentThreadsProps } from "./CommentThreads";
+// The one discussion: what was said, and the box to write in.
+export { DiscussionBox, DiscussionEntries, saveComment, useDiscussionDraft, type DiscussionDraft, type DiscussionFeature } from "./Discussion";
+export { SubjectThread } from "./SubjectThread";
 export { DecisionDiscussion, type DecisionDiscussionProps } from "./DecisionDiscussion";
 export {
   useDecisionNoteSender,
+  useSubjectNoteSender,
   type DecisionNoteSender,
   type DecisionNoteSenderInput,
   type DecisionNoteSendResult,
 } from "./useDecisionNoteSender";
 export { ReadOnlyCommentThreads, type ReadOnlyCommentThread } from "./ReadOnlyCommentThreads";
+export { CommentPanelStateProvider } from "./commentPanelState";
 export { NOT_SENT_MARKER } from "./commentFormat";
 export { useDecisionOutcomeSender } from "./useDecisionOutcomeSender";
 // The public subject type, so hosts can name what they pass without
@@ -42,7 +47,9 @@ export { sendComment, resolveCommentRecipients, allTargetsOf } from "./sendComme
 export { blockForLine, blockPlacement, selectionPlacement, sourceLines, threadInBlock } from "./fileComments";
 export { documentNoteMentionsFor } from "./DocumentNote";
 export { useCommentVoice } from "./commentVoice";
+export { CommentMic } from "./CommentMic";
 export { CommentRecipientPicker, type CommentRecipientPickerProps } from "./CommentRecipientPicker";
 export { useCommentMentions, type CommentMentionControl } from "./CommentMentions";
 export { mentionTargetsOf } from "./recipientDecision";
 export { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+export { WaitingDiscussions } from "./WaitingDiscussions";

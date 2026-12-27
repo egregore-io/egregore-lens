@@ -54,6 +54,9 @@ def test_workspace_commands_registered():
         "workspace.read_workspace_tree",
         "workspace.open_external_editor",
         "workspace.begin_file_edit",
+        "workspace.create_workspace_file",
+        "workspace.rename_workspace_file",
+        "workspace.read_file_records",
         "workspace.save_file_edit",
         "workspace.begin_binary_file_edit",
         "workspace.read_binary_file_chunk",
@@ -172,6 +175,43 @@ def test_read_preview_stamp_tracks_same_size_atomic_replacement(tmp_path, monkey
     assert refreshed.contents == "new"
     assert refreshed.file_stamp == read_workspace_file(str(target), max_bytes=0).file_stamp
     assert refreshed.content_hash and refreshed.content_hash != before.content_hash
+
+
+def _open_files_report_another_ctime(monkeypatch, *, changes=False):
+    """As on Windows, where a path and its open file do not give the same last field."""
+    from types import SimpleNamespace
+
+    from lens.domains.workspace import files
+
+    real, asked = files.os.fstat, []
+
+    def fstat(fd):
+        asked.append(fd)
+        found = real(fd)
+        fields = {name: getattr(found, name) for name in ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns")}
+        return SimpleNamespace(**fields, st_ctime_ns=len(asked) if changes else 7)
+
+    monkeypatch.setattr(files.os, "fstat", fstat)
+
+
+def test_a_read_keeps_its_stamp_where_path_and_open_file_report_different_fields(tmp_path, monkeypatch):
+    target = tmp_path / "garden.txt"
+    target.write_text("old", encoding="utf-8")
+    _open_files_report_another_ctime(monkeypatch)
+    before = read_workspace_file(str(target))
+    assert before.file_stamp and before.content_hash
+    assert read_workspace_file(str(target), max_bytes=0).file_stamp == before.file_stamp
+    target.write_text("newer", encoding="utf-8")
+    after = read_workspace_file(str(target))
+    assert after.contents == "newer" and after.file_stamp and after.file_stamp != before.file_stamp
+
+
+def test_a_file_that_changes_while_it_is_read_has_no_stamp(tmp_path, monkeypatch):
+    target = tmp_path / "garden.txt"
+    target.write_text("old", encoding="utf-8")
+    _open_files_report_another_ctime(monkeypatch, changes=True)
+    read = read_workspace_file(str(target))
+    assert read.contents == "old" and read.file_stamp is None and read.content_hash is None
 
 
 @pytest.mark.parametrize("limit", [0, 8192])

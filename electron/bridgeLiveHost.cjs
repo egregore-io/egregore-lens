@@ -1,0 +1,660 @@
+"use strict";
+
+// Electron main-process bridge live stream host.
+// Lazily connects to `lens-bridge.sock` via `createBridgeLiveClient`, tracks
+// live capability status, and fans out live events to subscribed renderer windows.
+const STATUS_CHANNEL = "lens:bridge-live-status";
+const SUBSCRIBE_CHANNEL = "lens:bridge-live-subscribe";
+const UNSUBSCRIBE_CHANNEL = "lens:bridge-live-unsubscribe";
+const EVENT_CHANNEL = "lens:bridge-live-event";
+const REQUEST_CHANNEL = "lens:bridge-live-request";
+const RESET_OFFSETS_CHANNEL = "lens:bridge-live-reset-offsets";
+
+const ALLOWED_REQUEST_METHODS = new Set([
+  "ping",
+  "core.query",
+  "session.facts",
+  "live.wal.read",
+  "live.command",
+  "live.command.status",
+  "session.compact",
+  "terminal.attach",
+  "terminal.start",
+  "terminal.input",
+  "terminal.resize",
+  "terminal.detach",
+]);
+
+const ALLOWED_CORE_QUERIES = new Set([
+  "whoami",
+  "agents.roster",
+  "session.history",
+  "session.history.block",
+  "local.sessionQueue.read",
+  "questions.pending",
+  "harness.availability",
+  "harness.models",
+  "agent.acp.state",
+  "agent.doctor",
+  "agent.runtime.list",
+  "local.runtime.subagentsRecent",
+  "channels.list",
+  "thread.history",
+  "dm.history",
+  "dm.recency",
+  "messages.read",
+  "messages.search",
+  "thread.metadata.get",
+  "session.commands",
+  "session.skills",
+  "agent.access",
+  "agent.activity",
+  "mcp_hub.list",
+  "mcp_hub.effective",
+  "mcp_hub.audit",
+  "mcp_hub.global",
+  "accounts.list",
+  "accounts.get",
+  "accounts.removal",
+  "accounts.login.harnesses",
+  "accounts.login.status",
+  "accounts.proxy.get",
+]);
+
+const ALLOWED_LIVE_COMMANDS = new Set([
+  "chat.prompt",
+  "chat.send",
+  "chat.stop",
+  "chat.steer",
+  "chat.compact",
+  "question.answer",
+  "agent.model",
+  "agent.effort",
+  "agent.spawn",
+  "agent.stop",
+  "agent.evict",
+  "agent.delete",
+  "agent.resume",
+  "agent.restart",
+  "agent.rename",
+  "agent.kill",
+  "agent.switch_mode",
+  "agent.avatar.set",
+  "agent.job_role.set",
+  "session.fork",
+  "session.rewind",
+  "session.command",
+  "message.post",
+  "message.dm",
+  "thread.new",
+  "thread.rename",
+  "thread.delete",
+  "thread.archive",
+  "thread.addMember",
+  "thread.removeMember",
+  "thread.metadata.set",
+  "topic.subscribe",
+  "topic.unsubscribe",
+  "unread.seen",
+  "mcp_hub.grant",
+  "mcp_hub.revoke",
+  "mcp_hub.reset",
+  "mcp_hub.set_global",
+  "accounts.rename",
+  "accounts.pause",
+  "accounts.resume",
+  "accounts.usage.refresh",
+  "accounts.refreshUsage",
+  "accounts.remove",
+  "accounts.proxy.set",
+  "accounts.setProxy",
+  "accounts.attach",
+  "accounts.detach",
+  "accounts.login.start",
+  "accounts.login.cancel",
+]);
+
+const LONG_LIFECYCLE_COMMANDS = new Set([
+  "agent.spawn",
+  "agent.resume",
+  "agent.restart",
+  "agent.switch_mode",
+  "session.fork",
+  "session.rewind",
+]);
+const LONG_LIFECYCLE_TIMEOUT_MS = 90_000;
+
+const EXTENDED_TIMEOUT_LIVE_COMMANDS = new Set([
+  "accounts.remove",
+  "accounts.usage.refresh",
+  "accounts.refreshUsage",
+  "accounts.login.start",
+]);
+const EXTENDED_ACCOUNT_COMMAND_TIMEOUT_MS = 35_000;
+
+const MAX_CACHED_OPEN_TURNS = 256;
+const MAX_CACHED_FRAMES = 20_000;
+const MAX_COMPLETED_TURN_IDS = 512;
+const MAX_RECORDED_TURNS = 256;
+const MAX_STATE_EVENTS = 512;
+
+const COALESCED_STATE_EVENTS = new Set([
+  "live.agent_status",
+  "live.agent_health",
+  "live.queue",
+  "live.unread",
+  "live.accounts",
+  "live.plugins",
+  "live.approval_rules",
+  "live.question",
+  "live.settled",
+  "live.thread",
+]);
+
+function asStr(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function asObj(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
+function isCompleteTurnReceipt(frame) {
+  const outer = asObj(frame);
+  if (!outer) return false;
+  const inner = asObj(outer.data) || outer;
+  const payload = asObj(inner.payload) || inner;
+  if (outer.dropped === true || inner.dropped === true || payload.dropped === true) return false;
+  const complete =
+    typeof outer.complete === "boolean"
+      ? outer.complete
+      : typeof inner.complete === "boolean"
+        ? inner.complete
+        : typeof payload.complete === "boolean"
+          ? payload.complete
+          : null;
+  if (complete !== true) return false;
+  for (const candidate of [outer.missingPieces, inner.missingPieces, payload.missingPieces]) {
+    if (candidate === undefined || candidate === null) continue;
+    if (!Array.isArray(candidate) || candidate.length > 0) return false;
+  }
+  const expected =
+    outer.expectedPieces ?? inner.expectedPieces ?? payload.expectedPieces ?? null;
+  if (expected !== null && (typeof expected !== "number" || !Number.isFinite(expected) || expected < 1)) {
+    return false;
+  }
+  const recorded =
+    outer.recordedPieces ?? inner.recordedPieces ?? payload.recordedPieces ?? null;
+  if (recorded !== null) {
+    if (typeof recorded !== "number" || !Number.isFinite(recorded) || recorded < 1) return false;
+    if (typeof expected === "number" && recorded !== expected) return false;
+  }
+  return true;
+}
+
+function extractTurnMeta(frame, fallbackWalKey) {
+  const outer = asObj(frame);
+  if (!outer) return null;
+  const inner = asObj(outer.data) || outer;
+  const payload = asObj(inner.payload) || inner;
+  const sessionId = asStr(outer.sessionId) || asStr(inner.sessionId) || asStr(payload.sessionId);
+  const helperId = asStr(outer.helperId) || asStr(inner.helperId) || asStr(payload.helperId);
+  const turnId = asStr(inner.turnId) || asStr(payload.turnId) || asStr(outer.turnId);
+  const pieceKind = asStr(inner.pieceKind) || asStr(inner.kind) || asStr(outer.event);
+  const rawSeq = inner.pieceSeq ?? payload.pieceSeq ?? null;
+  const pieceSeq = typeof rawSeq === "number" && Number.isFinite(rawSeq) ? Math.floor(rawSeq) : null;
+  const liveSeq = typeof outer.liveSeq === "number" && Number.isFinite(outer.liveSeq) ? outer.liveSeq : 0;
+  const bridgeSeq = typeof outer.bridgeSeq === "number" && Number.isFinite(outer.bridgeSeq) ? outer.bridgeSeq : 0;
+  const walKey = turnId
+    ? `live:${sessionId}:${helperId}:${turnId}`
+    : fallbackWalKey
+      ? String(fallbackWalKey)
+      : sessionId
+        ? `live:${sessionId}:${helperId}`
+        : "";
+  if (!walKey) return null;
+  const dedupKey =
+    pieceSeq !== null
+      ? `seq:${pieceSeq}:${pieceKind}`
+      : `raw:${pieceKind}:${liveSeq}:${bridgeSeq}`;
+  return { sessionId, helperId, turnId, pieceKind, pieceSeq, liveSeq, bridgeSeq, walKey, dedupKey };
+}
+
+function computeStateEventKey(eventName, data) {
+  const outer = asObj(data) || {};
+  const inner = asObj(outer.data) || outer;
+  const payload = asObj(inner.payload) || inner;
+  if (eventName === "live.accounts" || eventName === "live.plugins" || eventName === "live.approval_rules") {
+    return eventName;
+  }
+  if (eventName === "live.agent_status" || eventName === "live.agent_health" || eventName === "live.queue") {
+    const agentId = asStr(outer.agentId) || asStr(inner.agentId);
+    const sessionId = asStr(outer.sessionId) || asStr(inner.sessionId);
+    return `${eventName}:${agentId}:${sessionId}`;
+  }
+  if (eventName === "live.unread") {
+    const key =
+      asStr(outer.threadId) ||
+      asStr(inner.threadId) ||
+      asStr(outer.sessionId) ||
+      asStr(inner.sessionId) ||
+      asStr(outer.agentId) ||
+      asStr(inner.agentId);
+    return `${eventName}:${key}`;
+  }
+  if (eventName === "live.question") {
+    const qid = asStr(inner.questionId) || asStr(inner.requestId) || asStr(payload.requestId) || asStr(outer.sessionId);
+    return `live.question:${qid}`;
+  }
+  if (eventName === "live.settled") {
+    const qid = asStr(inner.questionId) || asStr(payload.requestId) || asStr(outer.sessionId);
+    return `live.settled:${qid}`;
+  }
+  if (eventName === "live.thread") {
+    const tid = asStr(inner.threadId) || asStr(inner.name) || asStr(outer.threadId);
+    return `live.thread:${tid}`;
+  }
+  return null;
+}
+
+function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
+  let client = null;
+  let lastStatus = { available: false, reason: "not_started" };
+  let baseSubscribed = null;
+  let latestCutoffSeq = 0;
+  let totalCachedFrames = 0;
+  const openTurnFrames = new Map();
+  const completedTurnIds = new Set();
+  const recentRecordedTurns = [];
+  const latestStateEvents = new Map();
+  const subscribers = new Set();
+
+  function resetCatchupState() {
+    baseSubscribed = null;
+    latestCutoffSeq = 0;
+    totalCachedFrames = 0;
+    openTurnFrames.clear();
+    completedTurnIds.clear();
+    recentRecordedTurns.length = 0;
+    latestStateEvents.clear();
+  }
+
+  function rememberCompletedTurnId(turnId) {
+    if (!turnId) return;
+    if (completedTurnIds.has(turnId)) return;
+    completedTurnIds.add(turnId);
+    if (completedTurnIds.size > MAX_COMPLETED_TURN_IDS) {
+      const oldest = completedTurnIds.values().next().value;
+      if (oldest !== undefined) completedTurnIds.delete(oldest);
+    }
+  }
+
+  function evictTurnByTurnId(turnId) {
+    if (!turnId) return;
+    for (const [key, entry] of openTurnFrames.entries()) {
+      if (entry.turnId === turnId) {
+        totalCachedFrames = Math.max(0, totalCachedFrames - entry.frames.length);
+        openTurnFrames.delete(key);
+      }
+    }
+  }
+
+  function enforceOpenTurnBounds() {
+    while (openTurnFrames.size > MAX_CACHED_OPEN_TURNS || totalCachedFrames > MAX_CACHED_FRAMES) {
+      let victimKey = null;
+      for (const [key, entry] of openTurnFrames.entries()) {
+        if (entry.ended) {
+          victimKey = key;
+          break;
+        }
+      }
+      if (victimKey === null) {
+        victimKey = openTurnFrames.keys().next().value ?? null;
+      }
+      if (victimKey === null) break;
+      const victim = openTurnFrames.get(victimKey);
+      if (victim) {
+        totalCachedFrames = Math.max(0, totalCachedFrames - victim.frames.length);
+      }
+      openTurnFrames.delete(victimKey);
+    }
+  }
+
+  function ingestOpenTurnFrame(frame, fallbackWalKey) {
+    const meta = extractTurnMeta(frame, fallbackWalKey);
+    if (!meta) return;
+    if (meta.bridgeSeq > latestCutoffSeq) latestCutoffSeq = meta.bridgeSeq;
+    else if (meta.liveSeq > latestCutoffSeq) latestCutoffSeq = meta.liveSeq;
+    if (meta.turnId && completedTurnIds.has(meta.turnId)) return;
+
+    let entry = openTurnFrames.get(meta.walKey);
+    if (!entry) {
+      entry = {
+        walKey: meta.walKey,
+        turnId: meta.turnId || null,
+        ended: false,
+        frames: [],
+        frameKeys: new Set(),
+      };
+      openTurnFrames.set(meta.walKey, entry);
+    }
+    if (meta.pieceKind === "turn_end") {
+      entry.ended = true;
+    }
+    if (entry.frameKeys.has(meta.dedupKey)) return;
+    entry.frameKeys.add(meta.dedupKey);
+    entry.frames.push(frame);
+    totalCachedFrames += 1;
+    enforceOpenTurnBounds();
+  }
+
+  function seedFromSubscribed(event) {
+    resetCatchupState();
+    const rawSnapshot = asObj(event.snapshot);
+    baseSubscribed = {
+      daemonBootId: typeof event.daemonBootId === "string" ? event.daemonBootId : "",
+      cutoffSeq: typeof event.cutoffSeq === "number" && Number.isFinite(event.cutoffSeq) ? event.cutoffSeq : 0,
+      snapshot: rawSnapshot ? { ...rawSnapshot } : null,
+      walErrors: Array.isArray(event.walErrors) ? [...event.walErrors] : undefined,
+    };
+    latestCutoffSeq = baseSubscribed.cutoffSeq;
+
+    if (rawSnapshot && Array.isArray(rawSnapshot.recordedTurns)) {
+      for (const rec of rawSnapshot.recordedTurns) {
+        recentRecordedTurns.push(rec);
+        const recObj = asObj(rec);
+        const tid = recObj ? asStr(recObj.turnId) : "";
+        if (tid && isCompleteTurnReceipt(recObj)) {
+          rememberCompletedTurnId(tid);
+        }
+      }
+      if (recentRecordedTurns.length > MAX_RECORDED_TURNS) {
+        recentRecordedTurns.splice(0, recentRecordedTurns.length - MAX_RECORDED_TURNS);
+      }
+    }
+
+    if (rawSnapshot && Array.isArray(rawSnapshot.openTurns)) {
+      for (const openTurn of rawSnapshot.openTurns) {
+        const turnObj = asObj(openTurn);
+        if (!turnObj || !Array.isArray(turnObj.frames)) continue;
+        const tid = asStr(turnObj.turnId);
+        const sid = asStr(turnObj.sessionId);
+        const hid = asStr(turnObj.helperId);
+        const fallbackKey = tid ? `live:${sid}:${hid}:${tid}` : undefined;
+        for (const frame of turnObj.frames) {
+          ingestOpenTurnFrame(frame, fallbackKey);
+        }
+      }
+    }
+
+    if (Array.isArray(event.replay)) {
+      for (const item of event.replay) {
+        const entryObj = asObj(item);
+        if (!entryObj || !Array.isArray(entryObj.frames)) continue;
+        const walKey = asStr(entryObj.walKey) || undefined;
+        for (const frame of entryObj.frames) {
+          ingestOpenTurnFrame(frame, walKey);
+        }
+      }
+    }
+  }
+
+  function recordLiveEvent(event) {
+    if (!baseSubscribed) return;
+    const eventName = typeof event.event === "string" ? event.event : "";
+    const data = asObj(event.data);
+    if (!eventName || !data) return;
+
+    const seq =
+      typeof data.bridgeSeq === "number" && Number.isFinite(data.bridgeSeq)
+        ? data.bridgeSeq
+        : typeof data.liveSeq === "number" && Number.isFinite(data.liveSeq)
+          ? data.liveSeq
+          : 0;
+    if (seq > latestCutoffSeq) latestCutoffSeq = seq;
+
+    if (eventName === "live.piece") {
+      ingestOpenTurnFrame(data, undefined);
+      return;
+    }
+
+    if (eventName === "live.turn_recorded") {
+      const inner = asObj(data.data) || data;
+      const turnId = asStr(inner.turnId) || asStr(data.turnId);
+      recentRecordedTurns.push(inner);
+      if (recentRecordedTurns.length > MAX_RECORDED_TURNS) {
+        recentRecordedTurns.shift();
+      }
+      if (turnId && isCompleteTurnReceipt(data)) {
+        rememberCompletedTurnId(turnId);
+        evictTurnByTurnId(turnId);
+      }
+      return;
+    }
+
+    if (COALESCED_STATE_EVENTS.has(eventName)) {
+      const key = computeStateEventKey(eventName, data);
+      if (!key) return;
+      if (eventName === "live.settled") {
+        const qid = key.slice("live.settled:".length);
+        if (qid) latestStateEvents.delete(`live.question:${qid}`);
+      }
+      latestStateEvents.delete(key);
+      latestStateEvents.set(key, event);
+      while (latestStateEvents.size > MAX_STATE_EVENTS) {
+        const oldest = latestStateEvents.keys().next().value;
+        if (oldest === undefined) break;
+        latestStateEvents.delete(oldest);
+      }
+    }
+  }
+
+  function buildSubscriberCatchup() {
+    if (!baseSubscribed) return null;
+    const replay = [];
+    for (const entry of openTurnFrames.values()) {
+      if (entry.frames.length === 0) continue;
+      replay.push({
+        walKey: entry.walKey,
+        frames: [...entry.frames],
+        nextOffset: entry.frames.length,
+      });
+    }
+    const snapshot = baseSubscribed.snapshot
+      ? {
+          ...baseSubscribed.snapshot,
+          openTurns: [],
+          recordedTurns: [...recentRecordedTurns],
+        }
+      : null;
+    return {
+      subscribed: {
+        type: "subscribed",
+        daemonBootId: baseSubscribed.daemonBootId,
+        cutoffSeq: latestCutoffSeq,
+        snapshot,
+        replay,
+        ...(baseSubscribed.walErrors && baseSubscribed.walErrors.length > 0
+          ? { walErrors: [...baseSubscribed.walErrors] }
+          : {}),
+      },
+      stateEvents: [...latestStateEvents.values()],
+    };
+  }
+
+  function broadcast(payload) {
+    for (const wc of [...subscribers]) {
+      if (wc.isDestroyed()) {
+        subscribers.delete(wc);
+        continue;
+      }
+      try {
+        wc.send(EVENT_CHANNEL, payload);
+      } catch {
+        subscribers.delete(wc);
+      }
+    }
+  }
+
+  function ensureStarted() {
+    if (client) return;
+    const home = typeof nexusHome === "function" ? nexusHome() : nexusHome;
+    if (!home) return;
+    try {
+      const bundle = load();
+      if (typeof bundle?.createBridgeLiveClient !== "function") {
+        lastStatus = { available: false, reason: "bundle_missing_bridge_live" };
+        return;
+      }
+      client = bundle.createBridgeLiveClient({
+        nexusHome: home,
+        onEvent(event) {
+          if (event.type === "status") {
+            lastStatus = event.status;
+            if (!event.status.available) resetCatchupState();
+          } else if (event.type === "subscribed") {
+            seedFromSubscribed(event);
+          } else if (event.type === "event") {
+            recordLiveEvent(event);
+          }
+          broadcast(event);
+        },
+      });
+      client.start();
+    } catch {
+      warn("bridge.live.start_failed");
+    }
+  }
+
+  function connect(ipcMain, assertMainFrame) {
+    ipcMain.handle(STATUS_CHANNEL, (event) => {
+      if (assertMainFrame) assertMainFrame(event, "read bridge live status");
+      ensureStarted();
+      return lastStatus;
+    });
+    ipcMain.on(SUBSCRIBE_CHANNEL, (event) => {
+      if (assertMainFrame) assertMainFrame(event, "subscribe bridge live");
+      const wc = event.sender;
+      const alreadySubscribed = subscribers.has(wc);
+      subscribers.add(wc);
+      if (!alreadySubscribed) {
+        wc.once("destroyed", () => {
+          subscribers.delete(wc);
+          if (subscribers.size === 0) {
+            client?.resetOffsets?.();
+          }
+        });
+      }
+      ensureStarted();
+      try {
+        wc.send(EVENT_CHANNEL, { type: "status", status: lastStatus });
+        const catchup = buildSubscriberCatchup();
+        if (catchup) {
+          wc.send(EVENT_CHANNEL, catchup.subscribed);
+          for (const stateEvent of catchup.stateEvents) {
+            wc.send(EVENT_CHANNEL, stateEvent);
+          }
+        }
+      } catch {}
+    });
+    ipcMain.handle(REQUEST_CHANNEL, async (event, payload) => {
+      if (assertMainFrame) assertMainFrame(event, "request bridge live");
+      const method = typeof payload?.method === "string" ? payload.method : "";
+      if (!ALLOWED_REQUEST_METHODS.has(method)) {
+        return { ok: false, error: `Unsupported bridge method: ${method}`, kind: "forbidden" };
+      }
+      const rawParams =
+        payload?.params && typeof payload.params === "object" && !Array.isArray(payload.params)
+          ? payload.params
+          : {};
+      // Never accept an operatorProof from renderer IPC; only the main process signs commands.
+      const params = Object.prototype.hasOwnProperty.call(rawParams, "operatorProof")
+        ? (() => {
+            const copy = { ...rawParams };
+            delete copy.operatorProof;
+            return copy;
+          })()
+        : rawParams;
+      if (method === "core.query") {
+        const innerMethod = typeof params.method === "string" ? params.method : "";
+        if (!ALLOWED_CORE_QUERIES.has(innerMethod)) {
+          return { ok: false, error: `Unsupported bridge query: ${innerMethod}`, kind: "forbidden" };
+        }
+      }
+      let requestOptions;
+      if (method === "live.command") {
+        const innerMethod = typeof params.method === "string" ? params.method : "";
+        if (!ALLOWED_LIVE_COMMANDS.has(innerMethod)) {
+          return { ok: false, error: `Unsupported bridge command: ${innerMethod}`, kind: "forbidden" };
+        }
+        if (LONG_LIFECYCLE_COMMANDS.has(innerMethod)) {
+          requestOptions = { timeoutMs: LONG_LIFECYCLE_TIMEOUT_MS };
+        } else if (EXTENDED_TIMEOUT_LIVE_COMMANDS.has(innerMethod)) {
+          requestOptions = { timeoutMs: EXTENDED_ACCOUNT_COMMAND_TIMEOUT_MS };
+        }
+      }
+      ensureStarted();
+      if (!client || typeof client.request !== "function") {
+        return { ok: false, error: lastStatus?.reason || "bridge_unavailable", kind: "unavailable" };
+      }
+      try {
+        const result = requestOptions
+          ? await client.request(method, params, requestOptions)
+          : await client.request(method, params);
+        return { ok: true, result };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const kind = error && typeof error === "object" && typeof error.kind === "string"
+          ? error.kind
+          : undefined;
+        const code = error && typeof error === "object" && typeof error.code === "number"
+          ? error.code
+          : undefined;
+        const data = error && typeof error === "object" && error.data !== undefined && typeof error.data === "object"
+          ? error.data
+          : undefined;
+        return {
+          ok: false,
+          error: message,
+          ...(kind ? { kind } : {}),
+          ...(code !== undefined ? { code } : {}),
+          ...(data !== undefined ? { data } : {}),
+        };
+      }
+    });
+    ipcMain.on(UNSUBSCRIBE_CHANNEL, (event) => {
+      subscribers.delete(event.sender);
+      if (subscribers.size === 0) {
+        client?.resetOffsets?.();
+      }
+    });
+    ipcMain.on(RESET_OFFSETS_CHANNEL, (_event, sessionId) => {
+      const clean =
+        typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : undefined;
+      client?.resetOffsets?.(clean);
+    });
+  }
+
+  function stop() {
+    subscribers.clear();
+    resetCatchupState();
+    client?.stop?.();
+    client = null;
+  }
+
+  return {
+    connect,
+    stop,
+    getStatus: () => lastStatus,
+  };
+}
+
+module.exports = {
+  createBridgeLiveHost,
+  STATUS_CHANNEL,
+  SUBSCRIBE_CHANNEL,
+  UNSUBSCRIBE_CHANNEL,
+  EVENT_CHANNEL,
+  REQUEST_CHANNEL,
+  RESET_OFFSETS_CHANNEL,
+};

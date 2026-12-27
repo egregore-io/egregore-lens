@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Focused, portable T-1171 qualification. Submit through bq, never run on a live app.
+# Focused, portable CLI qualification. Submit through bq, never run on a live app.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/lens-cli-tests.XXXXXXXX")

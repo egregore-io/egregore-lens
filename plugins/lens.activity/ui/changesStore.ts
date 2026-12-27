@@ -1,0 +1,1502 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { PluginContext } from "@lens/plugin";
+
+export type GateKind = "review" | "tests" | "install" | "done" | "custom";
+
+export type GateDef = Readonly<{
+  id: string;
+  name: string;
+  hint: string;
+  kind: GateKind;
+}>;
+
+export type RepoLineSummary = Readonly<{
+  id: string;
+  label: string;
+  defaultBranch: string;
+  lineRef: string | null;
+  lineOid: string | null;
+  lineConfigured: boolean;
+}>;
+
+export type ChangeAgent = Readonly<{
+  id: string;
+  name: string;
+  avatarSeed?: string;
+}>;
+
+export type ChangeTicket = Readonly<{
+  itemId: string;
+  ref: string;
+  title: string;
+  status: string;
+}>;
+
+export type ChangeProof = Readonly<{
+  id: string;
+  kind: "test_flip" | "metric" | "run" | "picture";
+  label: string;
+  by: string;
+  byName: string;
+  attachedAt: number;
+  before?: string;
+  now?: string;
+  passed?: number;
+  total?: number;
+  path?: string;
+  tall?: boolean;
+}>;
+
+export type ChangeVerdictTicketEffectEntry = Readonly<{
+  itemId?: string;
+  ref: string;
+  isChild?: boolean;
+  previousStatus?: string;
+  closedStatus?: string;
+  newStatus?: string;
+  closedUpdatedAt?: number;
+}>;
+
+export type ChangeGateEvent = Readonly<{
+  at: number;
+  by: string;
+  byName: string;
+  note?: string;
+  manual?: boolean;
+  oid?: string;
+}>;
+
+export type ChangeVerdictTicketEffects = Readonly<{
+  action: "pass" | "stop" | "withdraw" | "merge";
+  handled?: boolean;
+  stopped?: boolean;
+  at?: number;
+  coreStatus?: "clear" | "none" | "ambiguous";
+  coreRef?: string | null;
+  closed?: readonly ChangeVerdictTicketEffectEntry[];
+  reopened?: readonly ChangeVerdictTicketEffectEntry[];
+  keptOpen?: readonly Readonly<{ ref: string; otherCount?: number; message: string }>[];
+  skipped?: readonly Readonly<{ ref: string; reason: string }>[];
+  refused?: readonly Readonly<{ ref: string; message?: string; reason?: string }>[];
+  note?: string | null;
+}>;
+
+export type ChangeVerdict = Readonly<{
+  actorId: string;
+  actorName: string;
+  verdict: "pass" | "stop" | "withdrawn";
+  reason: string | null;
+  commentId: string | null;
+  commentCount: number;
+  fromBefore?: boolean;
+  ticketEffects?: ChangeVerdictTicketEffects | null;
+  /** What this reviewer said before, oldest first. */
+  earlier?: readonly Readonly<{
+    verdict: "pass" | "stop"; reason: string | null; commentId?: string | null; commentCount?: number; updatedAt: number;
+  }>[];
+  updatedAt: number;
+}>;
+
+export type ChangePassPlan = Readonly<{
+  coreStatus: "clear" | "none" | "ambiguous";
+  coreTicket: Readonly<{
+    itemId: string;
+    ref: string;
+    title: string;
+    status: string;
+    updatedAt?: number;
+  }> | null;
+  ambiguousRefs: readonly string[];
+  willClose: readonly Readonly<{
+    itemId: string;
+    ref: string;
+    previousStatus?: string;
+    isChild: boolean;
+  }>[];
+  keptOpen: readonly Readonly<{
+    ref: string;
+    otherCount: number;
+    message: string;
+  }>[];
+  buttonLabel: string;
+  note: string | null;
+}>;
+
+export type ChangeGateState = Readonly<{
+  gateId: string;
+  gateName: string;
+  stopped: boolean;
+  stoppedBy: string | null;
+  reason: string;
+  turn: string;
+  turnAvatarSeed?: string | null;
+  waitingForAnswer?: boolean;
+  formerStopNote?: string | null;
+  passedGateIds: readonly string[];
+}>;
+
+export type ChangeNeedsYouDecisionOption = Readonly<{
+  key: string;
+  label: string;
+  description: string;
+  recommended: boolean;
+}>;
+
+export type ChangeNeedsYouDecision = Readonly<{
+  id: string;
+  ref: string;
+  options: readonly ChangeNeedsYouDecisionOption[];
+  recommendedKey: string | null;
+  recommendation: string;
+  revision: number;
+}>;
+
+export type ChangeNeedsYouItem = Readonly<{
+  id: string;
+  type: "decision" | "conversation" | "action";
+  reason: string;
+  detail: string;
+  agentId: string;
+  agentName: string;
+  avatarSeed?: string;
+  link: string;
+  createdAt: number;
+  decisionRef?: string | null;
+  decision?: ChangeNeedsYouDecision | null;
+}>;
+
+export type ChangeAnswerNeedsYouResult = Readonly<{
+  cleared: boolean;
+  agentNotified: boolean;
+  agentNotifyError: string | null;
+  decisionRef?: string | null;
+}>;
+
+export type ChangeBuild = Readonly<{
+  id: string;
+  key: string;
+  label: string;
+  state: "running" | "passed" | "failed" | "not_run";
+  by?: string;
+  byName?: string;
+  startedAt: number;
+  finishedAt: number | null;
+  durationS: number | null;
+  logPath?: string | null;
+  commit?: string | null;
+}>;
+
+export type ChangeSummary = Readonly<{
+  kind: "merge" | "branch" | "commit";
+  changeKey: string;
+  repoId: string;
+  repoLabel: string;
+  oid: string;
+  shortOid: string;
+  baseOid: string | null;
+  headOid: string;
+  branchTipOid: string | null;
+  branch: string | null;
+  merged: boolean;
+  historical: boolean;
+  inProgress?: boolean;
+  readyForReview?: boolean;
+  builderChosen?: boolean;
+  reviewerChosen?: boolean;
+  reviewerId?: string | null;
+  reviewerName?: string | null;
+  reviewerAvatarSeed?: string | null;
+  subject: string;
+  body: string;
+  title: string;
+  startedAt: number;
+  endedAt: number | null;
+  filesCount: number | null;
+  additions: number | null;
+  deletions: number | null;
+  agents: readonly ChangeAgent[];
+  makers: readonly string[];
+  tickets: readonly ChangeTicket[];
+  explained: boolean;
+  summary?: string | null;
+  explanation: string | null;
+  before: string | null;
+  now: string | null;
+  implications: Readonly<Record<string, string>>;
+  steps: readonly Readonly<{ title: string; text: string; files: readonly string[]; diagram?: string }>[];
+  proofs: readonly ChangeProof[];
+  importance?: "critical" | "normal" | "light" | null;
+  tag: "critical" | "normal" | "light" | null;
+  tagReason: string | null;
+  tags?: readonly string[];
+  builderNote?: string | null;
+  builderNoteBy?: string | null;
+  builderNoteByName?: string | null;
+  writtenBy: string | null;
+  writtenByName: string | null;
+  verdicts: readonly ChangeVerdict[];
+  builds: readonly ChangeBuild[];
+  needsYou?: readonly ChangeNeedsYouItem[];
+  gateEvents?: Readonly<Record<string, ChangeGateEvent>>;
+  mergeCloseEffects?: ChangeVerdictTicketEffects | null;
+  gate: ChangeGateState | null;
+}>;
+
+export type ChangeFileMeta = Readonly<{
+  path: string;
+  name: string;
+  directory: string;
+  oldPath: string | null;
+  additions: number | null;
+  deletions: number | null;
+  binary: boolean;
+  isTest: boolean;
+}>;
+
+export type ChangeDetail = ChangeSummary & Readonly<{
+  repoPath?: string | null;
+  commitsCount?: number;
+  commitOids?: readonly string[];
+  beganAt?: number;
+  files: readonly ChangeFileMeta[];
+  filesTruncated: boolean;
+  children: readonly ChangeSummary[];
+  gates: readonly GateDef[];
+  passPlan?: ChangePassPlan | null;
+  /** Commits that came after the explanation was written. */
+  newerThanWords?: number;
+  /** What of it the running program has. Null: it does not come from this repository. */
+  release?: Readonly<{ state: "all" | "part" | "none"; newer: number }> | null;
+}>;
+
+export type DiffLineKind = "context" | "add" | "del" | "moved_from" | "moved_to";
+
+export type DiffLine = Readonly<{
+  kind: DiffLineKind;
+  oldLine: number | null;
+  newLine: number | null;
+  text: string;
+  changedSpan?: readonly [number, number];
+  movedCount?: number;
+  movedToLine?: number | null;
+}>;
+
+export type DiffHunk = Readonly<{
+  oldStart: number;
+  newStart: number;
+  lines: readonly DiffLine[];
+  truncated: boolean;
+}>;
+
+export type FileDiff = Readonly<{
+  path: string;
+  name: string;
+  directory: string;
+  isTest: boolean;
+  binary?: boolean;
+  hunks: readonly DiffHunk[];
+  movedLines: number;
+  truncated: boolean;
+}>;
+
+export type ChangeDiffResponse = Readonly<{
+  changeKey: string;
+  files: readonly FileDiff[];
+  truncated: boolean;
+}>;
+
+export type ChangesListResponse = Readonly<{
+  projectId: string;
+  enabledAt: number;
+  live: boolean;
+  gates: readonly GateDef[];
+  repos: readonly RepoLineSummary[];
+  merges: readonly ChangeSummary[];
+  totalMerges?: number;
+  mergesNextCursor?: string;
+  branches: readonly ChangeSummary[];
+  branchesNextCursor?: string;
+  totalBranches: number;
+  totalInProgress?: number;
+  olderBranchesCount: number;
+  olderBranches?: readonly ChangeSummary[];
+  olderBranchesNextCursor?: string;
+}>;
+
+export type TicketCommitRow = Readonly<{
+  oid: string;
+  at: number;
+  text: string;
+  repo: string;
+}>;
+
+export type TicketChangesResponse = Readonly<{
+  changes: readonly ChangeSummary[] | null;
+  commits?: readonly TicketCommitRow[] | null;
+  commitsMore?: boolean;
+  incomplete?: boolean;
+  projectId?: string;
+}>;
+
+export type CommitPartOf = Readonly<{
+  changeKey: string;
+  repoId: string;
+  oid: string;
+  branch: string | null;
+  merged: boolean;
+  title: string;
+  inYourLens: boolean | null;
+}>;
+
+export type CommitWindowDetail = Readonly<{
+  projectId: string;
+  repoId: string;
+  repoLabel: string;
+  repoPath: string;
+  oid: string;
+  shortOid: string;
+  baseOid: string | null;
+  subject: string;
+  title: string;
+  body: string;
+  committedAt: number;
+  agents: readonly ChangeAgent[];
+  makers: readonly string[];
+  tickets: readonly ChangeTicket[];
+  files: ChangeDetail["files"];
+  diffs: readonly FileDiff[];
+  filesCount: number;
+  filesTruncated: boolean;
+  truncated: boolean;
+  additions: number;
+  deletions: number;
+  partOf: CommitPartOf | null;
+}>;
+
+export type ProjectChangesSnapshot = Readonly<{
+  status: "loading" | "ready" | "error";
+  refreshing: boolean;
+  loadingMoreMerges: boolean;
+  loadingMoreBranches: boolean;
+  loadingOlderBranches: boolean;
+  error: string | null;
+  enabledAt: number;
+  live: boolean;
+  gates: readonly GateDef[];
+  repos: readonly RepoLineSummary[];
+  merges: readonly ChangeSummary[];
+  totalMerges: number | null;
+  mergesNextCursor: string | null;
+  branches: readonly ChangeSummary[];
+  branchesNextCursor: string | null;
+  totalBranches: number;
+  totalInProgress: number | null;
+  olderBranchesCount: number;
+  olderBranches: readonly ChangeSummary[] | null;
+  olderBranchesNextCursor: string | null;
+}>;
+
+const CHANGES_LANE = "lens.activity/changes";
+const DEFAULT_LIMIT = 30;
+
+const EMPTY_SNAPSHOT: ProjectChangesSnapshot = Object.freeze({
+  status: "loading",
+  refreshing: false,
+  loadingMoreMerges: false,
+  loadingMoreBranches: false,
+  loadingOlderBranches: false,
+  error: null,
+  enabledAt: 0,
+  live: true,
+  gates: [],
+  repos: [],
+  merges: [],
+  totalMerges: null,
+  mergesNextCursor: null,
+  branches: [],
+  branchesNextCursor: null,
+  totalBranches: 0,
+  totalInProgress: null,
+  olderBranchesCount: 0,
+  olderBranches: null,
+  olderBranchesNextCursor: null,
+});
+
+function mergeUniqueChanges(
+  head: readonly ChangeSummary[],
+  tail: readonly ChangeSummary[],
+): readonly ChangeSummary[] {
+  const seen = new Set(head.map((item) => item.changeKey));
+  const out = [...head];
+  for (const item of tail) {
+    if (!seen.has(item.changeKey)) {
+      seen.add(item.changeKey);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/**
+ * Merges a refreshed first page with already-loaded deeper pages when the two overlap.
+ * If the user never paged deeper, or the refreshed first page no longer overlaps the
+ * loaded rows (for example after a long absence or force-push), the old tail is dropped
+ * and the new first page's cursor is adopted so no gap is hidden.
+ */
+function mergeRefreshedHead(
+  fresh: readonly ChangeSummary[],
+  freshNextCursor: string | null,
+  existing: readonly ChangeSummary[],
+  existingNextCursor: string | null,
+  paged: boolean,
+): { items: readonly ChangeSummary[]; nextCursor: string | null; paged: boolean } {
+  if (!paged || existing.length === 0) {
+    return { items: fresh, nextCursor: freshNextCursor, paged: false };
+  }
+  const existingIndex = new Map<string, number>();
+  existing.forEach((item, idx) => existingIndex.set(item.changeKey, idx));
+  let lastOverlapIdx = -1;
+  for (const item of fresh) {
+    const idx = existingIndex.get(item.changeKey);
+    if (idx !== undefined && idx > lastOverlapIdx) {
+      lastOverlapIdx = idx;
+    }
+  }
+  if (lastOverlapIdx === -1) {
+    return { items: fresh, nextCursor: freshNextCursor, paged: false };
+  }
+  const freshKeys = new Set(fresh.map((item) => item.changeKey));
+  const tail = existing
+    .slice(lastOverlapIdx + 1)
+    .filter((item) => !freshKeys.has(item.changeKey));
+  return {
+    items: [...fresh, ...tail],
+    nextCursor: existingNextCursor,
+    paged: true,
+  };
+}
+
+export function countWaitingForYou(snapshot: ProjectChangesSnapshot): number | null {
+  if (snapshot.status !== "ready") return null;
+  let count = 0;
+  for (const item of snapshot.branches) {
+    if (!item.historical && !item.inProgress && item.gate?.gateId === "review" && item.gate.turn === "You") {
+      count += 1;
+    }
+  }
+  for (const item of snapshot.merges) {
+    if (!item.historical && item.gate?.gateId === "review" && item.gate.turn === "You") {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+type ProjectChannel = {
+  projectId: string;
+  active: boolean;
+  listStarted: boolean;
+  generation: number;
+  snapshot: ProjectChangesSnapshot;
+  listeners: Set<() => void>;
+  eventListeners: Set<() => void>;
+  laneSub: { close(): void } | null;
+  inFlightGeneration: number | null;
+  pendingReloadGeneration: number | null;
+  mergesPaged: boolean;
+  branchesPaged: boolean;
+  olderBranchesPaged: boolean;
+  olderLoaded: boolean;
+};
+
+/**
+ * Event-driven store for a project's Changes tab.
+ *
+ * Uses zero timers and zero polling: reads on open and refreshes from the
+ * `lens.activity/changes` event lane. Multiple rapid ref events while a read
+ * is already in flight coalesce into at most one follow-up read when it ends.
+ */
+export function createChangesStore({ backend, lanes }: Pick<PluginContext, "backend" | "lanes">) {
+  const channels = new Map<string, ProjectChannel>();
+
+  function emit(channel: ProjectChannel) {
+    for (const listener of [...channel.listeners]) listener();
+  }
+
+  function setSnapshot(channel: ProjectChannel, patch: Partial<ProjectChangesSnapshot>) {
+    channel.snapshot = Object.freeze({ ...channel.snapshot, ...patch });
+    emit(channel);
+  }
+
+  function getOrCreate(projectId: string): ProjectChannel {
+    let channel = channels.get(projectId);
+    if (!channel) {
+      channel = {
+        projectId,
+        active: false,
+        listStarted: false,
+        generation: 0,
+        snapshot: EMPTY_SNAPSHOT,
+        listeners: new Set(),
+        eventListeners: new Set(),
+        laneSub: null,
+        inFlightGeneration: null,
+        pendingReloadGeneration: null,
+        mergesPaged: false,
+        branchesPaged: false,
+        olderBranchesPaged: false,
+        olderLoaded: false,
+      };
+      channels.set(projectId, channel);
+    }
+    return channel;
+  }
+
+  function requestReload(channel: ProjectChannel) {
+    if (!channel.active || !channel.listeners.size) return;
+    if (channel.inFlightGeneration === channel.generation) {
+      // Remember a single follow-up read for this generation.
+      channel.pendingReloadGeneration = channel.generation;
+      return;
+    }
+    void runFirstPageRead(channel);
+  }
+
+  async function runFirstPageRead(channel: ProjectChannel) {
+    const mine = channel.generation;
+    channel.inFlightGeneration = mine;
+    if (channel.snapshot.status === "ready") {
+      setSnapshot(channel, { refreshing: true });
+    }
+    try {
+      const response = await backend.invoke<ChangesListResponse>(
+        "changes_list",
+        {
+          projectId: channel.projectId,
+          limit: DEFAULT_LIMIT,
+          includeUnmerged: true,
+          includeOlderBranches: channel.olderLoaded,
+          watch: true,
+        },
+        { read: true },
+      );
+      if (mine !== channel.generation || !channel.active || !channel.listeners.size) return;
+
+      const mergedMerges = mergeRefreshedHead(
+        response.merges,
+        response.mergesNextCursor ?? null,
+        channel.snapshot.merges,
+        channel.snapshot.mergesNextCursor,
+        channel.mergesPaged,
+      );
+      channel.mergesPaged = mergedMerges.paged;
+
+      const mergedBranches = mergeRefreshedHead(
+        response.branches,
+        response.branchesNextCursor ?? null,
+        channel.snapshot.branches,
+        channel.snapshot.branchesNextCursor,
+        channel.branchesPaged,
+      );
+      channel.branchesPaged = mergedBranches.paged;
+
+      let nextOlder: readonly ChangeSummary[] | null = null;
+      let nextOlderCursor: string | null = null;
+      if (channel.olderLoaded) {
+        const mergedOlder = mergeRefreshedHead(
+          response.olderBranches ?? [],
+          response.olderBranchesNextCursor ?? null,
+          channel.snapshot.olderBranches ?? [],
+          channel.snapshot.olderBranchesNextCursor,
+          channel.olderBranchesPaged,
+        );
+        channel.olderBranchesPaged = mergedOlder.paged;
+        nextOlder = mergedOlder.items;
+        nextOlderCursor = mergedOlder.nextCursor;
+      }
+
+      setSnapshot(channel, {
+        status: "ready",
+        refreshing: false,
+        error: null,
+        enabledAt: response.enabledAt,
+        live: response.live,
+        gates: response.gates,
+        repos: response.repos,
+        merges: mergedMerges.items,
+        totalMerges:
+          typeof response.totalMerges === "number"
+            ? response.totalMerges
+            : channel.snapshot.totalMerges,
+        mergesNextCursor: mergedMerges.nextCursor,
+        branches: mergedBranches.items,
+        branchesNextCursor: mergedBranches.nextCursor,
+        totalBranches: response.totalBranches,
+        totalInProgress:
+          typeof response.totalInProgress === "number"
+            ? response.totalInProgress
+            : channel.snapshot.totalInProgress,
+        olderBranchesCount: response.olderBranchesCount,
+        olderBranches: nextOlder,
+        olderBranchesNextCursor: nextOlderCursor,
+      });
+    } catch (err) {
+      if (mine !== channel.generation || !channel.active || !channel.listeners.size) return;
+      const message = err instanceof Error && err.message ? err.message : "Could not read project changes.";
+      setSnapshot(channel, {
+        status: channel.snapshot.status === "ready" ? "ready" : "error",
+        refreshing: false,
+        error: message,
+      });
+    } finally {
+      if (channel.inFlightGeneration === mine) {
+        channel.inFlightGeneration = null;
+      }
+      if (
+        mine === channel.generation &&
+        channel.active &&
+        channel.listeners.size &&
+        channel.pendingReloadGeneration === mine
+      ) {
+        channel.pendingReloadGeneration = null;
+        void runFirstPageRead(channel);
+      }
+    }
+  }
+
+  function notifyEventListeners(channel: ProjectChannel) {
+    for (const listener of [...channel.eventListeners]) listener();
+  }
+
+  function hasAnyListeners(channel: ProjectChannel): boolean {
+    return channel.listeners.size > 0 || channel.eventListeners.size > 0;
+  }
+
+  function startLane(channel: ProjectChannel) {
+    const mine = ++channel.generation;
+    channel.inFlightGeneration = null;
+    channel.pendingReloadGeneration = null;
+    channel.laneSub?.close();
+    channel.laneSub = null;
+    void Promise.resolve(
+      lanes?.subscribe(
+        CHANGES_LANE,
+        (event) => {
+          if (mine !== channel.generation || !channel.active || !hasAnyListeners(channel)) return;
+          const payload = event.payload as { projectId?: unknown } | null;
+          if (payload?.projectId && payload.projectId !== channel.projectId) return;
+          if (channel.listeners.size > 0) requestReload(channel);
+          notifyEventListeners(channel);
+        },
+        {
+          onGap: () => {
+            if (mine !== channel.generation || !channel.active || !hasAnyListeners(channel)) return;
+            if (channel.listeners.size > 0) requestReload(channel);
+            notifyEventListeners(channel);
+          },
+        },
+      ),
+    )
+      .then((opened) => {
+        if (!opened) return;
+        if (mine === channel.generation && channel.active && hasAnyListeners(channel)) {
+          channel.laneSub = opened;
+        } else {
+          opened.close();
+        }
+      })
+      .catch(() => {
+        // Host without lanes: initial read and manual refresh remain available.
+      });
+  }
+
+  function stopChannel(channel: ProjectChannel) {
+    channel.active = false;
+    channel.listStarted = false;
+    channel.generation += 1;
+    channel.inFlightGeneration = null;
+    channel.pendingReloadGeneration = null;
+    channel.laneSub?.close();
+    channel.laneSub = null;
+    void backend.invoke("changes_unwatch", { projectId: channel.projectId }).catch(() => {});
+  }
+
+  function subscribe(projectId: string, listener: () => void) {
+    const channel = getOrCreate(projectId);
+    channel.listeners.add(listener);
+    if (!channel.active) {
+      channel.active = true;
+      startLane(channel);
+    }
+    if (!channel.listStarted) {
+      channel.listStarted = true;
+      requestReload(channel);
+    }
+    return () => {
+      channel.listeners.delete(listener);
+      queueMicrotask(() => {
+        if (hasAnyListeners(channel) || !channel.active) return;
+        stopChannel(channel);
+      });
+    };
+  }
+
+  function subscribeProjectEvents(projectId: string, listener: () => void) {
+    if (!projectId) return () => {};
+    const channel = getOrCreate(projectId);
+    channel.eventListeners.add(listener);
+    if (!channel.active) {
+      channel.active = true;
+      startLane(channel);
+    }
+    return () => {
+      channel.eventListeners.delete(listener);
+      queueMicrotask(() => {
+        if (hasAnyListeners(channel) || !channel.active) return;
+        stopChannel(channel);
+      });
+    };
+  }
+
+  function getSnapshot(projectId: string): ProjectChangesSnapshot {
+    return channels.get(projectId)?.snapshot ?? EMPTY_SNAPSHOT;
+  }
+
+  function getWaitingForYouCount(projectId: string): number | null {
+    return countWaitingForYou(getSnapshot(projectId));
+  }
+
+  function refresh(projectId: string) {
+    const channel = channels.get(projectId);
+    if (!channel) return;
+    requestReload(channel);
+  }
+
+  async function loadMoreMerges(projectId: string) {
+    const channel = channels.get(projectId);
+    if (!channel || channel.snapshot.loadingMoreMerges) return;
+    const cursor = channel.snapshot.mergesNextCursor;
+    if (!cursor) return;
+    const mine = channel.generation;
+    setSnapshot(channel, { loadingMoreMerges: true });
+    try {
+      const response = await backend.invoke<ChangesListResponse>(
+        "changes_list",
+        {
+          projectId,
+          limit: DEFAULT_LIMIT,
+          mergesCursor: cursor,
+          includeUnmerged: false,
+          watch: false,
+        },
+        { read: true },
+      );
+      if (mine !== channel.generation || !channel.active || !channel.listeners.size) return;
+      // Ignore stale cursor response if first page was refreshed while paging.
+      if (channel.snapshot.mergesNextCursor !== cursor) {
+        setSnapshot(channel, { loadingMoreMerges: false });
+        return;
+      }
+      channel.mergesPaged = true;
+      setSnapshot(channel, {
+        loadingMoreMerges: false,
+        merges: mergeUniqueChanges(channel.snapshot.merges, response.merges),
+        mergesNextCursor: response.mergesNextCursor ?? null,
+      });
+    } catch {
+      if (mine === channel.generation && channel.active && channel.listeners.size) {
+        setSnapshot(channel, { loadingMoreMerges: false });
+      }
+    }
+  }
+
+  async function loadMoreBranches(projectId: string) {
+    const channel = channels.get(projectId);
+    if (!channel || channel.snapshot.loadingMoreBranches) return;
+    const cursor = channel.snapshot.branchesNextCursor;
+    if (!cursor) return;
+    const mine = channel.generation;
+    setSnapshot(channel, { loadingMoreBranches: true });
+    try {
+      const response = await backend.invoke<ChangesListResponse>(
+        "changes_list",
+        {
+          projectId,
+          limit: DEFAULT_LIMIT,
+          branchesCursor: cursor,
+          includeUnmerged: true,
+          watch: false,
+        },
+        { read: true },
+      );
+      if (mine !== channel.generation || !channel.active || !channel.listeners.size) return;
+      if (channel.snapshot.branchesNextCursor !== cursor) {
+        setSnapshot(channel, { loadingMoreBranches: false });
+        return;
+      }
+      channel.branchesPaged = true;
+      setSnapshot(channel, {
+        loadingMoreBranches: false,
+        branches: mergeUniqueChanges(channel.snapshot.branches, response.branches),
+        branchesNextCursor: response.branchesNextCursor ?? null,
+        totalBranches: response.totalBranches,
+      });
+    } catch {
+      if (mine === channel.generation && channel.active && channel.listeners.size) {
+        setSnapshot(channel, { loadingMoreBranches: false });
+      }
+    }
+  }
+
+  async function loadOlderBranches(projectId: string, options: { more?: boolean } = {}) {
+    const more = Boolean(options.more);
+    const channel = channels.get(projectId);
+    if (!channel || channel.snapshot.loadingOlderBranches) return;
+    const cursor = more ? channel.snapshot.olderBranchesNextCursor : null;
+    if (more && !cursor) return;
+    const mine = channel.generation;
+    channel.olderLoaded = true;
+    setSnapshot(channel, { loadingOlderBranches: true });
+    try {
+      const response = await backend.invoke<ChangesListResponse>(
+        "changes_list",
+        {
+          projectId,
+          limit: DEFAULT_LIMIT,
+          includeUnmerged: false,
+          includeOlderBranches: true,
+          ...(cursor ? { olderBranchesCursor: cursor } : {}),
+          watch: false,
+        },
+        { read: true },
+      );
+      if (mine !== channel.generation || !channel.active || !channel.listeners.size) return;
+      if (more && channel.snapshot.olderBranchesNextCursor !== cursor) {
+        setSnapshot(channel, { loadingOlderBranches: false });
+        return;
+      }
+      const incoming = response.olderBranches ?? [];
+      if (more) channel.olderBranchesPaged = true;
+      const nextOlder = more && channel.snapshot.olderBranches
+        ? mergeUniqueChanges(channel.snapshot.olderBranches, incoming)
+        : incoming;
+      setSnapshot(channel, {
+        loadingOlderBranches: false,
+        olderBranchesCount: response.olderBranchesCount,
+        olderBranches: nextOlder,
+        olderBranchesNextCursor: response.olderBranchesNextCursor ?? null,
+      });
+    } catch {
+      if (mine === channel.generation && channel.active && channel.listeners.size) {
+        setSnapshot(channel, { loadingOlderBranches: false });
+      }
+    }
+  }
+
+  const diffCache = new Map<string, ChangeDiffResponse>();
+
+  async function readDetail(
+    projectId: string,
+    repoId: string,
+    target: { oid?: string | null; branch?: string | null; watch?: boolean },
+  ): Promise<ChangeDetail> {
+    return backend.invoke<ChangeDetail>(
+      "change_detail",
+      {
+        projectId,
+        repoId,
+        ...(target.branch ? { branch: target.branch } : target.oid ? { oid: target.oid } : {}),
+        ...(target.watch ? { watch: true } : {}),
+      },
+      { read: true },
+    );
+  }
+
+  async function readDiff(
+    projectId: string,
+    repoId: string,
+    target: { oid?: string | null; branch?: string | null; headOid?: string | null; path?: string | null },
+  ): Promise<ChangeDiffResponse> {
+    const effectiveOid = target.headOid ?? target.oid ?? null;
+    const cacheKey = `${projectId}|${repoId}|${effectiveOid ?? ""}|${target.branch ?? ""}|${target.path ?? ""}`;
+    const cached = diffCache.get(cacheKey);
+    if (cached) return cached;
+    const loaded = await backend.invoke<ChangeDiffResponse>(
+      "change_diff",
+      {
+        projectId,
+        repoId,
+        ...(target.branch ? { branch: target.branch } : {}),
+        ...(effectiveOid ? { oid: effectiveOid } : {}),
+        ...(target.path ? { path: target.path } : {}),
+      },
+      { read: true },
+    );
+    if (diffCache.size >= 48) {
+      const oldest = diffCache.keys().next().value;
+      if (oldest !== undefined) diffCache.delete(oldest);
+    }
+    diffCache.set(cacheKey, loaded);
+    return loaded;
+  }
+
+  /** Names the builder or the reviewer by hand. Without an agent it is again who Lens finds.
+   *  Answers with what the ticket could not take over, in words. */
+  async function assign(projectId: string, changeKey: string, role: "builder" | "reviewer", agentId: string | null): Promise<string | null> {
+    const answer = await backend.invoke("change_assign", { projectId, changeKey, role, agentId }) as { ticketSyncWarning?: string | null } | null;
+    const channel = channels.get(projectId);
+    if (channel) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+    return answer?.ticketSyncWarning || null;
+  }
+
+  async function linkTicket(
+    projectId: string,
+    changeKey: string,
+    ticketRef: string,
+    unlink = false,
+  ): Promise<void> {
+    await backend.invoke("change_link_ticket", {
+      projectId,
+      changeKey,
+      ticketRef,
+      unlink,
+    });
+    const channel = channels.get(projectId);
+    if (channel) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+  }
+
+  async function setVerdict(
+    projectId: string,
+    changeKey: string,
+    input: {
+      verdict: "pass" | "stop" | "withdraw";
+      reason?: string | null;
+      commentId?: string | null;
+      commentCount?: number;
+    },
+  ): Promise<void> {
+    await backend.invoke("change_verdict", {
+      projectId,
+      changeKey,
+      verdict: input.verdict,
+      ...(input.reason ? { reason: input.reason } : {}),
+      ...(input.commentId ? { commentId: input.commentId } : {}),
+      commentCount: input.commentCount ?? 0,
+    });
+    const channel = channels.get(projectId);
+    if (channel) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+  }
+
+  async function recordGateEvent(
+    projectId: string,
+    changeKey: string,
+    input: {
+      gateId: string;
+      undo?: boolean;
+      note?: string | null;
+    },
+  ): Promise<void> {
+    await backend.invoke("change_gate_event", {
+      projectId,
+      changeKey,
+      gateId: input.gateId,
+      ...(input.undo ? { undo: true } : {}),
+      ...(input.note ? { note: input.note } : {}),
+    });
+    const channel = channels.get(projectId);
+    if (channel) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+  }
+
+  async function answerNeedsYou(
+    projectId: string,
+    changeKey: string,
+    input: {
+      needsYouId: string;
+      outcome: "good" | "wrong";
+      message?: string | null;
+      retryNotifyOnly?: boolean;
+    },
+  ): Promise<ChangeAnswerNeedsYouResult> {
+    const raw = await backend.invoke<Partial<ChangeAnswerNeedsYouResult>>("change_answer_needs_you", {
+      projectId,
+      changeKey,
+      needsYouId: input.needsYouId,
+      outcome: input.outcome,
+      ...(input.message ? { message: input.message } : {}),
+      ...(input.retryNotifyOnly ? { retryNotifyOnly: true } : {}),
+    });
+    const channel = channels.get(projectId);
+    if (channel && !input.retryNotifyOnly) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+    return {
+      cleared: Boolean(raw?.cleared),
+      agentNotified: Boolean(raw?.agentNotified),
+      agentNotifyError: typeof raw?.agentNotifyError === "string" && raw.agentNotifyError ? raw.agentNotifyError : null,
+    };
+  }
+
+  async function answerDecision(
+    projectId: string,
+    changeKey: string,
+    input: {
+      decisionId: string;
+      expectedRevision: number;
+      optionKey: string;
+      retryNotifyOnly?: boolean;
+    },
+  ): Promise<ChangeAnswerNeedsYouResult> {
+    const raw = await backend.invoke<Partial<ChangeAnswerNeedsYouResult>>("change_answer_decision", {
+      projectId,
+      changeKey,
+      decisionId: input.decisionId,
+      expectedRevision: input.expectedRevision,
+      optionKey: input.optionKey,
+      ...(input.retryNotifyOnly ? { retryNotifyOnly: true } : {}),
+    });
+    const channel = channels.get(projectId);
+    if (channel && !input.retryNotifyOnly) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+    return {
+      cleared: Boolean(raw?.cleared),
+      agentNotified: Boolean(raw?.agentNotified),
+      agentNotifyError: typeof raw?.agentNotifyError === "string" && raw.agentNotifyError ? raw.agentNotifyError : null,
+      decisionRef: typeof raw?.decisionRef === "string" ? raw.decisionRef : null,
+    };
+  }
+
+  async function readTicketChanges(itemId: string): Promise<TicketChangesResponse> {
+    return backend.invoke<TicketChangesResponse>(
+      "ticket_changes",
+      { itemId },
+      { read: true },
+    );
+  }
+
+  async function readCommitDetail(
+    projectId: string,
+    oid: string,
+    opts?: { repoId?: string | null; repo?: string | null },
+  ): Promise<CommitWindowDetail> {
+    return backend.invoke<CommitWindowDetail>(
+      "commit_detail",
+      {
+        projectId,
+        oid,
+        ...(opts?.repoId ? { repoId: opts.repoId } : {}),
+        ...(opts?.repo ? { repo: opts.repo } : {}),
+      },
+      { read: true },
+    );
+  }
+
+  return {
+    subscribe,
+    subscribeProjectEvents,
+    getSnapshot,
+    getWaitingForYouCount,
+    refresh,
+    loadMoreMerges,
+    loadMoreBranches,
+    loadOlderBranches,
+    readDetail,
+    readDiff,
+    readTicketChanges,
+    readCommitDetail,
+    linkTicket,
+    assign,
+    setVerdict,
+    recordGateEvent,
+    answerNeedsYou,
+    answerDecision,
+  };
+}
+
+export type ChangesStore = ReturnType<typeof createChangesStore>;
+
+export function useProjectChanges(store: ChangesStore, projectId: string) {
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribe(projectId, listener),
+    [store, projectId],
+  );
+  const read = useCallback(() => store.getSnapshot(projectId), [store, projectId]);
+  const snapshot = useSyncExternalStore(subscribe, read, read);
+  const refresh = useCallback(() => store.refresh(projectId), [store, projectId]);
+  const loadMoreMerges = useCallback(() => store.loadMoreMerges(projectId), [store, projectId]);
+  const loadMoreBranches = useCallback(() => store.loadMoreBranches(projectId), [store, projectId]);
+  const loadOlderBranches = useCallback(
+    (more = false) => store.loadOlderBranches(projectId, { more }),
+    [store, projectId],
+  );
+  return { snapshot, refresh, loadMoreMerges, loadMoreBranches, loadOlderBranches };
+}
+
+export function useTicketChanges(
+  store: ChangesStore | null | undefined,
+  itemId: string,
+  projectId: string | null,
+) {
+  const [changes, setChanges] = useState<readonly ChangeSummary[] | null | undefined>(undefined);
+  const [commits, setCommits] = useState<readonly TicketCommitRow[] | null | undefined>(undefined);
+  const [commitsMore, setCommitsMore] = useState(false);
+  const [incomplete, setIncomplete] = useState(false);
+  const [resolvedProjectId, setResolvedProjectId] = useState<string | null>(projectId);
+  const [loading, setLoading] = useState(() => Boolean(store && itemId));
+  const [failed, setFailed] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const loadRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setResolvedProjectId(projectId);
+  }, [projectId]);
+
+  useEffect(() => {
+    setChanges(undefined);
+    setCommits(undefined);
+    setCommitsMore(false);
+    setIncomplete(false);
+    setFailed(false);
+    setLoading(Boolean(store && itemId));
+  }, [store, itemId]);
+
+  useEffect(() => {
+    if (!store || !itemId) {
+      loadRef.current = null;
+      return;
+    }
+    let alive = true;
+    let inFlight = false;
+    let queued = false;
+    setLoading(true);
+
+    const load = () => {
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      void store
+        .readTicketChanges(itemId)
+        .then((res) => {
+          if (!alive) return;
+          setChanges(res.changes);
+          setCommits(res.commits === undefined ? (res.changes === null ? null : []) : res.commits);
+          setCommitsMore(Boolean(res.commitsMore));
+          setIncomplete(Boolean(res.incomplete));
+          if (res.projectId) setResolvedProjectId(res.projectId);
+          setFailed(false);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (!alive) return;
+          setFailed(true);
+          setLoading(false);
+        })
+        .finally(() => {
+          if (!alive) return;
+          inFlight = false;
+          if (queued) {
+            queued = false;
+            load();
+          }
+        });
+    };
+
+    loadRef.current = load;
+    load();
+    return () => {
+      alive = false;
+      if (loadRef.current === load) loadRef.current = null;
+    };
+  }, [store, itemId, reloadTick]);
+
+  const watchProjectId = projectId || resolvedProjectId;
+  useEffect(() => {
+    if (!store || !watchProjectId) return;
+    return store.subscribeProjectEvents(watchProjectId, () => {
+      loadRef.current?.();
+    });
+  }, [store, watchProjectId]);
+
+  const reload = useCallback(() => {
+    setFailed(false);
+    setReloadTick((n) => n + 1);
+  }, []);
+
+  return { changes, commits, commitsMore, incomplete, projectId: resolvedProjectId, loading, failed, reload };
+}
+
+export function useChangeDetailTarget(
+  store: ChangesStore,
+  projectId: string,
+  repoId: string,
+  target: { oid?: string | null; branch?: string | null } | null,
+) {
+  const oid = target?.oid ?? null;
+  const branch = target?.branch ?? null;
+  const targetKey =
+    projectId && repoId && (oid || branch) ? `${projectId}|${repoId}|${oid ?? ""}|${branch ?? ""}` : null;
+  const [reloadTick, setReloadTick] = useState(0);
+  const [state, setState] = useState<{
+    key: string | null;
+    detail: ChangeDetail | null;
+    loading: boolean;
+    error: string | null;
+  }>({ key: null, detail: null, loading: false, error: null });
+
+  useEffect(() => {
+    if (!targetKey) {
+      setState({ key: null, detail: null, loading: false, error: null });
+      return;
+    }
+    let alive = true;
+    let inFlight = false;
+    let pending = false;
+
+    const runRead = () => {
+      if (!alive) return;
+      if (inFlight) {
+        pending = true;
+        return;
+      }
+      inFlight = true;
+      setState((prev) =>
+        prev.key === targetKey
+          ? { ...prev, loading: true, error: null }
+          : { key: targetKey, detail: null, loading: true, error: null },
+      );
+      void store
+        .readDetail(projectId, repoId, { oid, branch, watch: true })
+        .then((loaded) => {
+          if (!alive) return;
+          setState({ key: targetKey, detail: loaded, loading: false, error: null });
+        })
+        .catch((err) => {
+          if (!alive) return;
+          const message =
+            err instanceof Error && err.message ? err.message : "Could not read change details.";
+          setState((prev) =>
+            prev.key === targetKey && prev.detail
+              ? { ...prev, loading: false, error: message }
+              : { key: targetKey, detail: null, loading: false, error: message },
+          );
+        })
+        .finally(() => {
+          inFlight = false;
+          if (alive && pending) {
+            pending = false;
+            runRead();
+          }
+        });
+    };
+
+    runRead();
+    const unsub = store.subscribeProjectEvents(projectId, runRead);
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [store, projectId, repoId, oid, branch, targetKey, reloadTick]);
+
+  const reload = useCallback(() => setReloadTick((n) => n + 1), []);
+  const matches = state.key === targetKey;
+  return {
+    detail: matches ? state.detail : null,
+    loading: matches ? state.loading : Boolean(targetKey),
+    error: matches ? state.error : null,
+    reload,
+  };
+}
+
+export function useChangeDetail(
+  store: ChangesStore,
+  projectId: string,
+  change: ChangeSummary | null,
+) {
+  const repoId = change?.repoId ?? "";
+  const oid = change && change.merged ? change.oid : null;
+  const branch = change && !change.merged ? change.branch : null;
+  return useChangeDetailTarget(
+    store,
+    projectId,
+    repoId,
+    change ? { oid, branch } : null,
+  );
+}
+
+export function useChangeDiff(
+  store: ChangesStore,
+  projectId: string,
+  repoId: string,
+  target: { oid?: string | null; branch?: string | null; headOid?: string | null } | null,
+  enabled: boolean,
+) {
+  const oid = target?.oid ?? null;
+  const branch = target?.branch ?? null;
+  const headOid = target?.headOid ?? null;
+  const effectiveOid = headOid ?? oid;
+  const changeIdentity =
+    enabled && projectId && repoId && (oid || branch)
+      ? `${projectId}|${repoId}|${oid ?? ""}|${branch ?? ""}`
+      : null;
+  // For a branch, wait until the detail has supplied headOid so the cache is always pinned to a commit.
+  const readyToRead = Boolean(changeIdentity && (branch ? effectiveOid : true));
+  const revisionKey = readyToRead ? `${changeIdentity}|${effectiveOid ?? ""}` : null;
+
+  const [state, setState] = useState<{
+    identity: string | null;
+    revision: string | null;
+    diff: ChangeDiffResponse | null;
+    extraFiles: ReadonlyMap<string, FileDiff>;
+    loading: boolean;
+    loadingPath: string | null;
+    error: string | null;
+  }>({
+    identity: null,
+    revision: null,
+    diff: null,
+    extraFiles: new Map(),
+    loading: false,
+    loadingPath: null,
+    error: null,
+  });
+
+  useEffect(() => {
+    if (!changeIdentity) {
+      setState({
+        identity: null,
+        revision: null,
+        diff: null,
+        extraFiles: new Map(),
+        loading: false,
+        loadingPath: null,
+        error: null,
+      });
+      return;
+    }
+    if (!revisionKey) {
+      setState((prev) =>
+        prev.identity === changeIdentity
+          ? { ...prev, loading: true }
+          : {
+              identity: changeIdentity,
+              revision: null,
+              diff: null,
+              extraFiles: new Map(),
+              loading: true,
+              loadingPath: null,
+              error: null,
+            },
+      );
+      return;
+    }
+    let alive = true;
+    setState((prev) =>
+      prev.identity === changeIdentity
+        ? { ...prev, loading: true, error: null }
+        : {
+            identity: changeIdentity,
+            revision: revisionKey,
+            diff: null,
+            extraFiles: new Map(),
+            loading: true,
+            loadingPath: null,
+            error: null,
+          },
+    );
+    void store
+      .readDiff(projectId, repoId, { oid, branch, headOid: effectiveOid })
+      .then((loaded) => {
+        if (!alive) return;
+        setState((prev) =>
+          prev.revision === revisionKey
+            ? { ...prev, identity: changeIdentity, revision: revisionKey, diff: loaded, loading: false, error: null }
+            : {
+                identity: changeIdentity,
+                revision: revisionKey,
+                diff: loaded,
+                extraFiles: new Map(),
+                loading: false,
+                loadingPath: null,
+                error: null,
+              },
+        );
+      })
+      .catch((err) => {
+        if (!alive) return;
+        const message = err instanceof Error && err.message ? err.message : "Could not read diff.";
+        setState((prev) =>
+          prev.identity === changeIdentity && prev.diff
+            ? { ...prev, loading: false, error: message }
+            : {
+                identity: changeIdentity,
+                revision: revisionKey,
+                diff: null,
+                extraFiles: new Map(),
+                loading: false,
+                loadingPath: null,
+                error: message,
+              },
+        );
+      });
+    return () => {
+      alive = false;
+    };
+  }, [store, projectId, repoId, oid, branch, effectiveOid, changeIdentity, revisionKey]);
+
+  const loadFile = useCallback(
+    async (path: string) => {
+      if (!revisionKey || !projectId || !repoId || (!oid && !branch)) return;
+      setState((prev) => (prev.revision === revisionKey ? { ...prev, loadingPath: path } : prev));
+      try {
+        const res = await store.readDiff(projectId, repoId, {
+          oid,
+          branch,
+          headOid: effectiveOid,
+          path,
+        });
+        const file = res.files[0];
+        if (file) {
+          setState((prev) => {
+            if (prev.revision !== revisionKey) return prev;
+            const nextExtra = new Map(prev.extraFiles);
+            nextExtra.set(file.path, file);
+            return { ...prev, extraFiles: nextExtra };
+          });
+        }
+      } finally {
+        setState((prev) =>
+          prev.revision === revisionKey && prev.loadingPath === path
+            ? { ...prev, loadingPath: null }
+            : prev,
+        );
+      }
+    },
+    [store, projectId, repoId, oid, branch, effectiveOid, revisionKey],
+  );
+
+  const matches = state.identity === changeIdentity;
+  return {
+    diff: matches ? state.diff : null,
+    extraFiles: matches ? state.extraFiles : new Map<string, FileDiff>(),
+    loading: matches ? state.loading : Boolean(changeIdentity),
+    loadingPath: matches ? state.loadingPath : null,
+    error: matches ? state.error : null,
+    loadFile,
+  };
+}

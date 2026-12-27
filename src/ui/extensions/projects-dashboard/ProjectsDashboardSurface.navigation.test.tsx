@@ -12,7 +12,7 @@ vi.mock("@/ports/usage/UsagePort", () => ({
 }));
 
 const commentPort = vi.hoisted(() => ({ current: null as unknown }));
-const buildFeatures = vi.hoisted(() => ({ egregoreChatEnabled: true }));
+const buildFeatures = vi.hoisted(() => ({ egregoreChatEnabled: true, paneSplittingEnabled: true }));
 vi.mock("@/lib/buildFeatures", () => buildFeatures);
 const waiting = vi.hoisted(() => ({ rows: [] as WaitingAgentRequest[] }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => commentPort.current }));
@@ -1016,6 +1016,72 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(mockTo).not.toHaveBeenCalled();
   });
 
+  it("shows a live count badge on a projectTab integration when its badge count is positive and hides it at zero", async () => {
+    let count: number | null = 2;
+    const listeners = new Set<() => void>();
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    projectIntegrations.push({
+      extension: { id: "lens.activity" },
+      integration: {
+        id: "changes",
+        title: "Changes",
+        contract: "lens.project-changes",
+        version: 1,
+        goToLabel: "Open changes",
+        projectTab: { label: "Changes" },
+        projectTabBadge: {
+          getCount: () => count,
+          subscribe: (_projectId: string, listener: () => void) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        },
+        Render: () => React.createElement("div", { "data-testid": "changes-render" }, "Changes"),
+        open: () => null,
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    await screen.findByRole("heading", { level: 1, name: "Egregore" });
+    const changesTab = screen.getByRole("tab", { name: "Changes, 2" });
+    expect(changesTab.querySelector(".lens-projects-tab-count")?.textContent).toBe("2");
+
+    act(() => {
+      count = 0;
+      for (const listener of listeners) listener();
+    });
+    const updatedTab = screen.getByRole("tab", { name: "Changes" });
+    expect(updatedTab.querySelector(".lens-projects-tab-count")).toBeNull();
+  });
+
   it("stays on Overview when a plugin projectTab unregisters and later re-registers (N1)", async () => {
     mockGetProject.mockResolvedValue({
       project: {
@@ -1350,7 +1416,7 @@ describe("ProjectsDashboardSurface navigation", () => {
 
   // C-028/C-037 (iteration 6): the folder is one Open folder icon; its path is never shown or copied here.
   it("shows the nerve center folder as one Open folder icon, never its path", async () => {
-    const root = "/home/u/.local/state/lens-projects-dev/projects/58838ccc278b435c9cb1a7142f505dad";
+    const root = "/home/u/.local/state/lens-projects-dev/projects/00000000000000000000000000000001";
     vi.mocked(readProjectDashboardLayout).mockResolvedValueOnce({ content: null, path: `${root}/ui/dashboard.json` } as never);
     mockGetProject.mockResolvedValue(null);
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
@@ -1520,11 +1586,11 @@ describe("ProjectsDashboardSurface navigation", () => {
       const themed = { ...project, metadata: { appearance: { ...DEFAULT_APPEARANCE, defaults: { design: "deco" } } } };
       mockGetProject.mockResolvedValue({ project: themed, resources: [], runtime_links: [], sessions: [] });
       const { container } = renderProject();
-      await screen.findByText("Project activity", { selector: ".deco-overview h2" });
+      await waitFor(() => expect(container.querySelector(".overview-dial")).toBeTruthy());
       expect(container.querySelector('[data-project-dashboard-tab="overview"] span')?.textContent).toBe("Overview");
-      const overview = within(container.querySelector<HTMLElement>(".deco-overview")!);
-      expect(overview.getByRole("heading", { name: /Current work/ })).toBeTruthy();
-      fireEvent.click(overview.getByRole("button", { name: "Board" }));
+      const overview = within(container.querySelector<HTMLElement>(".overview-dial")!);
+      expect(overview.getByRole("region", { name: /on the way$/ })).toBeTruthy();
+      fireEvent.click(overview.getByRole("button", { name: "View queue" }));
       expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     });
 
@@ -2833,11 +2899,11 @@ describe("ProjectsDashboardSurface navigation", () => {
     try {
       render(homeSurface());
       const queue = await screen.findByRole("region", { name: "Agents waiting" });
-      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+      await waitFor(() => expect(within(queue).getByText(/ · Project A · /)).toBeTruthy());
 
-      // Open row and capture retained Open in the side panel callback.
+      // Open row and capture retained Open chat callback.
       fireEvent.click(within(queue).getByRole("button", { name: /Which strategy/ }));
-      const openBtn = await within(queue).findByRole("button", { name: "Open in the side panel" });
+      const openBtn = await within(queue).findByRole("button", { name: "Open chat with Planner" });
       const propsKey = Object.keys(openBtn).find((k) => k.startsWith("__reactProps$"))!;
       const retainedOpen = (openBtn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
 
@@ -2845,23 +2911,23 @@ describe("ProjectsDashboardSurface navigation", () => {
       act(() => {
         window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-2" } }));
       });
-      await waitFor(() => expect(within(queue).queryByTitle("Project A")).toBeNull());
+      await waitFor(() => expect(within(queue).queryByText(/ · Project A · /)).toBeNull());
       retainedOpen();
       expect(openLane).toHaveBeenLastCalledWith();
 
       // Confirmed per-project card count for Project A stays intact.
-      const card = screen.getByRole("article");
+      const card = screen.getAllByRole("article").find((article) => !queue.contains(article))!;
       expect(card.textContent).toContain("Project A");
       expect(card.textContent).toContain("1");
 
       // Failed list read keeps global provenance cleared.
       await act(async () => releasePendingList({ projects: [projectA, projectB] }));
-      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+      await waitFor(() => expect(within(queue).getByText(/ · Project A · /)).toBeTruthy());
       act(() => {
         window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-2" } }));
       });
       await waitFor(() => expect(mockListProjects).toHaveBeenCalledTimes(3));
-      await waitFor(() => expect(within(queue).queryByTitle("Project A")).toBeNull());
+      await waitFor(() => expect(within(queue).queryByText(/ · Project A · /)).toBeNull());
     } finally {
       waiting.rows = [];
     }
@@ -2905,7 +2971,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     const originalRuntime = runtimeStub.current as Record<string, any>;
     try {
       const queue = await screen.findByRole("region", { name: "Agents waiting" });
-      await waitFor(() => expect(within(queue).getByTitle("Project A")).toBeTruthy());
+      await waitFor(() => expect(within(queue).getByText(/ · Project A · /)).toBeTruthy());
       expect(screen.getByLabelText("1 active projects")).toBeTruthy();
 
       // Switch runtime.projects from provider A to provider B while B's inventory read is still pending.
@@ -2918,11 +2984,11 @@ describe("ProjectsDashboardSurface navigation", () => {
       };
       view.rerender(homeSurface());
       await waitFor(() => expect(listB).toHaveBeenCalledTimes(1));
-      expect(within(queue).queryByTitle("Project A")).toBeNull();
+      expect(within(queue).queryByText(/ · Project A · /)).toBeNull();
       expect(screen.queryByLabelText("1 active projects")).toBeNull();
 
       await act(async () => resolveB({ projects: [projectB] }));
-      await waitFor(() => expect(within(queue).getByTitle("Project B")).toBeTruthy());
+      await waitFor(() => expect(within(queue).getByText(/ · Project B · /)).toBeTruthy());
     } finally {
       runtimeStub.current = originalRuntime;
       waiting.rows = [];
@@ -3908,10 +3974,9 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     inspectWidgets = false;
     try {
       render(surfaceFor("project-1"));
-      const row = await screen.findByRole("button", { name: /Choose strategy/ });
+      const row = await screen.findByRole("heading", { name: "Choose strategy" });
       expect(row).toBeTruthy();
-      fireEvent.click(row);
-      const openBtn = await screen.findByRole("button", { name: "Open in the side panel" });
+      const openBtn = await screen.findByRole("button", { name: "Open chat with Planner" });
       const propsKey = Object.keys(openBtn).find((k) => k.startsWith("__reactProps$"))!;
       const retainedOpen = (openBtn as unknown as Record<string, { onClick: () => void }>)[propsKey]!.onClick;
 
@@ -3922,16 +3987,16 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       });
       retainedOpen();
       expect(openLane).toHaveBeenLastCalledWith();
-      await waitFor(() => expect(screen.queryByRole("button", { name: /Choose strategy/ })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Choose strategy" })).toBeNull());
 
       // Refresh completes with link -> restored; then failed refresh clears stale link provenance again.
       await act(async () => pendingRefresh.resolve(projectDetail("project-1", [link("link-1", "project-1")])));
-      expect(await screen.findByRole("button", { name: /Choose strategy/ })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "Choose strategy" })).toBeTruthy();
       act(() => {
         window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-1" } }));
       });
       await waitFor(() => expect(mockGetProject).toHaveBeenCalledTimes(3));
-      await waitFor(() => expect(screen.queryByRole("button", { name: /Choose strategy/ })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Choose strategy" })).toBeNull());
     } finally {
       waiting.rows = [];
     }

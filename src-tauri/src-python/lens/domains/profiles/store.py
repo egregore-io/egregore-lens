@@ -86,6 +86,9 @@ class ProfileStore:
         )
         self.sync_to_egregore = sync_to_egregore
         self._virtual_current_profile: dict | None = None
+        # Decided once per start (not per call): when core settings projection is present at boot,
+        # core owns state and legacy state.json stays strictly read-only as the rollback way back.
+        self._core_active = self.read_core_settings_projection() is not None
 
     @classmethod
     def for_root(
@@ -489,11 +492,32 @@ class ProfileStore:
         _profile_trace("store.delete_scaffold_profile.done", profile_id=profile_id, path=str(path))
         return True
 
+    def read_core_settings_projection(self) -> dict | None:
+        """Read authoritative non-secret settings/profile projection published by Electron core."""
+        proj_path = self.lens_data_home / "core-settings.json"
+        if not proj_path.exists():
+            return None
+        data = read_object(proj_path, default={}, malformed_policy="default", log_context="profiles.core_settings")
+        if not isinstance(data, dict) or not data:
+            return None
+        expected_token = os.environ.get("LENS_CORE_BOOT_TOKEN", "").strip()
+        if expected_token and data.get("bootToken") != expected_token:
+            return None
+        return data
+
     def read_state(self) -> dict:
-        if not self.state_path.exists():
+        state = (
+            read_object(self.state_path, default={}, malformed_policy="default", log_context="profiles.state")
+            if self.state_path.exists()
+            else {}
+        )
+        proj = self.read_core_settings_projection()
+        if proj and isinstance(proj.get("activeProfileId"), str) and proj["activeProfileId"].strip():
+            state = dict(state)
+            state["active_profile_id"] = proj["activeProfileId"].strip()
+        if not state:
             _profile_trace("store.read_state.missing", path=str(self.state_path))
             return {}
-        state = read_object(self.state_path, default={}, malformed_policy="default", log_context="profiles.state")
         _profile_trace(
             "store.read_state",
             path=str(self.state_path),
@@ -504,6 +528,13 @@ class ProfileStore:
         return state
 
     def write_state(self, state: dict) -> None:
+        if self._core_active:
+            _profile_trace(
+                "store.write_state.skipped_core_active",
+                path=str(self.state_path),
+                active_profile_id=state.get("active_profile_id"),
+            )
+            return
         _profile_trace(
             "store.write_state.begin",
             path=str(self.state_path),

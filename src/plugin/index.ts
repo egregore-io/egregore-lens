@@ -28,6 +28,7 @@ export type {
   PluginChrome,
   SurfaceHeaderInset,
   RailBehavior,
+  SurfaceSeat,
   RegionClaim,
   ActivationEvent,
   PluginRailContribution,
@@ -84,6 +85,8 @@ export type {
   CommandRun,
 } from "./context";
 
+export type { WorkspaceFileReadResult } from "@/lib/types";
+
 export type {
   BinaryEditSession,
   SeatedFileEditorCapability,
@@ -117,6 +120,91 @@ export type {
 // Shared presentation primitives (pure rendering, no ctx, state or grant).
 export { Identicon, identiconMark, identiconSeed } from "./presentation/identicon";
 export type { IdenticonMark } from "./presentation/identicon";
+export {
+  Button,
+  ConfirmDialog,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+  DockEditor,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  FormField,
+  IconButton,
+  Input,
+  ModalDialog,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  ProjectLandscape,
+  ProjectWidgetManagerContext,
+  Select,
+  StatusBadge,
+  Textarea,
+  ThemeScope,
+  isImeComposing,
+  shouldSubmitComposerKey,
+  useOnScreen,
+  usePhoneLayout,
+  useProjectWidgetSlots,
+  useThemeScopeProps,
+} from "./design";
+export type { StatusBadgeTone } from "./design";
+
+// Shared settings-page row primitives for plugin settings surfaces.
+export {
+  ColourField,
+  InnerHead,
+  NumberField,
+  OneOf,
+  OnOff,
+  RowButton,
+  RowGroup,
+  RowTabs,
+  SaveLine,
+  SettingLine,
+  StateWord,
+  TextField,
+  useSettingsLook,
+} from "@/ui/design/patterns/settingRows";
+export type { Choice, RowWords, SettingsLook } from "@/ui/design/patterns/settingRows";
+
+// Shared @mention module for plugin fields.
+export {
+  MentionButton,
+  MentionChip,
+  MentionDisplay,
+  MentionField,
+  MentionText,
+  applyLiveMentionNames,
+  insertMention,
+  isMentioned,
+  mentionMatches,
+  mentionQueryAt,
+  mentionSpans,
+  mentionedIn,
+  useCommentMentions,
+  withMentionOwner,
+  withOwnerLead,
+} from "@/ui/features/mentions";
+export type {
+  CommentMentionControl,
+  MentionButtonProps,
+  MentionCandidate,
+  MentionFieldElement,
+  MentionFieldHandle,
+  MentionFieldProps,
+  MentionKindProvider,
+  MentionReach,
+  StoredMention,
+} from "@/ui/features/mentions";
+// A discussion in a plugin: what was said, and the box to write in. A plugin says what it is about and draws none itself.
+export { DiscussionBox, DiscussionEntries, saveComment, useDiscussionDraft } from "@/ui/features/comments/Discussion";
+export type { DiscussionDraft, DiscussionFeature } from "@/ui/features/comments/Discussion";
 export { PluginInteropError } from "./interopError";
 export type { PluginInteropErrorCode } from "./interopError";
 export type {

@@ -261,7 +261,9 @@ export function createPluginInteropRuntime(transport?: InteropTransport) {
           if (!(error instanceof PluginInteropError) || error.code !== "transport_failed") throw error;
           live();
           const delayMs = Math.min(250 * 2 ** attempt, 5000);
-          const exhausted = attempt >= 10;
+          // A phone's line can be slow or gone for longer than that, and comes back: giving up would
+          // leave the plugin dead until somebody opens Lens again.
+          const exhausted = attempt >= 10 && !(typeof document !== "undefined" && document.documentElement.dataset.lensMobile);
           reportRegistration(stage, attempt, exhausted ? 0 : delayMs);
           if (exhausted) throw error;
           if (stage === "bootstrap") leasesPromise = undefined;

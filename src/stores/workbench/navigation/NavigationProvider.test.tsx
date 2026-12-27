@@ -759,12 +759,14 @@ describe("useNavigation", () => {
 
       // Clicking a #Nexus channel reference chip (unbound) must NOT corrupt the legacy bound surface.
       act(() => {
-        result.current.navigation.to({
-          kind: "extension-surface",
-          extensionId: "lens.nexus",
-          extensionSurfaceId: "nexus-conversation",
-          params: { mode: "thread", target: "Nexus" },
-          title: "# Nexus",
+        openAsTabInMain(() => {
+          result.current.navigation.to({
+            kind: "extension-surface",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-conversation",
+            params: { mode: "thread", target: "Nexus" },
+            title: "# Nexus",
+          });
         });
       });
       const legacySurface =
@@ -907,12 +909,14 @@ describe("useNavigation", () => {
 
       // Open unbound chip -> collides with bound deterministic ID -> remapped to fresh surface ID.
       act(() => {
-        result.current.navigation.to({
-          kind: "extension-surface",
-          extensionId: "lens.nexus",
-          extensionSurfaceId: "nexus-conversation",
-          params: { mode: "thread", target: "Ops" },
-          title: "# Ops",
+        openAsTabInMain(() => {
+          result.current.navigation.to({
+            kind: "extension-surface",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-conversation",
+            params: { mode: "thread", target: "Ops" },
+            title: "# Ops",
+          });
         });
       });
 

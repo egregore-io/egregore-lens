@@ -112,7 +112,6 @@
   .lens-usage-quick-account .lens-usage-quick-signin { justify-self: end; }
 
   @media (max-width: 520px) {
-    .lens-usage-modal-head { flex-wrap: wrap; padding-block: 8px; }
     .lens-usage-modal-actions { flex-wrap: wrap; gap: 4px; }
     .lens-usage-quick-account { column-gap: 8px; }
   }

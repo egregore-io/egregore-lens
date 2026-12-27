@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoopsPage } from "./LoopsPage";
+import { zoneOption } from "./JobParts";
 import { resetLoopsCacheForTest, type LoopCandidate, type LoopsBackend } from "./loopsApi";
 
 afterEach(() => {
@@ -69,13 +70,15 @@ describe("custom schedule", () => {
     expect(schedule.getByRole("alert").textContent).toBe("Choose at least one day");
     expect(schedule.getByRole("button", { name: "Use schedule" }).hasAttribute("disabled")).toBe(true);
     for (const day of ["Mon", "Wed"]) fireEvent.click(schedule.getByLabelText(day));
-    fireEvent.change(schedule.getByLabelText("Time zone"), { target: { value: "UTC" } });
-    expect(schedule.getByText("Mon, Wed at 09:00 · UTC")).toBeTruthy();
+    const otherZone =
+      Intl.DateTimeFormat().resolvedOptions().timeZone === "UTC" ? "Asia/Tokyo" : "UTC";
+    fireEvent.change(schedule.getByLabelText("Time zone"), { target: { value: otherZone } });
+    expect(schedule.getByText(`Mon, Wed at 09:00 · ${zoneOption(otherZone)}`)).toBeTruthy();
     fireEvent.click(schedule.getByRole("button", { name: "Use schedule" }));
 
     form = within(screen.getByRole("form", { name: "New job" }));
     fireEvent.click(form.getByRole("button", { name: "Create job" }));
-    const draft = expect.objectContaining({ schedule: "Mon, Wed at 09:00", timeZone: "UTC", weekdays: ["mon", "wed"] });
+    const draft = expect.objectContaining({ schedule: "Mon, Wed at 09:00", timeZone: otherZone, weekdays: ["mon", "wed"] });
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_save", { draft }));
     expect((await form.findByRole("alert")).textContent).toBe("Unknown time zone");
   });

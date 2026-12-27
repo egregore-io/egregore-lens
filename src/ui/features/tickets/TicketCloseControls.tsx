@@ -5,7 +5,6 @@ import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { DialogFrame } from "@/ui/design/patterns";
 import { Button, Input } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   MAX_TICKET_CLOSE_NOTE_CHARS,
   type TicketCloseOutcome,
@@ -15,6 +14,7 @@ import {
   type TicketOwnerResolution,
 } from "@/stores/extensions/ticketClose";
 import "./ticket-close.css";
+import { wordOf, type BoardWord } from "@/lib/boardWord";
 
 function ownerHintText(owner: TicketOwnerResolution): string {
   switch (owner.status) {
@@ -42,21 +42,27 @@ function ownerHintText(owner: TicketOwnerResolution): string {
 
 export function TicketClosePanel({
   ticketLabel,
+  word = "ticket",
   doneBlocked = false,
   owner,
   busy,
   error,
   compact = false,
+  inDialog = false,
   initialOutcome = "done",
   onSubmit,
   onCancel,
 }: {
   ticketLabel: string;
+  /** What it is called where it stands. */
+  word?: BoardWord;
   doneBlocked?: boolean;
   owner: TicketOwnerResolution;
   busy: boolean;
   error: string | null;
   compact?: boolean;
+  /** It stands in a dialog window, which draws its ground and its keys. */
+  inDialog?: boolean;
   initialOutcome?: TicketCloseOutcome;
   onSubmit: (outcome: TicketCloseOutcome, note: string) => void | Promise<void>;
   onCancel: () => void;
@@ -90,7 +96,7 @@ export function TicketClosePanel({
 
   return (
     <form
-      className={cn("lens-ticket-close-panel", compact && "lens-ticket-close-panel-compact")}
+      className={inDialog ? "lens-ticket-close-form" : cn("lens-ticket-close-panel", compact && "lens-ticket-close-panel-compact")}
       data-peek-keep-open="true"
       aria-label={`Close ${ticketLabel}`}
       onSubmit={submit}
@@ -131,7 +137,7 @@ export function TicketClosePanel({
         disabled={busy}
         autoComplete="off"
         aria-label="Closing note (optional)"
-        placeholder="Optional note (saved to ticket history)"
+        placeholder={`Optional note (saved to ${word} history)`}
         onChange={(event) => setNote(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !isImeComposing(event)) {
@@ -145,21 +151,21 @@ export function TicketClosePanel({
           {error}
         </p>
       ) : null}
-      <div className="lens-ticket-close-foot">
-        <span className="lens-ticket-close-owner" data-state={owner.status}>
+      <div className={inDialog ? "lens-dialog-frame-foot" : "lens-ticket-close-foot"}>
+        <span className="lens-ticket-close-owner" data-side="start" data-state={owner.status}>
           {ownerHintText(owner)}
         </span>
         <span className="lens-ticket-close-actions">
-          <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={onCancel}>
+          <Button type="button" variant="ghost" size={inDialog ? "default" : "xs"} disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
           <Button
             type="submit"
             variant={outcome === "abandoned" ? "destructive" : "primary"}
-            size="xs"
+            size={inDialog ? "default" : "xs"}
             disabled={cannotSubmit}
           >
-            {busy ? "Saving…" : outcome === "abandoned" ? "Abandon ticket" : "Close as Done"}
+            {busy ? "Saving…" : outcome === "abandoned" ? `Abandon ${word}` : "Close as Done"}
           </Button>
         </span>
       </div>
@@ -233,21 +239,9 @@ export function TicketCloseDialog({
   onClose: () => void;
 }) {
   const [settled, setSettled] = useState(false);
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
   useEffect(() => {
     setSettled(false);
   }, [ticket?.id]);
-
-  useEffect(() => {
-    if (!ticket) return;
-    return bindModalEscapeDismissal(() => {
-      if (!busyRef.current) onCloseRef.current();
-    });
-  }, [ticket]);
 
   if (!ticket) return null;
   const ticketLabel = ticket.ref ? `${ticket.ref} · ${ticket.title || "Untitled action"}` : ticket.title || "Untitled action";
@@ -261,45 +255,19 @@ export function TicketCloseDialog({
 
   return (
     <DialogFrame
-      open
-      placement="center"
+      title={`Close ${ticketLabel}`}
+      closeLabel="Cancel close dialog"
+      closeDisabled={busy}
       overlayClassName="lens-ticket-close-backdrop"
-      panelClassName="lens-ticket-close-dialog"
-      ariaLabel={`Close ${ticket.ref ?? ticket.title ?? "ticket"}`}
       returnFocusTo={returnFocusTo ?? null}
       closeOnOverlayMouseDown={!busy}
-      onClose={() => {
-        if (!busy) onClose();
-      }}
-      header={
-        <div className="lens-ticket-close-dialog-head">
-          <span className="lens-ticket-close-dialog-title" title={ticketLabel}>
-            Close {ticketLabel}
-          </span>
-          <button
-            type="button"
-            className="lens-ticket-close-notice-dismiss"
-            aria-label="Cancel close dialog"
-            disabled={busy}
-            onClick={onClose}
-          >
-            <X aria-hidden="true" />
-          </button>
-        </div>
-      }
+      onClose={onClose}
       panelProps={{
         onClick: (event) => event.stopPropagation(),
-        onKeyDown: (event) => {
-          if (event.key === "Escape" && !busy) {
-            event.preventDefault();
-            event.stopPropagation();
-            onClose();
-          }
-        },
       }}
     >
       {settled && notice ? (
-        <div className="lens-ticket-close-dialog-settled">
+        <div className="lens-ticket-close-settled">
           <TicketCloseNoticeBanner
             notice={notice}
             retrying={retryingNotify}
@@ -309,9 +277,8 @@ export function TicketCloseDialog({
             }}
             onDismiss={onClose}
           />
-          <div className="lens-ticket-close-foot">
-            <span />
-            <Button type="button" variant="primary" size="xs" onClick={onClose}>
+          <div className="lens-dialog-frame-foot">
+            <Button type="button" variant="primary" onClick={onClose}>
               Done
             </Button>
           </div>
@@ -319,10 +286,12 @@ export function TicketCloseDialog({
       ) : (
         <TicketClosePanel
           ticketLabel={ticketLabel}
+          word={wordOf(ticket.egregoreProjectId)}
           doneBlocked={doneBlocked}
           owner={owner}
           busy={busy}
           error={error}
+          inDialog
           onSubmit={handleSubmit}
           onCancel={onClose}
         />

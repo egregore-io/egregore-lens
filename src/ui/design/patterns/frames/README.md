@@ -1,11 +1,22 @@
-# Frame Primitives
+# Dialog windows
 
-Use `ModalDialog` for modal overlays and panel-only dialogs. It owns the shared
-`lens-modal-overlay` + `lens-modal-panel` shell, `role="dialog"`,
-`aria-modal`, optional titlebar/close control, body slot, footer slot, and form
-panel support. Keep feature-specific sizing and paint in class props instead of
-hand-assembling another overlay/panel pair.
+`ModalDialog` (also exported as `DialogFrame`) is the one frame of every window that opens over
+something and asks, shows or lets one choose. It draws the ground, the edge, what lies behind, the
+head with its close key, the keys at the end and the place on a phone; it keeps the focus inside,
+gives it back afterwards and lets Escape close the topmost window only.
 
-Use `ConfirmDialog` for destructive or blocking confirmation flows. It composes
-`ModalDialog`; pass feature class props when a surface needs existing visual
-treatment, but keep cancel/confirm semantics centralized there.
+Its look is a handful of values, `--lens-dialog-*` in `tokenRegistry.ts`, which a theme sets. A
+window never brings a ground, an edge, a corner or a backdrop of its own: `oneFrame.test.ts` fails
+when one does. What a window may choose:
+
+- `title`, `note` (what it says, under the title), `tools` (keys beside the close key)
+- `footer`: the keys. One may be `primary`, which is bright. What takes something away is
+  `destructive`, which is red. `data-side="start"` puts a key on the other side.
+- `placement`: `center`, `top` where the content changes its height, `side` for a panel at the edge
+- `size="large"` for something to read, or `--dialog-width` in the CSS of `panelClassName`
+- `layout="own"` when the content brings its head, its margins and its scrolling
+
+Lines to choose from are `lens-dialog-rows` with `lens-dialog-row`; the chosen one has
+`aria-checked`, `aria-pressed` or `data-chosen`, and a tick.
+
+`ConfirmDialog` and `PromptDialog` are the two ready-made windows for a question and for one value.

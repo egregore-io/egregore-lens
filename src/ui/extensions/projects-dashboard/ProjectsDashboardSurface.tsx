@@ -1,3 +1,4 @@
+import { useShownHere } from "@/ui/workbench/frame/shownHere";
 import { useLensDesign } from "./projectDesign";
 import {
   useCallback,
@@ -86,6 +87,7 @@ import { useProjectDependency } from "./useProjectDependency";
 import { ProjectCommentThreads, openDecisionThreadCount, projectCommentThreadRows } from "./ProjectCommentThreads";
 import { ProjectReports } from "./ProjectReports";
 import { ProjectOverviewAtAGlance, type GlanceHeaderContent } from "./ProjectOverviewAtAGlance";
+import { overviewThreads } from "./overview-dial/threads";
 import { ProjectStatistics } from "./ProjectStatistics";
 import { ProjectOverview } from "./ProjectOverview";
 import {
@@ -653,6 +655,11 @@ function DashboardSurface({
   const phoneOverview = phone && effectiveDashboardTab === "overview" && !editAsked && !editRequested;
 
   const sectionLabel = activeIntegrationTab?.label ?? projectDashboardTabLabel(effectiveDashboardTab as ProjectDashboardTab);
+  const shownPage = effectiveDashboardTab === "nerve-center" ? nerveState.page : null;
+  useShownHere(projectId && projectDetail ? {
+    words: "this page",
+    text: `project ${projectDetail.project.name}, ${sectionLabel}${shownPage ? `, lens://project/${projectId}/${shownPage.kind}/${shownPage.slug}` : ""}`,
+  } : null);
   const atAGlance = effectiveDashboardTab === "overview" && (phoneOverview || widgetVisit !== projectGeneration);
   useEffect(() => {
     if (effectiveDashboardTab !== "overview" || widgetVisit !== projectGeneration) setWidgetVisit(null);
@@ -980,6 +987,7 @@ function DashboardSurface({
   const decisionThreads = TaskDiscussionSummaries.useProjectDecisions(projectId || null);
   const surfaces = TaskDiscussionSummaries.useProjectSurfaces(projectId || null);
   const openDecisionThreads = openDecisionThreadCount(decisionThreads);
+  const allThreads = useMemo(() => overviewThreads(commentRows, decisionThreads.rows, surfaces.rows), [commentRows, decisionThreads.rows, surfaces.rows]);
   // A partial read cannot establish the project count.
   const openCommentCount = commentRows && openDecisionThreads !== null && !decisionThreads.more && surfaces.rows
     ? commentRows.filter(row => row.state === "open").length + openDecisionThreads + surfaces.rows.filter(row => row.state === "open").length
@@ -1348,6 +1356,7 @@ function DashboardSurface({
       {/* Workspace navigation stays mounted across project tabs. */}
       <div className="lens-projects-dashboard-inner" data-project={scope.kind === "project" || undefined}
         data-glance={scope.kind === "project" && atAGlance || undefined}
+        data-lens-opening-pending={themePending || (!visibleProjectsLoaded && !projectsListError) ? "" : undefined}
         data-theme-pending={themePending ? "true" : undefined}>
         {(error || projectsListError) ? (
           <div className="lens-projects-error">{error || projectsListError}</div>
@@ -1411,6 +1420,7 @@ function DashboardSurface({
               </DropdownMenu>
             </div>
             <ProjectDashboardTabs
+              projectId={scope.projectId}
               active={activeIntegrationTab && activeIntegrationTab === agentEntry ? "overview" : effectiveDashboardTab}
               decisions={openDecisions}
               integrationTabs={integrationTabs.filter(entry => entry !== agentEntry)}
@@ -1545,6 +1555,14 @@ function DashboardSurface({
                 onDetachFolder={(resourceId) => void detachFolder(resourceId)}
                 onLinkFolder={linkFolder}
                 onOpenTicket={openProjectTicket}
+                threads={allThreads}
+                onThread={thread => thread.ticket ? openProjectTicket(thread.ticket.id, thread.ticket.threadId)
+                  : thread.decision ? openProjectDecision(thread.decision) : chooseDashboardTab("threads")}
+                onPage={openDecisionOrigin}
+                onSection={section => {
+                  chooseDashboardTab("nerve-center");
+                  setNerveState({ visit: projectGeneration, target: { section }, page: null });
+                }}
                 renderHeader={renderProjectHero}
               />
             ) : effectiveDashboardTab === "overview" ? (<>
@@ -1646,7 +1664,7 @@ function DashboardSurface({
                     ? { ...current, detail: { ...current.detail, project } } : current);
                 }}>
                 <ProjectRolesTab projectId={scope.projectId} projectName={selectedProject?.name} />
-              </ProjectSettings> : <p>Loading project settings…</p>
+              </ProjectSettings> : <p data-lens-opening-pending="">Loading project settings…</p>
             ) : effectiveDashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions" ref={decisionsPanelRef}>
                 <ProjectNeedsYouPanel
@@ -1797,7 +1815,106 @@ function DashboardSurface({
   );
 }
 
+const subscribeBadgeNever = () => () => undefined;
+const readBadgeNull = () => null;
+
+function useProjectIntegrationTabCount(
+  entry: ProjectIntegrationTabEntry | undefined,
+  projectId: string,
+): number | null {
+  const badge = entry?.owned.integration.projectTabBadge;
+  const subscribe = useCallback(
+    (listener: () => void) => (badge ? badge.subscribe(projectId, listener) : subscribeBadgeNever()),
+    [badge, projectId],
+  );
+  const read = useCallback(
+    () => (badge ? badge.getCount(projectId) : readBadgeNull()),
+    [badge, projectId],
+  );
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+function ProjectDashboardTabButton({
+  item,
+  index,
+  primary,
+  ordered,
+  active,
+  themesOpen,
+  deco,
+  projectId,
+  onChange,
+}: {
+  item: {
+    id: ActiveProjectDashboardTab;
+    label: string;
+    count?: ReturnType<typeof decisionsTabCount>;
+    title?: string;
+    entry?: ProjectIntegrationTabEntry;
+  };
+  index: number;
+  primary: readonly string[];
+  ordered: readonly { id: ActiveProjectDashboardTab }[];
+  active: ActiveProjectDashboardTab;
+  themesOpen: boolean;
+  deco: boolean;
+  projectId: string;
+  onChange(tab: ActiveProjectDashboardTab): void;
+}) {
+  const integrationCount = useProjectIntegrationTabCount(item.entry, projectId);
+  const effectiveCount =
+    item.count ??
+    (integrationCount !== null && integrationCount > 0
+      ? {
+          text: String(integrationCount),
+          name: `${item.label}, ${integrationCount}`,
+        }
+      : undefined);
+  const Icon = item.id === "overview" ? LayoutDashboard : item.id === "nerve-center" ? BookOpen
+    : item.id === "threads" ? MessagesSquare : item.id === "action-board" ? ClipboardList : item.id === "jobs" ? Clock3
+    : item.id.startsWith("integration:") ? Puzzle : null;
+  return (
+    <button
+      aria-controls="project-dashboard-panel"
+      data-secondary={!Icon || undefined}
+      data-highlight={active === item.id && !themesOpen || undefined}
+      aria-selected={active === item.id}
+      data-project-dashboard-tab={item.id}
+      id={`project-dashboard-tab-${item.id}`}
+      onClick={() => onChange(item.id)}
+      onKeyDown={(event) => {
+        let nextIndex: number;
+        if (event.key === "ArrowRight") nextIndex = (index + 1) % primary.length;
+        else if (event.key === "ArrowLeft") nextIndex = (index + primary.length - 1) % primary.length;
+        else if (event.key === "Home") nextIndex = 0;
+        else if (event.key === "End") nextIndex = primary.length - 1;
+        else return;
+        event.preventDefault();
+        const next = ordered[nextIndex]!.id;
+        onChange(next);
+        event.currentTarget.parentElement
+          ?.querySelector<HTMLButtonElement>(`[data-project-dashboard-tab="${next}"]`)
+          ?.focus();
+      }}
+      role="tab"
+      tabIndex={(!primary.includes(active) ? item.id === "overview" : active === item.id) ? 0 : -1}
+      type="button"
+      aria-label={effectiveCount?.name ?? item.label}
+      title={item.title ?? item.label}
+    >
+      {Icon && <Icon size={16} aria-hidden="true" />}
+      <span>{item.id === "overview" ? (deco ? "Overview" : "Control Center") : item.label}</span>
+      {effectiveCount?.text != null ? (
+        <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
+          {effectiveCount.text}
+        </StatusBadge>
+      ) : null}
+    </button>
+  );
+}
+
 function ProjectDashboardTabs({
+  projectId,
   active,
   decisions,
   integrationTabs,
@@ -1806,6 +1923,7 @@ function ProjectDashboardTabs({
   deco,
   onChange,
 }: {
+  projectId: string;
   active: ActiveProjectDashboardTab;
   decisions: ProjectOpenDecisions;
   integrationTabs: readonly ProjectIntegrationTabEntry[];
@@ -1844,6 +1962,7 @@ function ProjectDashboardTabs({
     label: string;
     count?: ReturnType<typeof decisionsTabCount>;
     title?: string;
+    entry?: ProjectIntegrationTabEntry;
   }> = projectDashboardStrip(integrationTabs).map((item) =>
     item.kind === "builtin"
       ? {
@@ -1852,57 +1971,27 @@ function ProjectDashboardTabs({
           count: counts[item.id],
           title: item.id === "threads" ? "Project comment threads" : undefined,
         }
-      : { id: item.id, label: item.label },
+      : { id: item.id, label: item.label, entry: item.entry },
   );
   const primary = ["overview", "nerve-center", "action-board", "jobs", "threads"];
   const ordered = [...primary.flatMap(id => items.filter(item => item.id === id)),
     ...items.filter(item => !primary.includes(item.id))];
   return (
     <div ref={strip} className="lens-projects-tabs" role="tablist" aria-label={CONTROL_CENTER_TITLE}>
-      {ordered.map((item, index) => {
-        const Icon = item.id === "overview" ? LayoutDashboard : item.id === "nerve-center" ? BookOpen
-          : item.id === "threads" ? MessagesSquare : item.id === "action-board" ? ClipboardList : item.id === "jobs" ? Clock3
-          : item.id.startsWith("integration:") ? Puzzle : null;
-        return (
-        <button
+      {ordered.map((item, index) => (
+        <ProjectDashboardTabButton
           key={item.id}
-          aria-controls="project-dashboard-panel"
-          data-secondary={!Icon || undefined}
-          data-highlight={active === item.id && !themesOpen || undefined}
-          aria-selected={active === item.id}
-          data-project-dashboard-tab={item.id}
-          id={`project-dashboard-tab-${item.id}`}
-          onClick={() => onChange(item.id)}
-          onKeyDown={(event) => {
-            let nextIndex: number;
-            if (event.key === "ArrowRight") nextIndex = (index + 1) % primary.length;
-            else if (event.key === "ArrowLeft") nextIndex = (index + primary.length - 1) % primary.length;
-            else if (event.key === "Home") nextIndex = 0;
-            else if (event.key === "End") nextIndex = primary.length - 1;
-            else return;
-            event.preventDefault();
-            const next = ordered[nextIndex]!.id;
-            onChange(next);
-            event.currentTarget.parentElement
-              ?.querySelector<HTMLButtonElement>(`[data-project-dashboard-tab="${next}"]`)
-              ?.focus();
-          }}
-          role="tab"
-          tabIndex={(!primary.includes(active) ? item.id === "overview" : active === item.id) ? 0 : -1}
-          type="button"
-          aria-label={item.count?.name ?? item.label}
-          title={item.title ?? item.label}
-        >
-          {Icon && <Icon size={16} aria-hidden="true" />}
-          <span>{item.id === "overview" ? (deco ? "Overview" : "Control Center") : item.label}</span>
-          {item.count?.text != null ? (
-            <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
-              {item.count.text}
-            </StatusBadge>
-          ) : null}
-        </button>
-      );})}
-
+          item={item}
+          index={index}
+          primary={primary}
+          ordered={ordered}
+          active={active}
+          themesOpen={themesOpen}
+          deco={deco}
+          projectId={projectId}
+          onChange={onChange}
+        />
+      ))}
     </div>
   );
 }
@@ -1978,7 +2067,7 @@ function ProjectIntegrationTabView({
   }
   if (snapshot.status !== "ready") {
     return (
-      <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="status">
+      <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="status" data-lens-opening-pending="">
         <span>Starting {label}…</span>
       </div>
     );
@@ -2058,7 +2147,8 @@ function ProjectActionBoardTab({
   const View = state.status === "ready" ? state.contract.ProjectView : undefined;
   if (!View) {
     return (
-      <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="status">
+      <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="status"
+        data-lens-opening-pending={state.status === "activating" ? "" : undefined}>
         <span>The Action Board is not available in this window. Install or enable Action Board to see project tasks.</span>
       </div>
     );

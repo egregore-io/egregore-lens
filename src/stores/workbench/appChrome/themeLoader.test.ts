@@ -44,3 +44,12 @@ it("ignores an obsolete theme read after switching to Prism", async () => {
   expect(root.dataset.lensTheme).toBe("obsidian-prism");
   expect(document.querySelector("#lens-theme-css")?.textContent).toContain("obsidian-prism");
 });
+
+it("wears Obsidian Deco until somebody chooses, and keeps Obsidian Void once it was chosen", async () => {
+  localStorage.clear();
+  await reapplyPersistedTheme(reader);
+  expect(root.dataset.lensTheme).toBe("obsidian-deco");
+  select(null);
+  await reapplyPersistedTheme(reader);
+  expect(root.dataset.lensTheme).toBeUndefined();
+});

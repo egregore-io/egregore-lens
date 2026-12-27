@@ -249,7 +249,8 @@ export type RoleAgentConfigScope = Readonly<{
   settings?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   mcpServers?: Readonly<Record<string, Readonly<{ enabled?: boolean; spec?: Readonly<Record<string, unknown>> }>>>;
   hubGrants?: Readonly<Record<string, "allow" | "deny">>;
-  skills?: Readonly<Record<string, Readonly<{ enabled?: boolean; content?: string }>>>;
+  /** `from`: where Lens took the page from, an address or a few words. */
+  skills?: Readonly<Record<string, Readonly<{ enabled?: boolean; content?: string; from?: string }>>>;
   instructions?: string;
 }>;
 

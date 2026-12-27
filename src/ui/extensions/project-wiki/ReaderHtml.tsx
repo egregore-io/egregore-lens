@@ -5,7 +5,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 // Only Lens owns the frame document, its policy and event listeners. Authors
 // provide snippets. No document scripts, links, form submissions or requests.
 const shell = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
-  '<style>html,body{margin:0;padding:0}body{display:flow-root;color:var(--lens-text);overflow-wrap:anywhere}*{box-sizing:border-box}input,select{font:inherit;color:inherit;background:var(--lens-surface)}[hidden]{display:none!important}</style><body></body>';
+  '<style>html,body{margin:0;padding:0}body{display:flow-root;color:var(--page-ink);overflow-wrap:anywhere}*{box-sizing:border-box}input,select{font:inherit;color:inherit;background:var(--page-ground)}[hidden]{display:none!important}</style><body></body>';
 
 export function blockContent(source: string) {
   const fragment = DOMPurify.sanitize(source, {
@@ -53,8 +53,8 @@ export function bindFilters(body: HTMLElement) {
 }
 
 const theme = {
-  "--lens-text": "--lens-text-normal", "--lens-text-muted": "--lens-text-muted",
-  "--lens-surface": "--lens-bg-secondary", "--lens-border": "--lens-border-subtle",
+  "--page-ink": "--lens-text-normal", "--lens-text-muted": "--lens-text-muted",
+  "--page-ground": "--lens-bg-secondary", "--lens-border": "--lens-border-subtle",
   "--lens-accent": "--lens-accent",
 };
 

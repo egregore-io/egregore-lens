@@ -34,6 +34,15 @@ describe("the phone says plainly whether it is connected", () => {
       .toBe(`Disconnected since ${clock}`);
   });
 
+  it("says in plain words that something loads slowly, or that the line was cut", async () => {
+    vi.doMock("./phoneViewport", () => ({ installPhoneViewport: vi.fn() }));
+    const { slowLoadingText } = await import("./mobileEntry");
+    const base = { offline: false, refused: false };
+    expect(slowLoadingText({ ...base, status: "connected" })).toBe("The connection is slow. Lens is still loading.");
+    expect(slowLoadingText({ ...base, status: "connecting" })).toBe("The connection is slow. Lens is still loading.");
+    expect(slowLoadingText({ ...base, status: "reconnecting" })).toBe("The line was cut. Lens is trying again.");
+  });
+
   it("counts down to the next try, then says Connected and gets out of the way", async () => {
     let detail: MobileConnectionDetail = { status: "connecting", offline: false, refused: false };
     const listeners = new Set<() => void>();

@@ -28,6 +28,8 @@ const ALLOWED_FILES = new Set([
   "src/stores/extensions/extensionRuntime.ts",
   "src/ui/extensions/host.ts",
   "src/ui/extensions/action-board/actionBoardStore.ts",
+  // No view: it reads through the Board that the host hands in.
+  "src/threads/taskSummaries.ts",
 ]);
 
 /** Writers with no legal seam to the store (see header). Shrink only. */

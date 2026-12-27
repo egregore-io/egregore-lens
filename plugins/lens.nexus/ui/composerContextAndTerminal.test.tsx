@@ -3,11 +3,12 @@
 // (including via exact fleet runtime / remote Owner links / any harness), and
 // every headed agent shows the terminal button even when opened inside NexusContextPane.
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { makeConversation } from "./components/Conversation";
 import { makeNexusContextPane } from "./components/NexusContextPane";
 import { resetNexusStatusCacheForTest } from "./nexusStatusCache";
+import { describeDesigns, plusRows } from "@/testing/composerDesigns";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
 import type { NexusRuntime } from "./model";
@@ -173,7 +174,7 @@ function makeUi(options: {
   return { ui };
 }
 
-describe("composer context ring and terminal button across harnesses and panes", () => {
+describeDesigns("composer context ring and terminal button across harnesses and panes", (design) => {
   it("shows the composer context ring percentage from exact fleet runtime telemetry when watch stream is not ready", async () => {
     const { ui } = makeUi({ runtime: makeRuntime() });
     await ui.store.refresh();
@@ -188,6 +189,10 @@ describe("composer context ring and terminal button across harnesses and panes",
       />,
     );
 
+    if (design === "framed") {
+      await waitFor(async () => expect(await plusRows()).toContain("64% left"));
+      return;
+    }
     await waitFor(() => {
       const ring = screen.getByRole("button", { name: /Context remaining/i });
       expect(ring.getAttribute("title") ?? ring.getAttribute("aria-label")).toContain("64%");
@@ -208,6 +213,10 @@ describe("composer context ring and terminal button across harnesses and panes",
       />,
     );
 
+    if (design === "framed") {
+      await waitFor(async () => expect(await plusRows()).toMatch(/Open Crafter's terminal/i));
+      return;
+    }
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Open Crafter's terminal/i })).toBeTruthy();
     });
@@ -233,6 +242,11 @@ describe("composer context ring and terminal button across harnesses and panes",
       />,
     );
 
+    if (design === "framed") {
+      await waitFor(async () => expect(await plusRows()).toMatch(/\d+% left/));
+      expect(await plusRows()).not.toMatch(/terminal/i);
+      return;
+    }
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Context remaining/i })).toBeTruthy();
     });

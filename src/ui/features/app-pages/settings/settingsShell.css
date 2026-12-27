@@ -84,80 +84,10 @@
     flex: none;
   }
 
-  /* Settings dialogs: "Find a setting" and the phone pages drawer. */
-  .lens-settings-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: var(--lens-z-modal);
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding: 12vh var(--lens-space-4) var(--lens-space-4);
-  }
-
-  .lens-settings-overlay[data-kind="drawer"] {
-    align-items: center;
-    padding-top: var(--lens-space-4);
-  }
-
-  .lens-settings-dialog {
-    display: flex;
-    flex-direction: column;
-    gap: var(--lens-space-3);
-    max-height: 100%;
-    padding: 16px; /* lens-style-allow: dialog metrics */
-    border: 1px solid var(--lens-border-strong);
-    overflow: hidden;
-  }
-
-  .lens-settings-dialog .lens-modal-titlebar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--lens-space-3);
-  }
-
-  .lens-settings-dialog .lens-modal-titlebar h2 {
-    margin: 0;
-    font: 600 17px/1.2 var(--lens-font-ui); /* lens-style-allow: dialog title */
-    color: var(--lens-text-primary);
-  }
-
-  .lens-settings-finder-dialog {
-    width: min(560px, 100%); /* lens-style-allow: dialog width */
-  }
-
-  .lens-settings-drawer-dialog {
-    width: min(390px, 100%); /* lens-style-allow: drawer width */
-    max-height: 92dvh;
-  }
-
-  .lens-settings-finder-body,
-  .lens-settings-drawer-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--lens-space-3);
-    min-height: 0;
-    overflow: auto;
-  }
-
-  @media (max-width: 790px) {
-    .lens-settings-overlay[data-kind="drawer"] {
-      align-items: flex-end;
-      padding: 0;
-    }
-
-    .lens-settings-drawer-dialog {
-      width: 100%;
-      border-bottom: 0;
-      border-end-start-radius: 0 !important;
-      border-end-end-radius: 0 !important;
-    }
-  }
+  .lens-settings-finder-dialog { --dialog-width: 35rem; }
 
   .lens-settings-finder-hits {
-    max-height: 55vh;
-    overflow: auto;
+    margin-block-start: var(--lens-space-3);
   }
 
   .lens-settings-finder-hit {

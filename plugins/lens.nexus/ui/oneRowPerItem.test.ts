@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { oneRowPerItem } from "./oneRowPerItem";
+import type { PluginContext } from "./plugin-api";
+import { NexusUi } from "./runtime";
+import type { NexusStreamRow } from "./sessionStreamStore";
+
+const authority = { agentId: "a_1", sessionId: "s_1" };
+const gateway = "http://127.0.0.1:4100";
+const START = 1_798_129_460_000;
+const ANSWER = "Partly, but I measure it before I say more: backgrounds, buttons, lines and text against the picture that was agreed on.";
+const open: NexusUi[] = [];
+afterEach(() => open.splice(0).forEach((ui) => ui.dispose()));
+
+function record(revision: number, kind: string, data: object) {
+  const id = `nexus-hook:v1:${revision}`, binding = { gateway, ...authority };
+  return {
+    id, occurrenceId: id, messageId: null, role: "evidence", when: START + revision * 1_000, text: "Saved", tool: null,
+    evidence: { binding, recordingId: "rec", nativeVersion: { fileIdentity: "file", branchId: "main", revision: 99 }, kind, label: "hook",
+      entry: { revision, ordinal: 0, branch_id: "main", record: { schema: "nexus.recording.hook.v1", kind: "nexus.recording.hook.v1", record_id: `h${revision}`,
+        payload: { version: 1, binding, event: { document: { kind, data } } } } } },
+  } as unknown as NexusStreamRow;
+}
+function heard(at: number, more: Partial<NexusStreamRow>) {
+  const id = `nexus-occurrence:v1:${at}`;
+  return { id, occurrenceId: id, messageId: null, role: "agent", from: null, tool: null, when: START + at * 1_000, sourceSeq: String(100 + at), text: "", settled: true, ...more } as NexusStreamRow;
+}
+const step = (id: string, status: string, result = "") => ({ role: "tool", tool: { id, name: "Bash", status, args: "{}", result } }) as Partial<NexusStreamRow>;
+
+/** What the chat draws: the words of each message, and of each step whether its result is there. */
+async function drawn(rows: NexusStreamRow[]) {
+  const answers: Record<string, unknown> = {
+    status: { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" },
+    members: { members: [{ name: "planner", ...authority, agent: "claude", presence: "online" }] }, threads: { threads: [] },
+  };
+  const ui = new NexusUi({
+    backend: { invoke: vi.fn(async (verb: string) => answers[verb] ?? {}) }, events: { on: () => () => {} },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn(),
+  } as unknown as PluginContext);
+  open.push(ui);
+  await ui.store.refresh();
+  const saved = rows.filter((row) => row.evidence), live = rows.filter((row) => !row.evidence);
+  ui.sessionStream.seed(ui.sessionLaneKey("planner", authority), [...saved, ...live] as never, true, 0, saved.length ? {
+    canonicalRowIds: saved.map((row) => row.id!), canonicalContent: saved as never, liveRowIds: live.map((row) => row.id!),
+    hasBefore: false, hasAfter: false, beforeCursor: null, headRootId: "file", headRevision: 99,
+  } : undefined);
+  return ui.sessionConversationRows("planner", "me", authority).filter((row) => !row.evidence && row.authorKind !== "evidence")
+    .map((row) => row.tool ? `${row.tool.id}:${row.tool.result || "-"}` : row.body);
+}
+
+const sent = record(1, "user_input", { text: "Is it?", clientMessageId: "lens:1" });
+const first = record(3, "text", { text: ANSWER, itemId: "msg_1" });
+const work = record(4, "tool_call", { id: "toolu_1", tool: "Bash", input: {}, status: "completed", content: "seen" });
+const between = record(5, "user_input", { text: "And this?", clientMessageId: "lens:2" });
+
+describe("an answer that comes a second time from another source", () => {
+  it("is one row, at its place, when the late copy is only heard", async () => {
+    const late = heard(6, { messageId: "msg_1", aliases: ["shown-1"], text: ANSWER });
+    expect(await drawn([sent, first, work, between, late])).toEqual(["Is it?", ANSWER, "toolu_1:seen", "And this?"]);
+    expect(await drawn([heard(1, { role: "operator", messageId: "lens:1", text: "Is it?" }), heard(3, { messageId: "msg_1", text: ANSWER }), heard(5, { role: "operator", messageId: "lens:2", text: "And this?" }), late]))
+      .toEqual(["Is it?", ANSWER, "And this?"]);
+  });
+
+  it("is one row, at its place, when the late copy is only saved, whole or in pieces", async () => {
+    const pieces = [ANSWER.slice(0, 30), ANSWER.slice(30)].map((text, n) => record(6 + n, "text", { text, itemId: "msg_1", aliases: ["shown-1"] }));
+    for (const late of [[record(6, "text", { text: ANSWER, itemId: "msg_1", aliases: ["shown-1"] })], pieces]) {
+      expect(await drawn([sent, first, work, between, ...late])).toEqual(["Is it?", ANSWER, "toolu_1:seen", "And this?"]);
+      expect(await drawn([sent, first, work, between, ...late, heard(3, { messageId: "msg_1", text: ANSWER })])).toEqual(["Is it?", ANSWER, "toolu_1:seen", "And this?"]);
+    }
+  });
+
+  it("takes in a row that is there already under the other id", async () => {
+    const other = { itemId: "shown-1", text: ANSWER };
+    // Saved before it, heard before it, and heard while its record is there.
+    expect(await drawn([sent, record(3, "text", other), work, between, record(6, "text", { text: ANSWER, itemId: "msg_1", aliases: ["shown-1"] })])).toEqual(["Is it?", ANSWER, "toolu_1:seen", "And this?"]);
+    expect(await drawn([heard(3, { messageId: "shown-1", text: ANSWER }), heard(5, { role: "operator", messageId: "lens:2", text: "And this?" }), heard(6, { messageId: "msg_1", aliases: ["shown-1"], text: ANSWER })])).toEqual([ANSWER, "And this?"]);
+    expect(await drawn([sent, record(3, "text", { text: ANSWER, itemId: "msg_1", aliases: ["shown-1"] }), between, heard(6, { messageId: "shown-1", text: ANSWER })])).toEqual(["Is it?", ANSWER, "And this?"]);
+  });
+
+  it("is one row when each source also counts its own occurrences", async () => {
+    const saved = (at: number, more: object) => record(at, "text", { text: ANSWER, itemId: "msg_1", occurrenceId: `nexus-occurrence:v1:saved-${at}`, ...more });
+    expect(await drawn([sent, saved(3, {}), between, saved(6, { aliases: ["shown-1"] }), heard(3, { messageId: "msg_1", text: ANSWER }), heard(6, { messageId: "msg_1", aliases: ["shown-1"], text: ANSWER })])).toEqual(["Is it?", ANSWER, "And this?"]);
+  });
+
+  it("shows the copy that knows more", async () => {
+    const half = ANSWER.slice(0, 40);
+    expect(await drawn([sent, record(3, "text", { text: half, itemId: "msg_1" }), between, record(6, "text", { text: ANSWER, itemId: "msg_1", aliases: ["shown-1"] })])).toEqual(["Is it?", ANSWER, "And this?"]);
+    expect(await drawn([sent, first, between, heard(6, { messageId: "msg_1", aliases: ["shown-1"], text: half })])).toEqual(["Is it?", ANSWER, "And this?"]);
+    expect(await drawn([sent, record(3, "text", { text: half, itemId: "msg_1" }), between, heard(6, { messageId: "msg_1", aliases: ["shown-1"], text: ANSWER })])).toEqual(["Is it?", ANSWER, "And this?"]);
+  });
+});
+
+it("shows a step with its result, whichever copy has it", async () => {
+  const bare = (id: string, more = {}) => record(4, "tool_call", { id, tool: "Bash", input: {}, status: "completed", ...more });
+  expect(await drawn([sent, bare("toolu_1"), between, heard(6, { ...step("toolu_1", "done", "seen"), aliases: ["call-1"] })])).toEqual(["Is it?", "toolu_1:seen", "And this?"]);
+  expect(await drawn([sent, bare("call-1"), between, heard(6, { ...step("toolu_1", "done", "seen"), aliases: ["call-1"] })])).toEqual(["Is it?", "toolu_1:seen", "And this?"]);
+  expect(await drawn([sent, work, between, record(6, "tool_call", { id: "toolu_1", aliases: ["call-1"], tool: "Bash", status: "in_progress" })])).toEqual(["Is it?", "toolu_1:seen", "And this?"]);
+  expect(await drawn([heard(4, step("toolu_1", "done", "seen")), heard(6, { ...step("toolu_1", "unknown"), aliases: ["call-1"] })])).toEqual(["toolu_1:seen"]);
+});
+
+it("shows a person's message once under the number it was sent with", async () => {
+  const own = { text: "Is it?", clientMessageId: "lens:1", aliases: ["claude_user:p:99"] };
+  expect(await drawn([sent, record(2, "user_input", own), first])).toEqual(["Is it?", ANSWER]);
+  expect(await drawn([record(1, "user_input", { text: "Is it?", clientMessageId: "claude_user:p:99" }), record(2, "user_input", own), first])).toEqual(["Is it?", ANSWER]);
+  expect(await drawn([heard(1, { role: "operator", messageId: "claude_user:p:99", text: "Is it?" }), heard(2, { role: "operator", messageId: "lens:1", aliases: ["claude_user:p:99"], text: "Is it?" })])).toEqual(["Is it?"]);
+});
+
+describe("what was really said twice", () => {
+  it("stays twice: other ids are other messages, also beside one that has aliases", async () => {
+    const again = record(7, "user_input", { text: "Is it?", clientMessageId: "lens:3", aliases: ["claude_user:p:200"] });
+    expect(await drawn([sent, first, between, again, record(8, "text", { text: ANSWER, itemId: "msg_2", aliases: ["shown-2"] })])).toEqual(["Is it?", ANSWER, "And this?", "Is it?", ANSWER]);
+  });
+
+  it("stays twice when a program counts its ids anew, and a copy of the second joins the second", async () => {
+    const rows = [heard(1, { messageId: "item_1", text: "One" }), heard(2, { role: "operator", messageId: "lens:2", text: "And?" }), heard(3, { messageId: "item_1", text: "Two" }), heard(4, { messageId: "item_1", aliases: ["shown-1"], text: "Two" })];
+    expect(await drawn(rows)).toEqual(["One", "And?", "Two"]);
+  });
+});
+
+it("leaves everything as it is when nothing names another id", () => {
+  const rows = [sent, first, work, between, heard(3, { messageId: "msg_1", text: ANSWER }), heard(6, { messageId: "shown-1", text: ANSWER }), heard(7, { messageId: "msg_9", aliases: [], text: "x" })];
+  expect(oneRowPerItem(rows, () => false)).toBe(rows);
+});

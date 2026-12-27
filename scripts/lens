@@ -1,0 +1,16 @@
+#!/usr/bin/env sh
+# Packaged Lens SDK CLI launcher (`lens`), the same as lens-cmd.
+# Resolves symlinks so this script can be symlinked onto PATH (e.g. ~/.local/bin/lens).
+# Thin client over the running Lens backend command API; agents never invoke scripts or venv paths.
+set -eu
+
+SCRIPT_PATH="$0"
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED="$(readlink -f "$SCRIPT_PATH" 2>/dev/null || true)"
+  if [ -n "$RESOLVED" ]; then
+    SCRIPT_PATH="$RESOLVED"
+  fi
+fi
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+exec "$SCRIPT_DIR/lens-cli" "$@"

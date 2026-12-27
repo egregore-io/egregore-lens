@@ -8,6 +8,7 @@ import { useCommentThreads } from "@/ui/features/comments/useCommentThreads";
 import { LensRuntimeProvider } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
+import { commentsOverNexus } from "./__tests__/fakeCommentsStore";
 import { createFakeActionItemsBackend, domainCommentsRuntime } from "./__tests__/fakeActionItemsBackend";
 
 afterEach(() => {
@@ -17,7 +18,10 @@ afterEach(() => {
   delete window.lensElectron;
 });
 
-it("refreshes the open thread and card via bus events and visibilitychange with zero background polling", async () => {
+// The shared store has one change feed, and nothing is asked for when a window comes back.
+const formerStore = it.skipIf(commentsOverNexus.use);
+
+formerStore("refreshes the open thread and card via bus events and visibilitychange with zero background polling", async () => {
   vi.useFakeTimers();
   const backend = createFakeActionItemsBackend();
   backend.install();
@@ -69,7 +73,7 @@ it("refreshes the open thread and card via bus events and visibilitychange with 
   expect(pollCount()).toBe(pollsAtUnmount);
 });
 
-it("keeps one visibility probe in flight and ignores a late response after the last subscriber leaves", async () => {
+formerStore("keeps one visibility probe in flight and ignores a late response after the last subscriber leaves", async () => {
   let finish!: (id: string) => void;
   const runtime = domainCommentsRuntime();
   runtime.latestEntryId = vi.fn()

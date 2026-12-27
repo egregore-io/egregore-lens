@@ -15,25 +15,35 @@ import { lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime";
 import { Button } from "@/ui/design/primitives";
 import type {
   CommentCursor,
+  CommentFilePlacement,
   CommentEntryView,
   CommentRecipientInput,
   CommentSubjectInput,
   CommentThreadView,
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
+import type { AttachmentDraft } from "@/ui/features/chat/attachments/useAttachments";
+import { AttachmentStoreProvider } from "./CommentAttachments";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import {
   commentDraftKey,
   editCommentDraft,
+  inWords,
   readCommentDraft,
+  readDraftFiles,
+  sameFiles,
   settleCommentDraft,
+  settleDraftFiles,
+  writeDraftFiles,
+  type CommentDraftFiles,
   type CommentDrafts,
   type CommentVoiceContext,
 } from "./commentDrafts";
 import {
   CommentPanelUiSeat,
   getCommentPanelUiSeat,
+  keptCommentSeat,
   useCommentPanelStateOwner,
 } from "./commentPanelState";
 import { NOT_SENT_TOOLTIP, unavailableText } from "./commentFormat";
@@ -45,6 +55,7 @@ import {
   CommentLinkedAgentsProvider,
   type CommentLinkedAgents,
   CommentMarksProvider,
+  CommentPeopleProvider,
   CommentNoticeLine,
   CommentStoreAnnouncer,
   CommentStoreReadOnly,
@@ -66,6 +77,9 @@ import {
   type CommentMentionControl,
 } from "./CommentMentions";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
+import { AnsweringLine, CommentAnswers, inAnswerOrder, shownNumber } from "./commentAnswers";
+import { endMessageFocus, useMessageFocus, type MessageFocus } from "./messageFocus";
+import { CommentThreadPlate } from "./CommentThreadCards";
 import { markTaskDiscussionSeen } from "./taskDiscussionSeen";
 import { useInitialCommentThread } from "./TaskDiscussionMark";
 import {
@@ -81,7 +95,14 @@ import {
   recipientsDecision,
   type RecipientDecision,
 } from "./recipientDecision";
-import { canSend } from "./sendComment";
+import { ResolvedFold, ResolvedLine, useAnswersSeen, useResolvedFold } from "./ResolvedFold";
+import { canSend, newEntryOwnerPolicy } from "./sendComment";
+import { ResolveChoice } from "./UnsentComments";
+import { useResolveWithUnsent } from "./useResolveWithUnsent";
+import { discussionName, sayUnseen } from "./unseenResult";
+
+/** How long a message that a marker opened stays marked. */
+const SHOWN_MS = 2400;
 
 export type CommentThreadsProps = {
   /** What the threads are about. */
@@ -104,10 +125,22 @@ export type CommentThreadsProps = {
    * `discussion`: fold existing conversations into one-line previews with a
    * single composer. `card`: a task card's discussion (the task card
    * mock-up): one thread's latest two comments in full, the earlier ones one
-   * click away, then one reply row. Who a comment goes to, what is sent and
-   * the thread rules are the same in every presentation.
+   * click away, then one reply row. `cards`: every open thread in full on a
+   * plate of its own, the closed ones folded away, and one box at the foot that
+   * starts a new comment unless a thread was chosen to reply in. Who a comment
+   * goes to, what is sent and the thread rules are the same in every presentation.
    */
-  presentation?: "full" | "discussion" | "conversation" | "card";
+  /** The thread stands on the page of the task or ticket it is about. */
+  onOwnPage?: boolean;
+  presentation?: "full" | "discussion" | "conversation" | "card" | "cards";
+  /** `cards`: what else can be done with one thread, as menu items. */
+  threadMenu?: (thread: CommentThreadView, entries: readonly CommentEntryView[]) => import("react").ReactNode;
+  /** `cards`: what the box for a new comment is called, where "New comment" would not say what it is about. */
+  newCommentLabel?: string;
+  /** `cards`: what stands there while there are no comments; `null`: nothing. */
+  emptyText?: string | null;
+  /** How many threads there are, once they are read, and whether something here is half written. */
+  onCount?: (count: { open: number; closed: number; begun: boolean }) => void;
   /** Project conversation display only. C40 provenance and stored labels stay unchanged. */
   localAuthorLabel?: (stored: string) => string | undefined;
   /** A tight card (a Board card): the reply hint is one word and the recipient its avatar. */
@@ -146,11 +179,16 @@ export type CommentThreadsProps = {
    * hint; Save stays off). Replies to existing threads are unaffected.
    */
   newThreadBlocked?: string | null;
+  /** A new discussion was saved here. */
+  onStarted?: (threadRef: string) => void;
+  /** What the person can do instead, beside the reason. */
+  blockedOther?: { label: string; onChoose: () => void } | null;
   /**
    * Checked when a new thread is saved, before anything is written (a fresh
-   * read of what it is about): a reason refuses, keeping the draft.
+   * read of what it is about): a reason refuses, keeping the draft. A placement: what it is
+   * about stands there now, so it is saved there.
    */
-  checkBeforeNew?: () => Promise<string | null>;
+  checkBeforeNew?: () => Promise<string | CommentFilePlacement | null>;
   /**
    * The action that opened the panel, a new object per action: `create` opens
    * the new-thread composer at once (also beside existing threads, and again
@@ -158,17 +196,16 @@ export type CommentThreadsProps = {
    * thread. Drafts are kept either way.
    */
   composeRequest?: { create: boolean } | null;
+  /** A new comment was just begun here (an object per press): its box takes the focus. */
+  begun?: object;
 };
 
 // undefined while initial reads are pending, [] for Save only.
 type ComposerTarget = readonly CommentDeliveryTarget[] | undefined;
 
-/** A click whose authority ended (comments refused, even if recovered, or the panel moved on) before it was sent. */
-const STALE_CLICK = "Comments became read-only or this panel moved on before this was sent: nothing was sent. Send again.";
-
 /** "manager", "manager and ray", "manager, ray and reviewer". */
-function namesOf(targets: readonly CommentDeliveryTarget[]): string {
-  const names = targets.map((target) => target.label);
+function namesOf(targets: readonly CommentDeliveryTarget[], handles = false): string {
+  const names = targets.map(({ label }) => handles ? "@" + label.replace(/^@/, "") : label);
   return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
@@ -184,11 +221,12 @@ export function CommentThreads(props: CommentThreadsProps) {
     if (projects.size !== 1) return null;
     return { projectId: [...projects][0]!, agents: projectTargets.map((target) => target.recipient) };
   }, [targets]);
+  const people = useMemo(() => (props.delivery ? mentionTargetsOf(props.delivery) : []).map(({ candidate }) => candidate), [props.delivery]);
   return (
     <CommentMarksProvider value={props.marks ?? false}>
       <CommentLinkedAgentsProvider value={linked}>
         <CommentThreadsBoundary label={props.label}>
-          <CommentThreadsPanel {...props} />
+          <CommentPeopleProvider value={people}><CommentThreadsPanel {...props} /></CommentPeopleProvider>
         </CommentThreadsBoundary>
       </CommentLinkedAgentsProvider>
     </CommentMarksProvider>
@@ -203,6 +241,7 @@ function CommentThreadsPanel({
   label = "Comments",
   delivery = null,
   presentation = "full",
+  onOwnPage = false,
   localAuthorLabel,
   tight = false,
   marks = false,
@@ -210,19 +249,27 @@ function CommentThreadsPanel({
   threadOpenRequest,
   entryAction,
   cardNote,
+  threadMenu,
+  newCommentLabel,
+  emptyText,
+  onCount,
   threadFilter,
   hasOlderThreads,
   scope,
   newThreadBlocked = null,
+  blockedOther = null,
+  onStarted,
   checkBeforeNew,
   composeRequest = null,
+  begun,
 }: CommentThreadsProps) {
   const seatOwner = useCommentPanelStateOwner();
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisit();
   const runtimePort = useRuntimeCommentsPort();
   const sharedOwner =
-    givenPort === undefined && seatOwner && seatOwner.runtime === runtime && seatOwner.visit === visit
+    seatOwner && (givenPort === undefined || (seatOwner.kept && givenPort === seatOwner.port))
+      && seatOwner.runtime === runtime && seatOwner.visit === visit
       ? seatOwner
       : null;
   const port = givenPort === undefined ? (sharedOwner ? sharedOwner.port : runtimePort) : givenPort;
@@ -237,9 +284,26 @@ function CommentThreadsPanel({
   );
   const seatKey = subject.kind === "decision" ? `${identity}\u0000${subject.projectId ?? ""}` : identity;
   const localSeat = useMemo(() => new CommentPanelUiSeat(), []);
-  const uiSeat = sharedOwner ? getCommentPanelUiSeat(sharedOwner, seatKey) : localSeat;
+  // What is half written outlives the panel: closing a ticket must not lose it, nor a comment that then fails.
+  const uiSeat = sharedOwner ? getCommentPanelUiSeat(sharedOwner, seatKey) : port ? keptCommentSeat(port, seatKey) : localSeat;
   const uiState = useSyncExternalStore(uiSeat.subscribe, uiSeat.snapshot, uiSeat.snapshot);
-  const { drafts, replyThreads, composingNew } = uiState;
+  const { drafts, files, replyThreads, composingNew, answering } = uiState;
+  const setAnswering = useCallback(
+    (updater: (current: typeof answering) => typeof answering) =>
+      uiSeat.update((current) => {
+        const next = updater(current.answering);
+        return next === current.answering ? current : { ...current, answering: next };
+      }),
+    [uiSeat],
+  );
+  const setFiles = useCallback(
+    (updater: (current: CommentDraftFiles) => CommentDraftFiles) =>
+      uiSeat.update((current) => {
+        const next = updater(current.files);
+        return next === current.files ? current : { ...current, files: next };
+      }),
+    [uiSeat],
+  );
   const setDrafts = useCallback(
     (updater: (current: CommentDrafts) => CommentDrafts) =>
       uiSeat.update((current) => {
@@ -266,8 +330,11 @@ function CommentThreadsPanel({
   );
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
   const card = presentation === "card";
+  const cards = presentation === "cards";
+  const fold = useResolvedFold(identity);
+  const plateWanted = useRef<string | null>(null);
   const conversation = presentation === "conversation";
-  const compact = conversation || presentation === "discussion" || card;
+  const compact = conversation || presentation === "discussion" || card || cards;
   // The card: earlier comments shown, per thread.
   const [earlierShown, setEarlierShown] = useState<Readonly<Record<string, boolean>>>({});
   const selectReply = (id: string) => {
@@ -293,6 +360,8 @@ function CommentThreadsPanel({
   useReadOnlyFocus({ latched: storeRefused !== null, owner, panelRef, titleRef, infoRef, sendIntent });
   const canPage = storeRefused === null;
   const loadedThreads = useMemo(() => state.threads.map((entry) => entry.thread), [state.threads]);
+  /** The requested thread that could not be paged to. A change elsewhere does not try again, the button does. */
+  const pagingFailed = useRef<string | null>(null);
   const showOlderThreads =
     canPage &&
     state.olderThreads !== null &&
@@ -331,6 +400,7 @@ function CommentThreadsPanel({
         release,
       };
     }
+    pagingFailed.current = null;
     void threads.loadOlderThreads(threadFilter);
   }, [dropOlderFocus, owner, threadFilter, threads, visibleThreads]);
   useEffect(() => () => dropOlderFocus(), [dropOlderFocus, owner]);
@@ -374,8 +444,8 @@ function CommentThreadsPanel({
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(local, null);
   // What the panel is on now, for an answer that arrives after an await.
-  const latestRef = useRef({ owner, newKey, blocked: newThreadBlocked });
-  latestRef.current = { owner, newKey, blocked: newThreadBlocked };
+  const latestRef = useRef({ newKey });
+  latestRef.current = { newKey };
   const taskId = compact && subject.kind === "task" ? subject.taskId : null;
   const contextThreadId = useInitialCommentThread(taskId);
   const requestedThread = initialThreadRef ?? contextThreadId;
@@ -392,12 +462,59 @@ function CommentThreadsPanel({
   const replyThread = selectedId || requestedThread
     ? visibleThreads.find((entry) => entry.thread.id === selectedId)
     : visibleThreads.find((entry) => (entry.thread.state === "open" || (subject.kind === "decision" && entry.thread.closedReason === "decision decided")));
+  // A marker can name one message. Page back to it, then show it.
+  const wantedMessage = useMessageFocus();
+  const wantedIn = wantedMessage && state.phase === "ready"
+    ? state.threads.find((entry) => entry.thread.id === wantedMessage.threadId) : undefined;
+  const triedPage = useRef<{ focus: MessageFocus; cursor: number } | null>(null);
+  const { loadOlderEntries } = threads;
+  useEffect(() => {
+    if (!wantedMessage || !wantedIn || wantedIn.loadingOlder) return;
+    if (!wantedIn.entries.some((entry) => entry.id === wantedMessage.entryId)) {
+      const cursor = wantedIn.olderEntries;
+      const tried = triedPage.current;
+      // Not there, or that page could not be read (the panel says so).
+      if (cursor === null || !canPage || (tried?.focus === wantedMessage && tried.cursor === cursor)) {
+        endMessageFocus(wantedMessage);
+        return;
+      }
+      triedPage.current = { focus: wantedMessage, cursor };
+      void loadOlderEntries(wantedIn.thread.id);
+      return;
+    }
+    if (!earlierShown[wantedIn.thread.id]) {
+      setEarlierShown((shown) => ({ ...shown, [wantedIn.thread.id]: true }));
+      return;
+    }
+    const row = [...panelRef.current?.querySelectorAll<HTMLElement>("[data-entry-id]") ?? []]
+      .find((node) => node.dataset.entryId === wantedMessage.entryId);
+    if (!row) return;
+    const fold = row.closest("details");
+    if (fold) fold.open = true;
+    endMessageFocus(wantedMessage);
+    row.tabIndex = -1;
+    row.scrollIntoView?.({ block: "center" });
+    row.focus({ preventScroll: true });
+    row.dataset.shownMessage = "";
+    setTimeout(() => { delete row.dataset.shownMessage; }, SHOWN_MS);
+  }, [wantedMessage, wantedIn, canPage, loadOlderEntries, earlierShown]);
   // Each fresh action decides the new-thread composer (see `composeRequest`).
+  // The save-time check of a new thread: in progress, and its last refusal for this draft.
+  const [checkingNew, setCheckingNew] = useState(false);
+  const [newRefusal, setNewRefusal] = useState<{ key: string; reason: string } | null>(null);
   useEffect(() => {
     if (!composeRequest) return;
+    // Another place, or the same one found again: what was refused before says nothing about it.
+    setNewRefusal(null);
     if (composeRequest.create) setComposingNew(local);
     else setComposingNew((current) => (current === local ? null : current));
   }, [composeRequest, local]);
+  const beginIn = useRef(newKey);
+  beginIn.current = newKey;
+  const requestFocus = focus.request;
+  useEffect(() => {
+    if (begun) requestFocus(beginIn.current);
+  }, [begun, requestFocus]);
   // The subject is done, dropped, decided or withdrawn: nothing starts or
   // reopens here; its discussions stay readable.
   const subjectClosed = state.subjectClosed;
@@ -405,16 +522,16 @@ function CommentThreadsPanel({
     canWrite &&
     !subjectClosed &&
     (composingNew === local || (state.phase === "ready" && !state.loadError && visibleThreads.length === 0));
-  // The save-time check of a new thread: in progress, and its last refusal for this draft.
-  const [checkingNew, setCheckingNew] = useState(false);
-  const [newRefusal, setNewRefusal] = useState<{ key: string; reason: string } | null>(null);
+
+  const refusedNew = newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null);
 
   // A project row can point past the first page of this task's discussions.
   const { loadOlderThreads } = threads;
   useEffect(() => {
     if (requestedThread && !initial && canPage && state.phase === "ready" && state.olderThreads !== null
-      && !state.loadingOlderThreads && !state.loadError) {
-      void loadOlderThreads();
+      && !state.loadingOlderThreads) {
+      if (state.loadError) pagingFailed.current = requestedThread;
+      else if (pagingFailed.current !== requestedThread) void loadOlderThreads();
     }
   }, [requestedThread, initial, canPage, state.phase, state.olderThreads, state.loadingOlderThreads, state.loadError, loadOlderThreads]);
   useEffect(() => {
@@ -450,13 +567,18 @@ function CommentThreadsPanel({
   const nameForRecipient = (recipient: CommentRecipientInput) =>
     allTargets.find((candidate) => sameRecipient(candidate.recipient, recipient))?.label
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
-  // The host's delivery as of its latest render, read AT SEND: who a
-  // comment goes to is resolved from it at the click, never from a copy taken while typing.
-  const deliveryRef = useRef(delivery);
-  deliveryRef.current = delivery;
-  const latestDelivery = useCallback(() => deliveryRef.current, []);
-  // Who a comment goes to (C40; the rule in the earlier design): the owner first, then each agent
-  // its own text @mentions. The composer previews that (`recipientsDecision`); Send resolves
+  const isRecipientBusy = (recipient: string) => {
+    const clean = recipient.replace(/^@/, "").trim().toLowerCase();
+    if (!clean) return false;
+    return allTargets.some((candidate) =>
+      candidate.busy === true && (
+        candidate.recipient.targetId === recipient ||
+        candidate.direct?.agentId === recipient ||
+        candidate.label.replace(/^@/, "").trim().toLowerCase() === clean
+      ),
+    );
+  };
+  // The composer previews the shared thread rule. Send resolves
   // it again from live data at the click. With no delivery host (or a port that cannot
   // send): Save only. While the delivery is being read: not known yet.
   type Decision = RecipientDecision;
@@ -471,14 +593,20 @@ function CommentThreadsPanel({
   );
   const mentionCandidates = mentionTargets.map(({ candidate }) => candidate);
   const commentOwner = deliveryOn ? ownerOf(delivery) : null;
-  const decide = (key: string): Decision =>
-    deliveryOn ? recipientsDecision(delivery, readCommentDraft(drafts, key)) : SAVE_ONLY;
+  const decide = (key: string): Decision => {
+    if (!deliveryOn) return SAVE_ONLY;
+    const text = readCommentDraft(drafts, key);
+    const decision = recipientsDecision(delivery, text, answering[key], newEntryOwnerPolicy(subject.kind));
+    if (!decision.targets?.length || (!text.trim() && !answering[key] && !readDraftFiles(files, key).length)) return decision;
+    const line = "to " + namesOf(decision.targets, true);
+    return { ...decision, note: [line, decision.note].filter(Boolean).join(" · ") };
+  };
   const ownerCandidate = commentOwner ? mentionCandidates.find((candidate) => candidate.key === commentOwner.linkId) ?? null : null;
   const mentionsFor = (decision: Decision): CommentMentionControl | null => {
     if (!deliveryOn || !mentionCandidates.length) return null;
     return {
       candidates: mentionCandidates,
-      owner: ownerCandidate,
+      owner: commentOwner && decision.targets?.includes(commentOwner) ? ownerCandidate : null,
       ownerTitle: MENTION_OWNER_THREAD,
       reachOf: (linkId) => {
         const chosen = decision.targets;
@@ -516,7 +644,12 @@ function CommentThreadsPanel({
       placeholder: names ? `Comment or ask ${names} about this` : "Write a comment",
     };
   };
-  const deliveryNote = deliveryOn && !delivery.loading && !allTargets.length ? delivery.unavailableReason : null;
+  const resolving = useResolveWithUnsent({ port, delivery: deliveryOn ? delivery : null, ownerPolicy: newEntryOwnerPolicy(subject.kind), asksAlways: subject.kind === "file" || subject.kind === "file_range",
+    close: threads.closeThread });
+  const resolveChoice = (threadId: string) => resolving.asked?.threadId === threadId ? (
+    <ResolveChoice count={resolving.asked.count} blocked={resolving.blocked} busy={resolving.busy} problem={resolving.problem}
+      onSendAndResolve={() => void resolving.sendAndClose()} onResolve={resolving.closeUnsent} onCancel={resolving.cancel} />
+  ) : null;
   const newDecision = decide(newKey);
   const newTarget = newDecision.targets;
 
@@ -526,24 +659,58 @@ function CommentThreadsPanel({
     setAcks((current) => (key in current ? withoutKey(current, key) : current));
   }, [setDrafts]);
 
+  /** The files of one draft, where comments take files at all. */
+  const attachmentsOf = (key: string, touched: () => void): AttachmentDraft | null => port?.attachments ? {
+    store: port.attachments,
+    items: readDraftFiles(files, key),
+    onChange: (next) => {
+      touched();
+      setFiles((current) => writeDraftFiles(current, key, next(readDraftFiles(current, key))));
+    },
+  } : null;
+  const keptWords = (key: string) => inWords(readCommentDraft(drafts, key), readDraftFiles(files, key));
+
   // Saved, and (with a target) handed on to be sent: the row shows the send.
+  /** `only`: leave it if the person chose another message meanwhile. */
+  const answer = (key: string, entry: CommentEntryView | undefined, only?: CommentEntryView) => setAnswering((current) => {
+    if (only && current[key] !== only) return current;
+    const { [key]: _previous, ...rest } = current;
+    return entry ? { ...rest, [key]: entry } : rest;
+  });
+  const answerMessage = (threadId: string, key: string) => (entry: CommentEntryView) => {
+    answer(key, entry);
+    selectReply(threadId);
+    focus.request(key);
+  };
+
+  /** The box at the foot is for a new comment again. What was begun in a thread stays there. */
+  const composeNew = (focused: boolean) => {
+    setReplyThreads((previous) => (local in previous ? withoutKey(previous, local) : previous));
+    setComposingNew(local);
+    if (focused) focus.request(newKey);
+  };
   const acknowledge = (key: string, entry: CommentEntryView | null, sending: boolean) => {
+    const number = entry && shownNumber(entry);
+    const saved = number ? `Saved as ${number}` : "Saved";
     const text = entry
       ? sending
-        ? `Saved as ${entry.alias}.`
-        : `Saved as ${entry.alias}. Not sent to an agent yet.`
+        ? `${saved}.`
+        : `${saved}. Not sent to an agent yet.`
       : NOT_SENT_TOOLTIP;
     setAcks((current) => ({ ...current, [key]: text }));
   };
 
   // The Send of a comment: it is saved, then handed to Nexus for the
-  // owner and every agent it @mentions, resolved from the host's delivery AT THIS CLICK.
-  const sendIntentFor = (key: string, written: string, saveOnly: boolean) => {
+  // recipients resolved from the parent and the live roster at this click.
+  const sendIntentFor = (key: string, written: string, saveOnly: boolean, chosen: ComposerTarget) => {
     if (!deliveryOn || saveOnly) return undefined;
     const draft = drafts[key];
     const voice = typeof draft === "object" && draft.text === written ? { voiceContext: draft.voiceContext } : {};
-    return { delivery: latestDelivery, typed: written, ...voice };
+    return { delivery, typed: written, answered: answering[key], shownTo: (chosen ?? []).map(({ label }) => label), ...voice };
   };
+
+  const forgetSave = (key: string, requestId: string) => uiSeat.update(current =>
+    current.saving[key]?.requestId === requestId ? { ...current, saving: withoutKey(current.saving, key) } : current);
 
   // `chosen`: who the composer shows it goes to (undefined: not known yet); `saveOnly`: the
   // composer's own Save action.
@@ -551,14 +718,28 @@ function CommentThreadsPanel({
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
     const written = readCommentDraft(drafts, key);
-    if (!written.trim() || (chosen === undefined && !saveOnly)) return;
+    const sent = readDraftFiles(files, key);
+    if ((!written.trim() && !sent.length) || (chosen === undefined && !saveOnly)) return;
     //: the owner leads the comment it is sent to them in ("@manager I need this to change").
-    const body = !saveOnly && chosen?.length ? withOwnerLead(written, commentOwner) : written;
+    const body = !saveOnly && !answering[key] && commentOwner && chosen?.includes(commentOwner) ? withOwnerLead(written, commentOwner) : written;
     const intent = sendIntent.capture();
-    const send = sendIntentFor(key, written, saveOnly);
-    const result = await threads.appendTo(thread.id, body, send);
+    const send = sendIntentFor(key, written, saveOnly, chosen);
+    const answered = answering[key];
+    const parent = answered?.address;
+    const kept = uiSeat.snapshot().saving[key];
+    const requestId = kept?.body === body && kept.parent === parent && sameFiles(kept.files, sent) ? kept.requestId : crypto.randomUUID().replaceAll("-", "");
+    if (port?.openWithEntry) {
+      uiSeat.update(current => ({ ...current, saving: { ...current.saving, [key]: { body, files: sent, parent, requestId } } }));
+    }
+    const result = await threads.appendTo(thread.id, body, send, parent ? { address: parent } : undefined, requestId, sent);
+    if (result.ok) {
+      forgetSave(key, requestId);
+      answer(key, undefined, answered);
+    }
+    if (result.ok && cards) composeNew(true);
     sendIntent.settle(intent, result);
     setDrafts((current) => settleCommentDraft(current, key, written, result.ok ? "saved" : "failed"));
+    setFiles((current) => settleDraftFiles(current, key, sent, result.ok ? "saved" : "failed"));
     if (result.ok) acknowledge(key, result.entry, Boolean(send && chosen?.length));
   };
 
@@ -566,57 +747,61 @@ function CommentThreadsPanel({
     const chosen = newTarget;
     const written = readCommentDraft(drafts, newKey);
     // The host's refusal as of this render: checked again at the moment of saving.
-    if (!written.trim() || (chosen === undefined && !saveOnly) || newThreadBlocked || checkingNew) return;
+    const sent = readDraftFiles(files, newKey);
+    if ((!written.trim() && !sent.length) || (chosen === undefined && !saveOnly) || newThreadBlocked || checkingNew) return;
     //: the owner leads the comment it is sent to them in.
-    const body = !saveOnly && chosen?.length ? withOwnerLead(written, commentOwner) : written;
-    // The CLICK's authority and owner, taken BEFORE any await (the host's
-    // preflight check included): after each await they are checked again,
-    // and a stale intent opens, appends and sends nothing; the draft stays
-    // and a fresh click is needed.
-    const click = threads.captureClick();
-    const ownerAtStart = owner;
-    const keyAtStart = newKey;
-    const stale = (): string | null => {
-      const now = latestRef.current;
-      if (now.owner !== ownerAtStart || now.newKey !== keyAtStart || now.blocked) return "";
-      if (!click || !click.live()) return STALE_CLICK;
-      return null;
-    };
+    const body = !saveOnly && commentOwner && chosen?.includes(commentOwner) ? withOwnerLead(written, commentOwner) : written;
+    // From here on only this counts, not what the panel shows.
+    const kept = uiSeat.snapshot().saving[newKey];
+    const post = threads.prepare(body, sendIntentFor(newKey, written, saveOnly, chosen), kept?.body === body && sameFiles(kept.files, sent) ? kept.requestId : undefined, sent);
+    if (!post) return;
+    const { requestId } = post;
+    // A change notice may reveal the new thread before the save is acknowledged.
+    // Keep the draft visible until the answer confirms it.
+    if (port?.openWithEntry) setComposingNew(local);
+    uiSeat.update((current) => ({ ...current, saving: { ...current.saving, [newKey]: { body, files: sent, requestId } } }));
+    const here = () => Boolean(panelRef.current) && latestRef.current.newKey === newKey;
+    let placement: CommentFilePlacement | null = null;
     if (checkBeforeNew) {
-      // A fresh check of what the thread is about, before anything is written.
-      // Its answer counts only if the click still stands when it arrives;
-      // either way the draft stays until saved.
+      // A fresh look at what the thread is about, before anything is written.
       setCheckingNew(true);
-      let reason: string | null;
+      let found: string | CommentFilePlacement | null;
       try {
-        reason = await checkBeforeNew();
+        found = await checkBeforeNew();
       } catch {
-        reason = "Lens could not check what this comment is about. Try again.";
+        found = "Lens could not check what this comment is about. Try again.";
       } finally {
         setCheckingNew(false);
       }
-      const why = stale();
-      if (why !== null) {
-        if (why) setNewRefusal({ key: keyAtStart, reason: why });
+      if (typeof found === "string") {
+        setNewRefusal({ key: newKey, reason: found });
+        if (!here()) sayUnseen(`Your comment on ${discussionName(post.subject)} was not saved. The text is still there. ${found}`);
         return;
       }
-      setNewRefusal(reason ? { key: keyAtStart, reason } : null);
-      if (reason) return;
+      setNewRefusal(null);
+      placement = found;
     }
     const intent = sendIntent.capture();
-    const send = sendIntentFor(newKey, written, saveOnly);
-    const result = await threads.startThread(body, send, click);
+    const result = await threads.savePost(post, placement);
+    if (result.threadId) forgetSave(newKey, requestId);
     sendIntent.settle(intent, result);
-    if (compact && result.threadId) {
+    if (compact && result.threadId && !(cards && result.ok)) {
       const id = result.threadId;
       setReplyThreads((previous) => ({ ...previous, [local]: id }));
     }
     if (result.ok) {
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, written, "saved"));
-      acknowledge(threadKey, result.entry, Boolean(send && chosen?.length));
+      setFiles((current) => settleDraftFiles(current, newKey, sent, "saved"));
+      acknowledge(cards ? newKey : threadKey, result.entry, Boolean(post.send && chosen?.length));
+      if (cards) {
+        composeNew(here());
+        plateWanted.current = result.threadId;
+        return;
+      }
       setComposingNew((current) => (current === local ? null : current));
-      focus.request(threadKey);
+      if (here()) focus.request(threadKey);
+      if (result.alias) onStarted?.(result.alias);
       return;
     }
     if (result.threadId) {
@@ -625,10 +810,44 @@ function CommentThreadsPanel({
       const threadKey = commentDraftKey(identity, result.threadId);
       // Its recipients move with it: they are read from its own text again.
       setDrafts((current) => settleCommentDraft(current, newKey, written, "failed", threadKey));
+      setFiles((current) => settleDraftFiles(current, newKey, sent, "failed", threadKey));
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);
     }
   };
+
+  const counted = state.phase === "ready" && !state.loadError;
+  const openCount = visibleThreads.filter(({ thread }) => thread.state === "open").length;
+  const closedCount = visibleThreads.length - openCount;
+  const halfWritten = Object.keys(drafts).some((key) => readCommentDraft(drafts, key).trim() !== "") || Object.keys(files).length > 0;
+  // In the same picture as the comments themselves.
+  useLayoutEffect(() => {
+    if (counted) onCount?.({ open: openCount, closed: closedCount, begun: halfWritten });
+  }, [counted, openCount, closedCount, halfWritten, onCount]);
+  // What a marker opened, and what was just written, comes into view: once.
+  const plateAsked = useRef("");
+  useEffect(() => {
+    if (!cards) return;
+    if (initial) {
+      const asked = [initial.thread.id, threadOpenRequest].join();
+      if (plateAsked.current !== asked) plateWanted.current = initial.thread.id;
+      plateAsked.current = asked;
+    }
+    const node = plateWanted.current && [...panelRef.current?.querySelectorAll<HTMLElement>("[data-thread-id]") ?? []]
+      .find((candidate) => candidate.dataset.threadId === plateWanted.current);
+    if (!node) return;
+    plateWanted.current = null;
+    node.scrollIntoView?.({ block: "nearest" });
+  }, [cards, initial, threadOpenRequest, visibleThreads]);
+
+  const resolvedOf = ({ thread, entries }: CommentThreadState) => ({ id: thread.id, closedAt: thread.closedAt, entries });
+  // A marker that names a resolved discussion opens it where it stands.
+  const askedResolved = initial?.thread.state === "closed" ? initial.thread.id : null;
+  const { show: showResolved } = fold;
+  useEffect(() => {
+    if (askedResolved) showResolved(askedResolved);
+  }, [askedResolved, threadOpenRequest, showResolved]);
+  useAnswersSeen(askedResolved && initial ? resolvedOf(initial) : null);
 
   const newThreadAction = canWrite && subjectClosed && visibleThreads.length > 0 ? (
     <span className="lens-comments-blocked" title={subjectClosed}>
@@ -676,7 +895,7 @@ function CommentThreadsPanel({
           disabled={entry.busy !== null}
           aria-label={compact ? "Close comment thread" : `Close comment thread ${thread.alias}`}
           title="Close comment thread"
-          onClick={() => void threads.closeThread(thread.id)}
+          onClick={() => void resolving.resolve(entry)}
         >
           {compact ? <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" /> : "Close"}
         </Button>
@@ -720,13 +939,18 @@ function CommentThreadsPanel({
         </Button>
       ) : null;
     const composer =
-      canWrite && replyable && (!compact || active) ? (
+      canWrite && replyable && (!compact || active) ? (<>
+        <AnsweringLine entry={answering[key]} onCancel={() => answer(key, undefined)} />
         <CommentComposer
           draftKey={key}
           ref={focus.register(key)}
           label={`Comment on ${thread.alias}`}
           {...composerLabels(`Send comment on ${thread.alias}`, decision, true)}
+          showNote={Boolean(decision.note)}
           value={readCommentDraft(drafts, key)}
+          attachments={attachmentsOf(key, () => {
+            if (compact && replyThreads[local] !== thread.id) selectReply(thread.id);
+          })}
           busy={entry.busy !== null || target === undefined}
           acknowledgement={acks[key] ?? null}
           onChange={(text, voiceContext) => {
@@ -737,10 +961,10 @@ function CommentThreadsPanel({
           onSaveOnly={target === undefined ? () => void sendTo(entry, [], true) : undefined}
           saveOnlyBusy={entry.busy !== null}
           mentions={mentionsFor(decision)}
-          note={decision.note ?? deliveryNote}
+          note={decision.note}
         />
-      ) : storeRefused ? (
-        <CommentKeptDraft text={readCommentDraft(drafts, key)} />
+      </>) : storeRefused ? (
+        <CommentKeptDraft text={keptWords(key)} />
       ) : null;
     const entryDelivery = deliveryOn
       ? (comment: CommentEntryView) => (
@@ -750,12 +974,16 @@ function CommentThreadsPanel({
               nameForRecipient,
               sendingTo: entry.sending[comment.id] ?? null,
               outcomes: entry.sendOutcomes[comment.id] ?? null,
+              onSend: port?.deliverEntry ? (to) => void threads.sendAgain(entry.thread.id, comment.id, to) : undefined,
+              capabilities: port?.capabilities,
+              isRecipientBusy,
             }}
           />
         )
       : undefined;
     return (
       <li key={thread.id} className="lens-comments-thread-item" data-thread-id={thread.id}>
+        <CommentAnswers entries={entry.entries} reply={canWrite && replyable ? answerMessage(thread.id, key) : undefined}>
         <CommentThreadCard
           expandedConversation={conversation && entry === (initial ?? replyThread ?? visibleThreads[0])}
           preview={compact}
@@ -781,20 +1009,185 @@ function CommentThreadsPanel({
             )}
             {!compact && threadAction}
           </>}
-          composer={composer}
+          composer={<>{resolveChoice(thread.id)}{composer}</>}
           earlier={earlier}
           entryDelivery={entryDelivery}
         />
+        </CommentAnswers>
       </li>
     );
   };
 
+  if (cards) {
+    const answerable = ({ thread }: CommentThreadState) =>
+      thread.state === "open" || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
+    const begunIn = (key: string) => readCommentDraft(drafts, key).trim() !== "" || readDraftFiles(files, key).length > 0;
+    // A reply goes to the thread that was chosen, or that the marker opened, or where one was
+    // begun; never past a new comment that is being written.
+    const into = composingNew === local ? undefined
+      : visibleThreads.find((entry) => entry.thread.id === replyThreads[local] && answerable(entry))
+        ?? (begunIn(newKey) ? undefined
+          : (initial && answerable(initial) ? initial : undefined)
+            ?? visibleThreads.find((entry) => answerable(entry) && begunIn(commentDraftKey(identity, entry.thread.id))));
+    const open = visibleThreads.filter(answerable);
+    const closed = visibleThreads.filter((entry) => !open.includes(entry));
+    const plate = (entry: CommentThreadState) => {
+      const { thread } = entry;
+      const key = commentDraftKey(identity, thread.id);
+      const reply = () => {
+        selectReply(thread.id);
+        focus.request(key);
+      };
+      return (
+        <li key={thread.id} data-thread-id={thread.id}>
+          <CommentAnswers readerIsYou entries={entry.entries} reply={canWrite && answerable(entry) ? answerMessage(thread.id, key) : undefined}>
+          <CommentThreadPlate thread={thread} entries={inAnswerOrder(entry.entries)} chosen={entry === into} canReply={canWrite}
+            busy={entry.busy !== null} blocked={answerable(entry) ? null : reopenBlocked(thread)}
+            reference={"alias" in subject && subject.alias ? `${subject.alias}/${thread.alias}` : null}
+            menu={threadMenu?.(thread, entry.entries)}
+            earlier={canPage && entry.olderEntries !== null ? (
+              <button type="button" className="lens-comments-card-earlier" disabled={entry.loadingOlder}
+                onClick={() => void threads.loadOlderEntries(thread.id)}>
+                {entry.loadingOlder ? "Loading earlier comments" : "Show earlier comments"}
+              </button>
+            ) : null}
+            error={<>{entry.error ? <CommentNoticeLine notice={entry.error} /> : null}{resolveChoice(thread.id)}</>}
+            delivery={deliveryOn ? (comment) => <CommentDeliveryNote entry={comment} controls={{
+              nameForRecipient, outcomes: entry.sendOutcomes[comment.id] ?? null, sendingTo: entry.sending[comment.id] ?? null,
+              onSend: port?.deliverEntry ? (to) => void threads.sendAgain(entry.thread.id, comment.id, to) : undefined,
+              capabilities: port?.capabilities,
+              isRecipientBusy,
+            }} /> : undefined}
+            onReply={() => {
+              if (answerable(entry)) reply();
+              else void threads.reopenThread(thread.id).then((ok) => { if (ok) reply(); });
+            }}
+            onClose={() => void resolving.resolve(entry)}
+            onReopen={() => {
+              plateWanted.current = thread.id;
+              void threads.reopenThread(thread.id);
+            }} />
+          </CommentAnswers>
+        </li>
+      );
+    };
+    const key = into ? commentDraftKey(identity, into.thread.id) : newKey;
+    const decision = decide(key);
+    const chosen = decision.targets;
+    const names = chosen?.length ? namesOf(chosen) : null;
+    const opening = state.openingThread || Boolean(newThreadBlocked) || checkingNew;
+    const waiting = into ? into.busy !== null : opening;
+    const base = into ? `Send comment on ${into.thread.alias}` : "Send first comment of a new comment thread";
+    const send = (saveOnly: boolean) => void (into ? sendTo(into, saveOnly ? [] : chosen, saveOnly) : sendNew(saveOnly));
+    // The words in the empty box name the owner; no chip says it again.
+    const mentions = mentionsFor(decision);
+    const nobody = !deliveryOn || (!delivery.loading && !commentOwner);
+    const box = canWrite && (into || !subjectClosed) && state.phase === "ready" &&
+      // What was begun stays in sight while the comments cannot be read.
+      !(state.loadError && !visibleThreads.length && !begunIn(newKey));
+    return (
+      <AttachmentStoreProvider value={port?.attachments ?? null}>
+      <section ref={panelRef} className="lens-comments" aria-label={label} data-presentation={presentation}>
+        <h3 ref={titleRef} className="lens-comments-sr-only" tabIndex={-1}>Comments</h3>
+        <CommentStoreAnnouncer reason={storeRefused ? storeRefused.reason : null} />
+        <div className="lens-comments-plates">
+          {storeRefused ? <CommentStoreReadOnly ref={infoRef} reason={storeRefused.reason} /> : null}
+          {unavailable ? (
+            <CommentUnavailableLine
+              reason={unavailableReason || port ? "subject" : "port"}
+              text={unavailableReason || (port ? unavailableText(subject) : "Comments are not available in this window.")}
+            />
+          ) : null}
+          {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
+          {open.length ? <ol>{open.map(plate)}</ol> : null}
+          {state.phase === "loading" && !visibleThreads.length ? (
+            <p className="lens-comments-empty" role="status">Loading comments</p>
+          ) : null}
+          {state.phase === "ready" && !visibleThreads.length && !state.loadError && !unavailable && emptyText !== null ? (
+            <p className="lens-comments-empty">
+              {emptyText ?? "No comments yet."}{!canWrite ? "" : subjectClosed ? ` ${subjectClosed}` : commentOwner
+                ? ` What you write goes to ${commentOwner.label}.`
+                : nobody ? ` What you write is only saved.${mentionCandidates.length ? " Write @ to tell someone." : ""}` : ""}
+            </p>
+          ) : null}
+          <ResolvedFold threads={closed.map(resolvedOf)} shown={fold.shown} onToggle={fold.toggle}>
+            {closed.map((entry) => {
+              const { thread, entries } = entry;
+              const last = entries.at(-1);
+              const first = entries[0];
+              return (
+                <ResolvedLine key={thread.id} thread={resolvedOf(entry)} words={first?.body ?? thread.alias} when={thread.closedAt ?? last?.createdAt ?? null}
+                  who={first ? first.author.kind === "user" ? "You" : first.author.label || "Agent" : ""}
+                  open={fold.threads.includes(thread.id)} onToggle={() => fold.toggleThread(thread.id)}><ol>{plate(entry)}</ol></ResolvedLine>
+              );
+            })}
+          </ResolvedFold>
+          {showOlderThreads ? (
+            <button ref={olderTriggerRef} type="button" className="lens-comments-card-earlier" disabled={state.loadingOlderThreads}
+              onClick={requestOlderThreads}>
+              {state.loadingOlderThreads ? "Loading older comment threads" : "Show older comment threads"}
+            </button>
+          ) : null}
+        </div>
+        {state.newThreadError ? <CommentNoticeLine notice={state.newThreadError} /> : null}
+        {box ? (
+          <div className="lens-comments-foot">
+            {into ? <AnsweringLine readerIsYou entry={answering[key]} onCancel={() => answer(key, undefined)} /> : null}
+            <CommentReplyLine
+              key={key}
+              ref={focus.register(key)}
+              voiceScope={taskId ? key : undefined}
+              draftKey={key}
+              label={into ? `Comment on ${into.thread.alias}` : newCommentLabel ?? "New comment"}
+              sendLabel={composerLabels(base, decision).sendLabel ?? base}
+              sendText={chosen && !names ? "Save" : "Send"}
+              lead={<span className="lens-comments-lead">
+                {into ? <Button variant="ghost" size="xs" onClick={() => composeNew(true)}>New comment instead</Button> : null}
+              </span>}
+              saves={chosen !== undefined && !names}
+              placeholder={into ? (names ? `Reply to ${names}` : "Reply") : newCommentLabel ? newCommentLabel : names ? `Comment to ${names}, or @ someone` : "Comment, or @ someone"}
+              value={readCommentDraft(drafts, key)}
+              attachments={attachmentsOf(key, () => {
+                if (into) selectReply(into.thread.id);
+              })}
+              busy={waiting || chosen === undefined}
+              acknowledgement={acks[key] ?? null}
+              onChange={(text, voiceContext) => {
+                if (into) selectReply(into.thread.id);
+                edit(key, text, voiceContext);
+              }}
+              onSend={() => send(false)}
+              onSaveOnly={chosen === undefined ? () => send(true) : undefined}
+              saveOnlyBusy={waiting}
+              mentions={mentions && { ...mentions, owner: null }}
+              note={(into ? null : refusedNew) || decision.note}
+            />
+          </div>
+        ) : storeRefused ? <CommentKeptDraft text={keptWords(key)} />
+          : canWrite && subjectClosed && visibleThreads.length ? <p className="lens-comments-empty">{subjectClosed}</p> : null}
+      </section>
+      </AttachmentStoreProvider>
+    );
+  }
+
   if (card) {
-    const ticket = label === "Ticket comments";
+    const ticket = onOwnPage;
     // The thread on the card: the one replies go to (the requested, the
     // selected, else the first open one), else the first listed.
     const shown = replyThread ?? (requestedThread ? undefined : visibleThreads[0]);
     const others = visibleThreads.filter((entry) => entry !== shown);
+    const othersOpen = others.filter(({ thread }) => thread.state === "open");
+    const othersResolved = others.filter(({ thread }) => thread.state !== "open");
+    const other = ({ thread }: CommentThreadState) => (
+      <li key={thread.id} data-thread-id={thread.id}>
+        <button type="button" className="lens-comments-card-earlier" aria-label={`Show comment thread ${thread.alias}`}
+          onClick={() => selectReply(thread.id)}>
+          <ChevronRight aria-hidden="true" className="lens-comments-mark-icon" />
+          <span className="lens-comments-card-count">{thread.alias}</span>
+          {commentCountLabel(thread.entryCount)}
+        </button>
+      </li>
+    );
     // The reply row's words: the hint, and the action named by the decision.
     const replyLabels = (base: string, decision: Decision, isNew: boolean) => {
       const labels = composerLabels(base, decision);
@@ -826,7 +1219,7 @@ function CommentThreadsPanel({
       const threadAction = canWrite ? (
         open ? (
           <Button variant="ghost" size="icon-xs" disabled={entry.busy !== null} aria-label="Close comment thread"
-            title="Close comment thread" onClick={() => void threads.closeThread(thread.id)}>
+            title="Close comment thread" onClick={() => void resolving.resolve(entry)}>
             <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" />
           </Button>
         ) : reopenBlocked(thread) ? null : (
@@ -851,6 +1244,9 @@ function CommentThreadsPanel({
                 nameForRecipient,
                 sendingTo: entry.sending[comment.id] ?? null,
                 outcomes: entry.sendOutcomes[comment.id] ?? null,
+                onSend: port?.deliverEntry ? (to) => void threads.sendAgain(entry.thread.id, comment.id, to) : undefined,
+                capabilities: port?.capabilities,
+                isRecipientBusy,
               }}
             />
           )
@@ -887,8 +1283,9 @@ function CommentThreadsPanel({
             {cardNote}
             {latest.length ? (
               <CommentThreadScope thread={thread}>
+                <CommentAnswers readerIsYou entries={entry.entries} reply={replying ? answerMessage(thread.id, key) : undefined}>
                 <ol className="lens-comments-card-entries">
-                  {latest.map((comment) => (
+                  {inAnswerOrder(latest).map((comment) => (
                     <CommentCardEntry
                       key={comment.id}
                       entry={comment}
@@ -898,10 +1295,13 @@ function CommentThreadsPanel({
                     />
                   ))}
                 </ol>
+                </CommentAnswers>
               </CommentThreadScope>
             ) : null}
             {entry.error ? <CommentNoticeLine notice={entry.error} /> : null}
-          {replying ? (
+            {resolveChoice(thread.id)}
+          {replying ? (<>
+            <AnsweringLine readerIsYou entry={answering[key]} onCancel={() => answer(key, undefined)} />
             <CommentReplyLine
               ref={focus.register(key)}
               voiceScope={taskId ? key : undefined}
@@ -909,6 +1309,9 @@ function CommentThreadsPanel({
               label={`Comment on ${thread.alias}`}
               {...replyLabels(`Send comment on ${thread.alias}`, decision, false)}
               value={readCommentDraft(drafts, key)}
+              attachments={attachmentsOf(key, () => {
+                if (replyThreads[local] !== thread.id) selectReply(thread.id);
+              })}
               busy={entry.busy !== null || target === undefined}
               acknowledgement={acks[key] ?? null}
               onChange={(text, voiceContext) => {
@@ -919,15 +1322,16 @@ function CommentThreadsPanel({
               onSaveOnly={target === undefined ? () => void sendTo(entry, [], true) : undefined}
               saveOnlyBusy={entry.busy !== null}
               mentions={mentionsFor(decision)}
-              note={decision.note ?? deliveryNote}
+              note={decision.note}
             />
-          ) : storeRefused && open ? (
-            <CommentKeptDraft text={readCommentDraft(drafts, key)} />
+          </>) : storeRefused && open ? (
+            <CommentKeptDraft text={keptWords(key)} />
           ) : null}
         </article>
       );
     };
     return (
+      <AttachmentStoreProvider value={port?.attachments ?? null}>
       <section
         ref={panelRef}
         className="lens-comments"
@@ -956,6 +1360,7 @@ function CommentThreadsPanel({
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
             {...replyLabels("Send first comment of a new comment thread", newDecision, true)}
             value={readCommentDraft(drafts, newKey)}
+            attachments={attachmentsOf(newKey, () => setComposingNew(local))}
             busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked) || checkingNew}
             acknowledgement={null}
             onChange={(text, voiceContext) => {
@@ -966,27 +1371,17 @@ function CommentThreadsPanel({
             onSaveOnly={newTarget === undefined ? () => void sendNew(true) : undefined}
             saveOnlyBusy={state.openingThread || Boolean(newThreadBlocked) || checkingNew}
             mentions={mentionsFor(newDecision)}
-            note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || newDecision.note || deliveryNote}
+            note={refusedNew || newDecision.note}
             onCancel={visibleThreads.length ? () => setComposingNew((current) => (current === local ? null : current)) : undefined}
           />
         ) : storeRefused && !shown ? (
-          <CommentKeptDraft text={readCommentDraft(drafts, newKey)} />
+          <CommentKeptDraft text={keptWords(newKey)} />
         ) : null}
         {state.newThreadError ? <CommentNoticeLine notice={state.newThreadError} /> : null}
-        {others.length ? (
-          <ul className="lens-comments-card-others" aria-label="Other comment threads">
-            {others.map(({ thread }) => (
-              <li key={thread.id} data-thread-id={thread.id}>
-                <button type="button" className="lens-comments-card-earlier" aria-label={`Show comment thread ${thread.alias}`}
-                  onClick={() => selectReply(thread.id)}>
-                  <ChevronRight aria-hidden="true" className="lens-comments-mark-icon" />
-                  <span className="lens-comments-card-count">{thread.alias}</span>
-                  {thread.state === "closed" ? "closed · " : ""}{commentCountLabel(thread.entryCount)}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        {othersOpen.length ? <ul className="lens-comments-card-others" aria-label="Other comment threads">{othersOpen.map(other)}</ul> : null}
+        <ResolvedFold threads={othersResolved.map(resolvedOf)} shown={fold.shown} onToggle={fold.toggle}>
+          <ul className="lens-comments-card-others" aria-label="Resolved comment threads">{othersResolved.map(other)}</ul>
+        </ResolvedFold>
         {showOlderThreads ? (
           <button ref={olderTriggerRef} type="button" className="lens-comments-card-earlier" disabled={state.loadingOlderThreads}
             onClick={requestOlderThreads}>
@@ -1002,10 +1397,16 @@ function CommentThreadsPanel({
           </p>
         ) : null}
       </section>
+      </AttachmentStoreProvider>
     );
   }
 
+  // The asked one comes first, whatever became of it. A conversation is one discussion.
+  const inOrder = !compact ? [] : initial ? [initial, ...visibleThreads.filter((entry) => entry !== initial)] : visibleThreads;
+  const under = conversation ? [] : inOrder.filter((entry) => entry !== initial && entry.thread.state === "closed");
+  const listed = inOrder.filter((entry) => !under.includes(entry));
   return (
+    <AttachmentStoreProvider value={port?.attachments ?? null}>
     <section
       ref={panelRef}
       className="lens-comments"
@@ -1039,11 +1440,11 @@ function CommentThreadsPanel({
         />
       ) : null}
       {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
-      {compact && visibleThreads.length > 0 && (
-        <ol className="lens-comments-threads">
-          {(initial ? [initial, ...visibleThreads.filter((entry) => entry !== initial)] : visibleThreads).map(renderThread)}
-        </ol>
-      )}
+      {listed.length > 0 && <ol className="lens-comments-threads">{listed.map(renderThread)}</ol>}
+      {!listed.length && under.length ? newThreadAction : null}
+      <ResolvedFold threads={under.map(resolvedOf)} shown={fold.shown} onToggle={fold.toggle}>
+        <ol className="lens-comments-threads">{under.map((entry) => renderThread(entry, -1))}</ol>
+      </ResolvedFold>
       {showNewComposer ? (
         <div className="lens-comments-new-thread">
           <CommentComposer
@@ -1051,7 +1452,12 @@ function CommentThreadsPanel({
             ref={focus.register(newKey)}
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
             {...composerLabels("Send first comment of a new comment thread", newDecision)}
+            showNote={Boolean(newDecision.note)}
+            refusal={refusedNew ? { reason: refusedNew, ...(blockedOther ? { other: blockedOther } : {}) } : null}
             value={readCommentDraft(drafts, newKey)}
+            attachments={attachmentsOf(newKey, () => {
+              if (compact) setComposingNew(local);
+            })}
             busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked) || checkingNew}
             acknowledgement={null}
             onChange={(text, voiceContext) => {
@@ -1062,7 +1468,7 @@ function CommentThreadsPanel({
             onSaveOnly={newTarget === undefined ? () => void sendNew(true) : undefined}
             saveOnlyBusy={state.openingThread || Boolean(newThreadBlocked) || checkingNew}
             mentions={mentionsFor(newDecision)}
-            note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || newDecision.note || deliveryNote}
+            note={refusedNew || newDecision.note}
             onCancel={
               visibleThreads.length
                 ? () => setComposingNew((current) => (current === local ? null : current))
@@ -1071,7 +1477,7 @@ function CommentThreadsPanel({
           />
         </div>
       ) : storeRefused ? (
-        <CommentKeptDraft text={readCommentDraft(drafts, newKey)} />
+        <CommentKeptDraft text={keptWords(newKey)} />
       ) : null}
       {state.newThreadError ? <CommentNoticeLine notice={state.newThreadError} /> : null}
       {state.phase === "loading" && !visibleThreads.length ? (
@@ -1098,6 +1504,7 @@ function CommentThreadsPanel({
         </Button>
       ) : null}
     </section>
+    </AttachmentStoreProvider>
   );
 }
 

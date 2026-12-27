@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Activity } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import { FormField } from "@/ui/design/patterns/forms";
+import { NumberField, OneOf, RowButton, RowGroup, SaveLine, SettingLine, StateWord, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import { VoiceSettings } from "./VoiceSettings";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
@@ -322,6 +323,130 @@ export function NexusSettingsView({
     ? usage.restarts.filter((r) => Date.parse(r.at) >= dayAgo).length
     : null;
 
+  /** How a member stands, and whether it can be restarted from here. */
+  const memberRow = (member: NexusMember) => {
+    const runtime = exactRuntimeForAgentLifecycle(
+      member,
+      snapshot.runtimes,
+    );
+    const memberNode = remoteNodeOf(member);
+    const allowRemoteOwner =
+      !isRemoteMember(member) ||
+      Boolean(ui.isOwnerRemoteNode?.(memberNode));
+    const activeOp =
+      gatewayUrl && member.agentId && member.sessionId
+        ? (lifecycleOps.get(
+            agentLifecycleTargetKey(
+              gatewayUrl,
+              member.agentId,
+              member.sessionId,
+              memberNode,
+            ),
+          ) ?? null)
+        : null;
+    const lifecycleAvail = resolveAgentLifecycleAvailability({
+      status: snapshot.status,
+      offline,
+      member,
+      runtime,
+      operation: activeOp,
+      remoteAllowed: allowRemoteOwner,
+    });
+    const lifecycleSettled =
+      gatewayUrl && member.agentId && member.sessionId
+        ? (ui.agentLifecycle?.getSettledResult(
+            gatewayUrl,
+            member.agentId,
+            member.sessionId,
+            memberNode,
+          ) ?? null)
+        : null;
+    const lifecycleDisplay = formatAgentLifecycleStatus(
+      activeOp,
+      lifecycleSettled,
+    );
+    const showRestart = Boolean(
+      lifecycleAvail.authorized &&
+        lifecycleAvail.canRestart &&
+        ui.runAgentLifecycleAction,
+    );
+    const status = agentStatus(member.presence, offline);
+    return {
+      key: `${member.agentId ?? "agent"}:${member.sessionId || member.name}`,
+      memory: bytesLabel(readingFor(usage, member.agentId)?.currentBytes),
+      status: status.label === "Working" ? "Running" : status.label,
+      note: lifecycleDisplay,
+      restart: showRestart ? () => {
+        setLifecycleError(null);
+        setRestartTarget({ agentId: member.agentId ?? null, sessionId: member.sessionId ?? null, authority: currentAuthority });
+      } : undefined,
+    };
+  };
+
+  const look = useSettingsLook();
+  const gb = (raw: string) => Number.parseFloat(toGbField(raw)) || 0;
+  const canSave = !mem.saving && !mem.loading && !offline && draftMatchesAuthority;
+  const memoryRows = (
+    <div data-testid="nexus-settings-memory">
+      <section className="lens-rows nx-memory-now" aria-label="Agent memory today">
+        <div>
+          <p className="nx-memory-sum">{inUse ? <>{inUse} <span>in use</span></> : <span>No reading yet</span>}</p>
+          <p>
+            {live === 0 ? "No agents running." : `${live} ${live === 1 ? "agent" : "agents"}, ${running} at work.`}
+            {recentRestarts === null ? null : recentRestarts === 0 ? " No restarts since yesterday."
+              : ` ${recentRestarts} ${recentRestarts === 1 ? "restart" : "restarts"} since yesterday.`}
+          </p>
+        </div>
+        {usage?.machine.history.length ? <div className="nx-memory-day">
+          <MemoryBars history={usage.machine.history} testId="nexus-settings-memory-chart" />
+          <p><span>Yesterday</span><span>Now</span></p>
+        </div> : null}
+      </section>
+      {mem.error ? <p className="lens-rows-after" role="alert" data-tone="bad">{mem.error}</p> : null}
+      <RowGroup title="Agents" rowId="agents">
+        {lifecycleError ? <p role="alert" data-tone="bad">{lifecycleError}</p> : null}
+        {members.map((member) => {
+          const row = memberRow(member);
+          return (
+            <SettingLine key={row.key} label={member.name} lead={<Avatar m={member} snapshot={snapshot} />} stacked
+              hint={`${row.memory ?? "No reading"}, ${row.status.toLowerCase()}`}>
+              {row.note ? <StateWord>{row.note.shortLabel}</StateWord> : null}
+              <RowButton kind="quiet" aria-label={`Look closer at ${member.name}`} onClick={() => inspect(member)}>Look closer</RowButton>
+              {row.restart ? <RowButton aria-label={`Restart ${member.name}`} onClick={row.restart}>Restart</RowButton> : null}
+            </SettingLine>
+          );
+        })}
+        {members.length ? null : <p className="lens-rows-none">No agents yet.</p>}
+      </RowGroup>
+      {mem.settings ? <>
+        <RowGroup title="Limits for each agent" rowId="limits" say="An agent with its own limits keeps them.">
+          <SettingLine label="Slow down at" hint="The agent keeps working, only slower.">
+            <NumberField label="Slow down at" value={gb(globalHigh)} min={0.5} max={512} step={0.5} unit="GB" disabled={mem.saving || offline}
+              onChange={(value) => { setGlobalHigh(fromGbField(String(value), "G")); setGlobalNotice(null); setGlobalError(null); }} />
+          </SettingLine>
+          <SettingLine label="Stop at" hint="The agent stops, and starts again.">
+            <NumberField label="Stop at" value={gb(globalMax)} min={0.5} max={512} step={0.5} unit="GB" disabled={mem.saving || offline}
+              onChange={(value) => { setGlobalMax(fromGbField(String(value), "G")); setGlobalNotice(null); setGlobalError(null); }} />
+          </SettingLine>
+          <SaveLine changed={globalDirty} saving={mem.saving} canSave={canSave} error={globalError} note={globalNotice && "Saved. It counts when an agent starts again."}
+            onUndo={() => { setGlobalHigh(savedGlobalHigh); setGlobalMax(savedGlobalMax); setGlobalError(null); }} onSave={() => void handleSaveGlobalLimits()} />
+        </RowGroup>
+        <RowGroup title="Antigravity">
+          <SettingLine label="Stop at">
+            <NumberField label="Antigravity, stop at" value={gb(agyCap)} min={0.5} max={512} step={0.5} unit="GB" disabled={mem.saving || offline}
+              onChange={(value) => { setAgyCap(fromGbField(String(value), "GiB")); setAgyNotice(null); setAgyError(null); }} />
+          </SettingLine>
+          <SettingLine label="Free up memory">
+            <OneOf label="Antigravity, free up memory" value={agyGogc} disabled={mem.saving || offline}
+              options={[{ value: "50", label: "More often" }, { value: "100", label: "Normal" }]} onChange={(value) => { setAgyGogc(value); setAgyNotice(null); }} />
+          </SettingLine>
+          <SaveLine changed={agyDirty} saving={mem.saving} canSave={canSave} error={agyError} note={agyNotice && "Saved. It counts when Antigravity starts again."}
+            onUndo={() => { setAgyCap(savedAgyCap); setAgyGogc(savedAgyGogc); setAgyError(null); }} onSave={() => void handleSaveAgyCap()} />
+        </RowGroup>
+      </> : mem.unavailable ? <p className="lens-rows-none">Limits can’t be set on this Nexus.</p> : <div className="nx-memory-wait" />}
+    </div>
+  );
+
   return (
     <DetailPage data-hosted={hosted || undefined} className="nx-settings" data-testid="nexus-settings">
       {offline ? (
@@ -344,7 +469,7 @@ export function NexusSettingsView({
         </>
       )}
 
-          {section === "memory" ? (
+          {section === "memory" && look ? memoryRows : section === "memory" ? (
             <div className="nx-stack" data-testid="nexus-settings-memory">
               <section className="nx-panel nx-mem-hero" aria-label="Agent memory today">
                 <div>
@@ -393,56 +518,10 @@ export function NexusSettingsView({
                     />
                   ) : (
                     members.map((member) => {
-                      const rowKey = `${member.agentId ?? "agent"}:${member.sessionId || member.name}`;
-                      const runtime = exactRuntimeForAgentLifecycle(
-                        member,
-                        snapshot.runtimes,
-                      );
-                      const memberNode = remoteNodeOf(member);
-                      const allowRemoteOwner =
-                        !isRemoteMember(member) ||
-                        Boolean(ui.isOwnerRemoteNode?.(memberNode));
-                      const activeOp =
-                        gatewayUrl && member.agentId && member.sessionId
-                          ? (lifecycleOps.get(
-                              agentLifecycleTargetKey(
-                                gatewayUrl,
-                                member.agentId,
-                                member.sessionId,
-                                memberNode,
-                              ),
-                            ) ?? null)
-                          : null;
-                      const lifecycleAvail = resolveAgentLifecycleAvailability({
-                        status: snapshot.status,
-                        offline,
-                        member,
-                        runtime,
-                        operation: activeOp,
-                        remoteAllowed: allowRemoteOwner,
-                      });
-                      const lifecycleSettled =
-                        gatewayUrl && member.agentId && member.sessionId
-                          ? (ui.agentLifecycle?.getSettledResult(
-                              gatewayUrl,
-                              member.agentId,
-                              member.sessionId,
-                              memberNode,
-                            ) ?? null)
-                          : null;
-                      const lifecycleDisplay = formatAgentLifecycleStatus(
-                        activeOp,
-                        lifecycleSettled,
-                      );
-                      const showRestart = Boolean(
-                        lifecycleAvail.authorized &&
-                          lifecycleAvail.canRestart &&
-                          ui.runAgentLifecycleAction,
-                      );
-                      const status = agentStatus(member.presence, offline);
+                      const row = memberRow(member);
                       return (
                         <ListRow
-                          key={rowKey}
+                          key={row.key}
                           leading={<Avatar m={member} snapshot={snapshot} />}
                           title={
                             <button
@@ -453,26 +532,16 @@ export function NexusSettingsView({
                               {member.name}
                             </button>
                           }
-                          subtitle={`${bytesLabel(readingFor(usage, member.agentId)?.currentBytes) ?? "No reading"} · ${status.label === "Working" ? "Running" : status.label}`}
+                          subtitle={`${row.memory ?? "No reading"} · ${row.status}`}
                           trailing={
                             <>
-                              {lifecycleDisplay ? (
-                                <StatusPill title={lifecycleDisplay.detailLabel}>
-                                  {lifecycleDisplay.shortLabel}
+                              {row.note ? (
+                                <StatusPill title={row.note.detailLabel}>
+                                  {row.note.shortLabel}
                                 </StatusPill>
                               ) : null}
-                              {showRestart ? (
-                                <Button
-                                  variant="outline"
-                                  onClick={() => {
-                                    setLifecycleError(null);
-                                    setRestartTarget({
-                                      agentId: member.agentId ?? null,
-                                      sessionId: member.sessionId ?? null,
-                                      authority: currentAuthority,
-                                    });
-                                  }}
-                                >
+                              {row.restart ? (
+                                <Button variant="outline" onClick={row.restart}>
                                   Restart
                                 </Button>
                               ) : null}

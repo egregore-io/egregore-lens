@@ -22,8 +22,8 @@ import {
   Popover,
   PopoverTrigger,
   PopoverContent,
-} from "@/ui/design/primitives";
-import { DockEditor } from "@/ui/design/patterns/navigation/DockEditor";
+} from "@lens/plugin";
+import { DockEditor } from "@lens/plugin";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -40,6 +40,10 @@ import { buildTelemetrySummary } from "./telemetryBrief";
 import type { NexusUi } from "./runtime";
 import { useAgentTickets } from "@/ui/features/projects/useAgentTickets";
 import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
+import { localShellsAvailable } from "@/ui/terminal/localShell";
+import { useDecoTheme } from "@/lib/lensTheme";
+import type { AgentChatTarget } from "./agentSessionFacts";
+import { ChatHeaderCard } from "./ChatHeaderCard";
 import "./agentTools.css";
 
 const tools = [
@@ -50,6 +54,8 @@ const tools = [
   { id: "context", label: "Context", Icon: Gauge },
   { id: "shell", label: "Shell", Icon: SquareTerminal },
 ];
+/** The Shell only where Lens can start one. */
+const offeredTools = () => localShellsAvailable() ? tools : tools.filter((tool) => tool.id !== "shell");
 const keyPrefix = "lens.nexus.session-tools";
 const changed = "lens:nexus-session-tools-change";
 function subscribe(fn: () => void) {
@@ -113,6 +119,8 @@ export type AgentToolsSource = {
   laneKey: string;
   offline: boolean;
   openBrief: () => void;
+  target?: AgentChatTarget;
+  frameKey?: string | null;
 };
 type Props = {
   details?: ReactNode;
@@ -263,7 +271,31 @@ function contextLabel(runtime: NexusRuntime | null) {
     /* No usable context observation. */
   }
 }
-export function AgentTools({
+export function AgentTools(props: Props) {
+  const deco = useDecoTheme();
+  if (deco) {
+    const target: AgentChatTarget = props.source.target ?? {
+      laneKey: props.source.laneKey,
+      agentId: props.member?.agentId ?? null,
+      sessionId: props.member?.sessionId ?? null,
+      name: props.member?.name ?? null,
+    };
+    return (
+      <ChatHeaderCard
+        ui={props.source.ui}
+        target={target}
+        owner={props.owner}
+        frameKey={props.source.frameKey ?? null}
+        details={props.details}
+        openBrief={props.source.openBrief}
+        onOpenShell={props.onOpenShell}
+      />
+    );
+  }
+  return <ClassicAgentTools {...props} />;
+}
+
+function ClassicAgentTools({
   details,
   source,
   owner,
@@ -287,8 +319,9 @@ export function AgentTools({
   const [showDetails, setShowDetails] = useState(false);
   const seat = useBriefButtonSeat();
   const boundBrief = seat?.surfaceId === owner ? seat : null;
+  const offered = offeredTools();
   const visible =
-    prefs.order?.flatMap((id) => tools.filter((t) => t.id === id)) ?? tools;
+    prefs.order?.flatMap((id) => offered.filter((t) => t.id === id)) ?? offered;
   const tasks = source.offline
     ? []
     : resolveAgentLiveSubagents({ runtime, member });
@@ -349,9 +382,9 @@ export function AgentTools({
           ) : editing ? (
             <DockEditor
               collection="tools"
-              available={tools}
+              available={offered}
               visible={visible}
-              limit={tools.length}
+              limit={offered.length}
               save={(order) => save({ ...prefs, order })}
               close={() => setEditing(false)}
             />

@@ -9,6 +9,7 @@
  * Nexus (accounts_login_*); Lens never sees or stores credentials.
  */
 import type { PluginContext } from "./plugin-api";
+import { getBridgeAccountsForBackend } from "./bridgeAccounts";
 
 export type PluginBackend = PluginContext["backend"];
 
@@ -53,6 +54,8 @@ export interface AccountView {
   usage: AccountUsageView;
   /** The CLI proxy this account routes through; null/absent = no proxy. */
   proxyUrl?: string | null;
+  /** Accounts with the very same login, as Nexus says; absent = it does not say. */
+  sameLoginAs?: { id: string; label: string }[];
 }
 
 export interface AccountDetailView extends AccountView {
@@ -66,7 +69,27 @@ export interface AccountDetailView extends AccountView {
 export interface AccountsListResponse {
   accounts: AccountView[];
   providerAvailable: boolean;
+  /** This Nexus can remove an account. */
+  canRemove?: boolean;
 }
+
+/** What removing an account would mean. Null is what Nexus does not say. */
+export interface AccountRemoval {
+  removable: boolean;
+  reason: "own_account" | "signing_in" | null;
+  /** The state these facts are about; Nexus removes nothing that has changed since. */
+  revision: string;
+  agents: { agentId: string; name: string | null; running: boolean | null }[];
+  folderBytes: number | null;
+  onlyCopyInFolder: boolean | null;
+  onThisComputer: boolean;
+}
+
+export type AccountRemoved =
+  | { outcome: "removed"; folderRemoved: boolean | null; kept: boolean; canShow: boolean; onThisComputer: boolean }
+  /** They still run on it, also when they belong to another account by now. */
+  | { outcome: "agents_running"; agents: { agentId: string | null; name: string | null }[] }
+  | { outcome: "agents_attached" | "own_account" | "only_copy_in_folder" | "changed" | "unknown" };
 
 export interface IdentityAttachResponse {
   agentId: string;
@@ -208,6 +231,10 @@ export function loadNexusManagerPreferences(
   }
 }
 
+/** What becomes of an agent that is taken off its account. Nexus does not tell Lens which account it will choose. */
+export const afterDetaching = (name: string) =>
+  `From its next start, Nexus chooses the account ${name} runs on. It can be another of your accounts.`;
+
 export const MANAGER_PREFS_CHANGED = "lens:nexus-manager-preferences";
 export const ACCOUNTS_CHANGED = "lens:nexus-accounts-changed";
 
@@ -227,6 +254,17 @@ export function saveNexusManagerPreferences(
     // ignore storage quota / private mode failures
   }
 }
+
+/** Nothing of an account that is gone stays in what this window remembers. */
+export function forgetAccount(id: string): void {
+  const prefs = loadNexusManagerPreferences();
+  const without = (ids: string[]) => ids.filter((one) => one !== id);
+  saveNexusManagerPreferences({ ...prefs, pinnedAccountRefs: without(prefs.pinnedAccountRefs), dismissedAlerts: without(prefs.dismissedAlerts) });
+}
+
+/** "Same login as Work": two such accounts share one limit. */
+export const sameLogin = ({ sameLoginAs }: Pick<AccountView, "sameLoginAs">) =>
+  sameLoginAs?.length ? `Same login as ${new Intl.ListFormat("en").format(sameLoginAs.map(({ label }) => label))}` : null;
 
 /** The accounts on the usage strip, in order: the pins, or every active
  * account until the strip is customised. */
@@ -284,63 +322,158 @@ export function countManagerAlerts(
   return { total: critical + warnings, critical, warnings };
 }
 
-export function createNexusManagerClient(backend: PluginBackend) {
+export function createNexusManagerClient(
+  backend: PluginBackend,
+  options?: { guard?: () => void },
+) {
+  const runGuarded = async <T>(task: () => Promise<T>): Promise<T> => {
+    options?.guard?.();
+    const result = await task();
+    options?.guard?.();
+    return result;
+  };
+  const bridge = () => {
+    const candidate = getBridgeAccountsForBackend(backend);
+    return candidate?.shouldBlockGatewayFallback() ? candidate : null;
+  };
   return {
     listAccounts(): Promise<AccountsListResponse> {
-      return backend.invoke("accounts_list", {}) as Promise<AccountsListResponse>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.listAccounts();
+        return backend.invoke("accounts_list", {}) as Promise<AccountsListResponse>;
+      });
     },
     getAccount(id: string): Promise<AccountDetailView> {
-      return backend.invoke("accounts_get", { id }) as Promise<AccountDetailView>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.getAccount(id);
+        return backend.invoke("accounts_get", { id }) as Promise<AccountDetailView>;
+      });
     },
     renameAccount(id: string, label: string): Promise<AccountView> {
-      return backend.invoke("accounts_rename", { id, label }) as Promise<AccountView>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.renameAccount(id, label);
+        return backend.invoke("accounts_rename", { id, label }) as Promise<AccountView>;
+      });
     },
     pauseAccount(id: string): Promise<AccountView> {
-      return backend.invoke("accounts_pause", { id }) as Promise<AccountView>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.pauseAccount(id);
+        return backend.invoke("accounts_pause", { id }) as Promise<AccountView>;
+      });
     },
     resumeAccount(id: string): Promise<AccountView> {
-      return backend.invoke("accounts_resume", { id }) as Promise<AccountView>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.resumeAccount(id);
+        return backend.invoke("accounts_resume", { id }) as Promise<AccountView>;
+      });
     },
     refreshUsage(id: string): Promise<AccountView> {
-      return backend.invoke("accounts_refresh_usage", { id }) as Promise<AccountView>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.refreshUsage(id);
+        return backend.invoke("accounts_refresh_usage", { id }) as Promise<AccountView>;
+      });
+    },
+    removalOf(id: string): Promise<AccountRemoval> {
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.removalOf(id);
+        return backend.invoke("accounts_removal", { id }) as Promise<AccountRemoval>;
+      });
+    },
+    removeAccount(id: string, revision: string): Promise<AccountRemoved> {
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.removeAccount(id, revision);
+        return backend.invoke("accounts_remove", { id, revision }) as Promise<AccountRemoved>;
+      });
+    },
+    /** Opens what was kept of a removed account in the file manager. */
+    showKept(id: string): Promise<unknown> {
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.showKept(id);
+        return backend.invoke("accounts_show_kept", { id });
+      });
     },
     attachIdentityAccount(
       agentId: string,
       accountId: string,
       replace = false,
     ): Promise<IdentityAttachResponse> {
-      return backend.invoke("identity_attach_account", {
-        agentId,
-        accountId,
-        replace,
-      }) as Promise<IdentityAttachResponse>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.attachIdentityAccount(agentId, accountId, replace);
+        return backend.invoke("identity_attach_account", {
+          agentId,
+          accountId,
+          replace,
+        }) as Promise<IdentityAttachResponse>;
+      });
     },
     detachIdentityAccount(agentId: string, harness: string): Promise<IdentityAttachResponse> {
-      return backend.invoke("identity_detach_account", {
-        agentId,
-        harness,
-      }) as Promise<IdentityAttachResponse>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.detachIdentityAccount(agentId, harness);
+        return backend.invoke("identity_detach_account", {
+          agentId,
+          harness,
+        }) as Promise<IdentityAttachResponse>;
+      });
     },
     loginHarnesses(): Promise<{ harnesses: LoginHarnessView[] }> {
-      return backend.invoke("accounts_login_harnesses", {}) as Promise<{ harnesses: LoginHarnessView[] }>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.loginHarnesses();
+        return backend.invoke("accounts_login_harnesses", {}) as Promise<{ harnesses: LoginHarnessView[] }>;
+      });
     },
     loginStart(args: LoginStartArgs): Promise<LoginStartResponse> {
-      return backend.invoke("accounts_login_start", { ...args }) as Promise<LoginStartResponse>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.loginStart(args);
+        return backend.invoke("accounts_login_start", { ...args }) as Promise<LoginStartResponse>;
+      });
     },
     loginStatus(loginId: string): Promise<LoginStatusResponse> {
-      return backend.invoke("accounts_login_status", { loginId }) as Promise<LoginStatusResponse>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.loginStatus(loginId);
+        return backend.invoke("accounts_login_status", { loginId }) as Promise<LoginStatusResponse>;
+      });
     },
     loginCancel(loginId: string): Promise<unknown> {
-      return backend.invoke("accounts_login_cancel", { loginId });
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.loginCancel(loginId);
+        return backend.invoke("accounts_login_cancel", { loginId });
+      });
     },
     setAccountProxy(id: string, proxyUrl: string | null): Promise<AccountView> {
-      return backend.invoke("accounts_set_proxy", { id, proxyUrl }) as Promise<AccountView>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.setAccountProxy(id, proxyUrl);
+        return backend.invoke("accounts_set_proxy", { id, proxyUrl }) as Promise<AccountView>;
+      });
     },
     getIdentityProxy(agentId: string): Promise<IdentityProxyView> {
-      return backend.invoke("identity_get_proxy", { agentId }) as Promise<IdentityProxyView>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.getIdentityProxy(agentId);
+        return backend.invoke("identity_get_proxy", { agentId }) as Promise<IdentityProxyView>;
+      });
     },
     setIdentityProxy(agentId: string, proxyUrl: string | null): Promise<IdentityProxyView> {
-      return backend.invoke("identity_set_proxy", { agentId, proxyUrl }) as Promise<IdentityProxyView>;
+      return runGuarded(() => {
+        const b = bridge();
+        if (b) return b.setIdentityProxy(agentId, proxyUrl);
+        return backend.invoke("identity_set_proxy", { agentId, proxyUrl }) as Promise<IdentityProxyView>;
+      });
     },
   };
 }

@@ -15,6 +15,41 @@ import { recordLensPerfMark } from "./perfMarks";
 const INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, [role='button'], [role='tab'], [role='menuitem'], [role='option'], [data-lens-pane]";
 
+// What was pressed, from the program's own names. Never a label or a text.
+const CONTROLS: readonly (readonly [selector: string, name: string])[] = [
+  ["[role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio']", "menu-item"],
+  ["[role='tab']", "tab"],
+  [".lens-composer-send", "composer-send"],
+  [".lens-composer-model-chip", "composer-model"],
+  [".lens-composer-control, .lens-composer-chip", "composer-control"],
+  [".nx-tools-trigger", "session-tools"],
+  [".lens-surface-frame-title", "pane-title"],
+  [".nx-row-kebab", "row-menu"],
+  [".nx-sess-open", "rail-agent"],
+  [".nx-chan-row", "rail-channel"],
+  [".lens-ws-entry", "rail-entry"],
+  [".lens-dock-tab", "rail-dock"],
+  [".lens-rail-place", "rail-place"],
+  [".nx-list-row", "agent-list-row"],
+  [".lens-shell-titlebar button", "title-bar"],
+  [".lens-app-header button", "app-header"],
+  [".lens-hovercard-content button", "preview-button"],
+  ["[aria-modal='true'] button, [role='dialog'] button", "dialog-button"],
+  [".lens-tiled-rail button", "rail-button"],
+];
+
+const PANE_ACTIONS = new Set([
+  "expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "dock-left",
+  "dock-right", "dock-center", "dock-bottom", "pop-out", "move-to-window", "copy-link", "keep-open", "close",
+  "close-others", "more",
+]);
+
+function controlName(el: Element): string | undefined {
+  const action = el.getAttribute("data-frame-action");
+  if (action && PANE_ACTIONS.has(action)) return `pane-${action}`;
+  return CONTROLS.find(([selector]) => el.matches(selector))?.[1];
+}
+
 let installed = false;
 let longTaskObserver: PerformanceObserver | null = null;
 let pointerListener: ((event: Event) => void) | null = null;
@@ -37,6 +72,7 @@ function describeInteractiveTarget(target: EventTarget | null): {
   tag: string;
   role: string;
   pane?: string;
+  control?: string;
 } | null {
   if (!(target instanceof Element)) return null;
   const el = target.closest(INTERACTIVE_SELECTOR);
@@ -46,7 +82,9 @@ function describeInteractiveTarget(target: EventTarget | null): {
     paneEl?.getAttribute("data-lens-pane") ||
     paneEl?.getAttribute("data-pane") ||
     undefined;
+  const control = controlName(el);
   return {
+    ...(control ? { control } : {}),
     tag: el.tagName.toLowerCase(),
     role: el.getAttribute("role") || el.tagName.toLowerCase(),
     ...(pane ? { pane } : {}),
@@ -70,6 +108,7 @@ function scheduleInteractionPaint(trigger: "click" | "keydown", target: EventTar
         tag: info.tag,
         role: info.role,
         ...(info.pane ? { pane: info.pane } : {}),
+        ...(info.control ? { control: info.control } : {}),
       },
     });
   };

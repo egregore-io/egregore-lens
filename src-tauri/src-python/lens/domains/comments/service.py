@@ -42,6 +42,8 @@ from lens.schemas import (
     CommentThread,
     CommentThreadOpenArgs,
     CommentThreadRecipient,
+    CommentThreadResolveArgs,
+    CommentThreadResolveResult,
     CommentThreadsListArgs,
     CommentThreadsListResult,
     CommentThreadStateArgs,
@@ -65,6 +67,14 @@ class CommentsService(CommandService):
         """wire: comments.agent_reply"""
         from lens.domains.comments.cli_reply import agent_reply_impl
         return await agent_reply_impl(body, app_handle)
+
+    @register_command
+    async def thread_resolve(
+        self, body: CommentThreadResolveArgs, app_handle: "AppHandle",
+    ) -> CommentThreadResolveResult:
+        """wire: comments.thread_resolve"""
+        from lens.domains.comments.threads import comment_thread_resolve_impl
+        return await comment_thread_resolve_impl(body, app_handle)
 
     @register_command
     async def latest_entry_id(self, app_handle: "AppHandle") -> CommentLatestEntry:

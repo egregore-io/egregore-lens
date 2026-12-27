@@ -183,13 +183,14 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
       },
     },
     BrowserWindow: FakeBrowserWindow,
-    ipcMain: { handle: (id, fn) => ipcHandlers.set(id, fn) },
+    ipcMain: { handle: (id, fn) => ipcHandlers.set(id, fn), on() {} },
     dialog: {},
     session: { defaultSession: { flushStorageData() {} } },
     shell: {},
   };
 
   const inert = {
+    "./mainWindowPlacement.cjs": { mainWindowPlacement: () => ({ options: {}, attach() {} }) },
     "./mockupHost.cjs": { installMockupHost: () => ({}) },
     "./mobileServer.cjs": {
       startMobileServer(options) {
@@ -202,6 +203,11 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
     "./terminalPtyHost.cjs": { createTerminalPtyHost: () => ({}) },
     "./exportSlidesPdf.cjs": { exportSlidesPdf: () => ({}) },
+    "./sharedDiscussions.cjs": require("./__tests__/quietDiscussions.cjs"),
+    "./sharedProjects.cjs": require("./__tests__/quietProjects.cjs"),
+    "./coreSettings.cjs": require("./__tests__/quietSettings.cjs"),
+    "./dataHome.cjs": { ...require("./dataHome.cjs"), prepareDataHome() {} },
+    "./closingLens.cjs": { ...require("./closingLens.cjs"), profileOf: () => ({ take: () => "ours", markClosing() {} }) },
     "./nexusSupervisor.cjs": {
       createNexusSupervisor: () => ({
         start: async () => ({ state: "disabled", ownership: "none" }),
@@ -245,7 +251,8 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
   );
 
   readyCallback();
-  await new Promise(resolve => setImmediate(resolve));
+  // The phone's server starts a little after the first window.
+  while (!mobile) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(await mobile.invoke("workspace.ping", {}), "workspace.ping");
   const desktop = await ipcHandlers.get("lens:invoke")({}, "workspace.ping", {});
   assert.equal(desktop.value, "workspace.ping");
@@ -274,10 +281,9 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
   // Renderer IPC invoke during graceful drain MUST NOT spawn a replacement bridge.
   const invokeHandler = ipcHandlers.get("lens:invoke");
   assert.equal(typeof invokeHandler, "function");
-  await assert.rejects(
-    () => invokeHandler({}, { command: "workspace.ping", args: {} }),
-    /shutting down/i,
-  );
+  const refused = await invokeHandler({}, "workspace.ping", {});
+  assert.equal(refused.__lensInvokeResult, false);
+  assert.match(refused.message, /shutting down/i);
   assert.equal(spawnedChildren.length, 1);
 
   // When the draining child exits cleanly, quit finishes once without restarting.
@@ -363,4 +369,15 @@ test("stopChildGracefully escalates to SIGKILL when a child ignores SIGTERM", as
 
   const outcome = await stopChildGracefully(child, { timeoutMs: 120 });
   assert.equal(outcome.forced, true);
+});
+
+test("a child that is only asked by the end of its input finishes what it is saving", async () => {
+  const child = spawn(process.execPath,
+    ["-e", 'process.stdin.resume(); process.stdin.on("end", () => setTimeout(() => { process.stdout.write("SAVED"); }, 100)); process.stdout.write("READY\\n");'],
+    { stdio: ["pipe", "pipe", "pipe"] });
+  let out = "";
+  await new Promise((resolve) => child.stdout.on("data", (chunk) => { out += chunk; if (out.includes("READY")) resolve(); }));
+  const outcome = await stopChildGracefully(child, { timeoutMs: 2000, ask: () => {} });
+  assert.deepEqual([outcome.forced, outcome.code, outcome.signal], [false, 0, null]);
+  assert.match(out, /SAVED/);
 });

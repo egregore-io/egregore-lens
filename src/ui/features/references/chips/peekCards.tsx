@@ -10,6 +10,7 @@
 // nothing more than the chip already says.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import { Check, CheckCircle2, Copy, ExternalLink, MessageSquareWarning, PanelRight, SquareArrowOutUpRight, RotateCcw } from "lucide-react";
+import { fileNameOf, folderOf, insideOf } from "@/files/paths";
 import { cn } from "@/lib/utils";
 import { humanDecisionAskerLabel } from "@/lib/humanLabels";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
@@ -83,7 +84,7 @@ import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMa
 import { HarnessIcon } from "./HarnessIcon";
 import { PersonChip } from "./kindChips";
 import { loadDiscussionRecent, loadDiscussionThreadState, type DiscussionRecent, type DiscussionReference, type DiscussionThreadState } from "./discussionReference";
-import { commentEntryView } from "@/ports/comments/runtimeCommentsPort";
+import { commentEntryView } from "@/ports/comments/commentEntries";
 import { DecisionPeekOptions, DecisionReopen } from "./DecisionPeekOptions";
 import { QuestionPeek } from "./QuestionPeek";
 import { DiscussionThreadFoot, PeekCommentRow, PeekDiscussion } from "./PeekDiscussion";
@@ -377,12 +378,13 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
         setThreadState({ target: discussion, state });
       }, () => undefined);
     }
+    const { ownerKind, ownerId } = discussion;
     const unsubscribe = comments?.subscribe(change => {
       if (change.threadId && change.threadId !== discussion.threadId) return;
       if (change.subjectKind && change.subjectKind !== discussion.ownerKind) return;
       if (change.subjectKey && change.subjectKey !== discussion.ownerId) return;
       refresh();
-    });
+    }, ownerKind === "task" ? { kind: ownerKind, taskId: ownerId } : { kind: ownerKind, decisionId: ownerId });
     refresh();
     return () => {
       unsubscribe?.();
@@ -1050,7 +1052,7 @@ const FILE_LANGUAGE_BY_EXT: Record<string, string> = {
 
 function fileLanguageLabel(path: string, isFolder: boolean): string | null {
   if (isFolder) return "Folder";
-  const base = path.split("/").pop() ?? path;
+  const base = fileNameOf(path);
   const dot = base.lastIndexOf(".");
   if (dot <= 0 || dot === base.length - 1) return null;
   const ext = base.slice(dot + 1).toLowerCase();
@@ -1123,9 +1125,8 @@ function FilePeekCard({
     });
     return () => controller.abort();
   }, [path, line, projectId, expanded, pending, unavailable, runtime, visit]);
-  const slash = path.lastIndexOf("/");
-  const name = path.slice(slash + 1) || path;
-  const folder = slash > 0 ? path.slice(0, slash + 1) : "/";
+  const name = fileNameOf(path);
+  const folder = insideOf(folderOf(path) ?? "/");
   if (pending) return <Loading />;
   if (unavailable) {
     return (

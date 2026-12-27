@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useLensRuntime } from "@/runtime";
 import { injectCascadeLayerCss } from "@/lib/cascadeCss";
 import {
+  onThemingChangedElsewhere,
   readThemingRecord,
   writeThemingSelection,
   type ThemingSelection,
@@ -131,7 +132,7 @@ type ThemeReader = Pick<
 // Boot, settings and palette reload all write to the same document. A slow
 // read must never reinstate a theme after a newer choice (including Void).
 let revision = 0;
-async function applyThemeAssets(reader: ThemeReader, selection: ThemeSelection) {
+export async function applyThemeAssets(reader: ThemeReader, selection: ThemeSelection) {
   const request = ++revision;
   const { themeId, snippets } = selection;
   try {
@@ -156,11 +157,17 @@ async function applyThemeAssets(reader: ThemeReader, selection: ThemeSelection) 
 export function useApplyPersistedTheme() {
   const runtime = useLensRuntime();
   useEffect(() => {
-    const persisted = readSelection();
-    if (!persisted.themeId && persisted.snippets.length === 0) return;
-    void reapplyPersistedTheme(runtime.themes).catch(() => {
+    const apply = () => void reapplyPersistedTheme(runtime.themes).catch(() => {
       // Missing files at boot are non-fatal; settings shows the error
       // on the next explicit reload.
+    });
+    let worn = JSON.stringify(readSelection());
+    if (readSelection().themeId || readSelection().snippets.length) apply();
+    return onThemingChangedElsewhere(() => {
+      const chosen = JSON.stringify(readSelection());
+      if (chosen === worn) return;
+      worn = chosen;
+      apply();
     });
   }, [runtime]);
 }

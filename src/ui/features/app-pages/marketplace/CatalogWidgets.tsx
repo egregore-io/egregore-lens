@@ -246,13 +246,6 @@ export function ProfileDeleteDialog({
       confirmLabel="Delete"
       destructive
       busy={busy}
-      overlayClassName="u-absolute u-inset-0 u-center"
-      overlayStyle={{ zIndex: 120, padding: "var(--lens-space-6) var(--lens-space-8)" }}
-      panelClassName="lens-market-delete-panel"
-      titleClassName="lens-market-delete-title"
-      descriptionClassName="lens-market-delete-body"
-      footerClassName="lens-market-delete-footer"
-      confirmButtonClassName="lens-market-delete-confirm"
       confirmContent={
         <>
           {busy ? <Spinner className="lens-market-header-spinner" /> : null}

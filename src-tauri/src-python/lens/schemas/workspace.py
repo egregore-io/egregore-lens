@@ -217,6 +217,38 @@ class WorkspaceFileEditSaveResult(BaseModel):
     sha256: str | None = None
 
 
+# --- New files and new names (the Files list) ---
+
+
+class CreateWorkspaceFileArgs(BaseModel):
+    folder: str
+    name: str
+
+
+class RenameWorkspaceFileArgs(BaseModel):
+    path: str
+    name: str
+
+
+class WorkspaceFileNameResult(BaseModel):
+    """``path`` is the file's name now; unless created or renamed, nothing on disk changed."""
+
+    status: Literal["created", "renamed", "exists", "refused", "failed"]
+    path: str
+    message: str | None = None
+
+
+class ReadWorkspaceFileRecordsArgs(BaseModel):
+    path: str
+
+
+class WorkspaceFileRecordsResult(BaseModel):
+    """Kept by the file's path, so a rename leaves it with the old name."""
+
+    comments: int
+    earlier_versions: bool
+
+
 # --- Binary workspace file edit (C30 binary-safe seam, 50 MiB cap) ---
 
 

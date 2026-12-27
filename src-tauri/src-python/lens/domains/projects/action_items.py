@@ -228,6 +228,8 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["statusChangedAt"] = changed
     # The display alias lives only in the ref_number column, never in item_json.
     item.pop("ref", None)
+    # Output-only monotonic lane sequence number from SQLite last_seq columns.
+    item.pop("boardSeq", None)
     # (D-112a): non-destructive archive metadata; canonicalItemRef is output-only.
     item.pop("canonicalItemRef", None)
     archived_at = item.get("archivedAt")
@@ -313,9 +315,10 @@ def _subtask_count(conn: Any, item_id: str) -> int:
     return int(count)
 
 
-def _require_story(conn: Any, item_id: str, project_id: str, parent_id: str) -> None:
-    """One level: the parent is an existing ticket of the same project that is
-    not itself a subtask, and the ticket is not itself a story with subtasks."""
+def _require_story(conn: Any, item: dict[str, Any], parent_id: str) -> None:
+    """Keep parent and child in one project, one work shape and one level."""
+    item_id = item["id"]
+    project_id = str(item.get("egregoreProjectId") or "")
     if parent_id == item_id:
         raise RuntimeError("a ticket cannot be its own subtask")
     row = conn.execute("SELECT project_id, parent_id, item_json FROM action_items WHERE id = ?", (parent_id,)).fetchone()
@@ -325,7 +328,10 @@ def _require_story(conn: Any, item_id: str, project_id: str, parent_id: str) -> 
         raise RuntimeError("a subtask belongs to a story of the same project")
     if row[1]:
         raise RuntimeError("subtasks have one level: that ticket is itself a subtask")
-    if _stored_payload((row[2],)).get("idea") is True:
+    from lens.domains.projects.ticket_rules import require_shape
+    parent = _stored_payload((row[2],))
+    require_shape(parent, ticket=(item.get("metadata") or {}).get("workShape") != "general")
+    if parent.get("idea") is True:
         raise RuntimeError("that ticket is in Ideas: promote it before adding subtasks")
     if _subtask_count(conn, item_id):
         raise RuntimeError("a story that has subtasks cannot become a subtask")
@@ -357,7 +363,7 @@ def _parent_after_update(
     if moved and _subtask_count(conn, item["id"]):
         raise RuntimeError("a story with subtasks stays in its project: move or detach its subtasks first")
     if is_request and requested is not None:
-        _require_story(conn, item["id"], new_project, requested)
+        _require_story(conn, item, requested)
         parent = requested
     elif is_request:
         parent = None
@@ -681,6 +687,7 @@ async def action_item_create_impl(
     app_handle: "AppHandle",
     *,
     board_links: list[dict[str, Any]] | None = None,
+    ticket: bool | None = None,
 ) -> ActionItem:
     """Create an item. An existing id is refused: nothing is written or sent
     (a change to an existing item goes through update and its checks).
@@ -690,6 +697,11 @@ async def action_item_create_impl(
     the scope's fallback column.
     """
     from lens.project_document_rules import require_message
+    from lens.domains.projects.ticket_rules import create_scope, require_shape, required_type
+    if ticket is not None:
+        require_shape(body.item, ticket=ticket)
+        if not body.item.title.strip():
+            raise ValueError("Ticket title is required" if ticket else "Item title is required")
     if body.item.kind == "ticket" and not body.item.idea:
         require_message("ticket", body.item.title)
     track_id = _requested_track_id(body.item.trackId)
@@ -710,6 +722,14 @@ async def action_item_create_impl(
     item["labels"] = validate_labels_for_write(item.get("labels"))
     item["trackId"] = track_id
     item["parent_id"] = parent_id
+    if ticket:
+        if body.item.parent_id is not None and parent_id is None:
+            raise ValueError("A non-empty parent ticket is required")
+        item["metadata"]["ticketType"] = required_type(item["metadata"].get("ticketType"))
+        # Scope duplicate detection to the inherited project, then verify again
+        # under the write lock to fence concurrent parent moves.
+        with _read_connection() as scope_conn:
+            create_scope(scope_conn, item, inherit="egregoreProjectId" not in body.item.model_fields_set)
     raw_assignee_id = str((item.get("assignee") or {}).get("id") or "")
     live_snapshot = None
     if raw_assignee_id and not is_durable_agent_id(raw_assignee_id):
@@ -719,7 +739,7 @@ async def action_item_create_impl(
     # asyncio event loop and outside the SQLite write lock so embedding/FTS never
     # blocks concurrent reads/writes or stalls the event loop.
     resolution = body.dedupe_resolution
-    if item["kind"] == "ticket" and not item["idea"] and resolution is None:
+    if ticket is not False and item["kind"] == "ticket" and not item["idea"] and resolution is None:
         from lens.domains.projects.action_dedupe import (
             ActionItemDuplicateBlockedError,
             check_duplicates_in_conn,
@@ -749,7 +769,9 @@ async def action_item_create_impl(
                 raise ActionItemDuplicateBlockedError(dup_check)
 
     with _write_transaction() as conn:
-        if item["egregoreProjectId"]:
+        if ticket:
+            create_scope(conn, item)
+        elif item["egregoreProjectId"]:
             from lens.domains.projects.project_scope import resolve_project_scope_detailed
             from lens.trace_context import emit_lens_nexus_event
 
@@ -814,6 +836,8 @@ async def action_item_create_impl(
                 ).fetchone()
                 if target_row is None:
                     raise RuntimeError(f"target action item not found: {live_target_id}")
+                if ticket is not None:
+                    require_shape(_stored_item(target_row), ticket=ticket)
                 note_parts = [item["title"].strip()]
                 if item["description"].strip():
                     note_parts.append(item["description"].strip())
@@ -835,6 +859,11 @@ async def action_item_create_impl(
                 if not raw_target:
                     raise RuntimeError("dedupe_resolution.target_item_id is required for link_and_create")
                 live_target_id, _ = _resolve_canonical_id_in_tx(conn, raw_target)
+                if ticket is not None:
+                    target = conn.execute("SELECT item_json FROM action_items WHERE id=?", (live_target_id,)).fetchone()
+                    if target is None:
+                        raise ValueError("Dedupe target not found")
+                    require_shape(_stored_payload(target), ticket=ticket)
                 dedupe_link_target = live_target_id
                 dedupe_link_kind = str(resolution.link_kind or "relates_to")
             elif resolution.action == "create_distinct":
@@ -856,7 +885,7 @@ async def action_item_create_impl(
                     raise RuntimeError(f"parent action item not found: {parent_id}")
                 if str(parent_row[0] or "") != body.expected_parent_project_id:
                     raise ActionItemProjectMismatchError(parent_id)
-            _require_story(conn, item["id"], item["egregoreProjectId"], parent_id)
+            _require_story(conn, item, parent_id)
         columns = ColumnsCache(conn)
         scope = columns.get(item_scope(item))
         item["status"] = scope.require(requested_status) if requested_status else scope.fallback_id
@@ -903,18 +932,8 @@ async def action_item_create_impl(
             ref_number,
             sync_brief_links=not bool(board_links),
         )
-        if parent_id is not None or board_links:
+        if board_links:
             now_s = time.time()
-            if parent_id is not None:
-                board_store._insert_link_conn(
-                    conn,
-                    from_id=str(parent_id),
-                    kind="parent_of",
-                    to_type="item",
-                    to_ref=item["id"],
-                    metadata={"origin": "manual"},
-                    now=now_s,
-                )
             for raw_link in board_links or []:
                 if not isinstance(raw_link, dict):
                     raise ValueError("Each link entry must be an object")
@@ -1015,6 +1034,7 @@ def _status_after_update(
 async def action_item_update_impl(
     body: ActionItemUpdateArgs,
     app_handle: "AppHandle",
+    *, ticket: bool | None = None,
 ) -> ActionItem:
     from lens.domains.projects._agent_identity import (
         fetch_live_nexus_agents,
@@ -1038,6 +1058,14 @@ async def action_item_update_impl(
         )
         if candidate_id and not is_durable_agent_id(candidate_id):
             needs_live_snapshot = True
+    # Who is asked to review the ticket; "" for nobody, absent: as it was.
+    asked = raw_patch.get("reviewerId")
+    if asked is not None and not isinstance(asked, str):
+        raise RuntimeError("a reviewer is named by the id of an agent, or you")
+    asked = asked.strip() if asked is not None else None
+    from lens.domains.board.store import ask_reviewer_conn, is_person, project_active_review_conn
+    if asked and not is_person(asked) and not is_durable_agent_id(asked):
+        needs_live_snapshot = True
     if needs_live_snapshot:
         live_snapshot = await fetch_live_nexus_agents(app_handle)
     with _write_transaction() as conn:
@@ -1061,7 +1089,13 @@ async def action_item_update_impl(
                 raise ActionItemProjectMismatchError(action_id)
         if body.expected_updated_at is not None and previous["updatedAt"] != body.expected_updated_at:
             raise RuntimeError("This ticket changed. Review its latest version and try again.")
+        if body.require_pending_discussion_close and lifecycle.usable(conn):
+            scheduled_close = lifecycle.pending_close_at(conn, "task", action_id)
+            if scheduled_close is None or time.time() > scheduled_close:
+                raise RuntimeError("The Undo window ended. Open the ticket to make changes.")
+        from lens.domains.projects.ticket_rules import guard_patch
         patch = dict(body.patch or {})
+        guard_patch(conn, previous, patch, ticket)
         if ("title" in patch and patch["title"] != previous["title"]
                 and patch.get("kind", previous.get("kind")) == "ticket" and not patch.get("idea", previous.get("idea"))):
             from lens.project_document_rules import require_message
@@ -1077,6 +1111,7 @@ async def action_item_update_impl(
             if str(parent_row[0] or "") != body.expected_parent_project_id:
                 raise ActionItemProjectMismatchError(parent_check_id)
         patch.pop("statusRaw", None)
+        patch.pop("reviewerId", None)
         # Owned by the store: a client's echo (it sends whole items) is never a request.
         patch.pop("statusChangedAt", None)
         patch.pop("assignedAt", None)
@@ -1136,6 +1171,9 @@ async def action_item_update_impl(
                 item["assignee"]["type"] = "profile"
         columns = ColumnsCache(conn)
         status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
+        if item["status"] != previous["status"] and columns.get(item_scope(item)).kind_of(item["status"]) == "done":
+            from lens.domains.board.store import require_checked_merge
+            require_checked_merge(conn, action_id)
         parent_report = _parent_after_update(conn, previous, patch, item)
         if item["idea"] and item["parent_id"] is not None:
             raise RuntimeError("an idea is not part of a story; promote it first")
@@ -1201,9 +1239,17 @@ async def action_item_update_impl(
         )
         from lens.domains.projects.action_item_associations import attach_item_association_summaries
         served = attach_item_association_summaries(conn, columns, [served])[0]
-        # Done or dropped closes the ticket's open discussions in this write.
+        # Done or dropped closes the ticket's open discussions in this write
+        # (or schedules a durable deferred close during an Undo grace window).
         closed = lifecycle.Closed()
-        lifecycle.close_for_subject(conn, "task", action_id, was_terminal, closed)
+        lifecycle.close_for_subject(
+            conn,
+            "task",
+            action_id,
+            was_terminal,
+            closed,
+            defer_ms=body.defer_discussion_close_ms,
+        )
         board_lane.stage(conn, "item", item["id"], {
             "id": item["id"],
             "updated": True,
@@ -1213,6 +1259,17 @@ async def action_item_update_impl(
         })
         from lens.domains.board.store import sync_legacy_action_item
         sync_legacy_action_item(conn, item, ref_number, before_dict=previous, actor=resolved_author or "user")
+        if asked is not None:
+            if next_scope.kind_of(item["status"]) != "review":
+                raise RuntimeError("Only a ticket in review can have somebody asked to review it.")
+            if is_person(asked):
+                asked = "you"
+            elif asked:
+                asked = resolve_stored_agent_id(conn, asked, project_id=item["egregoreProjectId"] or None, snapshot=live_snapshot)
+                if asked == new_assignee_id:
+                    raise RuntimeError("The agent that did the work cannot be asked to review it.")
+            ask_reviewer_conn(conn, item_id=action_id, reviewer_id=asked, actor=resolved_author or "user", status=item["status"])
+            served = served.model_copy(update={"activeReview": project_active_review_conn(conn, action_id)})
     lifecycle.announce(app_handle, closed)
     return served
 
@@ -1295,7 +1352,11 @@ def _delete_task_threads(conn: Any, task_id: str, delete_threads: bool) -> int:
     from lens.domains.comments.availability import CommentStoreUnavailable
     from lens.domains.comments.threads import CommentSubjectHasThreadsError, delete_subject_threads
     from lens.stores.comment_threads_migration import recognise_state, table_state
+    from lens.stores.comments_moved import discussions_moved
 
+    # They stay as the record of what was moved.
+    if discussions_moved(conn):
+        return 0
     label = f"action item {task_id}"
     if recognise_state(conn).state == "v2":
         return delete_subject_threads(conn, "task", task_id, label, delete_threads=delete_threads)
@@ -1322,8 +1383,14 @@ def _delete_task_threads(conn: Any, task_id: str, delete_threads: bool) -> int:
 async def action_item_delete_impl(
     body: ActionItemDeleteArgs,
     app_handle: "AppHandle",
-) -> bool:
-    """Delete an item. An item with comment threads needs ``delete_threads=True``.
+    *,
+    ticket: bool = True,
+    require_undo: bool = False,
+    return_deletion: bool = False,
+) -> bool | str:
+    """Shared deletion reserves the identity and leaves Nexus discussions intact.
+
+    In legacy mode an item with comment threads needs ``delete_threads=True``.
 
     Without the flag the delete is refused (``CommentSubjectHasThreadsError``
     carries the thread count) and nothing is deleted. With it, the threads
@@ -1334,19 +1401,29 @@ async def action_item_delete_impl(
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
     with _write_transaction() as conn:
+        from lens.domains.projects.ticket_rules import require_shape
+
+        row = conn.execute(
+            "SELECT item_json, COALESCE(project_id, '') FROM action_items WHERE id = ?",
+            (action_id,),
+        ).fetchone()
+        if row is not None:
+            require_shape(_stored_payload(row), ticket=ticket)
         if body.expected_project_id is not None:
-            row = conn.execute(
-                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
-                (action_id,),
-            ).fetchone()
             if row is None:
                 raise RuntimeError(f"action item not found: {action_id}")
-            if str(row[0] or "") != body.expected_project_id:
+            if str(row[1] or "") != body.expected_project_id:
                 raise ActionItemProjectMismatchError(action_id)
         # No implicit cascade: a story's subtasks are detached or moved first.
         if _subtask_count(conn, action_id):
             raise RuntimeError("a story with subtasks cannot be deleted: detach or move its subtasks first")
-        threads_deleted = _delete_task_threads(conn, action_id, body.delete_threads)
+        from lens.domains.board.deleted_tickets import remember
+        if not row and conn.execute("SELECT 1 FROM board_deleted_tickets WHERE id=?", (action_id,)).fetchone():
+            raise RuntimeError("Ticket was already deleted")
+        deletion = remember(conn, action_id, legacy=True) if ticket and row else None
+        if require_undo and not deletion:
+            raise RuntimeError("Undo is unavailable for this ticket")
+        threads_deleted = 0 if deletion else _delete_task_threads(conn, action_id, body.delete_threads)
         from lens.domains.projects.action_item_associations import delete_item_associations
         delete_item_associations(conn, action_id)
         conn.execute("DELETE FROM action_item_updates WHERE item_id = ?", (action_id,))
@@ -1365,7 +1442,7 @@ async def action_item_delete_impl(
                 "change": "subject_deleted",
                 "threadCount": threads_deleted,
             })
-    return True
+    return deletion if return_deletion and deletion else True
 
 
 async def action_items_group_into_story_impl(
@@ -1391,6 +1468,8 @@ async def action_items_group_into_story_impl(
         project_id = body.project_id
         if project_id and conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
             raise RuntimeError(f"project not found: {project_id}")
+        from lens.domains.projects.ticket_rules import require_shape
+
         rows: list[tuple[str, dict[str, Any], Any]] = []
         for item_id in ids:
             row = conn.execute(
@@ -1399,10 +1478,11 @@ async def action_items_group_into_story_impl(
             ).fetchone()
             if row is None:
                 raise RuntimeError(f"ticket not found: {item_id}")
+            payload = _stored_payload(row)
+            require_shape(payload, ticket=True)
             label = task_ref(row[1]) or item_id
             if str(row[2]) != project_id:
                 raise RuntimeError(f"{label} is in another project: a story holds tickets of its own project")
-            payload = _stored_payload(row)
             if payload.get("idea") is True:
                 raise RuntimeError(f"{label} is in Ideas: promote it first")
             if payload.get("kind") in ("story", "epic"):
@@ -1436,6 +1516,8 @@ async def action_items_group_into_story_impl(
         story["completedAt"] = completion_after(None, scope.kind_of(story["status"]), None, None, now_ms)
         story["statusChangedAt"] = now_ms
         story_ref = _upsert_action_item(conn, story)
+        from lens.domains.board import store as board_store
+        board_store.sync_legacy_action_item(conn, story, story_ref)
         grouped: list[ActionItem] = []
         for item_id, payload, ref_number in rows:
             # Each ticket's write clock only moves forward (as every update: max(now, previous + 1)).
@@ -1443,6 +1525,7 @@ async def action_items_group_into_story_impl(
             _patch_stored_item(conn, item_id, payload, {"parent_id": story["id"], "updatedAt": written_at})
             conn.execute("UPDATE action_items SET parent_id = ? WHERE id = ?", (story["id"], item_id))
             stored = _normalize_action_item_dict({**payload, "parent_id": story["id"], "updatedAt": written_at})
+            board_store.sync_legacy_action_item(conn, stored, ref_number, before_dict=payload)
             grouped.append(served_item(columns, _action_item_model(stored, ref_number)))
         served_story = served_item(columns, _action_item_model(story, story_ref))
         board_lane.stage(conn, "item", story["id"],

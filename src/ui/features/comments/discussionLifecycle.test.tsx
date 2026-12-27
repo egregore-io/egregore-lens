@@ -4,7 +4,7 @@
 // starts on it (the control says why on hover), reopening the ticket revives
 // nothing and lets a new one start. Through the REAL comments port and
 // runtime bindings; the fake backend mirrors lens/stores/comment_lifecycle.py.
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within, fireEvent } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -14,6 +14,7 @@ import {
   closeBoardItem,
   createActionDecision,
   answerActionDecision,
+  withdrawActionDecision,
   openCommentThread,
   updateActionItem,
   type PersistedActionItem,
@@ -99,6 +100,7 @@ describe("a ticket moved to Done", () => {
     const fresh = screen.getByRole("button", { name: `New comment thread: ${DONE}` }) as HTMLButtonElement;
     expect(fresh.disabled).toBe(true);
     expect(fresh.parentElement?.getAttribute("title")).toBe(DONE);
+    fireEvent.click(screen.getByRole("button", { name: "Resolved 2" }));
     for (const reopen of screen.getAllByRole("button", { name: /^Reopen comment thread TH-\d: / })) {
       expect((reopen as HTMLButtonElement).disabled).toBe(true);
       expect(reopen.parentElement?.getAttribute("title")).toBe(DONE);
@@ -134,8 +136,8 @@ describe("a ticket moved to Done", () => {
   });
 });
 
-describe("a decision decided", () => {
-  it("closes its discussion and starts no new one", async () => {
+describe("a decision that is over", () => {
+  it.each(["decided", "withdrawn"])("closes its discussion once it is %s, and only a decided one takes a new one", async (state) => {
     const asked = await createActionDecision({ title: "Pick a database", project_id: "p1" });
     const thread = await openCommentThread({ kind: "decision", v: 1, decisionId: asked.id });
     await appendComment(thread.id, { kind: "note", body: "Thoughts?" });
@@ -143,11 +145,12 @@ describe("a decision decided", () => {
     render(<Bridge><CommentThreads subject={decided} presentation="discussion" /></Bridge>);
     await screen.findByRole("button", { name: /^Close comment thread/ });
     await act(async () => {
-      await answerActionDecision(asked.id, asked.revision, { via: "change", text: "Postgres" });
+      if (state === "decided") await answerActionDecision(asked.id, asked.revision, { via: "change", text: "Postgres" });
+      else await withdrawActionDecision(asked.id, asked.revision);
     });
     await flush();
-    const reason = `${asked.ref} is decided: reopen it to start a discussion`;
-    await waitFor(() => expect(screen.getByRole("button", { name: `New comment thread: ${reason}` })).toBeTruthy());
+    const name = state === "decided" ? "New comment thread" : `New comment thread: ${asked.ref} is withdrawn: reopen it to start a discussion`;
+    await waitFor(() => expect(screen.getByRole("button", { name })).toBeTruthy());
     expect(screen.queryByRole("button", { name: /^Close comment thread/ })).toBeNull();
   });
 });

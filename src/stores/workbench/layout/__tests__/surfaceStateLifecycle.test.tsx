@@ -8,7 +8,7 @@ import {
   useWorkbenchEngine,
 } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
-import { browserPaneContribution } from "@/ui/features/browser/BrowserSurface";
+import { browserPaneContribution } from "@/ui/features/browser/BrowserSurfaceView";
 import { browserTabFromSource } from "@/ui/features/explorer/browserTabs";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import {

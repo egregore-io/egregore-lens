@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { readProjectDoc, type ProjectPassage } from "@/ui/extensions/host";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { Button } from "@/ui/design/primitives";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import type { NerveSearchResult } from "./useNerveSearch";
 import { sha256Hex } from "./ProjectPageSource";
 import { parsePage } from "./pageFormat/parse";
@@ -53,7 +52,6 @@ export function SearchPassage({ selection, close }: { selection: Selection; clos
   const { projectId, hit, from } = selection;
   const [expanded, expand] = useState(false);
   const [source, setSource] = useState<Awaited<ReturnType<typeof readPassage>>>();
-  useEffect(() => bindModalEscapeDismissal(close), [close]);
   useEffect(() => {
     let live = true;
     void readPassage(projectId, hit).then(value => { if (live) setSource(value); })
@@ -64,7 +62,7 @@ export function SearchPassage({ selection, close }: { selection: Selection; clos
   if (!hit.passage) return null;
   const anchor = hit.passage;
   const range = expanded ? anchor.parent_range : anchor.range;
-  return <DialogFrame title={hit.title} placement="center" panelClassName="lens-nerve-dialog lens-coverage-dialog"
+  return <DialogFrame title={hit.title} size="large" panelClassName="lens-coverage-dialog"
     returnFocusTo={from} onClose={close} closeLabel="Close passage" closeOnOverlayMouseDown>
     <div className="nc-coverage">
       {page ? <>

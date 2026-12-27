@@ -96,7 +96,7 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-function makeHarness() {
+function makeHarness(member = AGENT_MEMBER, runtimes: unknown[] = []) {
   const membersDeferred = createDeferred<{ members: (typeof AGENT_MEMBER)[] }>();
   const threadsDeferred = createDeferred<{ threads: unknown[] }>();
   const runtimesDeferred = createDeferred<{ runtimes: unknown[] }>();
@@ -105,13 +105,13 @@ function makeHarness() {
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") return STATUS_CONNECTED;
     if (verb === "members") {
-      return releaseRoster ? { members: [AGENT_MEMBER] } : membersDeferred.promise;
+      return releaseRoster ? { members: [member] } : membersDeferred.promise;
     }
     if (verb === "threads") {
       return releaseRoster ? { threads: [] } : threadsDeferred.promise;
     }
     if (verb === "runtimes") {
-      return releaseRoster ? { runtimes: [] } : runtimesDeferred.promise;
+      return releaseRoster ? { runtimes } : runtimesDeferred.promise;
     }
     if (verb === "models") return {};
     if (verb === "session_transcript_cached") return null;
@@ -172,9 +172,9 @@ function makeHarness() {
 
   const completeInitialRoster = async () => {
     releaseRoster = true;
-    membersDeferred.resolve({ members: [AGENT_MEMBER] });
+    membersDeferred.resolve({ members: [member] });
     threadsDeferred.resolve({ threads: [] });
-    runtimesDeferred.resolve({ runtimes: [] });
+    runtimesDeferred.resolve({ runtimes });
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -186,6 +186,22 @@ function makeHarness() {
 }
 
 describe("restored linked session pane on cold boot / page reload", () => {
+  it.each([false, true])("restored working indicator respects exact runtime liveness (active: %s)", async (active) => {
+    const { ui, completeInitialRoster } = makeHarness({ ...AGENT_MEMBER, presence: "offline" }, active ? [{
+      agentId: AGENT_IDS.agentId, runtimeId: AGENT_IDS.sessionId, active: true, presence: "busy", harness: "claude",
+    }] : []);
+    const Conversation = makeConversation(ui);
+    const refresh = ui.store.refresh();
+    await completeInitialRoster();
+    await refresh;
+    render(<Conversation params={RESTORED_PARAMS} active updateParams={() => {}} />);
+    await screen.findByPlaceholderText(/Message planner/);
+    const laneKey = ui.sessionLaneKey("planner", { ...AGENT_IDS, gatewayUrl: GW });
+    act(() => ui.sessionStream.apply({ session: "planner", laneKey, op: "turn_active", turnActive: true }));
+    expect(ui.sessionStream.getSnapshot(laneKey).turnActive).toBe(true);
+    expect(screen.getByPlaceholderText(active ? /Queue a follow-up for planner/ : /Message planner/)).toBeTruthy();
+  });
+
   it("with fleet cache populated: must not show 'linked on another Gateway' banner and must start observe_tail + retain observer once store connects", async () => {
     // Seed localStorage fleet cache (exact state after normal session before reload/restart).
     writeCachedFleetStatus(

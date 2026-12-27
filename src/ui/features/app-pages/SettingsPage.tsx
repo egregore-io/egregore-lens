@@ -1,6 +1,7 @@
 import "./app-pages.css";
 import "./settings/nativeSettings.css";
 import "./settings/settingsShell.css";
+import "./settings/settingsQuiet.css";
 import {
   useEffect,
   useMemo,
@@ -19,7 +20,11 @@ import {
   ClipboardList,
   FileSearch,
   FlaskConical,
+  Globe,
+  KeyRound,
   Layers,
+  MessageSquare,
+  Network,
   PanelLeft,
   Palette,
   Puzzle,
@@ -29,23 +34,24 @@ import {
 import { cn } from "@/lib/utils";
 import { Button, Input, Select } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns";
-import { getExtensionSurface, getRegisteredExtension } from "@/stores/extensions";
+import { OneOf, RowTabs, SettingsLookContext } from "@/ui/design/patterns/settingRows";
+import { useDecoTheme } from "@/lib/lensTheme";
+import { CompanionContent, useCompanionStands } from "@/ui/workbench/RailCompanion";
+import { RailPageList } from "./frame/RailPageList";
+import { PageFrame } from "./frame/PageFrame";
+import type { PageListProps } from "./frame/PageList";
+import { PageHead } from "./frame/PageHead";
+import { ExtensionSurface } from "./frame/ExtensionSurface";
+import { BundledMark } from "./frame/BundledMark";
+import { getRegisteredExtension } from "@/stores/extensions";
 import { useProjectsListReader } from "@/stores/extensions/extensionRuntime";
 import { getCachedProjectsList, seedProjectsListCache } from "@/stores/projects/projectReadCache";
 import { useLensRuntimeOptional } from "@/runtime";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import {
-  buildSurfaceContractFromInstance,
-  type SurfaceContract,
-} from "@/ui/workbench/contracts";
-import type {
-  SurfaceInstance,
-  WorkbenchPane,
-} from "@/ui/workbench/protocol";
-import {
-  getSettingsContributionByRoute,
   groupSettingsContributions,
+  isIndentedSettingsContribution,
   settingsRailPageFor,
   useSettingsContributions,
   type SettingsContribution,
@@ -58,6 +64,7 @@ import { applySettingsTarget } from "./settings/settingsNavigation";
 import { currentSettingsPageId } from "./settings/settingsLinks";
 import { openPluginAccessArea } from "./plugin-access/pluginAccessStore";
 import { LEGACY_PLUGINS_SETTINGS_PAGE, showPluginsPage } from "./plugin-access/pluginsPageView";
+import { inPlainWords, settingsPageWords, settingsPlace } from "./settings/settingsWords";
 import { searchSettings, type SettingsSearchEntry } from "./settings/settingsSearch";
 import {
   clearSettingsFocus,
@@ -72,6 +79,10 @@ const SETTINGS_ICONS = {
   Archive,
   FileSearch,
   FlaskConical,
+  Globe,
+  KeyRound,
+  MessageSquare,
+  Network,
   Palette,
   "job-roles": Tag,
   // plugin page icons (Projects, Action Board, Video).
@@ -85,8 +96,20 @@ const ROW_HIGHLIGHT_MS = 1600;
 /** How long to wait for a row that a section has not rendered yet. */
 const ROW_WAIT_MS = 1500;
 
+/** Whether the settings wear the quiet look. Everything below follows this one answer. */
+const useQuietSettings = useDecoTheme;
+
+/** The registered pages, named the way this look names them. */
+function useSettingsPages(): readonly SettingsContribution[] {
+  const contributions = useSettingsContributions();
+  const quiet = useQuietSettings();
+  return useMemo(() => (quiet ? inPlainWords(contributions) : contributions), [contributions, quiet]);
+}
+
 export function SettingsPage() {
   const [section, setSection] = useSettingsSection();
+  const quiet = useQuietSettings();
+  if (quiet) return <SettingsContentPane />;
 
   return (
     <div className="lens-settings-page lens-page-root">
@@ -117,6 +140,9 @@ export function SettingsRailPane() {
 
 export function SettingsContentPane() {
   const [section, setSection] = useSettingsSection();
+  const content = <SettingsContent section={section} setSection={setSection} />;
+  // There the page brings its list along.
+  if (useQuietSettings()) return content;
   return (
     <div
       className={cn(
@@ -126,7 +152,7 @@ export function SettingsContentPane() {
       style={{ height: "100%" }}
     >
       <main className="lens-settings-main u-min-w-0 u-flex-1 u-scroll-y">
-        <SettingsContent section={section} setSection={setSection} />
+        {content}
       </main>
     </div>
   );
@@ -140,7 +166,7 @@ function SettingsNavigation({
   setSection: (section: string) => void;
 }) {
   const { closeSettings } = useSettings();
-  const contributions = useSettingsContributions();
+  const contributions = useSettingsPages();
   const [finderOpen, setFinderOpen] = useState(false);
 
   return (
@@ -182,6 +208,35 @@ function SettingsNavigation({
       ) : null}
     </aside>
   );
+}
+
+/** The same pages, groups and search for the list and for the bar of a narrow window. */
+function usePageList(
+  contributions: readonly SettingsContribution[],
+  section: string,
+  setSection: (section: string) => void,
+): PageListProps {
+  const { closeSettings } = useSettings();
+  const activeId = (settingsRailPageFor(contributions, section) ?? contributions[0])?.id;
+  return {
+    title: "Settings", back: "Back to Lens", onBack: closeSettings, find: "Find a setting", shortcut: paletteShortcutLabel(),
+    foot: `Egregore Lens · ${LENS_VERSION}`,
+    groups: groupSettingsContributions(contributions).map((group) => ({
+      id: group.id, label: group.label,
+      items: group.items.map((page) => ({
+        id: page.id, label: page.rail.label, icon: settingsNavGraphic(page), current: page.id === activeId,
+        indented: isIndentedSettingsContribution(page, contributions),
+        testid: `settings-nav-${page.route.pageId}`, onOpen: () => setSection(page.route.pageId),
+      })),
+    })),
+    search: (query) => searchSettings(contributions, query).map((hit) => {
+      const page = contributions.find((item) => item.id === hit.contributionId);
+      return {
+        key: hit.key, label: hit.label, page: hit.kind === "page" ? undefined : hit.pageLabel, icon: page ? settingsNavGraphic(page) : null,
+        onOpen: () => void applySettingsTarget({ pageId: hit.pageId, section: hit.section, row: hit.row }, setSection),
+      };
+    }),
+  };
 }
 
 /** rail body: "Lens" pages, a divider, then "Plugins <count>". */
@@ -341,8 +396,6 @@ function SettingsDialog({
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLElement | null>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
   useEffect(() => {
     // The drawer starts on the current page; the finder focuses its input.
     if (kind === "drawer") {
@@ -352,23 +405,14 @@ function SettingsDialog({
         panel?.querySelector<HTMLElement>("button");
       target?.focus({ preventScroll: true });
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [kind]);
   const dialog = (
     <ModalDialog
       title={title}
       onClose={onClose}
+      placement={kind === "finder" ? "top" : "center"}
       overlayClassName="lens-settings-overlay"
-      overlayProps={{ "data-kind": kind }}
-      panelClassName={`lens-settings-dialog lens-settings-${kind}-dialog`}
-      bodyClassName={`lens-settings-${kind}-body`}
+      panelClassName={`lens-settings-${kind}-dialog`}
       closeOnOverlayMouseDown
       panelProps={{ "data-testid": testid, ref: panelRef }}
     >
@@ -385,25 +429,39 @@ function SettingsContent({
   section: string;
   setSection: (section: string) => void;
 }) {
-  const contributions = useSettingsContributions();
+  const contributions = useSettingsPages();
+  const quiet = useQuietSettings();
+  const list = usePageList(contributions, section, setSection);
+  // The left rail has a half for the open window: then the list stands there and not beside the page.
+  const inRail = useCompanionStands();
   const shell = useSettingsShellState();
   const navigation = useNavigationOptional();
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
+  const redirectedLegacyPluginsRef = useRef(false);
   // Settings no longer has a Plugins page. A stale request for it
   // opens plugin access in the Plugins marketplace page instead.
   useEffect(() => {
-    if (section !== LEGACY_PLUGINS_SETTINGS_PAGE) return;
+    if (section !== LEGACY_PLUGINS_SETTINGS_PAGE) {
+      redirectedLegacyPluginsRef.current = false;
+      return;
+    }
+    if (redirectedLegacyPluginsRef.current) return;
+    redirectedLegacyPluginsRef.current = true;
     setSection(contributions[0]?.route.pageId ?? "appearance");
     openPluginAccessArea();
-    if (navigation) showPluginsPage((ref) => navigation.to(ref));
-  }, [contributions, navigation, section, setSection]);
+    const currentNavigation = navigationRef.current;
+    if (currentNavigation) showPluginsPage((ref) => currentNavigation.to(ref));
+  }, [contributions, section, setSection]);
   // a removed page (the global Job roles page) opens its replacement.
   useEffect(() => {
     const current = currentSettingsPageId(section);
     if (current !== section) setSection(current);
   }, [section, setSection]);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const currentPageId = currentSettingsPageId(section);
   const contribution =
-    getSettingsContributionByRoute({ pageId: currentSettingsPageId(section) }) ??
+    contributions.find((item) => item.route.pageId === currentPageId && !item.route.sectionId) ??
     contributions[0] ??
     null;
   const pageId = contribution?.route.pageId ?? "";
@@ -417,13 +475,20 @@ function SettingsContent({
   const surfaceId = contribution?.render.surfaceId;
   const scoped = contribution?.scope === "project";
   const projectId = scoped ? shell.projectId : null;
-  const sections = contribution?.sections ?? [];
-  const focus = shell.focus?.pageId === pageId ? shell.focus : null;
+  const words = quiet ? settingsPageWords(pageId) : undefined;
+  const sections = useMemo(() => {
+    const all = contribution?.sections ?? [];
+    return words?.tabs ? all.filter((item) => words.tabs?.[item.key]) : all;
+  }, [contribution, words]);
+  const tabbed = Boolean(sections.length && (contribution?.sectionTabs || words?.tabs));
+  const asked = shell.focus?.pageId === pageId ? shell.focus : null;
+  const focus = useMemo(() => asked && (quiet ? { ...asked, ...settingsPlace(pageId, asked.section, asked.row) } : asked), [asked, quiet, pageId]);
+  const lastSection = rememberedSettingsSection(pageId, projectId) ??
+    (scoped ? rememberedSettingsSection(pageId) : undefined);
   const sectionId =
     focus?.section ??
-    rememberedSettingsSection(pageId, projectId) ??
-    (scoped ? rememberedSettingsSection(pageId) : undefined) ??
-    (contribution?.sectionTabs ? sections[0]?.key : undefined);
+    (quiet ? settingsPlace(pageId, lastSection).section : lastSection) ??
+    (tabbed ? sections[0]?.key : undefined);
   const rowId = focus?.row;
   const changeSection = (key: string) => {
     if (!pageId) return;
@@ -460,6 +525,59 @@ function SettingsContent({
     return () => window.cancelAnimationFrame(frame);
   }, [focus, projectId]);
 
+  const [inner, setInner] = useState(false);
+  // Another page, tab or inner page begins at its top, unless a row in it was asked for.
+  const place = `${pageId}/${sectionId ?? ""}/${inner}`;
+  const lastPlace = useRef(place);
+  useEffect(() => {
+    if (lastPlace.current === place) return;
+    lastPlace.current = place;
+    if (quiet && !rowId) contentRef.current?.closest(".lens-page-main")?.scrollTo?.({ top: 0 });
+  }, [place, quiet, rowId]);
+  const look = useMemo(() => (quiet ? { rows: words?.rows ?? {}, onInner: setInner } : null), [quiet, words]);
+  const body = Render ? (
+    <Render
+      sectionId={sectionId}
+      rowId={rowId}
+      focusSeq={focus?.seq}
+      onSectionChange={changeSection}
+      {...(projectId ? { projectId } : {})}
+    />
+  ) : surfaceId ? (
+    <ExtensionSurface
+      surfaceId={surfaceId}
+      params={{
+        pageId,
+        ...(sectionId ? { sectionId } : {}),
+        ...(rowId ? { rowId } : {}),
+        ...(projectId ? { projectId } : {}),
+      }}
+      updateParams={(patch) => {
+        if (typeof patch.sectionId === "string") changeSection(patch.sectionId);
+        if (scoped && typeof patch.projectId === "string") {
+          setSettingsProjectId(patch.projectId);
+        }
+      }}
+    />
+  ) : null;
+
+  if (look) return (<>
+    <CompanionContent kind="lists"><RailPageList {...list} /></CompanionContent>
+    <PageFrame list={list} elsewhere={inRail ? "shown" : undefined} here={settingsRailPageFor(contributions, pageId)?.rail.label ?? ""}>
+      <SettingsLookContext.Provider value={look}>
+        <div className="lens-set lens-page-col" ref={contentRef} data-inner={inner || undefined}>
+          {contribution && !inner ? (
+            <PageHead title={contribution.title} say={contribution.description} drawing={words?.drawing} />
+          ) : null}
+          {tabbed && !inner ? (
+            <RowTabs label="Sections" items={sections.map((item) => ({ id: item.key, label: item.title }))} value={sectionId} onChange={changeSection} />
+          ) : null}
+          {scoped ? <SettingsProjectPicker quiet projectId={shell.projectId} onChange={setSettingsProjectId} /> : null}
+          {body}
+        </div>
+      </SettingsLookContext.Provider>
+    </PageFrame>
+  </>);
   return (
     <>
       <SettingsCompactNav
@@ -492,30 +610,7 @@ function SettingsContent({
             onChange={changeSection}
           />
         ) : null}
-        {Render ? (
-          <Render
-            sectionId={sectionId}
-            rowId={rowId}
-            focusSeq={focus?.seq}
-            onSectionChange={changeSection}
-            {...(projectId ? { projectId } : {})}
-          />
-        ) : surfaceId ? (
-          <SettingsExtensionSurface
-            surfaceId={surfaceId}
-            params={{
-              ...(sectionId ? { sectionId } : {}),
-              ...(rowId ? { rowId } : {}),
-              ...(projectId ? { projectId } : {}),
-            }}
-            updateParams={(patch) => {
-              if (typeof patch.sectionId === "string") changeSection(patch.sectionId);
-              if (scoped && typeof patch.projectId === "string") {
-                setSettingsProjectId(patch.projectId);
-              }
-            }}
-          />
-        ) : null}
+        {body}
       </div>
     </>
   );
@@ -571,9 +666,11 @@ function SettingsSectionTabs({
 
 /** Host project context for `scope: "project"` pages. */
 function SettingsProjectPicker({
+  quiet = false,
   projectId,
   onChange,
 }: {
+  quiet?: boolean;
   projectId: string | null;
   onChange: (projectId: string) => void;
 }) {
@@ -605,8 +702,17 @@ function SettingsProjectPicker({
   useEffect(() => {
     if (first && !known) onChange(first);
   }, [first, known, onChange]);
+  if (quiet) return (
+    <div className="lens-settings-of" data-lens-opening-pending={projects ? undefined : ""}>
+      <span>Project</span>
+      {projects ? (
+        <OneOf label="Project" testid="settings-project-picker" value={known && projectId ? projectId : ""} disabled={!projects.length}
+          shown={projects.length ? "" : "No projects"} options={projects.map((item) => ({ value: item.id, label: item.name }))} onChange={onChange} />
+      ) : null}
+    </div>
+  );
   return (
-    <label className="lens-settings-scope">
+    <label className="lens-settings-scope" data-lens-opening-pending={projects ? undefined : ""}>
       <span>Project</span>
       <span className="lens-settings-select-wrapper lens-settings-shell-select">
         <Select
@@ -796,15 +902,8 @@ function SettingsNavItem({
 }
 
 function settingsNavGraphic(contribution: SettingsContribution): ReactNode {
-  // A9 marks belong to the bundled owners, not to every page using Layers or ClipboardList.
   if (contribution.owner === "plugin:lens.projects" || contribution.owner === "plugin:lens.action-board") {
-    return (
-      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 64 64" fill="currentColor">
-        <path fillRule="evenodd" d={contribution.owner === "plugin:lens.projects"
-          ? "M32 2 58 17 32 32 6 17Z M32 11 21 17 32 23 43 17Z M6 23 32 38 58 23V32L32 47 6 32Z M6 38 32 53 58 38V47L32 62 6 47Z"
-          : "M6 17 32 2 53 14 45 19 32 11.5 14 22V42L32 52.5 50 42V32L58 24V47L32 62 6 47Z M18 31 25 27 32 34 52 14 59 18 32 45Z"} />
-      </svg>
-    );
+    return <BundledMark id={contribution.owner.slice("plugin:".length)} />;
   }
   if (contribution.owner === "core" && contribution.rail.icon && contribution.rail.icon in SETTINGS_ICONS) {
     return settingsIcon(contribution.rail.icon);
@@ -829,106 +928,4 @@ function settingsIcon(iconName: string | undefined): ReactNode {
       ? SETTINGS_ICONS[iconName as keyof typeof SETTINGS_ICONS]
       : Palette;
   return <Icon style={{ width: 16, height: 16 }} />;
-}
-
-type SettingsSurfaceParams = Readonly<{
-  sectionId?: string;
-  rowId?: string;
-  projectId?: string;
-}>;
-
-function SettingsExtensionSurface({
-  surfaceId,
-  params,
-  updateParams,
-}: {
-  surfaceId: string;
-  params: SettingsSurfaceParams;
-  updateParams: (patch: Record<string, unknown>) => void;
-}) {
-  const target = parseExtensionSurfaceRenderRef(surfaceId);
-  if (!target) return null;
-
-  const match = getExtensionSurface(target.extensionId, target.surfaceId);
-  if (!match) return null;
-
-  const pane = extensionSettingsPane(surfaceId, match.surface.label, target, params);
-  const contract = extensionSettingsContract(pane, match.surface.label, target);
-  const SurfaceRender = match.surface.Render;
-
-  return (
-    <SurfaceRender
-      chat={contract.chat ?? null}
-      contract={contract}
-      extension={match.extension}
-      pane={pane}
-      surface={match.surface}
-      updateParams={updateParams}
-    />
-  );
-}
-
-function parseExtensionSurfaceRenderRef(
-  surfaceId: string,
-): { extensionId: string; surfaceId: string } | null {
-  if (!surfaceId.startsWith("extension:")) return null;
-  const rest = surfaceId.slice("extension:".length);
-  const segments = rest.split(":");
-  if (segments.length < 2) return null;
-  const extensionSurfaceId = segments.pop();
-  if (!extensionSurfaceId) return null;
-  return {
-    extensionId: segments.join(":"),
-    surfaceId: extensionSurfaceId,
-  };
-}
-
-function extensionSettingsPane(
-  paneId: string,
-  title: string,
-  target: { extensionId: string; surfaceId: string },
-  params: SettingsSurfaceParams,
-): WorkbenchPane {
-  return {
-    active: true,
-    chrome: "main",
-    extensionId: target.extensionId,
-    extensionSurfaceId: target.surfaceId,
-    id: paneId,
-    kind: "extension",
-    params: { ...params },
-    slot: "main",
-    surfaceId: paneId,
-    title,
-  };
-}
-
-function extensionSettingsContract(
-  pane: WorkbenchPane,
-  title: string,
-  target: { extensionId: string; surfaceId: string },
-): SurfaceContract {
-  return buildSurfaceContractFromInstance({
-    active: true,
-    frame: "tile",
-    regionId: "main",
-    surface: extensionSettingsSurfaceInstance(pane, title, target),
-  });
-}
-
-function extensionSettingsSurfaceInstance(
-  pane: WorkbenchPane,
-  title: string,
-  target: { extensionId: string; surfaceId: string },
-): SurfaceInstance {
-  return {
-    closePolicy: "locked",
-    extensionId: target.extensionId,
-    extensionSurfaceId: target.surfaceId,
-    id: pane.id,
-    kind: "extension",
-    params: pane.params,
-    regionAffinity: "main",
-    title,
-  };
 }

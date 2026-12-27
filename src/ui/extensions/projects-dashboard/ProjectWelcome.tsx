@@ -20,6 +20,8 @@ import "./ProjectWelcome.css";
 type Props = {
   projects: readonly Pick<ProjectMeta, "id" | "name">[];
   onOpenProject(id: string): void;
+  /** One sentence and one button, for a theme without the landscape. */
+  quiet?: boolean;
 };
 type Suggestions = { folders: string[]; harnesses: string[] };
 const VISITED = "lens.projects.welcome.v1";
@@ -63,6 +65,12 @@ export function ProjectWelcome(props: Props) {
     <Sparkles aria-hidden="true" size={14} />What can Lens do?
   </Button>;
   if (props.projects.length) return help;
+  if (props.quiet) return <section className="pc-first-quiet" aria-label="Welcome to Lens">
+    <h1>Your first project</h1>
+    <p>It brings repositories, people and decisions together. A name is enough to start.</p>
+    <Button variant="primary" onClick={() => openOverlay({ kind: "create-project" })}><Plus aria-hidden="true" />New project</Button>
+    {help}
+  </section>;
   return <section className="pc-first" aria-label="Welcome to Lens">
     <div className="pc-welcome-hero">
       <ProjectLandscape index={2} />

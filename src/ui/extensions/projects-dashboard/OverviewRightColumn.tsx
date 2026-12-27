@@ -142,7 +142,7 @@ function Workers({ fleet, actions }: { fleet: OverviewFleet; actions: readonly P
       return <li key={row.id}>
         <StyledRow as="button" density="compact" className="overview-worker" data-state={row.state} type="button" disabled={!row.open} onClick={() => row.open?.()}
           title={[row.name, row.state, row.text, ticket?.ref].filter(Boolean).join(" · ")}>
-          <Identicon tone="neutral" seed={row.name} /><b>{row.name}</b><i data-activity-tone={activityTone(row.state)} aria-label={row.state} />
+          <Identicon tone="neutral" seed={row.name} /><b>{row.name}</b><i data-activity-tone={activityTone(row.state)} data-work-status={row.state} aria-label={row.state} />
           <span className="overview-worker-work">{row.text ?? (row.state === "working" ? "" : row.state)}</span>
           {row.compacting && <ProjectsFleetCompactingBadge compacting={row.compacting} />}
           {row.id === fleet.manager?.id && <Chip>PM</Chip>}
@@ -203,12 +203,12 @@ export function OverviewTrackRows({ projectId, actions, actionsUnavailable, inte
           return <li key={group.id ?? "unassigned"} className="overview-track-row" title={breakdown} aria-label={breakdown}>
             <span>{group.name}</span>
             {!group.unknown && <span className="overview-track-bar" aria-hidden="true">{(["done", "review", "active"] as const).map(bucket =>
-              group[bucket] > 0 && <i key={bucket} data-kind={bucket} data-activity-tone={activityTone(trackStatus[bucket])} style={{ width: `${group[bucket] / group.total * 100}%` }} />)}</span>}
+              group[bucket] > 0 && <i key={bucket} data-kind={bucket} data-activity-tone={activityTone(trackStatus[bucket])} data-work-status={trackStatus[bucket]} style={{ width: `${group[bucket] / group.total * 100}%` }} />)}</span>}
             <small>{group.unknown ? "Partial" : `${group.done}/${group.total}`}</small>
           </li>;
         })}</ul>
         <div className="overview-track-legend">{trackLegend.map(([bucket, word]) =>
-          <span key={bucket}><i data-kind={bucket} data-activity-tone={activityTone(trackStatus[bucket])} aria-hidden="true" />{word}</span>)}</div></>;
+          <span key={bucket}><i data-kind={bucket} data-activity-tone={activityTone(trackStatus[bucket])} data-work-status={trackStatus[bucket]} aria-hidden="true" />{word}</span>)}</div></>;
       }}</TrackData> : empty("Track data unavailable.")}
   </>;
 }

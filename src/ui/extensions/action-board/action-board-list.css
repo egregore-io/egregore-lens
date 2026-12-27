@@ -27,7 +27,7 @@
   .lens-abl-clear { border-color: transparent; }
   .lens-abl-smc:hover, .lens-abl-fl:hover, .lens-abl-clear:hover { color: var(--lens-text-secondary); border-color: var(--lens-border-default); }
   .lens-abl-smc b, .lens-abl-fl b { font: 600 var(--lens-text-micro) var(--lens-font-mono); color: var(--lens-text-secondary); font-variant-numeric: tabular-nums; }
-  .lens-abl .lens-abl-smc[aria-pressed="true"] { border-color: var(--lens-border-default); background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  .lens-abl .lens-abl-smc[aria-pressed="true"] { border-color: var(--lens-border-default); background: var(--lens-surface-current, var(--lens-bg-active)); color: var(--lens-text-primary); }
   .lens-abl-human-avatar { inline-size: 16px; block-size: 16px; padding: 1px; border-radius: var(--lens-radius-full); background: var(--lens-bg-tertiary); color: var(--lens-text-secondary); }
   .lens-abl-sep { flex: 0 0 1px; height: 16px; margin-inline: var(--lens-space-1); background: var(--lens-border-subtle); }
   .lens-abl-flwrap { position: relative; flex: 0 0 auto; }
@@ -249,7 +249,7 @@
     justify-content: center;
     align-items: center;
     padding: var(--lens-space-4);
-    background: color-mix(in srgb, var(--lens-bg-primary) 58%, transparent);
+    background: var(--lens-dialog-behind);
   }
   .lens-ticket-popup {
     container: rt / inline-size;
@@ -292,13 +292,13 @@
   .lens-board-project-view-toolbar .lens-board-view-toggle-group { block-size: 28px; align-items: stretch; padding: 2px; gap: 2px; background: transparent; }
   .lens-board-project-view-toolbar .lens-board-view-btn { height: auto; gap: 5px; font-size: var(--lens-text-micro); }
   .lens-board-project-view-toolbar .lens-board-view-btn svg { width: 13px; height: 13px; }
-  .lens-board-project-view-toolbar .lens-board-view-btn[data-active="true"] { background: var(--lens-bg-hover); color: var(--lens-text-primary); font-weight: 500; }
+  .lens-board-project-view-toolbar .lens-board-view-btn[data-active="true"] { background: var(--lens-surface-current, var(--lens-bg-hover)); color: var(--lens-text-primary); font-weight: 500; }
   .lens-board-new-btn { display: inline-flex; flex: none; align-items: center; gap: 5px; block-size: 28px; padding: 0 10px; border: 0; border-radius: var(--lens-radius-md); background: var(--lens-text-primary); color: var(--lens-bg-primary); font-size: var(--lens-text-micro); font-weight: 600; cursor: pointer; }
   .lens-board-new-btn svg { inline-size: 13px; block-size: 13px; }
   .lens-board-project-view .lens-board-tracks { padding: 0 var(--lens-space-3); gap: 0; }
   .lens-board-project-view .lens-board-track-tabs { min-block-size: 36px; align-items: center; gap: 2px; }
   .lens-board-project-view .lens-board-track-tabs [role="tab"] { height: 26px; padding: 0 9px; font-size: var(--lens-text-micro); border-radius: var(--lens-radius-md); }
-  .lens-board-project-view .lens-board-track-tabs [aria-selected="true"] { background: var(--lens-bg-hover); border-color: transparent; }
+  .lens-board-project-view .lens-board-track-tabs [aria-selected="true"] { background: var(--lens-surface-current, var(--lens-bg-hover)); border-color: transparent; }
 
   @container abtb (max-width: 740px) {
     .lens-board-project-view-toolbar .lens-board-search-wrap { flex-basis: 28px; }

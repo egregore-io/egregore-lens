@@ -1,0 +1,155 @@
+/* A pane in two sizes: a list, the content and an aside (ListPane.tsx). Nothing
+   here knows what the list holds. --pane-m is the one margin all parts share. */
+.list-pane {
+  --pane-m: 0.875rem;
+  --pane-bar: 3rem;
+  /* Where the name in the bar begins, and with it the content of a wide pane. */
+  --pane-text: var(--pane-m);
+  --pane-raised: var(--lens-plate-top-light, none), var(--lens-surface-raised);
+  --pane-raised-edge: var(--lens-rim, inset 0 1px var(--lens-border-strong)), 0 1px 2px color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+  --pane-pick: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  /* Where something is typed: a dark well and the caret, no ring. */
+  --pane-well: var(--lens-sink, inset 0 2px 5px color-mix(in srgb, var(--lens-bg-primary) 50%, transparent));
+  --pane-ring: 0 0 0 1.5px var(--lens-border-focus);
+  --pane-ease: cubic-bezier(0.3, 0.1, 0.1, 1);
+
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+
+  &[data-wide] { --pane-m: 1rem; --pane-bar: 3.25rem; --pane-text: 3.25rem; }
+}
+
+.list-pane-work { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.list-pane-body { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.list-pane-content { display: grid; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+
+.list-pane-list {
+  flex: none;
+  min-height: 0;
+  overflow: hidden;
+
+  & > * { width: var(--list-shown); }
+}
+
+/* Beside the content. The words do not wrap again while the column opens. */
+.list-pane[data-wide] .list-pane-list {
+  --list-shown: var(--pane-list);
+  width: 0;
+}
+.list-pane[data-list="beside"] .list-pane-list {
+  width: var(--pane-list);
+  border-inline-end: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+.list-pane[data-wide][data-settled] .list-pane-list { transition: width 0.34s var(--pane-ease); }
+.list-pane[data-settled][data-list="beside"] .list-pane-list { animation: list-pane-dock 0.42s var(--pane-ease); }
+@keyframes list-pane-dock { from { width: 0; } }
+
+/* A drawer over the content, under the bar. */
+.list-pane:not([data-wide]) .list-pane-list {
+  --list-shown: 100%;
+  position: absolute;
+  inset: var(--pane-bar) auto 0 0;
+  z-index: 14;
+  width: min(94%, var(--pane-drawer));
+  border-inline-end: var(--lens-border-width) solid var(--lens-border-default);
+  background: var(--lens-plate-top-light, none), var(--lens-bg-secondary);
+  box-shadow: var(--lens-plate-lift);
+}
+.list-pane[data-settled]:not([data-wide]) .list-pane-list { transition: translate 0.28s var(--pane-ease), visibility 0s; }
+.list-pane[data-list="shut"]:not([data-wide]) .list-pane-list { visibility: hidden; translate: -102% 0; }
+.list-pane[data-settled][data-list="shut"]:not([data-wide]) .list-pane-list { transition: translate 0.28s var(--pane-ease), visibility 0s 0.28s; }
+.list-pane-veil {
+  position: absolute;
+  inset: var(--pane-bar) 0 0;
+  z-index: 12;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--lens-bg-primary) 50%, transparent);
+  animation: list-pane-veil 0.28s;
+}
+@keyframes list-pane-veil { from { opacity: 0; } }
+
+/* The page itself. */
+.list-pane[data-list="page"] {
+  & .list-pane-list { width: 100%; border: 0; background: none; box-shadow: none; }
+  & .list-pane-body { visibility: hidden; }
+}
+
+/* An aside at the right: a column that moves the content over, or a drawer where
+   the content between list and aside would get too narrow. */
+.list-pane-aside {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--pane-aside);
+  min-height: 0;
+  border-inline-start: var(--lens-border-width) solid var(--lens-border-subtle);
+  background: var(--lens-plate-top-light, none), var(--lens-bg-secondary);
+
+  & > :not(.list-pane-edge) { flex: 1; min-width: 0; min-height: 0; }
+}
+.list-pane[data-aside="beside"][data-settled] .list-pane-aside { animation: list-pane-aside 0.28s var(--pane-ease); }
+@keyframes list-pane-aside { from { margin-inline-end: calc(var(--pane-aside) * -1); } }
+.list-pane[data-aside="drawer"] .list-pane-aside {
+  position: absolute;
+  inset: var(--pane-bar) 0 0 auto;
+  z-index: 11;
+  width: min(88%, var(--pane-aside));
+  box-shadow: var(--lens-plate-lift);
+}
+.list-pane[data-settled][data-aside="drawer"] .list-pane-aside { animation: list-pane-aside-drawer 0.28s var(--pane-ease); }
+@keyframes list-pane-aside-drawer { from { translate: 102% 0; } }
+
+/* Every border has a grip that is always seen, and room to take hold of it. */
+.list-pane-edge {
+  position: absolute;
+  z-index: 15;
+  width: 14px;
+  outline: 0;
+  cursor: col-resize;
+  touch-action: none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 4px;
+    height: 56px;
+    margin: auto;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-text-faint);
+    opacity: 0.55;
+    transition: height 0.15s, opacity 0.15s;
+  }
+  &:is(:hover, :focus-visible, [data-pulled])::after { height: 84px; opacity: 1; }
+}
+.list-pane-edge--list { inset: 0 auto 0 var(--pane-list); translate: -7px 0; }
+.list-pane:not([data-wide]) .list-pane-edge--list { inset: var(--pane-bar) auto 0 min(94%, var(--pane-drawer)); }
+.list-pane-edge--aside { inset: 0 auto 0 -7px; }
+/* No "animation: none" here or below: lifted again, it would play the opening once more. */
+.list-pane[data-list][data-settled]:has([data-pulled]) :is(.list-pane-list, .list-pane-aside) { transition: none; }
+
+/* While the whole pane grows a drawer waits. Before it shrinks to where only a
+   drawer has room (under 712px, ROOM_FOR_BOTH_PX) the column goes first; with
+   room for both in the end --room is wide and the column stays as it is. */
+[data-side-motion="growing"] .list-pane:not([data-wide]) :is(.list-pane-list, .list-pane-veil, .list-pane-edge) { visibility: hidden; transition: none; }
+[data-side-motion="shrinking"] .list-pane[data-list="beside"] {
+  --room: calc((var(--side-motion-end, 0px) - 711px) * 9999);
+
+  & .list-pane-list {
+    width: clamp(0px, var(--room), var(--pane-list));
+    border-inline-end-width: clamp(0px, var(--room), var(--lens-border-width));
+    transition-duration: 0.2s;
+  }
+  & .list-pane-edge--list { width: clamp(0px, var(--room), 14px); overflow: hidden; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list-pane :is(.list-pane-list, .list-pane-aside, .list-pane-veil, .list-pane-edge::after) { transition: none !important; animation: none !important; }
+}

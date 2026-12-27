@@ -1,25 +1,31 @@
 import {
-  LENS_ACTION_ITEMS_REFRESH_EVENT,
-  LENS_PROJECTS_REFRESH_EVENT,
-} from "@/lib/protocol";
-import {
   lensRuntimeVisit,
   lensRuntimeVisitFor,
   type CommentEntry,
   type LensRuntimeContract,
   type RefLookupResult,
 } from "@/runtime";
-import { referenceKind } from "../references";
-import { onReferenceDataInvalidate, onReferenceDataResetForTests } from "./referenceData";
+import { discussionOwner } from "../discussionOwners";
+import { referenceKind, shownDiscussion } from "../references";
+import { onlyRecord } from "./boardDiscussions";
 
-export type DiscussionReference = Readonly<{
-  ownerKind: "task" | "decision";
+/** What a marker of any discussion knows: the discussion, and whose it is. */
+export type DiscussionTarget = Readonly<{
+  ownerKind: string;
   ownerId: string;
+  /** How the owner is addressed: a ticket's or decision's reference, a file's path. */
   ownerRef: string;
-  ownerTitle: string;
-  projectId: string | null;
   threadId: string;
   threadRef: string;
+  /** The message that was named, by its ID. */
+  entryId?: string;
+}>;
+
+/** A ticket's or decision's discussion, with what its preview shows. */
+export type DiscussionReference = DiscussionTarget & Readonly<{
+  ownerKind: "task" | "decision";
+  ownerTitle: string;
+  projectId: string | null;
   threadTitle: string | null;
   /** The ticket's assignee id (its owner), for sending a reply; `null`: unassigned or a decision. */
   assigneeId?: string | null;
@@ -28,80 +34,14 @@ export type DiscussionReference = Readonly<{
 }>;
 
 // Opaque ids and aliases both belong to the runtime installation that supplied them.
-const visits = new WeakMap<DiscussionReference, number>();
-const runtimes = new WeakMap<DiscussionReference, LensRuntimeContract>();
+const visits = new WeakMap<DiscussionTarget, number>();
+const runtimes = new WeakMap<DiscussionTarget, LensRuntimeContract>();
 
-// Share owner (T-*/D-*) lookups across sibling TH-* discussion chips within one
-// runtime visit (short TTL) so a DM with dozens of TH-* chips on the same tasks
-// doesn't issue duplicate `projects.ref_lookup` calls for the same owner.
-// Invalidate immediately on board/project refresh or reference cache reset so
-// deleted or updated owners are never served from a stale promise.
-const OWNER_CACHE_TTL_MS = 60_000;
-const OWNER_CACHE_MAX = 256;
-type OwnerLookupEntry = { at: number; promise: Promise<RefLookupResult | null> };
-type OwnerCacheBucket = { epoch: number; entries: Map<string, OwnerLookupEntry> };
-const ownerLookupCache = new WeakMap<LensRuntimeContract, OwnerCacheBucket>();
-let ownerCacheEpoch = 0;
-let ownerRefreshListening = false;
-
-function invalidateOwnerLookupCache(): void {
-  ownerCacheEpoch += 1;
-}
-
-onReferenceDataInvalidate((prefixes) => {
-  if (prefixes.some((p) => "ref:discussion:".startsWith(p) || p.startsWith("ref:discussion:"))) {
-    invalidateOwnerLookupCache();
-  }
-});
-onReferenceDataResetForTests(invalidateOwnerLookupCache);
-
-function listenForOwnerChanges(): void {
-  if (ownerRefreshListening || typeof window === "undefined") return;
-  ownerRefreshListening = true;
-  window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, invalidateOwnerLookupCache);
-  window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, invalidateOwnerLookupCache);
-}
-
-function lookupOwnerCached(
-  runtime: LensRuntimeContract,
-  visit: number,
-  ownerRef: string,
-  fresh = false,
-): Promise<RefLookupResult | null> {
-  listenForOwnerChanges();
-  if (fresh) {
-    return runtime.projects.lookupRef(ownerRef).catch(() => null);
-  }
-  const epoch = ownerCacheEpoch;
-  let bucket = ownerLookupCache.get(runtime);
-  if (!bucket || bucket.epoch !== epoch) {
-    bucket = { epoch, entries: new Map() };
-    ownerLookupCache.set(runtime, bucket);
-  }
-  const cache = bucket.entries;
-  const key = `${visit}\0${ownerRef}`;
-  const existing = cache.get(key);
-  const now = Date.now();
-  if (existing && now - existing.at <= OWNER_CACHE_TTL_MS) {
-    return existing.promise;
-  }
-  const promise = runtime.projects.lookupRef(ownerRef).catch(() => {
-    // Do not poison cache on transient transport failure.
-    if (cache.get(key)?.promise === promise) cache.delete(key);
-    return null;
-  });
-  cache.set(key, { at: now, promise });
-  while (cache.size > OWNER_CACHE_MAX) {
-    cache.delete(cache.keys().next().value as string);
-  }
-  return promise;
-}
-
-export function isCurrentDiscussion(target: DiscussionReference): boolean {
+export function isCurrentDiscussion(target: DiscussionTarget): boolean {
   return visits.get(target) === lensRuntimeVisit();
 }
 
-export function discussionRuntime(target: DiscussionReference): LensRuntimeContract | null {
+export function discussionRuntime(target: DiscussionTarget): LensRuntimeContract | null {
   return runtimes.get(target) ?? null;
 }
 
@@ -109,50 +49,43 @@ function current(visit: number, signal?: AbortSignal): boolean {
   return !signal?.aborted && visit === lensRuntimeVisit();
 }
 
-function onlyRecord(found: RefLookupResult, key: "thread" | "task" | "decision"): boolean {
-  const fields = ["thread", "task", "decision", "track", "comment"] as const;
-  return fields.every((field) => field === key || found[field] == null);
-}
-
-/** Resolve the written thread first, then independently check its subject against the current owner. */
+/** Resolve the written thread first. Then its owner, whoever that is, says what it is about now. */
 export async function loadDiscussionReference(
   written: string,
   runtime: LensRuntimeContract | null | undefined,
   signal?: AbortSignal,
   options?: { fresh?: boolean },
-): Promise<DiscussionReference | null> {
+): Promise<DiscussionTarget | null> {
   const grammar = referenceKind("discussion");
   if (signal?.aborted || grammar?.exact(written)?.text !== written) return null;
   const visit = lensRuntimeVisitFor(runtime);
   if (!runtime || visit === null) return null;
   const slash = written.indexOf("/");
-  const threadRef = written.slice(slash + 1);
+  const threadRef = shownDiscussion(written.slice(slash + 1));
+  const { comments, projects } = runtime;
   try {
-    const { projects } = runtime;
-    const found = await projects.lookupRef(threadRef);
+    let entryId: string | undefined;
+    let found: RefLookupResult;
+    if (comments.lookup) {
+      const { thread, entry } = await comments.lookup(written);
+      entryId = entry?.id;
+      found = { ref: threadRef, kind: "comment_thread", thread } as RefLookupResult;
+    } else {
+      // Only the shared store can say which message this is.
+      if (threadRef !== written.slice(slash + 1)) return null;
+      found = await projects.lookupRef(threadRef);
+    }
     if (!current(visit, signal) || found?.ref !== threadRef || found.kind !== "comment_thread" || !onlyRecord(found, "thread")) return null;
 
     const thread = found.thread;
-    if (!thread || thread.ref !== threadRef || !thread.id || !thread.subject_key || !thread.subject_ref) return null;
-    const { subject_kind: kind, subject_key: ownerId, subject_ref: ownerRef, subject } = thread;
-    if ((kind !== "task" && kind !== "decision") || subject?.kind !== kind || subject.v !== 1) return null;
-    const subjectId = subject.kind === "task" ? subject.taskId : subject.kind === "decision" ? subject.decisionId : null;
-    if (subjectId !== ownerId || !ownerRef.startsWith(kind === "task" ? "T-" : "D-")) return null;
-    const compound = `${ownerRef}/${threadRef}`;
-    if (grammar.exact(compound)?.text !== compound) return null;
-    if (slash >= 0 && written.slice(0, slash) !== ownerRef) return null;
-
-    const owner = await lookupOwnerCached(runtime, visit, ownerRef, Boolean(options?.fresh));
-    if (!current(visit, signal) || owner?.ref !== ownerRef || owner.kind !== kind || !onlyRecord(owner, kind)) return null;
-    const record = owner[kind];
-    if (!record || record.id !== ownerId || record.ref !== ownerRef) return null;
-    const projectId = kind === "task" ? owner.task?.egregoreProjectId : owner.decision?.project_id;
-    const assigneeId = kind === "task" ? owner.task?.assignee?.id?.trim() || null : null;
-    const asker = kind === "decision" ? owner.decision?.asker ?? null : null;
+    if (!thread || thread.ref !== threadRef || !thread.id || !thread.subject_key || thread.subject?.kind !== thread.subject_kind) return null;
+    const { subject_kind: ownerKind, subject_key: ownerId } = thread;
+    const owner = await discussionOwner(ownerKind)?.find(thread, {
+      runtime, visit, fresh: Boolean(options?.fresh), current: () => current(visit, signal),
+    });
+    if (!owner || !current(visit, signal) || (slash >= 0 && written.slice(0, slash) !== owner.ownerRef)) return null;
     const target = Object.freeze({
-      ownerKind: kind, ownerId, ownerRef, ownerTitle: record.title, projectId: projectId || null,
-      threadId: thread.id, threadRef, threadTitle: thread.title,
-      assigneeId, decisionAsker: asker ? { kind: asker.kind, id: asker.id } : null,
+      ...owner, ownerKind, ownerId, threadId: thread.id, threadRef, ...(entryId === undefined ? {} : { entryId }),
     });
     visits.set(target, visit);
     runtimes.set(target, runtime);
@@ -175,7 +108,7 @@ const RECENT_MAX_PAGES = 40;
 /** The scoped entries reader returns the newest page oldest first. System
  * (lifecycle) rows are neither shown nor counted; any other unknown row makes
  * the read unavailable rather than guessed. */
-export async function loadDiscussionRecent(target: DiscussionReference, signal?: AbortSignal): Promise<DiscussionRecent> {
+export async function loadDiscussionRecent(target: DiscussionTarget, signal?: AbortSignal): Promise<DiscussionRecent> {
   const visit = visits.get(target);
   const runtime = runtimes.get(target);
   if (visit === undefined || !runtime || !current(visit, signal)) return { status: "unavailable" };
@@ -211,14 +144,15 @@ export async function loadDiscussionRecent(target: DiscussionReference, signal?:
 export type DiscussionThreadState = Readonly<{ state: "open" | "closed"; closedReason: string | null }>;
 
 /** The referenced thread's own open/closed state, read fresh; `null` when it cannot be read here. */
-export async function loadDiscussionThreadState(target: DiscussionReference, signal?: AbortSignal): Promise<DiscussionThreadState | null> {
+export async function loadDiscussionThreadState(target: DiscussionTarget, signal?: AbortSignal): Promise<DiscussionThreadState | null> {
   const visit = visits.get(target);
   const runtime = runtimes.get(target);
   if (visit === undefined || !runtime || !current(visit, signal)) return null;
   try {
-    const found = await runtime.projects.lookupRef(target.threadRef);
-    const thread = found?.thread;
-    if (!current(visit, signal) || found?.kind !== "comment_thread" || !thread || thread.id !== target.threadId || thread.ref !== target.threadRef) return null;
+    const { comments, projects } = runtime;
+    const thread = comments.lookup ? (await comments.lookup(target.threadRef)).thread
+      : await projects.lookupRef(target.threadRef).then((found) => found?.kind === "comment_thread" ? found.thread : null);
+    if (!current(visit, signal) || !thread || thread.id !== target.threadId || thread.ref !== target.threadRef) return null;
     if (thread.state !== "open" && thread.state !== "closed") return null;
     return { state: thread.state, closedReason: thread.closed_reason ?? null };
   } catch {

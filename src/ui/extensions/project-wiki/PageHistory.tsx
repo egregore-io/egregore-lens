@@ -6,7 +6,6 @@ import { createPortal } from "react-dom";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { Button } from "@/ui/design/primitives";
 import { DialogFrame } from "@/ui/design/patterns/frames";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   capturePendingProjectPages, enrollProjectPages, finishPartialProjectPage,
   readProjectPageDiff, readProjectPageHistory, readProjectPageInventory,
@@ -68,7 +67,6 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
   const [busy, setBusy] = useState(false);
   const [deferred, setDeferred] = useState<string[]>([]);
   const [tick, reload] = useState(0);
-  useEffect(() => bindModalEscapeDismissal(() => { if (!busy) close(); }), [close, busy]);
 
   useEffect(() => {
     function changed(event: Event) {
@@ -171,10 +169,9 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
     finally { setBusy(false); }
   }
 
-  const dialog = <DialogFrame placement="center" title="Page history"
-    overlayClassName="lens-page-history-overlay" panelClassName="lens-nerve-dialog lens-page-history"
+  const dialog = <DialogFrame title="Page history" size="large"
+    overlayClassName="lens-page-history-overlay" panelClassName="lens-page-history" bodyClassName="lens-nerve-dialog-body"
     closeLabel="Close history" onClose={close} returnFocusTo={returnTo} closeDisabled={busy} closeOnOverlayMouseDown={!busy}>
-    <div className="lens-nerve-dialog-body">
       {current?.reviewable && current.sha256 && (
         <PageApproval {...page} sha256={current.sha256} blocked={busy || !!current.blocked} />
       )}
@@ -220,7 +217,6 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
             }
           }} />}
       </div>}
-    </div>
   </DialogFrame>;
 
   // The byline sits in an isolated, clipped cover. Keep the modal in the

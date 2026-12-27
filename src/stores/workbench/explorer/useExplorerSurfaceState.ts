@@ -976,25 +976,6 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     [binding.instanceState, fileByPath, fileManagerControl, nextFileVisit],
   );
 
-  const startNewFileTab = useCallback(() => {
-    // A new tab is a UI-owned path draft, not a synthetic filesystem or
-    // file_manager record. Existing real tabs and their preview cache remain.
-    // It is a selection transition: pending reads of the old file are retired.
-    nextFileVisit();
-    binding.instanceState.patch({ activePath: null, newTabOpen: true });
-    setActiveFile(null);
-    setFileError(null);
-    setFileLoading(false);
-  }, [binding.instanceState, nextFileVisit]);
-
-  const setTreeOpen = useCallback(
-    (open: boolean) => binding.instanceState.patch({ treeOpen: open }),
-    [binding.instanceState],
-  );
-  const toggleTree = useCallback(() => {
-    setTreeOpen(!readFilesSurfaceState(binding.instanceState).treeOpen);
-  }, [binding.instanceState, setTreeOpen]);
-
   const removeFileFromContext = useCallback(
     async (path: string) => {
       const sessionAtStart = sessionIdRef.current;
@@ -1018,6 +999,47 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     },
     [fileManagerControl, sessionId],
   );
+
+  /** The file has another name on disk: its place among the open files stays. */
+  const renameOpenFile = useCallback(
+    async (path: string, renamedTo: string) => {
+      const stored = readFilesSurfaceState(binding.instanceState);
+      const shown = activePathRef.current === path;
+      binding.instanceState.patch({
+        openPaths: [...new Set(stored.openPaths.map((open) => (open === path ? renamedTo : open)))],
+      });
+      setPreviewCache((current) => {
+        const next = { ...current };
+        delete next[path];
+        return next;
+      });
+      selectedPathsRef.current.delete(path);
+      pathOpenedAtRef.current.delete(path);
+      if (shown) void selectOpenFile(renamedTo);
+      // The agent's own list still names a file that is gone.
+      if (contextOpenPathsRef.current.has(path)) await removeFileFromContext(path);
+    },
+    [binding.instanceState, removeFileFromContext, selectOpenFile],
+  );
+
+  const startNewFileTab = useCallback(() => {
+    // A new tab is a UI-owned path draft, not a synthetic filesystem or
+    // file_manager record. Existing real tabs and their preview cache remain.
+    // It is a selection transition: pending reads of the old file are retired.
+    nextFileVisit();
+    binding.instanceState.patch({ activePath: null, newTabOpen: true });
+    setActiveFile(null);
+    setFileError(null);
+    setFileLoading(false);
+  }, [binding.instanceState, nextFileVisit]);
+
+  const setTreeOpen = useCallback(
+    (open: boolean) => binding.instanceState.patch({ treeOpen: open }),
+    [binding.instanceState],
+  );
+  const toggleTree = useCallback(() => {
+    setTreeOpen(!readFilesSurfaceState(binding.instanceState).treeOpen);
+  }, [binding.instanceState, setTreeOpen]);
 
   const beginBinaryFileEdit = useCallback(
     async (path: string, visitIdOverride?: string | null) => {
@@ -1091,6 +1113,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     readingPaths,
     refreshFile,
     refreshCleanPreview,
+    renameOpenFile,
     saveBinaryFileEdit,
     saveFile,
     removeFileFromContext,

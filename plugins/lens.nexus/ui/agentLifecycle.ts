@@ -7,6 +7,7 @@
 // - Never infer Ready from 202 / done / resumed / memory; canonical runtime/model evidence owns readiness.
 
 import { emitChatStreamLog } from "./chatStreamLog";
+import { formatAgentActionError } from "./lifecycleErrors";
 import type {
   NexusMember,
   NexusRuntime,
@@ -14,7 +15,12 @@ import type {
   NexusStatus,
   NexusSupervisionReport,
 } from "./model";
-import { isLivePresence, isRemoteMember } from "./model";
+import {
+  isLivePresence,
+  isQuotaExhaustedPresence,
+  isRemoteMember,
+  isStartingPresence,
+} from "./model";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 
 export type RuntimeLifecycleAction = "restart" | "stop" | "resume";
@@ -155,6 +161,8 @@ export type AgentLifecycleDisplay = Readonly<{
   detailLabel: string;
   tone: "active" | "waiting" | "done" | "warn" | "error";
   isActive: boolean;
+  technicalDetail?: string | null;
+  retryLabel?: string | null;
 }>;
 
 const VALID_ACTIONS: ReadonlySet<string> = new Set([
@@ -319,7 +327,7 @@ export function isOperatorStoppedRuntime(
   if (
     runtime.active === true &&
     runtime.stoppedAt == null &&
-    isLivePresence(runtime.presence)
+    (isLivePresence(runtime.presence) || isQuotaExhaustedPresence(runtime.presence))
   ) {
     return false;
   }
@@ -337,9 +345,18 @@ export function isRuntimeLiveForLifecycle(
     if (isOperatorStoppedRuntime(runtime)) return false;
     if (runtime.active === false) return false;
     if (runtime.stoppedAt != null) return false;
-    return isLivePresence(runtime.presence);
+    return (
+      isLivePresence(runtime.presence) ||
+      isStartingPresence(runtime.presence) ||
+      isQuotaExhaustedPresence(runtime.presence)
+    );
   }
-  return Boolean(member && isLivePresence(member.presence));
+  return Boolean(
+    member &&
+      (isLivePresence(member.presence) ||
+        isStartingPresence(member.presence) ||
+        isQuotaExhaustedPresence(member.presence)),
+  );
 }
 
 export function isRuntimeStoppedOrOffline(
@@ -353,9 +370,18 @@ export function isRuntimeStoppedOrOffline(
     if (isOperatorStoppedRuntime(runtime)) return true;
     if (runtime.active === false) return true;
     if (runtime.stoppedAt != null) return true;
-    return !isLivePresence(runtime.presence);
+    return (
+      !isLivePresence(runtime.presence) &&
+      !isStartingPresence(runtime.presence) &&
+      !isQuotaExhaustedPresence(runtime.presence)
+    );
   }
-  return Boolean(member && !isLivePresence(member.presence));
+  return Boolean(
+    member &&
+      !isLivePresence(member.presence) &&
+      !isStartingPresence(member.presence) &&
+      !isQuotaExhaustedPresence(member.presence),
+  );
 }
 
 export function resolveAgentLifecycleTarget(
@@ -429,12 +455,13 @@ export function resolveAgentLifecycleAvailability(options: {
 
   // Stopped/offline targets expose Resume as a guarded attempt (never claiming
   // guaranteed resumability) and omit Restart (cold target refuses with not_running).
+  const isStarting = isStartingPresence(runtime?.presence ?? member?.presence);
   const effectivelyStopped =
     operation?.phase === "stopped" ||
     (isStopped && !restartInFlight && !resumeInFlight);
 
   const canResume = effectivelyStopped && !resumeInFlight && !stopInFlight;
-  const canRestart = !effectivelyStopped && !opActive;
+  const canRestart = !effectivelyStopped && !isStarting && !opActive;
   // Stop runs independently of the serial launch lane so it can preempt and
   // cancel an opening or waiting Restart (yielding cancelled/superseded).
   const canStop =
@@ -641,6 +668,7 @@ export function lifecycleReasonLabel(
 export function formatAgentLifecycleStatus(
   operation: AgentLifecycleOperation | null | undefined,
   settledResult?: AgentLifecycleSettledResult | null,
+  agentName?: string | null,
 ): AgentLifecycleDisplay | null {
   if (!operation) {
     if (!settledResult) return null;
@@ -760,28 +788,40 @@ export function formatAgentLifecycleStatus(
         tone: "warn",
         isActive: false,
       };
-    case "unknown":
+    case "unknown": {
+      const formatted = formatAgentActionError({
+        action: operation.action,
+        agentName,
+        error: operation.error,
+        reason: reasonText,
+        uncertain: true,
+      });
       return {
-        shortLabel: `${actionTitle} outcome unknown`,
-        detailLabel: operation.error
-          ? `${actionTitle} outcome unknown: ${operation.error}`
-          : reasonText
-            ? `${actionTitle} outcome unknown (${reasonText}) — check runtime before retrying`
-            : `${actionTitle} outcome unknown — check runtime before retrying`,
+        shortLabel: `${actionTitle} uncertain`,
+        detailLabel: formatted.message,
         tone: "warn",
         isActive: false,
+        technicalDetail: formatted.technicalDetail,
+        retryLabel: formatted.retryLabel,
       };
-    case "failed":
+    }
+    case "failed": {
+      const formatted = formatAgentActionError({
+        action: operation.action,
+        agentName,
+        error: operation.error,
+        reason: reasonText,
+        uncertain: false,
+      });
       return {
         shortLabel: `${actionTitle} failed`,
-        detailLabel: reasonText
-          ? `${actionTitle} failed: ${reasonText}`
-          : operation.error
-            ? `${actionTitle} failed: ${operation.error}`
-            : `${actionTitle} failed`,
+        detailLabel: formatted.message,
         tone: "error",
         isActive: false,
+        technicalDetail: formatted.technicalDetail,
+        retryLabel: formatted.retryLabel,
       };
+    }
   }
 }
 

@@ -20,6 +20,7 @@ import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
+import { commentsOverNexus } from "./__tests__/fakeCommentsStore";
 import {
   createFakeActionItemsBackend,
   domainActionItemsRuntime,
@@ -63,6 +64,9 @@ afterEach(() => {
   delete window.lensElectron;
 });
 
+// The shared store's feed says only that something changed (see sharedDiscussions.test.tsx).
+const formerStore = it.skipIf(commentsOverNexus.use);
+
 describe("comment_threads_changed delivery (backend frame -> decoder -> global bridge -> port)", () => {
   it("bridges comment_threads_changed beside sessions, projects and action items", async () => {
     const seen: Array<[string, unknown]> = [];
@@ -105,7 +109,7 @@ describe("comment_threads_changed delivery (backend frame -> decoder -> global b
     }
   });
 
-  it("tells port subscribers about a write another surface made, and stops after unsubscribe", async () => {
+  formerStore("tells port subscribers about a write another surface made, and stops after unsubscribe", async () => {
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     const changes: CommentsChange[] = [];
     const unsubscribe = port.subscribe((change) => changes.push(change));
@@ -132,7 +136,7 @@ describe("comment_threads_changed delivery (backend frame -> decoder -> global b
     expect(changes).toHaveLength(2);
   });
 
-  it("delivers the subject_deleted change when a task is deleted with its threads", async () => {
+  formerStore("delivers the subject_deleted change when a task is deleted with its threads", async () => {
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     const changes: CommentsChange[] = [];
     const unsubscribe = port.subscribe((change) => changes.push(change));

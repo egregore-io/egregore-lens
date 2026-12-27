@@ -22,14 +22,19 @@ import {
 } from "@/ports/comments/CommentsPort";
 import {
   isWaitingFileComment,
+  notSentComment,
+  parentAddress,
   sendFileComments,
   unsentFileComments,
+  withReplyParents,
   type FileCommentSendResult,
+  type NotSentComment,
   type UnsentFileComment,
 } from "./sendFileComments";
 import type { FileCommentMark } from "./useFileComments";
 import { sameRecipient } from "./useCommentThreads";
 import { canSend } from "./sendComment";
+import { discussionName, sayUnseen, sayUnsent } from "./unseenResult";
 import { deliveryTargetsOf } from "./recipientDecision";
 
 export const HUMAN_OWNER_DEFAULT: CommentFileOwnerView = {
@@ -222,6 +227,9 @@ export type FileOwnershipController = {
   pmTarget: CommentDeliveryTarget | null;
   /** The file's waiting comments: open local user comments never sent (earlier drafts included). */
   unsent: readonly UnsentFileComment[];
+  unsentTo: readonly string[];
+  /** Per discussion, its comment that is meant for somebody and has not arrived. */
+  notSent: ReadonlyMap<string, NotSentComment>;
   /** The latest Send (or local save for Operator): per comment, what happened. Cleared when new drafts appear. */
   lastSend: FileLastSend | null;
   sending: boolean;
@@ -231,7 +239,7 @@ export type FileOwnershipController = {
   setOwner: (owner: CommentFileOwnerView | null) => Promise<boolean>;
   assignPm: () => Promise<boolean>;
   /** Send each waiting comment to the file owner plus its own @mentions (resolved now). */
-  sendWaiting: () => Promise<FileCommentSendResult[] | null>;
+  sendWaiting: (threadId?: string) => Promise<FileCommentSendResult[] | null>;
   saveLocalForHuman: () => void;
 };
 
@@ -343,6 +351,8 @@ export function useFileOwnership({
     [],
   );
 
+  /** The owner could not be read. Whatever says that something changed, or that the connection is back, asks again. */
+  const ownerOwed = useRef(false);
   const readOwner = useCallback(
     async (ownerVisit: Visit) => {
       const { port: reader, path: shown } = ownerVisit;
@@ -350,6 +360,7 @@ export function useFileOwnership({
         return;
       }
       const mine = ++ownerSeq.current;
+      ownerOwed.current = false;
       const readFor = revisionNow.current;
       publish(ownerVisit, (current) => ({ ...current, loading: true }));
       try {
@@ -370,6 +381,8 @@ export function useFileOwnership({
           loading: false,
           error: humanErrorMessage(err, "Could not read file owner."),
         }));
+        // The line goes away once it was read.
+        ownerOwed.current = true;
       }
     },
     [publish],
@@ -383,7 +396,9 @@ export function useFileOwnership({
       }
       const mine = ++unsentSeq.current;
       try {
-        const items = await reader.listFileUnsent(shown);
+        const waiting = await reader.listFileUnsent(shown);
+        if (live.current !== ownerVisit || mine !== unsentSeq.current) return;
+        const items = await withReplyParents(reader, waiting);
         if (live.current !== ownerVisit || mine !== unsentSeq.current) return;
         publish(ownerVisit, (current) => ({ ...current, listedUnsent: items }));
       } catch {
@@ -417,10 +432,11 @@ export function useFileOwnership({
           void readOwner(visit);
           return;
         }
+        if (ownerOwed.current) void readOwner(visit);
         if (typeof visit.port?.listFileUnsent === "function") {
           void readUnsent(visit);
         }
-      });
+      }, { kind: "file", path: visit.path });
     } catch {
       // Best-effort subscription; explicit writes still update local state directly.
     }
@@ -530,12 +546,28 @@ export function useFileOwnership({
     [delivery?.projectManagerLinkId, targets],
   );
 
-  const fallbackUnsent = useMemo(() => unsentFileComments(marks), [marks]);
-  // The store lists every comment not accepted yet; a comment already sent (accepted or
-  // not) keeps its recorded result in its thread and is not offered again.
+  // A port without a file-wide list still has the addressed entry and its thread.
+  // Match cached parent reads to the current marks only, never to a different visit.
+  const marked = useMemo(() => unsentFileComments(marks), [marks]);
+  const [readMarks, setReadMarks] = useState<{ visit: Visit; items: UnsentFileComment[] }>();
+  const markedWithParents = useMemo(() => {
+    if (visit.port?.listFileUnsent || readMarks?.visit !== visit) return marked;
+    const previous = new Map(readMarks.items.map(item => [item.entry.id, item.answered]));
+    return marked.map(item => ({ ...item, answered: previous.get(item.entry.id) }));
+  }, [marked, readMarks, visit]);
+  useEffect(() => {
+    if (!visit.port || visit.port.listFileUnsent || !markedWithParents.some(item =>
+      item.answered === undefined && parentAddress(item.entry))) return;
+    let active = true;
+    void withReplyParents(visit.port, markedWithParents).then(items => {
+      if (active) setReadMarks({ visit, items });
+    }).catch(() => { /* An unknown parent is never redirected to the owner. */ });
+    return () => { active = false; };
+  }, [visit, markedWithParents]);
+  // The store lists every comment not accepted yet. One that may have arrived is not offered again.
   const unsent = useMemo(
-    () => (own.listedUnsent ? own.listedUnsent.filter(isWaitingFileComment) : fallbackUnsent),
-    [fallbackUnsent, own.listedUnsent],
+    () => (own.listedUnsent ?? markedWithParents).filter(isWaitingFileComment),
+    [markedWithParents, own.listedUnsent],
   );
 
   // Clear the "sent" record only when a genuinely new waiting draft appears.
@@ -641,11 +673,9 @@ export function useFileOwnership({
         }));
         return true;
       } catch (err) {
-        publish(visit, (current) => ({
-          ...current,
-          saving: false,
-          error: humanErrorMessage(err, "Could not update file owner."),
-        }));
+        const message = humanErrorMessage(err, "Could not update file owner.");
+        publish(visit, (current) => ({ ...current, saving: false, error: message }));
+        if (live.current !== visit) sayUnseen(`The owner of ${discussionName({ kind: "file", path: shown })} was not changed. ${message}`);
         return false;
       }
     },
@@ -679,26 +709,31 @@ export function useFileOwnership({
   }, [owner?.label, publish, unsent, visit]);
 
   const sendingRef = useRef(false);
-  const sendWaiting = useCallback(async (): Promise<FileCommentSendResult[] | null> => {
+  const sendWaiting = useCallback(async (threadId?: string): Promise<FileCommentSendResult[] | null> => {
     const { port: sender, path: shown } = visit;
-    if (!sender || !shown || !latestDelivery.current || !canSend(sender)) return null;
+    // Before anything is awaited: by then another file with another owner can be shown.
+    const { current: chosen } = latestDelivery;
+    const { current: labels } = ownerLabels;
+    if (!sender || !shown || !chosen || !canSend(sender)) return null;
     if (sendingRef.current) return null;
     sendingRef.current = true;
     publish(visit, (current) => ({ ...current, sending: true, sendError: null }));
     try {
+      // The one that was picked is sent again too. If Nexus gave no answer it goes under the same key, so it arrives once.
+      const which = threadId ? (item: UnsentFileComment) => item.thread.id === threadId && isWaitingFileComment(item) : isWaitingFileComment;
       const listed =
         typeof sender.listFileUnsent === "function"
-          ? (await sender.listFileUnsent(shown)).filter(isWaitingFileComment)
-          : unsentFileComments(marks);
+          ? (await sender.listFileUnsent(shown)).filter(which)
+          : unsentFileComments(marks, which);
       if (!listed.length) {
         publish(visit, (current) => ({ ...current, sending: false }));
         return null;
       }
       const results = await sendFileComments({
         port: sender,
-        delivery: () => latestDelivery.current,
+        delivery: chosen,
         items: listed,
-        ownerLabels: ownerLabels.current,
+        ownerLabels: labels,
       });
       publish(visit, (current) => ({
         ...current,
@@ -711,6 +746,10 @@ export function useFileOwnership({
           results,
         },
       }));
+      if (live.current !== visit) {
+        sayUnsent(discussionName({ kind: "file", path: shown }),
+          results.flatMap(({ failed }) => failed.map((item) => ({ ...item, ok: false }))), results.flatMap(({ unreachable }) => unreachable));
+      }
       if (typeof sender.listFileUnsent === "function") {
         void readUnsent(visit);
       }
@@ -719,11 +758,26 @@ export function useFileOwnership({
     } catch (err) {
       const message = humanErrorMessage(err, "Could not send comments.");
       publish(visit, (current) => ({ ...current, sending: false, sendError: message }));
+      if (live.current !== visit) sayUnseen(`The comments on ${discussionName({ kind: "file", path: shown })} were not sent. ${message}`);
       return null;
     } finally {
       sendingRef.current = false;
     }
   }, [marks, onCommentsUpdated, owner, publish, readUnsent, visit]);
+
+  const unsentTo = useMemo(() => {
+    const labels = [ownerTarget?.label, owner?.label, owner?.id];
+    return [...new Set(unsent.flatMap(item => notSentComment(item, ownerDelivery, labels)?.to ?? []))];
+  }, [unsent, ownerDelivery, ownerTarget, owner]);
+
+  const notSent = useMemo(() => {
+    const found = new Map<string, NotSentComment>();
+    for (const item of own.listedUnsent?.filter(isWaitingFileComment) ?? markedWithParents) {
+      const waits = notSentComment(item, ownerDelivery, [ownerTarget?.label, owner?.label, owner?.id]);
+      if (waits) found.set(item.thread.id, { ...waits, send: waits.to.length && !own.sending ? () => void sendWaiting(item.thread.id) : null });
+    }
+    return found;
+  }, [markedWithParents, own.listedUnsent, own.sending, owner, ownerDelivery, ownerTarget, sendWaiting]);
 
   return {
     path,
@@ -736,6 +790,8 @@ export function useFileOwnership({
     ownerTarget,
     pmTarget,
     unsent,
+    unsentTo,
+    notSent,
     lastSend: own.lastSend,
     sending: own.sending,
     sendError: own.sendError,

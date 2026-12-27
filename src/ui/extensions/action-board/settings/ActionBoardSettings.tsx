@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button, Select } from "@/ui/design/primitives";
+import { OneOf, OnOff, RowGroup, SettingLine, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import {
   boardIntentCurrent, captureBoardIntent, currentActionItemsDoor, dispatchBoardGesture,
   type ExtensionSurfaceRenderProps,
@@ -44,6 +45,7 @@ export function JiraRoutingSurface({ contract }: ExtensionSurfaceRenderProps) {
 }
 
 function Row({ label, hint, rowId, children }: { label: string; hint?: string; rowId: string; children: ReactNode }) {
+  if (useSettingsLook()) return <SettingLine label={label} hint={hint} rowId={rowId} stacked>{children}</SettingLine>;
   return <div className="lens-settings-row" data-settings-row={rowId}>
     <div className="lens-settings-row-label">
       <div className="lens-settings-row-label-text">{label}</div>
@@ -53,7 +55,8 @@ function Row({ label, hint, rowId, children }: { label: string; hint?: string; r
   </div>;
 }
 
-function Group({ title, children, note }: { title: string; children: ReactNode; note?: ReactNode }) {
+function Group({ title, children, note, after }: { title: string; children: ReactNode; note?: ReactNode; after?: string }) {
+  if (useSettingsLook()) return <RowGroup after={after}>{children}</RowGroup>;
   return <section className="lens-settings-group">
     <div className="lens-settings-group-head u-row u-gap-2">
       <div className="u-flex-1 u-min-w-0"><h2 className="lens-settings-group-title">{title}</h2></div>
@@ -63,9 +66,15 @@ function Group({ title, children, note }: { title: string; children: ReactNode; 
   </section>;
 }
 
-function Choice<T extends string>({ label, value, options, disabled, onChange }: {
-  label: string; value: T; options: ReadonlyArray<{ id: T; label: string }>; disabled?: boolean; onChange(value: T): void;
+function Choice<T extends string>({ label, rowId, value, options, disabled, onChange }: {
+  label: string; rowId: string; value: T; options: ReadonlyArray<{ id: T; label: string }>; disabled?: boolean; onChange(value: T): void;
 }) {
+  const look = useSettingsLook();
+  if (look) {
+    const words = look.rows[rowId];
+    return <OneOf label={words?.label ?? label} value={value} disabled={disabled} onChange={onChange}
+      options={options.map(option => ({ value: option.id, label: words?.options?.[option.id] ?? option.label }))} />;
+  }
   return <label className="lens-settings-select-wrapper">
     <Select aria-label={label} className="lens-settings-select" value={value} disabled={disabled}
       onChange={event => onChange(event.target.value as T)}>
@@ -86,22 +95,24 @@ function TicketViews() {
       setFailed(true);
     }
   }
-  return <Group title="Ticket views" note={<p className="lens-board-settings-note">
+  const look = useSettingsLook();
+  return <Group title="Task views" after="Saved on this device. A board you set up yourself stays as it is." note={<p className="lens-board-settings-note">
     Saved on this device. A board you have already set up keeps its own view and grouping.
   </p>}>
     <Row label="Default view" hint="The view a board opens on. Project boards have no Calendar view." rowId={BOARD_ROWS.defaultView}>
-      <Choice<DefaultView> label="Default view" value={prefs.defaultView} options={VIEW_CHOICES}
+      <Choice<DefaultView> label="Default view" rowId={BOARD_ROWS.defaultView} value={prefs.defaultView} options={VIEW_CHOICES}
         onChange={defaultView => save({ defaultView })} />
     </Row>
-    <Row label="Group by" hint="How the List view groups tickets. Boards without a project group by Status only." rowId={BOARD_ROWS.groupBy}>
-      <Choice<DefaultGrouping> label="Group by" value={prefs.groupBy} options={GROUPING_CHOICES}
+    <Row label="Group by" hint="How the List view groups tasks. Boards without a project group by Status only." rowId={BOARD_ROWS.groupBy}>
+      <Choice<DefaultGrouping> label="Group by" rowId={BOARD_ROWS.groupBy} value={prefs.groupBy} options={GROUPING_CHOICES}
         onChange={groupBy => save({ groupBy })} />
     </Row>
-    <Row label="Show archived tickets" hint="Adds the Archived view to the board toolbar." rowId={BOARD_ROWS.showArchived}>
-      <Button type="button" variant="ghost" role="switch" aria-checked={prefs.showArchived} aria-label="Show archived tickets"
+    <Row label="Show archived tasks" hint="Adds the Archived view to the board toolbar." rowId={BOARD_ROWS.showArchived}>
+      {look ? <OnOff label="Show archived tasks" value={prefs.showArchived} onChange={showArchived => save({ showArchived })} />
+        : <Button type="button" variant="ghost" role="switch" aria-checked={prefs.showArchived} aria-label="Show archived tasks"
         className="lens-settings-toggle" onClick={() => save({ showArchived: !prefs.showArchived })}>
         <span className="lens-settings-toggle-thumb" />
-      </Button>
+      </Button>}
     </Row>
     {failed && <p role="alert" className="lens-board-settings-error">Could not save this on this device.</p>}
   </Group>;
@@ -153,20 +164,21 @@ function BoardSync() {
       setBusy(false);
     }
   }
-  const replica = data?.mode === "local_only" ? "Local copy" : data?.replicaStatus || "No replica connected";
-  return <Group title="Board sync" note={<p className="lens-board-settings-note">
+  const look = useSettingsLook();
+  const replica = data?.mode === "local_only" ? (look ? "On this computer" : "Local copy") : data?.replicaStatus || (look ? "Not connected yet" : "No replica connected");
+  return <Group title="Board sync" after="Going back to this computer only keeps everything. Projects has its own setting." note={<p className="lens-board-settings-note">
     Board sync is global for now: one setting for every project. Switching to local only keeps your data. Projects sync is managed separately.
   </p>}>
     <Row label="Sync mode" hint="Applies to Action Board across all projects." rowId={BOARD_ROWS.boardSync}>
-      {data ? <Choice label="Board sync mode" value={data.mode} options={SYNC_MODES} disabled={busy} onChange={mode => void write(mode)} />
-        : <span className="lens-settings-row-hint">{error ? "Unavailable" : "Loading…"}</span>}
+      {data ? <Choice label="Board sync mode" rowId={BOARD_ROWS.boardSync} value={data.mode} options={SYNC_MODES} disabled={busy} onChange={mode => void write(mode)} />
+        : <span className="lens-settings-row-hint">{error ? "Unavailable" : look ? null : "Loading…"}</span>}
     </Row>
     {data && <>
       <Row label="Replica" rowId="board-sync-replica"><span className="lens-board-settings-value">{replica}</span></Row>
       <Row label="Last sync" rowId="board-sync-last"><span className="lens-board-settings-value">
-        {data.lastSyncMs ? new Date(data.lastSyncMs).toLocaleString() : "Never synced"}</span></Row>
+        {data.lastSyncMs ? new Date(data.lastSyncMs).toLocaleString() : look ? "Never" : "Never synced"}</span></Row>
       <Row label="Conflicts" rowId="board-sync-conflicts"><span className="lens-board-settings-value"
-        data-warning={data.conflictsCount ? true : undefined}>{data.conflictsCount}</span></Row>
+        data-warning={data.conflictsCount ? true : undefined}>{look && !data.conflictsCount ? "None" : data.conflictsCount}</span></Row>
     </>}
     {error && <p role="alert" className="lens-board-settings-error">{error}</p>}
   </Group>;

@@ -75,6 +75,27 @@ export function mockupDefaultOwner({
   return handle ? mockupHandleTarget(handle, targets, standalone) : null;
 }
 
+/**
+ * Whom the notes of a mock-up can be sent to, as Files offers it: its project's agents, or for a
+ * mock-up in no project everyone on Nexus. `fileProjectId` is undefined until the file was read.
+ */
+export function useMockupRecipients(fileProjectId: string | null | undefined): {
+  project: string | null;
+  standalone: boolean;
+  delivery: CommentDelivery | null;
+} {
+  const port = useRuntimeCommentsPort();
+  const activeProject = useActiveProjectId();
+  const settled = fileProjectId !== undefined;
+  const standalone = typeof port?.getFileOwner === "function" && fileProjectId === null;
+  const project = standalone
+    ? null
+    : fileCommentProjectId({ fileProjectId: fileProjectId ?? null, activeProjectId: activeProject, settled });
+  const projectDelivery = useProjectCommentDelivery({ projectId: project });
+  const crossDelivery = useCrossProjectCommentDelivery({ enabled: standalone, includeRoster: true });
+  return { project, standalone, delivery: standalone ? crossDelivery : projectDelivery };
+}
+
 export type MockupOwner = {
   /** The mock-up's project for new notes; null for a mock-up in no project. */
   project: string | null;
@@ -100,15 +121,8 @@ export function useMockupOwner({
   hasDrafts: boolean;
 }): MockupOwner {
   const port = useRuntimeCommentsPort();
-  const activeProject = useActiveProjectId();
-  const settled = Boolean(file);
-  const fileProjectId = file?.project_id ?? null;
   const ownershipSupported = typeof port?.getFileOwner === "function";
-  const standalone = ownershipSupported && settled && fileProjectId === null;
-  const project = standalone ? null : fileCommentProjectId({ fileProjectId, activeProjectId: activeProject, settled });
-  const projectDelivery = useProjectCommentDelivery({ projectId: project });
-  const crossDelivery = useCrossProjectCommentDelivery({ enabled: standalone, includeRoster: true });
-  const ownerDelivery = standalone ? crossDelivery : projectDelivery;
+  const { project, standalone, delivery: ownerDelivery } = useMockupRecipients(file ? file.project_id ?? null : undefined);
   const ownership = useFileOwnership({
     port: ownershipSupported ? port : null,
     path,

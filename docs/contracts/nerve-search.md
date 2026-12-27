@@ -1,6 +1,6 @@
 # Nerve Center passage search
 
-C45 extension for T-1138 phase 4.1. [Page admission](./nerve-center.md)
+C45 extension for  phase 4.1. [Page admission](./nerve-center.md)
 and the [page reader](./nerve-center.md#operator-review-of-a-page-revision)
 remain authoritative for project-home documents.
 

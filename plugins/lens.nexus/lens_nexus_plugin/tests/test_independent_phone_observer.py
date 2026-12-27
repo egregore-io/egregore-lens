@@ -18,7 +18,9 @@ from lens_nexus_plugin.projections import observe
 
 
 def _make_backend(monkeypatch, tmp_path: Path, *, max_readers: int = 4) -> backend_mod.NexusBackend:
-    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    # Readers stay still. Everything else may work.
+    start = threading.Thread.start
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None if self.name.startswith("nexus-") else start(self))
     host = SimpleNamespace(storage_dir=tmp_path, storage={})
     be = backend_mod.NexusBackend(host)
     be._observers = observe.ObserveRegistry(max_readers=max_readers)

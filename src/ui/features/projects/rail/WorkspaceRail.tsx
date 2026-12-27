@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -18,6 +18,7 @@ import {
   Pencil,
   Plus,
   Puzzle,
+  Repeat2,
   Search,
   Users,
 } from "lucide-react";
@@ -31,18 +32,24 @@ import {
   CompanionTarget,
   useRailCompanion,
 } from "@/ui/workbench/RailCompanion";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { StampedIcon } from "@/ui/design/icons/StampedIcon";
 import { PhoneFilesGrip } from "@/ui/workbench/layout/PhoneFilesGrip";
 import type { LayoutPort } from "@/ports";
 import { WorkspaceTicketsSlot } from "@/plugin/workspaceTicketsDoor";
 import {
   WorkspaceSectionContext,
   type WorkspaceSectionReporter,
+  type WorkspaceSectionSearch,
 } from "@/plugin/workspaceSectionDoor";
 import {
   useWorkspaceDock,
   WorkspaceDock,
   type DockItem,
 } from "./WorkspaceDock";
+import { FoldMotion } from "./FoldMotion";
+import { PluginBlock, pluginBlockId, type PluginBlockEntry } from "./PluginBlock";
+import { FoldedDock, type FoldedPlace } from "./FoldedRail";
 import "./WorkspaceRail.css";
 import "./WorkspaceTheme.css";
 
@@ -55,8 +62,6 @@ const icons: Record<string, typeof Layers> = {
   chat: MessageSquare,
 };
 
-/** Channels and Projects share a row when two of them sit side by side. */
-const HALF_SECTIONS = new Set(["channels", "projects"]);
 const PROJECT_LIMIT = 3;
 
 function Launcher({ children }: { children: ReactNode }) {
@@ -87,41 +92,73 @@ function Launcher({ children }: { children: ReactNode }) {
 function Section({
   id,
   title,
-  half,
+  Icon,
+  folded,
+  onUnfold,
   count: ownCount,
+  pending = false,
   children,
 }: {
   id: string;
   title: string;
-  half: boolean;
+  Icon: DockItem["Icon"];
+  /** Only its icon and count show; the rows wait until the rail opens. */
+  folded: boolean;
+  onUnfold(): void;
   count?: number;
+  /** Its number is not known yet. */
+  pending?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(true);
   const [reported, setReported] = useState<number | null>(null);
+  const [search, setSearch] = useState<WorkspaceSectionSearch | null>(null);
   const reporter = useMemo<WorkspaceSectionReporter>(
-    () => ({ setCount: setReported }),
+    () => ({ setCount: setReported, setSearch }),
     [],
   );
   const count = ownCount ?? reported;
+  // The agents are drawn folded by their owner: faces, not an icon.
+  const faces = folded && id === "agents";
   const bodyId = `lens-ws-section-${id}`;
   return (
     <section
       className="lens-ws-section"
       data-section={id}
-      data-half={half || undefined}
+      data-lens-opening-pending={pending || (id === "tickets" && count === null) ? "" : undefined}
       aria-label={title}
     >
-      <div className="lens-ws-bar">
+      <div className="lens-ws-bar" hidden={faces}>
         <button
-          aria-expanded={open}
+          aria-expanded={open && !folded}
           aria-controls={bodyId}
-          onClick={() => setOpen(!open)}
+          title={folded ? (count ? `${title}, ${count}` : title) : undefined}
+          onClick={() => {
+            if (folded) {
+              setOpen(true);
+              onUnfold();
+            } else setOpen(!open);
+          }}
         >
+          <Icon className="lens-ws-bar-icon" aria-hidden />
           <span>{title}</span>
           {open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
         </button>
         <span className="lens-ws-rule" aria-hidden />
+        {search && !folded && (
+          <button
+            type="button"
+            className="lens-ws-bar-search"
+            aria-label={search.label}
+            title={search.label}
+            onClick={() => {
+              setOpen(true);
+              search.open();
+            }}
+          >
+            <Search aria-hidden />
+          </button>
+        )}
         {count !== null && (
           <small className="lens-ws-count" aria-label={`${count} ${title}`}>
             {count}
@@ -129,7 +166,7 @@ function Section({
         )}
       </div>
       {/* Collapsed bodies stay mounted so the heading keeps its count. */}
-      <div id={bodyId} className="lens-ws-section-body" hidden={!open}>
+      <div id={bodyId} data-lens-opening-agents={id === "agents" ? "" : undefined} className="lens-ws-section-body" hidden={!faces && (folded || !open)}>
         <WorkspaceSectionContext.Provider value={reporter}>
           {children}
         </WorkspaceSectionContext.Provider>
@@ -141,7 +178,13 @@ function Section({
 export type WorkspaceProjects = {
   items: { id: string; name: string }[];
   activeId: string | null;
+  /** They are being read. */
+  loading?: boolean;
   open: (id: string) => void;
+  /** Stands instead of the names while the page of all projects is open. */
+  list?: ReactNode;
+  /** What stands in the folded rail instead of the one icon. */
+  folded?(instead: ReactNode): ReactNode;
 };
 
 function ProjectsList({
@@ -269,12 +312,25 @@ function SectionEditor({
 }
 
 type Props = {
-  desktopHead?: ReactNode;
+  /** The desktop rail's own top; the phone drawer has its grip instead. */
+  head?: {
+    search(): void;
+    /** Folds the rail to one column, or opens it again. */
+    toggle(): void;
+    newSession?: { active: boolean; open(): void };
+    agentsPage?: { active: boolean; count: number | null; open(): void };
+    jobsPage?: { active: boolean; count: number | null; open(): void };
+  };
+  /** Set while the rail is folded to one column: what its places open. */
+  folded?: { places: FoldedPlace[]; pinned: FoldedPlace[] };
   drawer?: { close(): void; search(): void; settings(): void };
   layout: LayoutPort;
-  plugins: Map<string, { label: string; content: ReactNode }>;
+  /** `open`: the page that belongs to the tab, opened with it. */
+  plugins: Map<string, { label: string; content: ReactNode; open?: () => void }>;
   compact?: (section: string, active?: Record<string, string>) => ReactNode;
   board: boolean;
+  /** Blocks plugins offer for the Workspace. */
+  blocks?: PluginBlockEntry[];
   projects?: WorkspaceProjects;
   launcher: ReactNode;
   footer: ReactNode;
@@ -285,7 +341,7 @@ type Props = {
 };
 
 /** The Nexus conversation open in main, so its rail row can show as selected. */
-function activeConversation(
+export function activeConversation(
   surface: LayoutPort["state"]["surfaces"][string] | undefined,
 ): Record<string, string> | undefined {
   if (
@@ -308,12 +364,14 @@ function activeConversation(
 }
 
 export function WorkspaceRail({
-  desktopHead,
+  head,
+  folded,
   drawer,
   layout,
   plugins,
   compact,
   board,
+  blocks,
   projects,
   launcher,
   footer,
@@ -322,10 +380,13 @@ export function WorkspaceRail({
   manual,
   select,
 }: Props) {
+  const phone = usePhoneLayout();
   const main = layout.state.regions.main;
   const current = main.activeSurfaceId;
   const surface = current ? layout.state.surfaces[current] : undefined;
-  const companion = useRailCompanion(current);
+  const brought = useRailCompanion(current);
+  // A page keeps its own lists where the rail has no half for the open window.
+  const companion = brought?.kind === "lists" ? undefined : brought;
   const owner = surface?.extensionId;
   const view = surface?.extensionSurfaceId;
   const behavior =
@@ -360,6 +421,10 @@ export function WorkspaceRail({
     sections.push({ id: "channels", label: "Channels", Icon: Hash, owner: "Nexus" });
   if (projects)
     sections.push({ id: "projects", label: "Projects", Icon: Layers, owner: "Projects" });
+  // A plugin's block is offered, never put into the rail unasked.
+  const pluginBlocks = new Map((blocks ?? []).map((entry) => [pluginBlockId(entry), entry]));
+  for (const [id, { extension, rail }] of pluginBlocks)
+    sections.push({ id, label: rail.label, Icon: Puzzle, owner: extension.name, defaultHidden: true });
   const dock = useWorkspaceDock(tabs, sections);
   const follow =
     behavior !== "dedicated" && dock.tabs.find((t) => t.id === candidate);
@@ -392,14 +457,17 @@ export function WorkspaceRail({
       : follow && automatic
         ? follow.id
         : manual;
-  const active = dock.tabs.find((tab) => tab.id === selected) ?? tabs[0];
+  // Folded, the rail is always the Workspace.
+  const active =
+    (!folded && dock.tabs.find((tab) => tab.id === selected)) || tabs[0];
   // Edit keeps a draft of the section order. Done saves it; Cancel drops it.
   const [draft, setDraft] = useState<string[] | null>(null);
-  const editing = draft !== null && active.id === "workspace";
+  const editing = draft !== null && !folded && active.id === "workspace";
   function choose(id: string) {
     setDraft(null);
     setOverride({ context, id });
     if (id !== companion?.kind) select(id);
+    plugins.get(id)?.open?.();
   }
   const startEdit = () => setDraft(dock.sections.map((section) => section.id));
   const saveEdit = () => {
@@ -462,19 +530,15 @@ export function WorkspaceRail({
     )
   );
   const visibleSections = editing ? [] : dock.sections;
-  const halves = new Set<string>();
-  visibleSections.forEach((section, index) => {
-    const next = visibleSections[index + 1];
-    if (
-      !halves.has(section.id) &&
-      HALF_SECTIONS.has(section.id) &&
-      next &&
-      HALF_SECTIONS.has(next.id)
-    ) {
-      halves.add(section.id);
-      halves.add(next.id);
-    }
-  });
+  // Opening a section from the folded rail brings it into view.
+  const [reveal, setReveal] = useState<string | null>(null);
+  useEffect(() => {
+    if (!reveal || folded) return;
+    const section = railRef.current?.querySelector(`[data-section="${reveal}"]`);
+    section?.scrollIntoView?.({ block: "nearest" });
+    section?.querySelector<HTMLElement>(".lens-ws-bar button")?.focus({ preventScroll: true });
+    setReveal(null);
+  }, [reveal, folded]);
   return (
     <>
       {drawer && (
@@ -491,16 +555,117 @@ export function WorkspaceRail({
       <aside
         ref={railRef}
         className="lens-rail-merged"
-        data-testid="merged-rail"
+        data-testid={folded ? "rail-spine" : "merged-rail"}
+        data-folded={folded ? "" : undefined}
         data-editing={editing || undefined}
       >
         {!drawer && (
           <>
-            {desktopHead}
             <div className="lens-ws-title" data-view={active.id}>
-              <h2>{active.label}</h2>
-              {active.id !== "workspace" && <Launcher>{launcher}</Launcher>}
+              {head && (
+                <button
+                  type="button"
+                  className="lens-rail-mark"
+                  title={folded ? "Expand rail (Ctrl+B)" : "Collapse to icons (Ctrl+B)"}
+                  aria-label={folded ? "Expand rail" : "Collapse rail"}
+                  onClick={head.toggle}
+                >
+                  <StampedIcon name="lens" />
+                </button>
+              )}
+              <h2 aria-label={active.label}>
+                {active.id === "workspace" ? "Lens" : active.label}
+              </h2>
+              {!folded && active.id !== "workspace" && <Launcher>{launcher}</Launcher>}
+              {!folded && head && (
+                <button
+                  type="button"
+                  className="lens-rl-ib"
+                  title="Search (Ctrl+K)"
+                  aria-label="Search"
+                  onClick={head.search}
+                >
+                  <Search aria-hidden />
+                </button>
+              )}
             </div>
+            {head?.newSession && (
+              <button
+                type="button"
+                className="lens-rail-newsession"
+                aria-label={folded ? "New session" : undefined}
+                title={folded ? "New session" : undefined}
+                aria-current={head.newSession.active ? "page" : undefined}
+                onClick={head.newSession.open}
+              >
+                <span className="lens-rail-key" aria-hidden>
+                  <StampedIcon name="new" />
+                </span>
+                <span>New session</span>
+              </button>
+            )}
+            {head?.agentsPage && (
+              <button
+                type="button"
+                className="lens-rail-place"
+                data-testid="rail-agents-place"
+                aria-label={
+                  folded
+                    ? head.agentsPage.count !== null
+                      ? `Agents, ${head.agentsPage.count}`
+                      : "Agents"
+                    : undefined
+                }
+                title={
+                  folded
+                    ? head.agentsPage.count !== null
+                      ? `Agents, ${head.agentsPage.count}`
+                      : "Agents"
+                    : undefined
+                }
+                aria-current={head.agentsPage.active ? "page" : undefined}
+                onClick={head.agentsPage.open}
+              >
+                <span className="lens-rail-place-icon" aria-hidden>
+                  <Users />
+                </span>
+                <span className="lens-rail-place-label">Agents</span>
+                {head.agentsPage.count !== null && (
+                  <small className="lens-rail-place-count">{head.agentsPage.count}</small>
+                )}
+              </button>
+            )}
+            {head?.jobsPage && (
+              <button
+                type="button"
+                className="lens-rail-place"
+                data-testid="rail-jobs-place"
+                aria-label={
+                  folded
+                    ? head.jobsPage.count !== null
+                      ? `Jobs, ${head.jobsPage.count}`
+                      : "Jobs"
+                    : undefined
+                }
+                title={
+                  folded
+                    ? head.jobsPage.count !== null
+                      ? `Jobs, ${head.jobsPage.count}`
+                      : "Jobs"
+                    : undefined
+                }
+                aria-current={head.jobsPage.active ? "page" : undefined}
+                onClick={head.jobsPage.open}
+              >
+                <span className="lens-rail-place-icon" aria-hidden>
+                  <Repeat2 />
+                </span>
+                <span className="lens-rail-place-label">Jobs</span>
+                {head.jobsPage.count !== null && (
+                  <small className="lens-rail-place-count">{head.jobsPage.count}</small>
+                )}
+              </button>
+            )}
           </>
         )}
         <div
@@ -508,6 +673,9 @@ export function WorkspaceRail({
           key={active.id}
           data-view={active.id === "workspace" ? "workspace" : undefined}
           onClick={(event) => {
+            // "All agents" on the folded rail opens it.
+            if (folded && event.target instanceof Element && event.target.closest("[data-rail-show-all]"))
+              head?.toggle();
             if (
               event.target instanceof Element &&
               event.target.closest(
@@ -533,26 +701,39 @@ export function WorkspaceRail({
               />
             ) : (
               <>
-              {visibleSections.map((section) => (
-                <Section
+              {visibleSections.map((section) => {
+                const drawn = <Section
                   key={section.id}
                   id={section.id}
                   title={section.label}
-                  half={halves.has(section.id)}
+                  Icon={section.Icon}
+                  folded={!!folded}
+                  onUnfold={() => {
+                    setReveal(section.id);
+                    head?.toggle();
+                  }}
                   count={
                     section.id === "projects" ? projects?.items.length : undefined
                   }
+                  pending={section.id === "projects" && !!projects?.loading && !projects.items.length}
                 >
                   {section.id === "tickets" ? (
-                    <WorkspaceTicketsSlot />
+                    // Behind a chat on the phone nobody sees this section: it asks for nothing.
+                    !phone || drawer ? <WorkspaceTicketsSlot /> : null
                   ) : section.id === "projects" && projects ? (
-                    <ProjectsList projects={projects} finish={finish} />
+                    !folded && projects.list || <ProjectsList projects={projects} finish={finish} />
+                  ) : pluginBlocks.has(section.id) ? (
+                    <PluginBlock entry={pluginBlocks.get(section.id)!} />
                   ) : (
-                    compact?.(section.id, conversation)
+                    // The same agents, drawn as faces while folded.
+                    compact?.(folded && section.id === "agents" ? "people" : section.id, conversation)
                   )}
-                </Section>
-              ))}
-              {dock.availableSections.length > 0 && (
+                </Section>;
+                return folded && section.id === "projects" && projects?.folded
+                  ? <Fragment key={section.id}>{projects.folded(drawn)}</Fragment> : drawn;
+              })}
+              <i className="lens-ws-glide" aria-hidden />
+              {!folded && dock.availableSections.length > 0 && (
                 <button className="lens-ws-add lens-ws-add-section" onClick={startEdit}>
                   <Plus aria-hidden />
                   Add section
@@ -567,8 +748,18 @@ export function WorkspaceRail({
           )}
         </div>
         <footer className="lens-ws-footer">
-          {footer}
-          <WorkspaceDock
+          {!folded && footer}
+          {folded ? (
+            <FoldedDock
+              tabs={dock.tabs}
+              places={folded.places}
+              pinned={folded.pinned}
+              onExpand={(id) => {
+                if (id !== "workspace") choose(id);
+                head?.toggle();
+              }}
+            />
+          ) : <WorkspaceDock
             tabs={dock.tabs}
             activeId={active.id}
             onSelect={choose}
@@ -597,15 +788,16 @@ export function WorkspaceRail({
                 </button>
               )
             }
-          />
-          {bottomAction && (
+          />}
+          {bottomAction ? (
             <div className="lens-rl-foot-row lens-ws-utilities">
               {bottomAction}
-              {editButton}
+              {!folded && editButton}
             </div>
-          )}
+          ) : null}
         </footer>
         {dock.dialogs}
+        <FoldMotion folded={!!folded} rail={railRef} />
       </aside>
     </>
   );

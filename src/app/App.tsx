@@ -14,7 +14,9 @@ import { useControlRequests } from "@/stores/controlRequests/controlRequests";
 import { PhoneBannerProvider } from "@/ui/features/notifications/PhoneBanner";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
 import { useHookRequestPluginActivation } from "@/plugin/registerManifestPlugins";
+import { useReportPluginsOff } from "@/plugin/runtime/reportPluginsOff";
 import { TooltipProvider } from "@/ui/design/primitives";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   LensRuntimeProvider,
   createTauriPythonRuntime,
@@ -139,25 +141,37 @@ function ColdOpenPerfMark() {
   return null;
 }
 
-const LazyNeedsYouBadgeHost = lazy(() =>
+const LazyPhoneNeedsYou = lazy(() =>
   Promise.all([
     import("@/ui/extensions/projects-dashboard/projectWaitingRequests"),
     import("@/ui/extensions/projects-dashboard/NeedsYouBadge"),
   ]).then(([{ usePresentedWaitingAgentRequests }, { NeedsYouBadge }]) => ({
-    default: function NeedsYouBadgeHost() {
-      const requests = usePresentedWaitingAgentRequests();
-      return <NeedsYouBadge requests={requests} />;
+    default: function PhoneNeedsYou() {
+      return <NeedsYouBadge requests={usePresentedWaitingAgentRequests()} />;
+    },
+  })),
+);
+
+const LazyEaseOfAccess = lazy(() =>
+  Promise.all([
+    import("@/ui/extensions/projects-dashboard/projectWaitingRequests"),
+    import("@/ui/extensions/projects-dashboard/access/EaseOfAccess"),
+  ]).then(([{ usePresentedWaitingAgentRequests }, { EaseOfAccess }]) => ({
+    default: function EaseOfAccessHost({ popout }: { popout: boolean }) {
+      return <EaseOfAccess requests={usePresentedWaitingAgentRequests()} popout={popout} />;
     },
   })),
 );
 
 function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundRequests?: boolean }) {
   useHookRequestPluginActivation(startBackgroundRequests);
-  // Live agent prompts are Needs you badge items (badge); no separate waiting toast.
+  useReportPluginsOff(startBackgroundRequests);
+  const phone = usePhoneLayout();
+  // Live agent prompts are entries of Needs you; there is no separate toast for them.
   return <>
     <ToastHost />
     <Suspense fallback={null}>
-      <LazyNeedsYouBadgeHost />
+      {phone ? <LazyPhoneNeedsYou /> : <LazyEaseOfAccess popout={!startBackgroundRequests} />}
     </Suspense>
   </>;
 }

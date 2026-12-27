@@ -116,10 +116,13 @@ export function ReadOnlyHome({
 /** Row 12: connected to an empty Gateway (no agents, no channels). */
 export function FirstConversationHome({
   ui,
+  onNewChat,
   onConnectGateway,
   onAcceptInvite,
 }: {
   ui: NexusUi;
+  /** Opens the new-chat page. Left out, today's window opens here. */
+  onNewChat?: () => void;
   onConnectGateway: () => void;
   onAcceptInvite: () => void;
 }) {
@@ -130,7 +133,7 @@ export function FirstConversationHome({
       title="Your first conversation"
       subtitle="Start an agent or connect to a workspace you already use."
       options={[
-        { icon: icon(Plus), title: "Launch an agent", onClick: () => setLaunch(true) },
+        { icon: icon(Plus), title: "Launch an agent", onClick: onNewChat ?? (() => setLaunch(true)) },
         { icon: icon(Network), title: "Connect to a gateway", onClick: onConnectGateway },
         { icon: icon(Mail), title: "Accept an invite", onClick: onAcceptInvite },
       ]}
@@ -139,9 +142,10 @@ export function FirstConversationHome({
         <NewAgentModal
           ui={ui}
           onClose={() => setLaunch(false)}
-          onLaunched={(name) => {
+          onLaunched={(name, authority) => {
             setLaunch(false);
-            ui.openAgentSession(name);
+            if (authority) ui.openAgentSession(name, authority);
+            else ui.openAgentSession(name);
           }}
         />
       ) : null}

@@ -1,0 +1,32 @@
+.nx-fullness {
+  position: relative;
+  display: block;
+  height: 2.875rem;
+}
+
+.nx-fullness > canvas {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.nx-fullness > i {
+  position: absolute;
+  background: var(--nx-fullness-track);
+}
+
+/* The room that is left */
+.nx-fullness > i:first-child {
+  inset-block-start: 50%;
+  inset-inline: var(--nx-fullness-used) 0;
+  height: var(--lens-border-width);
+}
+
+/* Where it makes room by itself */
+.nx-fullness > i:nth-child(2) {
+  inset-block-start: calc(50% - 0.4375rem);
+  inset-inline-start: 85%;
+  width: 0.075rem;
+  height: 0.875rem;
+}

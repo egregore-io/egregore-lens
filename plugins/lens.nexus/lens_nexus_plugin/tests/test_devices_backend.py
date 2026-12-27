@@ -132,7 +132,7 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
             return httpx.Response(
                 200,
                 json={
-                    "nodeId": "agent-box",
+                    "nodeId": "other-computer",
                     "keyEpoch": 2,
                     "signingFingerprint": "ED25519:9A4E",
                     "publicKeySpkiB64": "MCowBQYDK2VwAyEA",
@@ -152,7 +152,7 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
                     "createdAt": 1700000000000,
                     "qrPayload": {
                         "version": 1,
-                        "nodeId": "agent-box",
+                        "nodeId": "other-computer",
                         "keyEpoch": 2,
                         "signingFingerprint": "ED25519:9A4E",
                         "publicKeySpkiB64": "MCowBQYDK2VwAyEA",
@@ -219,7 +219,7 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
                 200,
                 json={
                     **sample_policy,
-                    "nodeId": "agent-box",
+                    "nodeId": "other-computer",
                     "keyEpoch": 2,
                     "signingFingerprint": "ED25519:9A4E",
                 },
@@ -237,7 +237,7 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
                     "relayUrl": body.get("relayUrl"),
                     "policyRevision": 5,
                     "updatedAt": 1700000020000,
-                    "nodeId": "agent-box",
+                    "nodeId": "other-computer",
                     "keyEpoch": 2,
                     "signingFingerprint": "ED25519:9A4E",
                 },
@@ -258,7 +258,7 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
     overview = await backend.devices_overview(
         NexusDevicesOverviewArgs(expectedGatewayUrl=gateway), handle
     )
-    assert overview.node_id == "agent-box"
+    assert overview.node_id == "other-computer"
     assert overview.remote_access.carrier_mode == "proxy"
     assert overview.devices[0].device_id == "dev/special id"
     assert overview.enrollments[0].confirmation_code == "K7M-492"
@@ -316,7 +316,7 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
     ra_get = await backend.remote_access_get(
         NexusRemoteAccessGetArgs(expectedGatewayUrl=gateway), handle
     )
-    assert ra_get.node_id == "agent-box"
+    assert ra_get.node_id == "other-computer"
     assert ra_get.enabled is True
 
     # Toggling enabled=False without publicUrl/relayUrl must NOT send null fields that would clear URLs.

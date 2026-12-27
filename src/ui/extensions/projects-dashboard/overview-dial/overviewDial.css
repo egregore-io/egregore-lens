@@ -1,0 +1,380 @@
+/* The Overview in Obsidian Deco. Everything stands in one window: the sizes follow
+   the height and the width of the page. Plates with one hairline, flat; colour says something. */
+@layer lens-features {
+  .lens-projects-tab-panel:has(> .lens-glance > .overview-dial) { padding-block-start: 4px; }
+  .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-panel > .lens-glance.pc-workspace:has(> .overview-dial) {
+    box-sizing: border-box; display: flex; flex-direction: column; height: 100%; padding: 0 clamp(14px, 1.9cqi, 28px) 18px; container-type: normal;
+  }
+  .overview-dial {
+    --od-card: color-mix(in srgb, var(--lens-surface-raised) 52%, var(--lens-bg-secondary));
+    --od-open: color-mix(in srgb, var(--lens-surface-raised) 70%, var(--lens-bg-secondary));
+    --od-hero: color-mix(in srgb, var(--lens-surface-raised) 60%, var(--lens-bg-secondary));
+    --od-light: var(--lens-plate-light, var(--lens-plate-top-light, linear-gradient(transparent 0 0)));
+    --od-hairline: inset 0 0 0 1px var(--lens-border-subtle);
+    --od-edge: inset 0 0 0 1px var(--lens-border-default);
+    --od-corner: var(--lens-dialog-corner, var(--lens-radius-xl));
+    --od-gap: 12px; --od-pad: 22px;
+    --od-row: clamp(2.25rem, 4.7cqh, 3.125rem);
+    container: overview-dial / size; flex: 1 0 auto; height: 100%; min-height: 36rem; min-width: 0; overflow: hidden auto;
+    color: var(--lens-text-secondary); font-size: .90625rem; line-height: 1.45;
+  }
+  .overview-dial, .overview-dial * { box-sizing: border-box; }
+  .overview-dial :where(h1, h2, h3, p, ul) { margin: 0; padding: 0; }
+  .overview-dial :where(ul) { list-style: none; }
+  .od-hero { height: clamp(14.375rem, 39.5cqh, 30rem); }
+  .od-room { height: calc(100% - clamp(14.375rem, 39.5cqh, 30rem) - var(--od-gap)); margin-block-start: var(--od-gap); }
+
+  /* The keys that belong to this page alone; those of the shared card keep their own look. */
+  .overview-dial :where(.od-link, .od-turn, .od-steps button, .od-counts button, .od-line, .od-matter, .od-seat, .od-keys button, .od-quiet button) {
+    appearance: none; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start;
+  }
+  .overview-dial button:not(:disabled) { cursor: pointer; }
+  .overview-dial button:disabled { cursor: default; }
+  .overview-dial :is(button, [role="slider"]):focus-visible { outline: 1.5px solid var(--lens-accent); outline-offset: 2px; }
+
+  /* The big card. */
+  .od-hero {
+    position: relative; display: flex; align-items: center; justify-content: space-between; gap: 24px; overflow: hidden;
+    padding: 0 clamp(28px, 5.2cqw, 92px) 0 clamp(28px, 4.8cqw, 72px); border-radius: var(--od-corner);
+    background: var(--od-light), var(--od-hero); box-shadow: var(--od-edge);
+  }
+  /* A breath of amber, only while something waits for the person. */
+  .overview-dial[data-waits] .od-hero {
+    background: linear-gradient(100deg, transparent 40%, color-mix(in srgb, color-mix(in srgb, var(--lens-warning) 34%, var(--lens-text-muted)) 8%, transparent)), var(--od-light), var(--od-hero);
+  }
+  .od-headline { min-width: 0; }
+  .od-headline h1 {
+    max-width: 12ch; color: var(--lens-text-primary); font-size: clamp(2.125rem, min(5.6cqw, 8.1cqh), 4.75rem); font-weight: 560;
+    line-height: 1.1; letter-spacing: -.032em; text-wrap: balance;
+  }
+  .od-headline > p {
+    display: -webkit-box; overflow: hidden; max-width: 44ch; margin-block-start: clamp(5px, 1.1cqh, 12px); color: var(--lens-text-muted);
+    font-size: clamp(.9375rem, 2.1cqh, 1.125rem); -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere;
+  }
+  .od-keys { display: flex; gap: 8px; margin-block-start: clamp(9px, 1.9cqh, 20px); }
+  .overview-dial .od-keys button {
+    display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 15px; border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-raised); box-shadow: var(--od-edge); color: var(--lens-text-primary); white-space: nowrap;
+  }
+  .overview-dial .od-keys button:hover { background: var(--lens-surface-selected); }
+  .overview-dial .od-keys button[data-main] { background: var(--lens-text-primary); box-shadow: none; color: var(--lens-text-on-accent); font-weight: 540; }
+  .overview-dial .od-keys button[data-main]:hover { background: color-mix(in srgb, var(--lens-text-primary) 92%, var(--lens-bg-primary)); }
+  .od-keys svg { width: 15px; height: 15px; }
+
+  /* The dial. */
+  .od-dial { container-type: size; position: relative; flex: none; height: calc(100% - clamp(16px, 3.3cqh, 40px)); aspect-ratio: 1; }
+  .od-dial > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .od-dial > .od-figure {
+    inset: 31%; width: 38%; height: 38%; color: var(--lens-text-primary);
+    opacity: .8; mask-image: radial-gradient(circle closest-side, transparent 58%, currentColor 100%); animation: od-turn 180s linear infinite;
+  }
+  .od-dial > .od-figure[data-still] { animation: none; }
+  .od-figure path { vector-effect: non-scaling-stroke; }
+  @keyframes od-turn { to { transform: rotate(1turn); } }
+  .od-rings g, .od-ring-line, .od-seat { transition: opacity .22s; }
+  .od-rings g { opacity: .83; }
+  .overview-dial[data-hint] .od-rings g { opacity: .42; }
+  .overview-dial[data-hint="changes"] .od-rings g[data-ring="changes"],
+  .overview-dial[data-hint="tickets"] .od-rings g[data-ring="tickets"],
+  .overview-dial[data-hint="pages"] .od-rings g[data-ring="pages"] { opacity: 1; }
+  .od-ring-line { stroke: var(--lens-text-primary); opacity: .18; }
+  .overview-dial[data-hint="agents"] .od-ring-line { opacity: .3; }
+  /* The day turns green towards now. */
+  .od-rings [data-ring="changes"] line {
+    --cool: color-mix(in srgb, var(--lens-project-indigo) 34%, var(--lens-text-muted)); --now: color-mix(in srgb, var(--lens-good) 52%, var(--lens-text-muted));
+    stroke: color-mix(in srgb, var(--now) var(--late), var(--cool));
+  }
+  .od-rings [data-ring="changes"] line[data-now] { stroke: color-mix(in srgb, var(--lens-good) 74%, var(--lens-text-primary)); }
+  .od-rings [data-ring="changes"] line[data-on] { stroke: var(--lens-text-primary); opacity: 1; }
+  .od-rings [data-stage="blocked"] { stroke: color-mix(in srgb, var(--lens-status-blocked, var(--lens-danger)) 60%, var(--lens-text-muted)); }
+  .od-rings [data-stage="review"] { stroke: color-mix(in srgb, var(--lens-status-review, var(--lens-warning)) 60%, var(--lens-text-muted)); }
+  .od-rings [data-stage="active"] { stroke: color-mix(in srgb, var(--lens-status-active, var(--lens-good)) 60%, var(--lens-text-muted)); }
+  .od-rings [data-ring="pages"] line { stroke: color-mix(in srgb, var(--tone, var(--lens-text-faint)) 48%, var(--lens-text-muted)); }
+  .od-places { pointer-events: none; }
+  .od-places circle { stroke: transparent; pointer-events: stroke; cursor: pointer; }
+  .od-dial-middle {
+    position: absolute; inset: 30%; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none;
+    color: var(--lens-text-muted); font-size: max(.6875rem, 4cqmin); line-height: 1.25; text-align: center;
+  }
+  .od-dial-middle b { color: var(--lens-text-primary); font-size: 14cqmin; font-weight: 560; line-height: 1.08; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+  .od-dial-middle[data-words] b { font-size: max(.75rem, 5cqmin); letter-spacing: 0; line-height: 1.3; }
+  .od-dial-middle[data-words] span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .overview-dial .od-seat { position: absolute; display: block; width: 9.6cqmin; height: 9.6cqmin; border-radius: 3cqmin; transform: translate(-50%, -50%); background: var(--od-hero); box-shadow: 0 0 0 1.3cqmin var(--od-hero); }
+  .od-seat svg { display: block; width: 100%; height: 100%; border-radius: 2.7cqmin; }
+  .overview-dial[data-hint]:not([data-hint="agents"]) .od-seat[data-part="agents"] { opacity: .5; }
+  .overview-dial[data-hint]:not([data-hint="needs"]) .od-seat-needs:not([data-away]) { opacity: .3; }
+  .od-seat[data-working]::after {
+    content: ""; position: absolute; inset: auto -1cqmin -1cqmin auto; width: max(6px, 2.6cqmin); height: max(6px, 2.6cqmin); border-radius: 50%;
+    background: color-mix(in srgb, var(--lens-good) 55%, var(--lens-text-primary)); box-shadow: 0 0 0 .9cqmin var(--od-hero);
+  }
+  .overview-dial .od-seat-more { display: grid; place-items: center; color: var(--lens-text-primary); font-size: max(.625rem, 3.9cqmin); }
+  .overview-dial .od-seat-needs {
+    display: grid; place-items: center; width: max(15px, 6.6cqmin); height: max(15px, 6.6cqmin); border-radius: 50%; color: var(--lens-text-primary);
+    font-size: max(.59375rem, 3.7cqmin); font-weight: 600; line-height: 1; box-shadow: inset 0 0 0 1.4px var(--lens-text-primary), 0 0 0 1.3cqmin var(--od-hero);
+  }
+  .overview-dial .od-seat-needs[data-away] { background: var(--lens-text-primary); color: var(--lens-text-on-accent); }
+
+  /* The room below: every card has its place and keeps it. */
+  .od-room { position: relative; display: grid; grid-template: repeat(12, minmax(0, 1fr)) / repeat(24, minmax(0, 1fr)); gap: var(--od-gap); }
+  .od-card { position: relative; min-width: 0; min-height: 0; transition: opacity .2s ease-out; }
+  .od-plate { position: absolute; inset: 0; border-radius: var(--od-corner); background: var(--od-light), var(--od-card); box-shadow: var(--od-hairline); transform-origin: 0 0; }
+  .od-body { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; border-radius: var(--od-corner); padding: clamp(10px, 1.9cqh, 20px) var(--od-pad) clamp(6px, 1.1cqh, 12px); }
+  .overview-dial[data-hint="tickets"] [data-card="tickets"] > .od-plate, .overview-dial[data-hint="changes"] [data-card="changes"] > .od-plate,
+  .overview-dial[data-hint="agents"] [data-card="agents"] > .od-plate, .overview-dial[data-hint="pages"] [data-card="pages"] > .od-plate { box-shadow: inset 0 0 0 1px var(--lens-border-strong); }
+
+  .od-card[data-card="tickets"] { grid-area: 1 / 1 / span 4 / span 10; }
+  .od-card[data-card="agents"] { grid-area: 5 / 1 / span 4 / span 10; }
+  .od-card[data-card="changes"] { grid-area: 1 / 11 / span 8 / span 14; }
+  .od-card[data-card="pages"] { grid-area: 9 / 1 / span 4 / span 12; }
+  .od-card[data-card="threads"] { grid-area: 9 / 13 / span 4 / span 12; }
+  .od-room[data-waits] {
+    .od-card[data-card="needs"] { grid-area: 1 / 1 / span 4 / span 10; }
+    .od-card[data-card="tickets"] { grid-area: 5 / 1 / span 4 / span 10; }
+    .od-card[data-card="agents"] { grid-area: 9 / 1 / span 4 / span 8; }
+    .od-card[data-card="pages"] { grid-area: 9 / 9 / span 4 / span 8; }
+    .od-card[data-card="threads"] { grid-area: 9 / 17 / span 4 / span 8; }
+  }
+  .od-room[data-open] > .od-card:not([data-open]) { opacity: 0; visibility: hidden; transition: opacity .12s ease-out, visibility 0s .12s; }
+  .od-room[data-open] > .od-card[data-card][data-open] { position: absolute; inset: 0; z-index: 5; grid-area: auto; }
+  .od-card[data-open] > .od-plate { background: var(--od-light), var(--od-open); box-shadow: var(--od-edge); }
+  .od-card[data-open] > .od-body { padding: clamp(14px, 2.6cqh, 30px) clamp(20px, 2.1cqw, 36px) 0; }
+
+  .od-body > header { display: flex; align-items: center; gap: 6px; flex: none; min-width: 0; padding-block-end: clamp(3px, .9cqh, 9px); }
+  .overview-dial .od-card h2 { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; color: var(--lens-text-muted); font-size: .96875rem; font-weight: 400; white-space: nowrap; }
+  .overview-dial .od-card h2 b { color: var(--lens-text-primary); font-size: clamp(1.4375rem, 3.4cqh, 2.125rem); font-weight: 560; line-height: 1.08; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+  .od-card h2 span { overflow: hidden; text-overflow: ellipsis; }
+  .od-card[data-open] h2 b { font-size: clamp(1.875rem, 4.6cqh, 2.875rem); }
+  .overview-dial .od-link { flex: none; min-height: 28px; padding: 0 10px; border-radius: var(--lens-radius-full); color: var(--lens-text-muted); font-size: .84375rem; }
+  .overview-dial .od-link:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  .overview-dial .od-turn { display: grid; flex: none; place-items: center; width: 30px; height: 30px; margin-inline-end: -8px; border-radius: 50%; color: var(--lens-text-faint); }
+  .overview-dial .od-turn:is(:hover, [aria-expanded="true"]) { color: var(--lens-text-primary); }
+  .overview-dial .od-turn:hover { background: var(--lens-bg-hover); }
+  .od-turn svg { width: 14px; height: 14px; }
+
+  .od-counts { display: flex; flex: none; gap: 14px; overflow: hidden; margin-block-end: clamp(3px, .8cqh, 9px); white-space: nowrap; }
+  .overview-dial .od-counts button { display: flex; flex: none; align-items: center; gap: 5px; color: var(--lens-text-muted); font-size: .8125rem; }
+  .overview-dial .od-counts button:not(:disabled):hover { color: var(--lens-text-primary); }
+  .od-counts b { color: var(--lens-text-primary); font-size: 1rem; line-height: 1.2; font-weight: 560; font-variant-numeric: tabular-nums; }
+  .od-stage { flex: none; width: 15px; height: 15px; color: var(--lens-text-muted); }
+  .od-stage[data-stage="active"] { color: var(--lens-status-active, var(--lens-good)); }
+  .od-stage[data-stage="review"] { color: var(--lens-status-review, var(--lens-warning)); }
+  .od-stage[data-stage="blocked"] { color: var(--lens-status-blocked, var(--lens-danger)); }
+
+  .od-content { flex: 1; display: flex; flex-direction: column; min-height: 0; border-block-start: 1px solid var(--lens-border-subtle); }
+  .od-content:empty { border: 0; }
+  .od-content[data-scrolls] { display: block; overflow: auto; margin-inline-end: -12px; padding: 0 12px 20px 0; scrollbar-width: thin; }
+  .od-lines { flex: 1; min-height: 0; overflow: hidden; }
+  .od-lines[data-none] { visibility: hidden; }
+  .od-content[data-scrolls] > .od-lines { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 44px; overflow: visible; }
+  .overview-dial .od-line {
+    display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; height: var(--od-row); border-block-end: 1px solid var(--lens-border-subtle); white-space: nowrap;
+  }
+  .overview-dial .od-line[data-two] { height: calc(var(--od-row) * 1.22); }
+  .overview-dial .od-line:not(:disabled):hover .od-line-text b { color: var(--lens-text-primary); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; text-decoration-color: var(--lens-border-strong); }
+  .od-line-sign { display: flex; flex: none; align-items: center; gap: 14px; color: var(--lens-text-muted); }
+  .od-line-sign > svg:not(.od-stage) { width: 16px; height: 16px; }
+  .od-line-sign time { min-width: 2.9em; color: var(--lens-text-faint); font-size: .84375rem; font-variant-numeric: tabular-nums; }
+  .od-line-text { flex: 1; min-width: 0; }
+  .od-line-text :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .od-line-text b { color: var(--lens-text-primary); font-size: .90625rem; font-weight: 460; line-height: 1.35; }
+  .od-line-text em { margin-inline-start: 5px; color: var(--lens-text-faint); font-size: .84375rem; font-style: normal; font-weight: 400; }
+  .od-line-text small { color: var(--lens-text-muted); font-size: .8125rem; line-height: 1.35; }
+  .od-line-end { flex: none; color: var(--lens-text-faint); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+  .od-line-face :is(svg, .od-nobody) { display: block; width: 20px; height: 20px; border-radius: var(--lens-radius-md); }
+  .od-card[data-card="agents"] .od-line-sign > svg { width: 24px; height: 24px; border-radius: var(--lens-radius-md); }
+  .od-nobody { display: block; width: 16px; height: 16px; border-radius: var(--lens-radius-md); box-shadow: var(--od-hairline); }
+  .od-working { display: block; width: 7px; height: 7px; border-radius: 50%; background: color-mix(in srgb, var(--lens-good) 55%, var(--lens-text-primary)); }
+
+  .od-quiet { flex: none; padding-block: 6px; color: var(--lens-text-muted); font-size: .84375rem; }
+  .overview-dial .od-quiet button { color: var(--lens-text-primary); text-decoration: underline; text-underline-offset: 3px; }
+  .od-jobs { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px; color: var(--lens-text-faint); font-size: .8125rem; white-space: nowrap; }
+  .od-jobs span { overflow: hidden; text-overflow: ellipsis; }
+  .od-jobs .od-link { margin-inline-end: -10px; }
+  .od-card[data-open] .od-jobs { justify-content: flex-start; padding-block: 8px 14px; }
+
+  .overview-dial .od-two h3 { display: flex; align-items: center; justify-content: space-between; min-height: 36px; color: var(--lens-text-muted); font-size: .875rem; font-weight: 500; }
+  .od-more { padding-block-start: 14px; }
+  .od-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 0 44px; }
+  .od-content.od-two[data-scrolls] { display: grid; }
+  .od-two > section { min-width: 0; }
+  .od-progress { display: flex; align-items: baseline; gap: 10px; color: var(--lens-text-muted); font-size: .84375rem; }
+  .od-progress b { color: var(--lens-text-primary); font-size: 1.75rem; font-weight: 540; letter-spacing: -.04em; }
+  .od-meter { height: 4px; margin-block: 6px 12px; overflow: hidden; border-radius: var(--lens-radius-full); background: var(--lens-border-default); }
+  .od-meter i { display: block; height: 100%; background: var(--lens-text-primary); transform-origin: 0 50%; }
+  .od-more .overview-track-row { display: flex; align-items: center; justify-content: space-between; min-height: 32px; border-block-end: 1px solid var(--lens-border-subtle); }
+  .od-more :is(.overview-track-bar, .overview-track-legend) { display: none; }
+  .od-more .overview-track-row small { color: var(--lens-text-faint); font-variant-numeric: tabular-nums; }
+  .od-more > .lens-projects-widget-frame { border: 0; background: none; box-shadow: none; padding: 0; max-width: 46rem; }
+
+  /* The hills. */
+  .od-hills { position: relative; flex: 1.2; min-height: 40px; margin-inline: calc(-1 * var(--od-pad)); overflow: hidden; cursor: pointer; }
+  .od-card[data-open] .od-hills { margin-inline: calc(-1 * clamp(20px, 2.1cqw, 36px)); }
+  .overview-dial .od-hills:focus-visible { outline-offset: -4px; }
+  .od-hills > svg { position: absolute; inset: 0; width: 100%; height: 100%; mask-image: linear-gradient(currentColor 91%, transparent); }
+  .od-hill { fill: none; stroke-width: .9; vector-effect: non-scaling-stroke; }
+  .od-hill[data-strong] { stroke-width: 1.6; }
+  .od-hill-ground { fill: var(--od-card); opacity: .86; }
+  .od-card[data-open] .od-hill-ground { fill: var(--od-open); }
+  .od-hill-ink stop { stop-color: var(--lens-text-primary); }
+  .od-hill-ink[data-day="today"] stop { stop-color: color-mix(in srgb, var(--lens-good) 78%, var(--lens-text-primary)); }
+  .od-hill-now { position: absolute; width: 7px; height: 7px; margin: -3.5px; border-radius: 50%; background: color-mix(in srgb, var(--lens-good) 78%, var(--lens-text-primary)); }
+  .od-hill-tip {
+    position: absolute; inset: 0 auto auto 0; padding: 4px 10px; border-radius: var(--lens-radius-lg); background: var(--lens-surface-selected); box-shadow: var(--od-edge);
+    color: var(--lens-text-primary); font-size: .8125rem; white-space: nowrap; pointer-events: none;
+  }
+  .od-day { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  .od-day > p { display: flex; flex: none; align-items: baseline; gap: 10px; min-height: 32px; padding-block: 2px 6px; border-block-end: 1px solid var(--lens-border-subtle); color: var(--lens-text-muted); font-size: .875rem; white-space: nowrap; }
+  .od-day > p b { color: var(--lens-text-primary); font-size: 1rem; font-weight: 540; }
+  .od-day > p span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .od-day .od-content { border: 0; }
+
+  /* What needs the person: the darkest place of the page, with a bright edge and an amber number. */
+  .od-needs > .od-plate { background: var(--lens-surface-inset); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--lens-text-primary) 62%, transparent); }
+  .overview-dial[data-hint="needs"] .od-needs:not([data-open]) > .od-plate { box-shadow: inset 0 0 0 1.5px var(--lens-text-primary); }
+  .overview-dial .od-needs h2 { color: var(--lens-text-secondary); }
+  .overview-dial .od-needs h2 b { color: color-mix(in srgb, var(--lens-warning) 82%, var(--lens-text-primary)); }
+  .od-matter-room { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+  .od-matter-room > header { display: flex; flex: none; align-items: center; gap: 4px; min-width: 0; }
+  .od-matter-card { flex: 1; min-height: 0; }
+  .od-steps { display: flex; flex: none; align-items: center; }
+  .od-steps small { min-width: 3em; color: var(--lens-text-faint); font-size: .78125rem; text-align: center; font-variant-numeric: tabular-nums; }
+  .overview-dial .od-steps button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--lens-text-muted); }
+  .overview-dial .od-steps button:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  .od-steps svg { width: 13px; height: 13px; }
+
+  .od-matter-card > .lens-need { height: 100%; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+  .od-matter-card > .lens-need[data-brief] {
+    display: grid; grid-template: auto auto minmax(0, 1fr) / minmax(0, max-content) max-content minmax(max-content, 1fr); align-items: end; column-gap: 8px; container-type: normal;
+    /* What lies across all columns must not widen them. */
+    & > :is(h3, .lens-need-by, .lens-need-status) { width: 0; min-width: 100%; }
+    & > h3 {
+      grid-area: 1 / 1 / 2 / -1; display: -webkit-box; overflow: hidden; margin: clamp(2px, .7cqh, 10px) 0 0; font-size: clamp(1.03125rem, 2.3cqh, 1.5rem); font-weight: 480;
+      line-height: 1.28; letter-spacing: -.016em; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    }
+    & > .lens-need-by { grid-area: 2 / 1 / 3 / -1; gap: 8px; min-height: 0; margin-block-start: 3px; font-size: .84375rem; white-space: nowrap; overflow: hidden; }
+    & .lens-need-face { width: 18px; height: 18px; }
+    & .lens-need-who { flex: none; flex-wrap: nowrap; gap: 8px; }
+    & .lens-need-who b { color: inherit; font-size: inherit; font-weight: 400; }
+    & .lens-need-hint { min-width: 0; overflow: hidden; color: var(--lens-text-faint); text-overflow: ellipsis; }
+    & .lens-need-hint * { display: inline; }
+    & > :is(.lens-need-answers, .lens-need-actions, .lens-need-foot) { grid-row: 3; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; margin: 0; }
+    & > .lens-need-foot { grid-column: 3; justify-self: end; }
+    & > .lens-need-answers > button {
+      display: block; overflow: hidden; width: auto; max-width: 15em; min-height: 34px; padding: 0 15px; border-radius: var(--lens-radius-full); white-space: nowrap; text-overflow: ellipsis;
+    }
+    & > .lens-need-answers b { font-size: .90625rem; font-weight: 460; }
+    & > .lens-need-answers > button[data-pick] { background: var(--lens-text-primary); box-shadow: none; }
+    & > .lens-need-answers > button[data-pick] b { color: var(--lens-text-on-accent); font-weight: 540; }
+    & .lens-button { min-height: 34px; border-radius: var(--lens-radius-full); font-size: .90625rem; white-space: nowrap; }
+    & .lens-button:not([data-lens-size^="icon"]) { padding-inline: 15px; }
+    & [data-opens-ticket] { display: none; }
+    & > .lens-need-foot > .lens-button { box-shadow: var(--od-edge); color: var(--lens-text-primary); }
+    & > .lens-need-result { grid-area: 3 / 1 / 4 / 3; margin: 0; min-height: 36px; padding-block: 2px; background: none; padding-inline-start: 0; }
+    & > .lens-need-status { grid-area: 2 / 1 / 3 / -1; margin: 0; overflow: hidden; background: var(--lens-surface-inset); text-overflow: ellipsis; white-space: nowrap; }
+    & .needs-you-agent-request :is(.lens-waiting-row-byline, .lens-waiting-peek, .lens-composer-auxbar-details) { display: none; }
+    /* A reason or a time is written here in place: it takes the room of who asks. */
+    &:has(:is(.project-need-reply, form.project-need-actions)) > .lens-need-foot { display: none; }
+    &:has(:is(.project-need-reply, form.project-need-actions)) > .lens-need-actions { grid-column: 1 / -1; width: 0; min-width: 100%; }
+  }
+  .overview-dial .od-needs[data-open] h2 b { color: var(--lens-text-primary); }
+  .od-needs[data-open] > .od-plate { background: var(--od-light), var(--od-open); box-shadow: var(--od-edge); }
+  .od-needs[data-open] > .od-body { flex-direction: row; padding: 0; }
+  .od-needs aside { flex: 0 1 30%; min-width: 14rem; overflow: auto; padding: 22px 12px 14px; border-inline-end: 1px solid var(--lens-border-subtle); scrollbar-width: none; }
+  .overview-dial .od-needs aside h2 { padding: 0 12px 12px; }
+  .overview-dial .od-matter { display: flex; gap: 12px; width: 100%; padding: 10px 12px; border-radius: var(--lens-radius-xl); }
+  .overview-dial .od-matter:hover { background: var(--lens-bg-hover); }
+  .overview-dial .od-matter[aria-current] { background: var(--lens-surface-selected); box-shadow: var(--od-edge); }
+  .od-matter > :first-child { flex: none; width: 24px; height: 24px; border-radius: var(--lens-radius-md); }
+  .od-matter > span { min-width: 0; }
+  .od-matter b { display: -webkit-box; overflow: hidden; color: var(--lens-text-primary); font-weight: 460; line-height: 1.35; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  .od-matter small { color: var(--lens-text-muted); font-size: .8125rem; }
+  .od-needs[data-open] .od-matter-room > header { min-height: 50px; padding: 14px 22px 0 30px; }
+  .od-needs[data-open] .od-matter-room > header p { flex: 1; color: var(--lens-text-muted); font-size: .875rem; }
+  .od-needs[data-open] .od-matter-card { overflow: auto; padding: 0 30px 22px; scrollbar-width: thin; }
+  .od-needs[data-open] .od-matter-card > .lens-need { height: auto; max-width: 51rem; }
+  .od-needs[data-open] .od-matter-card > .lens-need > h3 { font-size: clamp(1.25rem, 2.7cqh, 1.6875rem); font-weight: 540; }
+
+  /* With little height the question keeps to one line; opened it is read whole. */
+  @container overview-dial (min-width: 957px) and (max-height: 912px) {
+    .od-matter-card > .lens-need[data-brief] > h3 { -webkit-line-clamp: 1; text-wrap: wrap; }
+  }
+  @container overview-dial (min-width: 957px) and (max-height: 640px) {
+    .od-matter-card > .lens-need[data-brief] > .lens-need-by { display: none; }
+  }
+
+  /* Less width: what needs one lies across, the hills below it, the rest two by two. */
+  @container overview-dial (max-width: 956px) {
+    .od-hero { height: clamp(8.5rem, 20.5cqh, 12rem); padding: 0 22px 0 28px; }
+    .od-room { height: calc(100% - clamp(8.5rem, 20.5cqh, 12rem) - 8px); margin-block-start: 8px; gap: 8px; --od-row: clamp(2.125rem, 4.4cqh, 2.75rem); }
+    .od-headline h1 { font-size: clamp(1.75rem, 5cqw, 2.5rem); }
+    .od-headline > :is(p, .od-keys) { display: none; }
+    .od-dial { height: calc(100% - 14px); }
+    .od-dial-middle { font-size: .59375rem; line-height: 1.15; }
+    .od-dial-middle b { font-size: 1.1875rem; }
+    .od-body { padding-inline: 15px; }
+    .od-hills { flex: .9; margin-inline: -15px; }
+    .od-day > p { min-height: 28px; padding-block: 0 4px; }
+    .od-card:not([data-open]) .od-link { display: none; }
+    .od-counts { flex-wrap: wrap; gap: 2px 11px; max-height: 46px; }
+    .od-card[data-card="changes"] { grid-area: 1 / 1 / span 6 / span 24; }
+    .od-card[data-card="tickets"] { grid-area: 7 / 1 / span 3 / span 12; }
+    .od-card[data-card="agents"] { grid-area: 7 / 13 / span 3 / span 12; }
+    .od-card[data-card="pages"] { grid-area: 10 / 1 / span 3 / span 12; }
+    .od-card[data-card="threads"] { grid-area: 10 / 13 / span 3 / span 12; }
+    .od-room[data-waits] {
+      .od-card[data-card="needs"] { grid-area: 1 / 1 / span 2 / span 24; }
+      .od-card[data-card="changes"] { grid-area: 3 / 1 / span 4 / span 24; }
+      .od-card[data-card="tickets"] { grid-area: 7 / 1 / span 3 / span 12; }
+      .od-card[data-card="agents"] { grid-area: 7 / 13 / span 3 / span 12; }
+      .od-card[data-card="pages"] { grid-area: 10 / 1 / span 3 / span 12; }
+      .od-card[data-card="threads"] { grid-area: 10 / 13 / span 3 / span 12; }
+    }
+    .od-card:not([data-open]) .od-line-text small { display: none; }
+    .overview-dial .od-card:not([data-open]) .od-line[data-two] { height: var(--od-row); }
+    .od-card:not([data-open]) .od-jobs { display: none; }
+    .od-content[data-scrolls] > .od-lines, .od-two { grid-template-columns: minmax(0, 1fr); }
+    .od-needs:not([data-open]) > .od-body { padding: 8px 20px; }
+    .od-matter-card > .lens-need[data-brief] {
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto auto auto; align-items: center;
+      & > h3 { grid-area: 1 / 1; margin: 0; font-size: 1.125rem; -webkit-line-clamp: 1; text-wrap: wrap; }
+      & > .lens-need-by { display: none; }
+      & > .lens-need-answers { grid-area: 1 / 2; }
+      & > .lens-need-actions { grid-area: 1 / 3; }
+      & > .lens-need-foot { grid-area: 1 / 4; }
+      & > .lens-need-result { grid-area: 1 / 2 / 2 / -1; }
+      & > .lens-need-status { grid-area: 1 / 1; }
+      &:has(:is(.project-need-reply, form.project-need-actions)) > h3 { display: none; }
+      &:has(:is(.project-need-reply, form.project-need-actions)) > .lens-need-actions { grid-area: 1 / 1 / 2 / -1; }
+    }
+    .od-needs[data-open] > .od-body { flex-direction: column; }
+    .od-needs aside { display: flex; flex: none; min-width: 0; padding: 10px; border: 0; border-block-end: 1px solid var(--lens-border-subtle); }
+    .overview-dial .od-needs aside h2 { display: none; }
+    .od-needs aside ul { display: flex; gap: 4px; }
+    .od-needs aside li { flex: 0 0 13rem; }
+    .od-matter b { -webkit-line-clamp: 1; }
+    .od-needs[data-open] .od-matter-room > header { padding: 6px 14px 0 20px; }
+    .od-needs[data-open] .od-matter-card { padding: 0 20px 18px; }
+  }
+  /* A pane as narrow as a phone: the cards stand one below the other, and the question has a line of its own. */
+  @container overview-dial (max-width: 490px) {
+    .od-hero { height: 8.5rem; padding: 0 12px 0 18px; }
+    .od-room { height: auto; display: flex; flex-direction: column; }
+    .od-room[data-open] { min-height: 34rem; }
+    .od-card { flex: none; height: 15rem; }
+    .od-card[data-card="changes"] { height: 19rem; }
+    .od-needs:not([data-open]) { height: auto; min-height: 10.5rem; }
+    .od-steps small { min-width: 0; }
+    .od-matter-card > .lens-need[data-brief] {
+      grid-template: auto auto / auto auto minmax(0, 1fr); row-gap: 10px;
+      & > h3 { grid-area: 1 / 1 / 2 / -1; -webkit-line-clamp: none; }
+      & > .lens-need-answers { grid-area: 2 / 1; }
+      & > .lens-need-actions { grid-area: 2 / 2; }
+      & > .lens-need-foot { grid-area: 2 / 3; }
+      & > .lens-need-result { grid-area: 2 / 1 / 3 / -1; }
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .od-dial > .od-figure { animation: none; }
+    .od-card, .od-room[data-open] > .od-card:not([data-open]), .od-rings g, .od-ring-line, .od-seat { transition: none; }
+  }
+}

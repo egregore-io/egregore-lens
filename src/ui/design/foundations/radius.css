@@ -1,13 +1,41 @@
+/* Written from tokenRegistry.ts by `npm run tokens`. Change it there. */
 @layer base {
   :root {
-    /* rem: radii zoom with the root (type-scaling-root-fix.md). */
-    --lens-radius-xs: 0.1875rem;
-    --lens-radius-sm: 0.3125rem;
-    --lens-radius-md: 0.4375rem;
-    --lens-radius-control: 0.5rem;
-    --lens-radius-lg: 0.625rem;
-    --lens-radius-xl: 0.75rem;
-    --lens-radius-full: 999px;
-    --lens-radius-pill: var(--lens-radius-full);
+    --lens-radius-xs: 0.1875rem; /* A mark. */
+    --lens-radius-sm: 0.3125rem; /* A chip. */
+    --lens-radius-md: 0.4375rem; /* A small button. */
+    --lens-radius-control: 0.5rem; /* A control. */
+    --lens-radius-lg: 0.625rem; /* A button or field. */
+    --lens-radius-xl: 0.75rem; /* A panel. */
+    --lens-radius-row: 0.5625rem; /* A row. */
+    --lens-radius-field: 0.6875rem; /* A field that stands alone. */
+    --lens-radius-tile: 0.875rem; /* A tile. */
+    --lens-radius-card: 1rem; /* A card. */
+    --lens-radius-menu: 1.125rem; /* A menu. */
+    --lens-radius-frame: 1.5rem; /* A frame around others. */
+    --lens-radius-full: 999px; /* As round as it can be. */
+    --lens-radius-pill: var(--lens-radius-full); /* A key or count with round ends. */
+    --lens-dialog-corner: var(--lens-radius-xl); /* The corner of a dialog window. */
+    --lens-dialog-key-corner: var(--lens-radius-control); /* The corner of its keys. */
+    --lens-dialog-row-corner: var(--lens-radius-lg); /* The corner of a row to choose and of a field. */
+    --lens-card-corner: var(--lens-radius-frame); /* The outer corner of a floating card. */
+    --lens-brief-bubble-corner: 1.25rem; /* The upper corners of the open part of the brief. */
+    --lens-brief-tile-corner: var(--lens-radius-tile); /* The corner of a summary tile in the brief. */
+    --lens-brief-avatar-corner: var(--lens-radius-menu); /* The corner of the agent picture in the brief. */
+    --lens-agents-avatar-corner: var(--lens-radius-tile); /* The corner of an agent face on the Places canvas. */
+    --lens-agents-row-corner: var(--lens-radius-tile); /* The corner of a row in the Agents list. */
+    --lens-agent-detail-corner: var(--lens-radius-frame); /* The corner of the detail display panel on the Agent page. */
+    --lens-agent-row-corner: var(--lens-radius-tile); /* The corner of a section row and gliding highlight pill on the Agent page. */
+    --lens-attach-frame-corner: var(--lens-radius-tile); /* The outer corner of the Attach overlay frame. */
+    --lens-attach-row-corner: var(--lens-radius-tile); /* The corner of group and item rows on the Attach pages. */
+    --lens-attach-card-corner: var(--lens-radius-card); /* The corner of toggle cards, role cards, and reading wells on the Attach pages. */
+    --lens-jobs-row-corner: var(--lens-radius-tile); /* The corner of a job row on the Jobs page. */
+    --lens-jobs-detail-corner: 1.25rem; /* The outer corner of the job detail card. */
+    --lens-harness-row-corner: var(--lens-radius-tile); /* The corner of a section row on the Harness page. */
+    --lens-providers-tile-corner: 1.25rem; /* The corner of a provider card tile. */
+    --lens-providers-row-corner: var(--lens-radius-tile); /* The corner of an account row on Provider Management. */
+    --lens-reach-card-corner: 1.375rem; /* The outer corner of hero and section cards on Machines and Devices. */
+    --lens-nexus-settings-hero-corner: 1.375rem; /* The outer corner of the Nexus status hero card. */
   }
 }
+/* End of what is written. */

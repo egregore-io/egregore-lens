@@ -7,6 +7,7 @@ import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import { FormField } from "@/ui/design/patterns/forms";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
+import type { NexusSnapshot } from "../store";
 import { harnessKind, type NexusMember } from "../model";
 import {
   agentLifecycleTargetKey,
@@ -80,56 +81,26 @@ export function AgentMemoryView({
   );
 }
 
-function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
-  const snapshot = useNexusSnapshot(ui.store);
-  const mem = useAgentMemorySettings(ui, snapshot);
-  const life = useMemberLifecycle(ui, member);
-  const lifecycleOps = useSyncExternalStore(
-    ui.subscribeAgentLifecycle ?? NOOP_LIFECYCLE_SUB,
-    ui.getAgentLifecycleSnapshot ?? (() => EMPTY_LIFECYCLE_OPS),
-    () => EMPTY_LIFECYCLE_OPS,
-  );
+type MemorySettings = ReturnType<typeof useAgentMemorySettings>;
+
+/** One agent's memory limits as a form. This page and the profile's Limits
+ * dialog both use it, so the same values load, validate and save. */
+export function useMemoryLimitForm(ui: NexusUi, snapshot: NexusSnapshot, mem: MemorySettings, member: NexusMember) {
   const [limitMode, setLimitMode] = useState<"defaults" | "custom">("defaults");
   const [customHigh, setCustomHigh] = useState(DEFAULT_AGENT_MEMORY_HIGH);
   const [customMax, setCustomMax] = useState(DEFAULT_AGENT_MEMORY_MAX);
   const [limitError, setLimitError] = useState<string | null>(null);
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
-  const [restartOpen, setRestartOpen] = useState(false);
-
-  const offline = life.offline;
   const currentAuthority = captureMemoryAuthority(snapshot);
   const authorityKey = JSON.stringify([
     currentAuthority.gatewayUrl,
     currentAuthority.sourceGeneration,
     currentAuthority.localOperatorName,
   ]);
-  const gatewayUrl = currentAuthority.gatewayUrl;
   const agentId = member.agentId ?? null;
-  const harness = harnessKind(member.agent);
-  const effectiveLimits = mem.settings
-    ? resolveEffectiveMemoryLimits(mem.settings, harness, agentId)
-    : null;
   const inheritedLimits = mem.settings
-    ? resolveEffectiveMemoryLimits(mem.settings, harness, null)
+    ? resolveEffectiveMemoryLimits(mem.settings, harnessKind(member.agent), null)
     : null;
-  const activeOp =
-    gatewayUrl && member.agentId && member.sessionId
-      ? (lifecycleOps.get(
-          agentLifecycleTargetKey(gatewayUrl, member.agentId, member.sessionId),
-        ) ?? null)
-      : null;
-  const settled =
-    gatewayUrl && member.agentId && member.sessionId
-      ? (ui.agentLifecycle?.getSettledResult(gatewayUrl, member.agentId, member.sessionId) ??
-        null)
-      : null;
-  const lifecycleDisplay = formatAgentLifecycleStatus(activeOp, settled);
-  const status = agentStatus(member.presence, offline);
-  const usage = useAdminMemory(ui, agentId);
-  const reading = readingFor(usage, agentId);
-  const inUse = bytesLabel(reading?.currentBytes);
-  const peak = bytesLabel(reading?.peakBytes);
-  const restarts = usage ? usage.restarts.filter((r) => r.agentId === agentId) : [];
 
   useEffect(() => {
     if (!mem.settings) return;
@@ -151,8 +122,8 @@ function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
     setLimitError(null);
   }, [mem.settings, agentId, authorityKey]);
 
-  async function save() {
-    if (!mem.settings || !agentId) return;
+  async function save(): Promise<boolean> {
+    if (!mem.settings || !agentId) return false;
     const liveAuthority = captureMemoryAuthority(ui.store.getSnapshot());
     if (
       !mem.settingsAuthority ||
@@ -160,7 +131,7 @@ function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
       !sameMemoryAuthority(currentAuthority, liveAuthority)
     ) {
       setLimitError("Gateway connection changed — review settings before saving again.");
-      return;
+      return false;
     }
     setLimitError(null);
     setLimitNotice(null);
@@ -176,7 +147,7 @@ function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
       const checked = validateMemoryLimitPair(customHigh, customMax);
       if (!checked.ok) {
         setLimitError(checked.error);
-        return;
+        return false;
       }
       nextAgents[agentId] = {
         ...(existing?.env ? { env: existing.env } : {}),
@@ -188,19 +159,131 @@ function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
       { global: mem.settings.global, harnesses: mem.settings.harnesses, agents: nextAgents },
       liveAuthority,
     );
-    if (saved)
+    if (saved) {
       setLimitNotice(
         limitMode === "defaults"
           ? "Using workspace defaults. Applies on next restart."
           : "Limits saved. Applies on next restart.",
       );
+      return true;
+    }
+    return false;
   }
 
   const custom = limitMode === "custom";
   const shownHigh = custom ? customHigh : (inheritedLimits?.memoryHigh ?? "");
   const shownMax = custom ? customMax : (inheritedLimits?.memoryMax ?? "");
-  const disabled = mem.saving || offline || !mem.settings || !agentId;
+  const disabled = mem.saving || Boolean(snapshot.gatewayOffline) || !mem.settings || !agentId;
 
+  const edit = <T,>(set: (value: T) => void) => (value: T) => {
+    set(value);
+    setLimitError(null);
+    setLimitNotice(null);
+  };
+  return {
+    limitMode,
+    custom,
+    shownHigh,
+    shownMax,
+    disabled,
+    save,
+    saving: mem.saving,
+    error: limitError ?? mem.error,
+    notice: limitNotice,
+    unavailable: mem.unavailable,
+    setMode: edit(setLimitMode),
+    setHigh: edit((gb: string) => setCustomHigh(fromGbField(gb, "G"))),
+    setMax: edit((gb: string) => setCustomMax(fromGbField(gb, "G"))),
+  };
+}
+
+export type MemoryLimitForm = ReturnType<typeof useMemoryLimitForm>;
+
+export function MemoryLimitFields({ form, name }: { form: MemoryLimitForm; name: string }) {
+  return (
+    <>
+      <FormField label="Limit mode">
+        <Select
+          value={form.limitMode}
+          disabled={form.disabled}
+          onChange={(e) => form.setMode(e.currentTarget.value as "defaults" | "custom")}
+        >
+          <option value="custom">Custom</option>
+          <option value="defaults">Use workspace defaults</option>
+        </Select>
+      </FormField>
+      <FormField label="Slow down at · GB">
+        <Input
+          value={toGbField(form.shownHigh)}
+          disabled={form.disabled || !form.custom}
+          onChange={(e) => form.setHigh(e.currentTarget.value)}
+        />
+      </FormField>
+      <FormField label="Stop at · GB">
+        <Input
+          value={toGbField(form.shownMax)}
+          disabled={form.disabled || !form.custom}
+          onChange={(e) => form.setMax(e.currentTarget.value)}
+        />
+      </FormField>
+      <p className="nx-panel-note">
+        {form.custom ? `Only ${name}’s runtime follows these limits.` : `${name} follows the workspace defaults.`}
+      </p>
+      {form.error ? (
+        <p className="nx-form-error" role="alert">
+          {form.error}
+        </p>
+      ) : null}
+      {form.notice ? (
+        <p className="nx-panel-note" role="status">
+          {form.notice}
+        </p>
+      ) : null}
+      {form.unavailable ? (
+        <p className="nx-panel-note">Memory limit settings are not available on this Gateway.</p>
+      ) : null}
+    </>
+  );
+}
+
+function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
+  const snapshot = useNexusSnapshot(ui.store);
+  const mem = useAgentMemorySettings(ui, snapshot);
+  const life = useMemberLifecycle(ui, member);
+  const lifecycleOps = useSyncExternalStore(
+    ui.subscribeAgentLifecycle ?? NOOP_LIFECYCLE_SUB,
+    ui.getAgentLifecycleSnapshot ?? (() => EMPTY_LIFECYCLE_OPS),
+    () => EMPTY_LIFECYCLE_OPS,
+  );
+  const [restartOpen, setRestartOpen] = useState(false);
+
+  const offline = life.offline;
+  const gatewayUrl = captureMemoryAuthority(snapshot).gatewayUrl;
+  const agentId = member.agentId ?? null;
+  const harness = harnessKind(member.agent);
+  const effectiveLimits = mem.settings
+    ? resolveEffectiveMemoryLimits(mem.settings, harness, agentId)
+    : null;
+  const activeOp =
+    gatewayUrl && member.agentId && member.sessionId
+      ? (lifecycleOps.get(
+          agentLifecycleTargetKey(gatewayUrl, member.agentId, member.sessionId),
+        ) ?? null)
+      : null;
+  const settled =
+    gatewayUrl && member.agentId && member.sessionId
+      ? (ui.agentLifecycle?.getSettledResult(gatewayUrl, member.agentId, member.sessionId) ??
+        null)
+      : null;
+  const lifecycleDisplay = formatAgentLifecycleStatus(activeOp, settled);
+  const status = agentStatus(member.presence, offline);
+  const usage = useAdminMemory(ui, agentId);
+  const reading = readingFor(usage, agentId);
+  const inUse = bytesLabel(reading?.currentBytes);
+  const peak = bytesLabel(reading?.peakBytes);
+  const restarts = usage ? usage.restarts.filter((r) => r.agentId === agentId) : [];
+
+  const limits = useMemoryLimitForm(ui, snapshot, mem, member);
   return (
     <>
       <PageHeader
@@ -272,60 +355,7 @@ function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
           </Panel>
         </div>
         <Panel title="Memory limits" className="nx-form-panel">
-          <FormField label="Limit mode">
-            <Select
-              value={limitMode}
-              disabled={disabled}
-              onChange={(e) => {
-                setLimitMode(e.currentTarget.value as "defaults" | "custom");
-                setLimitError(null);
-                setLimitNotice(null);
-              }}
-            >
-              <option value="custom">Custom</option>
-              <option value="defaults">Use workspace defaults</option>
-            </Select>
-          </FormField>
-          <FormField label="Slow down at · GB">
-            <Input
-              value={toGbField(shownHigh)}
-              disabled={disabled || !custom}
-              onChange={(e) => {
-                setCustomHigh(fromGbField(e.currentTarget.value, "G"));
-                setLimitError(null);
-                setLimitNotice(null);
-              }}
-            />
-          </FormField>
-          <FormField label="Stop at · GB">
-            <Input
-              value={toGbField(shownMax)}
-              disabled={disabled || !custom}
-              onChange={(e) => {
-                setCustomMax(fromGbField(e.currentTarget.value, "G"));
-                setLimitError(null);
-                setLimitNotice(null);
-              }}
-            />
-          </FormField>
-          <p className="nx-panel-note">
-            {custom
-              ? `Only ${member.name}’s runtime follows these limits.`
-              : `${member.name} follows the workspace defaults.`}
-          </p>
-          {limitError || mem.error ? (
-            <p className="nx-form-error" role="alert">
-              {limitError ?? mem.error}
-            </p>
-          ) : null}
-          {limitNotice ? (
-            <p className="nx-panel-note" role="status">
-              {limitNotice}
-            </p>
-          ) : null}
-          {mem.unavailable ? (
-            <p className="nx-panel-note">Memory limit settings are not available on this Gateway.</p>
-          ) : null}
+          <MemoryLimitFields form={limits} name={member.name} />
           <div className="nx-page-actions">
             <Button
               variant="outline"
@@ -334,7 +364,7 @@ function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
             >
               Restart now
             </Button>
-            <Button variant="primary" disabled={disabled} onClick={() => void save()}>
+            <Button variant="primary" disabled={limits.disabled} onClick={() => void limits.save()}>
               <Check size={15} aria-hidden="true" />
               {mem.saving ? "Saving…" : "Save limits"}
             </Button>

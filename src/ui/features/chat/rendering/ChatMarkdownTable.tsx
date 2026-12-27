@@ -6,13 +6,17 @@ import {
 } from "react";
 import { toast } from "@/stores/toasts";
 
-type ChatMarkdownTableProps = ComponentProps<"table"> & { node?: unknown };
+type ChatMarkdownTableProps = ComponentProps<"table"> & {
+  node?: unknown;
+  /** Another look for the box; the table then scrolls in one of its own, and Copy stands still. */
+  box?: { className: string; scrollClassName: string };
+};
 
 /* Markdown tables in the transcript are copyable (Operator) — the hover chip
  * serializes the RENDERED table back to a pipe-delimited markdown table,
  * so it pastes cleanly into docs, issues, and other chats. */
 export function ChatMarkdownTable(props: ChatMarkdownTableProps) {
-  const { children, node, ...tableProps } = props;
+  const { children, node, box, ...tableProps } = props;
   void node;
 
   const tableRef = useRef<HTMLTableElement>(null);
@@ -37,8 +41,9 @@ export function ChatMarkdownTable(props: ChatMarkdownTableProps) {
     }
   };
 
+  const table = <table ref={tableRef} {...tableProps}>{children}</table>;
   return (
-    <div className="lens-chat-table">
+    <div className={box ? `lens-chat-table ${box.className}` : "lens-chat-table"}>
       <button
         className="lens-chat-table__copy"
         onClick={() => void copyTable()}
@@ -46,9 +51,7 @@ export function ChatMarkdownTable(props: ChatMarkdownTableProps) {
       >
         {copied ? "Copied" : "Copy"}
       </button>
-      <table ref={tableRef} {...tableProps}>
-        {children}
-      </table>
+      {box ? <div className={box.scrollClassName} tabIndex={0} role="group" aria-label="Table">{table}</div> : table}
     </div>
   );
 }

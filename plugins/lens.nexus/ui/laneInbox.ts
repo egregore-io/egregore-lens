@@ -14,6 +14,7 @@
 // conversation. Pure: no rendering, no storage.
 import type { NexusConversationRow } from "./chatContract";
 import type { ConversationMode } from "./runtime";
+import type { NexusStreamRow } from "./sessionStreamStore";
 import { nexusBlockAt, parseNexusSegments, type NexusBlock } from "./signalTile";
 import { unwrapPastedContent } from "./pastedContent";
 import {
@@ -400,6 +401,33 @@ export function inboxItemsFromRows(
   return items;
 }
 
+const STREAM_INPUT_ROLES = new Set(["operator", "user", "human"]);
+
+/** Project inbox items directly from a session stream's row map without
+ * requiring Conversation or LaneInboxPanel to be mounted. */
+export function inboxItemsFromStreamRows(
+  rows: ReadonlyMap<string, NexusStreamRow>,
+  laneKey?: string | null,
+): InboxItem[] {
+  const ordered = Array.from(rows.entries())
+    .map(([key, row], index) => ({ key, row, index }))
+    .sort((left, right) => left.row.when - right.row.when || left.index - right.index);
+  const adapted: NexusConversationRow[] = [];
+  for (const { key, row } of ordered) {
+    if (!STREAM_INPUT_ROLES.has(row.role.toLowerCase())) continue;
+    adapted.push({
+      key,
+      mine: true,
+      body: row.text,
+      when: row.when,
+      tool: row.tool ?? null,
+      evidence: row.evidence,
+      channel: row.channel ?? null,
+    } as NexusConversationRow);
+  }
+  return inboxItemsFromRows(adapted, "session", laneKey);
+}
+
 /** Held messages first wait in Nexus, then arrive: an id that has arrived
  * is delivered, never held as well. */
 export function mergeHeld(items: readonly InboxItem[], held: readonly InboxItem[]): InboxItem[] {
@@ -540,6 +568,41 @@ export function peekItems(items: readonly InboxItem[]): InboxItem[] {
     .sort((a, b) => (b.item.when - a.item.when) || (b.index - a.index))
     .map(({ item }) => item)
     .slice(0, INBOX_PEEK_COUNT);
+}
+
+export type InboxSummary = Readonly<{
+  known: boolean;
+  count: number;
+  unreadCount: number;
+  preview: string | null;
+  counts: InboxCounts;
+  quiet: boolean;
+}>;
+
+/** Shared count and preview projection over inbox items and read state, used
+ * by LaneInboxPanel, the chat header card, and the brief alike. */
+export function summarizeLaneInbox(
+  items: readonly InboxItem[],
+  reads: InboxReads | null,
+): InboxSummary {
+  const counts = inboxCounts(items, reads);
+  const known = inboxCountsKnown(items, reads);
+  const quiet = inboxQuiet(counts);
+  const newest = peekItems(items)[0] ?? null;
+  const preview = newest
+    ? `${newest.from}: ${newest.body}`.replace(/\s+/g, " ").trim()
+    : null;
+  const unreadCount = known
+    ? counts.dms + counts.channels + counts.notifications + counts.held
+    : 0;
+  return {
+    known,
+    count: items.length,
+    unreadCount,
+    preview,
+    counts,
+    quiet,
+  };
 }
 
 export type InboxGroup = {

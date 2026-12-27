@@ -226,7 +226,7 @@ describe("reference chip bridge budget & lazy resolution", () => {
     );
 
     const bridge = createBridgedRuntime(2);
-    const path = "/home/operator/Downloads/temp/handoff.md";
+    const path = "/home/user/Downloads/temp/handoff.md";
     render(
       <div>
         <StreamdownMarkdown
@@ -762,6 +762,139 @@ describe("reference chip bridge budget & lazy resolution", () => {
       });
       // Only was re-read; unrelated was not churned.
       expect(lookupRef.mock.calls.slice(beforeBurst)).toEqual([["T-101"]]);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it("applies the full hydrated item from a board event (closing note, priority, labels, review, description) with 0 RPCs and refreshes cached chips on catchUp", async () => {
+    const { readReferenceData } = await import("./referenceData");
+    const { aliasKey } = await import("./referenceLoaders");
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const rafQueue: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    window.cancelAnimationFrame = () => {};
+    try {
+      const sampleAlias = `T-${7}`;
+      let currentTitle = "Initial title";
+      const lookupRef = vi.fn(async (alias: string) => ({
+        kind: "task" as const,
+        task: {
+          id: "uuid-full-1",
+          ref: alias,
+          title: currentTitle,
+          description: "Old description",
+          status: "in_progress",
+          priority: "low",
+          labels: ["initial"],
+          updateCount: 0,
+          latestUpdate: null,
+          completedAt: null,
+          egregoreProjectId: "egregore",
+          createdAt: 100,
+          updatedAt: 100,
+        },
+      }));
+      installLensRuntime(
+        createTestRuntime({
+          projects: { lookupRef },
+          workspace: { getUserHomePath: async () => "/home/u", readFile: vi.fn() },
+        } as never),
+      );
+      const view = render(
+        <WorkbenchEngineProvider>
+          <LayoutStoreProvider>
+            <TicketChip alias={sampleAlias} />
+          </LayoutStoreProvider>
+        </WorkbenchEngineProvider>,
+      );
+      await waitFor(() => {
+        const chip = view.container.querySelector<HTMLElement>(".lens-refchip--ticket");
+        expect(chip?.getAttribute("aria-description")).toBe("In Progress");
+      });
+      const callsAfterInit = lookupRef.mock.calls.length;
+
+      // Board event carries full hydrated `item` (closing note, priority, labels, completedAt, description).
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+            detail: { kind: "item", id: "uuid-full-1", updated: true },
+          }),
+        );
+        window.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+            detail: {
+              itemId: "uuid-full-1",
+              itemRef: sampleAlias,
+              title: "Closed title",
+              before: { status: "in_progress", priority: "low" },
+              after: { status: "done", priority: "urgent", owner: "operator" },
+              item: {
+                id: "uuid-full-1",
+                ref: sampleAlias,
+                title: "Closed title",
+                description: "Updated closing description",
+                status: "done",
+                priority: "urgent",
+                labels: ["shipped", "verified"],
+                assignee: { type: "user", id: "operator" },
+                updateCount: 2,
+                latestUpdate: {
+                  id: "upd_1",
+                  kind: "note",
+                  body: "Verified and closed",
+                  author: "operator",
+                  createdAt: 200,
+                },
+                completedAt: 200,
+                egregoreProjectId: "egregore",
+                createdAt: 100,
+                updatedAt: 200,
+              },
+            },
+          }),
+        );
+      });
+      act(() => {
+        while (rafQueue.length > 0) rafQueue.shift()?.(performance.now());
+      });
+
+      const cached = readReferenceData<{ kind: "task"; task: Record<string, unknown> }>(aliasKey(sampleAlias));
+      expect(cached?.status).toBe("ready");
+      if (cached?.status === "ready") {
+        expect(cached.data.task.status).toBe("done");
+        expect(cached.data.task.title).toBe("Closed title");
+        expect(cached.data.task.priority).toBe("urgent");
+        expect(cached.data.task.description).toBe("Updated closing description");
+        expect(cached.data.task.labels).toEqual(["shipped", "verified"]);
+        expect(cached.data.task.updateCount).toBe(2);
+        expect(cached.data.task.completedAt).toBe(200);
+        expect((cached.data.task.latestUpdate as { body?: string } | null)?.body).toBe("Verified and closed");
+      }
+      // Zero extra lookupRef RPCs when full hydrated item was pushed.
+      expect(lookupRef.mock.calls.length).toBe(callsAfterInit);
+
+      // A delayed_subscribe catchUp refreshes cached chips once via single-item lookupRef.
+      currentTitle = "Post-catchup title";
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+            detail: { catchUp: true, reason: "delayed_subscribe" },
+          }),
+        );
+      });
+      act(() => {
+        while (rafQueue.length > 0) rafQueue.shift()?.(performance.now());
+      });
+      await waitFor(() => {
+        expect(lookupRef.mock.calls.length).toBe(callsAfterInit + 1);
+      });
+      expect(lookupRef.mock.calls.at(-1)).toEqual([sampleAlias]);
     } finally {
       window.requestAnimationFrame = origRaf;
       window.cancelAnimationFrame = origCancelRaf;

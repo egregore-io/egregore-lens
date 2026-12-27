@@ -44,7 +44,8 @@ function isTestFile(relPath) {
     base.endsWith("_test.py") ||
     base.includes(".test.") ||
     base.includes(".spec.") ||
-    relPath === "scripts/check-plugin-data-boundary.mjs"
+    relPath === "scripts/check-plugin-data-boundary.mjs" ||
+    relPath === "scripts/check-hot-paths.py"
   );
 }
 

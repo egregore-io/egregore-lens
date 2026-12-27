@@ -1,3 +1,4 @@
+import { typedPath } from "@/files/paths";
 import "./projects-rail.css";
 import { useMemo, useRef, useState } from "react";
 import { COVERS, ProjectLandscape } from "@/ui/design/ProjectLandscape";
@@ -35,7 +36,8 @@ export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"cr
   const folderPickerInputRef = useRef<HTMLInputElement | null>(null);
   const folderPaths = useMemo(() => {
     const paths = [...folderEntries, ...foldersText.split("\n")]
-      .map((item) => item.trim())
+      // Windows copies a path with quotes around it.
+      .map((item) => typedPath(item) ?? item.trim())
       .filter(Boolean);
     return Array.from(new Set(paths));
   }, [folderEntries, foldersText]);
@@ -67,17 +69,14 @@ export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"cr
   const remaining = folderPaths.filter(path => !linked.current.has(path)).length;
   const footer = (
     <>
-      <span className="lens-create-project-note">
+      <span className="lens-create-project-note" data-side="start">
         {remaining
           ? `${remaining} folder${remaining === 1 ? "" : "s"} to link`
           : "Folders can be added later"}
       </span>
-      <div className="u-row u-gap-3">
         <Button
           type="button"
           variant="ghost"
-          size="sm"
-          className="lens-create-project-cancel"
           disabled={submitting}
           onClick={() => close()}
         >
@@ -85,9 +84,7 @@ export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"cr
         </Button>
         <Button
           type="submit"
-          variant="secondary"
-          size="sm"
-          className="lens-create-project-submit"
+          variant="primary"
           disabled={submitting || pickingFolder || !name.trim()}
         >
           {submitting ? (
@@ -97,7 +94,6 @@ export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"cr
           )}
           {createdId ? "Retry" : "Create"}
         </Button>
-      </div>
     </>
   );
 
@@ -107,15 +103,9 @@ export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"cr
       panelClassName="lens-create-project-modal"
       title="Create project"
       titleId="create-project-title"
-      titlebarClassName="lens-create-project-titlebar"
-      titleClassName="lens-create-project-title"
-      bodyClassName="lens-create-project-body"
-      footerClassName="lens-create-project-footer u-row u-gap-3"
       footer={footer}
       onClose={close}
       closeDisabled={submitting}
-      closeButtonClassName="lens-create-project-close"
-      closeIconClassName="lens-create-project-icon"
       formProps={{
         onSubmit: async (event) => {
           event.preventDefault();
@@ -144,7 +134,6 @@ export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"cr
               >
                 <Input
                   autoFocus
-                  className="lens-create-project-input"
                   disabled={submitting || !!createdId}
                   value={name}
                   onChange={(event) => setName(event.target.value)}
@@ -152,7 +141,7 @@ export function CreateProjectModal({ close, overlayRef }: OverlayRenderProps<"cr
                 />
               </FormField>
               <FormField label="Purpose" labelClassName="lens-create-project-label" className="lens-create-project-field">
-                <Input className="lens-create-project-input" aria-label="Purpose" disabled={submitting || !!createdId} value={purpose}
+                <Input aria-label="Purpose" disabled={submitting || !!createdId} value={purpose}
                   placeholder="What is this project for? Optional" onChange={event => setPurpose(event.target.value)} />
               </FormField>
               <span className="lens-create-project-label">Cover</span>

@@ -1,0 +1,178 @@
+/* Every discussion on a plate of its own, and one box at the foot for what is written next. */
+.lens-comments[data-presentation="cards"] {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  font-size: var(--lens-text-xs);
+}
+
+.lens-comments-plates {
+  flex: 1;
+  min-height: 0;
+  padding: var(--lens-space-1) 0.875rem 1.125rem;
+  overflow: auto;
+}
+
+.lens-comments-plates > ol {
+  display: grid;
+  gap: 0.625rem;
+  margin: 0 0 0.625rem;
+  padding: 0;
+  list-style: none;
+}
+
+.lens-comments-plates > .lens-comments-empty {
+  padding: var(--lens-space-2);
+  color: var(--lens-text-faint);
+  line-height: 1.5;
+}
+
+.lens-comments-plates > .lens-comments-card-earlier {
+  padding-inline: var(--lens-space-2);
+  color: var(--lens-text-faint);
+}
+
+.lens-comments-plate {
+  padding: 0.8rem 0.875rem 0.55rem;
+  border-radius: var(--lens-radius-tile);
+  background: var(--lens-plate-top-light), var(--lens-surface-raised);
+  box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-default));
+}
+
+/* A lighter plate, not a ring: this is where the box writes to. */
+.lens-comments-plate[data-chosen] {
+  background: var(--lens-plate-top-light), color-mix(in srgb, var(--lens-text-primary) 7%, var(--lens-surface-raised));
+}
+
+.lens-comments-plate .lens-comments-card-entries {
+  gap: 0.8rem;
+  padding: 0;
+}
+
+.lens-comments-plate .lens-comments-card-entry {
+  gap: 0.7rem;
+}
+
+.lens-comments-plate .lens-comments-card-entry > .lens-comments-avatar {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.lens-comments-plate .lens-comments-card-entry-head {
+  color: var(--lens-text-faint);
+}
+
+.lens-comments-plate .lens-comments-author {
+  color: var(--lens-text-primary);
+  font-weight: 540;
+}
+
+.lens-comments-plate .lens-comments-card-entry-head > .lens-comments-time {
+  order: 2;
+  margin-inline-start: auto;
+  color: var(--lens-text-faint);
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* That it was sent is said quietly; that it was not is not. */
+.lens-comments-plate .lens-comments-delivery-sent {
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-note);
+}
+
+.lens-comments-plate-foot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0.4rem 0 0 1.25rem;
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-note);
+}
+
+.lens-comments-plate-foot > :is(button, span:not(.lens-comments-sr-only)) {
+  padding: var(--lens-space-1) 0.55rem;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+.lens-comments-plate-foot > button {
+  cursor: pointer;
+}
+
+.lens-comments-plate-foot > button:is(:hover, :focus-visible, [aria-pressed="true"], [data-state="open"]) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
+.lens-comments-plate-foot > .lens-comments-plate-more {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.lens-comments-foot {
+  flex: none;
+  padding: 0 0.875rem 0.875rem;
+}
+
+.lens-comments-foot .lens-comments-reply-row {
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 0.6rem 0.6rem 0.5rem;
+  border-radius: var(--lens-radius-card);
+  background: var(--lens-surface-inset);
+  box-shadow: var(--lens-rail-dock-depth);
+}
+
+.lens-comments-foot .lens-comments-reply-row > .lens-comments-field > .lens-comments-mention-field {
+  flex: 1 1 100%;
+}
+
+.lens-comments-foot .lens-comments-reply-row .lens-comments-reply-input {
+  min-height: 1.75rem;
+  max-height: 10rem;
+  padding: 0.2rem 0.3rem;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  outline: 0;
+  font-size: var(--lens-text-xs);
+}
+
+.lens-comments-foot .lens-comments-reply-row > .lens-comments-send {
+  height: 1.875rem;
+  margin-inline-start: 0;
+  padding-inline: 0.95rem;
+  border: 0;
+  border-radius: var(--lens-radius-card);
+  background: var(--lens-key-light, linear-gradient(var(--lens-text-primary), color-mix(in srgb, var(--lens-text-primary) 86%, var(--lens-bg-primary))));
+  color: var(--lens-bg-primary);
+  font-size: var(--lens-text-xs);
+  font-weight: 540;
+}
+
+.lens-comments-foot .lens-comments-reply-row > .lens-comments-send:disabled {
+  opacity: 0.38;
+}
+
+/* What goes with the choice stands at the start, the controls at the end. */
+.lens-comments-lead {
+  flex: 1;
+}
+
+.lens-comments-plate .lens-comments-card-text > div > :last-child {
+  margin-bottom: 0;
+}
+
+/* A new one comes into view above the box, not under it. */
+.lens-comments-plates [data-thread-id] {
+  scroll-margin-block: 1rem 8rem;
+}

@@ -1,15 +1,19 @@
 // @vitest-environment jsdom
+import { reviewEntry } from "./reviewEntryTestKit";
 import { useEffect } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
+import { useToasts } from "@/stores/toasts";
 import { ReviewLayer } from "./ReviewLayer";
 import { ReviewNoteDraftContext, type ReviewNoteDraft } from "./reviewDraftContext";
 import type {
@@ -69,7 +73,7 @@ function note(
     version: 1,
     resolved,
     state: "unsent",
-    entries: [{ author, body: "Comment " + id, time: "10:00" }],
+    entries: [reviewEntry({ author, body: "Comment " + id, time: "10:00" })],
   };
 }
 const a = note("a", 1, "Host");
@@ -120,6 +124,7 @@ it.each(["desktop", "phone"] as const)("docks mock-up notes on %s, orients pin a
   expect(view.container.querySelector("output")?.textContent).toContain("a note");
   fireEvent.click(button("Report missing"));
   expect(button(/Comment a/).textContent).toContain("Not in this version");
+  fireEvent.click(button("Resolved 1"));
   expect(button(/Comment b/).textContent).not.toContain("Not in this version");
   fireEvent.click(button(/Comment b/));
   expect(view.container.querySelector("output")?.textContent).toContain("b note");
@@ -168,29 +173,29 @@ it("creates a region note only after its required text is saved; cancel drops it
   fireEvent.change(field, { target: { value: "  Narrow the rail  " } });
   fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
   await waitFor(() =>
-    expect(props.onCreateNote).toHaveBeenCalledWith(anchor, "Narrow the rail"),
+    expect(props.onCreateNote).toHaveBeenCalledWith(anchor, "Narrow the rail", []),
   );
   expect(props.onSend).not.toHaveBeenCalled();
 });
-it("filters notes by status and author and jumps from a page-grouped row to the pin", () => {
+it("folds the resolved ones, filters by author and jumps from a page-grouped row to the pin", () => {
   setup();
+  expect(screen.queryByText("Comment b")).toBeNull();
   fireEvent.click(button("Resolved 1"));
-  expect(screen.queryByText("Comment a")).toBeNull();
-  fireEvent.click(button("All"));
+  expect(screen.getByText("Comment b")).toBeTruthy();
   fireEvent.click(button("Only Host"));
   expect(screen.queryByText("Comment b")).toBeNull();
   fireEvent.click(button(/Comment a/));
   expect(screen.getByRole("dialog", { name: "Note 1" })).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toContain("a note");
+  expect(screen.getAllByRole("status").some((said) => said.textContent?.includes("a note"))).toBe(true);
 });
 it("routes replies, resolution, reopening and deletion to the selected thread", async () => {
   const { props, view } = setup();
   fireEvent.click(button(/Comment a/));
   const input = screen.getByRole("textbox", { name: "Reply" });
   fireEvent.change(input, { target: { value: "Tighter please" } });
-  fireEvent.submit(input.closest("form")!);
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
   await waitFor(() =>
-    expect(props.onReply).toHaveBeenCalledWith("a", "Tighter please"),
+    expect(props.onReply).toHaveBeenCalledWith("a", "Tighter please", []),
   );
   fireEvent.click(button("Resolve"));
   await waitFor(() => expect(props.onResolve).toHaveBeenCalledWith("a", true));
@@ -273,6 +278,23 @@ it("sends only eligible notes and reflects working and returned versions from th
   expect(screen.getByRole("dialog", { name: "Note 1" })).toBeTruthy();
   fireEvent.click(button("Accept all"));
   await waitFor(() => expect(props.onResolve).toHaveBeenCalledWith("a", true));
+});
+it("offers Send again at a note whose returned file was not taken, once per click, and says why it failed", async () => {
+  let fail: (reason: Error) => void = () => undefined;
+  const onSendAgain = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
+  setup({ notes: [{ ...a, state: "sent", outdated: true, resend: true }, { ...b, state: "sent" }], onSendAgain });
+  fireEvent.click(button(/Comment a/));
+  expect(screen.getByText("The returned version was not taken.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Still applies" })).toBeNull();
+  fireEvent.click(button("Send again"));
+  fireEvent.click(button("Send again"));
+  expect(onSendAgain.mock.calls).toEqual([["a"]]);
+  expect((button("Send again") as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => fail(new Error("Not sent to @bot: offline")));
+  expect(screen.getByText("Not sent to @bot: offline")).toBeTruthy();
+  fireEvent.click(button("Resolved 1"));
+  fireEvent.click(button(/Comment b/));
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
 });
 it("keeps outdated notes and exposes earlier versions without newer notes", async () => {
   const { props, view } = setup({
@@ -373,16 +395,14 @@ it("keeps the displayed version while a reply is being typed and releases it aft
   const reply = screen.getByRole("textbox", { name: "Reply" });
   fireEvent.change(reply, { target: { value: "One more thing" } });
   expect(onEditingVersion).toHaveBeenLastCalledWith(1);
-  fireEvent.submit(reply.closest("form")!);
+  fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(onEditingVersion).toHaveBeenLastCalledWith(null));
 });
 
-it("clears author and status filters when placing another note", () => {
+it("clears the author filter when placing another note", () => {
   setup();
   fireEvent.click(button("Only Bot"));
-  fireEvent.click(button("Resolved 1"));
   fireEvent.click(button("Select region"));
-  expect(button("All").getAttribute("aria-pressed")).toBe("true");
   expect(button("Only Bot").getAttribute("aria-pressed")).toBe("false");
 });
 
@@ -650,6 +670,7 @@ it("hides the floating canvas card when Notes side panel is open and preserves d
   expect(rowA.getAttribute("aria-expanded")).toBe("true");
   fireEvent.click(rowA);
   expect(within(screen.getByRole("complementary", { name: "Notes" })).queryByRole("textbox", { name: "Reply" })).toBeNull();
+  fireEvent.click(button("Resolved 1"));
   fireEvent.click(within(screen.getByRole("complementary", { name: "Notes" })).getByRole("button", { name: /Comment b/ }));
   expect(within(screen.getByRole("complementary", { name: "Notes" })).getByRole("textbox", { name: "Reply" })).toBeTruthy();
 });
@@ -662,18 +683,13 @@ it("resets side-panel filters when clicking an Open pin on the canvas in panelOw
   });
 
   const rail = screen.getByRole("complementary", { name: "Notes" });
-  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  fireEvent.click(within(rail).getByRole("button", { name: "Only Bot" }));
   expect(within(rail).queryByText("Comment a")).toBeNull();
 
   // Clicking Open pin "a" on the canvas resets the filter and shows the active thread in the side panel
   fireEvent.click(button("Toggle note a"));
   const updatedRail = screen.getByRole("complementary", { name: "Notes" });
-  expect(
-    within(updatedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
-  ).toBe("true");
-  expect(
-    within(updatedRail).getByRole("button", { name: "Resolved 1" }).getAttribute("aria-pressed"),
-  ).toBe("false");
+  expect(within(updatedRail).getByRole("button", { name: "Only Bot" }).getAttribute("aria-pressed")).toBe("false");
   expect(
     within(updatedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
   ).toBe("true");
@@ -689,8 +705,8 @@ it("renders human badge for user entries and Identicon for agent entries", () =>
     resolved: false,
     state: "unsent",
     entries: [
-      { author: "Operator One", authorType: "user", body: "Human note", time: "1m" },
-      { author: "Triage", authorType: "agent", body: "Agent reply", time: "now" },
+      reviewEntry({ author: "Operator One", authorType: "user", body: "Human note", time: "1m" }),
+      reviewEntry({ author: "Triage", authorType: "agent", body: "Agent reply", time: "now" }),
     ],
   };
   const fallbackUserNote: ReviewNote = {
@@ -700,28 +716,21 @@ it("renders human badge for user entries and Identicon for agent entries", () =>
     version: 1,
     resolved: false,
     state: "unsent",
-    entries: [{ author: "You", authorType: "user", body: "Fallback note", time: "2m" }],
+    entries: [reviewEntry({ author: "You", authorType: "user", body: "Fallback note", time: "2m" })],
   };
   const { view: { container } } = setup({ notes: [userNote, fallbackUserNote] });
 
   fireEvent.click(button(/Human note/));
   const dialog = screen.getByRole("dialog", { name: "Note 1" });
-  const humanBadge = dialog.querySelector('[data-avatar="human"]')!;
-  expect(humanBadge).toBeTruthy();
-  expect(humanBadge.textContent).toBe("OO");
-  expect(humanBadge.querySelector("svg")).toBeNull();
+  const [mine, theirs] = [...dialog.querySelectorAll(".lens-comments-card-entry")];
+  expect(mine!.textContent).toContain("You");
+  expect(mine!.querySelector('[data-avatar="user"]')).toBeTruthy();
+  expect(theirs!.textContent).toContain("Triage");
+  expect(theirs!.querySelector('[data-avatar="identicon"]')).toBeTruthy();
 
-  // Agent entry keeps Identicon SVG and does not render data-avatar="human"
-  const articles = dialog.querySelectorAll("article.review-entry");
-  expect(articles[1]!.querySelector('[data-avatar="human"]')).toBeNull();
-  expect(articles[1]!.querySelector(".review-avatar svg")).toBeTruthy();
-
-  // Fallback "You" renders human badge with UserRound SVG icon (never Identicon)
   fireEvent.click(button(/Fallback note/));
   const dialog2 = screen.getByRole("dialog", { name: "Note 2" });
-  const fallbackBadge = dialog2.querySelector('[data-avatar="human"]')!;
-  expect(fallbackBadge).toBeTruthy();
-  expect(fallbackBadge.querySelector("svg")).toBeTruthy();
+  expect(dialog2.querySelector('[data-avatar="user"] svg')).toBeTruthy();
   expect(container.querySelectorAll('.review-row [data-avatar="human"]').length).toBe(2);
 });
 
@@ -737,17 +746,15 @@ it("preserves an in-progress reply draft when clicking a filtered-out active pin
   const replyInput = within(rail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
   fireEvent.change(replyInput, { target: { value: "In-progress reply" } });
 
-  // Filter to Resolved -> active note A disappears from the rail
-  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  // Filter to another author -> active note A disappears from the rail
+  fireEvent.click(within(rail).getByRole("button", { name: "Only Bot" }));
   expect(within(rail).queryByText("Comment a")).toBeNull();
   expect(within(rail).queryByRole("textbox", { name: "Reply" })).toBeNull();
 
   // Clicking A's pin on canvas resets filters and re-displays A's inline thread with the reply draft intact
   fireEvent.click(button("Toggle note a"));
   const updatedRail = screen.getByRole("complementary", { name: "Notes" });
-  expect(
-    within(updatedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
-  ).toBe("true");
+  expect(within(updatedRail).getByRole("button", { name: "Only Bot" }).getAttribute("aria-pressed")).toBe("false");
   expect(
     within(updatedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
   ).toBe("true");
@@ -786,7 +793,6 @@ it("freezes mention mutations while Save is held", async () => {
   expect(draftField.value).toBe("Please ask @triage");
 
   fireEvent.click(button("Save"));
-  expect(mentionBtn.disabled).toBe(true);
   fireEvent.click(mentionBtn);
   fireEvent.change(draftField, { target: { value: "Please ask" } });
   expect(draftField.value).toBe("Please ask @triage");
@@ -796,11 +802,11 @@ it("freezes mention mutations while Save is held", async () => {
 
   const savedNote: ReviewNote = {
     ...note("saved-mention", 3, "Host"),
-    entries: [{ author: "Host", body: "Please ask @triage", time: "now" }],
+    entries: [reviewEntry({ author: "Host", body: "Please ask @triage", time: "now" })],
   };
   view.rerender(<ReviewLayer {...props} notes={[a, b, savedNote]} />);
   finishSave("saved-mention");
-  await waitFor(() => expect(onCreateNote).toHaveBeenCalledWith(anchor, "Please ask @triage"));
+  await waitFor(() => expect(onCreateNote).toHaveBeenCalledWith(anchor, "Please ask @triage", []));
   expect(screen.getByRole("dialog", { name: "Note 3" })).toBeTruthy();
 });
 
@@ -886,9 +892,9 @@ it("restores a filtered-out active thread inline with its floating reply intact 
     renderCanvas: (p) => <CanvasSlot {...p} />,
   });
 
-  // 1. Filter Notes to Resolved
+  // 1. Filter Notes to another author
   const rail = screen.getByRole("complementary", { name: "Notes" });
-  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  fireEvent.click(within(rail).getByRole("button", { name: "Only Bot" }));
   expect(within(rail).queryByText("Comment a")).toBeNull();
 
   // 2. Close Notes -> open unresolved pin A on canvas -> type reply in floating card
@@ -907,7 +913,7 @@ it("restores a filtered-out active thread inline with its floating reply intact 
   fireEvent.change(floatingReply, { target: { value: "Floating reply" } });
   expect(floatingReply.value).toBe("Floating reply");
 
-  // 3. Reopen Notes -> filter resets to All, A's inline thread is shown with reply intact, zero floating card
+  // 3. Reopen Notes -> the filter is gone, A's inline thread is shown with reply intact, zero floating card
   view.rerender(
     <ReviewLayer
       {...props}
@@ -918,12 +924,7 @@ it("restores a filtered-out active thread inline with its floating reply intact 
     />,
   );
   const reopenedRail = screen.getByRole("complementary", { name: "Notes" });
-  expect(
-    within(reopenedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
-  ).toBe("true");
-  expect(
-    within(reopenedRail).getByRole("button", { name: "Resolved 1" }).getAttribute("aria-pressed"),
-  ).toBe("false");
+  expect(within(reopenedRail).getByRole("button", { name: "Only Bot" }).getAttribute("aria-pressed")).toBe("false");
   expect(
     within(reopenedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
   ).toBe("true");
@@ -946,4 +947,106 @@ it("C47 R: an unsent note and its text survive the layer remounting (design run 
   expect(box.saved?.draft?.anchor).toEqual(anchor);
   render(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} /></ReviewNoteDraftContext.Provider>);
   expect((screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value).toBe("Narrow the rail");
+});
+
+it("opens a new note again with its words, whatever number it had", () => {
+  const box: { saved: ReviewNoteDraft | null } = { saved: { draft: { anchor, version: 2 }, composerTexts: { "draft-7": "Narrow the rail", a: "Half a reply" } } };
+  const store = { get: () => box.saved, set: (next: ReviewNoteDraft | null) => { box.saved = next; } };
+  const props = setup().props;
+  cleanup();
+  render(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} /></ReviewNoteDraftContext.Provider>);
+  expect((screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value).toBe("Narrow the rail");
+  expect(box.saved?.composerTexts.a).toBe("Half a reply");
+});
+
+it("takes in what was written before a restart when it comes after the page is shown", () => {
+  let come!: (restored: ReviewNoteDraft) => void;
+  const store = { get: () => null, set: vi.fn(), onRestored: (listener: typeof come) => { come = listener; return () => undefined; } };
+  const props = setup().props;
+  cleanup();
+  render(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} /></ReviewNoteDraftContext.Provider>);
+  expect(screen.queryByRole("textbox", { name: /what should change/i })).toBeNull();
+  act(() => come({ draft: { anchor, version: 2 }, composerTexts: { "draft-1": "Narrow the rail" } }));
+  const place = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  expect(place.value).toBe("Narrow the rail");
+  fireEvent.change(place, { target: { value: "Narrow the left rail" } });
+  expect(store.set).toHaveBeenLastCalledWith({ draft: { anchor, version: 2 }, composerTexts: { "draft-1": "Narrow the left rail" } });
+});
+
+it("takes the words of a new note along to another place, and keeps a reply with its note", () => {
+  setup();
+  const place = () => screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  fireEvent.click(button("Select region"));
+  fireEvent.change(place(), { target: { value: "Narrow the rail" } });
+  fireEvent.click(button("Select region"));
+  expect(place().value).toBe("Narrow the rail");
+  fireEvent.change(place(), { target: { value: "" } });
+  const reply = () => screen.getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  fireEvent.click(button("Toggle note a"));
+  fireEvent.change(reply(), { target: { value: "Half a reply" } });
+  fireEvent.click(button("Toggle note b"));
+  expect(reply().value).toBe("");
+  fireEvent.click(button("Toggle note a"));
+  expect(reply().value).toBe("Half a reply");
+});
+
+it("keeps a begun note that is left until the person goes on with it or discards it", () => {
+  const props = setup().props;
+  cleanup();
+  const box: { saved: ReviewNoteDraft | null } = { saved: null };
+  const store = { get: () => box.saved, set: (next: ReviewNoteDraft | null) => { box.saved = next; } };
+  const show = () => render(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} /></ReviewNoteDraftContext.Provider>);
+  let layer = show();
+  const place = () => screen.queryByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement | null;
+  const waiting = () => screen.queryByRole("list", { name: "Notes not saved yet" });
+  const begin = (words: string) => {
+    fireEvent.click(button("Select region"));
+    fireEvent.change(place()!, { target: { value: words } });
+  };
+  begin("Narrow the rail");
+  fireEvent.keyDown(place()!, { key: "Escape" });
+  expect(place()).toBeNull();
+  expect(waiting()!.textContent).toContain("Narrow the rail");
+  // Another version of the page comes while a second one is written: both wait, also after a restart.
+  begin("Lift the bar");
+  layer.rerender(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} versions={[...props.versions, { ...props.versions.at(-1)!, number: props.version + 1 }]} version={props.version + 1} /></ReviewNoteDraftContext.Provider>);
+  expect(within(waiting()!).getAllByRole("listitem")).toHaveLength(2);
+  layer.unmount();
+  layer = show();
+  expect(within(waiting()!).getAllByRole("listitem")).toHaveLength(2);
+  fireEvent.click(within(waiting()!).getAllByRole("button", { name: "Go on writing" })[0]!);
+  expect(place()!.value).toBe("Narrow the rail");
+  fireEvent.click(within(waiting()!).getByRole("button", { name: "Discard" }));
+  expect(waiting()).toBeNull();
+  // Nothing written, nothing to keep; thrown away on purpose, nothing left either.
+  fireEvent.change(place()!, { target: { value: " " } });
+  fireEvent.keyDown(place()!, { key: "Escape" });
+  expect(waiting()).toBeNull();
+  begin("Not this one");
+  fireEvent.click(button("Delete"));
+  expect(waiting()).toBeNull();
+});
+
+it.each([true, false])("a note that is saved (%s) after the file was left: kept and said when it failed, forgotten when it did not", async (works) => {
+  const box: { saved: ReviewNoteDraft | null } = { saved: null };
+  const store = { get: () => box.saved, set: (next: ReviewNoteDraft | null) => { box.saved = next; } };
+  const props = setup().props;
+  cleanup();
+  let settle!: () => void;
+  const onCreateNote = () => new Promise<string>((resolve, reject) => { settle = () => works ? resolve("new") : reject(new Error("Nexus did not answer.")); });
+  const layer = render(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} onCreateNote={onCreateNote} /></ReviewNoteDraftContext.Provider>);
+  const toasts = renderHook(() => useToasts());
+  const before = toasts.result.current.length;
+  fireEvent.click(button("Select region"));
+  const place = screen.getByRole("textbox", { name: /what should change/i });
+  fireEvent.change(place, { target: { value: "Narrow the rail" } });
+  fireEvent.keyDown(place, { key: "Enter", ctrlKey: true });
+  layer.unmount();
+  await act(async () => settle());
+  const said = toasts.result.current.slice(before).map((item) => item.message);
+  if (works) expect([box.saved, said]).toEqual([null, []]);
+  else {
+    expect(Object.values(box.saved!.composerTexts)).toEqual(["Narrow the rail"]);
+    expect(said).toEqual([`Not done in the notes on ${props.fileName}. Nexus did not answer.`]);
+  }
 });

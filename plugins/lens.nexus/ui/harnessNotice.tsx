@@ -6,7 +6,7 @@
 // chip, no lane link, no side chat). The complete original row is kept
 // once, verbatim, in a `source` row.
 import { Fragment, useState } from "react";
-import { StatusBadge, type StatusBadgeTone } from "@/ui/design/patterns";
+import { StatusBadge, type StatusBadgeTone } from "@lens/plugin";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
@@ -15,6 +15,7 @@ import {
   type HarnessTask,
   type NoticeChild,
 } from "./harnessNoticeParser";
+import { SETUP_STEP } from "./firstMessage";
 import { parseInjectedSystemNotice } from "./injectedSystemNotice";
 import { summarizeStructuredNotice } from "./jobNotice";
 import { SignalTileShell } from "./signalTileShell";
@@ -248,6 +249,7 @@ export function SystemNoticeTurn({
   layoutWidth,
   timestamp,
 }: SpecialChatRowRendererProps) {
+  if (content === SETUP_STEP) return <p className="nx-setup-step">{content}</p>;
   const notice = parseInjectedSystemNotice(content);
   if (!notice) {
     return (

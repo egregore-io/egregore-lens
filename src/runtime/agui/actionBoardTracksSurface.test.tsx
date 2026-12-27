@@ -146,9 +146,9 @@ describe("Action Board track tabs", () => {
   it("shows the selected project's tracks as tabs in order, All tasks by default", async () => {
     renderBoard();
     await waitFor(() =>
-      expect(tabNames()).toEqual(["Overview", "Design", "Build", "No track", "All tasks"]),
+      expect(tabNames()).toEqual(["Overview", "Design", "Build", "No track", "All tickets"]),
     );
-    expect(selectedTab()).toBe("All tasks");
+    expect(selectedTab()).toBe("All tickets");
     await waitFor(() =>
       expect(rowTitles().sort()).toEqual(["Loose in project", "Review sketch", "Sketch", "Wire it"]),
     );
@@ -197,11 +197,11 @@ describe("Action Board track tabs", () => {
     const designRow = within(overview).getByRole("listitem", { name: "Track Design" });
     expect(within(designRow).getByText("1 / 2 done")).toBeTruthy();
     expect(within(within(overview).getByRole("listitem", { name: "Track Build" })).getByText("0 / 1 done")).toBeTruthy();
-    expect(within(overview).getByText("No track: 1 task")).toBeTruthy();
+    expect(within(overview).getByText("No track: 1 ticket")).toBeTruthy();
 
     fireEvent.click(within(overview).getByRole("button", { name: "Move Build up" }));
     await waitFor(() =>
-      expect(tabNames()).toEqual(["Overview", "Build", "Design", "No track", "All tasks"]),
+      expect(tabNames()).toEqual(["Overview", "Build", "Design", "No track", "All tickets"]),
     );
     const reorder = backend.state.calls.find((call) => call.command === "projects.action_tracks_reorder");
     expect(reorder?.args.project_id).toBe("p1");
@@ -209,12 +209,12 @@ describe("Action Board track tabs", () => {
     expect(reorder?.args.track_ids).toHaveLength(3);
 
     fireEvent.click(within(overview).getByRole("button", { name: "Archive Design" }));
-    await waitFor(() => expect(tabNames()).toEqual(["Overview", "Build", "No track", "All tasks"]));
+    await waitFor(() => expect(tabNames()).toEqual(["Overview", "Build", "No track", "All tickets"]));
     const archived = within(screen.getByRole("region", { name: "Tracks overview" })).getByText("Archived tracks");
     expect(archived).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Restore Design" }));
     await waitFor(() =>
-      expect(tabNames()).toEqual(["Overview", "Build", "Design", "No track", "All tasks"]),
+      expect(tabNames()).toEqual(["Overview", "Build", "Design", "No track", "All tickets"]),
     );
   });
 
@@ -224,7 +224,7 @@ describe("Action Board track tabs", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "New track name" }), { target: { value: "QA" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(selectedTab()).toBe("QA"));
-    expect(tabNames()).toEqual(["Overview", "Design", "Build", "QA", "No track", "All tasks"]);
+    expect(tabNames()).toEqual(["Overview", "Design", "Build", "QA", "No track", "All tickets"]);
     expect(
       backend.state.calls.find((call) => call.command === "projects.action_track_create")?.args,
     ).toEqual({ project_id: "p1", name: "QA" });
@@ -247,16 +247,16 @@ describe("Action Board track tabs", () => {
     const header = await screen.findByRole("region", { name: "Track Design" });
     fireEvent.click(within(header).getByRole("button", { name: "Delete track" }));
     const dialog = screen.getByRole("dialog", { name: "Delete track Design?" });
-    expect(dialog.textContent).toContain("Its 2 tasks stay in Project One without a track.");
+    expect(dialog.textContent).toContain("Its 2 tickets stay in Project One without a track.");
     expect(backend.tracks.has(design.id)).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete track" }));
 
     await waitFor(() =>
       expect(screen.getByRole("status", { name: "Track notice" }).textContent).toBe(
-        "Track Design deleted. 2 tasks no longer have a track.",
+        "Track Design deleted. 2 tickets no longer have a track.",
       ),
     );
-    expect(tabNames()).toEqual(["Overview", "Build", "No track", "All tasks"]);
+    expect(tabNames()).toEqual(["Overview", "Build", "No track", "All tickets"]);
     expect(selectedTab()).toBe("Overview");
     fireEvent.click(screen.getByRole("tab", { name: "No track" }));
     await waitFor(() =>
@@ -290,7 +290,7 @@ describe("Action Board track writes answered after a project switch", () => {
     await flush();
 
     act(() => setBoardParams({ projectId: "p2", project: "Project Two", track: "all" }));
-    await waitFor(() => expect(tabNames()).toEqual(["Overview", "Elsewhere", "No track", "All tasks"]));
+    await waitFor(() => expect(tabNames()).toEqual(["Overview", "Elsewhere", "No track", "All tickets"]));
     await act(async () => {
       release();
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -298,8 +298,8 @@ describe("Action Board track writes answered after a project switch", () => {
     await flush();
 
     expect([...backend.tracks.values()].find((track) => track.name === "Late")?.project_id).toBe("p1");
-    expect(tabNames()).toEqual(["Overview", "Elsewhere", "No track", "All tasks"]);
-    expect(selectedTab()).toBe("All tasks");
+    expect(tabNames()).toEqual(["Overview", "Elsewhere", "No track", "All tickets"]);
+    expect(selectedTab()).toBe("All tickets");
     // The late answer must not move the route, not even to a hidden track id.
     expect(boardParams).toMatchObject({ projectId: "p2", track: "all" });
     expect(screen.queryByRole("alert")).toBeNull();

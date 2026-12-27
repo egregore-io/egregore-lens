@@ -13,6 +13,7 @@
 //     listProjectPageTemplates, createProjectPage, listProjectPageReads })
 import { createContext, createElement, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import {
   addProjectSection,
   createProjectPage,
@@ -402,7 +403,7 @@ export function useNerveCatalogue(projectId: string | null, revision: number = 0
       const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
       const id = detail.id ?? detail.project_id;
       if (typeof id === "string" && id && id !== projectId) return;
-      if (detail.sections || detail.template_review || detail.doc_kind === "templates" || detail.resync) {
+      if (detail.sections || detail.template_review || detail.doc_kind === "templates" || missedEvents(detail)) {
         setLiveRevision((value) => value + 1);
       }
     };
@@ -486,7 +487,7 @@ export function useNerveReadReceipts(
       const detail = ((event as CustomEvent).detail ?? {}) as Record<string, unknown>;
       const id = detail.id ?? detail.project_id;
       if (typeof id === "string" && id && id !== projectId) return;
-      if (detail.doc_kind || detail.source_kind || detail.page_read || detail.page_saved || detail.resync) {
+      if (detail.doc_kind || detail.source_kind || detail.page_read || detail.page_saved || missedEvents(detail)) {
         setLiveEpoch((value) => value + 1);
       }
     };

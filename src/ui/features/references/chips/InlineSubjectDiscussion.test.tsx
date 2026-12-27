@@ -6,7 +6,7 @@ import { InlineSubjectDiscussion } from "./PeekDiscussion";
 import { PeekReplyProvider } from "./peekReplyDraft";
 const ports = vi.hoisted(() => ({ current: null as CommentsPort | null }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => ports.current }));
-const api = { subjectKey: (s: CommentSubjectInput) => s.kind === "task" ? s.taskId : s.kind === "decision" ? s.decisionId : s.path,
+const api = { subjectKey: (s: CommentSubjectInput) => s.kind === "task" ? s.taskId : s.kind === "decision" ? s.decisionId : s.kind === "element" ? s.elementId : s.path,
   listTaskSummaries: vi.fn(), listDecisionSummaries: vi.fn(), listThreads: vi.fn(), openThread: vi.fn(), appendComment: vi.fn(),
   listRecipients: vi.fn(), subscribe: () => () => {} };
 const task = { kind: "task", taskId: "ticket", alias: "T-1" } as const;

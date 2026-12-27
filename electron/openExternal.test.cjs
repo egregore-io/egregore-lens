@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { openExternalWebUrl, openExternalPath } = require("./openExternal.cjs");
+const { browserOpener, openExternalWebUrl, openExternalPath } = require("./openExternal.cjs");
 
 test("openExternalWebUrl routes http(s) URLs to shell.openExternal across Linux, macOS, and Windows and logs outcomes", async () => {
   for (const platform of ["linux", "darwin", "win32"]) {
@@ -21,7 +21,8 @@ test("openExternalWebUrl routes http(s) URLs to shell.openExternal across Linux,
     ]);
     assert.equal(logs.length, 2);
     assert.equal(logs[0].isError, false);
-    assert.match(logs[0].line, new RegExp(`\\[lens:open-external\\] opened \\(${platform}\\) https://example\\.com/search`));
+    // Only the site: an address can carry the state of a sign-in.
+    assert.equal(logs[0].line, `[lens:open-external] opened (${platform}) https://example.com`);
   }
 });
 
@@ -53,7 +54,60 @@ test("openExternalWebUrl logs and rethrows real shell.openExternal errors", asyn
   );
   assert.equal(logs.length, 1);
   assert.equal(logs[0].isError, true);
-  assert.match(logs[0].line, /\[lens:open-external\] failed \(linux\) https:\/\/example\.com\/: no default browser registered/);
+  assert.match(logs[0].line, /\[lens:open-external\] failed \(linux\) https:\/\/example\.com: no default browser registered/);
+});
+
+test("the page of every sign-in reaches the person's browser whole, and the log only as its site", async () => {
+  for (const url of ["https://claude.ai/oauth/authorize?state=private", "https://accounts.google.com/o/oauth2/v2/auth?state=private",
+    "https://opencode.ai/auth#private", "http://127.0.0.1:1455/private"]) {
+    for (const refusal of [null, `cannot open ${url}`]) {
+      const opened = [], logs = [];
+      const shell = { openExternal: async (address) => { opened.push(address); if (refusal) throw new Error(refusal); } };
+      const open = openExternalWebUrl(url, shell, { platform: "linux", log: (line) => logs.push(line) });
+      await (refusal ? assert.rejects(open, (error) => !/private/.test(String(error.stack) + error.cause)) : open);
+      assert.deepEqual(opened, [url]);
+      assert.equal(logs.length, 1);
+      assert.doesNotMatch(logs[0], /private/);
+    }
+  }
+  const logs = [];
+  const shell = { openExternal: async () => assert.fail("opened") };
+  for (const url of ["https://name:private@example.com/", "private not an address"])
+    await assert.rejects(openExternalWebUrl(url, shell, { log: (line) => logs.push(line) }), (error) => !/private/.test(error.message));
+  assert.doesNotMatch(logs.join("\n"), /private/);
+});
+
+test("on Linux a browser that keeps the opener waiting counts as open, and a late refusal is still logged", async () => {
+  let refuse;
+  const logs = [];
+  const shell = { openExternal: () => new Promise((_, reject) => { refuse = reject; }) };
+  await openExternalWebUrl("https://example.com/", shell, { platform: "linux", log: (line, isError) => logs.push([line, isError]), linuxSettleMs: 10 });
+  assert.deepEqual(logs, [["[lens:open-external] opened (linux) https://example.com", false]]);
+  refuse(new Error("gone"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(logs[1], ["[lens:open-external] failed (linux) https://example.com: gone", true]);
+});
+
+test("on Linux Lens hears whether a browser came, with a stand-in for the system's opener", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-opener-"));
+  const before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; fs.rmSync(dir, { recursive: true, force: true }); });
+  // Nothing but the stand-in can be found, so no real browser is ever opened.
+  process.env.PATH = dir;
+  const opener = browserOpener({ openExternal: () => assert.fail("asked Electron") }, "linux");
+  const open = () => openExternalWebUrl("https://example.com/?state=private", opener, { platform: "linux", log: () => {} });
+  const standIn = (script) => fs.writeFileSync(path.join(dir, "xdg-open"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  await assert.rejects(open(), /xdg-open: ENOENT/);
+  standIn("exit 3");
+  await assert.rejects(open(), /xdg-open ended with 3/);
+  standIn("kill -TERM $$");
+  await assert.rejects(open(), /xdg-open ended with SIGTERM/);
+  standIn(`echo "$1" > ${dir}/got`);
+  await open();
+  assert.equal(fs.readFileSync(path.join(dir, "got"), "utf8").trim(), "https://example.com/?state=private");
+  const shell = {};
+  assert.equal(browserOpener(shell, "win32"), shell);
+  assert.equal(browserOpener(shell, "darwin"), shell);
 });
 
 test("openExternalPath opens local files via shell.openPath across Linux, macOS, and Windows and logs success", async () => {
@@ -243,7 +297,7 @@ test("openExternalPath expands ~/ paths and file:// URLs, refuses web schemes, a
 
   await openExternalPath("~/notes/readme.md", shell, {
     platform: "linux",
-    homedir: () => "/home/operator",
+    homedir: () => "/home/user",
     realpathSync: (p) => p,
     log,
   });
@@ -253,7 +307,7 @@ test("openExternalPath expands ~/ paths and file:// URLs, refuses web schemes, a
     log,
   });
   assert.deepEqual(opened, [
-    "/home/operator/notes/readme.md",
+    "/home/user/notes/readme.md",
     "/tmp/from-url.md",
   ]);
 

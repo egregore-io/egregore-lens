@@ -53,7 +53,7 @@ describe("two-section searchable recipient picker", () => {
     const worker = projectTarget("Bot", "offline");
     const reviewer = nexusTarget("scout", { memberKind: "agent" });
     const operator = nexusTarget("Host", { memberKind: "human" });
-    const reporter = nexusTarget("Voice@agent-box", { node: "agent-box", memberKind: "agent" });
+    const reporter = nexusTarget("Voice@other-computer", { node: "other-computer", memberKind: "agent" });
     const onChange = vi.fn();
 
     render(
@@ -83,15 +83,15 @@ describe("two-section searchable recipient picker", () => {
     const nexusNames = within(nexusGroup)
       .getAllByRole("option")
       .map((el) => el.querySelector(".lens-comments-mention-name")?.textContent);
-    expect(nexusNames).toEqual(["@Host", "@scout", "@Voice@agent-box"]);
+    expect(nexusNames).toEqual(["@Host", "@scout", "@Voice@other-computer"]);
     expect(within(nexusGroup).getByText("Human")).toBeTruthy();
 
     // Search finds a human or remote peer in Everyone on Nexus without limiting to the project.
     const search = screen.getByLabelText("Search recipients");
-    fireEvent.change(search, { target: { value: "agent-box" } });
+    fireEvent.change(search, { target: { value: "other-computer" } });
     expect(screen.queryByRole("group", { name: "In this project" })).toBeNull();
     const filtered = within(screen.getByRole("group", { name: "Everyone on Nexus" })).getAllByRole("option");
-    expect(filtered.map((el) => el.querySelector(".lens-comments-mention-name")?.textContent)).toEqual(["@Voice@agent-box"]);
+    expect(filtered.map((el) => el.querySelector(".lens-comments-mention-name")?.textContent)).toEqual(["@Voice@other-computer"]);
 
     fireEvent.change(search, { target: { value: "host" } });
     fireEvent.click(within(screen.getByRole("group", { name: "Everyone on Nexus" })).getByRole("option"));
@@ -133,7 +133,7 @@ describe("two-section searchable @-mentions", () => {
     const analyst = projectTarget("keeper");
     const coordinator = projectTarget("triage");
     const operator = nexusTarget("Host", { memberKind: "human" });
-    const reporter = nexusTarget("Voice@agent-box", { node: "agent-box", memberKind: "agent" });
+    const reporter = nexusTarget("Voice@other-computer", { node: "other-computer", memberKind: "agent" });
     const delivery: CommentDelivery = {
       targets: [analyst, coordinator],
       rosterTargets: [reporter, operator],
@@ -157,15 +157,15 @@ describe("two-section searchable @-mentions", () => {
     ).toEqual(["triage", "keeper"]);
     expect(
       within(nexusGroup).getAllByRole("option").map((el) => el.querySelector(".lens-comments-mention-name")?.textContent),
-    ).toEqual(["Host", "Voice@agent-box"]);
+    ).toEqual(["Host", "Voice@other-computer"]);
 
     // Substring search finds remote peer in Everyone on Nexus and inserts @mention.
-    fireEvent.change(field, { target: { value: "@agent-box" } });
-    field.setSelectionRange(10, 10);
-    fireEvent.change(field, { target: { value: "@agent-box" } });
+    fireEvent.change(field, { target: { value: "@other-computer" } });
+    field.setSelectionRange(15, 15);
+    fireEvent.change(field, { target: { value: "@other-computer" } });
     const hit = within(screen.getByRole("group", { name: "Everyone on Nexus" })).getByRole("option");
     fireEvent.click(hit);
-    expect(field.value).toBe("@Voice@agent-box ");
+    expect(field.value).toBe("@Voice@other-computer ");
 
     // Empty state never claims only linked agents exist.
     fireEvent.change(field, { target: { value: "@zzzzz" } });

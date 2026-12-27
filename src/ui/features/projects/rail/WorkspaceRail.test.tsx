@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { LayoutPort } from "@/ports";
-import { useWorkspaceSectionCount } from "@/plugin/workspaceSectionDoor";
+import { useWorkspaceSectionCount, useWorkspaceSectionSearch } from "@/plugin/workspaceSectionDoor";
 import {
   CompanionContent,
   MainRailOwner,
   RailCompanions,
 } from "@/ui/workbench/RailCompanion";
 import { WorkspaceRail, type WorkspaceProjects } from "./WorkspaceRail";
+import type { PluginBlockEntry } from "./PluginBlock";
+
+const openSearch = vi.fn();
 
 vi.mock("@/plugin/workspaceTicketsDoor", () => ({
   WorkspaceTicketsSlot: () => null,
@@ -33,6 +36,7 @@ function CompactSection({
 }) {
   const names = section === "agents" ? ["alpha", "beta"] : ["design"];
   useWorkspaceSectionCount(names.length);
+  useWorkspaceSectionSearch(section === "agents" ? "Search agents" : null, openSearch);
   return (
     <>
       {names.map((name) => (
@@ -118,7 +122,7 @@ function Fixture({
     <RailCompanions>
       <WorkspaceRail
         layout={layout}
-        desktopHead={<strong>Lens</strong>}
+        head={drawer ? undefined : { search: () => {}, toggle: () => {} }}
         drawer={drawer}
         plugins={
           new Map([
@@ -229,19 +233,26 @@ it("moves the selected row with the active pane", () => {
   expect(openProject).toHaveBeenCalledWith("p1");
 });
 
-it("pairs Channels with Projects and shows each section's count in its heading", () => {
+it("shows each section's count in its heading, open or closed", () => {
   render(<Fixture current="a" sections projects={projectList()} />);
-  const channels = screen.getByRole("region", { name: "Channels" });
   const projects = screen.getByRole("region", { name: "Projects" });
-  expect(channels.hasAttribute("data-half")).toBe(true);
-  expect(projects.hasAttribute("data-half")).toBe(true);
-  expect(screen.getByRole("region", { name: "Agents" }).hasAttribute("data-half")).toBe(false);
   expect(within(screen.getByRole("region", { name: "Agents" })).getByLabelText("2 Agents").textContent).toBe("2");
   expect(within(projects).getByLabelText("2 Projects")).toBeTruthy();
   // Collapsing keeps the count visible.
   fireEvent.click(within(projects).getByRole("button", { name: "Projects" }));
   expect(within(projects).getByLabelText("2 Projects")).toBeTruthy();
   expect(within(projects).queryByRole("button", { name: "Field notes" })).toBeNull();
+});
+
+it("offers a section's search in its heading, and opens a closed section for it", () => {
+  render(<Fixture current="a" sections projects={projectList()} />);
+  const agents = within(screen.getByRole("region", { name: "Agents" }));
+  fireEvent.click(agents.getByRole("button", { name: "Agents" }));
+  expect(agents.queryByRole("button", { name: "alpha" })).toBeNull();
+  fireEvent.click(agents.getByRole("button", { name: "Search agents" }));
+  expect(openSearch).toHaveBeenCalledTimes(1);
+  expect(agents.getByRole("button", { name: "alpha" })).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Channels" })).queryByRole("button", { name: /Search/ })).toBeNull();
 });
 
 it("puts Edit beside Settings as a named pencil with a tooltip, and Edit save and cancel work", () => {
@@ -252,7 +263,7 @@ it("puts Edit beside Settings as a named pencil with a tooltip, and Edit save an
   expect(edit.getAttribute("title")).toBe("Edit workspace");
   expect(edit.querySelector("svg.lucide-pencil")).toBeTruthy();
   expect(edit.textContent).toBe("");
-  expect(document.querySelector(".lens-ws-title")?.querySelector("button")).toBeNull();
+  expect(document.querySelector(".lens-ws-title [aria-label='Edit workspace']")).toBeNull();
   edit.focus();
   expect(document.activeElement).toBe(edit);
   fireEvent.click(edit);
@@ -330,4 +341,83 @@ it("keeps the phone drawer header and puts Edit there on Workspace", () => {
   click("Close More drawer");
   for (const action of Object.values(drawer))
     expect(action).toHaveBeenCalledOnce();
+});
+
+const offered = (Render: () => ReactNode) =>
+  [{
+    extension: { id: "acme.weather", name: "Weather" },
+    rail: { id: "today", label: "Today", placement: "workspace", surfaceId: "weather", Render },
+  }] as unknown as PluginBlockEntry[];
+const blockRail = (blocks?: PluginBlockEntry[]) => (
+  <WorkspaceRail
+    layout={{ focusSurface, closeSurface, state: { surfaces: {}, regions: { main: { tree: null, activeSurfaceId: null } } } } as unknown as LayoutPort}
+    plugins={new Map()}
+    blocks={blocks}
+    compact={(section) => <div>{section}</div>}
+    manual="workspace"
+    select={() => {}}
+    board={false}
+    finish={() => {}}
+    launcher={null}
+    footer={null}
+    bottomAction={<button>Settings</button>}
+  />
+);
+const addToday = () => {
+  click("Edit workspace");
+  fireEvent.click(within(screen.getByRole("group", { name: "Edit workspace" })).getByRole("button", { name: /Today/ }));
+  click("Done");
+};
+
+it("offers a plugin's block without adding it, and keeps its place while the plugin is away", () => {
+  const view = render(blockRail(offered(() => <p>Sunny</p>)));
+  expect(sectionOrder()).not.toContain("acme.weather/today");
+  addToday();
+  expect(sectionOrder()).toContain("acme.weather/today");
+  expect(screen.getByText("Sunny")).toBeTruthy();
+  view.rerender(blockRail());
+  expect(sectionOrder()).not.toContain("acme.weather/today");
+  view.rerender(blockRail(offered(() => <p>Sunny</p>)));
+  expect(screen.getByText("Sunny")).toBeTruthy();
+});
+
+it("keeps the rail when a plugin's block breaks, and can try it again", () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let broken = true;
+  render(blockRail(offered(() => {
+    if (broken) throw new Error("no weather");
+    return <p>Sunny</p>;
+  })));
+  addToday();
+  expect(screen.getByRole("alert").textContent).toContain("Today stopped.");
+  expect(sectionOrder()).toContain("agents");
+  broken = false;
+  click("Try again");
+  expect(screen.getByText("Sunny")).toBeTruthy();
+});
+
+it("keeps an absent plugin's place when the other sections are moved meanwhile", () => {
+  const sunny = offered(() => <p>Sunny</p>);
+  const view = render(blockRail(sunny));
+  addToday();
+  const editor = () => within(screen.getByRole("group", { name: "Edit workspace" }));
+  click("Edit workspace");
+  fireEvent.click(editor().getByRole("button", { name: "Move Today up" }));
+  click("Done");
+  const place = sectionOrder().indexOf("acme.weather/today");
+  view.rerender(blockRail());
+  const before = sectionOrder();
+  click("Edit workspace");
+  fireEvent.click(editor().getAllByRole("button", { name: /^Move .* down$/ })[0]);
+  click("Done");
+  expect(sectionOrder()).toEqual([before[1], before[0], ...before.slice(2)]);
+  view.rerender(blockRail(sunny));
+  expect(sectionOrder().indexOf("acme.weather/today")).toBe(place);
+});
+
+it("shows the open Projects Center's own list instead of the names", () => {
+  const projects = { items: [{ id: "one", name: "One" }], activeId: null, open: openProject, list: <p>The list of the page</p> };
+  render(<Fixture current="a" sections projects={projects} />);
+  expect(screen.getByText("The list of the page")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "One" })).toBeNull();
 });

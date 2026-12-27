@@ -71,8 +71,7 @@ def test_send_records_recipients_and_returns_exact_envelope(store, monkeypatch):
     monkeypatch.chdir(store["tmp"])
     home = Path("owner's Lens $profile")
     db = use_data_home(home, monkeypatch)
-    script = Path(__file__).resolve().parents[1] / "lens_thread.py"
-    command = ["python3", "-I", str(script), "--home", str(home.resolve())]
+    command = ["lens-cmd", "--home", str(home.resolve()), "thread"]
     reply = shlex.join([*command, "reply", "T-1/TH-1"]) + ' "<your reply>"'
     history = shlex.join([*command, "history", "T-1/TH-1"])
     s = _setup()
@@ -87,6 +86,9 @@ def test_send_records_recipients_and_returns_exact_envelope(store, monkeypatch):
     }}
     assert recipient.message == json.dumps(expected, ensure_ascii=False, separators=(",", ":"))
     payload = json.loads(recipient.message)["payload"]
+    assert payload["reply"] == reply
+    assert "python3" not in payload["reply"] and "lens_thread.py" not in payload["reply"]
+    assert "python3" not in payload["history"] and "lens_thread.py" not in payload["history"]
     assert shlex.split(payload["reply"]) == [*command, "reply", "T-1/TH-1", "<your reply>"]
     assert shlex.split(payload["history"]) == [*command, "history", "T-1/TH-1"]
     assert db_rows(db, "comment_entry_admissions") == []

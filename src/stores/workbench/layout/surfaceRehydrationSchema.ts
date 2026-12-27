@@ -76,6 +76,7 @@ export const SURFACE_REHYDRATION_FIELDS = {
   title: persisted(true, isString),
   closePolicy: persisted(true, isString),
   regionAffinity: persisted(true, isString),
+  homeRegion: persisted(false, isString),
   cardinality: derivedFromRegisteredContribution((value) => value === 1),
   regionClaim: persisted(false, isStringLiteral(["shared", "exclusive"])),
   companionOf: persisted(false, isObject),

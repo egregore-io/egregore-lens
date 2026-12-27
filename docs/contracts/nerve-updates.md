@@ -1,6 +1,6 @@
 # Updating a guide after a merge
 
-T-1138 · Phase 5 · Internal Projects workflow contract
+Phase 5 · Internal Projects workflow contract
 
 An event can wake the existing workflow. The runtime owns execution,
 retries and job identity. The workflow resolves the project, the ticket

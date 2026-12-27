@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useLensRuntime } from "@/runtime";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import {
   loadCommittedShape,
   mergeDisplayShapeWithContents,
@@ -151,8 +152,8 @@ export function useDisplayWindow(
     let unlisten: (() => void) | undefined;
     let disposed = false;
     runtime.events.onDisplayShapeUpdated((payload) => {
-      if ("resync" in payload) {
-        if (payload.resync === true) refresh();
+      if ("resync" in payload || "catchUp" in payload) {
+        if (missedEvents(payload)) refresh();
       } else if (payload.session_id === sessionId) refresh();
     }).then((fn) => {
       if (disposed) fn();

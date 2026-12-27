@@ -414,6 +414,10 @@ export interface ProjectDocSummary {
   /** Ticked and total Markdown task boxes in the body. */
   checklist_done?: number;
   checklist_total?: number;
+  /** Short plain-text lead from the page's BottomLine or opening paragraph. */
+  lead?: string | null;
+  /** Approximate word count of the page body for reading-time estimates. */
+  word_count?: number | null;
   /** Iteration 6: the page's section (its `section:` header, else plans/reports
    *  by folder; null for an unsectioned doc). */
   section?: string | null;
@@ -662,6 +666,8 @@ export interface ActionItemUpdateAddInput {
 }
 
 export interface PersistedActionItem {
+  /** Read-only: the list left out this ticket's text and links. What is missing is not empty. */
+  lean?: boolean;
   /** Read-only, batch-projected links touching this ticket. */
   boardLinks?: readonly BoardLink[];
   currentStep?: string | null;
@@ -702,6 +708,8 @@ export interface PersistedActionItem {
     receipt?: string | null;
     repro?: string | null;
   } | null;
+  /** Only written: who is asked to review a ticket in review; read in `activeReview`. */
+  reviewerId?: string;
   acceptance_criteria: string;
   origin: ActionItemOrigin;
   parent_id?: string | null;
@@ -758,6 +766,8 @@ export interface PersistedActionItem {
   archiveReason?: string;
   canonicalItemId?: string | null;
   canonicalItemRef?: string | null;
+  /** Output only: monotonic board-lane sequence number across action_items/board_items. */
+  boardSeq?: number | null;
 }
 
 export type ActionItemDocumentKind = "file" | "url";
@@ -1184,6 +1194,7 @@ export interface CommentFileRange {
  * and not proof the file still matches. `path` is relative and normalised.
  */
 export interface CommentFileRangeSubject {
+  fileId?: string;
   kind: "file_range";
   v: 1;
   projectId?: string;
@@ -1213,7 +1224,8 @@ export type CommentFileBlock =
   | "rule"
   | "math"
   | "block"
-  | "component";
+  | "component"
+  | "file";
 
 /**
  * A comment placed in the file reader (crit's model): 1-based inclusive
@@ -1222,7 +1234,13 @@ export type CommentFileBlock =
  * It is the placement as captured; `CommentThread.file_anchor` is where the
  * comment is now.
  */
+export interface CommentFileRevision {
+  commit: string;
+  branch?: string;
+}
+
 export interface CommentFileSubject {
+  fileId?: string;
   kind: "file";
   v: 1;
   path: string;
@@ -1233,20 +1251,55 @@ export interface CommentFileSubject {
   contentHash?: string;
   quote?: string;
   projectId?: string;
+  revision?: CommentFileRevision;
+}
+
+/**
+ * Something that a plugin shows. Whose it is and which one it is are for that plugin to know; the title and the
+ * link are kept as they were when the thread was opened, for whoever reads it.
+ */
+export interface CommentElementSubject {
+  kind: "element";
+  v: 1;
+  /** The plugin's id. */
+  owner: string;
+  elementId: string;
+  projectId: string;
+  title: string;
+  /** A Lens link to it. */
+  link: string;
 }
 
 export type CommentSubject =
   | CommentTaskSubject
   | CommentDecisionSubject
   | CommentFileRangeSubject
-  | CommentFileSubject;
+  | CommentFileSubject
+  | CommentElementSubject;
 
 /** The key fields that select a subject's threads. */
 export type CommentSubjectFilter =
   | { kind: "task"; taskId: string }
   | { kind: "decision"; decisionId: string }
-  | { kind: "file_range"; projectId?: string; path: string }
-  | { kind: "file"; path: string };
+  | { kind: "element"; owner: string; elementId: string; projectId: string }
+  | { kind: "file_range"; projectId?: string; path: string; fileId?: string }
+  /** `earlier`: comments on this file that stayed with a project it has left, to read only. */
+  | { kind: "file"; path: string; earlier?: { fileId: string; projectId: string } };
+
+/** The file a list was read for, as the store knew it then. */
+export interface CommentFileSeen {
+  path: string;
+  /** The project the file is in now. */
+  project_id: string | null;
+  /** Null until somebody comments on the file. */
+  file_id: string | null;
+  /** The place behind links, handed back with a new discussion. */
+  target?: string;
+  /** How often Lens itself renamed a file away from or to this place. Handed back as it is. */
+  renames?: number;
+  /** Its comments stayed with the project it was in before. */
+  earlier?: { file_id: string; project_id: string; project_name: string };
+}
 
 /** Where a `file` thread's comment is now. */
 export interface CommentFileAnchor {
@@ -1363,8 +1416,8 @@ export interface CommentThreadRecipient {
   removed_at: number | null;
 }
 
-/** Evidence-backed delivery states; there is deliberately no "delivered". */
-export type CommentReceiptState = "not_sent" | "accepted_by_bus" | "failed" | "unknown";
+/** Evidence-backed delivery states. */
+export type CommentReceiptState = "not_sent" | "accepted_by_bus" | "delivered" | "failed" | "unknown";
 
 export interface CommentReceipt {
   id: string;
@@ -1432,9 +1485,20 @@ export type CommentKind = "note" | "ask" | "reply" | "system";
 /** Kinds accepted by the user-facing append verb. */
 export type CommentLocalKind = "note" | "ask" | "system";
 
+/** Only the attachment service knows the current upload state. */
+export type CommentAttachment = {
+  attachment_id: string;
+  name: string;
+  type: string;
+  size: number;
+};
+
 /** Append-only: body and authorship never change. */
 export interface CommentEntry {
+  attachments?: CommentAttachment[];
   id: string;
+  /** Stable entry address in the shared store. Legacy entries have no address. */
+  address?: string;
   ref: string;
   thread_id: string;
   number: number;
@@ -1493,10 +1557,12 @@ export interface CommentThreadsListResult {
   last_sent: CommentLastSent | null;
   /** Listed by a ticket or decision that is done, dropped, decided or withdrawn: why no discussion may start. */
   subject_closed?: string | null;
+  /** For a file, from a store that names files by ID. */
+  file?: CommentFileSeen;
 }
 
 export type CommentEntryPreview = Pick<CommentEntry,
-  "id" | "created_at" | "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
+  "id" | "address" | "created_at" | "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
 > & { preview: string };
 
 export interface CommentTaskSummariesResult {
@@ -1554,11 +1620,17 @@ export interface CommentLastSent {
 }
 
 export interface CommentAppendInput {
+  requestId?: string;
+  attachments?: CommentAttachment[];
+  /** Omit to append at the top level of the discussion. */
+  parent_address?: string;
   kind: CommentLocalKind;
   body: string;
   author?: { id: string; label: string };
   /** Mentions are allowed on `note` and `ask` only, naming the thread's project. */
   metadata?: CommentMetadata;
+  /** Who gets it. Kept in the very write that saves the comment, so that it is sent whatever happens next. */
+  deliver?: CommentSendInput;
 }
 
 /** Payload of the `comment_threads_changed` change event. */
@@ -2008,8 +2080,53 @@ export async function resolveProjectPlanComment(
   });
 }
 
+/** The phone's list leaves out the long parts (`lean`); `getActionItem` brings them for one ticket. */
 export async function listActionItems(): Promise<ActionItemsListResult> {
-  return invokeBackend<ActionItemsListResult>("board.items_list", { projection: "lens" });
+  return invokeBackend<ActionItemsListResult>("board.items_list",
+    { projection: "lens", ...(hasMobileBridge() ? { lean: true } : {}) });
+}
+
+/** Only the tickets a person owns, and only what one line of each shows. */
+export async function listAssignedActionItems(): Promise<ActionItemsListResult> {
+  return invokeBackend<ActionItemsListResult>("board.items_list", { projection: "lens", assigned: true });
+}
+
+/** One ticket as `listActionItems` would serve it, archived ones included. Accepts UUID or `T-<n>`. */
+export async function getActionItem(idOrRef: string): Promise<PersistedActionItem> {
+  const token = idOrRef.trim();
+  if (/^T-[1-9]\d*$/i.test(token)) {
+    return invokeBackend<PersistedActionItem>("board.item_get", { projection: "lens", ref: token.toUpperCase() });
+  }
+  return invokeBackend<PersistedActionItem>("board.item_get", { projection: "lens", id: token });
+}
+
+/** Hydrate a bounded batch of tickets by ID and/or `T-<n>` ref in one snapshot. */
+export async function getActionItemsBatch(input: {
+  ids?: readonly string[];
+  refs?: readonly string[];
+}): Promise<ActionItemsListResult> {
+  return invokeBackend<ActionItemsListResult>("board.items_get", {
+    projection: "lens",
+    ids: input.ids ? [...input.ids] : [],
+    refs: input.refs ? [...input.refs] : [],
+  });
+}
+
+export interface ProjectItemLinksResult {
+  projectId: string;
+  linksByItemId: Record<string, BoardLink[]>;
+  headSeq?: number;
+}
+
+/** Active `board_links` for one project, filtered to the link kinds a surface needs (e.g. mockups or worktrees). */
+export async function listProjectItemLinks(
+  projectId: string,
+  kinds?: readonly string[],
+): Promise<ProjectItemLinksResult> {
+  return invokeBackend<ProjectItemLinksResult>("board.items_links", {
+    projectId,
+    ...(kinds ? { kinds: [...kinds] } : {}),
+  });
 }
 
 export interface BoardSearchMatch {
@@ -2151,7 +2268,13 @@ export function reorderBoardTodo(input: { orderedItemIds: string[]; projectId: s
 export async function updateActionItem(
   id: string,
   patch: Partial<PersistedActionItem>,
-  options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string } = {},
+  options: {
+    expectedProjectId?: string;
+    expectedUpdatedAt?: number;
+    updateNote?: string;
+    deferDiscussionCloseMs?: number;
+    requirePendingDiscussionClose?: boolean;
+  } = {},
 ): Promise<PersistedActionItem> {
   if (patch.status === "done") throw new Error("Use Close on a Ready ticket.");
   const fields = { ...patch };
@@ -2175,6 +2298,38 @@ export async function deleteActionItem(
   });
   if (!result.ok) throw new Error(result.message);
   return result.id === id && result.deleted;
+}
+
+export async function sharedDiscussionsEnabled(): Promise<boolean> {
+  const enabled = await invokeBackend<unknown>("board.shared_discussions_enabled", {});
+  if (typeof enabled !== "boolean") throw new Error("Invalid Board discussion mode");
+  return enabled;
+}
+
+/** Shared Board deletion requires the host to retain an undo record. */
+export async function deleteActionItemWithUndo(id: string, options: { delete_threads?: boolean } = {}) {
+  const result = await invokeBackend<BoardResult<{ id: string; deleted: boolean; deletion: string }>>("board.item_delete", {
+    id, requireUndo: true, ...(options.delete_threads !== undefined ? { deleteThreads: options.delete_threads } : {}),
+  });
+  if (!result.ok) throw Object.assign(new Error(result.message), { code: result.code });
+  if (result.id !== id || result.deleted !== true || typeof result.deletion !== "string" || !result.deletion) {
+    throw new Error("Missing ticket deletion receipt");
+  }
+  return { id, deletion: result.deletion };
+}
+
+export async function undoActionItemDelete({ id, deletion }: { id: string; deletion: string }) {
+  const result = await invokeBackend<BoardResult<{ id: string; deletion: string; restored: boolean; skippedLinks: string[] }>>(
+    "board.item_undo_delete", { id, deletion });
+  if (!result.ok) {
+    const parentRef = "parentRef" in result && typeof result.parentRef === "string" ? result.parentRef : undefined;
+    throw Object.assign(new Error(result.message), { code: result.code, parentRef });
+  }
+  if (result.id !== id || result.deletion !== deletion || result.restored !== true
+      || !Array.isArray(result.skippedLinks) || !result.skippedLinks.every(ref => typeof ref === "string" && ref.length > 0)) {
+    throw new Error("Unexpected ticket restore receipt");
+  }
+  return { restored: true as const, skippedLinks: result.skippedLinks };
 }
 
 export async function listActionItemAssociations(
@@ -2622,7 +2777,13 @@ export function pauseBoardItem(input: { itemId: string; reason?: string }) {
   return invokeBackend<BoardResult>("board.item_pause", input);
 }
 
-export function closeBoardItem(input: { itemId: string; reason?: string; expectedUpdatedAt: number; expectedProjectId: string }) {
+export function closeBoardItem(input: {
+  itemId: string;
+  reason?: string;
+  expectedUpdatedAt: number;
+  expectedProjectId: string;
+  deferDiscussionCloseMs?: number;
+}) {
   return invokeBackend<BoardResult<{canonicalItem: ActionItemsListResult["items"][number] | null}>>("board.item_close", input);
 }
 
@@ -2651,11 +2812,19 @@ export function resolveBoardUnattributed(input: { id: string } & (
   return invokeBackend<BoardResult>("board.unattributed_resolve", input);
 }
 
+/** Which plugins the person switched off: their tools answer as if they were not there. */
+export async function setPluginsOff(pluginIds: readonly string[]): Promise<void> {
+  await invokeBackend("plugins.off_set", { pluginIds });
+}
+
 export async function listActionItemUpdates(
   item_id: string,
+  /** Forms of notes (with * for any text) that something else on the page shows. */
+  without: readonly string[] = [],
 ): Promise<ActionItemUpdatesListResult> {
   return invokeBackend<ActionItemUpdatesListResult>("projects.action_item_updates_list", {
     item_id,
+    ...(without.length ? { without } : {}),
   });
 }
 
@@ -3051,6 +3220,28 @@ function actionDecisionEventsPage(raw: unknown): ActionDecisionEventsListResult 
     has_more: record.has_more as boolean,
     next_cursor: record.next_cursor as string | null,
   };
+}
+
+export async function getActionDecision(id: string): Promise<ActionDecision> {
+  const decision = await invokeBackend<unknown>("projects.action_decision_get", { id });
+  if (!isActionDecision(decision) || decision.id !== id ||
+      (decision.project_id !== null && typeof decision.project_id !== "string")) {
+    throw new Error("invalid action decision result");
+  }
+  return decision;
+}
+
+export async function getActionDecisionsBatch(input: {
+  ids?: readonly string[];
+  refs?: readonly string[];
+}): Promise<{ decisions: ActionDecision[] }> {
+  const raw = await invokeBackend<unknown>("projects.action_decisions_get", {
+    ids: input.ids ? [...input.ids] : [],
+    refs: input.refs ? [...input.refs] : [],
+  });
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  const list = Array.isArray(record?.decisions) ? record.decisions.filter(isActionDecision) : [];
+  return { decisions: list };
 }
 
 /** One page of decisions in `D-<n>` order with true per-state totals (C43). */
@@ -3529,6 +3720,7 @@ export async function listCommentThreads(
     threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
     last_sent: result?.last_sent && typeof result.last_sent === "object" ? result.last_sent : null,
     subject_closed: typeof result?.subject_closed === "string" && result.subject_closed ? result.subject_closed : null,
+    ...(result?.file ? { file: result.file } : {}),
   };
 }
 
@@ -3582,7 +3774,13 @@ export async function listCommentEntries(
  */
 export async function openCommentThread(
   subject: CommentSubject,
-  options: { title?: string; recipients?: CommentRecipientIdentity[]; expect_project_id?: string } = {},
+  options: { title?: string; recipients?: CommentRecipientIdentity[]; expect_project_id?: string | null;
+    /** The file that was shown, null if nobody had commented on it. Only for a store that names files by ID. */
+    expect_file_id?: string | null;
+    /** The place behind links that the list was read for. */
+    expect_file_target?: string;
+    /** The count of renames that the list gave. */
+    expect_file_renames?: number } = {},
 ): Promise<CommentThread> {
   return invokeBackend<CommentThread>("comments.thread_open", {
     subject,
@@ -3599,7 +3797,7 @@ export async function appendComment(
     thread_id,
     kind: input.kind,
     body: input.body,
-    ...definedArgs({ author: input.author, metadata: input.metadata }),
+    ...definedArgs({ author: input.author, metadata: input.metadata, parent_address: input.parent_address }),
   });
 }
 
@@ -3688,6 +3886,13 @@ export async function removeCommentRecipient(
 /** The serialized discussion message and its captured recipient. */
 export interface CommentDeliveryRecipient {
   snapshot_id: string;
+  /** The number of this comment's send to this recipient. The same for every try. */
+  dispatch_key?: string;
+  /** When the try that is under way began. */
+  tried?: number;
+  /** When its first try began. */
+  first_tried?: number;
+  agent_id?: string | null;
   recipient: CommentRecipientIdentity;
   label: string;
   /** The recipient's latest receipt state, or `null` when none was recorded. */
@@ -3704,9 +3909,12 @@ export interface CommentEntryAddressResult {
 }
 
 /** The provider's returned evidence for one snapshot recipient. */
-export type CommentReceiptInput =
+export type CommentReceiptInput = { dispatch_key?: string } & (
   | { state: "accepted_by_bus"; provider_id: string; message_id: string; detail?: string }
-  | { state: "not_sent" | "failed" | "unknown"; detail?: string; provider_id?: string };
+  | { state: "delivered"; provider_id: string; message_id: string; detail?: string }
+  | { state: "not_sent"; detail?: string; provider_id?: string }
+  | { state: "failed" | "unknown"; detail?: string; provider_id?: string; message_id?: string }
+);
 
 /** One agent a comment is addressed to, as the renderer resolved it from live data at Send. */
 export interface CommentAddressRecipient {
@@ -3715,10 +3923,20 @@ export interface CommentAddressRecipient {
   agent_id?: string;
 }
 
+/** To whom a comment goes. Lens's main process hands it to Nexus and notes what Nexus says. */
+export interface CommentSendInput {
+  recipients: CommentAddressRecipient[];
+  voice_context?: { before: string; selection: string; after: string; cue: "sorry" };
+}
+
+/** `sent`: Nexus has it. `refused`: it certainly has not. `unknown`: Lens asks Nexus by itself. */
+export interface CommentSendResult {
+  recipients: { recipient: CommentRecipientIdentity; label: string; state: "sent" | "refused" | "unknown"; message_id?: string; detail?: string }[];
+}
+
 /**
  * Record who a saved local comment is sent to and get each one's message
- * (`comments.entry_address`, the user's Send). It sends,
- * freezes and refuses nothing: the renderer hands each message to Nexus.
+ * (`comments.entry_address`). The renderer hands the committed messages to Nexus.
  */
 export async function addressComment(
   entry_id: string,
@@ -4117,6 +4335,15 @@ export async function removeScopedProjectRuntimeLink(
     "projects.remove_scoped_project_runtime_link",
     { project_id, owner, link_id },
   );
+}
+
+/** What changed on the Board and still has to follow in the discussions in Nexus. Lens keeps trying. */
+export async function waitingDiscussions(): Promise<{ projects: string[]; decisions: string[] }> {
+  const [relinks, outcomes] = await Promise.all([
+    invokeBackend<{ former: { project_id: string } }[]>("board.discussion_relinks", {}),
+    invokeBackend<{ kind: string; key: string }[]>("board.discussion_outcomes", {}),
+  ]);
+  return { projects: relinks.map(({ former }) => former.project_id), decisions: outcomes.flatMap(({ kind, key }) => (kind === "decision" ? [key] : [])) };
 }
 
 /** Heal a runtime link's target_id in place when a linked agent relaunched under a new id. */

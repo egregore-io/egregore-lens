@@ -34,7 +34,7 @@ const workerOps: MentionCandidate = {
 
 const qualifiedWorkerOps: MentionCandidate = {
   key: "agent-bot-ops-box",
-  label: "bot.ops@agent-box",
+  label: "bot.ops@other-computer",
   seed: "bot-ops-box",
   pm: false,
   projectId: "proj-1",
@@ -78,15 +78,15 @@ describe("extractNoteMentions", () => {
     ]);
   });
 
-  it("does not promote a qualified handle @worker.ops@agent-box to local @worker.ops before or after delayed roster load", () => {
-    const entries = [{ body: "Check @bot.ops@agent-box please" }];
+  it("does not promote a qualified handle @worker.ops@other-computer to local @worker.ops before or after delayed roster load", () => {
+    const entries = [{ body: "Check @bot.ops@other-computer please" }];
     // Before delayed roster loads (empty candidates)
     expect(extractNoteMentions(entries, [])).toEqual([]);
     // After delayed roster loads with local reviewer.ops
     expect(extractNoteMentions(entries, [workerOps])).toEqual([]);
     // Exact candidate match succeeds
     expect(extractNoteMentions(entries, [workerOps, qualifiedWorkerOps])).toEqual([
-      { label: "bot.ops@agent-box", seed: "bot-ops-box", projectId: "proj-1" },
+      { label: "bot.ops@other-computer", seed: "bot-ops-box", projectId: "proj-1" },
     ]);
   });
 
@@ -97,7 +97,7 @@ describe("extractNoteMentions", () => {
     expect(extractNoteMentions([{ body: "Ping @bot.ops." }], [])).toEqual([
       { label: "bot.ops", seed: "bot.ops", projectId: null },
     ]);
-    expect(extractNoteMentions([{ body: "Ping @bot.ops@agent-box." }], [])).toEqual([]);
+    expect(extractNoteMentions([{ body: "Ping @bot.ops@other-computer." }], [])).toEqual([]);
     expect(extractNoteMentions([{ body: "Ping @bot..ops" }], [])).toEqual([]);
   });
 });

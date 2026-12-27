@@ -1,13 +1,39 @@
-import type { ChatStreamRow, ToolCallGroup } from "@/lib/types";
+import type { ChatStreamRow, ToolCallChip, ToolCallGroup } from "@/lib/types";
 
 export type MessageItem = Extract<ChatStreamRow, { kind: "message" }>;
 export type AuxiliaryItem = Extract<ChatStreamRow, { kind: "auxiliary" }>;
 export type ToolGroupItem = ToolCallGroup;
 
 export type CodexTurn =
+  | { key: string; kind: "preview"; text: string }
   | { key: string; kind: "boot-error"; error: string }
   | { key: string; kind: "empty"; booting: boolean }
-  | { key: string; kind: "turn"; items: CodexTurnItem[] };
+  | {
+      key: string;
+      kind: "turn";
+      items: CodexTurnItem[];
+      /** Set when the items stand for one line that opens into them. */
+      work?: TurnWork;
+      /** The steps of the exchange that ends here, for what came out of them. */
+      made?: readonly ToolCallChip[];
+      /** The answer still streams: what came of the work keeps its room and is shown at the end. */
+      making?: boolean;
+      /** The step that the exchange ended on, when it failed and nothing was said after it. */
+      failed?: ToolCallChip;
+      /** Its first items are events that are told in one line. */
+      events?: boolean;
+      /** Words on the way: more steps came after them. */
+      between?: boolean;
+    };
+
+export type TurnWork = {
+  /** Its key among the open groups. */
+  id: string;
+  /** The agent is at it now. */
+  live: boolean;
+  startedAt: number | null;
+  endedAt: number | null;
+};
 
 export type CodexTurnItem =
   | {

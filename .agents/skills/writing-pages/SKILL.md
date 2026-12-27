@@ -31,14 +31,14 @@ Use this skill whenever you draft, edit, check, save, or rename a Nerve Center p
 
 ```sh
 # 1. Check before saving (errors exit 1; hints print and exit 0)
-scripts/lens-cli projects page check draft.md
+lens-cmd projects page check draft.md
 
 # 2. Create a new page (omit slug; Lens generates it from title)
-scripts/lens-cli projects page save "$PROJECT_ID" plans --create-only --who "$AUTHOR" < draft.md
+lens-cmd projects page save "$PROJECT_ID" plans --create-only --who "$AUTHOR" < draft.md
 
 # 3. Update an existing page safely
-scripts/lens-cli projects page save "$PROJECT_ID" plans "$SLUG" --expected-sha256 "$BASE_SHA" --who "$AUTHOR" < draft.md
+lens-cmd projects page save "$PROJECT_ID" plans "$SLUG" --expected-sha256 "$BASE_SHA" --who "$AUTHOR" < draft.md
 
 # 4. Rename a page (omit new_slug; Lens regenerates it from --title and keeps a redirect)
-scripts/lens-cli projects page rename "$PROJECT_ID" plans "$SLUG" --title "New clear title" --expected-sha256 "$BASE_SHA" --who "$AUTHOR"
+lens-cmd projects page rename "$PROJECT_ID" plans "$SLUG" --title "New clear title" --expected-sha256 "$BASE_SHA" --who "$AUTHOR"
 ```

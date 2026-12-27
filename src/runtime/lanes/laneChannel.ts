@@ -14,6 +14,18 @@ import { nativeListen } from "../transports/nativeEvents";
 
 export const LANES_CHANNEL_PREFIX = "lanes:";
 
+/**
+ * True when a lane refresh detail signals that this window may have missed events
+ * (either a bus gap `resync` or a cold-start `catchUp` after delayed subscription).
+ * Delta-capable stores like `actionBoardStore` handle `resync` vs `catchUp` separately;
+ * smaller page/surface listeners use this helper so neither signal is ignored.
+ */
+export function missedEvents(detail: unknown): boolean {
+  if (!detail || typeof detail !== "object") return false;
+  const record = detail as { resync?: unknown; catchUp?: unknown };
+  return record.resync === true || record.catchUp === true;
+}
+
 export interface LaneEnvelope {
   readonly id: string;
   readonly lane: string;
@@ -120,6 +132,7 @@ let bridgeRestartGen = 0;
 let installedBridgeRestartFn: unknown = null;
 let uninstallBridgeRestartListener: (() => void) | null = null;
 
+const INITIAL_UNDECLARED_RETRY_DELAYS_MS = [150, 350, 750, 1500, 2500] as const;
 const BRIDGE_RESTART_RETRY_DELAYS_MS = [0, 250, 500, 1000, 1500, 2000] as const;
 
 function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -241,6 +254,7 @@ export async function subscribeLane(
   options.signal?.addEventListener("abort", close, { once: true });
   const unmark = options.foreground ? markForegroundLane(channel) : undefined;
   let ack: LaneAck;
+  let recoveredFromUndeclared = false;
   try {
     ack = (await invokeBackend("lanes.subscribe", {
       channel_id: channelId,
@@ -249,6 +263,31 @@ export async function subscribeLane(
       after_seq: options.afterSeq ?? null,
       epoch: options.epoch ?? null,
     })) as LaneAck;
+    // Cold-start race guard: if a plugin lane is not declared yet while the backend
+    // finishes startup warmup, wait through a small bounded backoff rather than
+    // permanently closing the subscription. Stops immediately on abort/close or any
+    // non-undeclared_lane refusal.
+    if (!closed && ack && !ack.ok && ack.refused === "undeclared_lane") {
+      for (const delayMs of INITIAL_UNDECLARED_RETRY_DELAYS_MS) {
+        const proceed = await waitRetryDelay(delayMs, closeAbort.signal);
+        if (!proceed || closed) break;
+        const retryAck = (await invokeBackend("lanes.subscribe", {
+          channel_id: channelId,
+          lane,
+          plugin_id: options.pluginId,
+          after_seq: options.afterSeq ?? null,
+          epoch: options.epoch ?? null,
+        })) as LaneAck;
+        ack = retryAck;
+        if (ack?.ok) {
+          recoveredFromUndeclared = true;
+          break;
+        }
+        if (ack?.refused !== "undeclared_lane") {
+          break;
+        }
+      }
+    }
   } catch (error) {
     close();
     throw error;
@@ -262,17 +301,22 @@ export async function subscribeLane(
       .then(() => invokeBackend("lanes.unsubscribe", { channel_id: channelId }))
       .catch(() => undefined);
   } else if (!ack?.ok) {
-    reportRendererFailure(
-      "runtime.lane.subscribe_refused",
-      "lens.runtime.lanes",
-      `lane subscription refused (${lane})`,
-      { level: "error", details: { lane, pluginId: options.pluginId, kind: ack?.kind ?? "refused" } },
-    );
-    close();
+    if (!closed) {
+      reportRendererFailure(
+        "runtime.lane.subscribe_refused",
+        "lens.runtime.lanes",
+        `lane subscription refused (${lane})`,
+        { level: "error", details: { lane, pluginId: options.pluginId, kind: ack?.kind ?? "refused", refused: ack?.refused } },
+      );
+      close();
+    }
   } else if (typeof ack.headSeq === "number" && lastSeq < ack.headSeq && ack.kind === "now") {
     lastSeq = ack.headSeq;
   }
   if (ack?.ok && !closed) {
+    if (recoveredFromUndeclared) {
+      options.onGap?.("delayed_subscribe");
+    }
     const resubscribeAfterBridgeRestart = async (gen: number): Promise<void> => {
       lastSeq = -1;
       for (const delayMs of BRIDGE_RESTART_RETRY_DELAYS_MS) {

@@ -7,7 +7,7 @@ import type {
   ChannelPeekSession,
   ReferencePeekMessage,
 } from "@/ui/features/references/references";
-import { parseTaskDiscussion } from "./messageThread";
+import { readableMessage } from "./messageThread";
 import { afterChatAccepted, chatMentionControl } from "./chatMentions";
 import type { NexusUi } from "./runtime";
 import { membershipThread, type NexusSnapshot } from "./store";
@@ -157,8 +157,7 @@ function parsePeekMessages(
     const summaryStr = typeof row?.summary === "string" && row.summary.trim() ? row.summary : null;
     const rawText = preferBody ? (bodyStr ?? summaryStr) : (summaryStr ?? bodyStr);
     if (typeof from !== "string" || !from.trim() || typeof rawText !== "string" || !rawText.trim()) return null;
-    const discussion = parseTaskDiscussion(rawText);
-    const unwrapped = discussion ? discussion.content : rawText;
+    const unwrapped = readableMessage(rawText);
     const decoded = decodePeekMessageText(unwrapped);
     if (!decoded || !decoded.trim()) continue;
     messages.push(

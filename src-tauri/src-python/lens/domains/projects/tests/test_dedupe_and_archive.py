@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from lens.schemas.projects import ActionItemUpdatesListArgs
 from lens.domains.projects.action_decisions import (
     action_decision_answer_impl,
     action_decisions_list_impl,
@@ -190,7 +191,7 @@ def test_archive_restore_and_extended_links_preserve_all_history(env: dict[str, 
     assert looked_up.task.canonicalItemRef == canon.ref
 
     # All history preserved (never deleted).
-    updates = _run(action_item_updates_list_impl(type("A", (), {"item_id": dup.id})(), _FakeHandle())).updates
+    updates = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=dup.id), _FakeHandle())).updates
     assert any("Reproduced audio drop" in u.body for u in updates)
     assert any("Archived as duplicate" in u.body for u in updates)
 
@@ -585,12 +586,12 @@ def test_sweep_decision_options_b_superseded_and_c_related(env: dict[str, Any]) 
     assert any(l.kind == "supersedes" and l.target_item_id == old_t.id for l in assocs_new.links)
 
     # Option (c): links as relates_to and keeps both open.
-    r1 = _create(
+    first_item = _create(
         "Cache thumbnail decoding for linked board images",
         project_id=proj,
         description="Avoid re-decoding PNG thumbnails in action_item_associations.py.",
     )
-    r2 = _create(
+    second_item = _create(
         "Cache thumbnail decoding for linked board images on mobile",
         project_id=proj,
         description="Avoid re-decoding PNG thumbnails on mobile in action_item_associations.py.",
@@ -616,11 +617,11 @@ def test_sweep_decision_options_b_superseded_and_c_related(env: dict[str, Any]) 
         )
     )
     active_ids = {i.id for i in _run(action_items_list_impl(_FakeHandle())).items}
-    assert r1.id in active_ids and r2.id in active_ids
-    assocs_r1 = _run(
-        action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=r1.id), _FakeHandle())
+    assert first_item.id in active_ids and second_item.id in active_ids
+    first_associations = _run(
+        action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=first_item.id), _FakeHandle())
     )
-    assert any(l.kind == "relates_to" and l.target_item_id == r2.id for l in assocs_r1.links)
+    assert any(l.kind == "relates_to" and l.target_item_id == second_item.id for l in first_associations.links)
 
 
 def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
@@ -636,7 +637,9 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
         async def invoke(self, method: str, args: dict[str, Any]) -> Any:
             calls.append((method, args))
             if method == "projects.ref_lookup":
-                return {"task": {"id": "board-t1170", "ref": args["ref"], "egregoreProjectId": proj, "project": "CLI", "updatedAt": 1}}
+                return {"task": {"id": "board-cli-sample", "ref": args["ref"], "egregoreProjectId": proj, "project": "CLI", "updatedAt": 1}}
+            if method == "projects.list_projects":
+                return {"projects": [{"id": proj, "name": "CLI"}]}
             if method == "projects.action_item_check_duplicates":
                 return {
                     "mode": "hybrid",
@@ -664,14 +667,14 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
 
     # --force bypass is rejected (D-111a)
     args_force = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--who", "validator", "--title", "Fix login crash on desktop", "--force",
+        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--who", "validator", "--title", "Fix login crash on desktop", "--force",
     ])
     with pytest.raises(lens_cli.CliError, match="--force bypass is removed"):
         _run(lens_cli.execute(args_force, client, io.StringIO("Repro details")))
 
     # Strong match blocks with exit code 3
     args_block = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--who", "validator", "--title", "Fix login crash on desktop",
+        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--who", "validator", "--title", "Fix login crash on desktop",
     ])
     with pytest.raises(lens_cli.CliError) as exc:
         _run(lens_cli.execute(args_block, client, io.StringIO("Repro details")))
@@ -679,7 +682,7 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
 
     # --distinct-reason sends structured dedupe_resolution
     args_distinct = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--who", "validator", "--title", "Fix login crash on desktop",
+        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--who", "validator", "--title", "Fix login crash on desktop",
         "--distinct-reason", "Separate Wayland keyring path",
     ])
     _run(lens_cli.execute(args_distinct, client, io.StringIO("Repro details")))

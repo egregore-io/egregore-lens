@@ -79,6 +79,40 @@ it("does not seat the hidden selected tab's actions when a background rail tab i
   )).toBeNull();
 });
 
+it("shows the tab that is chosen while a pane is large, with one row for it", () => {
+  const harness = mount(["logs", "terminal"]);
+  const [logs, terminal] = harness.opened;
+  act(() => harness.layout.maximizeSurface(logs!));
+  const seated = () => harness.view.container.querySelector<HTMLElement>("[data-surface-id-seated]")?.dataset.surfaceIdSeated;
+  expect(seated()).toBe(logs);
+  act(() => harness.layout.focusSurface(terminal!));
+  expect(seated()).toBe(terminal);
+  const large = harness.view.container.querySelector<HTMLElement>(".lens-tile-maximized-layer")!;
+  expect(large.querySelector<HTMLElement>("[data-surface-frame]")!.dataset.surfaceId).toBe(terminal);
+  expect(large.querySelector("[data-surface-frame-row]")).toBeNull();
+  expect(within(harness.view.getByTestId("rail-seat")).getByRole("button", { name: "Restore" })).toBeTruthy();
+});
+
+it("gives the large pane of a pair the same one row, and the other pane when its tab is chosen", () => {
+  const harness = mount(["logs", "terminal"]);
+  const [logs, terminal] = harness.opened;
+  act(() => railSplit(harness.layout, terminal!, "row"));
+  act(() => harness.layout.maximizeSurface(logs!));
+  const large = () => harness.view.container.querySelector<HTMLElement>(".lens-tile-maximized-layer")!;
+  expect(large().dataset.inPlace).toBe("large");
+  expect(large().querySelector("[data-surface-frame-row]")).toBeNull();
+  act(() => harness.layout.focusSurface(terminal!));
+  expect(large().querySelector<HTMLElement>("[data-surface-frame]")!.dataset.surfaceId).toBe(terminal);
+  // The other pane of the pair paints nothing and takes nothing while it is covered.
+  const covered = harness.view.container.querySelectorAll<HTMLElement>(".lens-tile-pane[data-behind-maximized]");
+  expect([...covered].map((pane) => [pane.querySelector<HTMLElement>("[data-surface-frame]")!.dataset.surfaceId, pane.inert]))
+    .toEqual([[logs, true]]);
+  act(() => harness.layout.restoreMaximizedSurface());
+  expect(harness.view.container.querySelector("[data-behind-maximized]")).toBeNull();
+  expect([...harness.view.container.querySelectorAll<HTMLElement>(".lens-tile-pane")].some((pane) => pane.inert)).toBe(false);
+  expect(harness.layout.state.regions.right.tree!.type).toBe("split");
+});
+
 it("pairs the rail pane with the other open tab, without opening a copy", () => {
   const harness = mount(["logs", "terminal"]);
   const [logs, terminal] = harness.opened;

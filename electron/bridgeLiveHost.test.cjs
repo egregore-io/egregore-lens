@@ -1,0 +1,503 @@
+"use strict";
+
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  createBridgeLiveHost,
+  EVENT_CHANNEL,
+  REQUEST_CHANNEL,
+  SUBSCRIBE_CHANNEL,
+} = require("./bridgeLiveHost.cjs");
+
+function createFakeIpcMain() {
+  const handlers = new Map();
+  const listeners = new Map();
+  return {
+    handle(channel, fn) {
+      handlers.set(channel, fn);
+    },
+    on(channel, fn) {
+      listeners.set(channel, fn);
+    },
+    invoke(channel, event, payload) {
+      const fn = handlers.get(channel);
+      if (!fn) throw new Error(`No handler for ${channel}`);
+      return fn(event, payload);
+    },
+    send(channel, event, payload) {
+      const fn = listeners.get(channel);
+      if (!fn) throw new Error(`No listener for ${channel}`);
+      return fn(event, payload);
+    },
+  };
+}
+
+describe("bridgeLiveHost IPC request allowlist", () => {
+  it("allows exact allowlisted queries and inner live commands while refusing core.command, unlisted commands, and spoofing", async () => {
+    const forwarded = [];
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: () => ({
+          start() {},
+          stop() {},
+          async request(method, params, options) {
+            forwarded.push({ method, params, options });
+            return { ok: true, method, params };
+          },
+        }),
+      }),
+    });
+
+    const ipcMain = createFakeIpcMain();
+    host.connect(ipcMain, () => {});
+    const event = { sender: { isDestroyed: () => false, send() {}, once() {} } };
+
+    // Allowed read-only requests pass through.
+    const pingRes = await ipcMain.invoke(REQUEST_CHANNEL, event, { method: "ping", params: {} });
+    assert.equal(pingRes.ok, true);
+
+    for (const queryMethod of [
+      "whoami",
+      "agents.roster",
+      "session.history",
+      "session.history.block",
+      "local.sessionQueue.read",
+      "questions.pending",
+      "harness.availability",
+      "harness.models",
+      "agent.acp.state",
+      "agent.doctor",
+      "agent.runtime.list",
+      "local.runtime.subagentsRecent",
+      "channels.list",
+      "thread.history",
+      "dm.history",
+      "dm.recency",
+      "messages.read",
+      "messages.search",
+      "thread.metadata.get",
+      "session.commands",
+      "session.skills",
+      "agent.access",
+      "agent.activity",
+      "mcp_hub.list",
+      "mcp_hub.effective",
+      "mcp_hub.audit",
+      "mcp_hub.global",
+      "accounts.list",
+      "accounts.get",
+      "accounts.removal",
+      "accounts.login.harnesses",
+      "accounts.login.status",
+      "accounts.proxy.get",
+    ]) {
+      const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
+        method: "core.query",
+        params: { method: queryMethod, params: { sessionId: "s_1" } },
+      });
+      assert.equal(res.ok, true, `expected core.query ${queryMethod} to be allowed`);
+    }
+
+    const factsRes = await ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "session.facts",
+      params: { sessionId: "s_1" },
+    });
+    assert.equal(factsRes.ok, true);
+
+    const walReadRes = await ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "live.wal.read",
+      params: { sessionId: "s_1" },
+    });
+    assert.equal(walReadRes.ok, true);
+
+    // Local terminal bridge verbs pass through and strip any renderer-supplied operatorProof.
+    const termAttachRes = await ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "terminal.attach",
+      params: { sessionId: "s_1", agentId: "a_1", operatorProof: { forged: true } },
+    });
+    assert.equal(termAttachRes.ok, true);
+    assert.equal("operatorProof" in forwarded.at(-1).params, false);
+    for (const termMethod of ["terminal.start", "terminal.input", "terminal.resize", "terminal.detach"]) {
+      const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
+        method: termMethod,
+        params: { attachId: "bterm_1" },
+      });
+      assert.equal(res.ok, true, `expected ${termMethod} to be allowed`);
+    }
+
+    // Exact allowlisted inner live commands pass through, stripping any renderer-supplied operatorProof.
+    for (const innerCmd of [
+      "chat.prompt",
+      "chat.send",
+      "chat.stop",
+      "chat.steer",
+      "chat.compact",
+      "question.answer",
+      "agent.model",
+      "agent.effort",
+      "agent.spawn",
+      "agent.stop",
+      "agent.evict",
+      "agent.delete",
+      "agent.resume",
+      "agent.restart",
+      "agent.rename",
+      "agent.kill",
+      "agent.switch_mode",
+      "agent.avatar.set",
+      "agent.job_role.set",
+      "session.fork",
+      "session.rewind",
+      "session.command",
+      "message.post",
+      "message.dm",
+      "thread.new",
+      "thread.rename",
+      "thread.delete",
+      "thread.archive",
+      "thread.addMember",
+      "thread.removeMember",
+      "thread.metadata.set",
+      "topic.subscribe",
+      "topic.unsubscribe",
+      "unread.seen",
+      "mcp_hub.grant",
+      "mcp_hub.revoke",
+      "mcp_hub.reset",
+      "mcp_hub.set_global",
+      "accounts.rename",
+      "accounts.pause",
+      "accounts.resume",
+      "accounts.usage.refresh",
+      "accounts.refreshUsage",
+      "accounts.remove",
+      "accounts.proxy.set",
+      "accounts.setProxy",
+      "accounts.attach",
+      "accounts.detach",
+      "accounts.login.start",
+      "accounts.login.cancel",
+    ]) {
+      const res = await ipcMain.invoke(REQUEST_CHANNEL, event, {
+        method: "live.command",
+        params: {
+          callId: `call_${innerCmd}`,
+          method: innerCmd,
+          params: {},
+          operatorProof: { forged: true },
+        },
+      });
+      assert.equal(res.ok, true, `expected live.command ${innerCmd} to be allowed`);
+    }
+
+    const statusRes = await ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "live.command.status",
+      params: { callId: "call_chat.send", operatorProof: { forged: true } },
+    });
+    assert.equal(statusRes.ok, true);
+
+    const compactRes = await ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "session.compact",
+      params: { sessionId: "s_1", callId: "compact_1" },
+    });
+    assert.equal(compactRes.ok, true);
+
+    // Confirm renderer-supplied operatorProof was stripped before reaching the main-process client.
+    for (const item of forwarded) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(item.params, "operatorProof"),
+        false,
+        `expected operatorProof to be stripped for ${item.method}`,
+      );
+    }
+
+    // Outer core.command, unlisted inner live.command methods, and unapproved queries are strictly refused.
+    for (const blocked of [
+      { method: "core.command", params: { kind: "admin.delete", params: { agentId: "a_1" } } },
+      { method: "live.command", params: { callId: "c_del", method: "admin.delete", params: { agentId: "a_1" } } },
+      { method: "live.command", params: { callId: "c_spawn", method: "admin.spawn", params: {} } },
+      { method: "live.command", params: { callId: "c_empty", method: "", params: {} } },
+      { method: "live.command", params: {} },
+      { method: "core.query", params: { method: "local.operator.token", params: {} } },
+      { method: "core.query", params: { method: "local.operator.proof.register", params: {} } },
+      { method: "sql.exec", params: { sql: "SELECT 1" } },
+      { method: "storage.write", params: {} },
+    ]) {
+      const res = await ipcMain.invoke(REQUEST_CHANNEL, event, blocked);
+      assert.equal(res.ok, false, `expected ${blocked.method}/${blocked.params?.method ?? ""} to be refused`);
+      assert.equal(res.kind, "forbidden");
+    }
+
+    // Confirm long account mutations receive the extended 35s timeout.
+    for (const longCmd of [
+      "accounts.remove",
+      "accounts.usage.refresh",
+      "accounts.refreshUsage",
+      "accounts.login.start",
+    ]) {
+      const entry = forwarded.find(
+        (item) => item.method === "live.command" && item.params?.method === longCmd,
+      );
+      assert.equal(
+        entry?.options?.timeoutMs,
+        35_000,
+        `expected 35000ms timeout for ${longCmd}`,
+      );
+    }
+
+    assert.equal(forwarded.length, 93);
+    host.stop();
+  });
+
+  it("delivers up-to-date in-progress turn pieces and live state to a second window joining an hour later without disturbing the first window", () => {
+    let emitFromClient = null;
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            resetOffsets() {},
+            async request() { return { ok: true }; },
+          };
+        },
+      }),
+    });
+
+    const ipcMain = createFakeIpcMain();
+    host.connect(ipcMain, () => {});
+
+    const makeWindow = () => {
+      const received = [];
+      const destroyHandlers = [];
+      return {
+        received,
+        event: {
+          sender: {
+            isDestroyed: () => false,
+            send(channel, payload) {
+              if (channel === EVENT_CHANNEL) received.push(payload);
+            },
+            once(ev, fn) {
+              if (ev === "destroyed") destroyHandlers.push(fn);
+            },
+          },
+        },
+        destroy() {
+          for (const fn of destroyHandlers) fn();
+        },
+      };
+    };
+
+    // 09:00 — Window 1 subscribes at boot and receives boot Turn T0.
+    const win1 = makeWindow();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win1.event);
+    const bootStatus = {
+      available: true,
+      daemonBootId: "boot_multi_win",
+      capabilities: ["live_wal", "live_events", "agents"],
+      liveStatus: "connected",
+    };
+    emitFromClient({ type: "status", status: bootStatus });
+    emitFromClient({
+      type: "subscribed",
+      daemonBootId: "boot_multi_win",
+      cutoffSeq: 10,
+      snapshot: {
+        bootId: "boot_multi_win",
+        openTurns: [
+          {
+            sessionId: "s_1",
+            turnId: "turn_boot_old",
+            frames: [
+              {
+                event: "live.piece",
+                sessionId: "s_1",
+                agentId: "a_1",
+                liveSeq: 8,
+                bridgeSeq: 8,
+                data: { pieceKind: "text", turnId: "turn_boot_old", pieceSeq: 1, payload: { text: "Old boot turn" } },
+              },
+            ],
+          },
+        ],
+        recordedTurns: [],
+      },
+      replay: [
+        {
+          walKey: "wal_boot_old",
+          nextOffset: 1,
+          frames: [
+            {
+              event: "live.piece",
+              sessionId: "s_1",
+              agentId: "a_1",
+              liveSeq: 8,
+              bridgeSeq: 8,
+              data: { pieceKind: "text", turnId: "turn_boot_old", pieceSeq: 1, payload: { text: "Old boot turn" } },
+            },
+          ],
+        },
+      ],
+    });
+
+    const win1SubscribedBefore = win1.received.filter((m) => m.type === "subscribed").length;
+    assert.equal(win1SubscribedBefore, 1);
+
+    // 09:05 — Boot Turn T0 completes and is durably recorded.
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        sessionId: "s_1",
+        agentId: "a_1",
+        liveSeq: 11,
+        bridgeSeq: 11,
+        data: { turnId: "turn_boot_old", complete: true, expectedPieces: 1, recordedPieces: 1, missingPieces: [] },
+      },
+    });
+
+    // 09:30 — Live agent status & unread updates arrive.
+    emitFromClient({
+      type: "event",
+      event: "live.agent_status",
+      data: { agentId: "a_1", sessionId: "s_1", liveSeq: 40, bridgeSeq: 40, data: { presence: "busy" } },
+    });
+    emitFromClient({
+      type: "event",
+      event: "live.unread",
+      data: { agentId: "a_1", sessionId: "s_1", liveSeq: 41, bridgeSeq: 41, data: { unreadCount: 3 } },
+    });
+
+    // 10:00 (1 hour later) — Turn T1 is mid-answer: prompt + first half of answer arrive on Window 1.
+    const piece1 = {
+      event: "live.piece",
+      sessionId: "s_1",
+      agentId: "a_1",
+      liveSeq: 101,
+      bridgeSeq: 101,
+      occurredAt: 3_600_000,
+      data: { pieceKind: "user_input", turnId: "turn_live_mid", pieceSeq: 1, payload: { text: "Explain it" } },
+    };
+    const piece2 = {
+      event: "live.piece",
+      sessionId: "s_1",
+      agentId: "a_1",
+      liveSeq: 102,
+      bridgeSeq: 102,
+      occurredAt: 3_600_500,
+      data: { pieceKind: "text", turnId: "turn_live_mid", pieceSeq: 2, payload: { text: "First half, " } },
+    };
+    emitFromClient({ type: "event", event: "live.piece", data: piece1 });
+    emitFromClient({ type: "event", event: "live.piece", data: piece2 });
+
+    // An incomplete receipt for an earlier unsaved turn T_incomplete must NOT evict it.
+    emitFromClient({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        sessionId: "s_2",
+        agentId: "a_2",
+        liveSeq: 103,
+        bridgeSeq: 103,
+        data: { pieceKind: "text", turnId: "turn_unsaved_keep", pieceSeq: 1, payload: { text: "Keep me" } },
+      },
+    });
+    emitFromClient({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        sessionId: "s_2",
+        agentId: "a_2",
+        liveSeq: 104,
+        bridgeSeq: 104,
+        data: { turnId: "turn_unsaved_keep", complete: false, missingPieces: [2] },
+      },
+    });
+
+    // 10:00:01 — Window 2 opens in the middle of Turn T1.
+    const win2 = makeWindow();
+    ipcMain.send(SUBSCRIBE_CHANNEL, win2.event);
+
+    // Window 1 must NOT be disturbed with an extra `subscribed` event.
+    assert.equal(win1.received.filter((m) => m.type === "subscribed").length, 1);
+
+    const win2Sub = win2.received.find((m) => m.type === "subscribed");
+    assert.ok(win2Sub, "Window 2 must receive an up-to-date subscribed catch-up");
+    assert.equal(win2Sub.cutoffSeq, 104);
+
+    // Window 2 must NOT receive stale completed boot turn `turn_boot_old` in openTurns or replay.
+    const win2ReplayFrames = win2Sub.replay.flatMap((entry) => entry.frames);
+    assert.equal(
+      win2ReplayFrames.some((f) => f.data?.turnId === "turn_boot_old"),
+      false,
+      "completed boot turn must not be replayed as open",
+    );
+    assert.equal(
+      Array.isArray(win2Sub.snapshot?.openTurns) ? win2Sub.snapshot.openTurns.length : 0,
+      0,
+      "stale boot snapshot.openTurns must be cleared once tracked in replay",
+    );
+
+    // Window 2 MUST have both pieces 1 & 2 of the mid-stream answer `turn_live_mid` AND unsaved `turn_unsaved_keep`.
+    const midFrames = win2ReplayFrames.filter((f) => f.data?.turnId === "turn_live_mid");
+    assert.deepEqual(
+      midFrames.map((f) => [f.data?.pieceSeq, f.data?.pieceKind, f.data?.payload?.text]),
+      [
+        [1, "user_input", "Explain it"],
+        [2, "text", "First half, "],
+      ],
+    );
+    assert.equal(
+      win2ReplayFrames.some((f) => f.data?.turnId === "turn_unsaved_keep"),
+      true,
+      "incomplete receipt must never evict unsaved turn from late-window catch-up",
+    );
+
+    // Window 2 MUST also receive latest live state events (agent_status, unread).
+    assert.ok(
+      win2.received.some((m) => m.type === "event" && m.event === "live.agent_status" && m.data?.data?.presence === "busy"),
+      "Window 2 must receive latest live.agent_status",
+    );
+    assert.ok(
+      win2.received.some((m) => m.type === "event" && m.event === "live.unread" && m.data?.data?.unreadCount === 3),
+      "Window 2 must receive latest live.unread",
+    );
+
+    // 10:00:02 — Second half of answer + turn_end stream live to BOTH windows.
+    const piece3 = {
+      event: "live.piece",
+      sessionId: "s_1",
+      agentId: "a_1",
+      liveSeq: 105,
+      bridgeSeq: 105,
+      data: { pieceKind: "text", turnId: "turn_live_mid", pieceSeq: 3, payload: { text: "second half." } },
+    };
+    const piece4 = {
+      event: "live.piece",
+      sessionId: "s_1",
+      agentId: "a_1",
+      liveSeq: 106,
+      bridgeSeq: 106,
+      data: { pieceKind: "turn_end", turnId: "turn_live_mid", pieceSeq: 4, pieceCount: 4, payload: { status: "completed" } },
+    };
+    emitFromClient({ type: "event", event: "live.piece", data: piece3 });
+    emitFromClient({ type: "event", event: "live.piece", data: piece4 });
+
+    const win2LiveAfterJoin = win2.received
+      .filter((m) => m.type === "event" && m.event === "live.piece" && m.data?.data?.turnId === "turn_live_mid")
+      .map((m) => m.data.data.pieceSeq);
+    assert.deepEqual(win2LiveAfterJoin, [3, 4]);
+
+    const win1AllMidSeqs = win1.received
+      .filter((m) => m.type === "event" && m.event === "live.piece" && m.data?.data?.turnId === "turn_live_mid")
+      .map((m) => m.data.data.pieceSeq);
+    assert.deepEqual(win1AllMidSeqs, [1, 2, 3, 4]);
+
+    host.stop();
+  });
+});

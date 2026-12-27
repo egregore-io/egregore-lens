@@ -9,6 +9,7 @@ import {
   Pin,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 import { cn } from "@/lib/utils";
 import type {
   ChatSide,
@@ -135,20 +136,22 @@ export function PreviewPlacementMenu({
             <span>Float window</span>
             <span className="lens-preview-placement-sub">Floating</span>
           </button>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={isLeft}
-            className={cn(
-              "lens-preview-placement-option",
-              isLeft && "is-active",
-            )}
-            data-placement-option="left"
-            onClick={() => choose("left")}
-          >
-            <span>Dock left</span>
-            <span className="lens-preview-placement-sub">Left of chat</span>
-          </button>
+          {paneSplittingEnabled ? (
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={isLeft}
+              className={cn(
+                "lens-preview-placement-option",
+                isLeft && "is-active",
+              )}
+              data-placement-option="left"
+              onClick={() => choose("left")}
+            >
+              <span>Dock left</span>
+              <span className="lens-preview-placement-sub">Left of chat</span>
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitemradio"

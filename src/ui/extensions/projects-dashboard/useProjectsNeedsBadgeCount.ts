@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { LENS_PROJECTS_NEEDS_BADGE_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime";
 import type { ProjectsNeedsBadgeCountResult } from "@/runtime/types/projects";
 
@@ -81,7 +82,7 @@ function isLiveStore(store: VisitStore): boolean {
 function parsePushedPayload(detail: unknown): ProjectsNeedsBadgeCountResult | null {
   if (!detail || typeof detail !== "object") return null;
   const record = detail as Record<string, unknown>;
-  if (record.resync) return null;
+  if (missedEvents(record)) return null;
   const count = record.count;
   const revision = record.revision;
   if (typeof count !== "number" || !Number.isFinite(count) || count < 0) return null;
@@ -174,7 +175,7 @@ function attachWindowListener(store: VisitStore): void {
   const onBadgeEvent = (event: Event) => {
     if (!isLiveStore(store)) return;
     const detail = (event as CustomEvent<unknown>).detail;
-    if (detail && typeof detail === "object" && (detail as { resync?: unknown }).resync) {
+    if (missedEvents(detail)) {
       triggerRead(store);
       return;
     }

@@ -59,7 +59,7 @@ describe("phoneLinkTarget", () => {
     expect(phoneLinkTarget("HTTP://example.com")).toEqual({ kind: "external", url: "http://example.com/" });
     expect(phoneLinkTarget("mailto:host@example.com")).toMatchObject({ kind: "external" });
     expect(phoneLinkTarget("tel:+639171234567")).toMatchObject({ kind: "external" });
-    for (const path of ["/home/operator/notes.md", "./plans/a.md", "../x", "#heading", "file:///tmp/a.md", "lens://projects/p/plans/x", "lens-wiki:page", ""]) {
+    for (const path of ["/home/user/notes.md", "./plans/a.md", "../x", "#heading", "file:///tmp/a.md", "lens://projects/p/plans/x", "lens-wiki:page", ""]) {
       expect(phoneLinkTarget(path)).toEqual({ kind: "in-app" });
     }
     for (const bad of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,<b>x</b>", "vbscript:x", "intent://x", "blob:https://x/1"]) {
@@ -137,14 +137,14 @@ describe("concierge author links", () => {
     render(
       <>
         <Concierge href="https://example.com/x" label="web" />
-        <Concierge href="/home/operator/plan.md" label="file" />
+        <Concierge href="/home/user/plan.md" label="file" />
         <Concierge href="javascript:alert(1)" label="js" />
       </>,
     );
     expect(tap(screen.getByText("web")).defaultPrevented).toBe(true);
     expect(windowOpen).toHaveBeenCalledExactlyOnceWith("https://example.com/x", "_blank", "noopener,noreferrer");
     expect(tap(screen.getByText("file")).defaultPrevented).toBe(true);
-    expect(openFileInAppMock).toHaveBeenCalledWith("/home/operator/plan.md", null, undefined);
+    expect(openFileInAppMock).toHaveBeenCalledWith("/home/user/plan.md", null, undefined);
     expect(tap(screen.getByText("js")).defaultPrevented).toBe(true);
     expect(windowOpen).toHaveBeenCalledTimes(1);
   });

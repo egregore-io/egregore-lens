@@ -13,6 +13,9 @@ export type UserActionErrorOptions = {
   action: string;
   message: string | ((error: unknown) => string);
   details?: Record<string, unknown>;
+  technicalDetail?: string | null;
+  actionLabel?: string;
+  onAction?: () => void;
   actionId?: string;
   sessionId?: string | null;
   surfaceId?: string | null;
@@ -26,14 +29,22 @@ export function surfaceUserActionError(
   error: unknown,
   options: UserActionErrorOptions,
 ): string {
-  const message = formatUserActionMessage(error, options.message);
+  const message = options.technicalDetail !== undefined
+    ? (typeof options.message === "function" ? options.message(error) : options.message)
+    : formatUserActionMessage(error, options.message);
   logInteraction(options.area, `${options.action}:error`, {
     ...options.details,
     error: String(error),
   });
   options.setError?.(message);
   if (options.toast !== false && !(error instanceof MobileDisconnect)) {
-    showToast({ kind: "error", message });
+    showToast({
+      kind: "error",
+      message,
+      ...(options.technicalDetail ? { details: options.technicalDetail } : {}),
+      ...(options.actionLabel ? { actionLabel: options.actionLabel, onAction: options.onAction } : {}),
+      ...(options.technicalDetail || options.actionLabel ? { durationMs: 8000 } : {}),
+    });
   }
   return message;
 }

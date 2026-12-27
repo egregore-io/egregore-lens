@@ -214,7 +214,7 @@ fact keyed by stable identity.
   row, including historical `started`/`completed` ledger entries. Canonical
   human transcript rows come from WebStream/PACT facts keyed by stable
   `clientMessageId`; without an exact local submission, a canonical row
-  received before execution is withheld until `started`. T-606 separately
+  received before execution is withheld until `started`.  separately
   projects an exact-lane local Sent bubble from the operator's own submit,
   without writing to canonical history or marking a turn active. Its key and
   position are kept when the canonical echo arrives. Only the matching
@@ -231,7 +231,7 @@ fact keyed by stable identity.
   `started` is **Dispatching**, not native acceptance. Only `completed` may be
   presented as **Sent** in the queue affordance, with the adapter's documented
   completion/acceptance boundary rather than an inference-complete promise.
-  T-1897: an exact Nexus delivery confirmation on the owning lane supersedes
+  an exact Nexus delivery confirmation on the owning lane supersedes
   stale saving, queued, claimed, started and native-queued projections, including
   replayed operator tray and overflow mirrors. Only Nexus may recover a missing
   ID from verified FIFO and request evidence. Lens never promotes an input on

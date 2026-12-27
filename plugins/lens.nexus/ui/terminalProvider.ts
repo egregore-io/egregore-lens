@@ -12,6 +12,8 @@
 import type { Unsubscribe } from "./plugin-api";
 import { emitNexusPluginLog } from "./chatStreamLog";
 import { reportLaneAttention } from "./laneAttention";
+import { type BridgeLiveHub } from "./bridgeChatReader";
+import { isBridgeFeatureEnabled } from "./bridgeSwitches";
 import type {
   TerminalConnection,
   TerminalExit,
@@ -22,7 +24,96 @@ import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBindin
 export type NexusTerminalDeps = {
   backend: { invoke<T = unknown>(verb: string, args?: object): Promise<T> };
   events: { on(stream: "terminal", handler: (event: unknown) => void): Unsubscribe };
+  bridgeLive?: BridgeLiveHub;
 };
+
+function canUseLocalBridgeTerminal(
+  bridgeLive: BridgeLiveHub | undefined,
+  args: ReturnType<typeof attachArgs>,
+): bridgeLive is BridgeLiveHub {
+  if (!bridgeLive) return false;
+  if ("node" in args && args.node) return false;
+  if (!isBridgeFeatureEnabled("agents") && !isBridgeFeatureEnabled("send")) return false;
+  return (
+    bridgeLive.isAvailable() &&
+    bridgeLive.hasCapability("terminal") &&
+    bridgeLive.hasCapability("operator_proof")
+  );
+}
+
+function createBridgeTerminalDeps(bridgeLive: BridgeLiveHub): NexusTerminalDeps {
+  const attachedIds = new Set<string>();
+  return {
+    backend: {
+      async invoke<T = unknown>(verb: string, rawArgs?: object): Promise<T> {
+        const params = (rawArgs ?? {}) as Record<string, unknown>;
+        switch (verb) {
+          case "terminal_attach": {
+            const target: Record<string, unknown> = {};
+            if (typeof params.sessionId === "string" && params.sessionId.trim()) {
+              target.sessionId = params.sessionId.trim();
+            }
+            if (typeof params.agentId === "string" && params.agentId.trim()) {
+              target.agentId = params.agentId.trim();
+            }
+            if (typeof params.name === "string" && params.name.trim()) {
+              target.name = params.name.trim();
+            }
+            const res = (await bridgeLive.request("terminal.attach", {
+              ...target,
+              ...(typeof params.cols === "number" ? { cols: params.cols } : {}),
+              ...(typeof params.rows === "number" ? { rows: params.rows } : {}),
+            })) as { attachId: string };
+            if (res?.attachId) attachedIds.add(res.attachId);
+            return res as T;
+          }
+          case "terminal_start":
+            return (await bridgeLive.request("terminal.start", {
+              attachId: params.attachId,
+            })) as T;
+          case "terminal_input":
+            return (await bridgeLive.request("terminal.input", {
+              attachId: params.attachId,
+              data: params.data,
+            })) as T;
+          case "terminal_resize":
+            return (await bridgeLive.request("terminal.resize", {
+              attachId: params.attachId,
+              cols: params.cols,
+              rows: params.rows,
+            })) as T;
+          case "terminal_detach": {
+            const aid = typeof params.attachId === "string" ? params.attachId : "";
+            if (aid) attachedIds.delete(aid);
+            return (await bridgeLive.request("terminal.detach", {
+              attachId: params.attachId,
+            })) as T;
+          }
+          default:
+            throw new Error(`Unsupported local bridge terminal verb: ${verb}`);
+        }
+      },
+    },
+    events: {
+      on(_stream: "terminal", handler: (event: unknown) => void): Unsubscribe {
+        return bridgeLive.onBridgeEvent((ev) => {
+          if (ev.type === "event" && ev.event === "terminal.event") {
+            handler(ev.data);
+          } else if (ev.type === "status" && !ev.status.available) {
+            for (const aid of attachedIds) {
+              handler({
+                attachId: aid,
+                seq: 0,
+                kind: "error",
+                message: "Lost connection to local Nexus bridge.",
+              });
+            }
+          }
+        });
+      },
+    },
+  };
+}
 
 type TerminalOutputEvent = {
   attachId: string;
@@ -201,6 +292,9 @@ export function createNexusTerminalProvider(
   return {
     async connect(endpoint: TerminalEndpointRef): Promise<TerminalConnection> {
       const args = attachArgs(endpoint.endpointId);
+      const transportDeps: NexusTerminalDeps = canUseLocalBridgeTerminal(deps.bridgeLive, args)
+        ? createBridgeTerminalDeps(deps.bridgeLive)
+        : deps;
       const trackedSessionId = "sessionId" in args ? args.sessionId.trim() : null;
       const textDecoder = new TextDecoder("utf-8", { fatal: false });
       let trackedHandle: ActiveTerminalHandle | null = null;
@@ -414,7 +508,7 @@ export function createNexusTerminalProvider(
         }
       };
 
-      off = deps.events.on("terminal", (raw) => {
+      off = transportDeps.events.on("terminal", (raw) => {
         if (closed) return;
         const event = raw as TerminalOutputEvent;
         if (attachId !== undefined && event.attachId !== attachId) return;
@@ -472,7 +566,7 @@ export function createNexusTerminalProvider(
 
       try {
         if (off?.ready) await off.ready;
-        ({ attachId } = await attachWithManifestRetry(deps, args));
+        ({ attachId } = await attachWithManifestRetry(transportDeps, args));
         if (trackedSessionId && attachId) {
           if (
             activeTerminalHandles.size >= MAX_ATTACHED_TERMINAL_SNAPSHOTS &&
@@ -495,13 +589,13 @@ export function createNexusTerminalProvider(
             exited: false,
             closed: false,
             write: async (data: string) => {
-              await deps.backend.invoke("terminal_input", {
+              await transportDeps.backend.invoke("terminal_input", {
                 attachId: boundAttachId,
                 data: bytesToBase64(new TextEncoder().encode(data)),
               });
             },
             resize: async (cols: number, rows: number) => {
-              const result = await deps.backend.invoke<{ ok?: boolean }>("terminal_resize", {
+              const result = await transportDeps.backend.invoke<{ ok?: boolean }>("terminal_resize", {
                 attachId: boundAttachId,
                 cols,
                 rows,
@@ -542,7 +636,7 @@ export function createNexusTerminalProvider(
           if (closed) return Promise.reject(new Error(lastError || "Terminal attachment is already closed."));
           if (!outputListeners.size || !sizeListeners.size) return Promise.reject(new Error("Terminal output listeners are not ready."));
           startPromise ??= withTimeout(
-            deps.backend.invoke<{ ok: boolean }>("terminal_start", { attachId }),
+            transportDeps.backend.invoke<{ ok: boolean }>("terminal_start", { attachId }),
             START_TIMEOUT_MS,
             "Timed out waiting for terminal stream to start.",
           ).then((result) => {
@@ -582,7 +676,7 @@ export function createNexusTerminalProvider(
         },
         write(data: string) {
           if (closed) return;
-          void deps.backend.invoke("terminal_input", {
+          void transportDeps.backend.invoke("terminal_input", {
             attachId,
             data: bytesToBase64(new TextEncoder().encode(data)),
           });
@@ -593,7 +687,7 @@ export function createNexusTerminalProvider(
               new Error(lastError || "Terminal attachment is already closed."),
             );
           }
-          return deps.backend
+          return transportDeps.backend
             .invoke<{ ok?: boolean }>("terminal_resize", { attachId, cols, rows })
             .then((result) => {
               if (result?.ok !== true) {
@@ -622,7 +716,7 @@ export function createNexusTerminalProvider(
           exitListeners.clear();
           errorListeners.clear();
           off();
-          void deps.backend.invoke("terminal_detach", { attachId });
+          void transportDeps.backend.invoke("terminal_detach", { attachId });
         },
       };
     },

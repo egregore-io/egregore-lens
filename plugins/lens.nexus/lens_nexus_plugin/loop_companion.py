@@ -14,6 +14,7 @@ import time
 
 from .nexus_loops import atomic_write
 from .nexus_loops_fallback import FallbackLoopService
+from .nexus_cli import NexusCliError, resolve_nexus_executable
 from .nexus_loops_runner import operator_environment
 
 logger = logging.getLogger(__name__)
@@ -60,9 +61,10 @@ def live_boot():
     if not boot:
         return None
     try:
-        check = subprocess.run(["nexus", "--json", "whoami"], stdin=subprocess.DEVNULL,
+        cli = resolve_nexus_executable()
+        check = subprocess.run([cli, "--json", "whoami"], stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, env=operator_environment())
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.TimeoutExpired, NexusCliError) as exc:
         err_kind = type(exc).__name__
         logger.warning("[loops.companion.probe_failed] live_boot whoami probe failed (%s)", err_kind)
         _emit_loop_event(

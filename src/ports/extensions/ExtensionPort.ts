@@ -152,6 +152,8 @@ export type ExtensionSurfaceContribution = {
   label: string;
   description: string;
   HeaderControls?: ComponentType<ExtensionHeaderControlsProps>;
+  /** The page itself shows all that its HeaderControls say, so alone in the middle it needs no bar. */
+  headerInPage?: boolean;
   HeaderRightControls?: ComponentType<ExtensionHeaderControlsProps>;
   /**
    * Declares that this surface supplies a header descriptor for the H0 title
@@ -207,6 +209,18 @@ export type ExtensionSurfaceContribution = {
   Render: ComponentType<ExtensionSurfaceRenderProps>;
 };
 
+export type RailPageFacts = Readonly<{
+  /** How much stands there; null: not known. */
+  count: number | null;
+  /** Something there waits for the person. */
+  waiting: boolean;
+}>;
+export type RailPageSource = Readonly<{
+  /** The same object until something changed. */
+  read(): RailPageFacts;
+  subscribe(listener: () => void): () => void;
+}>;
+
 export type ExtensionRailContribution = {
   id: string;
   label: string;
@@ -214,8 +228,9 @@ export type ExtensionRailContribution = {
   /** "section": renders INLINE in the regular rail among its sections (the
    * manifest-fed shape — nexus). "takeover": replaces the contextual middle
    * band while the owning surface is active (action board, CLI Manager).
-   * "footer": fills a plugin seat in the rail footer (usage strip). */
-  placement?: "section" | "takeover" | "footer";
+   * "footer": fills a plugin seat in the rail footer (usage strip).
+   * "workspace": a block of its own in the Workspace, offered under Add section. */
+  placement?: "section" | "takeover" | "footer" | "workspace";
   Render: ComponentType<ExtensionRailRenderProps>;
 };
 
@@ -300,9 +315,19 @@ export type ExtensionChipRenderProps = {
   pane?: WorkbenchPane;
 };
 
+/** Where the message composer draws a chip. In a menu, a chip draws a menu row. */
+export type ComposerPlace =
+  | "bar-left" | "bar-right"
+  | "under-left" | "under-right"
+  | "plus" | "model-menu";
+
 export type ExtensionChipContribution = {
   id: string;
   label: string;
+  /** The seat that draws it. Without one, nothing does. */
+  place?: ComposerPlace;
+  /** Its position in that place, smallest first. Without one it comes last. */
+  order?: number;
   Render?: ComponentType<ExtensionChipRenderProps>;
 };
 
@@ -383,6 +408,8 @@ export type ExtensionHost = {
   rail: ExtensionRailRegistry;
   registerSettings: (contribution: SettingsContribution) => SettingsContribution;
   registerWorkspaceTicketsView?: (Component: ComponentType) => () => void;
+  /** What a page of this extension says about itself at the foot of the left rail. Asked only while the rail shows it. */
+  registerRailPageFacts?: (surfaceId: string, source: RailPageSource) => () => void;
   surfaces: ExtensionSurfaceRegistry;
   toasts: ExtensionToastRegistry;
   views: ExtensionViewRegistry;

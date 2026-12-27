@@ -11,8 +11,11 @@ logger = logging.getLogger("lens.bus.nudge")
 
 def nudge(data_root: Path) -> bool:
     """Tell a running Lens that a store has new events (best-effort, no data)."""
+    af_unix = getattr(socket, "AF_UNIX", None)
+    if af_unix is None:
+        return False
     path = Path(data_root) / "bus" / "nudge.sock"
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    sock = socket.socket(af_unix, socket.SOCK_DGRAM)
     try:
         sock.sendto(b"n", str(path))
         return True

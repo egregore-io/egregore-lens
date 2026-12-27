@@ -741,7 +741,7 @@ function EmptyPanel({
 
 function LoadingView() {
   return (
-    <div className="lens-an-loading" aria-busy="true" aria-label="Loading analytics">
+    <div className="lens-an-loading" data-lens-opening-pending="" aria-busy="true" aria-label="Loading analytics">
       <div className="lens-an-metrics">
         {[0, 1, 2, 3].map((i) => (
           <div className="lens-an-metric" key={i}>

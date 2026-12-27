@@ -1,3 +1,4 @@
+import { isAbsoluteLocalPath } from "@/files/paths";
 import { isHumanMember, isRemoteMember, type NexusMember, type NexusRuntime } from "./model";
 import { gatewaySourceProblem } from "./projectNexusLinkWrite";
 
@@ -30,7 +31,5 @@ export function localOperatorSessionFolder(
   if (!owner || !isLocalOperatorSession(owner, member) || !runtime || isRemoteMember(runtime)
     || runtime.agentId !== owner.agentId || runtime.runtimeId !== owner.sessionId) return;
   const folder = runtime.cwd;
-  if (folder && folder.startsWith("/") && !folder.startsWith("//") && !/[\u0000-\u001f\u007f]/.test(folder)) {
-    return folder;
-  }
+  if (folder && isAbsoluteLocalPath(folder)) return folder;
 }

@@ -248,10 +248,11 @@ def _read_artifacts_worker(
 ) -> tuple[int, dict[str, Any]]:
     _arm_parent_death(parent_pid)
     _arm_reader_deadline()
-    try:
-        os.nice(10)
-    except OSError:
-        pass
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
     try:
         import pactree
 
@@ -280,10 +281,11 @@ def _read_transcript_worker(
 ) -> tuple[int, dict[str, Any]]:
     _arm_parent_death(parent_pid)
     _arm_reader_deadline()
-    try:
-        os.nice(10)
-    except OSError:
-        pass
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
     try:
         import pactree
 

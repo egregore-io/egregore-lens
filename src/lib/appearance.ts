@@ -7,6 +7,9 @@ export type ThemeMode = "light" | "dark" | "system";
  * lit stage; Matte keeps the same plate geometry with flat, solid fills. */
 export type SurfaceFinish = "glass" | "matte";
 
+/** How much of an agent's work a chat shows, where the theme offers it. */
+export type ChatDetail = "sleek" | "detailed";
+
 /** Row rhythm density (B-164): Comfortable vs Compact. */
 export type DensityMode = "comfortable" | "compact";
 
@@ -24,6 +27,11 @@ export interface AppearanceSettings {
   uiFontSize: number;
   codeFontSize: number;
   chatWidth: number;
+  chatDetail: ChatDetail;
+  /** Off: Lens starts behind a still cover instead of the opening. */
+  openingAnimation: boolean;
+  /** Off: the drawings behind a page stand still. */
+  movingBackgrounds: boolean;
 }
 
 /** The knob subset a theme/preset JSON entry may carry (bundledThemes.json
@@ -146,6 +154,9 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   uiFontSize: 17,
   codeFontSize: 13,
   chatWidth: 56,
+  chatDetail: "sleek",
+  openingAnimation: true,
+  movingBackgrounds: true,
 };
 
 // THE light default = the "Paper" look users have always gotten from the
@@ -356,6 +367,8 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   root.dataset.translucentSidebar = settings.translucentSidebar ? "true" : "false";
   root.dataset.surface = settings.surface;
   root.dataset.density = settings.density;
+  root.dataset.chatDetail = settings.chatDetail;
+  root.dataset.movingBackgrounds = String(settings.movingBackgrounds);
 
   const css = compileAppearanceCss(settings);
   uiDebug(
@@ -438,6 +451,9 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
       40,
       72,
     ),
+    chatDetail: candidate.chatDetail === "detailed" ? "detailed" : DEFAULT_APPEARANCE.chatDetail,
+    openingAnimation: readBool(candidate.openingAnimation, DEFAULT_APPEARANCE.openingAnimation),
+    movingBackgrounds: readBool(candidate.movingBackgrounds, DEFAULT_APPEARANCE.movingBackgrounds),
   };
 }
 

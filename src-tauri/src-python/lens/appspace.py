@@ -77,6 +77,20 @@ def register_on_egregore_configured(callback: Callable[[], None]) -> None:
         callback()
 
 
+class EgregoreUnavailableError(RuntimeError):
+    """Raised when an Egregore Chat code path is invoked without `egregore` installed."""
+
+
+def is_egregore_available() -> bool:
+    """Return True if the optional `egregore` runtime package is importable."""
+    import importlib.util
+
+    # The Nexus SDK alone provides a namespace with no runtime __init__.py.
+    # Avoid importing the full runtime here: its initializer configures logging.
+    spec = importlib.util.find_spec("egregore")
+    return spec is not None and spec.origin is not None
+
+
 def configure_egregore_appspace():
     """Initialize Egregore's process appspace for Lens (idempotent, lazy-safe)."""
     global _EGREGORE_APPSPACE
@@ -84,7 +98,12 @@ def configure_egregore_appspace():
     with _EGREGORE_CONFIG_LOCK:
         if _EGREGORE_APPSPACE is not None:
             return _EGREGORE_APPSPACE
-        from egregore import appspace as egregore_appspace
+        try:
+            from egregore import appspace as egregore_appspace
+        except ImportError as exc:
+            raise EgregoreUnavailableError(
+                "Egregore Chat runtime is not included in this Lens build."
+            ) from exc
 
         instance = egregore_appspace.init(
             APPSPACE_NAME,

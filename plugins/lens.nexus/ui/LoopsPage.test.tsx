@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { ThemeScope } from "@/ui/design/ThemeScope";
+import { ThemeScope } from "@lens/plugin";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { KindMark } from "./LoopInspector";
@@ -40,12 +40,12 @@ const page = (name: string) => screen.findByRole("region", { name: `Inspect ${na
 it("inspects machine jobs without offering a mutation and reads their journal by discovered identity", async () => {
   const { invoke, backend } = fixture();
   render(<LoopsPage backend={backend} />);
-  const row = (await screen.findByRole("button", { name: "Inspect Erp pr watch" })).closest(".nx-list-row") as HTMLElement;
+  const row = (await screen.findByRole("button", { name: "Inspect ERP PR watch" })).closest(".nx-list-row") as HTMLElement;
   expect(row.closest("section")?.querySelector("h2")?.textContent).toContain("Found on this machine");
   expect(within(row).getByText("Always on · Read only · Last run failed")).toBeTruthy();
-  expect(within(row).getByRole("button", { name: "Adopt Erp pr watch" }).hasAttribute("disabled")).toBe(false);
-  fireEvent.click(within(row).getByRole("button", { name: "Inspect Erp pr watch" }));
-  const job = await page("Erp pr watch");
+  expect(within(row).getByRole("button", { name: "Adopt ERP PR watch" }).hasAttribute("disabled")).toBe(false);
+  fireEvent.click(within(row).getByRole("button", { name: "Inspect ERP PR watch" }));
+  const job = await page("ERP PR watch");
   expect(await within(job).findByText("Service started")).toBeTruthy();
   expect(within(job).queryByText("Run now")).toBeNull();
   expect(within(job).queryByRole("button", { name: "Pause" })).toBeNull();
@@ -156,13 +156,13 @@ it("shows project machine jobs as read-only with precise times and the original 
   const invoke = vi.fn(async (verb: string) => verb === "loops_list" ? { loops: [], candidates } : { entries: [] });
   render(<LoopsPage projectId="jobs-calendar" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
   expect(screen.getByRole("heading", { name: "Job library" })).toBeTruthy();
-  await screen.findByText("20s past each minute");
+  await screen.findByText("Every minute");
   expect(screen.getByText("Daily at 03:00")).toBeTruthy();
   expect(screen.getByText("Mon..Fri 12:00")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Adopt/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Inspect Erp pr watch" }));
-  const job = await page("Erp pr watch");
+  fireEvent.click(screen.getByRole("button", { name: "Inspect ERP PR watch" }));
+  const job = await page("ERP PR watch");
   expect(within(job).getByText("*-*-* *:*:20")).toBeTruthy();
   expect(within(job).queryByRole("button", { name: "Pause" })).toBeNull();
   expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history"].includes(verb))).toBe(true);
@@ -176,7 +176,7 @@ it("clears empty project filters without reloading jobs", async () => {
   expect(screen.getByText("No jobs match.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   expect(screen.getByText("Branch check")).toBeTruthy();
-  expect(screen.getByText("Erp pr watch")).toBeTruthy();
+  expect(screen.getByText("ERP PR watch")).toBeTruthy();
   expect(invoke).toHaveBeenCalledTimes(1);
 });
 
@@ -184,7 +184,7 @@ it("uses the same agent mark for qualified targets in the list and on the job pa
   const candidates = [found, { ...found, id: "other", name: "Other watcher", target: "agent:HELPER" }];
   const invoke = vi.fn(async (verb: string) => verb === "loops_list" ? { loops: [], candidates } : { entries: [] });
   render(<LoopsPage projectId="jobs-icons" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
-  const first = (await screen.findByRole("button", { name: "Inspect Erp pr watch" }));
+  const first = (await screen.findByRole("button", { name: "Inspect ERP PR watch" }));
   const second = screen.getByRole("button", { name: "Inspect Other watcher" });
   const avatar = (row: HTMLElement) => row.querySelector(".nx-identicon")?.outerHTML;
   expect(avatar(first)).toBeTruthy();
@@ -247,8 +247,8 @@ it("keeps managed controls on the job page, returns to the list, and keeps machi
   expect(job.getByRole("button", { name: "Run now" })).toBeTruthy();
   expect(job.getByRole("button", { name: "Pause" })).toBeTruthy();
   fireEvent.click(job.getByRole("button", { name: "Jobs" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Inspect Erp pr watch" }));
-  expect(within(await page("Erp pr watch")).queryByRole("button", { name: "Pause" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Inspect ERP PR watch" }));
+  expect(within(await page("ERP PR watch")).queryByRole("button", { name: "Pause" })).toBeNull();
   expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history"].includes(verb))).toBe(true);
 });
 

@@ -50,7 +50,7 @@ const PAGE_CONTRIBUTION_LABELS: Record<string, string> = {
   workspace: "Workspace",
   profiles: "Profiles",
   agents: "Agents",
-  extensions: "Extensions",
+  extensions: "Plugins",
   settings: "Settings",
   chat: "Chat",
   session_brief: "Session details",
@@ -180,12 +180,13 @@ export function MobileHeader() {
       <dialog
         ref={dialog}
         aria-label="Open tabs"
-        className="lens-phone-tabs"
+        className="lens-dialog-frame lens-phone-tabs"
         onClose={() => setConfirmStop(null)}
       >
-        <div>
-          Open tabs
+        <div className="lens-dialog-frame-head">
+          <h2>Open tabs</h2>
           <button
+            className="lens-button lens-dialog-frame-close"
             aria-label="Close tabs"
             onClick={() => {
               setConfirmStop(null);
@@ -196,13 +197,15 @@ export function MobileHeader() {
           </button>
         </div>
         {confirmStop ? (
-          <div className="lens-phone-confirm" data-phone-stop-confirm="">
+          <div className="lens-dialog-frame-foot lens-phone-confirm" data-phone-stop-confirm="">
             <p>Stop {title}?</p>
-            <button type="button" onClick={() => setConfirmStop(null)}>
+            <button type="button" className="lens-button" onClick={() => setConfirmStop(null)}>
               Cancel
             </button>
             <button
               type="button"
+              className="lens-button"
+              data-lens-variant="destructive"
               data-phone-stop-confirm-ok=""
               onClick={() => {
                 const run = confirmStop;

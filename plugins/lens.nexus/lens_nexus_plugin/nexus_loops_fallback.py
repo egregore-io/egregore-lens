@@ -57,8 +57,10 @@ def _stop_process(proc):
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else:
+    elif hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
         _kill_group(proc.pid)
+    elif proc.poll() is None:
+        proc.kill()
     proc.wait()
     if proc.stdin is not None:
         proc.stdin.close()
@@ -251,6 +253,9 @@ class FallbackLoopService:
                    (SELECT id FROM history WHERE job=? ORDER BY id DESC LIMIT 20)""", (key, key))
 
     def _launch(self, key):
+        # The companion and runner also run standalone, without the Lens host.
+        if os.name != "nt" and not (hasattr(os, "killpg") and hasattr(os, "getpgrp") and hasattr(signal, "SIGKILL")):
+            raise ValueError("This computer cannot manage background loop processes.")
         kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         return subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("nexus_loops_runner.py")),
                                  str(self._path(key)), "--parent-pipe"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

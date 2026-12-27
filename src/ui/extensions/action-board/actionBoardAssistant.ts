@@ -478,6 +478,7 @@ export async function createAssistantItems(
       id,
       title: patch.title?.trim() || "",
       source: patch.source ?? "lens",
+      metadata: { ...patch.metadata, ticketType: "issue" },
       createdAt: now + index,
       updatedAt: now + index,
     } as PersistedActionItem;

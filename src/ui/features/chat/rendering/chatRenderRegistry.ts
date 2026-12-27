@@ -5,6 +5,8 @@ import type {
   ChatRenderKind,
   ChatXmlKind,
 } from "@/lib/types";
+import type { ChatStreamRow } from "@/lib/types";
+import { BUILT_IN_EVENTS, describeAuxiliary, type ChatEvent, type DescribeChatEvent } from "./chatEvents";
 import { UnknownXmlTurn } from "./toolRenderers";
 import {
   OverseerIngressXmlTurn,
@@ -42,6 +44,34 @@ const registeredRenderers = chatRendererRegistryForHotData(
   import.meta.hot?.data as ChatRendererHotData | undefined,
 );
 
+/** What a registered row is to a reader. "noted" stands on its own in the course of a chat;
+ * "silent" draws nothing. A version of the chat decides from it how the row is arranged. */
+export type RegisteredRowAct = "noted" | "silent";
+const silentKinds = new Set<string>();
+const describers = new Map<string, DescribeChatEvent>();
+const described = new WeakMap<ChatStreamRow, readonly ChatEvent[] | null>();
+
+/** What a row tells as events, or null for words, steps and rows that are drawn by themselves. */
+export function chatEventsOf(row: ChatStreamRow): readonly ChatEvent[] | null {
+  if (row.kind === "tool_call_group") return null;
+  let events = described.get(row);
+  if (events === undefined) {
+    if (row.kind === "auxiliary") {
+      events = describeAuxiliary(row);
+    } else {
+      const describe = row.renderKind ? describers.get(row.renderKind) ?? BUILT_IN_EVENTS[row.renderKind] : undefined;
+      events = describe?.(row) ?? null;
+      if (events && !events.length) events = null;
+    }
+    described.set(row, events);
+  }
+  return events;
+}
+
+export function registeredRowAct(kind: string): RegisteredRowAct | null {
+  return registeredRenderers.has(kind) ? (silentKinds.has(kind) ? "silent" : "noted") : null;
+}
+
 export const BUILT_IN_CHAT_RENDER_KIND_SET = {
   assistant_message: true,
   internal_thought: true,
@@ -70,6 +100,9 @@ const XML_ROUTES: Array<[RegExp, ChatXmlKind]> = [
 export function registerChatRowRenderer(
   kind: string,
   Component: SpecialChatRowRenderer,
+  act: RegisteredRowAct = "noted",
+  /** Tells the row as events, for a chat that draws all of them alike. */
+  describe?: DescribeChatEvent,
 ): () => void {
   if (isBuiltInChatRenderKind(kind)) {
     throw new Error(
@@ -77,9 +110,15 @@ export function registerChatRowRenderer(
     );
   }
   registeredRenderers.set(kind, Component);
+  if (describe) describers.set(kind, describe);
+  else describers.delete(kind);
+  if (act === "silent") silentKinds.add(kind);
+  else silentKinds.delete(kind);
   return () => {
     if (registeredRenderers.get(kind) === Component) {
       registeredRenderers.delete(kind);
+      silentKinds.delete(kind);
+      describers.delete(kind);
     }
   };
 }

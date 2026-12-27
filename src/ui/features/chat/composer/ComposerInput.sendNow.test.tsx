@@ -2,7 +2,7 @@
 // the rule: Lens never holds a send. Send stays enabled while an earlier
 // prompt waits for its acknowledgement, and a live session chat sends at once
 // while the phone reconnects (the transport queues it in order).
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 
 const { mobile, mockSubmit, mockSurfaceError } = vi.hoisted(() => {
@@ -46,7 +46,7 @@ vi.mock("@/stores/userActions", () => ({
   surfaceUserActionError: mockSurfaceError,
 }));
 
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInBar as ComposerInput, describeDesigns } from "@/testing/composerDesigns";
 import { ComposerDraft } from "./ComposerDraft";
 import { MobileDisconnect } from "@/lib/mobileDisconnect";
 import { ChatContractProvider } from "../chatContractContext";
@@ -85,7 +85,7 @@ const sendButton = () => document.querySelector<HTMLButtonElement>("button.lens-
 const type = (draft: ComposerDraft, text: string) => act(() => draft.setText(text));
 const sentTexts = () => mockSubmit.mock.calls.map(call => (call[0] as { text: string }).text);
 
-describe("Send is never held (Operator's rule)", () => {
+describeDesigns("Send is never held (Operator's rule)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     document.documentElement.dataset.lensMobile = "true";
@@ -163,7 +163,7 @@ function deferred() {
 const queuedTexts = (draft: ComposerDraft) => draft.getSnapshot().queued.map(item => item.text);
 const boxText = () => document.querySelector<HTMLTextAreaElement>("textarea.lens-composer-input")!.value;
 
-describe("queued sends are never dropped, parked or lost (review of f9602455b)", () => {
+describeDesigns("queued sends are never dropped, parked or lost (review of f9602455b)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSubmit.mockReset();

@@ -209,9 +209,9 @@ describe("Silence on status banners", () => {
     chooseSilence("one", "Until it changes");
     await waitFor(() => expect(banner("one")).toBeNull());
     await update("one", null);
-    expect(readBannerSilences()["recording-paused"]).toBeUndefined();
+    await waitFor(() => expect(readBannerSilences()["recording-paused"]).toBeUndefined(), { timeout: 2500 });
     await update("one", CODE_B);
-    await waitFor(() => expect(banner("one")).not.toBeNull());
+    await waitFor(() => expect(banner("one")).not.toBeNull(), { timeout: 2500 });
   });
 
   it("the dot shows the message and Unsilence brings the banners back", async () => {

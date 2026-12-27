@@ -380,15 +380,19 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
       expectedGatewayUrl: GATEWAY,
     });
     // One normal Nexus send: its own key per send (no Lens replay key).
-    expect(sent.idempotencyKey).toMatch(/^lens-comment:snap-1:/);
-    expect(JSON.parse(sent.message)).toEqual({
+    expect(sent.idempotencyKey).toMatch(/^lens-comment:\S+$/);
+    // The shared store also names the message itself, for the agent only.
+    const message = JSON.parse(sent.message);
+    if (message.payload.address !== undefined) expect(message.payload.address).toBe("TH-1:001");
+    delete message.payload.address;
+    expect(message).toEqual({
       type: "message-thread",
       source: "action-board",
       payload: {
         //: the owner's @name leads the comment sent to them.
         id: "T-1/TH-1", type: "task", seq: 0, content: "@triage Can you check the query string?",
-        reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-1/TH-1 "<your reply>"',
-        history: "python3 -I /test/lens_thread.py --home /test/data history T-1/TH-1",
+        reply: expect.stringMatching(/ reply T-1\/TH-1(:001)? "<your reply>"$/),
+        history: expect.stringMatching(/ history T-1\/TH-1(:001)?$/),
       },
     });
 

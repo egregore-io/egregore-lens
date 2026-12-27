@@ -1254,44 +1254,9 @@ code .lens-refchip .lens-refchip-avatar {
   filter: brightness(0.94);
 }
 
-/* ---- the reference overlay (the ticket pop-up's shape, shared by decisions
-   and messages) ---- */
-.lens-refoverlay-layer {
-  position: fixed;
-  inset: 0;
-  z-index: var(--lens-z-modal);
-  display: grid;
-  place-items: start center;
-  padding: 8vh 16px 16px;
-  background: color-mix(in srgb, var(--lens-bg-primary) 62%, transparent);
-}
-
-.lens-refoverlay {
-  display: flex;
-  flex-direction: column;
-  width: min(720px, 100%);
-  max-height: 80vh;
-  overflow: hidden;
-  border: 1px solid var(--lens-border-strong);
-  border-radius: var(--lens-radius-xl);
-  background: var(--lens-bg-secondary);
-  box-shadow: var(--lens-shadow-popover);
-  color: var(--lens-text-secondary);
-  outline: none;
-}
-
-.lens-refoverlay-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 8px 8px 8px 14px;
-  border-bottom: 1px solid var(--lens-border-default);
-}
-
 .lens-refoverlay-mark {
   display: inline-flex;
-  flex: none;
+  margin-inline-end: 0.5rem;
   color: color-mix(in srgb, var(--lens-project-pink) 80%, var(--lens-text-primary));
 }
 
@@ -1300,25 +1265,9 @@ code .lens-refchip .lens-refchip-avatar {
   height: 16px;
 }
 
-.lens-refoverlay-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--lens-text-primary);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .lens-refoverlay-glyph {
   width: 15px;
   height: 15px;
-}
-
-.lens-refoverlay-body {
-  min-height: 0;
-  overflow: auto;
-  padding: 12px 14px 14px;
 }
 
 .lens-refoverlay-note {
@@ -2522,7 +2471,7 @@ code .lens-refchip .lens-refchip-avatar {
   padding: 10px 15px 14px;
   overflow-wrap: anywhere;
   color: var(--lens-text-primary);
-  background: linear-gradient(110deg, var(--lens-surface-raised), var(--lens-bg-secondary));
+  background: var(--lens-cover, linear-gradient(110deg, var(--lens-surface-raised), var(--lens-bg-secondary)));
 }
 .lens-peek-shell[data-lens-theme-scope] {
   background: var(--lens-bg-secondary);

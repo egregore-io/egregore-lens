@@ -9,7 +9,9 @@
 // (`refuse`) fails every comments command with "comment store unavailable:
 // <reason>", as lens/domains/comments/availability.py does. The send side
 // mirrors admission, frozen snapshots and latest receipt idempotency.
+import type { LensCommentsRuntime } from "../../LensRuntimeContract";
 import type {
+  ActionDecision,
   CommentDecisionSummary,
   CommentEntry,
   CommentReceipt,
@@ -25,6 +27,29 @@ type StoredEntryInput = Pick<CommentEntry, "kind" | "author" | "source" | "relay
 type StoredThread = CommentThread & {
   entries: CommentEntry[];
   recipients: CommentThreadRecipient[];
+};
+
+/**
+ * Set by the parity run (src/stores/threads/__tests__/parity.config.mjs): the
+ * comment suites then use the discussions kept in Nexus. Refusals and holds
+ * stay here, in front of either store.
+ */
+export const commentsOverNexus = {
+  use: null as null | {
+    taskThreadCount(id: string): number;
+    ticketChanged(item: PersistedActionItem): Promise<void>;
+    decisionChanged(decision: ActionDecision): Promise<void>;
+    subscribeSubject: LensCommentsRuntime["subscribeSubject"];
+    subscribeChanges: LensCommentsRuntime["subscribeChanges"];
+    /** Answer with these fields for one comment or discussion. The store itself does not hold them. */
+    garble: (id: string, fields: Partial<CommentEntry> | Partial<CommentThread>) => void;
+    handle: (command: string, args: Record<string, unknown>) => Promise<unknown>;
+    storeEntry: (threadId: string, entry: Partial<CommentEntry> & Pick<CommentEntry, "body">, hasTicket: (id: string) => boolean) => CommentEntry;
+    /** What the store holds, with the short IDs that the suites name. */
+    threads: () => Map<string, StoredThread>;
+    receipts: () => CommentReceipt[];
+    reset: () => void;
+  },
 };
 
 export type FakeCommentsStore = ReturnType<typeof createFakeCommentsStore>;
@@ -44,6 +69,8 @@ export function createFakeCommentsStore({
   decisions?: ReadonlyMap<string, DecisionRow>;
   now: () => number;
 }) {
+  // A new stand-in backend holds nothing yet, the shared store included.
+  commentsOverNexus.use?.reset();
   const threads = new Map<string, StoredThread>();
   const counters = { thread: 0, recipient: 0, entry: 0, snapshot: 0, receipt: 0 };
   /** Every receipt recorded, in order (the backend keeps them all). */
@@ -97,6 +124,10 @@ export function createFakeCommentsStore({
       const extra = Object.keys(subject).filter((key) => !["kind", "v", "decisionId"].includes(key));
       if (extra.length) fail(command, `decision subject has unknown fields: ${extra.sort().join(", ")}`);
       return { kind: "decision", key: decisionId, projectId: null, subjectRef: null, subject };
+    }
+    if (subject.kind === "element") {
+      const { projectId, owner, elementId } = subject;
+      return { kind: "element", key: JSON.stringify([projectId, owner, elementId]), projectId: String(projectId), subjectRef: null, subject };
     }
     if (subject.kind === "file_range") {
       const path = String(subject.path ?? "");
@@ -223,9 +254,10 @@ export function createFakeCommentsStore({
     return null;
   }
 
+  /** A decided decision still takes new discussions (`allows_decision_followup`). */
   function closedSubject(kind: string, key: string): string | null {
     const found = terminal(kind, key);
-    return found ? `${found.ref ?? `this ${kind === "task" ? "ticket" : kind}`} is ${found.word}: reopen it to start a discussion` : null;
+    return found && found.word !== "decided" ? `${found.ref ?? `this ${kind === "task" ? "ticket" : kind}`} is ${found.word}: reopen it to start a discussion` : null;
   }
 
   /** As lifecycle.close_for_subject + announce: after a status write. */
@@ -270,6 +302,11 @@ export function createFakeCommentsStore({
     }
     if (refusal.reason !== null && command.startsWith("comments.")) {
       fail(command, `comment store unavailable: ${refusal.reason}`);
+    }
+    if (commentsOverNexus.use) {
+      const answer = await commentsOverNexus.use.handle(command, args);
+      await maybeHold(command);
+      return answer;
     }
     switch (command) {
       case "comments.latest_entry_id":
@@ -376,8 +413,15 @@ export function createFakeCommentsStore({
       }
       case "comments.file_unsent_list": {
         const path = String(args.path ?? "");
+        const items = [...threads.values()]
+          .filter((thread) => thread.subject_kind === "file" && thread.subject_key === path && thread.state === "open")
+          .sort((a, b) => refNumber(a) - refNumber(b))
+          .flatMap((thread) => entryPage(thread, null, 100).entries
+            .filter((entry) => entry.source === "local_user" && (entry.kind === "note" || entry.kind === "ask")
+              && !(entry.recipients ?? []).some((recipient) => recipient.delivery?.state === "accepted_by_bus"))
+            .map((entry) => ({ thread: publicThread(thread), entry })));
         await maybeHold(command);
-        return { path, items: [] };
+        return { path, items };
       }
       case "comments.entries_list": {
         const thread = requireThread(command, args.thread_id);
@@ -716,9 +760,14 @@ export function createFakeCommentsStore({
 
   /** Threads about a task, for the delete refusal. */
   function taskThreadCount(taskId: string): number {
+    if (commentsOverNexus.use) return tasks.has(taskId) ? commentsOverNexus.use.taskThreadCount(taskId) : 0;
     return [...threads.values()].filter(
       (thread) => thread.subject_kind === "task" && thread.subject_key === taskId,
     ).length;
+  }
+
+  function sharedEntry(threadId: string, entry: Partial<CommentEntry> & Pick<CommentEntry, "body">) {
+    return commentsOverNexus.use!.storeEntry(threadId, entry, id => tasks.has(id));
   }
 
   function deleteTaskThreads(taskId: string): number {
@@ -733,7 +782,7 @@ export function createFakeCommentsStore({
   }
 
   return {
-    threads,
+    get threads() { return commentsOverNexus.use?.threads() ?? threads; },
     handle,
     terminal,
     subjectStateChanged,
@@ -744,6 +793,10 @@ export function createFakeCommentsStore({
       threadId: string,
       input: { body: string; author: CommentEntry["author"]; providerId?: string; messageId?: string },
     ): CommentEntry {
+      if (commentsOverNexus.use) {
+        return sharedEntry(threadId, { kind: "reply", author: input.author, body: input.body, source: "relay",
+          relay: { provider_id: input.providerId ?? "bus", message_id: input.messageId ?? crypto.randomUUID() } });
+      }
       const thread = requireThread("test.relay", threadId);
       const entry = appendEntry(thread, {
         kind: "reply",
@@ -767,6 +820,10 @@ export function createFakeCommentsStore({
       threadId: string,
       input: { body: string; author: CommentEntry["author"]; replyTo?: string; capabilityId?: string },
     ): CommentEntry {
+      if (commentsOverNexus.use) {
+        return sharedEntry(threadId, { kind: "reply", author: input.author, body: input.body, source: "local_reply_door",
+          reply_to_entry_id: input.replyTo, reply_capability_id: input.capabilityId ?? crypto.randomUUID() });
+      }
       const thread = requireThread("test.reply_door", threadId);
       const answered = input.replyTo ?? thread.entries[thread.entries.length - 1]?.id;
       if (!answered) fail("test.reply_door", "a door reply answers a comment");
@@ -787,6 +844,7 @@ export function createFakeCommentsStore({
      * malformed one: reply fields are copied exactly when given).
      */
     storeEntry(threadId: string, entry: Partial<CommentEntry> & Pick<CommentEntry, "body">): CommentEntry {
+      if (commentsOverNexus.use) return sharedEntry(threadId, entry);
       const thread = requireThread("test.store", threadId);
       const stored = appendEntry(thread, {
         kind: entry.kind ?? "note",
@@ -803,38 +861,48 @@ export function createFakeCommentsStore({
       return clone(stored);
     },
     /** Freeze a delivery snapshot with the given receipts onto a comment. */
+    /** Where a file's discussion stands now, as the store would answer after the file changed. */
+    anchor(threadId: string, file_anchor: CommentThread["file_anchor"]) {
+      if (commentsOverNexus.use) commentsOverNexus.use.garble(threadId, { file_anchor });
+      else requireThread("test.anchor", threadId).file_anchor = file_anchor;
+    },
     admit(
       entryId: string,
       receipts: Array<{ target: string; state: CommentReceipt["state"] | string | null }>,
     ) {
+      const recipients = receipts.map((receipt, index) => ({
+        id: `${entryId}-r${index}`,
+        thread_recipient_id: `tr-${index}`,
+        recipient: { project_id: "p1", kind: "nexus-agent", source: "bus", target_id: receipt.target },
+        agent_id: null,
+        session_id: null,
+        admitted_at: now(),
+        delivery:
+          receipt.state === null
+            ? null
+            : {
+                id: `${entryId}-receipt-${index}`,
+                entry_recipient_id: `${entryId}-r${index}`,
+                state: receipt.state as CommentReceipt["state"],
+                provider_id: null,
+                message_id: null,
+                detail: "",
+                recorded_at: now(),
+              },
+      }));
+      if (commentsOverNexus.use) {
+        commentsOverNexus.use.garble(entryId, { recipients });
+        return;
+      }
       for (const thread of threads.values()) {
         const entry = thread.entries.find((candidate) => candidate.id === entryId);
         if (!entry) continue;
-        entry.recipients = receipts.map((receipt, index) => ({
-          id: `${entryId}-r${index}`,
-          thread_recipient_id: `tr-${index}`,
-          recipient: { project_id: "p1", kind: "nexus-agent", source: "bus", target_id: receipt.target },
-          agent_id: null,
-          session_id: null,
-          admitted_at: now(),
-          delivery:
-            receipt.state === null
-              ? null
-              : {
-                  id: `${entryId}-receipt-${index}`,
-                  entry_recipient_id: `${entryId}-r${index}`,
-                  state: receipt.state as CommentReceipt["state"],
-                  provider_id: null,
-                  message_id: null,
-                  detail: "",
-                  recorded_at: now(),
-                },
-        }));
+        entry.recipients = recipients;
         changed(thread, "addressed", { entryId });
       }
     },
     /** Every receipt recorded, in order. */
-    receipts,
+    get receipts() { return commentsOverNexus.use?.receipts() ?? receipts; },
     /** Mark the legacy reply listener unavailable. */
     stopReplyDoor(reason = "the reply listener has stopped") {
       door.listening = false;
@@ -842,6 +910,7 @@ export function createFakeCommentsStore({
     },
     /** Announce a committed change, as the backend would after a write made elsewhere. */
     notify(threadId: string, change: string) {
+      if (commentsOverNexus.use) return emitFrame("comment_threads_changed", { threadId, change });
       changed(requireThread("test.notify", threadId), change);
     },
     /** Model the project's current runtime links (`null`: not modelled). */
@@ -893,6 +962,7 @@ export function createFakeCommentsStore({
       holding.clear();
       refusal.reason = null;
       links.current = null;
+      commentsOverNexus.use?.reset();
     },
   };
 }

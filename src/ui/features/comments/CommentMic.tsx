@@ -9,10 +9,14 @@ type Props = {
   busy: boolean;
   value: string;
   onChange: (value: string, context?: CommentVoiceContext) => void;
+  /** Also beside a mouse and a keyboard. Without it, only a phone has it here. */
+  everywhere?: boolean;
+  /** What is heard so far, while the field is empty. */
+  onPreview?: (text: string) => void;
 };
 
 /** Voice is a draft edit, never a form submit. Keep the existing Save/Send controls. */
-export function CommentMic({ scope, field, busy, value, onChange }: Props) {
+export function CommentMic({ scope, field, busy, value, onChange, everywhere = false, onPreview }: Props) {
   const phone = usePhoneLayout();
   const Voice = useCommentVoice();
   const revision = useRef(0);
@@ -20,7 +24,7 @@ export function CommentMic({ scope, field, busy, value, onChange }: Props) {
     revision.current++;
     return () => { revision.current++; };
   }, [scope, field, busy, value, Voice, phone]);
-  if (!phone || !Voice || busy) return null;
+  if ((!phone && !everywhere) || !Voice || busy) return null;
   return (
     <Voice key={scope} fallback={<></>} capture={() => {
       const el = field.current;
@@ -33,6 +37,7 @@ export function CommentMic({ scope, field, busy, value, onChange }: Props) {
         field.current === el && el.value === value && !el.readOnly && !el.disabled;
       return {
         before, after, selection: value.slice(start, end), collapsed: start === end, current,
+        ...(onPreview && !value ? { preview: (text: string) => { if (!text || current()) onPreview(text); } } : {}),
         replace(text, context) {
           if (!current()) return false;
           revision.current++;

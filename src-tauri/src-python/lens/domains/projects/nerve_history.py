@@ -71,7 +71,10 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import fcntl
+try:
+    import fcntl  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 import json
 import os
@@ -715,6 +718,8 @@ def _open_home(home: Path) -> tuple[_Dir | None, list[str], str | None]:
     following one; the home is opened from the parent's descriptor without
     following one. Nothing below the home is touched here.
     """
+    if fcntl is None or not _NOFOLLOW or not hasattr(os, "O_DIRECTORY"):
+        return None, [], "Project history is unavailable on this system."
     parent = home.parent
     try:
         parent_st = os.lstat(parent)
@@ -1385,6 +1390,8 @@ def _renameat2(src_dir_fd: int, src: str, dst_dir_fd: int, dst: str) -> None:
 
 def _no_replace_available() -> bool:
     """Whether the call exists: renaming nothing must fail as "no such file", not as "no such call"."""
+    if fcntl is None:
+        return False
     try:
         _renameat2(_AT_FDCWD, "", _AT_FDCWD, "")
     except OSError as exc:

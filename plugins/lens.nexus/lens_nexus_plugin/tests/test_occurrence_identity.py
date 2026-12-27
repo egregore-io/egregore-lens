@@ -2256,3 +2256,28 @@ def test_side_channel_open_tools_stay_bounded_and_prune_evicted_rows(monkeypatch
     assert len(matches_15) == 1
     assert matches_15[0]["tool"]["status"] == "done"
     assert matches_15[0]["tool"]["result"] == "late-15"
+
+
+def test_a_late_copy_names_the_other_id_of_its_item():
+    from lens_nexus_plugin.bridge_models import NexusObserveEvent
+
+    reader = _bound_reader(FakeRecorder())
+    late = [{**event, "aliases": ["shown-1", "", 7]} if event["type"] == "TEXT_MESSAGE_START" else event
+            for event in frames(51, "the answer")]
+    feed(reader, frames(41, "the answer") + late)
+    first, second = reader._events
+    assert first["messageId"] == second["messageId"] == "native-M"
+    assert "aliases" not in first
+    assert second["aliases"] == ["shown-1"]
+    wire = [NexusObserveEvent.model_validate({key: row[key] for key in row if key not in ("mid", "sid")}).model_dump(by_alias=True)
+            for row in (first, second)]
+    assert "aliases" not in wire[0]
+    assert wire[1]["aliases"] == ["shown-1"]
+
+
+def test_a_step_names_the_other_id_of_its_item():
+    reader = _bound_reader(FakeRecorder())
+    events = [(41, {"type": "TOOL_CALL_START", "toolCallId": "toolu_1", "toolCallName": "Bash", "aliases": ["call-1"]}),
+              (42, {"type": "TOOL_CALL_START", "toolCallId": "toolu_2", "toolCallName": "Bash"})]
+    feed(reader, [{**event, "streamEventId": seq, "cursor": _opaque_cursor("boot-A", seq), "epoch": "boot-A", "timestamp": 123} for seq, event in events])
+    assert [(row["tool"]["id"], row.get("aliases")) for row in reader._events] == [("toolu_1", ["call-1"]), ("toolu_2", None)]

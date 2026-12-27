@@ -53,13 +53,13 @@ Inputs: the call site (plugin ctx vs native module) + the target id/wire.
 - **Command bind** (`ctx.commands.bind(id)` plugin; `host.commands.register`
   native): id MUST be manifest-declared (plugin, already gated) OR a registered
   built-in palette id.
-- **Deliberate tab-in** (T-910 r2.1/r2.2; `ctx.nav.openSurface(id, params,
+- **Deliberate tab-in** ( r2.1/r2.2; `ctx.nav.openSurface(id, params,
   { asTab: true })` plugin side; `openAsTabInMain(open)` native side): the
   SAME open runs as a deliberate tab beside main's one thing. A plugin never
   reaches the layout store for it; `check:ui-architecture` rejects a
   `@/stores/workbench/layout` import under `plugins/` (laneHeader's
   pre-existing read is grandfathered).
-- **Backend admission** (T-910 r2.1/r2.2/r2.3; `ctx.backend.invoke(verb, args,
+- **Backend admission** ( r2.1/r2.2/r2.3; `ctx.backend.invoke(verb, args,
   options)`; the same `createPluginBackendInvoke` seam for every plugin):
   `{ read: true }` shares a read lane (24 in flight, FIFO; a read that waits
   35 s is refused, never sent). `{ cleanup: key | true }` shares a cleanup
@@ -100,12 +100,12 @@ Inputs: the call site (plugin ctx vs native module) + the target id/wire.
   the one prod bare call (`tauriCommands.ts:394`) is either namespaced or
   registered `builtin-exempt`. (Joint with C4 wire-naming; C4 owns the global
   `<domain>.*` hard gate, L8 owns the native-vs-plugin symmetry.)
-- **I6 deliberate-tab-door (T-910 r2.2)**: `ctx.nav.openSurface` with
+- **I6 deliberate-tab-door ( r2.2)**: `ctx.nav.openSurface` with
   `asTab` and native `openAsTabInMain` produce the same layout (main gains the
   thing as a deliberate tab; an existing instance, floating or in another
   pane, joins as a tab). Tests: `openInRail.manifest.test.tsx`,
   `openAsTabInMain.test.tsx`; gate: `check:ui-architecture`.
-- **I7 admission-lanes (T-910 r2.2/r2.3)**: with the read and cleanup lanes
+- **I7 admission-lanes ( r2.2/r2.3)**: with the read and cleanup lanes
   full (24 + 16 held), an interrupt is admitted and dispatched at once;
   pending cleanup coalesces per key; a read that waits 35 s is refused; a
   cleanup is never dropped before it is sent (waiting is not refused, a

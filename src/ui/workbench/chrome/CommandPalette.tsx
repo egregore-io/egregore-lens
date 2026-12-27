@@ -37,7 +37,7 @@ import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry
 import { rankPaletteItems } from "./paletteSearch";
 
 const PAGE_COMMANDS: Array<{ id: string; label: string }> = [
-  { id: "extensions", label: "Open Extensions" },
+  { id: "extensions", label: "Open Plugins" },
   { id: "agents", label: "Open Agents" },
   { id: "profiles", label: "Open Profiles" },
   { id: "scaffolds", label: "Open Scaffolds" },
@@ -247,6 +247,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   return (
     <ModalDialog
       overlay={false}
+      layout="own"
       ariaLabel="Command palette"
       panelClassName="lens-shell-palette"
       panelProps={{ "data-testid": "palette-overlay" }}

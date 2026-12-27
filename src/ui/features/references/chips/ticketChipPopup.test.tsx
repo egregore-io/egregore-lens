@@ -22,6 +22,7 @@ import {
 } from "@/ui/extensions/action-board/register";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { readActionBoardItems, refreshActionBoardItems } from "@/ui/extensions/action-board/actionBoardStore";
+import { getTicketByIdOrRef } from "@/stores/entities/boardEntityStore";
 import {
   openLinkedTicketPopup,
   openTicketPopup,
@@ -162,7 +163,12 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
                   }),
           }
         : failList
-          ? { ...actionItemsDomain, list: () => Promise.reject(new Error("offline")) }
+          ? {
+              ...actionItemsDomain,
+              list: () => Promise.reject(new Error("offline")),
+              get: () => Promise.reject(new Error("offline")),
+              getBatch: () => Promise.reject(new Error("offline")),
+            }
           : actionItemsDomain,
       comments: domainCommentsRuntime(),
       projects: {
@@ -421,13 +427,13 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     await waitFor(() => expect(chip("ticket", 0).dataset.chipState).toBe("ready"));
     fireEvent.click(chip("ticket", 0));
     const dialog = await screen.findByRole("dialog", { name: "T-242" });
-    await waitFor(() => expect(readActionBoardItems().some((item) => item.id === task242.id)).toBe(true));
+    await waitFor(() => expect(getTicketByIdOrRef(task242.id)?.id).toBe(task242.id));
 
     await act(async () => {
       backend.table.delete(task242.id);
       await refreshActionBoardItems();
     });
-    await waitFor(() => expect(readActionBoardItems().some((item) => item.id === task242.id)).toBe(false));
+    await waitFor(() => expect(getTicketByIdOrRef(task242.id)).toBeNull());
     expect(within(dialog).getByText("This ticket is no longer on the board.")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Edit ticket" })).toBeNull();
   });

@@ -3,7 +3,7 @@
 // Nexus page kit; nothing here talks to the backend.
 import type { ReactNode } from "react";
 import { ArrowLeft, ArrowUpRight, ChevronRight, Globe, HardDrive, History, ShieldCheck, TriangleAlert } from "lucide-react";
-import { Button, Select } from "@/ui/design/primitives/controls";
+import { Button, Select } from "@lens/plugin";
 import { ListRow, Panel, SearchField, StatusPill, type StatusPillTone } from "./components/kit";
 import { Target } from "./LoopInspector";
 import { LoopKindStrip } from "./LoopKindStrip";

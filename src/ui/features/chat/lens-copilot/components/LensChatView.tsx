@@ -39,6 +39,7 @@ export function LensChatView({
       style={style}
     >
       <LensMessageView
+        revealingTranscript={exitingFallback != null || revealFromSkeleton}
         assistantMarkdownComponents={assistantMarkdownComponents}
         assistantMarkdownTransform={assistantMarkdownTransform}
         bottomOcclusionPx={bottomOcclusionPx}

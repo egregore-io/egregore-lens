@@ -12,6 +12,7 @@
 //   nothing that arrived before is shown as new, and nothing is stored.
 import type { InboxReads } from "./laneInbox";
 import type { NexusSnapshot } from "./store";
+import { isBridgeOnlyAuthority } from "./bridgeAgents";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -115,7 +116,7 @@ export class LaneInboxReads {
       entry.reads = { since: this.now(), anchor: null, read: new Set(entry.pendingRead), dismissed: new Set(entry.pendingDismissed) };
       this.emit();
     };
-    if (!source.proved) {
+    if (!source.proved || isBridgeOnlyAuthority(source.gateway)) {
       local();
       return;
     }
@@ -193,7 +194,7 @@ export class LaneInboxReads {
   private pumpTimes(): void {
     if (this.timeInFlight || !this.timeQueue.length) return;
     const source = sourceOf(this.deps.store.getSnapshot());
-    if (!source.gateway) {
+    if (!source.gateway || isBridgeOnlyAuthority(source.gateway)) {
       this.timeQueue = [];
       return;
     }

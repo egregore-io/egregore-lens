@@ -110,3 +110,23 @@ def test_discover_without_presets_file_returns_empty_list(tmp_path, monkeypatch)
     svc = ThemesService()
     res = _run(svc.discover(body=None, app_handle=object()))
     assert res.presets == []
+
+
+def test_every_dark_obsidian_theme_leaves_the_blacks_to_the_foundation():
+    """One set of blacks for all of them: a theme brings its accents, its edges and its light version."""
+    import re
+    from pathlib import Path
+
+    import lens.domains.themes as themes
+
+    bundled = Path(themes.__file__).parent / "bundled"
+    found = sorted(bundled.glob("obsidian-*/theme.css"))
+    assert len(found) >= 4
+    for sheet in found:
+        text = re.sub(r"/\*.*?\*/", "", sheet.read_text(encoding="utf-8"), flags=re.S)
+        for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", text):
+            if selector.strip() != ":root":
+                continue
+            # What is raised or selected lies on the ground and may have the theme's own metal.
+            own = re.findall(r"--lens-(?:bg|surface-(?!raised|selected)|stage|chrome-bg|plate-(?:rail|center|side))[\w-]*(?=\s*:)", body)
+            assert own == [], f"{sheet.parent.name} sets blacks of its own: {own}"

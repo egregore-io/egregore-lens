@@ -1,11 +1,18 @@
+import { saveComment } from "@/ui/features/comments/Discussion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fileNameOf } from "@/files/paths";
 import { humanErrorMessage } from "@/lib/humanErrors";
+import type { Answer, SharedRead } from "@/lib/sharedReads";
 import { useLensRuntimeOptional } from "@/runtime";
+import { useOnScreen } from "@/ui/design/utils/useOnScreen";
+import { joinReview } from "./sharedReview";
 import type {
   ReviewFile,
   ReviewMark,
   ReviewVersion as StoredVersion,
 } from "@/runtime/types/reviews";
+import { shownFile } from "./shownFile";
+import { commentEntryView, wireAttachments } from "@/ports/comments/commentEntries";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
@@ -19,8 +26,8 @@ import {
   type RequestedFileThreadFocus,
   type StandaloneFileAgent,
 } from "../useFileReaderComments";
-import { sendWaitingReviewNotes } from "./sendReviewNote";
-import { reviewSnapshotItems } from "./sendReviewSnapshot";
+import { reviewNotesOf, sendReviewNoteAgain, sendWaitingReviewNotes } from "./sendReviewNote";
+import { reviewSnapshotItems, unsentReviewIds } from "./sendReviewSnapshot";
 import { reviewEntryAuthor } from "./reviewAuthor";
 import {
   buildReviewMentionControl,
@@ -28,9 +35,10 @@ import {
   reviewNoteSentTo,
   reviewSendRoutes,
 } from "./reviewMentions";
+import { ReviewCopyNotice } from "./ReviewCopyNotice";
 import { ReviewLayer } from "./ReviewLayer";
 import { ReviewPages } from "./ReviewPages";
-import type { ReviewNote } from "./reviewTypes";
+import type { ReviewLayerProps, ReviewNote } from "./reviewTypes";
 import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
 
 interface HostProps {
@@ -41,6 +49,7 @@ interface HostProps {
   /** A project file's assigned owner, as the Files view resolved it (real-app B). */
   projectFileOwner?: ProjectFileOwner | null;
   requestedThreadFocus?: RequestedFileThreadFocus | null;
+  renderTools?: ReviewLayerProps["renderTools"];
 }
 
 /** An agent target's exact id (its roster agent id, else its link's target id). */
@@ -63,6 +72,7 @@ function noteView(
   return {
     id: mark.thread.id,
     number: mark.number,
+    projectId: mark.thread.project_id ?? null,
     version: mark.version,
     anchor: {
       page: mark.page,
@@ -77,8 +87,11 @@ function noteView(
       ...reviewEntryAuthor(e.author, operatorName),
       body: e.body,
       time: formatRelativeTime(e.created_at),
+      comment: commentEntryView(e),
     })),
     resolved: mark.thread.state === "closed",
+    closedAt: mark.thread.closed_at,
+    unsent: unsentReviewIds(mark.entries),
     state: addressed
       ? "ready"
       : mark.working
@@ -87,6 +100,7 @@ function noteView(
           ? "sent"
           : "unsent",
     addressedVersion: mark.addressed_version ?? undefined,
+    resend: mark.resend,
     outdated: changed && !addressed && (mark.kept_version ?? 0) < shown.number,
     agent: mark.agent ?? undefined,
     sentTo: reviewNoteSentTo(mark.entries),
@@ -104,6 +118,7 @@ function FileReviewVisit({
   standaloneAgent,
   projectFileOwner = null,
   requestedThreadFocus = null,
+  renderTools,
 }: HostProps) {
   const api = useLensRuntimeOptional()?.comments.review;
   const port = useRuntimeCommentsPort();
@@ -117,12 +132,14 @@ function FileReviewVisit({
     error: string;
   } | null>(null);
   const [retryBytes, setRetryBytes] = useState(0);
-  const host = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement | null>(null);
+  const { ref: seen, onScreen } = useOnScreen();
+  const pane = useCallback((element: HTMLDivElement | null) => {
+    host.current = element;
+    seen(element);
+  }, [seen]);
   const sendOperation = useRef<object | null>(null);
   const [sending, setSending] = useState(false);
-  const generation = useRef(0);
-  const reading = useRef(0);
-  const canonical = useRef(path);
   const activeProject = useActiveProjectId();
   const fileOwnerMode = standaloneAgent !== undefined && file?.project_id === null;
   const fileOwner = fileOwnerMode && standaloneAgent?.path === path ? standaloneAgent : null;
@@ -165,50 +182,29 @@ function FileReviewVisit({
     () => (delivery ? { ...delivery, ownerLinkId: ownerTarget?.linkId ?? null, ownerId } : null),
     [delivery, ownerTarget?.linkId, ownerId],
   );
-  // Send reads the delivery current at the click, never one captured while typing.
-  const deliveryNow = useRef(sendDelivery);
-  deliveryNow.current = sendDelivery;
 
   const publish = useCallback((next: ReviewFile) => {
-    canonical.current = next.path;
     setFile(next);
     setReadError("");
   }, []);
-  const refresh = useCallback(async () => {
-    if (!api) return;
-    const mine = ++generation.current;
-    reading.current++;
-    try {
-      const next = await api.open(path);
-      if (mine === generation.current) publish(next);
-    } catch (error) {
-      if (mine === generation.current)
-        setReadError(humanErrorMessage(error, "Could not open file review."));
-    } finally {
-      reading.current--;
-    }
-  }, [api, path, publish]);
+  const opened = useRef<string | null>(null);
+  const joined = useRef<SharedRead<ReviewFile> | null>(null);
+  const got = useCallback((answer: Answer<ReviewFile>) => {
+    if ("value" in answer) publish(answer.value);
+    else setReadError(humanErrorMessage(answer.error, "Could not open file review."));
+  }, [publish]);
+  const refresh = useCallback(async () => { await joined.current?.fresh(); }, []);
   useEffect(() => {
-    void refresh();
-    const stop = port?.subscribe((event) => {
-      if (
-        event.subjectKind === null ||
-        (event.subjectKind === "file_mark" &&
-          event.subjectKey === canonical.current)
-      )
-        void refresh();
-    });
-    // Source-file changes and replies from a different Lens window can arrive
-    // without a local event. The store compares the file's stat before reading.
-    const timer = window.setInterval(() => {
-      if (!document.hidden && !reading.current) void refresh();
-    }, 4500);
+    if (!api || !onScreen) return;
+    // Opened by the person: from here on the path means the file that it names now.
+    if (opened.current !== path) api.reopen?.(path);
+    opened.current = path;
+    const read = joined.current = joinReview(api, port, path, got, true);
     return () => {
-      generation.current++;
-      stop?.();
-      window.clearInterval(timer);
+      read.leave();
+      joined.current = null;
     };
-  }, [port, refresh]);
+  }, [api, port, path, onScreen, got]);
 
   const latest = file?.versions.at(-1)?.number;
   const handleEditingVersion = useCallback(
@@ -258,7 +254,7 @@ function FileReviewVisit({
   );
   if (!file || !shown)
     return (
-      <div className="review-host-status" role={readError ? "alert" : "status"}>
+      <div className="review-host-status" ref={seen} role={readError ? "alert" : "status"}>
         {readError || "Loading review…"} {readError && retryRead}
       </div>
     );
@@ -301,7 +297,7 @@ function FileReviewVisit({
         : number,
     );
   const saved = (next: ReviewFile) => {
-    ++generation.current;
+    joined.current?.put(next);
     publish(next);
   };
   const markFor = (id: string) => {
@@ -323,24 +319,39 @@ function FileReviewVisit({
   if (historicalSnapshot) sendUnavailable = latestVersionHint;
   else if (sending) sendUnavailable = "Sending notes…";
 
+  const sendAlone = async <T,>(send: () => Promise<T>): Promise<T> => {
+    if (sendOperation.current) throw new Error("A send is already running.");
+    const operation = {};
+    sendOperation.current = operation;
+    setSending(true);
+    try {
+      return await send();
+    } finally {
+      if (sendOperation.current === operation) sendOperation.current = null;
+      if (host.current?.isConnected) {
+        setSending(false);
+        await refresh();
+      }
+    }
+  };
+
   return (
-    <div className="review-host" ref={host}>
+    <div className="review-host" ref={pane}>
       {readError && (
         <div className="review-error" role="alert">
           {readError} {retryRead}
         </div>
       )}
-      {file.sidecar_error && (
-        <div className="review-error" role="status">
-          Saved in Lens · sidecar pending. {file.sidecar_error} {retryRead}
-        </div>
-      )}
+      <ReviewCopyNotice file={file} retry={retryRead} onReplace={api.replaceCopy && ((former) =>
+        void api.replaceCopy?.(path, former).then(saved, (error) => setReadError(humanErrorMessage(error, "Could not replace the copy."))))} />
       {historicalSnapshot ? (
         <p className="review-host-status" role="status">{latestVersionHint}</p>
       ) : null}
       <ReviewLayer
-        fileName={path.split("/").at(-1) || path}
+        fileName={fileNameOf(path)}
+        draftPlace={path}
         kind={kind}
+        renderTools={renderTools}
         versions={file.versions}
         version={shown.number}
         onVersionChange={selectVersion}
@@ -353,6 +364,7 @@ function FileReviewVisit({
         recipientLabel={ownerTarget?.label}
         deliveryDisabledReason={sendUnavailable}
         sendRoutes={routing.routes}
+        peerWarning={routing.peerWarning}
         renderCanvas={(controls) =>
           displayed?.data ? (
             <ReviewPages
@@ -377,9 +389,10 @@ function FileReviewVisit({
             </div>
           )
         }
-        onCreateNote={async (anchor, body) => {
+        onCreateNote={async (anchor, body, files) => {
           const next = await api.note({
             path,
+            ...shownFile(file),
             version: shown.number,
             page: anchor.page,
             rect: [anchor.x, anchor.y, anchor.width, anchor.height],
@@ -388,6 +401,7 @@ function FileReviewVisit({
             // the owner's @name leads an HTML note unless the text already mentions them.
             body: kind === "html" ? withOwnerLead(body, ownerTarget) : body,
             project_id: project ?? undefined,
+            ...wireAttachments(files),
           });
           saved(next);
           if (!next.created_thread_id)
@@ -395,14 +409,14 @@ function FileReviewVisit({
           // slice 1: Save never sends; the note waits for the Send island.
           return next.created_thread_id;
         }}
-        onReply={async (id, body) => {
+        onReply={async (id, body, files) => {
           const existing = markFor(id);
           if (existing.thread.state === "closed")
             await port.reopenThread(id);
           try {
             // slice 1: a reply is saved like a note and waits for Send. (C40):
             // the owner's @name (the chip its composer shows) leads it, as it leads a new note.
-            await port.appendComment(id, kind === "html" ? withOwnerLead(body, ownerTarget) : body);
+            await saveComment(port, id, kind === "html" ? withOwnerLead(body, ownerTarget) : body, files);
           } finally {
             await refresh();
           }
@@ -412,23 +426,24 @@ function FileReviewVisit({
           await refresh();
         }}
         onKeep={async (id) => saved(await api.keep(path, id, shown.number))}
+        onSendAgain={async (id) => {
+          if (sendUnavailable || !canSend(port)) throw new Error(sendUnavailable ?? "Agent delivery is unavailable");
+          const { number } = markFor(id);
+          await sendAlone(() => sendReviewNoteAgain({
+            api, port, path, note: { threadId: id, number }, delivery: sendDelivery,
+          }));
+        }}
         onDelete={async (id) => saved(await api.remove(path, id))}
         onSaveEdits={async (edits) => {
-          saved(await api.edit({ path, version: shown.number, edits }));
+          saved(await api.edit({ path, ...shownFile(file), version: shown.number, edits }));
           setChosenVersion(null);
         }}
         onSend={async (ids) => {
           if (historicalSnapshot) throw new Error(latestVersionHint);
           if (sendUnavailable) throw new Error(sendUnavailable);
           if (!canSend(port)) throw new Error("Agent delivery is unavailable");
-          if (sendOperation.current) throw new Error("A send is already running.");
-          const operation = {};
-          sendOperation.current = operation;
-          setSending(true);
-          const notes = waitingItems
-            .filter(({ mark }) => ids.includes(mark.thread.id))
-            .map(({ mark }) => ({ threadId: mark.thread.id, number: mark.number }));
-          try {
+          const notes = reviewNotesOf(waitingItems.filter(({ mark }) => ids.includes(mark.thread.id)));
+          return await sendAlone(async () => {
             if (kind === "html") {
               // An HTML note is sent against the newest version, the one shown.
               const current = await api.open(path);
@@ -438,22 +453,14 @@ function FileReviewVisit({
                 throw new Error(latestVersionHint);
               }
             }
-            // each note to its owner plus whom it mentions, resolved now.
+            // each note to its owner plus whom it mentions, as shown at the click.
             return await sendWaitingReviewNotes({
               port,
               notes,
-              deliveryNow: () => deliveryNow.current,
-              entryFor: ({ threadId }) => kind === "html"
-                ? api.sendEntry(path, threadId, shown.number)
-                : api.sendEntry(path, threadId),
+              delivery: sendDelivery,
+              entryFor: ({ threadId, entryId }) => api.sendEntry(path, threadId, kind === "html" ? shown.number : undefined, entryId),
             });
-          } finally {
-            if (sendOperation.current === operation) sendOperation.current = null;
-            if (host.current?.isConnected) {
-              setSending(false);
-              await refresh();
-            }
-          }
+          });
         }}
       />
     </div>

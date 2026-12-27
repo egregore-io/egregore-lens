@@ -15,6 +15,7 @@ export type ComposerImageAttachment = ChatMediaAttachment & {
   previewUrl?: string | null;
 };
 
+export const ATTACHMENT_NOTICE_MS = 8_000;
 export const SUPPORTED_IMAGE_ACCEPT =
   "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif";
 export const SUPPORTED_IMAGE_TOOLTIP =
@@ -98,10 +99,24 @@ export function formatAttachmentSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-export function attachmentTooLargeMessage(name: string, bytes: number): string {
+export function attachmentTooLargeMessage(name: string, bytes: number, limit = MAX_ATTACHMENT_BYTES): string {
   const label = name.trim();
   const prefix = label ? `"${label}" is too large` : "File is too large";
-  return `${prefix} (${formatAttachmentSize(bytes)}). Uploads are limited to 100 MB.`;
+  return `${prefix} (${formatAttachmentSize(bytes)}). Uploads are limited to ${formatAttachmentSize(limit)}.`;
+}
+
+export function attachmentEmptyMessage(name: string): string {
+  return `"${name || "File"}" is empty and cannot be attached.`;
+}
+
+/** Why a file cannot be added, in the words the person reads, else null. */
+export function attachmentRefusal(file: File, limit: number): string | null {
+  if (isImageAttachmentFile(file)) {
+    const format = unsupportedImageFormatMessage(file);
+    if (format) return format;
+  }
+  if (file.size === 0) return attachmentEmptyMessage(file.name);
+  return file.size > limit ? attachmentTooLargeMessage(file.name, file.size, limit) : null;
 }
 
 export function isImageAttachmentFile(file: File): boolean {
@@ -177,17 +192,19 @@ export function useImageAttachment({
   const runtime = useLensRuntimeOptional();
   const [localAttachments, setAttachments] = useState<ComposerImageAttachment[]>([]);
   const attachments = draftStore?.getSnapshot().attachments ?? localAttachments;
-  // an attachment error belongs to the draft (session) it was raised
-  // for. A host that switches sessions without remounting never shows A's
-  // error in B's composer, not even for one render. It is held on the draft
-  // itself, so it stays with A while A's draft is retained (story 3:
-  // a retargeted host releases the seats it no longer shows).
-  const [localError, setLocalError] = useState<string | null>(null);
-  const attachmentError = draftStore ? draftStore.getSnapshot().attachmentError : localError;
+  // Retained drafts own their own deadline, even while unmounted. Each
+  // rejected file starts a fresh interval, including repeat failures.
+  const [localError, setLocalError] = useState<{ message: string } | null>(null);
+  const attachmentError = draftStore ? draftStore.getSnapshot().attachmentError : localError?.message ?? null;
+  useEffect(() => {
+    if (!localError) return;
+    const timer = window.setTimeout(() => setLocalError(null), ATTACHMENT_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [localError]);
   const setAttachmentError = useCallback(
     (message: string | null) => {
       if (draftStore) draftStore.setAttachmentError(message);
-      else setLocalError(message);
+      else setLocalError(message ? { message } : null);
     },
     [draftStore],
   );
@@ -280,7 +297,7 @@ export function useImageAttachment({
         return;
       }
       if (file.size === 0) {
-        const msg = `"${file.name || "File"}" is empty and cannot be attached.`;
+        const msg = attachmentEmptyMessage(file.name);
         setAttachmentError(msg);
         surfaceUserActionError(new Error(msg), {
           action: "attachment.empty",
@@ -392,6 +409,7 @@ export function useImageAttachment({
 
   const removeAttachment = useCallback((id: string) => {
     if (draftStore) return draftStore.removeAttachment(id);
+    setLocalError(null);
     setAttachments((current) => {
       const removed = current.find((item) => item.id === id);
       if (removed) revokeAttachmentPreview(removed);
@@ -447,6 +465,7 @@ export function useImageAttachment({
   return {
     attachImageFile,
     attachmentError,
+    clearAttachmentError: () => setAttachmentError(null),
     attachments,
     clearAttachments,
     discardUnsupportedAttachments,
@@ -531,7 +550,7 @@ function firstDataTransferFile(
   return allDataTransferFiles(data)[0] ?? null;
 }
 
-function allDataTransferFiles(
+export function allDataTransferFiles(
   data: DataTransfer | null | undefined,
 ): File[] {
   if (!data) return [];
@@ -550,7 +569,7 @@ function allDataTransferFiles(
   return [];
 }
 
-function hasAnyDataTransferFile(
+export function hasAnyDataTransferFile(
   data: DataTransfer | null | undefined,
 ): boolean {
   if (!data) return false;

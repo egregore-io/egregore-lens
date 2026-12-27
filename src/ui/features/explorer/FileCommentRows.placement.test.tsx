@@ -719,7 +719,7 @@ describe("a placement's own identity", () => {
     expect(save().disabled).toBe(true);
   });
 
-  it("opens nothing when the row a pending save checked was replaced and another row chosen before the read returned", async () => {
+  it("saves the comment on the row that was pressed when it is replaced and another row chosen before the read returned", async () => {
     let resolve!: (value: Saved) => void;
     const readSaved = vi.fn(() => new Promise<Saved>((done) => {
       resolve = done;
@@ -738,9 +738,9 @@ describe("a placement's own identity", () => {
       resolve(fresh(DOC));
     });
     await settle();
-    expect(opened()).toEqual([]);
-    // The replacement row is another placement: the old words never reach it.
-    expect((await composer()).value).toBe("");
+    // The press decided the place, and what was read still has that row there. The words go nowhere else.
+    expect(opened()).toMatchObject([{ args: { subject: { startLine: 6, anchor: "| Test | Grace |" } } }]);
+    expect(screen.queryByDisplayValue("Grace, please verify")).toBeNull();
   });
 
   it("opens nothing when a proved move happens while a save's read is pending; the draft stays and the next save goes to the moved row", async () => {

@@ -1,0 +1,16 @@
+{
+  "name": "invalid-surface-seat",
+  "folder": "lens.badseat",
+  "valid": false,
+  "errorContains": ["[plugin-gate] lens.badseat", "contributes.surfaces[0].seat"],
+  "raw": {
+    "id": "lens.badseat",
+    "name": "Bad seat",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        { "id": "tab", "label": "Bad", "slot": "main", "chrome": "main", "headerInset": "offset", "listed": false, "seat": "status-bar" }
+      ]
+    }
+  }
+}

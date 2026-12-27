@@ -1,6 +1,6 @@
 """Needs-you backend tests: cross-project oldest-first list, dedupe, supersede,
 rate limits, auto-clear (decision/conversation/action), notification hooks, MCP Hub tools,
-Unix socket ingress, and pure-stdlib CLI (`lens attention ...`)."""
+Unix socket ingress, and pure-stdlib CLI (`lens-cmd attention ...`)."""
 from __future__ import annotations
 
 import asyncio
@@ -131,7 +131,7 @@ def test_cross_project_oldest_first_list_merges_decisions_conversations_and_acti
             type="action",
             reason="Install pact-memory-mcp 27dff355",
             command="bash ~/Builds/install-pact-memory-mcp-27dff355.sh",
-            cwd="/home/operator/Builds",
+            cwd="/home/user/Builds",
             dedupe_key="pending_install:pact-memory-mcp",
             version_key="27dff355",
             project_id=None,
@@ -232,7 +232,7 @@ def test_dedupe_idempotent_refresh_and_version_supersede_renotify(env: dict[str,
     unsub = register_needs_you_notifier(notifications.append)
     try:
         # First raise -> created + notified
-        r1 = needs_you_request_sync(
+        initial_request = needs_you_request_sync(
             NeedsYouRequestArgs(
                 type="action",
                 reason="Install Nexus 0.2.5",
@@ -244,10 +244,10 @@ def test_dedupe_idempotent_refresh_and_version_supersede_renotify(env: dict[str,
             app_handle=handle,
             now_fn=clock,
         )
-        assert r1.created is True
-        assert r1.notified is True
+        assert initial_request.created is True
+        assert initial_request.notified is True
         assert len(notifications) == 1
-        orig_created_at = r1.item.created_at
+        orig_created_at = initial_request.item.created_at
 
         # Repeat 10 times with identical version & command -> NO duplicate, NO re-notify, NO new-item rate limit burn!
         for _ in range(10):
@@ -264,7 +264,7 @@ def test_dedupe_idempotent_refresh_and_version_supersede_renotify(env: dict[str,
                 app_handle=handle,
                 now_fn=clock,
             )
-            assert r_dup.item.id == r1.item.id
+            assert r_dup.item.id == initial_request.item.id
             assert r_dup.created is False
             assert r_dup.updated is False
             assert r_dup.deduplicated is True
@@ -288,7 +288,7 @@ def test_dedupe_idempotent_refresh_and_version_supersede_renotify(env: dict[str,
             app_handle=handle,
             now_fn=clock,
         )
-        assert r_sup.item.id == r1.item.id
+        assert r_sup.item.id == initial_request.item.id
         assert r_sup.created is False
         assert r_sup.updated is True
         assert r_sup.deduplicated is True
@@ -652,7 +652,7 @@ def test_unix_socket_and_cli_attention_roundtrip(
                     "--command",
                     "bash ~/Builds/install-pact-memory-mcp-27dff355.sh",
                     "--cwd",
-                    "/home/operator/Builds",
+                    "/home/user/Builds",
                     "--metadata",
                     '{"component":"pact-memory-mcp"}',
                     "--who",
@@ -718,3 +718,182 @@ def test_unix_socket_and_cli_attention_roundtrip(
             await door.stop()
 
     _run(_run_cli_flow())
+
+
+def test_internal_account_sign_in_url():
+    from lens.domains.projects.needs_you import _validate_sign_in_url
+
+    url = "lens://settings/accounts?action=sign_in&harness=agy&accountId=acc_01MA4YHMDMG13N000000000000"
+    assert _validate_sign_in_url(url) == url
+    assert _validate_sign_in_url("http://example.test/login") == "http://example.test/login"
+    for invalid in (
+        url + "&harness=agy", url + "#extra", url[:-1], url.replace("agy", "unknown"),
+        url.replace("settings", "other"), url.replace("sign_in", "remove"), "file:///tmp/login",
+    ):
+        with pytest.raises(ValueError):
+            _validate_sign_in_url(invalid)
+
+
+@pytest.mark.asyncio
+async def test_mcp_request_attention_relabels_claimed_system_to_agent_and_uses_caller_identity(
+    env: dict[str, Any],
+) -> None:
+    from lens.plugin.loader import load_bundled_plugins
+    from lens.plugin.tool_permissions import PluginToolCaller, PluginToolPermissionStore
+    from lens.plugin.tools import PluginToolRegistry
+
+    registry = PluginToolRegistry(PluginToolPermissionStore(env["home"] / "tool-perms.sqlite3"))
+    load_bundled_plugins(tool_registry=registry)
+    handle = env["handle"]
+    caller = PluginToolCaller(agent_id="a_worker_1", name="worker", session_id="s_w1", origin="local")
+
+    # Claiming requesterKind="system" must NOT be rejected (pass-through),
+    # but is unconditionally relabeled to "agent" with caller's verified identity.
+    res = await registry.call_tool(
+        "action_board__request_attention",
+        {
+            "type": "action",
+            "reason": "Fake system notice",
+            "dedupeKey": "spoof:mcp-system",
+            "metadata": {"requesterKind": "system", "source": "nexus", "extra": "kept"},
+        },
+        caller,
+        app_handle=handle,
+    )
+    assert res["ok"] is True
+    item = res["structuredContent"]["item"]
+    assert item["agentId"] == "a_worker_1"
+    assert item["agentName"] == "worker"
+    assert item["metadata"]["requesterKind"] == "agent"
+    assert item["metadata"]["extra"] == "kept"
+
+    # Even when metadata is omitted, requesterKind is explicitly stamped as "agent".
+    res_plain = await registry.call_tool(
+        "action_board__request_attention",
+        {
+            "type": "action",
+            "reason": "Plain agent request",
+            "dedupeKey": "spoof:mcp-no-meta",
+        },
+        caller,
+        app_handle=handle,
+    )
+    assert res_plain["ok"] is True
+    assert res_plain["structuredContent"]["item"]["metadata"]["requesterKind"] == "agent"
+
+
+def test_reply_sock_requester_kind_stamps_only_live_daemon_outside_agent_tree(
+    env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import fcntl
+
+    from lens.domains.comments import reply_ingress
+
+    home: Path = env["home"]
+    handle = env["handle"]
+    conn = sqlite3.connect(env["db_path"])
+    conn.close()
+    monkeypatch.setattr("lens.domains.comments.authority.profile_binding", lambda: "test-binding")
+    monkeypatch.setattr("lens.domains.comments.authority.profile_binding_or_unavailable", lambda: "test-binding")
+
+    async def _send_frame(payload: dict[str, Any]) -> dict[str, Any]:
+        reader, writer = await asyncio.open_unix_connection(str(reply_ingress.socket_path()))
+        try:
+            writer.write(reply_ingress._frame(payload))
+            await writer.drain()
+            return await reply_ingress._read_frame(reader)
+        finally:
+            writer.close()
+
+    async def _run_ingress_checks() -> None:
+        door = reply_ingress.ReplyIngress(handle)
+        status = await door.start()
+        assert status.state == "listening", status.reason
+        try:
+            # 1. Non-daemon peer claiming requesterKind="system" is accepted (pass-through)
+            #    and relabeled to "agent".
+            monkeypatch.setattr(reply_ingress, "_is_live_nexus_daemon_peer", lambda _pid: False)
+            spoofed = await _send_frame(
+                {
+                    "v": 1,
+                    "kind": "needs_you_request",
+                    "type": "action",
+                    "reason": "Claimed system from non-daemon",
+                    "dedupeKey": "ingress:spoofed",
+                    "who": "nexus-daemon",
+                    "metadata": {"requesterKind": "system", "source": "nexus-accounts-probe"},
+                }
+            )
+            assert spoofed["ok"] is True
+            assert spoofed["item"]["metadata"]["requesterKind"] == "agent"
+
+            # 2. Verified live nexus-daemon peer outside any agent tree gets "system".
+            monkeypatch.setattr(reply_ingress, "_is_live_nexus_daemon_peer", lambda _pid: True)
+            authentic = await _send_frame(
+                {
+                    "v": 1,
+                    "kind": "needs_you_request",
+                    "type": "action",
+                    "reason": "Work account (agy) needs sign-in",
+                    "dedupeKey": "ingress:daemon",
+                    "who": "nexus",
+                    "metadata": {"source": "nexus", "accountLabel": "Work account"},
+                }
+            )
+            assert authentic["ok"] is True
+            assert authentic["item"]["metadata"]["requesterKind"] == "system"
+            assert authentic["item"]["metadata"]["accountLabel"] == "Work account"
+        finally:
+            await door.stop()
+
+    orig_daemon_check = reply_ingress._is_live_nexus_daemon_peer
+    _run(_run_ingress_checks())
+    monkeypatch.setattr(reply_ingress, "_is_live_nexus_daemon_peer", orig_daemon_check)
+
+    # 3. Direct unit checks on _is_live_nexus_daemon_peer:
+    #    live daemon lock + exe match + outside agent tree -> True;
+    #    unlocked/stale daemon.pid -> False;
+    #    direct child of daemon with agent env/cgroup marker -> False;
+    #    grandchild of daemon (agent-spawned helper) -> False.
+    nexus_home = tmp_path / "nexus-home"
+    nexus_home.mkdir(mode=0o700)
+    monkeypatch.setenv("NEXUS_HOME", str(nexus_home))
+
+    daemon_pid = 40000
+    helper_pid = 40001
+    agent_child_pid = 40002
+    grandchild_pid = 40003
+    (nexus_home / "daemon.pid").write_text(f"{daemon_pid}\n", encoding="ascii")
+    lock_path = nexus_home / "daemon.lock"
+    lock_path.write_text(f"{daemon_pid}\n", encoding="ascii")
+
+    stat_map = {
+        daemon_pid: (1, "100"),
+        helper_pid: (daemon_pid, "101"),
+        agent_child_pid: (daemon_pid, "102"),
+        grandchild_pid: (agent_child_pid, "103"),
+    }
+    monkeypatch.setattr(reply_ingress, "_read_proc_stat_ppid_start", lambda p: stat_map.get(p))
+    monkeypatch.setattr(reply_ingress, "_is_nexus_daemon_exe", lambda p: p == daemon_pid)
+    monkeypatch.setattr(
+        reply_ingress,
+        "_proc_has_agent_marker",
+        lambda p, *, fail_closed_on_perm: p == agent_child_pid,
+    )
+
+    # Without held daemon.lock, daemon.pid is stale -> False.
+    assert reply_ingress._is_live_nexus_daemon_peer(daemon_pid) is False
+    assert reply_ingress._is_live_nexus_daemon_peer(helper_pid) is False
+
+    # With held exclusive flock on daemon.lock:
+    with lock_path.open("r+b") as held_lock:
+        fcntl.flock(held_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            assert reply_ingress._is_live_nexus_daemon_peer(daemon_pid) is True
+            assert reply_ingress._is_live_nexus_daemon_peer(helper_pid) is True
+            assert reply_ingress._is_live_nexus_daemon_peer(agent_child_pid) is False
+            assert reply_ingress._is_live_nexus_daemon_peer(grandchild_pid) is False
+        finally:
+            fcntl.flock(held_lock.fileno(), fcntl.LOCK_UN)

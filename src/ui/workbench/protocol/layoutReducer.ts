@@ -50,6 +50,7 @@ import {
   EXEMPT_PANE_TAB_OPEN,
   EXEMPT_REDUCER_STRUCTURAL,
 } from "../contracts/conformanceGate";
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 import {
   defaultPaneTargetFor,
   findLeafById,
@@ -57,6 +58,8 @@ import {
   leafHoldingSurface,
   leafTabIds,
   mainPaneLeaf,
+  paneInsteadOfSplit,
+  tabPlacementKindOf,
   treeLeaves,
   resolvePaneTarget,
   type PaneEdge,
@@ -479,7 +482,7 @@ const DEFAULT_TITLES: Record<SurfaceKind, string> = {
   "tool-detail": "Tool Detail",
   auxiliary: "Auxiliary",
   settings: "Settings",
-  extension: "Extension",
+  extension: "Plugin",
   picker: "New pane",
   page: "Page",
 };
@@ -706,6 +709,9 @@ function materializeSurface(
     closePolicy:
       checkedInput.closePolicy ?? defaultClosePolicy(region, isRootMain),
     regionAffinity: checkedInput.regionAffinity ?? region,
+    ...(checkedInput.homeRegion !== undefined
+      ? { homeRegion: checkedInput.homeRegion }
+      : {}),
     ...(checkedInput.cardinality !== undefined
       ? { cardinality: checkedInput.cardinality }
       : {}),
@@ -855,11 +861,27 @@ function cloneRegion(region: RegionLayout): RegionLayout {
   return { ...region, capabilities: { ...region.capabilities } };
 }
 
+/** Another tab of the right rail comes with the width it had when it was last shown; one that is new takes over the present one. */
+function withSizeOfTab(state: WorkbenchLayoutState, region: RegionLayout, previous: string | null): RegionLayout {
+  const known = Object.entries(state.regions.right.tabSizes ?? {}).filter(([id]) => state.surfaces[id]);
+  const tabSizes = Object.fromEntries(known);
+  if (previous && state.surfaces[previous]?.presentation !== "inspector") tabSizes[previous] = state.regions.right.size;
+  const size = region.activeSurfaceId ? tabSizes[region.activeSurfaceId] : undefined;
+  if (!Object.keys(tabSizes).length) return region;
+  return { ...region, tabSizes, ...(size === undefined ? {} : { size }) };
+}
+
 function withRegion(
   state: WorkbenchLayoutState,
   regionId: RegionId,
   region: RegionLayout,
 ): WorkbenchLayoutState {
+  const previous = state.regions[regionId].activeSurfaceId;
+  if (regionId === "right" && previous && previous !== region.activeSurfaceId &&
+      state.surfaces[previous]?.presentation !== "inspector") {
+    region = { ...region, lastTabSurfaceId: previous };
+  }
+  if (regionId === "right" && previous !== region.activeSurfaceId) region = withSizeOfTab(state, region, previous);
   return {
     ...state,
     regions: { ...state.regions, [regionId]: region },
@@ -1119,8 +1141,9 @@ export function openSurface(
 
   const regionId = input.regionAffinity ?? defaultRegionForKind(input.kind);
   assertNavProvenance(regionId, input.navProvenance ?? { kind: "direct" });
+  if (input.behind) return openBehind(state, regionId, input, ids);
   let region = cloneRegion(state.regions[regionId]);
-  let next = state;
+  let next = uncoverSide(state, regionId);
 
   const cardinal = cardinalOccupant(next, regionId, input);
   if (cardinal) {
@@ -1188,29 +1211,77 @@ export function openSurface(
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
 
-  let tree: TileNode;
-  if (!region.tree) {
-    tree = leaf;
-  } else {
+  let surfaces = { ...next.surfaces, [surface.id]: surface };
+  let tree: TileNode = leaf;
+  if (region.tree) {
     const anchor = region.activeSurfaceId ?? firstSurfaceId(region.tree);
-    tree = !anchor
-      ? leaf
-      : input.placement === "tab"
-        ? activateSurfaceInTree(addTabToLeaf(region.tree, anchor, surface.id), surface.id)
-        : splitLeaf(region.tree, anchor, "row", leaf, ids("split"));
+    if (anchor && input.placement === "tab") {
+      tree = activateSurfaceInTree(addTabToLeaf(region.tree, anchor, surface.id), surface.id);
+    } else if (anchor) {
+      ({ tree, surfaces } = placeBeside(regionId, region.tree, anchor, "right", leaf, surfaces, ids));
+    }
   }
 
   region = { ...region, mode: "open", tree, activeSurfaceId: surface.id };
   next = withRegion(next, regionId, region);
   next = {
     ...next,
-    surfaces: { ...next.surfaces, [surface.id]: surface },
+    surfaces,
     activeRegionId: regionId,
     activeSurfaceId: surface.id,
   };
   next = ensureMainInvariant(next, ids);
   return {
     state: clearOrphanMaximized(next),
+    surfaceId: surface.id,
+  };
+}
+
+/**
+ * Open without taking the front: the tab joins the shown pane behind its tabs.
+ * A region that shows nothing opens with it, and the focus stays where it is.
+ * A thing already open, or a region held by a takeover, stays as it is.
+ */
+function openBehind(
+  state: WorkbenchLayoutState,
+  regionId: RegionId,
+  input: SurfaceOpenInput,
+  ids: IdFactory,
+): OpenResult {
+  const kept = state.regions[regionId].tree ?? state.regions[regionId].previousTree ?? null;
+  const open =
+    cardinalOccupant(state, regionId, input) ??
+    findCrossRegionMatch(state, input)?.surface ??
+    matchingSurface(state.surfaces, kept, input);
+  if (open) return { state, surfaceId: open.id };
+  if (input.regionClaim === "exclusive" || regionHoldsExclusiveSurface(state.surfaces, kept)) {
+    return { state, surfaceId: "" };
+  }
+  const shown = state.regions[regionId].mode === "open" && state.regions[regionId].tree !== null;
+  // A closed rail opens under an expanded pane, which stays expanded.
+  const next =
+    !shown && kept && isOptionalRegion(regionId)
+      ? { ...restoreRegion({ ...state, maximized: null }, regionId, ids), maximized: state.maximized }
+      : state;
+  const region = next.regions[regionId];
+  const resolved = avoidSurfaceIdCollision(input, next.surfaces, ids);
+  const surface = materializeSurface(resolved.input, regionId, ids, false, resolved.remappedFromSurfaceId);
+  const anchor = region.tree ? survivingSelection(region.tree, region.activeSurfaceId) : null;
+  const tree: TileNode =
+    region.tree && anchor
+      ? addTabToLeaf(region.tree, anchor, surface.id)
+      : { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
+  const active = shown && anchor ? anchor : surface.id;
+  return {
+    state: {
+      ...withRegion(next, regionId, {
+        ...cloneRegion(region),
+        mode: "open",
+        tree: activateSurfaceInTree(tree, active),
+        activeSurfaceId: active,
+      }),
+      surfaces: { ...next.surfaces, [surface.id]: surface },
+    },
     surfaceId: surface.id,
   };
 }
@@ -1883,9 +1954,12 @@ export function splitSurface(
   if (!region.tree) return { state, surfaceId: "" };
   input = enforceSurfaceOpenInputPolicy(input);
 
-  const cardinal = cardinalOccupant(state, regionId, input);
-  if (cardinal) {
-    return focusExistingSurface(state, regionId, cardinal, input, ids);
+  // Without splitting this is a tab, and a thing has one tab in its region.
+  const open =
+    cardinalOccupant(state, regionId, input) ??
+    (paneSplittingEnabled ? null : matchingSurface(state.surfaces, region.tree, input));
+  if (open) {
+    return focusExistingSurface(state, regionId, open, input, ids);
   }
 
   const surface = materializeSurface(
@@ -1901,13 +1975,16 @@ export function splitSurface(
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
   const sourceTree = activateSurfaceInTree(region.tree, sourceSurfaceId);
-  const tree = splitLeaf(
+  const { tree, surfaces } = placeBeside(
+    regionId,
     sourceTree,
     sourceSurfaceId,
-    direction,
+    direction === "row"
+      ? placement === "before" ? "left" : "right"
+      : placement === "before" ? "top" : "bottom",
     leaf,
-    ids("split"),
-    placement,
+    { ...state.surfaces, [surface.id]: surface },
+    ids,
   );
 
   let next = withRegion(state, regionId, {
@@ -1917,7 +1994,7 @@ export function splitSurface(
   });
   next = {
     ...next,
-    surfaces: { ...next.surfaces, [surface.id]: surface },
+    surfaces,
     activeRegionId: regionId,
     activeSurfaceId: surface.id,
   };
@@ -2013,6 +2090,8 @@ export function pairSurfaces(
   ) {
     return state;
   }
+  // Without splitting the companion stays a tab and comes to the front.
+  if (!paneSplittingEnabled) return focusSurface(state, companionSurfaceId);
   const region = cloneRegion(state.regions[sourceRegionId]);
   if (!region.tree) return state;
 
@@ -2495,7 +2574,7 @@ export function moveSurface(
       ? movedLeaf
       : targetRegion === "main" || targetRegion === "right"
         ? activateSurfaceInTree(addTabToLeaf(existingTargetTree, anchor, surfaceId), surfaceId)
-        : splitLeaf(existingTargetTree, anchor, "row", movedLeaf, ids("split"));
+        : placeBeside(targetRegion, existingTargetTree, anchor, "right", movedLeaf, next.surfaces, ids).tree;
   }
   next = withRegion(next, targetRegion, {
     ...target,
@@ -2521,9 +2600,16 @@ export function focusSurface(
 ): WorkbenchLayoutState {
   const regionId = findSurfaceRegion(state, surfaceId);
   if (!regionId) return state;
+  state = uncoverSide(state, regionId);
   const currentRegion = state.regions[regionId];
   const tree = currentRegion.tree ? activateSurfaceInTree(currentRegion.tree, surfaceId) : currentRegion.tree;
+  // The tabs of the right rail are one group, also when it shows a pair. In
+  // the work area a group is one pane's tabs.
+  const large = state.maximized;
+  const takesOver = large?.regionId === regionId && large.surfaceId !== surfaceId && (regionId === "right" ||
+    findLeaf(currentRegion.tree, surfaceId)?.tabSurfaceIds?.includes(large.surfaceId) === true);
   if (
+    !takesOver &&
     tree === currentRegion.tree &&
     currentRegion.activeSurfaceId === surfaceId &&
     state.activeRegionId === regionId &&
@@ -2533,7 +2619,12 @@ export function focusSurface(
   }
   const region = cloneRegion(currentRegion);
   const next = withRegion(state, regionId, { ...region, tree, activeSurfaceId: surfaceId });
-  return { ...next, activeRegionId: regionId, activeSurfaceId: surfaceId };
+  return {
+    ...next,
+    ...(takesOver ? { maximized: { surfaceId, regionId, restore: { tree, activeSurfaceId: surfaceId } } } : {}),
+    activeRegionId: regionId,
+    activeSurfaceId: surfaceId,
+  };
 }
 
 export function resizeSplit(
@@ -2565,12 +2656,8 @@ export function maximizeSurface(
     regionId,
     restore: { tree: region.tree, activeSurfaceId: region.activeSurfaceId },
   };
-  return {
-    ...state,
-    maximized,
-    activeRegionId: regionId,
-    activeSurfaceId: surfaceId,
-  };
+  // A tab made large from its menu is the chosen one too.
+  return { ...focusSurface({ ...state, maximized: null }, surfaceId), maximized };
 }
 
 function regionOwnsSurfaceForMaximize(
@@ -2611,6 +2698,12 @@ function clearMaximizedState(
 ): WorkbenchLayoutState {
   if (!state.maximized) return state;
   return removeUnreferencedSurfaces({ ...state, maximized: null });
+}
+
+/** A large pane of the centre covers the right rail. What is shown there ends the large size. */
+function uncoverSide(state: WorkbenchLayoutState, regionId: RegionId): WorkbenchLayoutState {
+  return regionId === "right" && state.maximized && state.maximized.regionId !== "right"
+    ? clearMaximizedState(state) : state;
 }
 
 export function restoreMaximizedSurface(
@@ -3149,17 +3242,15 @@ export function dockFloatingSurface(
   // Legacy snapshots can still reference the returning pane in a restored tree.
   const baseTree = target.tree ? closeLeaf(target.tree, surfaceId) : null;
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
+  let surfaces: WorkbenchLayoutState["surfaces"] = {
+    ...next.surfaces,
+    [surfaceId]: { ...nextSurface, regionAffinity: targetTreeRegion },
+  };
   let tree: TileNode;
   if (!baseTree) {
     tree = leaf;
   } else if (targetRegion === "left") {
-    tree = {
-      id: ids("split"),
-      type: "split",
-      direction: "row",
-      children: [leaf, baseTree],
-      sizes: [0.5, 0.5],
-    };
+    ({ tree, surfaces } = placeBeside(targetTreeRegion, baseTree, null, "left", leaf, surfaces, ids));
   } else {
     const returnAnchor =
       overlay.returnTo && overlay.returnTo.region === targetTreeRegion
@@ -3182,14 +3273,16 @@ export function dockFloatingSurface(
       // tabIndex when no leafId was recorded); main and bottom keep the
       // side-by-side split.
       const fallbackTabIndex = returnAnchor?.leafId ? undefined : returnAnchor?.tabIndex;
-      tree = anchor
-        ? targetTreeRegion === "right"
-          ? activateSurfaceInTree(
-              addTabToLeaf(baseTree, anchor, surfaceId, fallbackTabIndex),
-              surfaceId,
-            )
-          : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
-        : leaf;
+      if (!anchor) {
+        tree = leaf;
+      } else if (targetTreeRegion === "right") {
+        tree = activateSurfaceInTree(
+          addTabToLeaf(baseTree, anchor, surfaceId, fallbackTabIndex),
+          surfaceId,
+        );
+      } else {
+        ({ tree, surfaces } = placeBeside(targetTreeRegion, baseTree, anchor, "right", leaf, surfaces, ids));
+      }
     }
   }
   next = withRegion(next, targetTreeRegion, {
@@ -3200,10 +3293,7 @@ export function dockFloatingSurface(
   });
   next = {
     ...next,
-    surfaces: {
-      ...next.surfaces,
-      [surfaceId]: { ...nextSurface, regionAffinity: targetTreeRegion },
-    },
+    surfaces,
     activeRegionId: targetTreeRegion,
     activeSurfaceId: surfaceId,
   };
@@ -3266,11 +3356,14 @@ export function snapSurface(
     return state;
   }
   if (regionHasExclusiveOccupant(state, "main", surfaceId)) return state;
-  if (isSurfaceLeftOfMain(state, surfaceId)) {
+  const sourceRegionId = findSurfaceRegion(state, surfaceId);
+  if (
+    isSurfaceLeftOfMain(state, surfaceId) ||
+    (!paneSplittingEnabled && sourceRegionId === "main")
+  ) {
     return focusSurface(state, surfaceId);
   }
 
-  const sourceRegionId = findSurfaceRegion(state, surfaceId);
   const preservedSourceRegionId = sourceRegionId
     ? null
     : ((["right", "bottom", "left"] as const).find((id) => {
@@ -3343,15 +3436,13 @@ export function snapSurface(
   const main = cloneRegion(next.regions.main);
   const existingMainTree = main.tree ? closeLeaf(main.tree, surfaceId) : null;
   const movedLeaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
-  const nextMainTree: TileNode = existingMainTree
-    ? {
-        id: ids("split"),
-        type: "split",
-        direction: "row",
-        children: [movedLeaf, existingMainTree],
-        sizes: [0.5, 0.5],
-      }
-    : movedLeaf;
+  const movedSurfaces: WorkbenchLayoutState["surfaces"] = {
+    ...next.surfaces,
+    [surfaceId]: { ...surface, regionAffinity: "main" },
+  };
+  const { tree: nextMainTree, surfaces } = existingMainTree
+    ? placeBeside("main", existingMainTree, null, "left", movedLeaf, movedSurfaces, ids)
+    : { tree: movedLeaf, surfaces: movedSurfaces };
 
   next = withRegion(next, "main", {
     ...main,
@@ -3361,10 +3452,7 @@ export function snapSurface(
   });
   next = {
     ...next,
-    surfaces: {
-      ...next.surfaces,
-      [surfaceId]: { ...surface, regionAffinity: "main" },
-    },
+    surfaces,
     activeRegionId: "main",
     activeSurfaceId: surfaceId,
   };
@@ -3473,6 +3561,7 @@ export function restoreRegion(
   regionId: OptionalRegionId,
   ids: IdFactory,
 ): WorkbenchLayoutState {
+  state = uncoverSide(state, regionId);
   const region = cloneRegion(state.regions[regionId]);
   if (region.tree) {
     return withRegion(state, regionId, { ...region, mode: "open" });
@@ -4142,6 +4231,62 @@ function splitLeafById(
   return replaceNodeById(tree, leafId, split);
 }
 
+/**
+ * Put `leaf` in a pane of its own beside the pane of `anchorSurfaceId` (beside
+ * the whole tree when null). The one place that turns a split into a tab: where
+ * panes do not split, the leaf's surface joins the pane that is there, in front.
+ * In main such a tab is marked deliberate, so a restore keeps it; a terminal
+ * goes to the bottom pane, which it makes when there is none.
+ */
+function placeBeside(
+  regionId: RegionId,
+  tree: TileNode,
+  anchorSurfaceId: string | null,
+  edge: PaneEdge,
+  leaf: TileLeaf,
+  surfaces: WorkbenchLayoutState["surfaces"],
+  ids: IdFactory,
+): { tree: TileNode; surfaces: WorkbenchLayoutState["surfaces"] } {
+  const anchor = anchorSurfaceId ? leafHoldingSurface(tree, anchorSurfaceId) : null;
+  if (paneSplittingEnabled) {
+    if (anchor) return { tree: splitLeafById(tree, anchor.id, edge, leaf, ids("split")), surfaces };
+    return { tree: splitWhole(tree, edge, leaf, ids("split"), [0.5, 0.5]), surfaces };
+  }
+  const pane = anchor ?? treeLeaves(tree)[0]!;
+  const joinPane = (target: TileLeaf) => insertTabIntoLeafById(tree, target.id, leaf.surfaceId);
+  if (regionId !== "main") return { tree: joinPane(pane), surfaces };
+  const surface = surfaces[leaf.surfaceId];
+  const isTerminal = surface !== undefined && tabPlacementKindOf(surface) === "terminal";
+  const target = paneInsteadOfSplit(tree, pane, isTerminal);
+  if (!target) {
+    return { tree: splitWhole(tree, "bottom", leaf, ids("split"), BOTTOM_PANE_SIZES), surfaces };
+  }
+  return {
+    tree: joinPane(target),
+    surfaces: isTerminal ? surfaces : markDeliberateTabIn(surfaces, tree, target.id, leaf.surfaceId),
+  };
+}
+
+/** main design: the bottom pane's share when it is made. */
+const BOTTOM_PANE_SIZES: [number, number] = [0.62, 0.38];
+
+/** Put `leaf` beside the whole tree, on that edge. */
+function splitWhole(
+  tree: TileNode,
+  edge: PaneEdge,
+  leaf: TileLeaf,
+  splitId: string,
+  sizes: [number, number],
+): TileSplit {
+  return {
+    id: splitId,
+    type: "split",
+    direction: edge === "left" || edge === "right" ? "row" : "column",
+    children: edge === "left" || edge === "top" ? [leaf, tree] : [tree, leaf],
+    sizes: [...sizes],
+  };
+}
+
 function replaceLeafById(tree: TileNode, leafId: string, next: TileLeaf): TileNode {
   return replaceNodeById(tree, leafId, next);
 }
@@ -4228,7 +4373,8 @@ export function openTab(
   // r4: a kind whose default is the right rail (Files, Browser) never takes
   // over Center, so a Center takeover does not route it into main: it is found
   // where it lives, revealed, or opened in (or floated beside) the rail below.
-  const railDefault = !options.target && defaultPaneTargetFor(input) === "rail";
+  const railDefault =
+    options.target === "rail" || (!options.target && defaultPaneTargetFor(input) === "rail");
   if (
     input.regionClaim === "exclusive" ||
     (!railDefault && regionHoldsExclusiveSurface(state.surfaces, state.regions.main.tree))
@@ -4321,14 +4467,8 @@ export function openTab(
         ? replaced.tree
       : resolution.kind === "split"
         ? splitLeafById(main.tree, resolution.leafId, resolution.edge, newLeaf(), ids("split"))
-        : {
-            // main design: the bottom split spans the whole work area.
-            id: ids("split"),
-            type: "split",
-            direction: "column",
-            children: [main.tree, newLeaf()],
-            sizes: [0.62, 0.38],
-          };
+        // main design: the bottom split spans the whole work area.
+        : splitWhole(main.tree, "bottom", newLeaf(), ids("split"), BOTTOM_PANE_SIZES);
   let next = withRegion(state, "main", {
     ...main,
     mode: "open",
@@ -4376,6 +4516,8 @@ export function moveTab(
     !sourceRegionId && state.floating.some((overlay) => overlay.ref.surfaceId === surfaceId);
   if ((!sourceRegionId && !floatingSource) || sourceRegionId === "left") return state;
   if (surface.closePolicy === "locked" && sourceRegionId !== "main") return state;
+  // Where panes do not split, an edge of a pane is that pane.
+  if (!paneSplittingEnabled && target.kind === "split") target = { kind: "tab", leafId: target.leafId };
   const main = state.regions.main;
   if (!main.tree || !findLeafById(main.tree, target.leafId)) return state;
   if (regionHasExclusiveOccupant(state, "main", surfaceId)) return state;
@@ -4603,7 +4745,14 @@ export function adoptTab(
 ): OpenTabResult {
   const fillers = surfaceIdsInTree(state.regions.main.tree).filter((id) => isPristineFiller(state.surfaces[id]));
   const onlyFiller = Boolean(options.replaceFiller) && fillers.length > 0 && windowTabIds(state).length === 0;
-  const opened = openTab(state, { ...input, navProvenance: EXEMPT_PANE_TAB_OPEN }, ids, onlyFiller ? {} : { asTab: true });
+  const returnToRightRail =
+    !onlyFiller && (input.homeRegion === "right" || input.regionAffinity === "right");
+  const opened = openTab(
+    state,
+    { ...input, navProvenance: EXEMPT_PANE_TAB_OPEN },
+    ids,
+    onlyFiller ? {} : { asTab: true, ...(returnToRightRail ? { target: "rail" } : {}) },
+  );
   if (!opened.surfaceId || !onlyFiller) return opened;
   let next = opened.state;
   // A rail kind (Files, Browser) that opened in the rail takes main's seat instead.

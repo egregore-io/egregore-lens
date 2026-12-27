@@ -4,11 +4,11 @@ Start with a Markdown file. Write for a human reader first: plain sentences, cle
 
 ## Writing standards
 
-Nerve Center pages follow two tiers of rules. The checker (`scripts/lens-cli projects page check`) **errors** on enforced rules and refuses saves until fixed; advisory rules print **hints** only and never block a save.
+Nerve Center pages follow two tiers of rules. The checker (`lens-cmd projects page check`) **errors** on enforced rules and refuses saves until fixed; advisory rules print **hints** only and never block a save.
 
 ### Enforced rules (checker errors)
 
-1. **Page titles:** Use sentence case in plain words, at most 60 characters. Never include ticket or decision IDs (`T-123`, `D-88`), em-dashes (`—`), ampersands (`&`), leading dates, or page-type prefixes (`RCA:`, `Report:`, `Plan:`). Put the ticket ID, date, and page type in front matter. Example: `Screen inventory for Egregore Lens`.
+1. **Page titles:** Use sentence case in plain words, at most 60 characters. Never include ticket or decision IDs (``, `D-88`), em-dashes (`—`), ampersands (`&`), leading dates, or page-type prefixes (`RCA:`, `Report:`, `Plan:`). Put the ticket ID, date, and page type in front matter. Example: `Screen inventory for Egregore Lens`.
 2. **Generated file names:** Agents never pick file names by hand. Lens generates the slug from the title in lowercase ASCII kebab-case (at most 60 characters, unique per folder) and always reads the displayed title from front matter (or the `# ` heading), never from the file name. Omit the slug on `--create-only` saves and on `--title` renames so Lens generates it; hand-picked mismatched slugs are refused. Renames keep a redirect from the old link.
 3. **One title source:** Front matter `title:` and the leading `# ` heading must match (or omit the duplicate `# ` heading).
 4. **Clean headings:** Use sentence case for `##` and `###` headings. Never put inline code spans or raw angle-bracket tags (`<D-88>`) inside a heading.
@@ -74,14 +74,14 @@ For a sample handoff diagram only, use `example: true` and `plugins: [NerveCente
 Run these commands from the Lens repository root. The first command checks all four examples. The second prints the built-in plan template. Replace its placeholders before saving.
 
 ```sh
-scripts/lens-cli projects page check docs/nerve-center/starters/*.md
-scripts/lens-cli projects page check --starter plan
+lens-cmd projects page check docs/nerve-center/starters/*.md
+lens-cmd projects page check --starter plan
 ```
 
 Check the file you actually wrote, including after shell or Python edits. Fix each reported line and repeat until the command succeeds.
 
 ```sh
-scripts/lens-cli projects page check agent-handoff.md
+lens-cmd projects page check agent-handoff.md
 ```
 
 The offline checker validates syntax. Lens checks whether tagged Board records belong to the project during save. A configured `--post-write` hook is advisory and needs a file path. A command-only tool event can miss a changed file.
@@ -91,7 +91,7 @@ The offline checker validates syntax. Lens checks whether tagged Board records b
 For a session that writes with Python, shell redirection or file replacement, run the checker once in a second terminal. Set `PROJECT_HOME` to the selected Lens project home containing the plans and docs folders.
 
 ```sh
-scripts/lens-cli projects page check --watch-home "$PROJECT_HOME"
+lens-cmd projects page check --watch-home "$PROJECT_HOME"
 ```
 
 The initial pass includes existing eligible pages. After each change, the checker waits for matching samples two seconds apart, then prints the file and correction or an OK line. Use Ctrl+C to stop. This checks the saved bytes even when an editing tool supplies no path. Lens still verifies project references on save.
@@ -139,19 +139,19 @@ Use a top-level `html-lens` fence for a visual comparison, an illustrated list o
 With Lens running, set `PROJECT_ID` to the destination project and `AUTHOR` to your identity. For a new page, omit the slug — Lens generates it from your title and returns `slug`, `path`, `sha256`, and `link`.
 
 ```sh
-scripts/lens-cli projects page save "$PROJECT_ID" plans --create-only --who "$AUTHOR" < draft.md
+lens-cmd projects page save "$PROJECT_ID" plans --create-only --who "$AUTHOR" < draft.md
 ```
 
 For an existing page, pass its current slug and `--expected-sha256 "$BASE_SHA"`. Use the hash of the original version you read. If the page has changed, compare revisions, merge your edits and check again before saving.
 
 ```sh
-scripts/lens-cli projects page save "$PROJECT_ID" plans agent-handoff --expected-sha256 "$BASE_SHA" --who "$AUTHOR" < draft.md
+lens-cmd projects page save "$PROJECT_ID" plans agent-handoff --expected-sha256 "$BASE_SHA" --who "$AUTHOR" < draft.md
 ```
 
 To rename a page, pass `--title` and let Lens regenerate the slug and keep a redirect from the old link:
 
 ```sh
-scripts/lens-cli projects page rename "$PROJECT_ID" plans old-slug --title "New clear title" --expected-sha256 "$BASE_SHA" --who "$AUTHOR"
+lens-cmd projects page rename "$PROJECT_ID" plans old-slug --title "New clear title" --expected-sha256 "$BASE_SHA" --who "$AUTHOR"
 ```
 
 The save and rename commands print JSON with `slug`, `path`, `sha256`, and `link`.
@@ -171,7 +171,7 @@ Use the canonical Nerve Center URI when pointing to a project page or report in 
 Example:
 
 ```markdown
-[Egregore Lens — Complete Screen Inventory](lens://project/a1e99d5f62ff425297dff6ae99a220c3/reports/egregore-lens-screen-inventory)
+[Egregore Lens — Complete Screen Inventory](lens://project/00000000000000000000000000000002/reports/egregore-lens-screen-inventory)
 ```
 
 Prefer this URI over raw `file://` host paths: it opens directly in the project's Nerve Center reader on both desktop and phone (including inside quoted messages), never leaks local filesystem prefixes, and stays valid across renames. Lens also resolves raw `file://` paths under a project's data directory to the same Nerve Center page as a fallback.
@@ -180,7 +180,7 @@ See the [Nerve Center contract](../contracts/nerve-center.md) for supported comp
 
 ## Return checks to a writer
 
-A Codex PostToolUse hook can pipe one tool result into `scripts/lens-cli projects page check --feedback-home "$PROJECT_HOME"`. The checker returns guidance through that invocation's standard output. It requires a successful single-file patch whose complete resulting text matches the saved file. A duplicate event gets no second correction. Other writes, including shell commands, remain visible to the folder checker. No global hook is installed.
+A Codex PostToolUse hook can pipe one tool result into `lens-cmd projects page check --feedback-home "$PROJECT_HOME"`. The checker returns guidance through that invocation's standard output. It requires a successful single-file patch whose complete resulting text matches the saved file. A duplicate event gets no second correction. Other writes, including shell commands, remain visible to the folder checker. No global hook is installed.
 
 ## Link review questions
 
@@ -197,7 +197,7 @@ Under `## Decisions`, give each question and its proposal a row. The heading `##
 After saving the plan, the writer can run this correction with the project ID, plan slug, returned revision hash and agent identity.
 
 ```sh
-scripts/lens-cli projects page link-decisions "$PROJECT_ID" "$SLUG" --expected-sha256 "$BASE_SHA" --who "$AUTHOR"
+lens-cmd projects page link-decisions "$PROJECT_ID" "$SLUG" --expected-sha256 "$BASE_SHA" --who "$AUTHOR"
 ```
 
 This creates an open Board decision for each new question and writes the returned references in a Decision column. Lens renders them as interactive chips. Reordering rows and revising proposals preserve the Board’s original question and ruling. Keep the plan slug stable. A changed question with an existing reference needs reconciliation. If saving fails, read the plan again before rerunning. The command recognizes decisions created before an interrupted save.

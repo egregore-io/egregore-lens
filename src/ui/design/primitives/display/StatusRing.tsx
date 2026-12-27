@@ -15,7 +15,7 @@ export function StatusRingGlyph({ stage }: { stage: string }) {
   const radius = 5;
   const circumference = 2 * Math.PI * radius;
   return (
-    <svg className="lens-board-status-ring" data-activity-tone={activityTone(status)} viewBox="0 0 14 14" role="img" aria-hidden="true">
+    <svg className="lens-board-status-ring" data-activity-tone={activityTone(status)} data-work-status={status} viewBox="0 0 14 14" role="img" aria-hidden="true">
       <circle
         cx="7"
         cy="7"

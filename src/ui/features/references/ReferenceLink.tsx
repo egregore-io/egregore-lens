@@ -10,12 +10,14 @@ import {
   type MouseEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
   useMemo,
   useSyncExternalStore,
 } from "react";
+import { addressPathOf, isAbsolutePath, joinPath, trimFolder } from "@/files/paths";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { openReferenceOverlay } from "./chips/referenceOverlay";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
@@ -23,7 +25,7 @@ import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { MarkdownPathLink, parseWebLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
-import { isLinkableLocalPath, parseLocalFileLink, splitTrailingPathPunctuation } from "@/ui/features/chat/rendering/localFileLink";
+import { isLinkableLocalPath, mayHoldLocalPath, parseLocalFileLink, splitTrailingPathPunctuation } from "@/ui/features/chat/rendering/localFileLink";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import {
   openProjectPageInNerveCenter,
@@ -36,7 +38,7 @@ import { openFileInApp } from "./chips/referenceSource";
 import { DiscussionChip } from "./chips/DiscussionChip";
 import { DecisionChip, ScopedChip, TicketChip } from "./chips/kindChips";
 import { QuestionReference } from "./chips/QuestionReference";
-import { useReferenceScope } from "./ReferenceScope";
+import { KnownNamesContext, useReferenceScope } from "./ReferenceScope";
 import { markdownCodeRanges } from "./markdownCodeRanges";
 export { ProjectReferenceScope, ReferenceScope, useReferenceScope } from "./ReferenceScope";
 import {
@@ -236,6 +238,7 @@ const ScopedReferenceLink = memo(function ScopedReferenceLink({
   children: ReactNode;
 }) {
   const scope = useReferenceScope();
+  const known = useContext(KnownNamesContext);
   // Subscribe to this single reference's resolved entry rather than
   // the raw global scopedRevision counter so unrelated reference updates
   // (e.g. a channel/message lookup or another agent spawning) do not re-render
@@ -248,7 +251,7 @@ const ScopedReferenceLink = memo(function ScopedReferenceLink({
     return next;
   }, [reference, scope]);
   const entry = useSyncExternalStore(subscribeScopedReferences, readEntry, readEntry);
-  if (!entry) return <>{children}</>;
+  if (!entry) return <>{known?.(reference.text) ?? children}</>;
   // An agent, a channel or a message: its chip, its peek (the owner's own answer).
   return <ScopedChip reference={reference} entry={entry} scope={scope} />;
 });
@@ -265,8 +268,8 @@ function homeOf(runtime: LensRuntimeContract): Home {
     try {
       const read = runtime.workspace?.getUserHomePath;
       const path = read ? await read() : null;
-      const clean = typeof path === "string" ? path.replace(/\/+$/, "") : "";
-      entry.value = clean.startsWith("/") ? clean : null;
+      const clean = typeof path === "string" ? trimFolder(path) : "";
+      entry.value = isAbsolutePath(clean) && clean !== "/" ? clean : null;
     } catch {
       entry.value = null;
     }
@@ -316,7 +319,7 @@ function HomePathLink({
     !reference.line &&
     rawTrailing.length > 0 &&
     reference.text.slice(0, reference.text.length - rawTrailing.length) === reference.value;
-  const absolute = `${home}/${reference.value.slice(2)}${reference.line ? `:${reference.line}` : ""}`;
+  const absolute = `${joinPath(home, reference.value.slice(2))}${reference.line ? `:${reference.line}` : ""}`;
   return (
     <MarkdownPathLink
       href={absolute}
@@ -383,7 +386,7 @@ const MARKDOWN_PROJECT_LINK = /\[([^\]\r\n]+)\]\(([^)\s]+)\)/g;
 const RELATIVE_PROJECT_PAGE_IN_TEXT =
   /(?<![\w:/.-])(?:plans|docs|reports)\/[A-Za-z0-9][A-Za-z0-9._-]*\.md(?:#[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+)?/gi;
 const ABSOLUTE_PATH_IN_TEXT =
-  /(?<![\w:/.-])\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/g;
+  /(?<![\w:/.-])(?:\/|[a-z]:(?:\\|\/(?!\/)))[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/gi;
 // A bare web address, as chat's Markdown autolinks it (http and https only).
 const WEB_URL_IN_TEXT =
   /(?<![\w@/.:-])https?:\/\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/gi;
@@ -452,13 +455,13 @@ function scanExtraProjectLinks(segment: string, projectId: string | null, limit:
     }
   }
   // An absolute path names a file on this machine with or without a project.
-  if (segment.includes("/")) {
+  if (mayHoldLocalPath(segment)) {
     for (const match of segment.matchAll(ABSOLUTE_PATH_IN_TEXT)) {
       const [written] = splitTrailingPathPunctuation(match[0]);
       const parsed = parseLocalFileLink({ href: written, text: written });
       if (!parsed || !isLinkableLocalPath(parsed.path)) continue;
       const start = match.index ?? 0;
-      raw.push({ start, end: start + written.length, href: written, label: written });
+      raw.push({ start, end: start + written.length, href: addressPathOf(written), label: written });
     }
   }
   // A bare http(s) address is chat's web link.
@@ -526,7 +529,7 @@ export function ReferenceText({
   };
   const prose = (from: number, to: number) => {
     const segment = text.slice(from, to);
-    const extras = projectId || segment.includes("](") || segment.includes("/") ? scanExtraProjectLinks(segment, projectId, left) : [];
+    const extras = projectId || segment.includes("](") || mayHoldLocalPath(segment) ? scanExtraProjectLinks(segment, projectId, left) : [];
     if (!extras.length) {
       emitPlainProse(from, to);
       return;
@@ -572,7 +575,7 @@ export function ReferenceText({
         // `[label](/abs/path)` or `[label](https://…)` in plain ticket text:
         // what chat draws for the same link, labelled with the author's label.
         left -= 1;
-        parts.push(<MarkdownPathLink key={`m${start}`} href={mdMatch[2]!}>{mdMatch[1]!.trim()}</MarkdownPathLink>);
+        parts.push(<MarkdownPathLink key={`m${start}`} href={addressPathOf(mdMatch[2]!)}>{mdMatch[1]!.trim()}</MarkdownPathLink>);
       } else {
         parts.push(<Fragment key={`k${start}`}>{rawSlice}</Fragment>);
       }

@@ -12,14 +12,14 @@ export const TicketLinks = createContext<{
   render(row: BoardLink): ReactNode;
 } | null>(null);
 
-const tickets = {
+export const ticketLinkNames = {
   relates_to: "Related", sub_task_of: "Parent", follow_up_of: "Follow-up of",
   duplicates: "Duplicates", supersedes: "Supersedes", regression_of: "Regression of", blocks: "Blocks",
 };
-const documents = {
+export const documentKindNames = {
   rca: "RCA", brief: "Brief", spec: "Spec", plan: "Plan", report: "Report", receipt: "Receipt", research: "Research",
 };
-const designs = { design: "Design", mockup: "Mock-up" };
+export const designKindNames = { design: "Design", mockup: "Mock-up" };
 const extraLinkLabels: Record<string, string> = {
   parent_of: "Sub-task",
   blocked_by: "Blocked by",
@@ -45,7 +45,7 @@ const extraLinkLabels: Record<string, string> = {
   doc: "Document",
   url: "Link",
 };
-const names = { ...tickets, ...documents, ...designs };
+const names = { ...ticketLinkNames, ...documentKindNames, ...designKindNames };
 type Choice = keyof typeof names;
 
 export function linkName(kind: string) {
@@ -59,7 +59,7 @@ export function linkName(kind: string) {
 
 export function documentKind(name: unknown) {
   if (name === "mockup") return name;
-  return typeof name === "string" && Object.prototype.hasOwnProperty.call(documents, name) ? name as keyof typeof documents : undefined;
+  return typeof name === "string" && Object.prototype.hasOwnProperty.call(documentKindNames, name) ? name as keyof typeof documentKindNames : undefined;
 }
 
 function safeReference(text: string) {
@@ -96,7 +96,7 @@ export function BoardLinkPicker({ items, scope, sources = [], allowParent, links
   const q = query.trim();
   const matches = (str: string) => str.toLowerCase().includes(q.toLowerCase());
   const results: { label: string; link: CreateLink }[] = [];
-  if (open && choice in tickets) {
+  if (open && choice in ticketLinkNames) {
     for (const item of items) {
       if (choice === "sub_task_of" && ((item.egregoreProjectId || "") !== scope || item.parent_id || item.idea || !isOpen(item))) continue;
       const label = [item.ref, item.title].filter(Boolean).join(" · ");
@@ -149,7 +149,7 @@ export function BoardLinkPicker({ items, scope, sources = [], allowParent, links
         const target = link.toType === "item" ? items.find(t => t.id === link.toRef) : undefined;
         const display = target?.ref || target?.title || link.toRef;
         const title = [linkName(name), display, "manual"].join(" · ");
-        const Mark = target ? CircleDashed : name in designs ? PanelsTopLeft : FileText;
+        const Mark = target ? CircleDashed : name in designKindNames ? PanelsTopLeft : FileText;
         return <button type="button" key={JSON.stringify([link.kind, link.toRef])} data-kind={name}
           title={title} aria-label={"Remove " + title} onClick={() => onRemove(link)}>
           <Mark aria-hidden/>{linkName(name)} · {display.split("/").pop()}<X aria-hidden/>
@@ -165,7 +165,7 @@ export function BoardLinkPicker({ items, scope, sources = [], allowParent, links
           setError("");
           field.current?.focus();
         }}>
-          {Object.entries({ Tickets: tickets, Documents: documents, Designs: designs }).map(([title, options]) =>
+          {Object.entries({ Tickets: ticketLinkNames, Documents: documentKindNames, Designs: designKindNames }).map(([title, options]) =>
             <optgroup key={title} label={title}>
               {Object.entries(options).map(([key, label]) => key !== "sub_task_of" || parent
                 ? <option value={key} key={key}>{label}</option> : null)}
@@ -174,7 +174,7 @@ export function BoardLinkPicker({ items, scope, sources = [], allowParent, links
         <small>Manual link</small>
       </div>
       <input ref={field} autoFocus disabled={busy} value={query} maxLength={4096}
-        aria-label="Find a link" placeholder="Search or paste a path or ticket ref"
+        aria-label="Find a link" placeholder="Search, or paste a path or a number"
         onChange={e => { setQuery(e.target.value); setError(""); }}
         onKeyDown={e => {
           if (e.key !== "Enter" || e.nativeEvent.isComposing) return;

@@ -345,7 +345,7 @@
     },
     "providedLibrary": {
       "type": "string",
-      "enum": ["pact"]
+      "enum": ["pact", "threads"]
     },
     "pluginOpenCapability": {
       "type": "string",
@@ -458,7 +458,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "version", "mode"],
-      "description": "A component peek contributed by this plugin under the shared peek protocol (T-1739).",
+      "description": "A component peek contributed by this plugin under the shared peek protocol.",
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
         "version": { "type": "integer", "const": 1 },
@@ -542,6 +542,7 @@
         }
       }
     },
+    "surfaceSeat": { "type": "string", "enum": ["ticket-tab", "ticket-mark", "ticket-card", "commit-window"] },
     "surface": {
       "type": "object",
       "additionalProperties": false,
@@ -561,6 +562,12 @@
           "default": []
         },
         "listed": { "type": "boolean" },
+        "seat": { "$ref": "#/$defs/surfaceSeat" },
+        "showsNotes": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 8, "maxLength": 200, "pattern": "^[^\\[\\]?]+$" }
+        },
         "railBehavior": { "$ref": "#/$defs/railBehavior" },
         "regionClaim": { "$ref": "#/$defs/regionClaim" },
         "companionOf": { "type": "string" },
@@ -584,7 +591,7 @@
       "required": ["id", "placement", "label"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "placement": { "type": "string", "enum": ["section", "takeover", "footer"] },
+        "placement": { "type": "string", "enum": ["section", "takeover", "footer", "workspace"] },
         "label": { "type": "string", "minLength": 1 },
         "defaultCollapsed": { "type": "boolean" }
       }
@@ -604,10 +611,10 @@
       "required": ["id", "contract", "version", "title", "goToLabel"],
       "dependentRequired": { "pageComponents": ["fleet"] },
       "properties": {
-        "id": { "type": "string", "enum": ["action-board", "nexus"] },
+        "id": { "type": "string", "enum": ["action-board", "nexus", "changes"] },
         "contract": {
           "type": "string",
-          "enum": ["lens.project-action-board", "lens.project-nexus"]
+          "enum": ["lens.project-action-board", "lens.project-nexus", "lens.project-changes"]
         },
         "version": { "type": "integer", "minimum": 1 },
         "title": { "type": "string", "minLength": 1 },

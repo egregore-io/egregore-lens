@@ -126,7 +126,7 @@ function NerveCenterTab({
   const index = useProjectNerveIndex(browsing, indexRevision, sections);
   const templates = catalogue.filter((entry) => entry.approved !== false && !entry.id.startsWith("component-"));
   const [readRevision, setReadRevision] = useState(0);
-  const readPages = useNerveReadPages(section ? browsing : null, readRevision);
+  const readPages = useNerveReadPages(browsing, readRevision);
   const returnFocus = useRef<HTMLElement | null>(null);
 
   // An opener that names a page (an Overview tracker, a chat link) opens it
@@ -324,7 +324,7 @@ function NerveCenterTab({
       : template ? `New ${nerveTemplateLabel(templates, template).toLowerCase()}` : "New page";
     return (
       <div className="lens-nerve-tab lens-nerve-shell">
-        <Directory key={id} projectIcon={projectIcon} projectName={projectName} sections={sections} section={sectionRecord}
+        <Directory key={id} projectId={projectId} projectIcon={projectIcon} projectName={projectName} sections={sections} section={sectionRecord}
           docs={loaded ? filterNerveDocs(docs, id) : null} readPages={readPages}
           visit={directory.current?.section === id ? directory.current : null}
           onHome={() => openSection(null)} onSection={openSection}
@@ -367,7 +367,9 @@ function NerveCenterTab({
         projectName={projectName}
         index={index}
         sections={sections}
+        readPages={readPages}
         trackers={trackers}
+        onOpenTemplates={openTemplates}
         onOpenSection={id => {
           if (isDirectory(id)) openSection(id);
           else setVisit({ id, top: 0, trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null });

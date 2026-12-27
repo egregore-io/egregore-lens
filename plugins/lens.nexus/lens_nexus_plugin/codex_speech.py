@@ -12,11 +12,11 @@ import logging
 import os
 from pathlib import Path
 import re
-import signal
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from lens.platform_support import kill_process_tree
 
 from . import speech_wording
 
@@ -25,22 +25,20 @@ class TranscriptMismatch(ValueError):
     pass
 
 
-_groups = set()
+_groups = {}
 
 
-def _kill_group(pid):
+def _kill_group(proc):
     try:
-        os.killpg(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+        kill_process_tree(proc)
     finally:
-        _groups.discard(pid)
+        _groups.pop(proc.pid, None)
 
 
 @atexit.register
 def _exit_cleanup():
-    for pid in tuple(_groups):
-        _kill_group(pid)
+    for proc in tuple(_groups.values()):
+        _kill_group(proc)
 
 
 async def _spawn(*args, **kwargs):
@@ -50,10 +48,10 @@ async def _spawn(*args, **kwargs):
         proc = await asyncio.shield(launch)
     except asyncio.CancelledError:
         proc = await launch
-        _kill_group(proc.pid)
+        _kill_group(proc)
         await proc.wait()
         raise
-    _groups.add(proc.pid)
+    _groups[proc.pid] = proc
     return proc
 
 
@@ -194,7 +192,7 @@ async def _shutdown(proc, thread):
     except (TimeoutError, OSError):
         pass
     finally:
-        _kill_group(proc.pid)
+        _kill_group(proc)
         await proc.wait()
 
 
@@ -215,7 +213,7 @@ class Peer:
                 except (TimeoutError, OSError):
                     pass
                 finally:
-                    _kill_group(self.browser.pid)
+                    _kill_group(self.browser)
                     await self.browser.wait()
         finally:
             try:

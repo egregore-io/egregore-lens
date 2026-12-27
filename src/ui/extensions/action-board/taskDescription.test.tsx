@@ -20,7 +20,7 @@ const FOUR_PART = [
   "",
   "**Left:**",
   "- Gateway package passes peer's check, see T-185",
-  "- confirm on /home/operator/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9",
+  "- confirm on /home/user/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9",
   "",
   "**What it is:** The check matches `/api/v1//<route>` as written; \"the router drops empty parts\".",
   "",
@@ -47,7 +47,7 @@ describe("the task description", () => {
     expect([...lists[0].querySelectorAll(":scope > li")].map((li) => li.textContent?.trim()))
       .toEqual([
         "Gateway package passes peer's check, see T-185",
-        "confirm on /home/operator/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9",
+        "confirm on /home/user/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9",
       ]);
     expect([...root.querySelectorAll("code")].map((node) => node.textContent)).toContain("/api/v1//<route>");
     const paragraph = [...root.querySelectorAll("p")].find((p) => p.textContent?.startsWith("What it is:"));
@@ -60,7 +60,7 @@ describe("the task description", () => {
     const items = root.querySelectorAll("ul")[0].querySelectorAll("li");
     await waitFor(() => expect(items[0].querySelector("button.lens-ref-link[data-kind='ticket']")?.textContent).toBe("T-185"));
     const path = items[1].querySelector("a[href^='/home/']");
-    expect(path?.textContent).toBe("/home/operator/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9");
+    expect(path?.textContent).toBe("/home/user/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9");
   });
 
   it("shows relative evidence paths as plain text in prose, inline code and authored links", async () => {

@@ -28,6 +28,23 @@ export function subscribePanelDragActive(
   };
 }
 
+/** Forgets every panel drag, for one whose end never came. */
+export function clearPanelDrags() {
+  if (panelDragActiveCount === 0) return;
+  panelDragActiveCount = 1;
+  setPanelDragActive(false, "vertical");
+}
+
+export function isFloatingDragActive(): boolean {
+  return floatingDragActiveCount > 0;
+}
+
+export function clearFloatingDrags() {
+  if (floatingDragActiveCount === 0) return;
+  floatingDragActiveCount = 1;
+  setFloatingDragActive(false);
+}
+
 export function setPanelDragActive(
   active: boolean,
   orientation: PanelDragOrientation,

@@ -1,0 +1,14 @@
+{
+  "name": "valid-rail-workspace-block",
+  "folder": "acme.weather",
+  "valid": true,
+  "raw": {
+    "id": "acme.weather",
+    "name": "Weather",
+    "version": "0.1.0",
+    "contributes": {
+      "rail": [{ "id": "today", "placement": "workspace", "label": "Today" }]
+    },
+    "capabilities": []
+  }
+}

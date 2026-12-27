@@ -22,14 +22,14 @@ import {
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
-import type { DiscussionReference } from "./discussionReference";
+import type { DiscussionTarget } from "./discussionReference";
 import { openDiscussionReference } from "../openDiscussionReference";
 import { readReferenceData } from "./referenceData";
 import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
 import { routeFileOpen } from "@/ui/workbench/routing/routeFileOpen";
 
 export type SourceTarget =
-  | { kind: "discussion"; written: string; expected?: DiscussionReference }
+  | { kind: "discussion"; written: string; expected?: DiscussionTarget }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
   | { kind: "project-page"; target: ProjectPageLinkTarget }

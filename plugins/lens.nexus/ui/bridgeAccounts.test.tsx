@@ -1,0 +1,505 @@
+// @vitest-environment jsdom
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BridgeAccountsClient, scrubAccountSecrets } from "./bridgeAccounts";
+import { BridgeLiveHub, type BridgeLiveTransport } from "./bridgeChatReader";
+import { BRIDGE_SWITCH_KEYS } from "./bridgeSwitches";
+import { createNexusManagerClient, type AccountView } from "./nexusManagerApi";
+import { getAgentAccountStore } from "./agentAccountStore";
+import { signInHostFromUi } from "./accountSignIn";
+import { AccountDialog } from "./components/profile/AccountDialog";
+import { AccountSignInDialog } from "./components/AccountSignIn";
+import { makeNexusUsageStrip } from "./components/NexusUsageStrip";
+import { ProviderManagementDeco } from "./ProviderManagementDeco";
+import { NexusUi } from "./runtime";
+import type { PluginContext } from "./plugin-api";
+
+type EmitFn = Parameters<BridgeLiveTransport["onEvent"]>[0];
+
+function createMockBridge(options?: {
+  capabilities?: string[];
+  onRequest?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const emitRef: { current: EmitFn | null } = { current: null };
+  const capabilities = options?.capabilities ?? [
+    "agents",
+    "history",
+    "live_wal",
+    "send",
+    "operator_proof",
+    "accounts",
+  ];
+  const requestSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (!options?.onRequest) return { ok: false as const, error: "not_implemented" };
+    try {
+      const result = await options.onRequest(method, params);
+      return { ok: true as const, result };
+    } catch (error) {
+      const errObj = error as Error & { kind?: string; code?: number; data?: unknown };
+      return {
+        ok: false as const,
+        error: errObj instanceof Error ? errObj.message : String(error),
+        ...(errObj?.kind ? { kind: errObj.kind } : {}),
+        ...(typeof errObj?.code === "number" ? { code: errObj.code } : {}),
+        ...(errObj?.data !== undefined ? { data: errObj.data } : {}),
+      };
+    }
+  });
+  const transport: BridgeLiveTransport = {
+    async status() {
+      return { available: false, reason: "connecting" };
+    },
+    request: requestSpy,
+    onEvent(listener) {
+      emitRef.current = listener;
+      return () => {
+        emitRef.current = null;
+      };
+    },
+  };
+  const connect = (bootId = "boot_accounts_test") => {
+    emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: bootId, capabilities },
+    });
+    emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: bootId,
+      snapshot: null,
+      replay: [],
+    });
+  };
+  const emitAccountsChanged = (data: Record<string, unknown> = { reason: "updated" }) => {
+    emitRef.current?.({
+      type: "event",
+      event: "live.accounts",
+      data,
+    });
+  };
+  return { transport, requestSpy, connect, emitAccountsChanged };
+}
+
+function makeAccount(overrides: Partial<AccountView> = {}): AccountView {
+  return {
+    id: "acc_claude_work",
+    harness: "claude",
+    label: "Work Claude",
+    profileMode: "isolated",
+    expectedHandle: "work@example.test",
+    status: "active",
+    signinHint: null,
+    configVersion: 1,
+    configDrifted: false,
+    authRevision: 1,
+    lastVerifiedAt: "2026-12-26T10:00:00.000Z",
+    attachedIdentities: [],
+    usage: {
+      windows: [{ label: "5h", weekly: false, percentLeft: 76, resetsAt: null }],
+      observedAt: "2026-12-26T10:00:00.000Z",
+      stale: false,
+    },
+    proxyUrl: null,
+    ...overrides,
+  };
+}
+
+function makeCtx(invoke: ReturnType<typeof vi.fn>): PluginContext {
+  return {
+    backend: { invoke },
+    storage: { get: (_: string, fallback: unknown) => fallback, set: () => {} },
+    events: { on: () => () => {} },
+    nav: { openSurface: vi.fn() },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+}
+
+describe("bridgeAccounts", () => {
+  const prevElectron = window.lensElectron;
+
+  afterEach(() => {
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: prevElectron,
+    });
+  });
+
+  it("scrubs sensitive credential keys and secret values defensively", () => {
+    const cleaned = scrubAccountSecrets({
+      id: "acc_1",
+      label: "Work",
+      signinHint: "debug sk-plainsecret12345678 Bearer supersecret99999 http://user:pass@proxy.test:8080",
+      accessToken: "must-strip",
+      envOverrides: { SECRET_KEY: "must-strip" },
+      oauthPayload: { refreshToken: "must-strip" },
+      keptAt: "/home/user/.nexus/kept",
+    }) as Record<string, unknown>;
+
+    expect(cleaned.id).toBe("acc_1");
+    expect(cleaned.accessToken).toBeUndefined();
+    expect(cleaned.envOverrides).toBeUndefined();
+    expect(cleaned.oauthPayload).toBeUndefined();
+    expect(cleaned.keptAt).toBeUndefined();
+    const serialized = JSON.stringify(cleaned);
+    expect(serialized).not.toContain("must-strip");
+    expect(serialized).not.toContain("sk-plainsecret12345678");
+    expect(serialized).not.toContain("supersecret99999");
+    expect(serialized).not.toContain("user:pass@proxy.test");
+    expect(serialized).not.toContain("/home/user");
+  });
+
+  it("keeps the Gateway path untouched when bridge switches are off", async () => {
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd === "accounts_list") {
+        return { providerAvailable: true, accounts: [makeAccount()], canRemove: false };
+      }
+      return {};
+    });
+    const mock = createMockBridge();
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport },
+    });
+    const ui = new NexusUi(makeCtx(invoke));
+    try {
+      const client = createNexusManagerClient(ui.ctx.backend);
+      const listed = await client.listAccounts();
+      expect(listed.providerAvailable).toBe(true);
+      expect(listed.accounts[0]?.label).toBe("Work Claude");
+      expect(invoke).toHaveBeenCalledWith("accounts_list", {});
+      expect(mock.requestSpy).not.toHaveBeenCalled();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("routes list, usage, attach, remove conflict, and sign-in over bridge with zero Gateway calls and zero leaked secrets", async () => {
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "1");
+
+    const openExternal = vi.fn(async () => ({ ok: true }));
+    let accounts: Array<Record<string, unknown>> = [
+      {
+        ...makeAccount({
+          id: "acc_claude_work",
+          label: "Work Claude",
+          usage: {
+            windows: [{ label: "5h", weekly: false, percentLeft: 76, resetsAt: null }],
+            observedAt: "2026-12-26T10:00:00.000Z",
+            stale: false,
+          },
+        }),
+        accessToken: "secret-access-token-never-in-dom",
+        envOverrides: { CLAUDE_SECRET: "secret-override-never-in-dom" },
+      },
+      {
+        ...makeAccount({
+          id: "acc_claude_personal",
+          label: "Personal Claude",
+          expectedHandle: "personal@example.test",
+          usage: {
+            windows: [{ label: "5h", weekly: false, percentLeft: 91, resetsAt: null }],
+            observedAt: "2026-12-26T10:00:00.000Z",
+            stale: false,
+          },
+        }),
+      },
+    ];
+    let loginState: "pending" | "succeeded" = "pending";
+    const loginId = "login_bridge_screen_1";
+
+    const mock = createMockBridge({
+      onRequest: async (method, params) => {
+        if (method === "core.query") {
+          const q = params?.method;
+          if (q === "whoami") {
+            return { localOperatorName: "operator", localOperatorProject: "default", nodeId: "node_local" };
+          }
+          if (q === "agents.roster") {
+            return {
+              livePosition: { bootId: "boot_accounts_test", liveSeq: 1 },
+              agents: [
+                {
+                  agentId: "agt_worker",
+                  sessionId: "s_worker",
+                  name: "worker",
+                  harness: "claude",
+                  mode: "headless",
+                  computer: "local",
+                  project: "default",
+                  presence: "online",
+                  turnActive: false,
+                  backgroundTasks: 0,
+                  subagents: [],
+                  openQuestions: [],
+                },
+              ],
+            };
+          }
+          if (q === "accounts.list") {
+            return { providerAvailable: true, canRemove: true, accounts };
+          }
+          if (q === "accounts.login.harnesses") {
+            return {
+              harnesses: [
+                {
+                  harness: "claude",
+                  label: "Claude",
+                  modes: ["browser"],
+                  defaultMode: "browser",
+                },
+              ],
+            };
+          }
+          if (q === "accounts.login.status") {
+            return {
+              loginId,
+              accountId: "acc_new_claude",
+              harness: "claude",
+              mode: "browser",
+              state: loginState,
+              url: "https://auth.example.test/authorize?state=clean_bridge_state",
+              expectedHandle: loginState === "succeeded" ? "fresh@example.test" : null,
+              accountLabel: "Fresh Claude",
+              accessToken: "secret-login-token-never-in-dom",
+            };
+          }
+          if (q === "accounts.proxy.get") {
+            return {
+              agentId: "agt_worker",
+              proxyUrl: null,
+              effectiveProxyUrl: null,
+              inheritedFromAccountId: null,
+            };
+          }
+        }
+        if (method === "live.command") {
+          const cmd = params?.method;
+          const inner = (params?.params ?? {}) as Record<string, unknown>;
+          if (cmd === "accounts.attach") {
+            const targetId = String(inner.accountId);
+            accounts = accounts.map((acc) => ({
+              ...acc,
+              attachedIdentities:
+                acc.id === targetId ? [{ agentId: String(inner.agentId), name: "worker" }] : [],
+            }));
+            return {
+              ok: true,
+              callId: params?.callId,
+              status: "done",
+              result: {
+                attachments: {
+                  agentId: String(inner.agentId),
+                  byHarness: { claude: targetId },
+                  version: 2,
+                },
+              },
+            };
+          }
+          if (cmd === "accounts.usage.refresh") {
+            accounts = accounts.map((acc) =>
+              acc.id === inner.id
+                ? {
+                    ...acc,
+                    usage: {
+                      windows: [{ label: "5h", weekly: false, percentLeft: 64, resetsAt: null }],
+                      observedAt: "2026-12-26T10:05:00.000Z",
+                      stale: false,
+                    },
+                  }
+                : acc,
+            );
+            return {
+              ok: true,
+              callId: params?.callId,
+              status: "done",
+              result: { account: accounts.find((a) => a.id === inner.id) },
+            };
+          }
+          if (cmd === "accounts.remove") {
+            const err = new Error("account in use") as Error & { code?: number; data?: unknown };
+            err.code = -32009;
+            err.data = {
+              errorCode: "agents_running",
+              agents: [{ agentId: "agt_worker", name: "worker" }],
+            };
+            throw err;
+          }
+          if (cmd === "accounts.login.start") {
+            return {
+              ok: true,
+              callId: params?.callId,
+              status: "done",
+              result: {
+                ok: true,
+                loginId,
+                accountId: "acc_new_claude",
+                harness: "claude",
+                mode: "browser",
+                state: "pending",
+                url: "https://auth.example.test/authorize?state=clean_bridge_state",
+                envOverrides: { SECRET_ENV: "secret-login-env-never-in-dom" },
+              },
+            };
+          }
+          if (cmd === "accounts.login.cancel") {
+            return { ok: true, callId: params?.callId, status: "done", result: { state: "cancelled" } };
+          }
+        }
+        throw new Error(`unexpected bridge call: ${method}`);
+      },
+    });
+
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport, openExternal },
+    });
+
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd === "status") {
+        return { configured: false, connected: false, recordingMode: "bridge" };
+      }
+      throw new Error(`Gateway invoke must not be called when bridge offers accounts: ${cmd}`);
+    });
+    const ui = new NexusUi(makeCtx(invoke));
+
+    try {
+      await act(async () => {
+        mock.connect();
+        await Promise.resolve();
+      });
+
+      // 1. Shared store & usage strip load over bridge with 0 Gateway calls.
+      const UsageStrip = makeNexusUsageStrip(ui);
+      const { unmount: unmountStrip } = render(<UsageStrip />);
+      await waitFor(() => {
+        expect(screen.getByTestId("nexus-usage-strip")).toBeTruthy();
+      });
+      expect(document.body.textContent).not.toContain("secret-access-token-never-in-dom");
+      expect(document.body.textContent).not.toContain("secret-override-never-in-dom");
+      expect(document.body.textContent).not.toContain("acc_claude_work");
+      expect(document.body.textContent).not.toContain("acc_claude_personal");
+      unmountStrip();
+
+      // 2. Provider Management lists accounts by NAME (never account ID) & refreshes usage with 0 Gateway calls.
+      const { unmount: unmountPm } = render(<ProviderManagementDeco ui={ui} />);
+      await waitFor(() => {
+        expect(screen.getByText("Work Claude")).toBeTruthy();
+      });
+      expect(document.body.textContent).not.toContain("secret-access-token-never-in-dom");
+      expect(document.body.textContent).not.toContain("acc_claude_work");
+      expect(document.body.textContent).not.toContain("acc_claude_personal");
+      unmountPm();
+
+      // 3. AccountDialog attaches Personal Claude to worker over signed live.command.
+      const store = getAgentAccountStore(ui);
+      store.ensureLoaded();
+      await waitFor(() => {
+        expect(store.getSnapshot().status).toBe("ready");
+      });
+      const onChanged = vi.fn();
+      const onClose = vi.fn();
+      const { unmount: unmountDialog } = render(
+        <AccountDialog
+          ui={ui}
+          member={{ agentId: "agt_worker", name: "worker", agent: "claude", presence: "online" } as never}
+          harness="claude"
+          accounts={{
+            accounts: [...store.getSnapshot().accounts],
+            current: undefined,
+            busy: false,
+            attach: () => {},
+            reload: () => {},
+          }}
+          onChanged={onChanged}
+          onClose={onClose}
+        />,
+      );
+      fireEvent.click(screen.getByText(/Personal Claude/));
+      await waitFor(() => {
+        expect(onChanged).toHaveBeenCalledTimes(1);
+      });
+      unmountDialog();
+
+      // 4. Removal conflict maps cleanly without touching Gateway.
+      const client = createNexusManagerClient(ui.ctx.backend);
+      const removed = await client.removeAccount("acc_claude_personal", "rev-1");
+      expect(removed).toEqual({
+        outcome: "agents_running",
+        agents: [{ agentId: "agt_worker", name: "worker" }],
+      });
+
+      // 5. Usage refresh updates percentage over signed live.command.
+      const refreshed = await client.refreshUsage("acc_claude_work");
+      expect(refreshed.usage.windows[0]?.percentLeft).toBe(64);
+
+      // 6. Browser sign-in opens allowlisted https:// URL via openExternal and finishes on live.accounts push.
+      const host = signInHostFromUi(ui)!;
+      expect(host).not.toBeNull();
+      const onSignedIn = vi.fn();
+      const { unmount: unmountSignIn } = render(
+        <AccountSignInDialog host={host} onSignedIn={onSignedIn} onClose={() => {}} />,
+      );
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^Sign in$/ }));
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Open in browser/i })).toBeTruthy();
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Open in browser/i }));
+      await waitFor(() => {
+        expect(openExternal).toHaveBeenCalledWith(
+          "https://auth.example.test/authorize?state=clean_bridge_state",
+        );
+      });
+      expect(document.body.textContent).not.toContain("secret-login-env-never-in-dom");
+      expect(document.body.textContent).not.toContain("secret-login-token-never-in-dom");
+      expect(document.body.textContent).not.toContain("acc_new_claude");
+
+      // Push live.accounts completion -> dialog settles immediately.
+      loginState = "succeeded";
+      await act(async () => {
+        mock.emitAccountsChanged({ reason: "login_succeeded", loginId });
+      });
+      await waitFor(() => {
+        expect(onSignedIn).toHaveBeenCalledTimes(1);
+      });
+      unmountSignIn();
+
+      // Zero accounts/identities/proxy Gateway invokes across the entire test!
+      const nonStatusCalls = invoke.mock.calls.filter(
+        ([cmd]) => cmd !== "status" && cmd !== "set_local_bridge_mode",
+      );
+      expect(nonStatusCalls).toEqual([]);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("does not hijack a remote Gateway even when local bridge advertises accounts", () => {
+    const mock = createMockBridge();
+    const hub = new BridgeLiveHub(mock.transport);
+    hub.start();
+    mock.connect();
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.send, "1");
+
+    const client = new BridgeAccountsClient(
+      hub,
+      () => ({
+        configured: true,
+        connected: true,
+        nodeId: "node_remote",
+        gatewayUrl: "https://remote.example.test:4100",
+      }),
+      () => "node_local",
+    );
+
+    expect(client.isReadActive()).toBe(false);
+    expect(client.shouldBlockGatewayFallback()).toBe(false);
+    hub.stop();
+  });
+});

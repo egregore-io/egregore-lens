@@ -193,6 +193,8 @@ async function ensureVite(requested) {
   throw new Error(`Timed out waiting for Vite to serve ${devUrlFor(port)} (60s).`);
 }
 
+await (await import("./bundle-discussions-host.mjs")).bundleDiscussionsHost();
+
 log(`python: ${lensPython ?? "(electron/main.cjs default)"}`);
 const ensured = await ensureVite(requestedPort);
 const { port, vite } = ensured;

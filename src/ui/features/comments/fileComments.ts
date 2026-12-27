@@ -67,6 +67,8 @@ export type SourceBlock = {
   table?: { start: number; end: number };
 };
 
+export type FileCommentPlace = Extract<FileCommentFocus, { kind: "place" }>;
+
 export type FileCommentFocus =
   | {
       kind: "place";
@@ -115,6 +117,14 @@ export type FileCommentFocus =
       threadAliases?: readonly string[];
       /** What the action that opened it asked for: a new comment, or the threads there. */
       intent?: "create" | "open";
+      /**
+       * Set by the press that begins a new comment, an object of its own per
+       * press: its comment box takes the focus once, and not again when the
+       * place is carried on through a change of the file.
+       */
+      begun?: object;
+      /** Set when what was written goes on at another place than where it began: the place it is kept under. */
+      scope?: string;
     }
   | { kind: "changes"; path: string; changeAlias?: string }
   /** Open this thread's block (resolved by the margin, which knows the blocks). */
@@ -134,6 +144,7 @@ const BLOCK_NAMES: Record<SourceBlock["kind"], string> = {
   math: "formula",
   block: "block",
   component: "component",
+  file: "whole file",
 };
 
 /** What the reader calls a rendered section of this kind. */
@@ -206,7 +217,7 @@ export function blockPlacement(lines: readonly string[], block: SourceBlock): Co
 // and all whitespace (soft breaks, list and cell boundaries, joins between
 // sections). Removing the marks from both sides, not only the source, keeps
 // words that really hold them (`after_receipt`, `a|b`) comparable.
-const INLINE_MARKS = /[[\]*_`~|\\]/g;
+const INLINE_MARKS = /==|[[\]*_`~|\\]/g;
 // Only the source holds these: a line's block markers, link targets,
 // entities, tags, and lines that render no text at all. Lines inside a code
 // fence are shown as they are, so only the inline marks are set aside there.
@@ -426,21 +437,31 @@ export function threadInBlock(
   return !home.row && !home.inner && !home.part && same;
 }
 
+/** A comment on the file as a whole. Its text can change without taking the comment's place away. */
+export function wholeFilePlace(path: string, contents: string): FileCommentPlace {
+  const block: SourceBlock = { start: 1, end: Math.max(1, sourceLines(contents).length), kind: "file" };
+  return { kind: "place", path, block, blocks: [block], intent: "create",
+    placement: { startLine: block.start, endLine: block.end, block: "file", anchor: "The whole file" } };
+}
+
 export function lineLabel(start: number, end: number): string {
   return start === end ? `L${start}` : `L${start}–${end}`;
 }
 
 const ORDERED_LIST_MARKER = /^(\s*(?:>\s?)*)([0-9]{1,9})([.)])(?=\s|$)/;
 
+/** A ticked item is the same item, as in the store's own rule (`file_anchors.py`). */
+const TICKED = /^((?:>\s?)*(?:(?:[-+*]|[0-9]{1,9}[.)])\s)+\[)[xX](?=\]\s)/;
+
 function normalizeAnchorSpaces(line: string): string {
-  return line.trim().replace(/\s+/g, " ");
+  return line.trim().replace(/\s+/g, " ").replace(TICKED, "$1 ");
 }
 
 /**
  * True when `location`'s saved anchor text matches `lines` at
- * `location.startLine..location.endLine` (exact, whitespace-normalized, or
- * renumbered ordered-list marker for a `list_item` whose ordinal is not
- * quoted). Prevents a restored anchor arriving ahead of a preview refresh from
+ * `location.startLine..location.endLine` (exact, whitespace-normalized with
+ * the state of check boxes set aside, or renumbered ordered-list marker for a
+ * `list_item` whose ordinal is not quoted). Prevents a restored anchor arriving ahead of a preview refresh from
  * switching an open `originalOnly` panel onto a stale block.
  */
 export function anchorMatchesShownLines(

@@ -26,6 +26,7 @@ import { useCommandPaletteHotkey } from "@/ui/workbench/chrome/useCommandPalette
 import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import { SettingsContentPane, SettingsPage, SettingsRailPane } from "../SettingsPage";
 import { registerNativeSettingsContributions } from "./nativeSettingsContributions";
+import { BrowserPage } from "./BrowserPage";
 import { ContextExplorerSettingsPage, ExperimentalPage } from "./SettingsPanels";
 import {
   clearSettingsContributionsForTest,
@@ -98,6 +99,7 @@ vi.mock("@/stores/workbench/appChrome", async () => {
       enabledSnippets: [],
       error: "",
       openFolder: vi.fn(),
+      presets: [],
       reload: vi.fn(),
       root: "",
       selectTheme: vi.fn(),
@@ -359,6 +361,12 @@ describe("section registration", () => {
     for (const row of experimental.rows!) {
       expect(second.container.querySelector(`[data-settings-row="${row.id}"]`), row.id).not.toBeNull();
     }
+    second.unmount();
+    const browser = getSettingsContributionById("core.browser")!;
+    const third = render(<BrowserPage />);
+    for (const row of browser.rows!) {
+      expect(third.container.querySelector(`[data-settings-row="${row.id}"]`), row.id).not.toBeNull();
+    }
   });
 
   it("passes the host section to the page and draws host section tabs", () => {
@@ -506,7 +514,7 @@ describe("deep links", () => {
     expect(opened).toBe(true);
     expect(fake.navTo).toHaveBeenCalledExactlyOnceWith({ kind: "app-page", page: "extensions" });
     expect(fake.navTo).not.toHaveBeenCalledWith(expect.objectContaining({ viewDefId: "settings" }));
-    expect(getPluginAccessState()).toEqual({ tab: "access", review: null });
+    expect(getPluginAccessState()).toEqual({ tab: "access", review: null, plugin: null, part: null, item: null });
   });
 
   it("a stale request for the removed Plugins section leaves Settings for the Plugins page", () => {
@@ -652,5 +660,45 @@ describe("Ctrl/⌘K", () => {
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     fireEvent.keyDown(screen.getByTestId("settings-finder"), { key: "k", metaKey: true });
     expect(isOverlayKindOpen("command-palette")).toBe(true);
+  });
+});
+
+describe("the quiet look", () => {
+  beforeEach(() => {
+    document.documentElement.dataset.lensTheme = "obsidian-deco";
+    clearSettingsContributionsForTest();
+    resetSettingsShellStoreForTest();
+    registerNativeSettingsContributions();
+    fake.set("appearance");
+  });
+  afterEach(() => {
+    cleanup();
+    delete document.documentElement.dataset.lensTheme;
+  });
+
+  it("finds a setting by its old name, and lands on the row that took its place", async () => {
+    render(<SettingsPage />);
+    const find = screen.getByRole("combobox", { name: "Find a setting" });
+    fireEvent.change(find, { target: { value: "Translucent sidebar" } });
+    expect(screen.getAllByRole("option").map(option => option.textContent)).toContain("See-through sidebarAppearance");
+    fireEvent.change(find, { target: { value: "UI font size" } });
+    fireEvent.keyDown(find, { key: "Enter" });
+    await waitFor(() => expect(document.querySelector('[data-settings-row="font-size"]')?.getAttribute("data-settings-highlight")).toBe("true"));
+    expect(screen.getByTestId("settings-section-typography").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("opens a row that a link names", async () => {
+    render(<><SettingsLinkBridge /><SettingsPage /></>);
+    act(() => { expect(openSettingsLink("lens://settings/appearance/advanced/themes-folder")).toBe(true); });
+    await waitFor(() => expect(document.querySelector('[data-settings-row="themes-folder"]')?.getAttribute("data-settings-highlight")).toBe("true"));
+    act(() => { openSettingsLink({ pageId: "appearance", section: "layout", row: "moving-backgrounds" }); });
+    await waitFor(() => expect(document.querySelector('[data-settings-row="moving-backgrounds"]')?.getAttribute("data-settings-highlight")).toBe("true"));
+  });
+
+  it("leaves the other themes their own pages", () => {
+    document.documentElement.dataset.lensTheme = "obsidian-void";
+    render(<SettingsPage />);
+    expect(screen.getAllByTestId("settings-finder").length).toBe(1);
+    expect(screen.queryByRole("combobox", { name: "Find a setting" })).toBeNull();
   });
 });

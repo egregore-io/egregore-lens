@@ -56,6 +56,7 @@ import {
 } from "../ownerAuthPolicy";
 import { usePeerLinks } from "../linksApi";
 import { DeviceIcon } from "./DeviceIcon";
+import { InnerHead, OneOf, OnOff, RowButton, RowGroup, SaveLine, SettingLine, StateWord, TextField, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import {
   OwnerSignupPage,
   PhonePasskeyPage,
@@ -135,6 +136,15 @@ const REACH_OPTIONS: ReadonlyArray<{
     Icon: Globe,
   },
 ];
+
+/** The same ways in the words of the settings rows. */
+const REACH_WORDS: Readonly<Record<ReachOptionKind, readonly [name: string, says: string]>> = {
+  none: ["Your network only", "Nothing leaves your network."],
+  egregore_relay: ["Egregore relay", "Reach this computer from anywhere."],
+  self_hosted_relay: ["Your own relay", "Yours, or your company’s."],
+  proxy: ["A tunnel", "One you already use."],
+  direct: ["Your own address", "A web address you run in front of this computer."],
+};
 
 const EGREGORE_RELAY_HOST = displayHost(OPT_IN_EGREGORE_RELAY_URL);
 
@@ -356,6 +366,7 @@ export function DevicesRemoteAccessView({
   onOpenPeerLinks,
   onOpenSettings,
 }: DevicesRemoteAccessViewProps) {
+  const look = useSettingsLook();
   const snapshot = useNexusSnapshot(ui.store);
   const gatewayUrl = snapshot.status?.connected
     ? snapshot.status.gatewayUrl ?? null
@@ -955,6 +966,7 @@ export function DevicesRemoteAccessView({
   ) => {
     const content = (
       <>
+        {look && ["pair", "confirm", "signup", "passkey"].includes(page.kind) ? innerHead(null) : null}
         {snapshot.gatewayOffline ? (
           <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
         ) : null}
@@ -990,7 +1002,9 @@ export function DevicesRemoteAccessView({
   };
 
   const loadState = !shown ? (
-    error ? (
+    look && !error ? (
+      gatewayUrl ? <div className="nx-memory-wait" aria-busy="true" /> : <p className="lens-rows-none">Devices show here once Nexus is connected.</p>
+    ) : error ? (
       <StatePanel
         tone="error"
         data-testid="devices-load-error"
@@ -1013,17 +1027,20 @@ export function DevicesRemoteAccessView({
     )
   ) : null;
 
+  // In the rows of Settings each page of this view has its own way back.
+  const innerHead = (title: ReactNode, subtitle?: ReactNode) =>
+    <InnerHead back="Devices" onBack={() => go({ kind: "devices" })} title={title} say={subtitle} />;
   const accessHeader = (
     title: ReactNode,
     subtitle: ReactNode,
     actions?: ReactNode,
   ) =>
-    embedded ? null : (
+    look ? innerHead(title, subtitle) : embedded ? null : (
       <PageHeader eyebrow="Access" title={title} subtitle={subtitle} actions={actions} />
     );
 
   const backHeader = (title: ReactNode, subtitle: ReactNode, label = "Devices") =>
-    embedded ? (
+    look ? innerHead(title, subtitle) : embedded ? (
       <BackButton label={label} onClick={() => go({ kind: "devices" })} />
     ) : (
       <PageHeader
@@ -1472,6 +1489,48 @@ export function DevicesRemoteAccessView({
         )}
       </>,
     );
+  }
+
+  if (look) {
+    const linked = linkCount === 0 ? "No other computer is linked." : `${countWord(linkCount, true)} linked.`;
+    return frame(loadState ?? <>
+      <RowGroup title="This computer">
+        {remoteAccess ? <ReachForm key={`${remoteAccess.policyRevision}:${remoteAccess.enabled}`} machineName={machineName} policy={remoteAccess}
+          busy={busyKey === "save-ra"} disabled={actionsDisabled && busyKey !== "save-ra"} onCancel={() => {}} onApply={handleApplyReach} /> : null}
+        {address ? <SettingLine label="Reached at"><span className="nx-dev-mono">{address}</span></SettingLine> : null}
+        {tunnelState === "error" ? <p role="alert" data-tone="bad">{formatTunnelError(tunnel?.lastError)}</p> : null}
+        <SettingLine label={<span data-testid="devices-machine-name">{machineName}</span>} hint="How it is reached, and what it is linked to." lead={<Monitor />} onOpen={() => go({ kind: "machine" })} />
+      </RowGroup>
+      <RowGroup title="Your devices" rowId="your-devices" data-testid="devices-yours"
+        action={<RowButton data-testid="devices-pair-btn" disabled={actionsDisabled} onClick={openPair}><Plus aria-hidden="true" />Add a device</RowButton>}>
+        {nonOwnerDevices.map((device) => {
+          const online = deviceOnline(device, remoteOn);
+          const seen = formatSeenWords(device.lastSeenAt);
+          return <SettingLine key={device.deviceId} data-testid={`paired-device-${device.deviceId}`} label={device.label} lead={<DeviceIcon kind={device.deviceKind} size={17} />}
+            hint={`${formatDeviceKindLabel(device.deviceKind)}. ${seen ? `Used ${seen}.` : "Not used yet."}`} onOpen={() => go({ kind: "device", deviceId: device.deviceId })}>
+            <StateWord tone={online ? "good" : undefined}>{online ? "Online" : "Offline"}</StateWord></SettingLine>;
+        })}
+        {claimedEnrollments.length ? <SettingLine label={claimedEnrollments.length === 1 ? "Somebody asks to connect" : `${countWord(claimedEnrollments.length, true)} ask to connect`}
+          hint="Compare the codes before you let it in." lead={<ScanLine />} data-testid="devices-pending-requests"
+          onOpen={() => go(claimedEnrollments.length === 1 ? { kind: "confirm", enrollmentId: claimedEnrollments[0]!.enrollmentId } : { kind: "waiting" })}>
+          <StateWord tone="warn">Waiting</StateWord></SettingLine> : null}
+        {!nonOwnerDevices.length && !claimedEnrollments.length ? <p className="lens-rows-none" data-testid="devices-empty">No devices yet. Add your phone or a browser to reach your agents from anywhere.</p> : null}
+        {revokedDevices.length ? <details className="nx-removed-devices" data-testid="devices-removed">
+          <summary>Removed devices <em>{revokedDevices.length}</em></summary>
+          {revokedDevices.map((device) => {
+            const removed = formatSeenWords(device.revokedAt);
+            return <SettingLine key={device.deviceId} data-testid={`revoked-device-${device.deviceId}`} label={device.label} lead={<DeviceIcon kind={device.deviceKind} size={17} />}
+              hint={removed ? `Removed ${removed}.` : "Removed."} />;
+          })}
+        </details> : null}
+      </RowGroup>
+      <RowGroup title="Owner" rowId="owner" data-testid="devices-owner-group">
+        <SettingLine label={ownerDisplayName} hint="Signed in on this computer." lead={<UserRound />} data-testid="devices-owner-row" onOpen={() => go({ kind: "owner" })} />
+        {MULTI_PASSKEY_OWNER || !ownerEnrolled ? <SettingLine label={ownerEnrolled ? "Add a passkey" : "Make your passkey"} hint="Your phone or a security key."
+          lead={<Fingerprint />} data-testid="devices-add-passkey" onOpen={() => openSignup(false)} /> : null}
+        <SettingLine label="Your computers" hint={linked} lead={<Network />} data-testid="devices-open-peer-links" onOpen={() => onOpenPeerLinks?.()} />
+      </RowGroup>
+    </>);
   }
 
   // ── Devices & remote access (82) ──────────────────────────────────────────
@@ -2015,6 +2074,7 @@ function ReachForm({
     relayConsentAccepted?: boolean;
   }) => Promise<string | null>;
 }) {
+  const look = useSettingsLook();
   const savedChoice = reachOptionOf(policy);
   const [enabled, setEnabled] = useState(policy.enabled);
   const [choice, setChoice] = useState<ReachOptionKind>(savedChoice);
@@ -2068,6 +2128,43 @@ function ReachForm({
     if (failure) setServerError(failure);
   };
 
+  if (look) {
+    const waits = choice !== savedChoice || (needsInput && value.trim() !== savedValue.trim());
+    const way = REACH_OPTIONS.find((option) => option.value === choice)!;
+    const turn = async (on: boolean) => {
+      setServerError(null);
+      // The way they connect stays exactly as it was saved.
+      const failure = await onApply(on ? turnOnPayload(policy) : { enabled: false });
+      if (failure) setServerError(failure);
+    };
+    return <>
+      <SettingLine label="Remote access" lead={<Radio />} rowId="remote-access"
+        hint={policy.enabled ? "Your devices can connect." : "Your devices can’t connect until you turn it on."}>
+        <OnOff label="Remote access" value={policy.enabled} disabled={busy || disabled} data-testid="ra-switch" onChange={(on) => void turn(on)} />
+      </SettingLine>
+      <SettingLine label="How they connect" rowId="how-they-connect" hint={REACH_WORDS[choice][1]} lead={<way.Icon />} stacked>
+        <OneOf label="How they connect" value={choice} disabled={busy || disabled} testid="reach-option"
+          options={REACH_OPTIONS.map((option) => ({ value: option.value, label: REACH_WORDS[option.value][0] }))}
+          onChange={(next) => { setChoice(next); setServerError(null); setTouched(false); }} />
+      </SettingLine>
+      {needsInput ? <SettingLine label="Its address" stacked>
+        <TextField aria-label="Address" aria-invalid={fieldError ? true : undefined} value={value} placeholder="https://" onChange={(event) => {
+          setTouched(true);
+          setServerError(null);
+          if (choice === "self_hosted_relay") setRelayUrl(event.target.value);
+          else setPublicUrl(event.target.value);
+        }} />
+      </SettingLine> : null}
+      {choice === "egregore_relay" && waits ? <p className="lens-rows-after">{RELAY_CONSENT_WORDING} {RELAY_CONSENT_DETAIL}</p> : null}
+      <SaveLine changed={waits} saving={busy} canSave={canApply} error={fieldError} onSave={() => void apply()} onUndo={() => {
+        setChoice(savedChoice);
+        setTouched(false);
+        setServerError(null);
+        setPublicUrl(policy.publicUrl ?? "");
+        setRelayUrl(savedChoice === "self_hosted_relay" ? prefillRelayUrl(policy) ?? "" : "");
+      }} />
+    </>;
+  }
   return (
     <Panel title={`Reach ${machineName}`} data-testid="devices-reach-panel">
       <ChoiceLine

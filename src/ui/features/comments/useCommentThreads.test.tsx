@@ -5,6 +5,7 @@
 // keep the strongest requirement asked for. Ported from the owner's review
 // probes, plus the same class of case elsewhere in the hook.
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { useToasts } from "@/stores/toasts";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -58,7 +59,8 @@ function makePort() {
   let listener: (change: CommentsChange) => void = () => undefined;
   const port = {
     subjectKey: (subject: CommentSubjectInput) =>
-      subject.kind === "task" ? subject.taskId : subject.kind === "decision" ? subject.decisionId : subject.path,
+      subject.kind === "task" ? subject.taskId : subject.kind === "decision" ? subject.decisionId
+        : subject.kind === "element" ? subject.elementId : subject.path,
     listThreads: vi.fn(async () => page),
     listEntries: vi.fn(),
     openThread: vi.fn(async () => thread),
@@ -86,6 +88,65 @@ afterEach(() => {
 });
 
 describe("useCommentThreads: an operation stays with its owner", () => {
+  it("retries a lost first-save answer with one request ID, never opening or appending separately", async () => {
+    const { port } = makePort();
+    const saved = { thread: { ...thread, entryCount: 1 }, entry };
+    const open = vi.fn<NonNullable<CommentsPort["openWithEntry"]>>().mockRejectedValueOnce(new Error("stale revision"))
+      .mockResolvedValue(saved);
+    port.openWithEntry = open;
+    vi.mocked(port.listThreads).mockResolvedValueOnce({ threads: [], olderThreads: null })
+      .mockResolvedValue({ threads: [{ thread: saved.thread, entries: [entry], olderEntries: null }], olderThreads: null });
+    const hook = renderHook(() => useCommentThreads(port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    await act(async () => {
+      expect(await hook.result.current.startThread(entry.body)).toMatchObject({ ok: false, threadId: null });
+    });
+    expect(hook.result.current.state.threads).toHaveLength(0);
+    const firstId = open.mock.calls[0]![2];
+    expect(firstId).toMatch(/^[0-9a-f]{32}$/);
+    await act(async () => {
+      expect(await hook.result.current.startThread(entry.body)).toEqual({ ok: true, threadId: thread.id, alias: thread.alias, entry });
+    });
+    expect(open).toHaveBeenNthCalledWith(2, subjectA, entry.body, firstId);
+    expect(hook.result.current.state.threads[0]?.entries).toEqual([entry]);
+    expect(port.openThread).not.toHaveBeenCalled();
+    expect(port.appendComment).not.toHaveBeenCalled();
+    await act(async () => { await hook.result.current.startThread(entry.body); });
+    expect(open.mock.calls[2]![2]).not.toBe(firstId);
+  });
+
+  it("reuses a standalone reply ID only until its text or parent changes or the save succeeds", async () => {
+    const { port } = makePort();
+    port.openWithEntry = vi.fn();
+    const append = vi.mocked(port.appendComment);
+    append.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+    const hook = renderHook(() => useCommentThreads(port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    await act(async () => {
+      for (const address of ["TH-1:001", "TH-1:001", "TH-1:002", "TH-1:002"]) {
+        await hook.result.current.appendTo(thread.id, "same reply", undefined, { address });
+      }
+    });
+    const ids = append.mock.calls.map(call => call[3]);
+    expect(ids[0]).toMatch(/^[0-9a-f]{32}$/);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[1]);
+    expect(ids[3]).not.toBe(ids[2]);
+  });
+
+  it("uses a new request ID after editing a failed first save", async () => {
+    const { port } = makePort();
+    const open = vi.fn<NonNullable<CommentsPort["openWithEntry"]>>().mockRejectedValue(new Error("offline"));
+    port.openWithEntry = open;
+    const hook = renderHook(() => useCommentThreads(port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    await act(async () => {
+      await hook.result.current.startThread("one");
+      await hook.result.current.startThread("edited");
+    });
+    expect(open.mock.calls[1]![2]).not.toBe(open.mock.calls[0]![2]);
+  });
+
   it("finishes a new thread's first comment on the original port after an ownership change", async () => {
     const a = makePort();
     const b = makePort();
@@ -942,7 +1003,108 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
     return made;
   }
 
-  it("reads the host's delivery when the comment is sent, not when it was typed: a replaced worker gets it, a gone worker gets nothing", async () => {
+  it.each(["missing", "empty", "terminal"])("withholds the send when addressing finishes after the ticket becomes %s", async state => {
+    const { port } = sendingPort();
+    const send = vi.fn();
+    const host = deliveryOf([rosterAgent("bot", "a_bot")], null, send);
+    const addressed = deferred<void>();
+    const original = port.addressEntry!;
+    let deleted = false;
+    port.addressEntry = async (...args) => {
+      const answer = await original(...args);
+      await addressed.promise;
+      return answer;
+    };
+    vi.mocked(port.listThreads).mockImplementation(async () => {
+      if (!deleted) return page;
+      if (state === "missing") throw new CommentsPortError("not_found", "Ticket not found");
+      if (state === "terminal") return { ...page, subjectClosed: "Ticket done" };
+      return { threads: [], olderThreads: null };
+    });
+    const hook = renderHook(() => useCommentThreads(port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    let sent!: Promise<unknown>;
+    await act(async () => {
+      await hook.result.current.appendTo("t1", "@bot look", {
+        delivery: host, typed: "@bot look", onSent: outcomes => { sent = outcomes; },
+      });
+      expect(original).toHaveBeenCalledOnce();
+      deleted = true;
+      addressed.resolve();
+      expect(await sent).toMatchObject([{ ok: false }]);
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(port.recordReceipt).not.toHaveBeenCalled();
+  });
+
+  it("checks the ticket again after a held recipient answer before sending to the next agent", async () => {
+    const { port } = sendingPort();
+    let deleted = false;
+    vi.mocked(port.listThreads).mockImplementation(async () => {
+      if (deleted) throw new CommentsPortError("not_found", "Ticket not found");
+      return page;
+    });
+    const first = deferred<{ status: "accepted"; providerId: string; messageId: string }>();
+    const send = vi.fn(() => first.promise);
+    const host = deliveryOf([rosterAgent("bot", "a_bot"), rosterAgent("next", "a_next")], null, send);
+    const hook = renderHook(() => useCommentThreads(port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    let sent!: Promise<unknown>;
+    await act(async () => {
+      await hook.result.current.appendTo("t1", "@bot @next", {
+        delivery: host, typed: "@bot @next", onSent: outcomes => { sent = outcomes; },
+      });
+    });
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await act(async () => {
+      deleted = true;
+      first.resolve({ status: "accepted", providerId: "lens.nexus", messageId: "m" });
+      expect(await sent).toMatchObject([{ ok: true }, { ok: false }]);
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(port.recordReceipt).toHaveBeenCalledOnce();
+  });
+
+  it("tells whom the button named that they got nothing when agents are gone at Send", async () => {
+    const { port } = sendingPort();
+    const hook = renderHook(() => useCommentThreads(port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    let sent!: Promise<unknown>;
+    await act(async () => {
+      await hook.result.current.appendTo("t1", "@bot look", { delivery: null, typed: "@bot look", shownTo: ["bot"], onSent: (outcomes) => { sent = outcomes; } });
+      expect(await sent).toEqual([{ label: "bot", role: "mention", ok: false, error: "Not sent: agents cannot be reached right now." }]);
+    });
+  });
+
+  it.each(["append", "start", "close"] as const)("says a failed %s also when its panel is gone, and nothing when it is still there", async (what) => {
+    for (const gone of [false, true]) {
+      const { port } = sendingPort();
+      const answer = deferred<never>();
+      if (what === "append") vi.mocked(port.appendComment).mockReturnValueOnce(answer.promise);
+      if (what === "start") vi.mocked(port.openThread).mockReturnValueOnce(answer.promise);
+      if (what === "close") vi.mocked(port.closeThread).mockReturnValueOnce(answer.promise);
+      const hook = renderHook(() => useCommentThreads(port, { ...subjectA, alias: "T-7" } as typeof subjectA));
+      await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+      const toasts = renderHook(() => useToasts());
+      const before = toasts.result.current.length;
+      let done!: Promise<unknown>;
+      act(() => {
+        const { appendTo, startThread, closeThread } = hook.result.current;
+        done = what === "append" ? appendTo("t1", "Mine") : what === "start" ? startThread("Mine") : closeThread("t1");
+      });
+      if (gone) hook.unmount();
+      await act(async () => {
+        answer.reject(new CommentsPortError("failed", `No answer to ${what}.`));
+        await done;
+      });
+      const said = toasts.result.current.slice(before).map((item) => item.message);
+      expect(said).toEqual(!gone ? [] : [what === "close" ? "The discussion on T-7 could not be closed. No answer to close."
+        : `Your comment on T-7 was not saved. The text is still there. No answer to ${what}.`]);
+      cleanup();
+    }
+  });
+
+  it("sends to the agent that was named at the press: another one of the same name does not get it, and a gone one gets nothing", async () => {
     const a = sendingPort();
     const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m" }));
     let current = deliveryOf([rosterAgent("bot", "a_bot_old")], null, send);
@@ -953,14 +1115,14 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
     let outcomes!: Promise<unknown>;
     act(() => {
       void hook.result.current.appendTo("t1", "@bot look", {
-        delivery: () => current,
+        delivery: current,
         typed: "@bot look",
         onSent: (sent) => {
           outcomes = sent;
         },
       });
     });
-    // Between typing and Send landing, another agent now answers to "reviewer".
+    // While it is being saved another agent gets the same name.
     current = deliveryOf([rosterAgent("bot", "a_bot_new")], null, send);
     await act(async () => {
       saved.resolve(entry);
@@ -969,7 +1131,7 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
       await outcomes;
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect((send.mock.calls[0] as unknown[])[0]).toMatchObject({ direct: { agentId: "a_bot_new" } });
+    expect((send.mock.calls[0] as unknown[])[0]).toMatchObject({ direct: { agentId: "a_bot_old" } });
     expect(hook.result.current.state.threads[0]!.sendOutcomes.e1).toEqual([{ label: "bot", role: "mention", ok: true, error: null }]);
 
     // Reviewer gone by the next Send: nothing is sent, and it says so.
@@ -977,7 +1139,7 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
     let second!: Promise<unknown>;
     await act(async () => {
       await hook.result.current.appendTo("t1", "@bot again", {
-        delivery: () => current,
+        delivery: current,
         typed: "@bot again",
         onSent: (sent) => {
           second = sent;
@@ -1004,8 +1166,8 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
       let sent!: Promise<unknown>;
       await act(async () => {
         await hook.result.current.appendTo("t1", "@triage @bot @analyst @ghost", {
-          delivery: () => delivery,
-          typed: "@bot @analyst @ghost",
+          delivery,
+          typed: "see @bot @analyst @ghost",
           onSent: (outcomes) => {
             sent = outcomes;
           },
@@ -1041,7 +1203,7 @@ describe("useCommentThreads: Send resolves who it goes to at the click and sends
     let sent!: Promise<unknown>;
     await act(async () => {
       await hook.result.current.appendTo("t1", "please look", {
-        delivery: () => delivery,
+        delivery,
         typed: "please look",
         onSent: (outcomes) => {
           sent = outcomes;

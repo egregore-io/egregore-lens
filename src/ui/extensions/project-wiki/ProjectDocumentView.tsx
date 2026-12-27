@@ -23,7 +23,6 @@ import {
 import { withHtmlBlocks } from "./ReaderHtml";
 import { createPortal } from "react-dom";
 import { DialogFrame } from "@/ui/design/patterns/frames";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { Identicon } from "@/ui/design/primitives";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
@@ -1242,14 +1241,11 @@ function PlanCommentRail({
       });
   };
 
-  useEffect(() => {
-    if (visible) return bindModalEscapeDismissal(onClose);
-  }, [visible, onClose]);
   if (!visible) return null;
   return createPortal(<DialogFrame title={`Plan review · Round ${commentState.result?.round ?? 1}`}
-    panelClassName="nr-review-dialog" overlayClassName="nr-review-overlay" bodyClassName="nr-review-body"
+    placement="side" panelClassName="nr-review-dialog" overlayClassName="nr-review-overlay"
     returnFocusTo={trigger} onClose={onClose} closeLabel="Close review" closeOnOverlayMouseDown
-    footer={approval} footerClassName="nr-approval">
+    footer={approval}>
     <aside className="lens-project-wiki-comments" aria-label="Plan comments">
       <div className="nr-review-meta" aria-live="polite">
         {commentState.loading ? "Loading comments…" : `${commentState.result?.open_count ?? openComments.length} open · ${resolvedCount} resolved`}

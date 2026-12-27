@@ -37,7 +37,7 @@ it("a new submission during an empty in-flight read retains its wakeup", async (
   loop.dispose();
 });
 
-it("bounds read-only retries and restarts inspection on reconnect", async () => {
+it("bounds read-only retries until the lane is woken", async () => {
   vi.useFakeTimers();
   const reads = vi.fn(async () => true);
   const loop = new SubmissionRecoveryLoop();
@@ -48,7 +48,7 @@ it("bounds read-only retries and restarts inspection on reconnect", async () => 
   loop.ensure("lane", reads);
   await vi.runAllTimersAsync();
   expect(reads).toHaveBeenCalledTimes(7);
-  loop.reconnect();
+  loop.wake("lane", reads);
   await vi.runAllTimersAsync();
   expect(reads).toHaveBeenCalledTimes(14);
   loop.dispose();
@@ -66,7 +66,7 @@ it("does not overlap held reads and disposal prevents further callbacks", async 
   const loop = new SubmissionRecoveryLoop();
   loop.ensure("lane", reads);
   await vi.advanceTimersByTimeAsync(0);
-  loop.reconnect();
+  loop.wake("lane", reads);
   await vi.advanceTimersByTimeAsync(100_000);
   expect(reads).toHaveBeenCalledTimes(1);
   loop.dispose();
@@ -82,8 +82,7 @@ it("confirmed reconciliation ends the loop", async () => {
   loop.ensure("lane", reads);
   await vi.runAllTimersAsync();
   expect(reads).toHaveBeenCalledTimes(1);
-  loop.reconnect();
-  await vi.runAllTimersAsync();
+  await vi.advanceTimersByTimeAsync(100_000);
   expect(reads).toHaveBeenCalledTimes(1);
   loop.dispose();
 });

@@ -190,7 +190,7 @@ it("shares the actionables rule, opens only one row, shows six and lets a row op
   fireEvent.click(screen.getByRole("button", { name: /Lens, Choose a layout/i }));
   expect(screen.queryByText("Review the columns.")).toBeNull();
   expect(screen.getByText("Fits more columns")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /Open Choose a layout in the side panel/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Choose a layout at the side" }));
   expect(onOpenItem).toHaveBeenCalledWith(needs()[0].key);
 });
 
@@ -251,32 +251,80 @@ it("records a decision choice and undoes it at the revision the writer returned,
   expect(reopen).toHaveBeenCalledWith({ id: "d", ref: "D-5", revision: 3 });
 });
 
-it("cancels a ticket acceptance before it closes discussions, commits it once after leaving, and fences the displayed ticket", async () => {
+it("writes a ticket acceptance immediately with deferred discussion close and Undo restores the saved revision", async () => {
   vi.useFakeTimers();
+  update
+    .mockResolvedValueOnce({ ...ticket, status: "finished", updatedAt: 4000 })
+    .mockResolvedValueOnce({ ...ticket, status: "oversight_ready", updatedAt: 5000 })
+    .mockResolvedValueOnce({ ...ticket, status: "finished", updatedAt: 6000 });
   const rows = needs();
   const { unmount } = view(rows, rows.find((row) => row.title === ticket.title)!.key);
-  fireEvent.click(within(screen.getByRole("complementary")).getByText("Accept"));
-  fireEvent.click(within(screen.getByRole("complementary")).getByText("Undo"));
-  await act(() => vi.advanceTimersByTimeAsync(5001));
-  expect(update).not.toHaveBeenCalled();
-  fireEvent.click(within(screen.getByRole("complementary")).getByText("Accept"));
-  unmount();
-  await vi.advanceTimersByTimeAsync(5001);
-  expect(update).toHaveBeenCalledExactlyOnceWith(
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("complementary")).getByText("Accept"));
+  });
+  expect(update).toHaveBeenNthCalledWith(
+    1,
     "t",
     { status: "finished" },
-    expect.objectContaining({ expectedProjectId: "p", expectedUpdatedAt: 3000 }),
+    expect.objectContaining({ expectedProjectId: "p", expectedUpdatedAt: 3000, deferDiscussionCloseMs: 5_000 }),
+    expect.any(Number),
+  );
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("complementary")).getByText("Undo"));
+  });
+  expect(update).toHaveBeenNthCalledWith(
+    2,
+    "t",
+    { status: "oversight_ready" },
+    { expectedProjectId: "p", expectedUpdatedAt: 4000, requirePendingDiscussionClose: true },
+    expect.any(Number),
+  );
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("complementary")).getByText("Accept"));
+  });
+  unmount();
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  expect(update).toHaveBeenCalledTimes(3);
+  expect(update).toHaveBeenNthCalledWith(
+    3,
+    "t",
+    { status: "finished" },
+    expect.objectContaining({ expectedProjectId: "p", expectedUpdatedAt: 3000, deferDiscussionCloseMs: 5_000 }),
     expect.any(Number),
   );
 });
 
+it("offers Open ticket when Undo fails because the ticket changed", async () => {
+  vi.useFakeTimers();
+  update
+    .mockResolvedValueOnce({ ...ticket, status: "finished", updatedAt: 4000 })
+    .mockRejectedValueOnce(new Error("This ticket changed. Review its latest version and try again."));
+  const rows = needs();
+  const key = rows.find((row) => row.title === ticket.title)!.key;
+  const { onOpenItem } = view(rows, key);
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("complementary")).getByText("Accept"));
+  });
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("complementary")).getByText("Undo"));
+  });
+  const openTicket = screen.getByRole("button", { name: "Open ticket" });
+  fireEvent.click(openTicket);
+  expect(onOpenItem).toHaveBeenCalledWith(key);
+  fireEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "Close" }));
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+});
+
 it("sends the ticket and its reason back in a single write", async () => {
   vi.useFakeTimers();
+  update.mockResolvedValueOnce({ ...ticket, status: "building", updatedAt: 4000 });
   view();
   fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
   fireEvent.click(screen.getByText("Send back"));
   fireEvent.change(screen.getByRole("textbox", { name: /reason/i }), { target: { value: "Fix spacing" } });
-  fireEvent.click(screen.getByRole("button", { name: /submit reason/i }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /submit reason/i }));
+  });
   await act(() => vi.advanceTimersByTimeAsync(5001));
   expect(update).toHaveBeenCalledWith(
     "t",
@@ -331,6 +379,7 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
     },
   );
   try {
+    const discuss = () => fireEvent.click(screen.getByRole("button", { name: /^(Discuss|Thread, .*): Layouts$/ }));
     const thread = {
       taskId: "t",
       threadId: "th",
@@ -376,6 +425,7 @@ it("shows the real discussion via CommentThreads with recipients and delivers re
     });
     view(needs([{ ...ticket, status: "in_review", assignee: { type: "user", id: "a_ray" } }], [thread]));
     fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
+    discuss();
     expect(await screen.findByText("How many columns?")).toBeTruthy();
     //: the reply goes to the task's owner, its assignee ray, whose chip LEADS the
     // field while writing; the asking agent (manager) is no default (no recipient picker).
@@ -424,7 +474,7 @@ it("renders a real archive candidate and undoes its store operation", async () =
   });
   view(rows);
   fireEvent.click(screen.getByRole("button", { name: "Lens, Archive Lens?" }));
-  expect(screen.getByText(/Last activity 6 days ago/)).toBeTruthy();
+  expect(screen.getByText(/for 6 days/)).toBeTruthy();
   await act(async () => {
     fireEvent.click(screen.getByText("Keep"));
   });
@@ -451,13 +501,13 @@ it("identifies install work from the canonical action and stores a chosen later 
   );
 });
 
-it("identifies the project, author and reference in the right panel and folds the inline item on Escape", () => {
+it("identifies the project and author in the right panel and folds the inline item on Escape", () => {
   const rows = needs();
   view(rows, rows.find((row) => row.ref === "D-5")!.key);
   const panel = within(screen.getByRole("complementary"));
   expect(panel.getByRole("heading", { name: "Choose a layout" })).toBeTruthy();
-  expect(panel.getByText("D-5")).toBeTruthy();
-  expect(panel.getByText("Lens")).toBeTruthy();
+  expect(panel.queryByText("D-5")).toBeNull();
+  expect(panel.getByText(/ · Lens$/)).toBeTruthy();
   expect(panel.getByText("triage")).toBeTruthy();
   const toggle = screen.getByRole("button", { name: "Lens, Layouts" });
   fireEvent.click(toggle);
@@ -528,42 +578,43 @@ it("uses shared section, count, decision controls and empty state in the queue",
   const { unmount } = view();
   const queue = screen.getByRole("region", { name: /Needs you/i });
   expect(queue.querySelector(".lens-panel-surface")).toBeTruthy();
-  const ticketRow = within(queue).getByRole("button", {name: "Lens, Layouts"});
-  expect(ticketRow.classList.contains("lens-styled-row")).toBe(true);
-  expect(ticketRow.closest(".lens-ticket-presenter")?.getAttribute("data-variant")).toBe("row");
-  expect(ticketRow.closest(".lens-ticket-presenter")?.getAttribute("role")).toBeNull();
+  expect(within(queue).getByRole("button", {name: "Lens, Layouts"}).closest("article")?.className).toBe("lens-need");
   expect(queue.querySelector(".lens-section-header-count .lens-chip")?.textContent).toBe("2");
   fireEvent.click(within(queue).getByRole("button", {name: "Lens, Choose a layout"}));
-  expect(within(queue).getByRole("button", {name: /Compact/}).classList.contains("lens-button")).toBe(true);
-  expect(within(queue).getByText("A").classList.contains("lens-keyboard-hint")).toBe(true);
-  expect(within(queue).getByRole("textbox", {name: "Answer"}).classList.contains("lens-input")).toBe(true);
+  expect(within(queue).getByRole("button", {name: /Compact/}).textContent).toContain("triage’s pick");
+  expect(within(queue).getByRole("textbox", {name: "Answer or ask triage"}).classList.contains("lens-input")).toBe(true);
   unmount();
   view([]);
   expect(screen.getByText("Nothing needs you").closest(".lens-empty-state")).toBeTruthy();
 });
 
-it.each(["accept", "return"] as const)("refuses a retired %s destination when the Undo window ends", async kind => {
-  vi.useFakeTimers();
+it.each(["accept", "return"] as const)("refuses a retired %s destination before dispatching", async kind => {
   view(needs());
   fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
-  if (kind === "accept") fireEvent.click(screen.getByText("Accept"));
-  else {
+  if (kind === "accept") {
+    columns.done = null;
+    await act(async () => {
+      fireEvent.click(screen.getByText("Accept"));
+    });
+  } else {
     fireEvent.click(screen.getByText("Send back"));
     fireEvent.change(screen.getByRole("textbox", { name: /reason/i }), { target: { value: "Fix spacing" } });
-    fireEvent.click(screen.getByRole("button", { name: /submit reason/i }));
+    columns.active = null;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /submit reason/i }));
+    });
   }
-  columns[kind === "accept" ? "done" : "active"] = null;
-  await act(() => vi.advanceTimersByTimeAsync(5001));
   expect(update).not.toHaveBeenCalled();
 });
 
 it("offers Discuss for tickets and decisions without acting on either", async () => {
   view();
   fireEvent.click(screen.getByRole("button", { name: /Lens, Choose a layout/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Discussion" }));
-  expect(await screen.findByRole("textbox", { name: "Reply or ask on D-5" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Discuss: Choose a layout" }));
+  expect(await screen.findByRole("textbox", { name: "Start a comment thread" })).toBeTruthy();
   expect(comments.listThreads).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "decision", decisionId: "d", projectId: "p" }), expect.anything());
   fireEvent.click(screen.getByRole("button", { name: /Lens, Layouts/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Discuss: Layouts" }));
   expect(await screen.findByRole("textbox", { name: "Start a comment thread" })).toBeTruthy();
   expect(comments.listThreads).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "task", taskId: "t" }), expect.anything());
   expect(answer).not.toHaveBeenCalled(); expect(update).not.toHaveBeenCalled();
@@ -597,6 +648,7 @@ it("opens a no-project Needs you ticket in the overlay and falls back only witho
   }));
   expect(nav.openTicketAnywhere).not.toHaveBeenCalled();
   expect(nav.openTaskTab).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Discuss: Send the modmail" }));
   // No-project ticket honestly tells the user there is no agent to send to.
   expect(await screen.findByText("This task has no project, so there is no agent to send it to.")).toBeTruthy();
 
@@ -662,9 +714,19 @@ it("ticket row Reply has no default (not the asking agent, not the PM): an @ment
   );
   try {
     const registered: Array<{ id: string; projectId: string; kind: string; source: string; targetId: string; label: string; removed: boolean }> = [];
+    let openedThread: {
+      id: string; alias: string; state: "open"; title: null; subjectAlias: string; entryCount: number; createdAt: number; closedAt: null;
+    } | null = null;
     comments.listRecipientContext.mockImplementation(async () => ({ recipients: [...registered], repliers: [] }));
-    comments.openThread.mockResolvedValue({
-      id: "th-new", alias: "TH-9", state: "open", title: null, subjectAlias: "T-1", entryCount: 0, createdAt: 5000, closedAt: null,
+    comments.listThreads.mockImplementation(async () => ({
+      threads: openedThread ? [{ thread: openedThread, entries: [], olderEntries: null }] : [],
+      olderThreads: null,
+    }));
+    comments.openThread.mockImplementation(async () => {
+      openedThread = {
+        id: "th-new", alias: "TH-9", state: "open", title: null, subjectAlias: "T-1", entryCount: 0, createdAt: 5000, closedAt: null,
+      };
+      return openedThread;
     });
     comments.appendComment.mockResolvedValue({
       id: "e-new", alias: "TH-9#1", number: 1, threadId: "th-new", author: { kind: "user", label: "User" }, provenance: "local", body: "Looks good", createdAt: 5001, delivery: [],
@@ -689,6 +751,7 @@ it("ticket row Reply has no default (not the asking agent, not the PM): an @ment
     });
     view(needs([{ ...ticket, origin: { type: "agent", id: "a_triage" } }]));
     fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discuss: Layouts" }));
     // Assigned to a person (no owner among the agents): Save only; neither the asking agent
     // (manager) nor the PM (ray) is a default.
     expect(await screen.findByRole("button", { name: "Save comment" })).toBeTruthy();
@@ -790,6 +853,8 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
     const queue = screen.getByRole("region", { name: /Needs you/i });
     const rowToggle = within(queue).getByRole("button", { name: "Lens, Layouts" });
     fireEvent.click(rowToggle);
+    const discuss = (place: ReturnType<typeof within>, name: string) => fireEvent.click(place.getByRole("button", { name: `Discuss: ${name}` }));
+    discuss(within(queue), "Layouts");
     // slice 3: no recipient picker; the explicit choice is an @mention picked from the list.
     // No owner (a person is assigned) and no asker default: Save only until then.
     expect(await within(queue).findByRole("button", { name: "Save comment" })).toBeTruthy();
@@ -821,6 +886,7 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
     // 2. Install row collapse -> re-expand preserves its own draft without bleeding from T-1.
     const installToggle = within(queue).getByRole("button", { name: "Lens, Install update" });
     fireEvent.click(installToggle);
+    discuss(within(queue), "Install update");
     const installBox = await within(queue).findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement;
     expect(installBox.value).toBe("");
     fireEvent.change(installBox, { target: { value: "Install note" } });
@@ -831,6 +897,7 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
 
     // 3. Inspector switch-away (T-1 -> T-2) and switch-back (T-2 -> T-1): T-2 gets its own seat (no bleed), T-1 restores draft + recipient.
     const panel = () => within(screen.getByRole("complementary"));
+    discuss(panel(), "Layouts");
     expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse @ray ");
     expect(await panel().findByRole("button", { name: chosenLabel })).toBeTruthy();
     rerender(
@@ -839,6 +906,7 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
         <aside><ProjectsHomeNeedDetail itemKey={t2Key} /></aside>
       </ProjectsHomeNeedsProvider>,
     );
+    discuss(panel(), "Install update");
     const installPanelBox = await panel().findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
     expect(installPanelBox.value).toBe("Install note");
     // T-2 has no mention and no owner: Save only, no chip; nothing from T-1 (its @ray) bled in.
@@ -851,6 +919,7 @@ it("preserves unsent draft and recipient choice across ticket/install row collap
         <aside><ProjectsHomeNeedDetail itemKey={t1Key} /></aside>
       </ProjectsHomeNeedsProvider>,
     );
+    discuss(panel(), "Layouts");
     expect((await panel().findByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Keep across collapse @ray ");
     expect(await panel().findByRole("button", { name: chosenLabel })).toBeTruthy();
 
@@ -875,7 +944,7 @@ it("pages through live portfolio requests without answering them on selection", 
   render(<ProjectsHomeNeedsProvider rows={needs()} onOpenItem={open}>
     <ProjectsHomeNeeds scope="queue" portfolio />
   </ProjectsHomeNeedsProvider>);
-  const current = () => screen.getByRole("article").querySelector("h2")!.textContent;
+  const current = () => screen.getByRole("article").querySelector("h3")!.textContent;
   const initial = current();
   fireEvent.click(screen.getByRole("button", { name: "Next request" }));
   expect(current()).not.toBe(initial);

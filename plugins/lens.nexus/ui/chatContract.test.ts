@@ -153,6 +153,17 @@ describe("buildNexusChatContract", () => {
     },
   );
 
+  it("keeps what came where the row is drawn from a part of it", () => {
+    const pasted = '<pasted_content id="a1">\nThe pasted words\n</pasted_content id="a1">';
+    const [prompt, group] = buildNexusChatContract({ chatPlane, mode: "session", target: "integrator",
+      operatorName: "me", inFlight: false, onSubmit: async () => {}, rows: [
+        { ...ROWS[0], key: "pasted", mine: true, body: pasted },
+        { ...ROWS[0], key: "odd", tool: { id: "odd", name: "Fetch", args: '{"url": broken', result: "x", status: "done" } },
+      ] }).core.transcript.rows;
+    expect(prompt).toMatchObject({ content: "The pasted words", metadata: { sourceText: pasted } });
+    expect(group).toMatchObject({ kind: "tool_call_group", calls: [{ params: {}, rawArgs: '{"url": broken' }] });
+  });
+
   it("keeps reasoning separate and never turns an unknown tool outcome into success", () => {
     const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "integrator",
       operatorName: "me", inFlight: false, onSubmit: async () => {}, rows: [
@@ -252,6 +263,15 @@ describe("buildNexusChatContract", () => {
       expect(profile.activeModelBrand).toBeUndefined();
     },
   );
+  it("addresses the session agent directly and leaves the starting chat without scope chips", () => {
+    const contract = buildNexusChatContract({
+      chatPlane, mode: "session", target: "Aria", operatorName: "me", rows: [],
+      inFlight: false, onSubmit: async () => {},
+    });
+    expect(contract.core.composer.placeholder).toBe("Message Aria…");
+    expect(contract.core.composer.workingDirectory).toBeUndefined();
+    expect(contract.core.composer.projectScope).toBeUndefined();
+  });
   it("carries status telemetry only on exact session lanes", () => {
     const telemetry = { context: { state: "Estimated", remainingPercent: 84 }, usage: { state: "Live", windows: [] }, usageVendor: "claude" as const };
     for (const mode of ["session", "thread", "dm"] as const) {

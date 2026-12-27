@@ -84,8 +84,8 @@ export function FileChangeLog({ path, port, focusAlias, marks, contentHash, onCl
     let unsubscribe: () => void = () => undefined;
     try {
       unsubscribe = port.subscribe((change) => {
-        if (change.change === "file_changed" && change.subjectKey === path) void load();
-      });
+        if (change.subjectKey === path && (change.change === "file_changed" || change.change === null)) void load();
+      }, { kind: "file", path });
     } catch {
       // Without change events the log shows what it read when it opened.
     }

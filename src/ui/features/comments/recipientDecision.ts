@@ -1,12 +1,10 @@
-// Who a comment goes to, as the composer shows it before Send (C40 "Sending to an agent";
-// the rule in the earlier design): the owner first, then each agent the text @mentions. The
-// composer's chips, "Send to …" label and autocomplete read this; the send itself resolves
-// again from live data at the click (`resolveCommentRecipients` in sendComment.ts), so what
-// is shown here never pins a name to an agent.
+// Preview the same entry and typed text that Send resolves at the click.
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { mentionedIn, type MentionCandidate } from "./CommentMentions";
+import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { targetsInPickerOrder } from "./CommentThreadParts";
-import { allTargetsOf, resolveCommentRecipients } from "./sendComment";
+import type { OwnerPolicy } from "@/threads/recipients";
+import { allTargetsOf, resolveCommentRecipients, type AnsweredComment } from "./sendComment";
 
 /**
  * Who a draft goes to as of now: `targets` undefined while it cannot be known (the delivery
@@ -119,7 +117,7 @@ export function mentionTargetsOf(delivery: CommentDelivery): MentionTarget[] {
     candidate: {
       key: target.linkId,
       label: target.label,
-      seed: target.direct?.agentId ?? target.recipient.targetId,
+      seed: agentFaceSeed(target.label, target.direct?.agentId ?? target.recipient.targetId),
       pm: section === "project" && target.linkId === projectManager,
       projectId: isDirect ? null : target.recipient.projectId,
       section,
@@ -135,17 +133,13 @@ export function mentionedTargetsIn(text: string, mentionTargets: readonly Mentio
   return mentionTargets.filter(({ candidate }) => keys.has(candidate.key)).map(({ target }) => target);
 }
 
-/**
- * Who `text` would go to if sent now (the composer's preview):
- * - No delivery (or a port that cannot send, passed as null): Save only.
- * - The delivery still loading: not known.
- * - Else the owner (by its exact id, if it is a live agent) then each live agent the text
- *   @mentions, as `resolveCommentRecipients` reads them; nobody: Save only.
- * Send resolves again at the click; this is display only.
- */
-export function recipientsDecision(delivery: CommentDelivery | null, text: string): RecipientDecision {
+export function recipientsDecision(delivery: CommentDelivery | null, text: string, answered?: AnsweredComment, ownerPolicy?: OwnerPolicy): RecipientDecision {
   if (!delivery) return SAVE_ONLY;
   if (delivery.loading) return WAITING;
-  const { recipients } = resolveCommentRecipients(delivery, text);
-  return { targets: recipients.map(({ target }) => target), note: null };
+  const { recipients, unreachable } = resolveCommentRecipients(delivery, text, answered, ownerPolicy);
+  // A missing project or provider explains why the owner cannot be reached.
+  const reason = delivery.unavailableReason && !allTargetsOf(delivery).length ? delivery.unavailableReason : null;
+  const warnings = unreachable.filter(item => !reason || item.role !== "owner");
+  const note = [reason, ...warnings.map(item => item.reason)].filter(Boolean).join(" ");
+  return { targets: recipients.map(({ target }) => target), note: note || null };
 }

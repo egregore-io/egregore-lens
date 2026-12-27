@@ -13,7 +13,7 @@ import httpx
 
 from ..config import NexusAuth
 from ..errors import NexusProtocolError
-from ..models.hook_requests import HOOK_FRAMES, PERMISSION, SNAPSHOT, HookReceipt, HookSnapshot, parse_frame, parse_snapshot
+from ..models.hook_requests import HOOK_FRAMES, PERMISSION, SNAPSHOT, UNAVAILABLE, HookReceipt, HookSnapshot, parse_frame, parse_snapshot
 from .observability import emit_transport_event
 from .websocket import SessionTarget
 
@@ -187,8 +187,8 @@ class HookStream:
             if not isinstance(value, dict):
                 return
             kind = value.get("t")
-            if kind == "error":
-                return
+            if kind in ("error", UNAVAILABLE):
+                return  # As a lost connection: what was asked stays shown, and the next one starts at a snapshot.
             if kind == "session.bound":
                 if bound or (value.get("agentId"), value.get("sessionId")) != (target.agent_id, target.session_id):
                     return

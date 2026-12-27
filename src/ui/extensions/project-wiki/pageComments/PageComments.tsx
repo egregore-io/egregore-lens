@@ -25,6 +25,7 @@ import { MessageSquare, MessageSquarePlus } from "lucide-react";
 import {
   canSend,
   FileChangeLog,
+  DiscussionEntries,
   FileCommentPanel,
   FileOwnerChip,
   FileOwnershipBar,
@@ -293,6 +294,7 @@ function PagePanel({
         port={port}
         delivery={controller.panelDelivery}
         projectId={controller.subjectProjectId}
+        earlier={comments.earlier}
         contents={controller.source}
         operatorName={operator?.name}
         onClose={controller.close}
@@ -350,6 +352,7 @@ function DraftsBar({ context }: { context: PageCommentsContextValue }) {
         ownerTarget={controller.shownOwnerTarget}
         pmTarget={ownership.pmTarget}
         unsentCount={unsent}
+        unsentTo={ownership.unsentTo}
         lastSend={ownership.lastSend}
         sending={ownership.sending}
         sendError={ownership.sendError}
@@ -390,7 +393,7 @@ function SavedNotes({controller}: {controller:PageCommentsController}) {
                   "Lines "+location.startLine+"–"+location.endLine].filter(Boolean).join(" · ")}
           </span>}
         </div>
-        <p>{entry.body}</p>
+        <DiscussionEntries port={controller.port ?? null} projectId={thread.projectId ?? null} entries={[entry]} />
       </li>;
     })}</ul>
   </section>;

@@ -5,6 +5,7 @@ import {
 } from "@/runtime/mobile";
 import "@/ui/design/foundations/tokens.css";
 import "./mobile.css";
+import { phoneLoadsSlowly, subscribePhoneLoading } from "@/lib/phoneLoading";
 import { decodeBase64BytesOrThrow } from "@/lib/base64";
 import { installPhoneViewport } from "./phoneViewport";
 
@@ -26,6 +27,11 @@ export function connectionText(detail: MobileConnectionDetail, now = Date.now())
   if (detail.nextRetryAt === undefined) return "Reconnecting (trying now)";
   const seconds = Math.max(1, Math.ceil((detail.nextRetryAt - now) / 1000));
   return `Reconnecting (next try in ${seconds}s)`;
+}
+
+/** What the person reads when something has not opened for a while. */
+export function slowLoadingText(detail: MobileConnectionDetail): string {
+  return detail.status === "reconnecting" ? "The line was cut. Lens is trying again." : "The connection is slow. Lens is still loading.";
 }
 
 function b64urlToBytes(input: string): Uint8Array {
@@ -210,7 +216,9 @@ export function connectWorkbench() {
     const stopped = status === "disconnected";
     const reconnecting = status === "reconnecting";
     const recovered = status === "connected" && Date.now() < connectedUntil;
-    bar.hidden = !(stopped || reconnecting || recovered);
+    const slow = !stopped && phoneLoadsSlowly();
+    bar.hidden = !(stopped || reconnecting || recovered || slow);
+    bar.dataset.slow = String(slow);
     bar.dataset.state = status;
     bar.dataset.offline = String(detail.offline);
     // The countdown ticks only while it is on screen.
@@ -226,18 +234,19 @@ export function connectWorkbench() {
     enter.href = auth ? "/login?mode=device&returnTo=%2Flens%2F" : "/lens/";
     enter.textContent = auth ? "Sign in" : "Reopen Lens";
     dot.hidden = stopped;
-    message.hidden = !(stopped || reconnecting || recovered);
+    message.hidden = !(stopped || reconnecting || recovered || slow);
     dot.setAttribute("aria-expanded", String(!message.hidden));
     const text = auth && stopped
       ? (unlockFailed ? "Passkey unlock failed" : "Session locked")
-      : connectionText(detail) +
+      : (slow && !detail.offline ? slowLoadingText(detail) : connectionText(detail)) +
         (!recovered && hasInterruptedSend() ? " · Check delivery before resending." : "");
     message.textContent = text;
     dot.title = text;
     dot.setAttribute("aria-label", text);
   }
   subscribeMobileConnection(render);
-  const ready = installMobileTransport();
+  subscribePhoneLoading(render);
+  const ready = installMobileTransport({ discussions: true });
   render();
   return ready;
 }

@@ -2,6 +2,7 @@
 // the engine that previews changes in a mock-up's page and replays a saved change set.
 import { afterEach, describe, expect, it } from "vitest";
 import { mockupEditEngine } from "../../../../../electron/mockupEditEngine.cjs";
+import { mockupMarks } from "../../../../../electron/mockupMarks.cjs";
 import engineSource from "../../../../../electron/mockupEditEngine.cjs?raw";
 import { buildSavedHtml } from "./elementEditSave";
 import { engineOps, type EditOp } from "./elementEditModel";
@@ -37,6 +38,41 @@ describe("the edit engine (electron/mockupEditEngine.cjs)", () => {
     const group = engine.inspect(sync.parentElement);
     expect(group.text).toBeNull();
     expect(group.children).toEqual(["Sync now", "Configure"]);
+  });
+
+  it("tells elements of one kind right under <body> apart, with and without ids, to edit, save and note", async () => {
+    const page = '<p>One</p><p id="two">Two</p><p>Three</p><p id="same">Four</p><p id="same">Five</p><div class="card">Six</div><div class="card">Seven</div>';
+    document.body.innerHTML = page;
+    const engine = mockupEditEngine(document);
+    const all = [...document.body.children];
+    const selectors = all.map((el) => engine.selectorFor(el));
+    expect(selectors[1]).toBe("#two");
+    expect(selectors[2]).toBe("body > p:nth-of-type(3)");
+    expect(selectors.map((s) => engine.find(s))).toEqual(all);
+    // A comment's address is a path of places and was right all along.
+    expect(all.map((el) => mockupMarks(document).measure([{ key: engine.keyOf(el), quote: el.textContent! }])[0]!.el)).toEqual(all);
+    const ops = selectors.map((selector, i) => ({ id: String(i), kind: "text", selector, text: `New ${i}` }));
+    const texts = (doc: Document) => [...doc.querySelectorAll("p, div")].map((el) => el.textContent);
+    const edited = all.map((_, i) => `New ${i}`);
+    expect(engine.reconcile(ops)).toEqual([]);
+    expect(texts(document)).toEqual(edited);
+    const saved = await JSDOM(buildSavedHtml(`<!doctype html><html><body>${page}</body></html>`, { ops: ops as unknown as EditOp[] }, { source: "a.html", editsFile: "a-edit-1.html.edits.json" }));
+    await new Promise((resolve) => saved.window.setTimeout(resolve, 30));
+    expect(texts(saved.window.document)).toEqual(edited);
+    // Edits kept with the older, shorter address still go where they went.
+    engine.reconcile([]);
+    expect(engine.find("body > p")).toBe(document.querySelector("p"));
+    expect(engine.reconcile([{ id: "old", kind: "text", selector: "body > div.card", text: "Old" }])).toEqual([]);
+    expect(document.querySelector("div")!.textContent).toBe("Old");
+  });
+
+  it("says what is marked, also when a picture or a drawn area has no words of its own", () => {
+    document.body.innerHTML = '<main><button title="Victor: Quiet"><span><svg></svg></span></button><div class="map"><canvas></canvas><p>This computer,  14 agents</p></div><i></i></main>';
+    const { quoteOf } = mockupMarks(document);
+    const of = (selector: string) => quoteOf(document.querySelector(selector)!);
+    expect([of("p"), of("svg"), of("canvas")]).toEqual(["This computer, 14 agents", "Victor: Quiet", "This computer, 14 agents"]);
+    document.body.innerHTML = "<i></i>";
+    expect(of("i")).toBe("");
   });
 
   it("applies text, style, duplicate, move and remove, and undoes each exactly", () => {

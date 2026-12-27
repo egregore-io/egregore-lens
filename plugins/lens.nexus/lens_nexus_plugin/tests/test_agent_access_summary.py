@@ -37,11 +37,11 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
     claude = build_agent_access_summary(
         agent_id="a_auditor",
         harness="claude",
-        cwd="/home/overseer/repo",
+        cwd="/home/user/repo",
         session_id="s_123",
         auto_approve=True,
         launch_settings={
-            "permissions": {"additionalDirectories": ["/home/overseer/shared-docs"]},
+            "permissions": {"additionalDirectories": ["/home/user/shared-docs"]},
         },
     )
     assert claude["readOnly"] is True
@@ -52,8 +52,8 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
         "additional_dir",
     ]
     assert claude["folders"][0]["path"] == "~/.nexus/agents/a_auditor/sessions/s_123"
-    assert claude["folders"][1]["path"] == "/home/overseer/repo"
-    assert claude["folders"][2]["path"] == "/home/overseer/shared-docs"
+    assert claude["folders"][1]["path"] == "/home/user/repo"
+    assert claude["folders"][2]["path"] == "/home/user/shared-docs"
     assert claude["permissions"]["mode"] == "bypassPermissions"
     assert claude["permissions"]["network"] == "unrestricted"
     assert claude["permissions"]["autoApprove"] is True
@@ -76,7 +76,7 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
     codex = build_agent_access_summary(
         agent_id="a_bystander",
         harness="codex",
-        cwd="/home/overseer/repo",
+        cwd="/home/user/repo",
         auto_approve=False,
     )
     assert codex["permissions"]["mode"] == "danger-full-access"
@@ -88,7 +88,7 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
     agy = build_agent_access_summary(
         agent_id="a_designer",
         harness="agy",
-        cwd="/home/overseer/repo",
+        cwd="/home/user/repo",
     )
     assert agy["permissions"]["mode"] == "sandboxed"
     assert agy["permissions"]["network"] == "sandboxed"
@@ -100,7 +100,7 @@ def test_build_agent_access_summary_honest_per_harness() -> None:
         summary = build_agent_access_summary(
             agent_id="a_other",
             harness=unreported_harness,
-            cwd="/home/overseer/repo",
+            cwd="/home/user/repo",
         )
         assert summary["readOnly"] is True
         assert summary["permissions"]["mode"] == "harness_default"
@@ -139,7 +139,7 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
                         {
                             "runtimeId": "s_old_stopped",
                             "harness": "claude",
-                            "cwd": "/home/overseer/stale-old-cwd",
+                            "cwd": "/home/user/stale-old-cwd",
                             "active": False,
                             "stoppedAt": 1700000000000,
                             "presence": "offline",
@@ -147,7 +147,7 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
                         {
                             "runtimeId": "s_live_99",
                             "harness": "claude",
-                            "cwd": "/home/overseer/egregore-project",
+                            "cwd": "/home/user/projects",
                             "active": True,
                             "stoppedAt": None,
                             "presence": "online",
@@ -197,7 +197,7 @@ def test_agent_access_summary_rpc_reads_live_runtime_and_fails_closed_on_gateway
     assert res["capabilities"]["autoApproveToggle"] is True
     assert [f["path"] for f in res["folders"]] == [
         "~/.nexus/agents/a_auditor/sessions/s_live_99",
-        "/home/overseer/egregore-project",
+        "/home/user/projects",
     ]
 
     # Gateway mismatch fails closed: no live runtime cwd or auto-approve leaked

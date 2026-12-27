@@ -1,0 +1,30 @@
+.nx-vendor-view {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483646;
+  background: var(--bg, #17191c);
+  color: var(--ink, #fafafa);
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  padding: 12px;
+  -webkit-app-region: no-drag;
+}
+.nx-vendor-view header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 4px 16px;
+}
+.nx-vendor-view strong { margin-right: auto; }
+.nx-vendor-view button {
+  font: inherit;
+  color: inherit;
+  padding: 7px 12px;
+  background: transparent;
+  border: 1px solid var(--line, #888);
+  border-radius: 16px;
+  cursor: pointer;
+}
+.nx-vendor-slot { flex: 1; display: grid; place-items: center; }

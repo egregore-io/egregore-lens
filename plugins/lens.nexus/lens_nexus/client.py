@@ -140,6 +140,8 @@ class Nexus:
         version = None
         send_now = False
         agent_avatar = False
+        launch_model = False
+        return_when_starting = False
         try:
             capabilities = await transport.get("/api/v1/capabilities")
             if isinstance(capabilities, dict):
@@ -148,6 +150,16 @@ class Nexus:
                 send_now = isinstance(features, dict) and features.get("sendNow") is True
                 agent_avatar = (
                     isinstance(features, dict) and features.get("agentAvatar") is True
+                )
+                return_when_starting = (
+                    isinstance(features, dict)
+                    and features.get("returnWhenStarting") is True
+                )
+                protocol = capabilities.get("protocol")
+                surfaces = protocol.get("surfaces") if isinstance(protocol, dict) else None
+                models = surfaces.get("harnessModels") if isinstance(surfaces, dict) else None
+                launch_model = (
+                    isinstance(models, dict) and models.get("launchModelEffort") is True
                 )
         except RuntimeError:
             pass
@@ -158,5 +170,7 @@ class Nexus:
             capabilitiesVersion=version if isinstance(version, int) else None,
             sendNowAvailable=send_now,
             agentAvatarAvailable=agent_avatar,
+            launchModelAvailable=launch_model,
+            returnWhenStartingAvailable=return_when_starting,
             writeAuthenticated=write_authenticated,
         )

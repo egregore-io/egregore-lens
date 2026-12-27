@@ -6,8 +6,8 @@
  * existing openAgentTerminal endpoint. Disabled with a reason when offline.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { NexusMember, NexusRuntime } from "./model";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { offersAgentTerminal, type NexusMember, type NexusRuntime } from "./model";
 import { AgentAutoContinueToggle, buildLaneHeader, laneState, LaneDetailsCard, useLaneTerminalDoor } from "./laneHeader";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 
@@ -305,6 +305,19 @@ describe("the lane in its frame", () => {
     fireEvent.click(screen.getByRole("button", { name: /detach/i }));
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
     expect(screen.getByTestId("chat-face").closest("[hidden]")).toBeNull();
+  });
+
+  it("offers no terminal of an agent on this computer where Lens cannot open one, but that of a linked computer", async () => {
+    const running = { transport: "pty", capabilities: ["prompt", "observe", "attach"], harness: "claude" };
+    expect(offersAgentTerminal(running, false, { localAgentTerminals: false })).toBe(false);
+    expect(offersAgentTerminal(running, true, { localAgentTerminals: false })).toBe(true);
+    expect(offersAgentTerminal(running, false, {})).toBe(true);
+    const ui = fakeUi();
+    Object.assign(ui.store.getSnapshot().status!, { localAgentTerminals: false });
+    renderLane(ui, { mode: "session", target: "coordinator" });
+    await waitFor(() => expect(ui.ctx.backend.invoke).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(screen.queryByTestId("composer-monitor-door")).toBeNull();
   });
 
   it("does not return the Monitor to chat when Escape is pressed in a different pane", async () => {

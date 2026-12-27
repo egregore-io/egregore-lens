@@ -18,6 +18,7 @@ export function Skeleton({
   const style: CSSProperties = { width: dim(width), height: dim(height) };
   return (
     <span
+      data-lens-opening-pending=""
       aria-hidden="true"
       className={cn("lens-skeleton", className)}
       data-radius={radius}
@@ -39,6 +40,7 @@ export function SkeletonList({
 }) {
   return (
     <div
+      data-lens-opening-pending=""
       role="status"
       aria-busy="true"
       aria-label="Loading"

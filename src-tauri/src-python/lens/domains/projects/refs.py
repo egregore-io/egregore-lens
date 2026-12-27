@@ -80,6 +80,25 @@ def _ref_lookup_sync(ref: str, prefix: str, number: int, comment_number: int | N
             updates["updateCount"] = count
         if assigned_at is not None:
             updates["assignedAt"] = assigned_at
+        from lens.domains.board import store as board_store
+        from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_agent_display_name
+
+        active_review = board_store.project_active_review_conn(conn, task.id)
+        if active_review is not None:
+            last_v = active_review.get("lastVerdict")
+            if isinstance(last_v, dict):
+                raw_actor = str(last_v.get("actor") or "").strip()
+                raw_name = str(last_v.get("actorName") or "").strip()
+                if not raw_name or is_durable_agent_id(raw_name):
+                    if board_store.is_person(raw_actor):
+                        last_v["actorName"] = "You"
+                    elif raw_actor and is_durable_agent_id(raw_actor):
+                        last_v["actorName"] = resolve_agent_display_name(
+                            conn, raw_actor, project_id=task.egregoreProjectId
+                        )
+                    elif raw_actor:
+                        last_v["actorName"] = raw_actor
+            updates["activeReview"] = active_review
         if task.canonicalItemId:
             crow = conn.execute(
                 "SELECT ref_number FROM action_items WHERE id = ?",

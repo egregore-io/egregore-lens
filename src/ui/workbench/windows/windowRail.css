@@ -41,7 +41,7 @@
 }
 
 .lens-window-rail .lens-window-rail-row[data-active="true"] {
-  background: var(--lens-bg-tertiary);
+  background: var(--lens-surface-current, var(--lens-bg-tertiary));
   color: var(--lens-text-primary);
 }
 

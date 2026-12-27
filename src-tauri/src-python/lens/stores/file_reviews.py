@@ -20,6 +20,8 @@ import time
 import uuid
 from pathlib import Path
 
+from lens.file_stamp import file_stamp, same_file_state
+
 MEDIA = {
     ".pdf": "application/pdf",
     ".html": "text/html",
@@ -169,8 +171,12 @@ def canonical(path: str) -> str:
     return str(resolved)
 
 
-def _stamp(info: os.stat_result) -> str:
-    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+def _stamp_of_whole_read(path: str, fd: int, opened: os.stat_result) -> str:
+    """The stamp of the path, when nothing changed while the open file was read."""
+    named = os.stat(path)
+    if file_stamp(os.fstat(fd)) != file_stamp(opened) or not same_file_state(named, opened):
+        raise ValueError("File changed while reading its review")
+    return file_stamp(named)
 
 
 def _hash_and_maybe_read(
@@ -193,13 +199,10 @@ def _hash_and_maybe_read(
                 raise ValueError("Review history requires a regular file up to 50 MiB")
             digest.update(chunk)
             chunks.append(chunk)
-        if (
-            total != info.st_size
-            or _stamp(info) != _stamp(os.fstat(fd))
-            or _stamp(info) != _stamp(os.stat(path))
-        ):
+        if total != info.st_size:
             raise ValueError("File changed while reading its review")
-    return digest.hexdigest(), _stamp(info), b"".join(chunks)
+        stamp = _stamp_of_whole_read(path, fd, info)
+    return digest.hexdigest(), stamp, b"".join(chunks)
 
 
 def read_bytes(path: str) -> tuple[bytes, str]:
@@ -209,13 +212,10 @@ def read_bytes(path: str) -> tuple[bytes, str]:
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
             raise ValueError("Review requires a regular file up to 16 MiB")
         data = stream.read(MAX_BYTES + 1)
-        if (
-            len(data) != info.st_size
-            or _stamp(info) != _stamp(os.fstat(fd))
-            or _stamp(info) != _stamp(os.stat(path))
-        ):
+        if len(data) != info.st_size:
             raise ValueError("File changed while reading its review")
-    return data, _stamp(info)
+        stamp = _stamp_of_whole_read(path, fd, info)
+    return data, stamp
 
 
 def blob_path(home: Path, path: str, digest: str) -> Path:
@@ -241,10 +241,17 @@ def _atomic_write(dest: Path, data: bytes, *, read_only: bool = False) -> None:
             out.write(data)
             out.flush()
             if read_only:
-                os.fchmod(out.fileno(), 0o400)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(out.fileno(), 0o400)
+                elif os.name == "nt":
+                    os.chmod(name, stat.S_IREAD)
+                else:
+                    raise OSError("Read-only review copies are unavailable on this platform.")
             os.fsync(out.fileno())
         os.replace(name, dest)
     finally:
+        if read_only and os.name == "nt" and os.path.exists(name):
+            os.chmod(name, stat.S_IWRITE)
         Path(name).unlink(missing_ok=True)
 
 
@@ -305,7 +312,7 @@ def is_observed_unchanged(conn: sqlite3.Connection, path: str) -> bool:
         info = os.stat(path)
     except FileNotFoundError:
         return True
-    return row[1] == _stamp(info)
+    return row[1] == file_stamp(info)
 
 
 def sidecar_readonly_status(conn: sqlite3.Connection, path: str) -> tuple[bool, str | None]:
@@ -401,7 +408,7 @@ def observe(conn, home: Path, path: str) -> None:
         if row:
             return  # Historic renditions remain readable after a file is moved.
         raise
-    if row and row[1] == _stamp(info):
+    if row and row[1] == file_stamp(info):
         return
     if Path(path).suffix.lower() == ".pdf":
         blob, stamp, data = _hash_and_maybe_read(path, max_blob_bytes=MAX_HISTORY_BLOB_BYTES)

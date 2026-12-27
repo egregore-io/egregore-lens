@@ -19,17 +19,19 @@ vi.mock("@/ui/features/chat/ChatPanel", () => ({
     contract,
     header,
     transcriptReady = true,
+    transcriptRefreshPending,
     transcriptFallback,
   }: {
     contract: { messages?: Array<{ id: string; body: string }> };
     header?: React.ReactNode;
     transcriptReady?: boolean;
+    transcriptRefreshPending?: boolean;
     transcriptFallback?: React.ReactNode;
   }) => {
     const messages = contract?.messages ?? [];
     renderLog.counts.push(messages.length);
     return (
-      <div data-testid="mock-chat-panel" data-transcript-ready={String(transcriptReady)}>
+      <div data-testid="mock-chat-panel" data-refresh={String(transcriptRefreshPending)} data-transcript-ready={String(transcriptReady)}>
         {header}
         {transcriptReady ? (
           <ul data-testid="mock-chat-messages">
@@ -72,10 +74,12 @@ afterEach(() => {
 function makeChatPlane() {
   return {
     buildConversation: (input: {
+      identity: { chatId: string };
       transcript?: { messages?: Array<{ id: string; content?: string; sender?: string }> };
       composer?: { readonly?: boolean; onSubmit?: (payload: unknown) => Promise<void> };
     }) => ({
       core: {
+        identity: input.identity,
         composer: {
           readonly: Boolean(input.composer?.readonly),
           onSubmit: input.composer?.onSubmit ?? (async () => {}),
@@ -441,6 +445,27 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
       expect(screen.getByText("saved message 115")).toBeTruthy();
     });
     expect(screen.queryByTestId("chat-transcript-skeleton")).toBeNull();
+  });
+
+  it("holds a returning session until the fresh reply joins the mounted rows", async () => {
+    const { ui, state } = createHarness();
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    const panel = (active: boolean) => <Conversation
+      params={{ mode: "session", target: "checker", ...baseAuthority }}
+      active={active} updateParams={() => {}} />;
+    const view = render(panel(true));
+    await screen.findByText("session world");
+    view.rerender(panel(false));
+    let release!: () => void;
+    state.holdSession = new Promise<void>(resolve => { release = resolve; });
+    state.sessionEvents.push(streamEvent("s-3", "fresh reply", 3));
+    view.rerender(panel(true));
+    expect(screen.getByText("session world")).toBeTruthy();
+    expect(screen.getByTestId("mock-chat-panel").dataset.refresh).toBe("true");
+    await act(async () => { release(); });
+    await screen.findByText("fresh reply");
+    expect(screen.getByTestId("mock-chat-panel").dataset.refresh).toBe("false");
   });
 
   it("forced session reload with tailUnchanged and empty reload never blanks visible rows", async () => {

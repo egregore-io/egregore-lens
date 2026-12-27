@@ -69,6 +69,7 @@ describe("design token registry", () => {
     );
     expect(DESIGN_TOKEN_AUDIT_ROOTS).toEqual([
       "src",
+      "plugins/lens.activity/ui",
       "plugins/lens.ext.build-queue/ui",
       "plugins/lens.nexus/ui",
       "plugins/lens.slides/ui",
@@ -252,5 +253,22 @@ describe("design token registry", () => {
     expect(DESIGN_TOKEN_REGISTRY_DATA.literalStyleAllowNote).toBe(
       "lens-style-allow",
     );
+  });
+
+  it("defines every muted Nerve Center section colour in both dark and light palettes", () => {
+    const tokens = readRepoFile("src/ui/design/foundations/tokens.css");
+    const block = (selector: string) => {
+      const start = tokens.indexOf(`${selector} {`);
+      expect(start, selector).toBeGreaterThanOrEqual(0);
+      return tokens.slice(start, tokens.indexOf("\n  }", start));
+    };
+    const dark = block(":root");
+    const light = block(':root[data-theme="light"]');
+    for (const section of ["plans", "specs", "briefs", "reports", "documents", "rcas", "decisions"]) {
+      const name = `--lens-section-${section}`;
+      expect(tokenByName.has(name), name).toBe(true);
+      expect(dark, `${name} in dark`).toContain(`${name}:`);
+      expect(light, `${name} in light`).toContain(`${name}:`);
+    }
   });
 });

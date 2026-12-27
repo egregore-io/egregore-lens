@@ -197,7 +197,7 @@ carry the frame's right-click menu. The `assertHeaderRightControlsMainSurface`
 gate is replaced by `assertSurfaceHeaderControlsDrawable`, which no longer
 refuses controls outside main.
 
-## Amendment (2026-12-09, T-910 story 1): no app-header seat for main
+## Amendment (2026-12-09,  story 1): no app-header seat for main
 
 The app header no longer seats main's row. Every work-area pane draws its
 own tab strip and then its own frame row, alone or split

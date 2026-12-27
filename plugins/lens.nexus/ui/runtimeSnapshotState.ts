@@ -24,6 +24,12 @@ export function normalizeGatewayUrl(gatewayUrl: string): string {
   return gatewayUrl.trim().replace(/\/+$/, "");
 }
 
+/** Whether the watch last saw this runtime unwell; that stands until a fresh frame says otherwise. */
+export function lastSeenUnwell(snapshot: RuntimeSnapshotState | undefined): boolean {
+  if (!snapshot) return false;
+  return Boolean(snapshot.rejectedHealth || (snapshot.runtime && !isSnapshotRuntimeLive(snapshot.runtime)));
+}
+
 function isSnapshotRuntimeLive(runtime: RuntimeSnapshotRow): boolean {
   return runtime.active && isLivePresence(runtime.presence) && runtime.stoppedAt == null;
 }

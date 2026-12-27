@@ -86,6 +86,20 @@ async function deliver(responses: Record<string, unknown>, target = link()) {
 }
 
 describe("Nexus comment delivery", () => {
+  it("keeps the committed key and body through a lost answer and an explicit retry", async () => {
+    const input = { link: link(), message: MESSAGE, idempotencyKey: "lens-comment:0123456789abcdef0123456789abcdef" };
+    for (const answer of [new Error("lost"), { status: "accepted", messageId: "m_original" }]) {
+      const { ctx, invoke } = fakeCtx(connected({ dm_agent: answer }));
+      const provider = createProjectNexusIntegrationBinding(new NexusUi(ctx)).commentDelivery!;
+      const result = await provider.send(input);
+      expect(result.status).toBe(answer instanceof Error ? "unknown" : "accepted");
+      expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toEqual([["dm_agent", {
+        agentId: "a_coordinator", name: "coordinator", expectedGatewayUrl: GATEWAY,
+        message: MESSAGE, idempotencyKey: input.idempotencyKey, metadata: { relay: RELAY },
+      }]]);
+    }
+  });
+
   it("tags a dictated DM without rewriting its thread envelope or delivery key", async () => {
     const { ctx, invoke } = fakeCtx(connected({ dm_agent: { status: "accepted", messageId: "m_voice" } }));
     const voiceContext = { before: "before", selection: "", after: "", cue: "sorry" } as const;

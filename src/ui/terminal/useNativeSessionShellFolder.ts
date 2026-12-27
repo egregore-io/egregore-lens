@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { fileNameOf, isAbsoluteLocalPath } from "@/files/paths";
 import { useLensRuntimeOptional } from "@/runtime";
 
 /** Native panes can expose a folder only for a confirmed roster identity.
@@ -31,8 +32,7 @@ export function useNativeSessionShellFolder(sessionId: string | null | undefined
     }).then((details) => {
       const folder = details?.directory;
       if (isCurrent() && details?.exists === true && details.session_id === sessionId &&
-        typeof folder === "string" && folder.startsWith("/") && !folder.startsWith("//") &&
-        folder.endsWith("/" + sessionId) && !/[\u0000-\u001f\u007f]/.test(folder)) {
+        typeof folder === "string" && isAbsoluteLocalPath(folder) && fileNameOf(folder) === sessionId) {
         setRead({ owner, attempt, folder });
       }
     }).catch(() => {

@@ -1,16 +1,19 @@
+import { currentWindowId } from "@/stores/workbench/windows/osWindows";
 /**
  * Add a harness account, or sign an existing one in again, from Lens. Nexus
- * starts the harness's own login and Lens follows it: it opens the vendor
- * page in the browser, shows a device code, or opens a terminal tab running
+ * starts the harness's own login and Lens follows it: it opens the provider's
+ * page in the person's browser, shows a device code, or opens a terminal tab running
  * Nexus's sign-in command, then polls until the login settles. The proxy is
  * one optional URL on the account and one optional override per agent.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, Copy, ExternalLink, LogIn, Terminal } from "lucide-react";
+import { Check, Copy, LogIn, Terminal } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { FormField } from "@/ui/design/patterns/forms";
+import { BrowserSignIn } from "@/ui/design/patterns/signIn";
+import { openSignInPage, signInUrl } from "@/lib/signInPage";
 import {
   ACCOUNTS_CHANGED,
   createNexusManagerClient,
@@ -21,7 +24,7 @@ import {
 } from "../nexusManagerApi";
 import {
   LOGIN_POLL_MS,
-  displayLink,
+  accountErrorText,
   displayProxyUrl,
   isRemoteLensClient,
   isTerminalLoginState,
@@ -31,6 +34,7 @@ import {
   withoutSecrets,
   type SignInHost,
 } from "../accountSignIn";
+import type { LaunchableHarness } from "../model";
 import { HarnessMark } from "./HarnessMark";
 import "./accountSignIn.css";
 
@@ -45,10 +49,18 @@ export type SignInTarget = Readonly<{
   agentId?: string;
 }>;
 
-type Flow = LoginStatusResponse & { terminalOpened?: boolean };
+type Flow = LoginStatusResponse & {
+  terminalOpened?: boolean;
+  page?: string;
+  /** Whether the person's browser took the page. */
+  opened?: boolean;
+};
+
+/** Long enough to read who signed in. */
+const DONE_MS = 1_600;
 
 function errorText(error: unknown): string {
-  return withoutSecrets(error instanceof Error ? error.message : String(error)) || "Something went wrong.";
+  return accountErrorText(error, "Something went wrong. Try again.");
 }
 
 function useCopy(): [string | null, (key: string, text: string) => void] {
@@ -109,22 +121,49 @@ export function ProxyField({
 export function AccountSignInDialog({
   host,
   target = {},
+  automatic,
   onClose,
   onSignedIn,
   onAssigned,
 }: {
   host: SignInHost;
   target?: SignInTarget;
+  /** Only first chat may continue a locally initiated installation. */
+  automatic?: { kind: LaunchableHarness; current(): boolean };
   onClose: () => void;
   onAssigned?: (agentIds: string[]) => void;
   onSignedIn?: (account: AccountView | null | undefined) => void;
 }) {
   const remote = isRemoteLensClient();
-  const client = useMemo(() => createNexusManagerClient(host.backend), [host.backend]);
+  // A sign-in belongs to the Nexus it was opened with. All that is asked of Nexus here goes
+  // through this client, so neither a request nor a late answer can reach another one.
+  // Opened while that is not known yet, it takes the first one known and asks nothing before.
+  const opened = useRef<string | null>(null);
+  const openedWith = (opened.current ??= host.source());
+  const [moved, setMoved] = useState(false);
+  const hasMoved = () => openedWith !== null && ![null, openedWith].includes(host.source());
+  const allowed = () => {
+    if (hasMoved()) setMoved(true);
+    return openedWith !== null && host.source() === openedWith && (!automatic || automatic.current());
+  };
+  const guard = useRef(allowed);
+  guard.current = allowed;
+  const client = useMemo(
+    () =>
+      createNexusManagerClient(host.backend, {
+        guard: () => {
+          if (!guard.current()) {
+            throw new Error("Lens is not connected to Nexus right now. Try again.");
+          }
+        },
+      }),
+    [host.backend],
+  );
   const [account, setAccount] = useState(target.account);
   const [lookingUp, setLookingUp] = useState(Boolean(!target.account && target.agentId && target.harness));
   const reSignIn = Boolean(account || target.agentId);
   const [harnesses, setHarnesses] = useState<LoginHarnessView[] | null>();
+  const [discovery, rediscover] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [harness, setHarness] = useState("");
   const [label, setLabel] = useState("");
@@ -140,6 +179,7 @@ export function AccountSignInDialog({
   const [copied, copy] = useCopy();
   const live = useRef(true);
   const pending = useRef<string | null>(null);
+  const started = useRef(false);
 
   useEffect(() => {
     live.current = true;
@@ -149,7 +189,7 @@ export function AccountSignInDialog({
   }, []);
 
   useEffect(() => {
-    if (remote) return;
+    if (remote || openedWith === null) return;
     let on = true;
     void client
       .loginHarnesses()
@@ -181,7 +221,7 @@ export function AccountSignInDialog({
       on = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, remote]);
+  }, [client, remote, discovery, openedWith]);
 
   const chosen = harnesses?.find((h) => h.harness === harness);
   const offersCode = Boolean(chosen?.modes.includes("device_code") && chosen.modes.length > 1);
@@ -193,14 +233,26 @@ export function AccountSignInDialog({
     if (!loginId || settled) return;
     let timer = 0;
     let on = true;
+    let inFlight = false;
     const tick = () => {
+      if (!on || pending.current !== loginId || inFlight) return;
+      inFlight = true;
       void client
         .loginStatus(loginId)
         .then((status) => {
-          if (!on || !status) return;
-          setFlow((prev) => (prev && prev.loginId === loginId ? { ...prev, ...status } : prev));
+          if (!on || !status || pending.current !== loginId) return;
+          if (status.loginId !== loginId || !sameHarness(status.harness, flow?.harness)
+            || status.mode !== flow?.mode || status.accountId !== flow?.accountId) {
+            cancelPending();
+            setFlow(prev => prev && { ...prev, state: "failed", error: null });
+            return;
+          }
+          setFlow((prev) => (prev && prev.loginId === loginId ? { ...prev, ...status, page: prev.page, opened: prev.opened, userCode: prev.userCode } : prev));
           if (isTerminalLoginState(status.state)) {
             pending.current = null;
+            // It ended while the person was in the browser: Lens comes back. Not for one left to run out.
+            if (status.state === "succeeded" || status.state === "failed")
+              void window.lensElectron?.focusWindow?.(currentWindowId())?.catch(() => {});
             if (status.state === "succeeded") {
               window.dispatchEvent(new Event(ACCOUNTS_CHANGED));
               onSignedIn?.(status.account);
@@ -208,12 +260,22 @@ export function AccountSignInDialog({
           } else timer = window.setTimeout(tick, LOGIN_POLL_MS);
         })
         .catch(() => {
-          if (on) timer = window.setTimeout(tick, LOGIN_POLL_MS);
+          if (on && pending.current === loginId) timer = window.setTimeout(tick, LOGIN_POLL_MS);
+        })
+        .finally(() => {
+          inFlight = false;
         });
     };
+    const onPush = () => {
+      if (!on || pending.current !== loginId) return;
+      window.clearTimeout(timer);
+      tick();
+    };
+    window.addEventListener(ACCOUNTS_CHANGED, onPush);
     timer = window.setTimeout(tick, LOGIN_POLL_MS);
     return () => {
       on = false;
+      window.removeEventListener(ACCOUNTS_CHANGED, onPush);
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -231,8 +293,12 @@ export function AccountSignInDialog({
   const close = () => {
     if (assigning) return;
     cancelPending();
+    setFlow(null);
     onClose();
   };
+  // From the moment it is asked for, a sign-in is ended only by its Cancel
+  // button: closing the dialog would cancel it, even before Nexus answers.
+  const dismissable = !starting && (!flow || settled);
 
   const start = async () => {
     const parsed = parseProxyUrl(proxy);
@@ -240,7 +306,7 @@ export function AccountSignInDialog({
       setProxyError(parsed.error);
       return;
     }
-    if (!harness || lookingUp) return;
+    if (starting || !harness || lookingUp) return;
     setProxyError(null);
     setStartError(null);
     setStarting(true);
@@ -258,13 +324,25 @@ export function AccountSignInDialog({
       if (!res?.loginId) throw new Error("Nexus did not start the sign-in.");
       pending.current = res.loginId;
       let terminalOpened: boolean | undefined;
-      if (res.mode === "browser" && res.url) host.openUrl(res.url);
-      if (res.mode === "terminal") {
+      let page: string | undefined;
+      if (res.mode !== "terminal" || automatic) {
+        page = signInUrl(res.url) ?? undefined;
+        if (!page || !res.ok || !res.accountId || !sameHarness(res.harness, harness)
+            || (account && account.id !== res.accountId) || (automatic && !sameHarness(automatic.kind, harness))
+            || (res.mode !== "browser" && res.mode !== "device_code")) {
+          cancelPending();
+          const name = chosen?.label ?? harness;
+          setStartError(!res.ok ? `Nexus could not start the sign-in for ${name}.`
+            : !page ? `${name} gave no sign-in page that Lens can open.`
+            : "Nexus answered for another account or program, so Lens stopped. Nothing was changed.");
+          return;
+        }
+      } else {
         terminalOpened = safeSignInArgv(res.argv)
           ? host.openTerminal(res.loginId, res.argv, `Sign in · ${chosen?.label ?? res.harness}`)
           : false;
       }
-      setFlow({ ...res, state: "pending", terminalOpened });
+      setFlow({ ...res, state: "pending", terminalOpened, page });
     } catch (error) {
       if (live.current) setStartError(errorText(error));
     } finally {
@@ -272,13 +350,35 @@ export function AccountSignInDialog({
     }
   };
 
+  useEffect(() => {
+    // Discovery is asynchronous. Re-renders and StrictMode must never issue
+    // another login mutation for the same installation.
+    if (!automatic || remote || !chosen || started.current || !allowed()) return;
+    started.current = true;
+    if (!chosen.modes.includes("browser") || !sameHarness(chosen.harness, automatic.kind)) {
+      setStartError("Browser sign-in is unavailable for this program.");
+      return;
+    }
+    void start();
+  });
+
   const retry = () => {
     setFlow(null);
     setStartError(null);
   };
 
-  const harnessLabel = chosen?.label ?? (account ? account.harness : "");
-  const title = reSignIn ? "Sign in again" : "Add account";
+  // Done: the dialog goes by itself, unless it has to ask which agents use the new account.
+  const asks = flow?.state === "succeeded" && !reSignIn && (host.agentsForHarness?.(flow.harness) ?? []).length > 0;
+  const done = flow?.state === "succeeded" && !automatic && !asks;
+  const leave = useRef(onClose);
+  leave.current = onClose;
+  useEffect(() => {
+    if (!done) return;
+    const timer = window.setTimeout(() => leave.current(), DONE_MS);
+    return () => window.clearTimeout(timer);
+  }, [done]);
+
+  const title = automatic ? "Sign in" : reSignIn ? "Sign in again" : "Add account";
   let body: ReactNode;
   let footer: ReactNode;
 
@@ -293,6 +393,33 @@ export function AccountSignInDialog({
         Close
       </Button>
     );
+  } else if ((moved || hasMoved()) && !done) {
+    body = (
+      <p className="nx-signin-lead" role="alert">
+        This sign-in stopped. Lens is connected to another Nexus now, or Nexus restarted.
+      </p>
+    );
+    footer = <Button variant="primary" onClick={close}>Close</Button>;
+  } else if (automatic && (!flow || settled)) {
+    const failed = loadError || startError || harnesses?.length === 0 || settled;
+    body = failed
+      ? <div className="nx-signin-result" role="alert" data-state="failed">
+          <p>Sign-in didn’t finish.</p>
+          {(loadError || startError) && <p className="nx-signin-hint">{loadError || startError}</p>}
+        </div>
+      : <p className="nx-signin-lead" role="status">Starting the sign-in…</p>;
+    footer = <>
+      <Button variant="outline" onClick={close}>Cancel</Button>
+      {failed && <Button variant="primary" onClick={() => {
+        cancelPending();
+        retry();
+        setHarnesses(undefined);
+        setHarness("");
+        setLoadError(null);
+        started.current = false;
+        rediscover(n => n + 1);
+      }}>Try again</Button>}
+    </>;
   } else if (flow && flow.state === "succeeded") {
     const who = flow.expectedHandle || flow.account?.expectedHandle || flow.accountLabel || flow.account?.label;
     const agents = reSignIn ? [] : host.agentsForHarness?.(flow.harness) ?? [];
@@ -384,77 +511,37 @@ export function AccountSignInDialog({
       </>
     );
   } else if (flow) {
-    const cancelButton = (
-      <Button variant="outline" onClick={close}>
-        Cancel
-      </Button>
-    );
-    if (flow.mode === "device_code") {
+    if (flow.page) {
+      // First chat has moved on: this sign-in is no longer shown here.
+      if (automatic && !automatic.current()) return null;
+      const page = flow.page;
       body = (
-        <div className="nx-signin-flow" data-mode="device_code">
-          <p className="nx-signin-lead" role="status">
-            Open the sign-in page and enter this code.
-          </p>
-          <div className="nx-signin-code" data-testid="nexus-signin-code">
-            <code>{withoutSecrets(flow.userCode)}</code>
-            <Button variant="outline" size="sm" onClick={() => copy("code", flow.userCode ?? "")}>
-              {copied === "code" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-              {copied === "code" ? "Copied" : "Copy code"}
-            </Button>
-          </div>
-          {flow.url ? <p className="nx-signin-hint">{displayLink(flow.url)}</p> : null}
-        </div>
+        <BrowserSignIn link={page} code={flow.mode === "device_code" ? flow.userCode : null} opened={flow.opened ?? null}
+          onOpen={() => void openSignInPage(page).then((opened) => {
+            if (live.current) setFlow((now) => (now?.loginId === flow.loginId ? { ...now, opened } : now));
+          })} />
       );
-      footer = (
-        <>
-          {cancelButton}
-          <Button variant="primary" disabled={!flow.url} onClick={() => flow.url && host.openUrl(flow.url)}>
-            <ExternalLink size={14} aria-hidden="true" />
-            Open sign-in page
-          </Button>
-        </>
-      );
-    } else if (flow.mode === "terminal") {
-      const command = withoutSecrets(flow.commandDisplay ?? (flow.argv ?? []).join(" "));
-      body = (
-        <div className="nx-signin-flow" data-mode="terminal">
-          <p className="nx-signin-lead" role="status">
-            {flow.terminalOpened
-              ? "Finish in the terminal tab…"
-              : "Run this in a terminal on this machine, then finish there."}
-          </p>
-          <div className="nx-signin-code" data-variant="command">
-            <Terminal size={14} aria-hidden="true" />
-            <code>{command}</code>
-            <Button variant="outline" size="sm" onClick={() => copy("command", command)}>
-              {copied === "command" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-              {copied === "command" ? "Copied" : "Copy"}
-            </Button>
-          </div>
-        </div>
-      );
-      footer = cancelButton;
+      footer = <Button variant="ghost" onClick={close}>Cancel</Button>;
     } else {
-      body = (
-        <div className="nx-signin-flow" data-mode="browser">
-          <p className="nx-signin-lead" role="status">
-            Finish signing in in your browser…
-          </p>
-          <p className="nx-signin-hint">
-            {harnessLabel ? `${harnessLabel} opened its sign-in page.` : "The sign-in page opened."} Nothing you type
-            there passes through Lens.
-          </p>
-        </div>
-      );
-      footer = (
-        <>
-          {cancelButton}
-          <Button variant="outline" disabled={!flow.url} onClick={() => copy("link", flow.url ?? "")}>
-            {copied === "link" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            {copied === "link" ? "Copied" : "Copy link"}
+    const command = withoutSecrets(flow.commandDisplay ?? (flow.argv ?? []).join(" "));
+    body = (
+      <div className="nx-signin-flow" data-mode="terminal">
+        <p className="nx-signin-lead" role="status">
+          {flow.terminalOpened
+            ? "Finish in the terminal tab…"
+            : "Run this in a terminal on this machine, then finish there."}
+        </p>
+        <div className="nx-signin-code" data-variant="command">
+          <Terminal size={14} aria-hidden="true" />
+          <code>{command}</code>
+          <Button variant="outline" size="sm" onClick={() => copy("command", command)}>
+            {copied === "command" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            {copied === "command" ? "Copied" : "Copy"}
           </Button>
-        </>
-      );
+        </div>
+      </div>
+    );
+    footer = <Button variant="outline" onClick={close}>Cancel</Button>;
     }
   } else {
     body = (
@@ -513,18 +600,19 @@ export function AccountSignInDialog({
         {offersCode ? (
           <label className="nx-signin-check">
             <input type="checkbox" checked={deviceCode} disabled={starting} onChange={(e) => setDeviceCode(e.currentTarget.checked)} />
-            Use a one-time code instead of opening the browser
+            Use a one-time code
           </label>
         ) : null}
         <p className="nx-signin-hint">
           {chosen?.defaultMode === "terminal" && !deviceCode
-            ? `${chosen.label} signs in in a terminal tab.`
-            : "You sign in on the provider's own page. Lens never sees your password or tokens."}
+            ? `${chosen.label} signs in in a terminal.`
+            : "You sign in in your browser. Lens never sees your password or tokens."}
         </p>
         {startError ? (
-          <p className="nx-signin-hint" role="alert">
-            {startError}
-          </p>
+          <div className="nx-signin-result" role="alert" data-state="failed">
+            <p>The sign-in did not start.</p>
+            <p className="nx-signin-hint">{startError}</p>
+          </div>
         ) : null}
       </form>
     );
@@ -535,7 +623,7 @@ export function AccountSignInDialog({
         </Button>
         <Button variant="primary" type="submit" form="nx-signin-form" disabled={starting || !harness || lookingUp}>
           <LogIn size={14} aria-hidden="true" />
-          {starting ? "Starting…" : "Sign in"}
+          {starting ? "Starting…" : startError ? "Try again" : "Sign in"}
         </Button>
       </>
     );
@@ -546,11 +634,9 @@ export function AccountSignInDialog({
     <ModalDialog
       title={title}
       onClose={close}
-      closeOnOverlayMouseDown={!flow || settled}
-      overlayClassName="nx-modal-overlay"
-      panelClassName="nx-modal-panel nx-signin-dialog"
-      titlebarClassName="nx-modal-titlebar"
-      footerClassName="nx-signin-actions"
+      closeOnOverlayMouseDown={dismissable}
+      closeOnEscape={dismissable}
+      panelClassName="nx-signin-dialog"
       panelProps={{ "data-testid": "nexus-signin-dialog", "data-mode": flow?.mode, "data-state": flow?.state }}
       footer={footer}
     >
@@ -567,11 +653,14 @@ export function AgentProxyField({
   agentId,
   className,
   onChanged,
+  folded,
 }: {
   backend: SignInHost["backend"];
   agentId: string;
   className?: string;
   onChanged?: () => void;
+  /** Places the field itself; told whether the agent has a route of its own. */
+  folded?: (own: boolean, field: ReactNode) => ReactNode;
 }) {
   const client = useMemo(() => createNexusManagerClient(backend), [backend]);
   const [view, setView] = useState<IdentityProxyView | null>();
@@ -627,7 +716,7 @@ export function AgentProxyField({
     : effective
       ? `Uses the account's route: ${effective}`
       : "No proxy. Uses the account's route when it has one.";
-  return (
+  const field = (
     <form
       className={["nx-signin-agent-proxy", className].filter(Boolean).join(" ")}
       data-testid="nexus-agent-proxy"
@@ -649,4 +738,5 @@ export function AgentProxyField({
       />
     </form>
   );
+  return <>{folded ? folded(Boolean(view.proxyUrl), field) : field}</>;
 }

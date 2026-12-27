@@ -21,6 +21,8 @@ def test_ensure_default_team_rules_seeds_once_and_compiles_at_boot(tmp_path: Pat
     compiled, sources = compile_standing_instructions(data_home=tmp_path)
     assert compiled is not None
     assert "action_board__request_attention" in compiled["text"]
+    assert "lens-cmd attention request" in compiled["text"]
+    assert "lens-cmd attention resolve" in compiled["text"]
     assert sources[0]["tier"] == "team_rules"
 
 
@@ -46,5 +48,5 @@ def test_lens_commands_skill_documents_request_attention_within_budget() -> None
     text = skill_md.read_text(encoding="utf-8")
     assert "action_board__request_attention" in text
     assert "action_board__resolve_attention" in text
-    assert "lens attention request" in text
+    assert "lens-cmd attention request" in text
     assert len(text) < 3000

@@ -20,6 +20,12 @@ vi.mock("@/stores/extensions", async () => {
     ...core,
     listBundledExtensions: () => mocks.bundledExtensions,
     getRegisteredExtension: () => undefined,
+    listRegisteredExtensions: () => mocks.bundledExtensions,
+    registeredExtensionsRevision: () => 0,
+    registeredExtensionIsDisabled: () => false,
+    setRegisteredExtensionDisabled: () => {},
+    syncDisabledExtensions: () => {},
+    subscribeRegisteredExtensions: () => () => {},
   };
 });
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
@@ -167,5 +173,40 @@ describe("Plugins marketplace page hosts plugin access", () => {
     const video = await screen.findByRole("region", { name: "Video" });
     expect(within(video).getByRole("button", { name: "View interfaces with Nexus" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Nexus" })).toBeNull();
+  });
+});
+
+describe("the Plugins page in the quiet look", () => {
+  beforeEach(() => {
+    document.documentElement.dataset.lensTheme = "obsidian-deco";
+    catalog = [...catalog, { pluginId: "lens.ext.build-queue", installationId: "b", name: "Build queue", version: "1", status: "active", dependencies: [], exports: [], discoveryDecision: "pending" }];
+  });
+  afterEach(() => { delete document.documentElement.dataset.lensTheme; });
+
+  it("lists the plugins without the tools for making Lens, and puts what waits on top", async () => {
+    render(<ExtensionsPage />);
+    expect(await screen.findByRole("region", { name: "Reader asks for Documents" })).toBeTruthy();
+    expect(screen.getAllByText("Documents").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Build queue")).toBeNull();
+  });
+
+  it("answers all that waits at once, and only what the other plugin has", async () => {
+    render(<ExtensionsPage />);
+    fireEvent.click(within(await screen.findByRole("region", { name: "Reader asks for Documents" })).getByRole("button", { name: "Don’t allow" }));
+    await waitFor(() => expect(mocks.decide).toHaveBeenCalledWith({ callerPluginId: "example.consumer", pluginId: "example.provider", contract: "example.documents", version: 1, operations: ["read"], decision: "deny" }));
+    expect(mocks.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it("has one button for allowed and not allowed, on the page a link asked for", async () => {
+    decisions = [{ pluginId: "example.provider", contract: "example.documents", version: 1, operation: "read", decision: "allow" }];
+    act(() => openPluginAccessReview({ consumerId: "example.consumer", providerId: "example.provider" }, { returnOnBack: true }));
+    render(<ExtensionsPage />);
+    const button = (await screen.findAllByRole("switch", { name: "Read" }))[0];
+    expect(button.textContent).toBe("Allowed");
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.decide).toHaveBeenLastCalledWith(expect.objectContaining({ pluginId: "example.provider", decision: "revoke" })));
+    await waitFor(() => expect(screen.getAllByRole("switch", { name: "Read" })[0].textContent).toBe("Not allowed"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(mocks.back).toHaveBeenCalledTimes(1);
   });
 });

@@ -260,9 +260,16 @@ it("keeps an expanded right-rail draft mounted across real rail tab switches and
   expect(editorInput.value).toBe("rail draft");
   expect(mountCount).toBe(1);
 
-  // Switch the right-rail active tab to the sibling while expanded: draft must survive.
+  // Choose the sibling while expanded: it is shown, expanded too, and the draft waits behind it.
   act(() => {
     layout.focusSurface(second.surfaceId);
+  });
+  expect(layout.state.maximized?.surfaceId).toBe(second.surfaceId);
+  expect(screen.getByRole("textbox", { name: "Right Logs" })).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Editor Draft" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Editor Draft", hidden: true })).toBe(editorInput);
+  act(() => {
+    layout.focusSurface(first.surfaceId);
   });
   expect(screen.getByRole("textbox", { name: "Editor Draft" })).toBe(editorInput);
   expect(editorInput.value).toBe("rail draft");

@@ -1,4 +1,4 @@
-import type { HarnessKind } from "./model";
+import type { HarnessKind, LaunchableHarness } from "./model";
 import { harnessKind } from "./model";
 
 /** Harness identity only. NO model catalogs live here: a model is either
@@ -12,6 +12,7 @@ export type HarnessDescriptor = {
 export const HARNESS_DESCRIPTORS: readonly HarnessDescriptor[] = [
   { id: "claude", name: "Claude" },
   { id: "codex", name: "Codex" },
+  { id: "agy", name: "Antigravity" },
   { id: "opencode", name: "opencode" },
   { id: "hermes", name: "Hermes" },
 ];
@@ -23,6 +24,27 @@ export function harnessDescriptor(
   return (
     HARNESS_DESCRIPTORS.find((descriptor) => descriptor.id === resolved) ?? null
   );
+}
+
+const CLI_NAMES: Record<LaunchableHarness, string> = {
+  claude: "Claude Code",
+  codex: "Codex CLI",
+  agy: "Antigravity",
+  opencode: "OpenCode",
+  hermes: "Hermes Agent",
+};
+
+/** Match the daemon's executable lookup diagnostics, including truncated Gateway envelopes.
+ * A local PATH check would say nothing about the machine running Nexus. */
+export function missingHarnessHint(error: unknown, kind: LaunchableHarness): string | null {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  // Accounts can deny launch before Nexus checks for the executable.
+  if (message.includes("no account bound or adopted for agent") && message.includes("harness '" + kind + "'")) {
+    return `No account is linked to this agent. Sign in under Settings → Accounts and link the account to the agent. If needed, install ${CLI_NAMES[kind]} on the machine running Nexus.`;
+  }
+  const missing = /\b(claude|codex|agy|opencode|hermes)(?:\.exe| executable(?: [`'][\w.-]+[`'])?) (?:was not found(?: on PATH|; install)|could not be resolved because PATH is unset)/i.exec(message);
+  if (missing?.[1].toLowerCase() !== kind) return null;
+  return `Install ${CLI_NAMES[kind]} on the machine running Nexus. Make sure Nexus can run ${kind} from PATH, then try again.`;
 }
 
 /** Mid-turn steer support (mirror of lens_nexus/harnesses policy). Claude

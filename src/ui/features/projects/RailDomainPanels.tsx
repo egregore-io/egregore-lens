@@ -1,11 +1,9 @@
 import {
   Blocks,
   Bot,
-  Network,
   Pin,
   PinOff,
   Sparkles,
-  Wrench,
 } from "lucide-react";
 import { Button, IconButton } from "@/ui/design/primitives";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
@@ -100,11 +98,11 @@ export function ExtensionsDomainPanel({
   }
   return (
     <div className="lens-rail-domain-panel" data-rail-domain="extensions">
-      <div className="lens-rail-panel-title">Extensions</div>
+      <div className="lens-rail-panel-title">Plugins</div>
       <div className="lens-rail-nav">
         {pinnedSurfaces.length > 0 ? (
           <>
-            <div className="lens-rail-panel-section">Pinned — on the spine</div>
+            <div className="lens-rail-panel-section">Pinned</div>
             {pinnedSurfaces.map((entry) => (
               <ExtensionRow
                 key={entry.id}
@@ -132,21 +130,10 @@ export function ExtensionsDomainPanel({
             ))}
           </>
         ) : null}
-        <div className="lens-rail-panel-section">Coming soon</div>
-        <PanelRow
-          icon={<Wrench className="lens-rail-icon" />}
-          label="Tools"
-          disabled
-        />
-        <PanelRow
-          icon={<Network className="lens-rail-icon" />}
-          label="MCPs"
-          disabled
-        />
         <div className="lens-rail-divider" />
         <PanelRow
           icon={<Blocks className="lens-rail-icon" />}
-          label="Open Extensions"
+          label="Open Plugins"
           onClick={onOpenCatalog}
         />
       </div>
@@ -183,7 +170,7 @@ function ExtensionRow({
             onTogglePin();
           }}
           title={pinned ? "Unpin from spine" : "Pin to spine"}
-          aria-label={pinned ? "Unpin extension" : "Pin extension"}
+          aria-label={pinned ? "Unpin plugin" : "Pin plugin"}
           className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
         >
           {pinned ? (
@@ -201,14 +188,12 @@ function PanelRow({
   icon,
   label,
   active = false,
-  disabled,
   onClick,
   right,
 }: {
   icon: React.ReactNode;
   label: string;
   active?: boolean;
-  disabled?: boolean;
   onClick?: () => void;
   right?: React.ReactNode;
 }) {
@@ -218,7 +203,6 @@ function PanelRow({
         variant="ghost"
         size="sm"
         onClick={onClick}
-        disabled={disabled}
         className="lens-rail-label lens-rail-nav-item lens-rail-strong"
         data-rail-active={active ? "true" : "false"}
       >

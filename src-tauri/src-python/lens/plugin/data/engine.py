@@ -8,7 +8,14 @@ migrations, and SQL execution inside ``lens/plugin/data/``. Nothing outside
 from __future__ import annotations
 
 import contextlib
-import fcntl
+try:
+    import fcntl  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
 import hashlib
 import json
 import math
@@ -23,6 +30,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
 
+from lens.appspace import resolve_lens_data_home
 from lens.plugin.data.declarations import (
     COLLECTION_NAME_RE,
     FIELD_NAME_RE,
@@ -114,8 +122,9 @@ def _ensure_private_dir(path: Path) -> None:
         raise DataLayerError(f"refusing symlink data directory {path}")
     if path.exists() and not path.is_dir():
         raise DataLayerError(f"refusing non-directory data path {path}")
-    path.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # The data home itself may be a folder shared on purpose: the start decides about it.
+    if os.name == "posix" and os.path.abspath(path) != os.path.abspath(resolve_lens_data_home()):
         os.chmod(path, 0o700)
 
 
@@ -345,8 +354,39 @@ def _cosine_similarity(
     return dot / (norm_a * norm_b)
 
 
+def _flock_fd(fd: int, *, exclusive: bool = True, nonblocking: bool = False) -> None:
+    if fcntl is not None:
+        flags = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        if nonblocking:
+            flags |= fcntl.LOCK_NB
+        fcntl.flock(fd, flags)
+        return
+    if msvcrt is not None:
+        # Windows msvcrt.locking locks byte 0 exclusively; ensure at least 1 byte exists.
+        if os.fstat(fd).st_size == 0:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, b"\0")
+        os.lseek(fd, 0, os.SEEK_SET)
+        mode = msvcrt.LK_NBLCK if nonblocking else msvcrt.LK_LOCK
+        try:
+            msvcrt.locking(fd, mode, 1)
+        except OSError as exc:
+            if nonblocking:
+                raise BlockingIOError(str(exc)) from exc
+            raise
+
+
+def _funlock_fd(fd: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
 class _ProcessFileLock:
-    """In-process RLock + cross-process fcntl.flock for single-writer SQLite safety."""
+    """In-process RLock + cross-process file lock for single-writer SQLite safety."""
 
     def __init__(self, lock_path: Path) -> None:
         self._lock_path = lock_path
@@ -364,7 +404,7 @@ class _ProcessFileLock:
                 fd = os.open(str(self._lock_path), flags, 0o600)
                 try:
                     _chmod_private_file(self._lock_path)
-                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    _flock_fd(fd, exclusive=True)
                 except BaseException:
                     os.close(fd)
                     raise
@@ -378,13 +418,13 @@ class _ProcessFileLock:
                     fd = self._fd
                     self._fd = None
                     try:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
+                        _funlock_fd(fd)
                     finally:
                         os.close(fd)
 
 
 class _LegacyLockedConnection(sqlite3.Connection):
-    """``sqlite3.Connection`` subclass that holds a shared POSIX ``flock`` on the
+    """``sqlite3.Connection`` subclass that holds a shared file lock on the
     legacy store's open-lock file until ``close()`` so startup adoption refuses
     while any handle to the legacy DB is still open."""
 
@@ -398,7 +438,7 @@ class _LegacyLockedConnection(sqlite3.Connection):
         if fd is not None:
             self._legacy_lock_fd = None
             with contextlib.suppress(OSError):
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                _funlock_fd(fd)
             with contextlib.suppress(OSError):
                 os.close(fd)
 
@@ -1526,7 +1566,7 @@ class SQLiteDataEngine:
                 if os.name == "posix":
                     open_lock_fd = os.open(open_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
                     try:
-                        fcntl.flock(open_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        _flock_fd(open_lock_fd, exclusive=True, nonblocking=True)
                     except BlockingIOError as lock_exc:
                         raise sqlite3.OperationalError("database is locked (legacy handle open)") from lock_exc
                 # Also require exclusive SQLite access to candidate so adoption refuses
@@ -1577,7 +1617,7 @@ class SQLiteDataEngine:
                     src = None
                 if open_lock_fd is not None:
                     with contextlib.suppress(OSError):
-                        fcntl.flock(open_lock_fd, fcntl.LOCK_UN)
+                        _funlock_fd(open_lock_fd)
                     with contextlib.suppress(OSError):
                         os.close(open_lock_fd)
                     open_lock_fd = None
@@ -1620,7 +1660,7 @@ class SQLiteDataEngine:
                         src.close()
                 if open_lock_fd is not None:
                     with contextlib.suppress(OSError):
-                        fcntl.flock(open_lock_fd, fcntl.LOCK_UN)
+                        _funlock_fd(open_lock_fd)
                     with contextlib.suppress(OSError):
                         os.close(open_lock_fd)
             for sidecar_suffix in ("-wal", "-shm"):
@@ -1752,12 +1792,12 @@ class SQLiteDataEngine:
             _ensure_private_dir(db_path.parent)
             lock_path = _legacy_open_lock_path(db_path)
             legacy_lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(legacy_lock_fd, fcntl.LOCK_SH)
+            _flock_fd(legacy_lock_fd, exclusive=False)
             # Re-check after acquiring shared open lock in case adoption just promoted canonical.
             meta = self._resolve_live_meta(meta)
             if meta.db_path != db_path:
                 with contextlib.suppress(OSError):
-                    fcntl.flock(legacy_lock_fd, fcntl.LOCK_UN)
+                    _funlock_fd(legacy_lock_fd)
                 with contextlib.suppress(OSError):
                     os.close(legacy_lock_fd)
                 legacy_lock_fd = None
@@ -1826,7 +1866,7 @@ class SQLiteDataEngine:
         except BaseException:
             if legacy_lock_fd is not None:
                 with contextlib.suppress(OSError):
-                    fcntl.flock(legacy_lock_fd, fcntl.LOCK_UN)
+                    _funlock_fd(legacy_lock_fd)
                 with contextlib.suppress(OSError):
                     os.close(legacy_lock_fd)
             raise

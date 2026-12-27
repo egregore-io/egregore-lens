@@ -407,6 +407,15 @@
     line-clamp: 4;
   }
 
+  .lens-file-comments-earlier {
+    padding: var(--lens-space-2) var(--lens-space-3);
+    color: var(--lens-text-muted);
+
+    & > p, & > ul { margin: 0; }
+    & > ul { padding: 0; list-style: none; overflow-wrap: anywhere; white-space: pre-wrap; }
+    & > p button { padding: 0; border: 0; background: none; color: var(--lens-text-primary); font: inherit; text-decoration: underline; cursor: pointer; }
+  }
+
   .lens-file-comment-chip {
     display: inline-flex;
     align-items: center;

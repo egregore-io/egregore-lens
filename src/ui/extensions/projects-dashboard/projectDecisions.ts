@@ -1,4 +1,5 @@
 import type { ProjectDecisionsOwner } from "@/ports";
+import type { AgentAddress } from "./needsYouRequest";
 
 /**
  * Rows per read for the Needs you panel (product default: five cards, then
@@ -76,6 +77,8 @@ export type DecisionNoteSender = Readonly<{
    * owner first. Never pins the send: Send resolves the owner and each @mention from live data.
    */
   audience?(text: string): Readonly<{ labels: readonly string[]; unreachable?: readonly string[] }>;
+  /** The one who asked, as the way to their chat needs it; null while no live agent is known. */
+  agent?: AgentAddress | null;
   /** Why there is nobody to send to (no live owner, store unreadable…), when there is a reason. */
   reason?: string | null;
   /**
@@ -105,6 +108,10 @@ export type DecisionNotice = Readonly<{
   /** A removal that can be put back: the decision at the revision the removal left it. */
   undo?: DecisionAtRevision;
   notification?: { detail: string; retry: () => Promise<DecisionNotice> };
+  /** Who was told of a recorded answer. */
+  to?: string;
+  /** Why nobody could be told of it. */
+  unsent?: string;
 }>;
 
 /** A hook the host passes down (always the same function), called once per open decision card. */

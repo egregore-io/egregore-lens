@@ -182,7 +182,7 @@ describe("exact-session ACP model projection", () => {
     const request = store.beginNativeSwitch(target, store.getSnapshot(target).acpCatalog!.choices[0]!)!;
     const profile = () => createNexusSessionModelProfile({ snapshot: store.getSnapshot(target), configureNative: vi.fn(),
       refreshCatalog: async () => store.getSnapshot(target), readSnapshot: () => store.getSnapshot(target), setDesired: vi.fn() });
-    expect(profile().presentation).toMatchObject({ label: "Opus", readOnly: true });
+    expect(profile().presentation).toMatchObject({ label: "Changing to Opus", readOnly: true });
     expect(profile().presentation?.catalogWarning).toBeUndefined();
     store.settleNativeSwitch(target, request.id, "unknown");
     expect(store.getSnapshot(target).nativeSwitch?.status).toBe("unknown");

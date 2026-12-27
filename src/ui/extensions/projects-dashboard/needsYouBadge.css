@@ -1,90 +1,6 @@
-/* Needs you badge (badge): the bottom-right pill and the Projects panel it
-   opens into. The answer boxes inside keep their own CSS (DecisionAnswerCard,
+/* Needs you on the phone: the strip under the head and the sheet it opens. The answer boxes inside keep their own CSS (DecisionAnswerCard,
    the composer request row); this file only seats them. */
 @layer lens-features {
-  .lens-needs-you-pill {
-    position: fixed;
-    right: 10px;
-    bottom: 10px;
-    z-index: var(--lens-z-toast, 70);
-    display: inline-flex;
-    align-items: center;
-    gap: var(--lens-space-2);
-    min-height: 28px;
-    max-width: min(12rem, calc(100vw - 20px));
-    border: var(--lens-border-width) solid var(--lens-border-default);
-    border-radius: var(--lens-radius-full);
-    background: var(--lens-bg-tertiary);
-    color: var(--lens-text-secondary);
-    padding: 0 var(--lens-space-1) 0 var(--lens-space-3);
-    font: 500 var(--lens-text-xs) var(--lens-font-ui);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .lens-needs-you-pill[data-solo="true"] { padding-right: var(--lens-space-3); }
-  .lens-needs-you-pill:hover { border-color: var(--lens-border-strong); color: var(--lens-text-primary); }
-  .lens-needs-you-pill:focus-visible { outline: 1px solid var(--lens-border-focus); outline-offset: 2px; }
-
-  .lens-needs-you-pill > svg {
-    width: 14px;
-    height: 14px;
-    flex: none;
-    stroke-width: 1.6;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-needs-you-pill-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .lens-needs-you-pill > .lens-status-badge { flex: none; }
-
-  /* Opened: a floating lens-projects-home-panel, up and left from the corner. */
-  .lens-projects-home-panel.lens-needs-you-panel {
-    position: fixed;
-    right: 10px;
-    bottom: 46px;
-    z-index: var(--lens-z-toast, 70);
-    width: min(28rem, calc(100vw - 20px));
-    display: flex;
-    flex-direction: column;
-    max-height: calc(100dvh - 92px);
-    overflow: hidden;
-    box-shadow: var(--lens-shadow-popover);
-    color: var(--lens-text-secondary);
-    container-type: inline-size;
-    transform-origin: bottom right;
-    animation: lens-needs-you-open var(--lens-duration-fast, 120ms) var(--lens-easing-standard, ease-out);
-  }
-
-  @keyframes lens-needs-you-open {
-    from { opacity: 0; transform: scale(0.96); }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .lens-projects-home-panel.lens-needs-you-panel { animation: none; }
-  }
-
-  .lens-needs-you-panel > header { flex: none; min-width: 0; }
-  .lens-needs-you-panel > header .lens-icon-button { color: var(--lens-text-muted); }
-  .lens-needs-you-panel > header .lens-icon-button svg { width: 14px; height: 14px; stroke-width: 1.6; }
-  .lens-needs-you-panel > .lens-needs-you-switcher { flex: none; }
-  .lens-needs-you-panel > header > .lens-status-badge { font-family: var(--lens-font-ui); font-size: var(--lens-text-micro); }
-
-  .lens-needs-you-panel > header > .lens-needs-you-meta {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  @container (max-width: 330px) {
-    .lens-needs-you-panel > header > .lens-needs-you-meta { display: none; }
-  }
-
   .lens-needs-you-body {
     flex: 1 1 auto;
     min-width: 0;
@@ -317,7 +233,7 @@
     overflow: hidden;
     border: 0;
     border-radius: 0;
-    background: linear-gradient(117deg, var(--lens-bg-hover), var(--lens-bg-tertiary) 26%, var(--strip-dark) 26.5%, var(--strip-dark) 70%, var(--lens-surface-raised));
+    background: var(--lens-cover, linear-gradient(117deg, var(--lens-bg-hover), var(--lens-bg-tertiary) 26%, var(--strip-dark) 26.5%, var(--strip-dark) 70%, var(--lens-surface-raised)));
     color: var(--lens-text-secondary);
     font: 400 var(--lens-text-sm) var(--lens-font-ui);
     text-align: start;
@@ -375,8 +291,8 @@
     padding: 3px 9px 3px 4px;
     border: 1px solid transparent;
     border-radius: var(--lens-radius-pill);
-    background: linear-gradient(105deg,var(--lens-bg-hover),var(--lens-bg-tertiary)) padding-box,
-      linear-gradient(120deg,var(--lens-text-muted),var(--lens-border-strong) 53%,var(--lens-text-muted)) border-box;
+    background: var(--lens-pill, linear-gradient(105deg,var(--lens-bg-hover),var(--lens-bg-tertiary)) padding-box,
+      linear-gradient(120deg,var(--lens-text-muted),var(--lens-border-strong) 53%,var(--lens-text-muted)) border-box);
   }
   .lens-request-count b {
     display: grid;
@@ -388,11 +304,19 @@
     font-size: var(--lens-text-micro);
     font-variant-numeric: tabular-nums;
     color: var(--lens-bg-primary);
-    background: linear-gradient(140deg,var(--lens-text-primary),var(--lens-text-muted) 40%,var(--strip-metal) 75%,var(--lens-text-muted));
+    background: var(--lens-key-light, linear-gradient(140deg,var(--lens-text-primary),var(--lens-text-muted) 40%,var(--strip-metal) 75%,var(--lens-text-muted)));
   }
   .lens-request-avatar, .lens-request-avatar svg { display: block; width: 1.3rem; height: 1.3rem; border-radius: var(--lens-radius-sm); }
   .lens-request-summary { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .lens-request-summary b { font-weight: 650; color: var(--lens-text-primary); }
+  .lens-request-strip[data-system] .lens-request-summary b {
+    display: block;
+    font-size: var(--lens-text-micro);
+  }
+  .lens-needs-you-signin-card[data-system] .lens-composer-auxbar-label {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .lens-request-age { font: var(--lens-text-micro) var(--lens-font-code); color: var(--lens-text-secondary); }
   @media (max-width: 360px) {
     .lens-request-strip {
@@ -409,10 +333,5 @@
     min-width: 0;
     padding: 0 var(--lens-space-4) var(--lens-space-4);
     overflow: auto;
-  }
-
-  /* The pane in the window's bottom-right corner keeps the pill's 28px clear under its composer. */
-  .lens-chat-shell-bottom-chrome-inner[data-needs-you-corner="true"] {
-    padding-bottom: calc(28px + var(--lens-space-3));
   }
 }

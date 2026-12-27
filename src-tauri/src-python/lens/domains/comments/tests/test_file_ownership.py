@@ -690,7 +690,7 @@ def test_a_later_send_names_the_moved_anchor_and_goes_to_the_current_owner(store
     write(doc, original, 1_000_000_000)
     thread = open_file_thread(file_subject(doc, 3, 4, anchor, "paragraph"))
     assert thread.project_id is None
-    original_owner = _standalone_owner("agent-box")
+    original_owner = _standalone_owner("other-computer")
     next_owner = _standalone_owner()  # A local namesake with the same stable agent ID.
     set_owner(doc, original_owner)
     entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
@@ -714,7 +714,7 @@ def test_a_later_send_names_the_moved_anchor_and_goes_to_the_current_owner(store
     assert json.loads(fresh.message)["payload"]["at"] == f"{doc}:6-7"
     # The first owner's row keeps its answer as history.
     rows = {r.recipient.target_id: r for r in _send_to_owner(entry.id, original_owner).recipients}
-    assert rows['["a_box","agent-box"]'].delivery_state == "unknown"
+    assert rows['["a_box","other-computer"]'].delivery_state == "unknown"
 
 
 def test_a_legacy_row_with_no_saved_envelope_is_sent_with_a_fresh_one(store):
@@ -730,7 +730,7 @@ def test_a_legacy_row_with_no_saved_envelope_is_sent_with_a_fresh_one(store):
         thread_id=thread.id, kind="note", body="Previous preview send",
     ), None))
     ident = _owner_identity(owner)
-    with _comment_write() as conn:
+    with _comment_write(after_move="refused") as conn:
         conn.execute(
             "INSERT INTO comment_entry_recipients (id, entry_id, origin, thread_recipient_id, project_id, kind,"
             " source, target_id, agent_id, admitted_at, label, admission_version)"

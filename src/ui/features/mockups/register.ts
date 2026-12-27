@@ -5,7 +5,7 @@ import { MOCKUPS_SURFACE_ID, MOCKUPS_SURFACE_TITLE } from "./mockupsSurface";
 import { mockupsSurfaceState } from "./mockupsSurfaceState";
 
 const LazyMockupsSurface = lazy(() =>
-  import("./MockupsSurface").then((m) => ({ default: m.MockupsSurface })),
+  import("./MockupsSurfaceView").then((m) => ({ default: m.MockupsSurface })),
 );
 
 // Opened only by opening a mock-up (C47 P2): there is deliberately no

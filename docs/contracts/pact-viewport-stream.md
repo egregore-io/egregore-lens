@@ -24,8 +24,8 @@ their existing owners.
 
 While the reader is detached, Jump to latest floats over the transcript, centered
 above this pane’s composer. Count distinct new messages since detaching,
-excluding prepended history and edits. Following the tail or changing lanes
-clears the count. Only the button intercepts input. It never covers the composer,
+excluding prepended history and edits. Following the tail clears the count. Switching away preserves the count
+and reading anchor for up to 64 detached chats in this renderer. Only the button intercepts input. It never covers the composer,
 reserves a row, changes transcript padding or shifts the layout.
 
 ### Restoring a Nexus agent lane
@@ -43,8 +43,10 @@ Queue state, current activity, command authority and live connection status
 always come from the current runtime. A fresh process first asks the Gateway
 to confirm the local viewer. A cold lane projects supported hook documents as
 user, assistant and tool rows. Shared input or tool identities identify overlap
-with live rows. Ambiguous records remain inspectable and a visible divider
-marks a gap. When the observer replays an earlier row, shared occurrence IDs
+with live rows. Ambiguous records remain inspectable. Where rows may be missing
+between two shown ones, the next part is read once that place is on the screen,
+one read for all views of the chat, without a word. Only a failed read says so,
+and is repeated only when a person asks. When the observer replays an earlier row, shared occurrence IDs
 place it relative to rows already displayed. Older partial updates cannot
 replace a later version of the same occurrence in the viewport or on disk. A
 later overlapping window can correct the relative position of formerly
@@ -166,7 +168,7 @@ record identities fail visibly rather than replacing immutable evidence.
 Rows use a file-and-source-bound `nexus-evidence:v1:` presentation identity,
 separate from the live aggregate occurrence namespace. Raw occurrences and live
 aggregates are not one-to-one; there is no content/native-message-id alias or
-false claim that a live aggregate is durably committed. T-456 (owner decision,
+false claim that a live aggregate is durably committed.  (owner decision,
 2026-11-27) removes raw saved-record DTOs from both conversation transcript
 collections: no saved-record count, expandable run or Saved evidence row.
 Recording/log storage, payloads, native identities and paging remain unchanged.
@@ -224,6 +226,28 @@ newest reads. A following refresh may evict older rows again, but must restore
 their before reachability; this is not a pinned-viewport guarantee. Legacy
 prepend eviction policy is unchanged.
 
+A mounted Gateway chat starts a history read within two seconds of a new
+transcript push. Further pushes cannot postpone this deadline. If the usual
+read has not started by 1.75 seconds, log `chat.history.push_deadline` with
+the lane state. An in-flight saved read finishes first and drains queued updates. Only the
+optional live observation may time out after 1.75 seconds. A timeout keeps
+the current live or saved display mode until fresh evidence arrives. An
+older page stays visible while a separate head read checks for updates.
+Returning to the bottom, jumping to latest or sending rejoins the newest
+window. Offline, authorization, explicit failure and retry limits still apply.
+Idle lanes do not poll. Linux and Windows release jobs run
+`npm run test:history-gate` once per target on the final clean commit
+or fresh Git archive. The five-minute limit covers the whole suite.
+Force backward paging past the row cap and return to the bottom, a hung
+live observation, rapid saved turns in a rendered conversation with a
+simulated Gateway, and repeated chat tab replacement, split, transfer
+and close. Renderer errors, missing cases and skipped cases fail the check.
+The receipt in `dist-electron/` records the source, platform, architecture,
+elapsed time, completed cases, new turns and zero differences. Older timed
+receipts cannot satisfy this gate.
+The payload must match the tested source. `LENS_TRIAL_BUILD=1` produces
+marked trial artifacts for local testing only. Never distribute them.
+
 The pending older-read promise owns its loading flag. Completion releases that
 flag even after same-lane authentication rotation, but a superseded request may
 neither mutate the new generation nor clear a successor's loading flag.
@@ -242,23 +266,23 @@ prefix. The saved history still holds the agent's records. Then:
   saved history has advanced strictly past live's newest comparable anchor); a
   healthy live stream whose old saved tool merely fell outside bounded live
   replay is never replaced. Unknown `live` is not down.
-- Mixed saved/live projection (T-616): unanchored live reasoning/compaction rows
+- Mixed saved/live projection: unanchored live reasoning/compaction rows
   never classify an interval as a visible-turn overlap or force saved history
-  rows into raw `evidence` DTOs (which T-456 omits). In prefix/interior/suffix
+  rows into raw `evidence` DTOs (which  omits). In prefix/interior/suffix
   intervals around shared anchors, separate saved-only turns (delimited by
   `turn_end`/`user_input` or distinct unanchored `tool_call`s, excluding
   completions/updates of anchored tools) remain projected visibly; a completed
   saved turn (`turn_end` + saved content) structurally repairs an overlapping
   live text turn without comparing text while preserving any subsequent
   unrecorded live operator/tool turns.
-- Same-file burst catch-up & wire budget (T-616): `latest_window` walks backward
+- Same-file burst catch-up & wire budget: `latest_window` walks backward
   on the same file within `MAX_IPC_EVENTS` (1000), `MAX_IPC_PAYLOAD_BYTES`
   (8 MiB), `MAX_CATCHUP_REQUESTS` (16), and `MAX_CATCHUP_SECONDS` (5 s),
   adapting single-page reads to stay under Gateway's 8 MiB SDK limit. Its
   newest read stays a one-row probe, so an unchanged recording costs one
   one-row Gateway request; once the recording changed it walks back in full
   pages and stops as soon as the copy's last row is in hand, so a small gap
-  costs the probe plus one page (T-946). Ordinals count hidden fragments, so
+  costs the probe plus one page. Ordinals count hidden fragments, so
   the last page may reach up to one page past `previous_rev`; those rows are
   real rows with real cuts, de-duplicated by row id in the kept copy and
   dropped from a held append reply (revisions after the copy head only).
@@ -759,15 +783,13 @@ Every producer-emitted renderable item (`user_input` via `clientMessageId`, assi
 - At a shared non-tool anchor, the live representative (`key`, `messageId`, `occurrenceId`, `projection`) is always preserved; when the saved projection has longer text (or equal/longer text for a settled live row), only the body (and unknown `when`) is attached to that live row so item-level reply affordances and keyed UI state remain intact. Affirmative `markdownSettled` proof is bound to exact bytes: it carries over from the live row only when the saved body is byte-identical, and otherwise requires fresh affirmative proof on the saved row itself.
 - Unread history gaps (`historyBreaks`) carried past invisible, suppressed, or hidden evidence saved records (such as `turn_end`, `commands`, or `plan`) propagate forward to the next actually drawn saved row, shared anchor (including live tool rows), or drawn live continuation on an invisible right-window tail without moving backwards across content.
 
-## Slash commands and compaction folding (T-650 / T-841)
-
+## Slash commands and compaction folding
 - **Producer-phase status authority:** Slash-command transcript dividers (`SlashCommandMarker`) derive execution status solely from a recognized producer `phase` (`requested`, `running`, `done`, or `failed`). Text-only operator slash commands (such as `/clear` or `/model` echoed without a typed command result) and command rows carrying an unrecognized or missing `phase` render in the neutral `sent` phase and never manufacture `done` or `"Context cleared"`. Explicit `failed` rows without a `detail` string render non-success `"Failed"` copy.
 - **Read-only command denylist:** Harness commands whose information Lens already surfaces natively (`/usage`, `/status`, `/context`, `/cost`, etc.) are filtered out of the composer `/` catalog (`HIDDEN_READONLY_COMMANDS`) so the menu exposes actionable commands, skills, and custom commands.
 - **Bare `/compact` folding boundary:** `foldBareCompactBubbles` folds a bare `/compact` operator bubble only into an immediately following, affirmatively-matched manual compaction row (`compaction.trigger === "manual"`) within the same gap-free window, carrying any `gapBefore` unread-history divider onto the compaction row. Folding never crosses an unread gap, never absorbs `trigger: "auto"` or unlabelled compactions, never invents `trigger: "manual"` from adjacency alone, and never folds `/compact <note>` bubbles.
 - **Request-witness correlation:** When a manual compaction episode carries a producer `clientMessageId` request witness (parsed from `clientMessageId` / `client_message_id` / `requestId` / `request_id` on live `observe.py` events or saved recording hooks and preserved across `started -> ended` merges), folding requires an exact `clientMessageId` match with the bare `/compact` bubble. A mismatched witness or an unwitnessed `/compact` bubble before a witnessed manual compaction keeps both rows visible so an adjacent manual compaction started from another console cannot absorb an unrelated `/compact` request. When the producer does not emit a compaction request witness, adjacent affirmative manual folding applies within the gap-free window.
 
-## Retired live row placement (T-1891)
-
+## Retired live row placement
 When a heuristic retires a live overlay, retain its ID and the next surviving
 canonical row ID in that session for up to one row window of hints. If the
 same live row returns alone, prefer its previous slot before that neighbour.
@@ -775,15 +797,13 @@ Canonical order and fresh explicit observations take precedence. A hint
 cannot restore content or establish delivery. Drop hints on ledger change,
 session eviction and viewer or source replacement.
 
-## Index-only placement (T-1891)
-
+## Index-only placement
 A native position can carry an index without a timestamp. For placement
 against live replies, use the positive native timestamp when available,
 then the row’s positive `when`. Keep native index ordering between prompts
 and shared PACT coordinates between saved rows.
 
-### Reconnect occurrence matching (T-1891)
-
+### Reconnect occurrence matching
 When a live row arrives during a transcript read, the projection uses the same
 occurrence identifier for indexing, matching and detecting ambiguous matches.
 An explicit `occurrenceId` takes precedence. If absent, a scoped
@@ -796,3 +816,18 @@ the recording supplies an occurrence. Project one reply only if that producer
 is unique on both sides within the same lane and kind, both timestamps are
 positive and identical, the nonblank bodies match byte for byte and known
 turn IDs agree. A live occurrence peer takes precedence over this fallback.
+
+## Live text previews
+
+An exact local agent session may opt into Gateway live text previews on its
+display socket. The reader validates both identities after binding. Unicode
+code point offsets must be contiguous from zero. A gap discards that preview.
+The renderer may show the text only alongside the live tail, with ordinary
+assistant typography and without message actions. The first real assistant
+text replaces it in the same render, even if the canonical clear is lost.
+An empty message start or a canonical clear alone cannot remove visible text.
+An abort, turn end, disconnect, source change or inactivity retires it.
+
+Preview frames have no cursor, replay, activity, unread, transcript, recording,
+copy or cache semantics. Gateways without this optional stream continue
+delivering the ordinary transcript.

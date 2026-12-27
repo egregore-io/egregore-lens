@@ -51,7 +51,7 @@ export function AgentUsageCard({
             Couldn't read usage. {usage.error}
           </p>
         ) : (
-          <div className="lens-an-card-loading" aria-busy="true">
+          <div className="lens-an-card-loading" data-lens-opening-pending="" aria-busy="true">
             <div className="lens-an-sk" style={{ height: 30, width: "45%" }} />
             <div className="lens-an-sk" style={{ height: 12, width: "80%" }} />
           </div>

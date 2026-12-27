@@ -386,9 +386,15 @@ def _validate_sign_in_url(value: Any) -> str | None:
     cleaned = single_line_text(value, "sign_in_url", max_len=SIGN_IN_URL_MAX, required=False)
     if not cleaned:
         return None
+    if re.fullmatch(
+        r"lens://settings/accounts\?action=sign_in&harness=(?:agy|claude|codex|opencode|hermes)"
+        r"&accountId=acc_[0-7][0-9A-HJKMNP-TV-Z]{25}",
+        cleaned,
+    ):
+        return cleaned
     parsed = urlsplit(cleaned)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError("sign_in_url must be a valid http:// or https:// URL")
+        raise ValueError("Expected an HTTP(S) sign-in URL or a Lens Accounts sign-in link")
     return cleaned
 
 

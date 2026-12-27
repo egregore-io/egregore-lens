@@ -1,51 +1,54 @@
 ---
 name: lens-commands
-description: Send Lens a structured command over Nexus instead of prose: ask the operator questions with options, grab their attention when blocked, or read/reply to a Lens comment thread.
+description: Use lens-cmd for tickets, general items, operator attention, comments and pages. Ask structured questions over Nexus.
 ---
 
 # Lens commands
 
-Script beside this file: `lens_command.py` (run with `python3 -I`). It prints a command for you to send via Nexus; it never sends anything itself.
+Use the release's `lens-cmd` with Lens running. Check `--help` on a verb. For legacy attribution set `LENS_WHO` or pass deprecated `--who NAME`. Neither grants access.
 
-| Command | Does |
-|---|---|
-| `ask` | Prints an `ask-user` command: 1-4 questions, 2-4 options each, shown as one card. |
-| `thread history <id>` | Shows a Lens comment thread (`T-63/TH-1`, `TH-7`) with full context and entries. |
-| `thread reply <id> --who <you>` | Adds your reply (stdin) to that thread. |
+## Project tickets
 
-Flags: `python3 -I lens_command.py <command> --help`.
+```sh
+lens-cmd projects ticket list --status done --json
+lens-cmd projects ticket show "$TICKET" --links
+lens-cmd projects ticket create --project Lens --type bug --title "Repair export" < description.txt
+lens-cmd projects ticket project "$TICKET" Lens
+lens-cmd projects ticket link-work "$TICKET" branch "$BRANCH"
+lens-cmd projects ticket link-work "$TICKET" worktree "$PWD"
+```
+
+Require a title, type and existing named project. Use `--parent "$TICKET"` to inherit its project. `link` relates tickets. `reattribute` moves existing evidence. Answer an active request with `lens-cmd projects ticket done-check "$TICKET" yes` to request review or `no` to continue. When a ticket goes to review, always name who is asked: `lens-cmd projects ticket status "$TICKET" in_review --reviewer "$AGENT"`, or `--reviewer you` for the operator. The assigned reviewer uses `lens-cmd projects ticket review "$TICKET" pass --round "$ROUND"` or `reject`.
+
+## General items and attention
+
+Use `lens-cmd task-board` for general items. Use `list`, `get`, `create`, `update`, `label`, `comment`, `add-update`, `link`, `close` or `delete`. Schedule reminders with `--due-date`.
+
+When blocked on the operator, call `action_board__request_attention` or `lens-cmd attention request`. Give a short `--reason` and `--type decision` or `conversation` with `--link`, or `--type action` with `--command` or `--sign-in-url`. Once unblocked use `action_board__resolve_attention` or `lens-cmd attention resolve --id "$ID"`.
+
+## Discussions and pages
+
+```sh
+lens-cmd thread history "$TICKET/TH-4"
+lens-cmd thread reply "$TICKET/TH-4" < reply.txt
+```
+
+Use `D-12/TH-3` for a decision or `TH-5` for a file. Share the JSON `link` returned by `lens-cmd projects page save` (a `lens://project/...` URI).
 
 ## Ask the operator
 
-1. `python3 -I <this folder>/lens_command.py ask --source <you> --file questions.json`
-2. Send the printed line, unchanged and alone, as a normal Nexus message.
+For a Nexus question card, run `lens-cmd ask` (works offline on Linux and Windows) and send its printed line alone, unchanged, via Nexus.
 
-`questions.json`:
+```sh
+lens-cmd ask --source "$NEXUS_NAME" --header Deploy --question "Ship tonight?" --option Yes --option Wait
+```
+
+For 1–4 questions with 2–4 options each use `--file questions.json`. Lens adds Other and Skip. Answers arrive as `[lens_ask_user <id> · answers]` with JSON or `· declined`. Keep any question discussion marker on line 1 of your reply.
+
+Example `questions.json`
 
 ```json
-{"questions": [{"header": "Deploy", "question": "Ship the candidate tonight?",
-  "options": [{"label": "Yes (Recommended)", "description": "Tests are green"},
-              {"label": "Wait for review"}]}]}
+{"questions":[{"header":"Deploy","question":"Ship tonight?","options":[{"label":"Yes","description":"Tests passed"},{"label":"Wait"}]}]}
 ```
 
-For one question: `ask --source <you> --header Deploy --question "Ship tonight?" --option "Yes (Recommended)" --option "Wait"` (Lens adds Other and Skip itself).
-
-Answers arrive as `[lens_ask_user <id> · answers]` with an `answers` JSON block (`· declined` if dismissed). A `[lens_ask_user <id> · question <qid>]` reply discusses one question; keep that marker on line 1 of your answer.
-
-## Request the operator's attention
-
-When blocked on the operator (a decision, install, sign-in, or question only they can answer), call `action_board__request_attention` (or `lens attention request`) instead of only writing it in chat:
-
-- `type`: `decision` (`link` e.g. `D-<n>`), `conversation` (chat `link`, `sessionId`, `messageId`), or `action` (`command` + optional `cwd`, or `signInUrl`).
-- Pass a short `reason` and a `link` (optional `dedupeKey` for recurring checks).
-- Call `action_board__resolve_attention` (or `lens attention resolve`) once unblocked.
-
-## Link a Nerve Center page or report
-
-Use canonical Lens URIs instead of `file://` paths:
-
-```markdown
-[Page title](lens://project/<project_id>/<kind>/<slug>)
-```
-
-`<kind>` is `plans`, `docs`, or `reports`; `<slug>` omits `.md` (optional `#<heading>`). `scripts/lens-cli projects page save` returns this in its JSON `link` field.
+For conversation requests, include `--session-id` and `--message-id` when available. Reuse a stable `--dedupe-key` for recurring attention requests.

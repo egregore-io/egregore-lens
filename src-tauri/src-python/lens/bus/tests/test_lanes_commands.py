@@ -133,3 +133,49 @@ def test_subscribe_loads_slow_lazy_owner_off_event_loop(tmp_path):
         svc.unsubscribe(UnsubscribeLaneArgs(channel_id="slow-c1"))
         with cmd_mod._REGISTRY_LOCK:
             getattr(cmd_mod, "_LAZY_LOADERS", {}).pop(ns, None)
+
+
+def test_subscribe_loads_hyphenated_plugin_owner_before_registering_lane(tmp_path):
+    """A plugin whose id contains a hyphen (e.g. lens.action-board, lens.ext.build-queue)
+    registers its lazy loader under the underscore namespace; lanes.subscribe must resolve
+    that same normalized namespace so cold-boot subscriptions never fail with undeclared_lane."""
+    from lens.plugin.generated_schema import plugin_namespace
+    from lens.runtime import command as cmd_mod
+
+    bus = default_bus()
+    plugin_id = "lens.ext.hyphen-demo"
+    lane_name = f"{plugin_id}/items"
+    normalized_ns = plugin_namespace(plugin_id)
+    assert normalized_ns == "hyphen_demo"
+
+    loaded_calls: list[str] = []
+    lane_db = tmp_path / "hyphen_demo.sqlite3"
+
+    def _lazy_plugin_loader() -> None:
+        loaded_calls.append(normalized_ns)
+        bus.registry.register(
+            plugin_id,
+            parse_lanes(
+                plugin_id,
+                [{"name": "items", "kind": "event", "types": {"item.changed": {"type": "object"}}}],
+            ),
+            [],
+        )
+        bus.bind_store(lane_name, lane_db)
+
+    cmd_mod.register_lazy_domain(normalized_ns, _lazy_plugin_loader)
+    svc = _service()
+    try:
+        ack = asyncio.run(
+            svc.subscribe(
+                SubscribeLaneArgs(channel_id="hyphen-c1", lane=lane_name, plugin_id="lens.core"),
+                FakeAppHandle(),
+            )
+        )
+        assert ack["ok"] is True, f"expected ok subscription after lazy load, got {ack}"
+        assert loaded_calls == [normalized_ns]
+        assert bus._store_for(bus.registry.require_lane(lane_name)).path == lane_db.resolve()
+    finally:
+        svc.unsubscribe(UnsubscribeLaneArgs(channel_id="hyphen-c1"))
+        with cmd_mod._LAZY_LOCK:
+            cmd_mod._LAZY_DOMAIN_LOADERS.pop(normalized_ns, None)

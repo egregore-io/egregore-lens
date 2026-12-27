@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 
-const tree = [".explorer-browser-scroll", ".file-tree"];
-const readers = [".cm-scroller", ".markdown-file-preview", ".pdf-stage", ".file-image-preview-stage"];
+const tree = [".explorer-browser-scroll", ".file-tree", ".pane-list-scroll"];
+const readers = [".cm-scroller", ".table-view", ".markdown-file-preview", ".pdf-stage", ".file-image-preview-stage"];
 const limit = 32;
 
 function positions(state: SurfaceInstanceStateContract) {

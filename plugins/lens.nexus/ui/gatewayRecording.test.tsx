@@ -365,11 +365,11 @@ it("finishes pinned older traversal before newest refresh, without regressing co
 });
 
 it("keeps evicted earlier evidence reachable and visible through bounded before traversal", async () => {
-  const { ui, invoke } = setup();
+  const { ui, invoke, emit } = setup();
   await ui.store.refresh();
   const original = invoke.getMockImplementation()!;
   const cap = SESSION_STREAM_ROW_LIMIT;
-  const total = cap + 60;
+  let total = cap + 60;
   const tailBeforeStart = total - 79;
   const event = (n: number) => ({ ...row, id: `e${n}`, occurrenceId: `e${n}`,
     evidence: { ...evidence, entry: { ...evidence.entry, revision: n, record: { record_id: `event${n}` } } } });
@@ -402,13 +402,26 @@ it("keeps evicted earlier evidence reachable and visible through bounded before 
   expect(state.hasBefore).toBe(false);
   for (let n = 1; n <= 60; n++) expect(state.rows.has(`e${n}`)).toBe(true);
   expect(state.rows.size).toBe(cap);
-  expect(state).toMatchObject({ hasAfter: true, afterCursor: { rowId: `a${total % 80}` } });
-  // A subsequent poll may evict old rows under the same cap, but must not
-  // preserve a false "beginning loaded" claim from the backward window.
+  // The rows up to the cap stay, so reading on starts right behind the last of them, not behind the oldest page.
+  expect(state).toMatchObject({ hasAfter: true, afterCursor: { rowId: `a${cap}` } });
+  const release = ui.retainSessionObserver("one", authority.sessionId, authority);
+  vi.useFakeTimers();
+  const reads = () => invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length;
+  const count = reads();
+  total++;
+  emit("session-stream", { session: "one", gateway: binding.gateway, agentId: authority.agentId,
+    runtimeSessionId: authority.sessionId, op: "transcript_updated", latestSeq: total });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(reads()).toBe(count + 1);
+  expect(ui.sessionStream.getSnapshot(key).rows.has("e1")).toBe(true);
+  vi.useRealTimers();
+  // The reader returns to the bottom after a saved turn arrived.
   await ui.refreshSessionDelta("one", authority);
-  expect(ui.sessionStream.getSnapshot(key)).toMatchObject({ hasBefore: true, hasAfter: false, beforeCursor: { rowId: `b${tailBeforeStart}` } });
+  expect(ui.sessionStream.getSnapshot(key)).toMatchObject({ hasBefore: true, hasAfter: false, beforeCursor: { rowId: `b${tailBeforeStart + 1}` } });
+  expect(ui.sessionStream.getSnapshot(key).rows.has(`e${total}`)).toBe(true);
   expect(ui.sessionStream.getSnapshot(key).rows.has("e1")).toBe(false);
   expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(cap);
+  release();
   ui.dispose();
 }, 20000);
 
@@ -443,7 +456,8 @@ it("counts incoming live rows at the cap and retains live/open rows during older
   expect(current.rows.has("e1")).toBe(true);
   expect(current.rows.has(`e${seedCount}`)).toBe(false);
   for (const id of ["tool:open", "live-old", "live-new"]) expect(current.rows.has(id)).toBe(true);
-  expect(current).toMatchObject({ hasBefore: false, hasAfter: true, afterCursor: { rowId: "a1" } });
+  // The nearest known boundary in front of the rows that left: some are read twice, none is skipped.
+  expect(current).toMatchObject({ hasBefore: false, hasAfter: true, afterCursor: { rowId: `b${pageStart}` } });
   expect(current.rows.size).toBe(cap);
   ui.dispose();
 });

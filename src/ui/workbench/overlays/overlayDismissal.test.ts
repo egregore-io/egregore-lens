@@ -222,7 +222,7 @@ describe("dismissal authority: host is the single source of truth", () => {
     // Simulates a click inside a modal panel that bubbles to the band.
     const close = vi.fn();
     const band = { className: "lens-overlay-band" };
-    const panel = { className: "lens-modal-panel" };
+    const panel = { className: "lens-dialog-frame" };
     const handler = makeBackdropHandler(close);
     handler({ target: panel, currentTarget: band });
     expect(close).not.toHaveBeenCalled();

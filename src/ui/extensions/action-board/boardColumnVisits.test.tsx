@@ -33,9 +33,11 @@ describe("Worker's column probes (adapted: no session object)", () => {
     const filters = renderHook(() => useActionColumnScopes(["p"]));
     const detail = renderHook(() => useActionColumns("p"));
     expect(listColumns).toHaveBeenCalledTimes(1);
-    await act(async () => refreshActionColumns());
-    expect(listColumns).toHaveBeenCalledTimes(2);
+    // One read at a time: a change during a read is read once that one is done, however often it was said.
+    await act(async () => { refreshActionColumns(); refreshActionColumns(); });
+    expect(listColumns).toHaveBeenCalledTimes(1);
     await act(async () => finish(board("late")));
+    expect(listColumns).toHaveBeenCalledTimes(2);
     expect(label()).toBe("updated");
     filters.unmount();
     detail.unmount();

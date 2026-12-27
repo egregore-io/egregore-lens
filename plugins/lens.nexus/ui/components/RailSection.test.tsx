@@ -2,8 +2,16 @@
 import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { NexusSnapshot } from "../store";
+import type { PluginContext } from "../plugin-api";
+import { NexusStore, type NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
+import {
+  bindSettingsLinkOpener,
+} from "@/ui/features/app-pages/settings/settingsLinks";
+import {
+  consumePendingMachinesSettingsIntent,
+  NEXUS_MACHINES_SETTINGS_PAGE_ID,
+} from "../nexusSettingsCommands";
 import { makeRailSection } from "./RailSection";
 import * as laneAttention from "../laneAttention";
 import { NexusSessionStreamStore } from "../sessionStreamStore";
@@ -62,6 +70,69 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
 }
 
 describe("Nexus workspace contributions", () => {
+  it("stops waiting for an unproved roster on a disconnected Gateway after startup", () => {
+    const disconnected = { ...snapshot, members: [], status: { configured: true, connected: false } };
+    const renderRail = (state: NexusSnapshot) => {
+      const { ui } = makeUi();
+      ui.store.getSnapshot = () => state;
+      const Rail = makeRailSection(ui);
+      return render(<Rail params={{ workspaceSection: "agents" }} />);
+    };
+    const starting = renderRail({ ...disconnected, localStarting: true });
+    expect(screen.getByLabelText("Loading agents")).toBeTruthy();
+    starting.unmount();
+    const view = renderRail(disconnected);
+    expect(screen.queryByLabelText("Loading agents")).toBeNull();
+    expect(view.container.querySelector("[data-lens-opening-pending]")).toBeNull();
+    expect(screen.getByText("Agents unavailable.")).toBeTruthy();
+  });
+
+  it.each([
+    ["people", "delayed"],
+    ["agents", "delayed"],
+    ["agents", "empty"],
+    ["people", "never"],
+    ["agents", "never"],
+  ])("waits for the %s roster when Gateway is %s", async (workspaceSection, response) => {
+    vi.useFakeTimers();
+    const ctx = {
+      ...makeUi().ui.ctx,
+      manifest: { id: "lens.nexus" },
+      backend: {
+        invoke: async (verb: string) => {
+          if (verb === "status") return { ...snapshot.status, gatewayUrl: `http://${workspaceSection}-${response}.test` };
+          if (verb === "members") {
+            await new Promise<void>((resolve) => {
+              if (response !== "never") setTimeout(resolve, 15_000);
+            });
+            return { members: response === "empty" ? [] : snapshot.members };
+          }
+          return { threads: [], runtimes: [] };
+        },
+      },
+      events: { on: () => Object.assign(() => {}, { ready: Promise.resolve() }) },
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    try {
+      const Rail = makeRailSection(makeUi({ store }).ui);
+      const { container } = render(<Rail params={{ workspaceSection }} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(response === "never" ? 60_000 : 14_999); });
+      expect(screen.getByLabelText("Loading agents")).toBeTruthy();
+      expect(container.querySelector("[data-lens-opening-pending]")).toBeTruthy();
+      expect(screen.queryByText(/Your agents will be here/)).toBeNull();
+      if (response === "never") return;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(screen.queryByLabelText("Loading agents")).toBeNull();
+      expect(container.querySelector("[data-lens-opening-pending]")).toBeNull();
+      if (response === "empty") expect(screen.getByText(/Your agents will be here/)).toBeTruthy();
+      else expect(screen.getByRole("button", { name: /drafter/ })).toBeTruthy();
+    } finally {
+      cleanup();
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps agent and channel views independent with the same exact open targets", () => {
     const subscribeAgentLifecycle = vi.fn(() => () => {});
     const onArchiveChange = vi.fn(() => () => {});
@@ -97,6 +168,103 @@ describe("Nexus workspace contributions", () => {
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
   });
 
+  it.each(["agents", "people"])("seats agents by window height in the %s list: the open one, the waiting one, then those last talked to", (workspaceSection) => {
+    const { ui, openAgentSession } = makeUi();
+    const saved = new Map<string, unknown>([["rail-talked-to", ["a-hana", "a-gone", "a-gus"]]]);
+    Object.assign(ui.ctx.storage, {
+      get: (key: string, fallback: unknown) => saved.get(key) ?? fallback,
+      set: (key: string, value: unknown) => saved.set(key, value),
+    });
+    const gatewayUrl = "http://nexus.test";
+    const names = ["anna", "ben", "cleo", "dora", "emil", "fay", "gus", "hana", "ivo"];
+    const members = names.map(name => ({ ...snapshot.members[0], agentId: `a-${name}`, sessionId: `s-${name}`, name,
+      presence: name === "anna" ? "offline" : "online" }));
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot, status: { ...snapshot.status!, gatewayUrl }, members,
+    });
+    const height = window.innerHeight;
+    const waiting = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, members[8])!, "waiting", 1);
+    try {
+      const Rail = makeRailSection(ui);
+      const view = render(<Rail params={{ workspaceSection, activeMode: "session", activeTarget: "emil",
+        activeAgentId: "a-emil", activeSessionId: "s-emil" }} />);
+      const seatsAt = (px: number) => {
+        act(() => {
+          window.innerHeight = px;
+          window.dispatchEvent(new Event("resize"));
+        });
+        return [...view.container.querySelectorAll(".nx-sess-title-name")].map(name => name.textContent);
+      };
+      const more = () => screen.queryByRole("button", { name: /^All agents, / })?.textContent;
+      expect(seatsAt(768)).toEqual(["ben", "emil", "gus", "hana", "ivo"]);
+      expect(more()).toContain("+4");
+      expect(seatsAt(400)).toEqual(["emil", "hana", "ivo"]);
+      // Room for everyone online; the one offline waits in All agents.
+      expect(seatsAt(1080)).toEqual(["ben", "cleo", "dora", "emil", "fay", "gus", "hana", "ivo"]);
+      expect(more()).toContain("+1");
+      expect(view.container.querySelector('[aria-current="page"]')?.textContent).toContain("emil");
+      expect(view.container.querySelectorAll(".nx-agent-waiting-dot")).toHaveLength(1);
+      expect(screen.getByText("Question")).toBeTruthy();
+      expect(saved.get("rail-talked-to")).toEqual(["a-emil", "a-hana", "a-gone", "a-gus"]);
+      fireEvent.click(view.container.querySelector(".nx-sess-open")!);
+      expect(openAgentSession).toHaveBeenCalledWith("ben", { agentId: "a-ben", sessionId: "s-ben", gatewayUrl });
+    } finally {
+      act(() => waiting());
+      window.innerHeight = height;
+    }
+  });
+
+  it("keeps pinned agents first in the chosen order, offline too, and remembers them", () => {
+    const { ui } = makeUi();
+    const saved = new Map<string, unknown>([["rail-pinned-agents", ["a-hana", "a-gone", "a-ben"]]]);
+    Object.assign(ui.ctx.storage, {
+      get: (key: string, fallback: unknown) => saved.get(key) ?? fallback,
+      set: (key: string, value: unknown) => saved.set(key, value),
+    });
+    const members = ["anna", "ben", "cleo", "dora", "emil", "fay", "gus", "hana"].map(name => ({
+      ...snapshot.members[0], agentId: `a-${name}`, sessionId: `s-${name}`, name,
+      presence: name === "hana" ? "offline" : "online",
+    }));
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot, members });
+    const Rail = makeRailSection(ui);
+    const { container } = render(<Rail params={{ workspaceSection: "agents" }} />);
+    const names = () => [...container.querySelectorAll(".nx-sess-title-name")].map(name => name.textContent);
+    const row = (name: string) => screen.getByText(name).closest<HTMLElement>(".nx-sess-row")!;
+    expect(names()).toEqual(["hana", "ben", "anna", "cleo", "dora"]);
+    fireEvent.click(within(row("dora")).getByRole("button", { name: "Pin to the top" }));
+    expect(names()).toEqual(["hana", "ben", "dora", "anna", "cleo"]);
+    expect(saved.get("rail-pinned-agents")).toEqual(["a-hana", "a-gone", "a-ben", "a-dora"]);
+
+    const carried = new Map<string, string>();
+    const dataTransfer = {
+      setData: (type: string, value: string) => carried.set(type, value),
+      getData: (type: string) => carried.get(type) ?? "",
+      get types() { return [...carried.keys()]; },
+    };
+    fireEvent.dragStart(row("dora"), { dataTransfer });
+    fireEvent.drop(row("hana"), { dataTransfer });
+    expect(names()).toEqual(["dora", "hana", "ben", "anna", "cleo"]);
+    fireEvent.click(within(row("hana")).getByRole("button", { name: "Unpin" }));
+    expect(names()).toEqual(["dora", "ben", "anna", "cleo", "emil"]);
+    expect(saved.get("rail-pinned-agents")).toEqual(["a-dora", "a-gone", "a-ben"]);
+  });
+
+  it("shows an agent's state as the colour of its face and logo", () => {
+    const { ui } = makeUi();
+    const agent = (name: string, presence: string) => ({
+      ...snapshot.members[0], agentId: `a-${name}`, sessionId: `s-${name}`, name, presence,
+    });
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot, members: [agent("rests", "online"), agent("works", "busy"), agent("away", "offline")],
+    });
+    const Rail = makeRailSection(ui);
+    const { container } = render(<Rail params={{ workspaceSection: "agents" }} />);
+    fireEvent.click(screen.getByRole("button", { name: "All agents, 1 more" }));
+    expect([...container.querySelectorAll("[data-vigor]")].map(face => face.getAttribute("data-vigor")))
+      .toEqual(["rest", "vivid", "off"]);
+    expect(container.querySelectorAll(".nx-rail-harness [data-harness]")).toHaveLength(3);
+  });
+
   it.each(["full", "compact"])("keeps a single harness badge on the %s avatar online and offline", (layout) => {
     const { ui } = makeUi();
     vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
@@ -114,6 +282,7 @@ describe("Nexus workspace contributions", () => {
     });
     const Rail = makeRailSection(ui);
     const { container } = render(layout === "compact" ? <Rail params={{ workspaceSection: "agents" }} /> : <Rail />);
+    if (layout === "compact") fireEvent.click(screen.getByRole("button", { name: /^All agents, / }));
     expect(container.querySelector(".nx-sess-title :is(.nx-av-mark, [data-harness])")).toBeNull();
     const drafter = screen.getByRole("button", { name: /drafter/ });
     expect(drafter.querySelectorAll('[data-harness]')).toHaveLength(1);
@@ -138,23 +307,31 @@ describe("Nexus workspace contributions", () => {
       })),
     });
     const Rail = makeRailSection(ui);
-    const { rerender, container } = render(<Rail params={{ workspaceSection: "agents" }} />);
-    // Three featured tiles, then three roster rows.
-    expect(container.querySelectorAll(".nx-ws-person")).toHaveLength(3);
-    expect(container.querySelectorAll(".nx-sess-row")).toHaveLength(3);
-    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(6);
-    fireEvent.click(screen.getByRole("button", { name: "Show all 9" }));
+    const { rerender } = render(<Rail params={{ workspaceSection: "agents" }} />);
+    // Seats for a 768 px window, then everyone on request.
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(5);
+    expect(screen.queryByRole("searchbox", { name: "Search agents" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All agents, 4 more" }));
     expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(9);
-    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(6);
-    // Search filters the whole roster and clears back to the tiles.
+    expect(screen.getByRole("button", { name: "Manage agents" })).toBeTruthy();
+    // Search filters the whole roster.
     fireEvent.change(screen.getByRole("searchbox", { name: "Search agents" }), { target: { value: "agent8" } });
-    expect(container.querySelectorAll(".nx-ws-person")).toHaveLength(0);
     expect(screen.getAllByText(/^agent[0-9]/).map((el) => el.textContent)).toEqual(["agent8"]);
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(container.querySelectorAll(".nx-ws-person")).toHaveLength(3);
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(9);
+    // Escape leaves the list from any row, not only from the field.
+    fireEvent.keyDown(screen.getByRole("button", { name: /^agent8/ }), { key: "Escape" });
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(5);
+    fireEvent.click(screen.getByRole("button", { name: "All agents, 4 more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(5);
     rerender(<Rail />);
-    expect(container.querySelectorAll(".nx-ws-person")).toHaveLength(0);
+    expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(9);
+    // The full roster has its search in plain sight.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search agents" }), { target: { value: "AGENT3" } });
+    expect(screen.getAllByText(/^agent[0-9]/).map((el) => el.textContent)).toEqual(["agent3"]);
+    expect(screen.getByText("egregore-lens")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(screen.getAllByText(/^agent[0-9]/)).toHaveLength(9);
     expect(screen.getByLabelText("New agent")).toBeTruthy();
     expect(screen.getByText("egregore-lens")).toBeTruthy();
@@ -269,71 +446,15 @@ describe("NexusRailSection launch affordance", () => {
     expect(screen.queryByText("egregore")).toBeNull();
   });
 
-  it("launches an agent from the wire New-agent modal and opens its session", async () => {
-    const invoke = vi
-      .fn()
-      .mockResolvedValue({ name: "sender", sessionId: "s_sender" });
-    const { ui, openAgentSession, refresh } = makeUi();
-    (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
-    const Rail = makeRailSection(ui);
-    render(<Rail />);
-
-    // Wire affordance: dashed ghost row pinned above the first agent.
-    fireEvent.click(screen.getByTestId("nexus-rail-new-agent"));
-    expect(screen.getByRole("heading", { name: "New agent" })).toBeTruthy();
-
-    // Launch is GATED on a name (wire: disabled until typed).
-    const launch = screen.getByRole("button", { name: "Launch agent" });
-    expect((launch as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: "sender" },
-    });
-    expect((launch as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.change(screen.getByLabelText(/Working directory/), {
-      target: { value: "/home/principal/Projects/egregore-lens" },
-    });
-    fireEvent.click(launch);
-
-    await vi.waitFor(() => {
-      expect(openAgentSession).toHaveBeenCalledWith("sender");
-    });
-    expect(invoke).toHaveBeenCalledWith("agent_launch", expect.objectContaining({
-      kind: "claude",
-      name: "sender",
-      cwd: "/home/principal/Projects/egregore-lens",
-    }));
-    expect(invoke.mock.calls.filter(([verb]) => verb === "agent_launch")).toHaveLength(1);
-    expect(refresh).toHaveBeenCalled();
-    expect(screen.queryByRole("heading", { name: "New agent" })).toBeNull();
-  });
-
-  it("still opens the modal from the Agents section-head +", () => {
-    const invoke = vi.fn();
+  it("opens the first chat draft from Agents without launching", () => {
     const { ui } = makeUi();
-    (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
-    const Rail = makeRailSection(ui);
-    render(<Rail />);
-
-    // Two affordances share the accessible name: the dashed rail row and
-    // the section-head +. This test exercises the section-head one.
-    const sectionHeadAdd = screen
-      .getAllByRole("button", { name: "New agent" })
-      .find((button) => button.classList.contains("nx-rail-add"));
-    fireEvent.click(sectionHeadAdd!);
-    expect(screen.getByRole("heading", { name: "New agent" })).toBeTruthy();
-  });
-
-  it("closes the modal without launching", () => {
+    const openSurface = vi.fn();
     const invoke = vi.fn();
-    const { ui } = makeUi();
-    (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
+    Object.assign(ui.ctx, { nav: { openSurface }, backend: { invoke } });
     const Rail = makeRailSection(ui);
     render(<Rail />);
-
     fireEvent.click(screen.getByTestId("nexus-rail-new-agent"));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    expect(screen.queryByRole("heading", { name: "New agent" })).toBeNull();
+    expect(openSurface).toHaveBeenCalledWith("nexus", { view: "new-agent" }, { title: "New chat" });
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -635,7 +756,7 @@ describe("NexusRailSection launch affordance", () => {
     expect(screen.queryByTestId("nexus-channel-actions")).toBeNull();
   });
 
-  it("requires exact live lane evidence for Working, gives native verifiedIdle precedence over stale busy, and enforces stopped/offline/unreachable veto on both label and dot", () => {
+  it("requires exact live lane evidence for Working, gives native verifiedIdle precedence over stale busy, and enforces stopped/offline/unreachable veto on both label and dot", async () => {
     const gatewayUrl = "http://nexus.test";
     const listeners = new Set<() => void>();
     type LaneStateMock = {
@@ -876,8 +997,33 @@ describe("NexusRailSection launch affordance", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
     const remoteUnreachableRow = screen.getByRole("button", { name: /implementer/i });
-    expect(screen.getByTestId("nexus-rail-unreachable-implementer@box2").textContent).toBe("Unreachable");
+    const remoteMachineLink = screen.getByTestId("nexus-rail-unreachable-implementer@box2");
+    expect(remoteMachineLink.textContent).toBe("box2 can't be reached");
     expect(remoteUnreachableRow.querySelector('[data-presence="unreachable"]')).toBeTruthy();
+
+    const openedSettings: unknown[] = [];
+    const unbind = bindSettingsLinkOpener((target) => {
+      openedSettings.push(target);
+      return true;
+    });
+    try {
+      fireEvent.click(remoteMachineLink);
+      expect(openedSettings).toEqual([{ pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID }]);
+      expect(consumePendingMachinesSettingsIntent()).toEqual({ node: "box2" });
+
+      fireEvent.contextMenu(remoteUnreachableRow, { clientX: 20, clientY: 20 });
+      const openMachineItem = await screen.findByRole("menuitem", {
+        name: "Open box2 in Settings",
+      });
+      fireEvent.click(openMachineItem);
+      expect(openedSettings).toEqual([
+        { pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID },
+        { pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID },
+      ]);
+      expect(consumePendingMachinesSettingsIntent()).toEqual({ node: "box2" });
+    } finally {
+      unbind();
+    }
 
     // 2. Mounted-observer mutations (unknown/unavailable/stale session/turnActive) never flip an online member to Working/busy.
     laneStates.set("lane:drafter", {

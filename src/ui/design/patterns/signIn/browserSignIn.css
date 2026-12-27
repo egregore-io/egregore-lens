@@ -1,0 +1,59 @@
+/* A sign-in that goes on in the browser: calm words, a large code, quiet ways on. */
+.lens-browser-sign-in {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-3);
+  min-width: 0;
+}
+.lens-browser-sign-in p { margin: 0; }
+.lens-browser-sign-in-lead {
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-base);
+  line-height: 1.35;
+  text-wrap: balance;
+}
+.lens-browser-sign-in-note {
+  max-width: 46ch;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-sm);
+  line-height: 1.5;
+}
+.lens-browser-sign-in-code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--lens-space-2) var(--lens-space-5);
+  padding-block: var(--lens-space-1);
+}
+.lens-browser-sign-in-code code {
+  color: var(--lens-text-primary);
+  font: 600 clamp(1.625rem, 9cqi, 2.375rem) / 1.15 var(--lens-font-mono);
+  letter-spacing: 0.06em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.lens-browser-sign-in-ways {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2) var(--lens-space-3);
+}
+.lens-browser-sign-in button:not(.lens-button) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lens-radius-sm);
+  background: none;
+  color: var(--lens-text-secondary);
+  font: inherit;
+  font-size: var(--lens-text-sm);
+  cursor: pointer;
+
+  & > svg { inline-size: 0.875rem; block-size: 0.875rem; flex: none; }
+  &:hover, &:focus-visible { color: var(--lens-text-primary); }
+  &:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 0.25em; }
+  &:disabled { color: var(--lens-text-faint); cursor: default; }
+}

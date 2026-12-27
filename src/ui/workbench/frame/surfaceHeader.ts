@@ -122,6 +122,19 @@ export type SurfaceHeaderDeclaration = Readonly<{
   /** This surface presents its own details and the bound brief inside its tools. */
   inlineSessionTools?: boolean;
   items?: readonly SurfaceHeaderItem[];
+  /**
+   * This pane is made for two sizes. The frame draws its Expand (Restore while
+   * large) in the row at rest, beside the folded capsule. In the right rail the
+   * pane grows out of its place over the centre, its right edge standing still,
+   * and keeps its tab strip and row in both sizes.
+   */
+  growsInPlace?: boolean;
+  /**
+   * Minimum fraction of the content row (the space beside the left rail) this
+   * pane prefers when opened in the right rail. Applied only while the rail is
+   * narrower and the user has not dragged it; restored when this pane closes.
+   */
+  preferredRailShare?: number;
   /** What "Copy link" copies; the menu row is greyed without it. */
   link?: string;
   /**
@@ -132,6 +145,11 @@ export type SurfaceHeaderDeclaration = Readonly<{
   /** "Keep tab open" for a tab the next open would otherwise replace. */
   keepOpen?: Readonly<{ kept: boolean; onToggle: () => void }>;
 }>;
+
+/** All a side pane needs to be made for two sizes: declare it through this. */
+export function madeForTwoSizes(decl: SurfaceHeaderDeclaration = {}): SurfaceHeaderDeclaration {
+  return { ...decl, growsInPlace: true };
+}
 
 // --- The keyed store -------------------------------------------------------
 
@@ -192,6 +210,23 @@ export function useSurfaceHeaderDeclaration(
 ): SurfaceHeaderDeclaration | null {
   useSyncExternalStore(subscribe, () => version, () => version);
   return readSurfaceHeader(key);
+}
+
+/** Whether the surface asked for two sizes. Renders again only when that answer
+ *  changes, so the layout around a pane never follows every header update. */
+export function useSurfaceAsksToGrow(key: string | null | undefined): boolean {
+  const read = () => readSurfaceHeader(key)?.growsInPlace === true;
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/** Minimum content-row share the surface prefers when open in the right rail. */
+export function useSurfacePreferredRailShare(key: string | null | undefined): number | null {
+  const read = () => {
+    const share = readSurfaceHeader(key)?.preferredRailShare;
+    if (typeof share !== "number" || !Number.isFinite(share) || share <= 0) return null;
+    return Math.min(0.8, share);
+  };
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** Tests only. */

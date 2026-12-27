@@ -379,18 +379,35 @@ it("ranks distinct collections before filtering, including the latest reply on c
   fireEvent.change(screen.getByRole("searchbox", { name: "Find threads" }), {target: {value:""}});
   fireEvent.click(screen.getByRole("button", {name:/Decisions 1 closed/}));
   expect(toggle("D-7 Choose")).toBeTruthy();
-  const dialog = view.container.querySelector("dialog")!;
-  dialog.showModal = () => dialog.setAttribute("open", "");
-  dialog.close = () => dialog.removeAttribute("open");
   fireEvent.click(view.container.querySelector("button[aria-haspopup=dialog]")!);
+  const dialog = screen.getByRole("dialog", { name: "Sources" });
   fireEvent.change(within(dialog).getByRole("searchbox"), {target: {value:"Files"}});
   fireEvent.click(within(dialog).getByRole("button", {name:/Files/}));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   expect(toggle("TH-4 file")).toBeTruthy();
   const rows = surfaces.rows.map(r => r.source === "file" ? {...r, latest:{...r.latest,createdAt:10}} : r);
   view.rerender(<ProjectCommentThreads {...props} surfaces={{...surfaces, rows}}/>);
   expect(labels()).toEqual(["Files", "Decisions", "Tickets"]);
   expect(toggle("TH-4 file")).toBeTruthy();
+});
+
+it("lists what plugins show by its title, and offers to open it only where its link opens", async () => {
+  const ticket = await threadOn(SHIP, "Board", 7);
+  const element = (id: string, title: string, link: string) => ({
+    source: "element" as const, title, path: "", location: "", link, threadId: id, projectId: "p1", alias: id, state: "open" as const,
+    createdAt: 1, count: 1, latest: ticket.latest,
+    subject: { kind: "element" as const, owner: "acme.boards", elementId: id, projectId: "p1", title, link },
+    thread: { id, alias: id, state: "open" as const, title: null, subjectAlias: null, projectId: "p1", createdAt: 1, closedAt: null, entryCount: 1 },
+  });
+  const surfaces = { rows: [element("TH-8", "A sketch", "lens://project/p1/sketch/a"), element("TH-9", "A commit", "lens://project/p1/commit/abcdef1")],
+    failed: false, retry: vi.fn() };
+  render(<ProjectCommentThreads projectId="p1" rows={[]} unavailable={false} onOpen={vi.fn()} surfaces={surfaces} />);
+  fireEvent.click(toggle("TH-8 A sketch"));
+  expect(await screen.findByRole("region", { name: "TH-8 A sketch" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "A sketch" })).toBeNull();
+  fireEvent.click(toggle("TH-9 A commit"));
+  expect(await screen.findByRole("button", { name: "A commit" })).toBeTruthy();
 });
 
 it("searches beyond the first page and keeps the selected conversation when loading more", async () => {

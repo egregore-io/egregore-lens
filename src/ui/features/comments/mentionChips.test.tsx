@@ -196,7 +196,7 @@ describe("the review box", () => {
     function Card() {
       const [value, setValue] = useState("");
       return (
-        <ReviewNoteCard note={null} number={1} ready={false} showPage={false} busy={false} value={value} onValueChange={setValue}
+        <ReviewNoteCard draftPlace="file" note={null} number={1} ready={false} showPage={false} busy={false} value={value} onValueChange={setValue}
           mentions={control} onClose={vi.fn()} onReplyDraft={vi.fn()} onDelete={vi.fn()} onResolve={vi.fn()} onKeep={vi.fn()}
           onSubmit={vi.fn(async () => true)} />
       );
@@ -219,7 +219,7 @@ describe("chat transcript", () => {
 
   it("an @mention in the user's own bubble is the agent chip, resolved like agent text", () => {
     off = registerScopedReferenceKind({
-      id: "test.t981/agent",
+      id: "test.mention/agent",
       grammar: { type: "sigil-name", sigil: "@" },
       provider: {
         index: (scope) => (scope.gateway === SOURCE ? new Map([["triage", { id: "a_triage", label: "triage" }]]) : null),
@@ -233,7 +233,7 @@ describe("chat transcript", () => {
       </ReferenceScope>,
     );
     const text = container.querySelector(".lens-chat-user-text")!;
-    const chips = [...text.querySelectorAll('[data-kind="test.t981/agent"]')];
+    const chips = [...text.querySelectorAll('[data-kind="test.mention/agent"]')];
     expect(chips).toHaveLength(1);
     expect(chips[0]!.textContent).toContain("triage");
     // An unknown name stays as written.

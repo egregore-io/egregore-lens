@@ -189,8 +189,8 @@ def test_pact_active_wal_delta_cursor_resumes_without_full_rescan_and_recovers_o
 
     _create_pact_db(
         pact_db,
-        records=[("n-1", "s-1", "validator", t1, "T-1790", "proj-lens")],
-        episodes=[("ep-1", "validator", t1 - 5_000, t1 + 5_000, 1, json.dumps({"ticket_refs": ["T-1790"], "project": "proj-lens"}))],
+        records=[("n-1", "s-1", "validator", t1, "T-90", "proj-lens")],
+        episodes=[("ep-1", "validator", t1 - 5_000, t1 + 5_000, 1, json.dumps({"ticket_refs": ["T-90"], "project": "proj-lens"}))],
     )
 
     sources._PACT_DB_CACHE.clear()
@@ -202,14 +202,14 @@ def test_pact_active_wal_delta_cursor_resumes_without_full_rescan_and_recovers_o
     )
     assert avail1 is True
     assert len(eps1) == 1 and eps1[0].turn_count == 1 and eps1[0].session_ids == {"s-1"}
-    assert len(turns1) == 1 and turns1[0].ticket_refs == ["T-1790"]
+    assert len(turns1) == 1 and turns1[0].ticket_refs == ["T-90"]
 
     # Append a new turn + update active episode in WAL mode.
     conn = sqlite3.connect(str(pact_db))
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute(
         "INSERT INTO memory_records (node_id, day_utc, session_id, who_name, timestamp_ms, ticket_refs, project, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ("n-2", _day(t2), "s-1", "validator", t2, "T-1791", "proj-lens", "claude-sonnet-4-6"),
+        ("n-2", _day(t2), "s-1", "validator", t2, "T-91", "proj-lens", "claude-sonnet-4-6"),
     )
     conn.execute(
         "UPDATE memory_episodes SET ended_at_ms = ?, turn_count = 2 WHERE episode_id = 'ep-1'",
@@ -247,7 +247,7 @@ def test_pact_active_wal_delta_cursor_resumes_without_full_rescan_and_recovers_o
     assert delta_calls == 1
     assert full_calls == 0
     assert len(turns2) == 2
-    assert turns2[1].ticket_refs == ["T-1791"]
+    assert turns2[1].ticket_refs == ["T-91"]
     assert len(eps2) == 1 and eps2[0].turn_count == 2 and eps2[0].ended_at_ms == t2 + 5_000
 
     # Simulate DB rotation/recreate (max_seq drops back to 1 < prior.last_seq=2):
@@ -256,8 +256,8 @@ def test_pact_active_wal_delta_cursor_resumes_without_full_rescan_and_recovers_o
         Path(str(pact_db) + suf).unlink(missing_ok=True)
     _create_pact_db(
         pact_db,
-        records=[("n-fresh", "s-2", "validator", now_ms - 5_000, "T-1792", "proj-lens")],
-        episodes=[("ep-fresh", "validator", now_ms - 10_000, now_ms - 1_000, 1, json.dumps({"ticket_refs": ["T-1792"]}))],
+        records=[("n-fresh", "s-2", "validator", now_ms - 5_000, "T-92", "proj-lens")],
+        episodes=[("ep-fresh", "validator", now_ms - 10_000, now_ms - 1_000, 1, json.dumps({"ticket_refs": ["T-92"]}))],
     )
     eps3, turns3, _ = sources.read_pact_activity(
         since_ms=now_ms - 86_400_000,
@@ -266,7 +266,7 @@ def test_pact_active_wal_delta_cursor_resumes_without_full_rescan_and_recovers_o
         cache_db_path=cache_db,
     )
     assert full_calls == 1
-    assert len(turns3) == 1 and turns3[0].ticket_refs == ["T-1792"]
+    assert len(turns3) == 1 and turns3[0].ticket_refs == ["T-92"]
     assert len(eps3) == 1 and eps3[0].episode_id == "ep-fresh"
 
 
@@ -762,18 +762,18 @@ def test_mid_list_pact_turn_insertion_invalidates_attribution(tmp_path: Path) ->
         status=200, latency_ms=100, input_tokens=100, output_tokens=50, cache_read_tokens=0, cache_creation_tokens=0,
     )
 
-    t_early = sources.PactTurnStamp("s_other", "other", now_ms - 900_000, ["T-1000"], "p1", None)
-    t_late = sources.PactTurnStamp("s_2", "validator", now_ms - 10_000, ["T-2000"], "p1", None)
+    t_early = sources.PactTurnStamp("s_other", "other", now_ms - 900_000, ["T-10"], "p1", None)
+    t_late = sources.PactTurnStamp("s_2", "validator", now_ms - 10_000, ["T-20"], "p1", None)
     att1 = engine._attribute_events([e1, e2], [], [t_early, t_late], board, cfg)
     assert att1[0].ticket_ref is None
-    assert att1[1].ticket_ref == "T-2000"
+    assert att1[1].ticket_ref == "T-20"
 
     # Another agent's PACT DB flushes a mid-list turn at ts = now_ms - 600_000 (< t_late.timestamp_ms)!
-    t_mid = sources.PactTurnStamp("s_1", "validator", now_ms - 600_000, ["T-9999"], "p1", None)
+    t_mid = sources.PactTurnStamp("s_1", "validator", now_ms - 600_000, ["T-99"], "p1", None)
     att2 = engine._attribute_events([e1, e2], [], [t_early, t_mid, t_late], board, cfg)
-    assert att2[0].ticket_ref == "T-9999"
+    assert att2[0].ticket_ref == "T-99"
     assert att2[0].attribution_source == "pact_episode"
-    assert att2[1].ticket_ref == "T-2000"
+    assert att2[1].ticket_ref == "T-20"
 
 
 def test_open_board_interval_advances_without_stale_attr_cache(tmp_path: Path) -> None:
@@ -799,7 +799,7 @@ def test_open_board_interval_advances_without_stale_attr_cache(tmp_path: Path) -
     )
     conn.execute("INSERT INTO projects VALUES ('p1', 'Lens')")
     conn.execute(
-        "INSERT INTO action_items VALUES ('item-1', 8888, 'Open ticket', 'p1', 'in_progress', ?, ?, NULL)",
+        "INSERT INTO action_items VALUES ('item-1', 88, 'Open ticket', 'p1', 'in_progress', ?, ?, NULL)",
         (json.dumps({"id": "a_validator"}), t0),
     )
     conn.execute(
@@ -826,15 +826,15 @@ def test_open_board_interval_advances_without_stale_attr_cache(tmp_path: Path) -
 
     board1 = sources.read_board_context(now_ms=t1, board_db_path=board_db)
     att1 = engine._attribute_events([e1], [], [], board1, cfg)
-    assert att1[0].ticket_ref == "T-8888"
+    assert att1[0].ticket_ref == "T-88"
     assert att1[0].attribution_source == "board_interval"
 
     # Advance now_ms to t2 with ZERO writes to board_db (identical board.cache_fp!).
     board2 = sources.read_board_context(now_ms=t2, board_db_path=board_db)
     assert board2.cache_fp == board1.cache_fp
     att2 = engine._attribute_events([e1, e2], [], [], board2, cfg)
-    assert att2[0].ticket_ref == "T-8888"
-    assert att2[1].ticket_ref == "T-8888"
+    assert att2[0].ticket_ref == "T-88"
+    assert att2[1].ticket_ref == "T-88"
     assert att2[1].attribution_source == "board_interval"
     assert att2[1].project_id == "p1"
 

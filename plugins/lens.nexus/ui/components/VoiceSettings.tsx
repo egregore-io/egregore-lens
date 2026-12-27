@@ -34,6 +34,8 @@ import {
   StatusPill,
   ToggleRow,
 } from "./kit";
+import { InnerHead, OneOf, OnOff, RowButton, RowGroup, SaveLine, SettingLine, TextField, useSettingsLook } from "@/ui/design/patterns/settingRows";
+import { VoiceRows } from "./VoiceRows";
 import "./nexusManager.css";
 
 type Entry = {
@@ -262,6 +264,7 @@ function VoiceMain({
   openModel: (index: number | null) => void;
   openReadAloud: () => void;
 }) {
+  const look = useSettingsLook();
   const snapshot = useNexusSnapshot(ui.store);
   const source = useDictationSource();
   const readAloud = useReadAloudPrefs();
@@ -335,6 +338,26 @@ function VoiceMain({
   const enabled = (name: string, type: string) =>
     registry?.models.find((m) => m.name === name && m.type === type)?.enabled;
 
+  if (look) return (
+    <VoiceRows
+      models={models}
+      nameOf={voiceModelTitle}
+      cleanup={phone || !settings ? null : settings.cleanupModel}
+      failed={failed}
+      loaded={phone ? !!registry : !!settings}
+      stateOf={(model, index) => {
+        const on = model.enabled === false ? false : enabled(model.name, model.type);
+        return model.keyRef ? { tone: "warn", label: "Waits for the vault" } : on === false ? { label: "Off" }
+          : firstOfType.has(index) ? { tone: "good", label: "On" } : { label: "Standby" };
+      }}
+      onCleanup={(cleanupModel) => onSave({ ...settings!, cleanupModel })}
+      onVoice={phone || !settings ? undefined : (index) => onSave({ ...settings, models: voiceFirst(settings.models, index) })}
+      onListen={(signal) => playPhrase(ui, phrase.replace(/[“”]/g, ""), signal)}
+      onRetry={onRetry}
+      onOpen={phone ? undefined : openModel}
+      onAdd={!phone && settings && settings.models.length < 16 ? () => openModel(null) : undefined}
+    />
+  );
   return (
     <div className="nx-settings-stack" data-testid="nexus-settings-voice">
       <AccessLead
@@ -465,6 +488,14 @@ function VoiceMain({
   );
 }
 
+/** The first model that speaks is the one in use: this puts another one in its place. */
+function voiceFirst(list: readonly Entry[], voice: number): Entry[] {
+  const models = [...list];
+  const first = models.findIndex((m) => m.type === "text-to-speech");
+  if (voice >= 0 && first >= 0 && voice !== first) models.splice(first, 0, ...models.splice(voice, 1));
+  return models;
+}
+
 function VoiceModelPage({
   settings,
   index,
@@ -480,6 +511,7 @@ function VoiceModelPage({
   onSetEnabled: (model: Entry, enabled: boolean) => Promise<void>;
   onVault: () => void;
 }) {
+  const look = useSettingsLook();
   const existing = index === null ? null : settings.models[index] ?? null;
   const [draft, setDraft] = useState<Entry>(
     existing ?? {
@@ -543,6 +575,42 @@ function VoiceModelPage({
       setSaving(false);
     }
   };
+  if (look) {
+    const changed = Boolean(existing) && (["name", "type", "endpoint"] as const).some((key) => draft[key] !== existing![key]) ||
+      Boolean(existing) && (draft.keyRef ?? "") !== (existing!.keyRef ?? "");
+    const kinds = [{ value: "speech-to-text", label: "Speech to text" }, { value: "text-to-speech", label: "Text to speech" }] as const;
+    return (
+      <div data-testid="nexus-voice-model">
+        <InnerHead back="Voice" onBack={onClose} title={existing ? voiceModelTitle(existing.name) : "Add a voice model"} say={existing ? undefined : "Connect a speech service of your own."} />
+        <RowGroup>
+          <SettingLine label="Name" stacked>
+            <TextField aria-label="Name" value={draft.name} maxLength={128} disabled={saving} placeholder="For example studio-voice" onChange={(e) => update({ name: e.currentTarget.value })} />
+          </SettingLine>
+          <SettingLine label="What it does">
+            <OneOf label="What it does" value={draft.type} options={kinds} disabled={saving} onChange={(type) => update({ type })} />
+          </SettingLine>
+          <SettingLine label="Address" stacked>
+            <TextField type="url" aria-label="Address" value={draft.endpoint} maxLength={512} placeholder="https://" disabled={saving} onChange={(e) => update({ endpoint: e.currentTarget.value })} />
+          </SettingLine>
+          <SettingLine label="Key" hint="The name of one you keep in the vault. Not every service needs it." stacked>
+            <TextField aria-label="Key from the vault" value={draft.keyRef ?? ""} placeholder="secret://name" disabled={saving} onChange={(e) => update({ keyRef: e.currentTarget.value })} />
+            <RowButton kind="icon" aria-label="Open the vault" title="Open the vault" onClick={onVault}><KeyRound aria-hidden="true" /></RowButton>
+          </SettingLine>
+          <SettingLine label="Use this model">
+            <OnOff label="Use this model" value={(existing ?? draft).enabled !== false} disabled={saving || toggling} data-testid="nexus-voice-model-enabled" onChange={(on) => void toggle(on)} />
+          </SettingLine>
+          {existing ? <SettingLine label="Remove this model"><RowButton kind="quiet" disabled={saving} onClick={() => void remove()}>Remove</RowButton></SettingLine> : null}
+        </RowGroup>
+        {existing ? <SaveLine changed={changed} saving={saving} error={notice} onUndo={() => { setDraft(existing); setNotice(null); }} onSave={() => void save()} /> : <>
+          {notice ? <p role="alert" data-tone="bad" className="lens-rows-after">{notice}</p> : null}
+          <div className="lens-row-actions" data-end="">
+            <RowButton kind="quiet" disabled={saving} onClick={onClose}>Cancel</RowButton>
+            <RowButton kind="key" disabled={saving} onClick={() => void save()}>Add</RowButton>
+          </div>
+        </>}
+      </div>
+    );
+  }
   return (
     <div className="nx-solo" data-testid="nexus-voice-model">
       <FocusCard
@@ -668,9 +736,8 @@ function ReadAloudPage({
     try {
       saveReadAloudPrefs({ mode, skipCode, linkTitles, keepOriginal });
       if (settings) {
-        const models = [...settings.models];
-        const first = models.findIndex((m) => m.type === "text-to-speech");
-        if (voice >= 0 && first >= 0 && voice !== first) models.splice(first, 0, ...models.splice(voice, 1));
+        const first = settings.models.findIndex((m) => m.type === "text-to-speech");
+        const models = voiceFirst(settings.models, voice);
         const cleanupModel: Cleanup = punctuation
           ? settings.cleanupModel === "off" ? "codex" : settings.cleanupModel
           : "off";

@@ -7,12 +7,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatStreamRow } from "@/lib/types";
 import type { ChatContract, ControlRequestContract } from "@/ui/workbench/contracts";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatPanel } from "../ChatPanel";
 import { Composer } from "../composer/Composer";
+import { describeDesigns } from "@/testing/composerDesigns";
 import { ComposerInput } from "../composer/ComposerInput";
 import { AuxNoticeStrip } from "../composer/AuxNoticeStrip";
 import { ChatListItemRepliesContext } from "./ListItemReply";
@@ -191,7 +192,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("ChatQuoteTray and ChatItemReplyTray consolidation inside AuxiliaryChatBar", () => {
+describeDesigns("ChatQuoteTray and ChatItemReplyTray consolidation inside AuxiliaryChatBar", (design) => {
   it("counts only answered items on Send, including edits made during an empty-text submit", async () => {
     let accept!: () => void;
     const submit = vi.fn(() => new Promise<void>(resolve => { accept = resolve; }));
@@ -257,9 +258,7 @@ describe("ChatQuoteTray and ChatItemReplyTray consolidation inside AuxiliaryChat
     const reply2 = within(quoteBand).getByRole("textbox", {
       name: "Your reply to 2. Second option",
     }) as HTMLTextAreaElement;
-    const composerBox = within(
-      container.querySelector(".lens-docked-composer") as HTMLElement,
-    ).getByRole("textbox") as HTMLTextAreaElement;
+    const composerBox = container.querySelector(".lens-composer-input") as HTMLTextAreaElement;
 
     reply1.focus();
     fireEvent.change(reply1, { target: { value: "ship 1" } });
@@ -401,6 +400,14 @@ describe("ChatQuoteTray and ChatItemReplyTray consolidation inside AuxiliaryChat
       Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
     expect(follows(actionCard, noticeStrip)).toBe(true);
+    if (design === "framed") {
+      // The reply stands in the box it belongs to, over the line to write on.
+      expect(follows(noticeStrip, queue)).toBe(true);
+      expect(follows(queue, composerShell)).toBe(true);
+      expect(composerShell.contains(quoteBand)).toBe(true);
+      expect(follows(quoteBand, composerShell.querySelector(".lens-composer-input")!)).toBe(true);
+      return;
+    }
     expect(follows(noticeStrip, quoteBand)).toBe(true);
     expect(follows(quoteBand, queue)).toBe(true);
     expect(follows(queue, composerShell)).toBe(true);

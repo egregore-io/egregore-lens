@@ -37,6 +37,7 @@ import {
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
 import { SurfaceFrameRailSeat, railStripSeatSurface } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
+import { useRoomToGrow } from "@/ui/workbench/frame/useGrowsInPlace";
 import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { PaneTab } from "@/ui/workbench/frame/PaneTab";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
@@ -88,7 +89,9 @@ export function AppHeader() {
   // A rail stepped aside by the narrow form reads as closed here: its toggle
   // reveals it and no seated control acts on a pane that is not on screen.
   const rightStashed = useNarrowRightRailStashed();
-  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null && !rightStashed;
+  // So does one that a large pane of the centre covers.
+  const rightCovered = layout.state.maximized != null && layout.state.maximized.regionId !== "right";
+  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null && !rightStashed && !rightCovered;
 
   // THE header contract: title + right-zone items follow the active MAIN
   // surface's contribution. Settings/picker/etc. declare nothing, so the
@@ -129,13 +132,46 @@ export function AppHeader() {
   // Tiled regions are the single source of truth; consult slot locks before
   // opening or closing a region.
   const narrowShell = useRailShell().narrow === true;
+  // Large in a narrow window, a side pane draws its own row over the whole width.
+  const stripShown = sideOpen && !(narrowShell && layout.state.maximized != null);
+  const agentChat = mainSurface?.extensionId === "lens.nexus" &&
+    mainContributionId === "nexus-conversation" &&
+    (mainSurface.chatBinding?.target.mode ?? mainSurface.params?.mode) === "session";
   const onToggleSide = () => {
+    // Hide puts the panel away in every width, so a large pane of it is small first.
+    const endLargeSide = () => {
+      if (layout.state.maximized?.regionId === "right") layout.restoreMaximizedSurface();
+    };
+    if (rightCovered && rightRegion.mode === "open" && rightRegion.tree != null) {
+      layout.restoreMaximizedSurface();
+      if (!rightStashed) return;
+    }
+    if (!sideOpen && agentChat) {
+      if (!isSlotStateAllowed("right", true)) return;
+      // A Brief is contextual. Restore the user's last tab ahead of it,
+      // including a tab in the closed tree saved by a previous app run.
+      const tabs = surfaceIdsInTree(rightRegion.tree ?? rightRegion.previousTree ?? null).filter(id => {
+        const surface = layout.state.surfaces[id];
+        return surface?.regionAffinity === "right" && surface.presentation !== "inspector" &&
+          !layout.state.floating.some(item => item.ref.surfaceId === id);
+      });
+      const tab = [rightRegion.activeSurfaceId, rightRegion.previousActiveSurfaceId, rightRegion.lastTabSurfaceId]
+        .find(id => id && tabs.includes(id)) ?? tabs[0];
+      if (tab) {
+        if (!rightStashed) layout.restoreRegion("right");
+        if (layout.getState?.().regions.right.activeSurfaceId !== tab) layout.focusSurface(tab);
+        if (rightStashed) notifySurfaceOpenRequested({ regionId: "right" });
+        return;
+      }
+      if (rightStashed) inspectSession();
+    }
     if (rightStashed) {
       notifySurfaceOpenRequested({ regionId: "right" });
       return;
     }
     // Narrow: Hide only steps the overlay aside; the region and its panes stay.
     if (narrowShell && sideOpen) {
+      endLargeSide();
       requestNarrowRightRailHide();
       return;
     }
@@ -186,6 +222,7 @@ export function AppHeader() {
       return;
     }
     if (isSlotStateAllowed("right", false)) {
+      endLargeSide();
       layout.closeRegion("right");
     }
   };
@@ -289,16 +326,18 @@ export function AppHeader() {
           activeRightSurface.extensionSurfaceId === "nexus-agent-brief" ||
           activeRightSurface.extensionSurfaceId === "nexus-thread-brief"),
     );
-  const lastMainBriefKeyRef = useRef<string | null>(null);
+  const lastMainBriefKeyRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     const key = mainSurface
       ? `${mainSurface.id}:${mainContributionId ?? ""}:${JSON.stringify(mainSurface.params ?? null)}`
       : null;
-    if (lastMainBriefKeyRef.current === null) {
+    if (lastMainBriefKeyRef.current === undefined) {
       lastMainBriefKeyRef.current = key;
       return;
     }
     if (key === lastMainBriefKeyRef.current) return;
+    // A covered Brief follows once it is on screen again; following now would uncover it.
+    if (rightCovered) return;
     lastMainBriefKeyRef.current = key;
     if (!rightBriefActive) return;
     if (
@@ -313,6 +352,7 @@ export function AppHeader() {
     mainContributionId,
     mainSurface,
     rightBriefActive,
+    rightCovered,
     sessionInspectTarget,
   ]);
   // Right tabs do not enter main navigation history. Remember the tab the
@@ -378,7 +418,7 @@ export function AppHeader() {
   // follows (main's active chat), drawn by that pane. Same press as before.
   const pressBriefRef = useRef<() => void>(() => {});
   pressBriefRef.current = () => {
-    if (inspectorSurface) {
+    if (inspectorSurface && !agentChat) {
       layout.focusSurface(inspectorSurface.id);
       notifySurfaceOpenRequested({ surfaceId: inspectorSurface.id });
     } else inspectSession();
@@ -404,7 +444,8 @@ export function AppHeader() {
   // The strip renders with panes open OR whenever a session owns main — the
   // rail header: a lone rail pane's row sits at the end of the tab strip
   // (TiledRegion seats it there, so the pane draws no row of its own).
-  const railSeatSurface = sideOpen ? railStripSeatSurface(layout) : null;
+  const roomToGrow = useRoomToGrow();
+  const railSeatSurface = sideOpen ? railStripSeatSurface(layout, roomToGrow) : null;
   // ⓘ must be reachable on a session even when the right region is closed
   // (its default state); it stays absent on non-session views with no panes.
   const rightPaneTabs =
@@ -423,14 +464,7 @@ export function AppHeader() {
           layout.openSurface(newPanePickerOpenInput(mainSurface))
         }
         onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
-        onOpenSession={() => {
-          if (inspectorSurface) {
-            layout.focusSurface(inspectorSurface.id);
-            notifySurfaceOpenRequested({ surfaceId: inspectorSurface.id });
-            return;
-          }
-          inspectSession();
-        }}
+        onOpenSession={pressBrief}
         sessionActive={inspectorActive}
         sessionSurfaceId={inspectorSurface?.id ?? null}
         sessionAvailable={inspectAvailable}
@@ -585,12 +619,13 @@ export function AppHeader() {
             isSideHeaderClosing={false}
             onToggleSide={onToggleSide}
             sideHeaderMinWidth={
-              sideOpen
+              stripShown
                 ? "min(var(--lens-header-side-width), 16rem)"
                 : "var(--lens-header-side-closed-width)"
             }
             sideHeaderWidth="var(--lens-header-side-width)"
             sideOpen={sideOpen}
+            stripShown={stripShown}
           >
             {reviewing && (
               <HeaderIcon title="Back from Mock-ups" onClick={leaveReview}>

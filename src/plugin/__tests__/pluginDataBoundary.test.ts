@@ -57,7 +57,7 @@ describe("C24 plugin data SQLite boundary gate", () => {
   });
 
   it("enforces category invariants for exception imports, read-only external sources, and host-owned stores", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "c24-t1729-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "data-boundary-"));
     try {
       const write = (rel: string, content: string) => {
         const full = path.join(tmp, rel);

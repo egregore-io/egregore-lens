@@ -45,21 +45,21 @@ _METHODS = frozenset({
     "projects.action_item_create", "projects.action_item_update",
     "projects.action_item_update_add", "projects.action_item_updates_list",
     "projects.action_item_link_add", "projects.action_item_associations_list",
-    "comments.threads_list", "comments.entries_list", "comments.agent_reply",
+    "comments.thread_resolve", "comments.threads_list", "comments.entries_list", "comments.agent_reply",
 })
 
 
 @pytest.fixture
 def console_entry(tmp_path):
     pyproject = Path(__file__).resolve().parents[5] / "pyproject.toml"
-    entry = tomllib.loads(pyproject.read_text())["project"]["scripts"]["lens"]
+    entry = tomllib.loads(pyproject.read_text())["project"]["scripts"]["lens-cmd"]
     launcher = tmp_path / "bin" / "lens"
     launcher.parent.mkdir()
     launcher.write_text(
         f"#!{sys.executable}\n"
         "from importlib.metadata import EntryPoint\n"
         "import sys\n"
-        f"sys.exit(EntryPoint(name='lens', value={entry!r}, group='console_scripts').load()())\n"
+        f"sys.exit(EntryPoint(name='lens-cmd', value={entry!r}, group='console_scripts').load()())\n"
     )
     launcher.chmod(0o700)
     return launcher
@@ -180,7 +180,7 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
         return launch(console_entry, cdp_store, "ticket", *words, **kwargs)
 
     created = ticket(
-        "create", "--title", "Quartz routing repair", "--project", cdp_store.project.id,
+        "create", "--title", "Quartz routing repair", "--type", "bug", "--project", cdp_store.project.id,
         "--assignee", "Operator", "--priority", "high", "--label", "transport", "--who", "Tester",
         stdin="Current scope: repair the quartz route.\n",
     )
@@ -205,7 +205,10 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
     assert all(update.author == "Tester" for update in updates)
     assert {update.kind for update in updates} >= {"started", "note", "status_change", "assignee_change"}
 
-    target = ticket("create", "--title", "Secondary latch inspection", "--who", "Tester", stdin="Inspect the latch.\n")
+    target = ticket(
+        "create", "--title", "Secondary latch inspection", "--type", "issue",
+        "--project", cdp_store.project.id, "--who", "Tester", stdin="Inspect the latch.\n",
+    )
     target_ref = target.stdout.strip().splitlines()[-1]
     link = json.loads(ticket("link", ref, "blocks", target_ref, "--who", "Tester").stdout)
     assert link["created_by"] == "Tester" and link["target_ref"] == target_ref

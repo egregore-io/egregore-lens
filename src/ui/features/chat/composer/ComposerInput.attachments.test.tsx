@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 
 const {
@@ -54,12 +55,16 @@ vi.mock("@/stores/session/sessions", () => ({
     activeProfile: chatState.activeProfile,
     inFlight: chatState.inFlight,
     ready: chatState.ready,
+    pendingMessages: [],
+    toolCalls: [],
     sendMessage: mockSendMessage,
     sendQueuedMessages: vi.fn(),
     stop: vi.fn(),
   }),
 }));
 
+vi.mock("@/stores/ai/scaffolds", () => ({ useScaffoldPort: () => ({ getScaffold: () => undefined }) }));
+vi.mock("@/stores/controlRequests/controlRequests", () => ({ useControlRequests: () => [], respondToControlRequest: vi.fn() }));
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({
     listProviders: mockPickerListProviders,
@@ -99,8 +104,8 @@ vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
   compressImageForAttachment: mockCompressImageForAttachment,
 }));
 
-import { ComposerInput } from "./ComposerInput";
-import { ChatMentionsContext } from "./ChatMentions";
+import { ComposerInBar as ComposerInput, describeDesigns, showWaiting } from "@/testing/composerDesigns";
+import { MentionsContext } from "@/ui/features/mentions";
 import { ComposerDraft } from "./ComposerDraft";
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 
@@ -226,7 +231,7 @@ function renderComposerWithContract(contract: ChatContract) {
   );
 }
 
-describe("ComposerInput image attachments", () => {
+describeDesigns("ComposerInput image attachments", (design) => {
   afterEach(() => {
     cleanup();
   });
@@ -315,7 +320,7 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     const file = new File(["cat"], "cat.png", {
       type: "image/png",
@@ -375,7 +380,7 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     const file = new File(["cat"], "cat.png", {
       type: "image/png",
@@ -419,7 +424,7 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
@@ -571,7 +576,7 @@ describe("ComposerInput image attachments", () => {
     ).toBeTruthy();
 
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
       expect.any(Error),
@@ -609,7 +614,7 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
@@ -806,7 +811,7 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
@@ -861,7 +866,7 @@ describe("ComposerInput image attachments", () => {
     });
     openAddContentMenu();
     const item = await screen.findByRole("menuitem", {
-      name: "Add attachment",
+      name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment",
     });
 
     expect(item.getAttribute("data-disabled")).toBe(null);
@@ -1113,6 +1118,46 @@ describe("ComposerInput image attachments", () => {
     expect(model.getAttribute("data-disabled")).not.toBeNull();
   });
 
+  it.each([false, true])("clears attachment notices on removal and Send (retained draft %s)", async retained => {
+    const draft = retained ? new ComposerDraft() : undefined;
+    renderComposer(<ComposerInput draftStore={draft} />);
+    const input = screen.getByLabelText("Choose image attachment");
+    const attach = (file: File) => fireEvent.change(input, { target: { files: [file] } });
+    attach(new File(["image"], "good.png", { type: "image/png" }));
+    const remove = await screen.findByRole("button", { name: "Remove good.png" });
+    const invalid = new File(["svg"], "bad.svg", { type: "image/svg+xml" });
+    attach(invalid);
+    expect(screen.getByText(/SVG images can't/)).toBeTruthy();
+    fireEvent.click(remove);
+    expect(screen.queryByText(/SVG images can't/)).toBeNull();
+    attach(invalid);
+    expect(screen.getByText(/SVG images can't/)).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "send this" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send" })); });
+    expect(screen.queryByText(/SVG images can't/)).toBeNull();
+    expect(mockSendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("expires attachment notices even after leaving a retained draft", () => {
+    vi.useFakeTimers();
+    try {
+      const draft = new ComposerDraft();
+      draft.setText("keep my text");
+      draft.setAttachmentError("Upload failed");
+      const view = renderComposer(<ComposerInput draftStore={draft} />);
+      expect(screen.getByText("Upload failed")).toBeTruthy();
+      view.unmount();
+      vi.advanceTimersByTime(7000);
+      draft.setAttachmentError("Upload failed");
+      vi.advanceTimersByTime(1100);
+      expect(draft.getSnapshot().attachmentError).toBe("Upload failed");
+      vi.advanceTimersByTime(7000);
+      expect(draft.getSnapshot()).toMatchObject({ attachmentError: null, text: "keep my text" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects SVG attachments with a plain-English toast and inline error", async () => {
     renderComposer();
 
@@ -1123,7 +1168,7 @@ describe("ComposerInput image attachments", () => {
     });
     openAddContentMenu();
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     expect(
       screen.getByLabelText("Choose image attachment").getAttribute("accept"),
@@ -1164,7 +1209,7 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
@@ -1205,28 +1250,29 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     const mention = await screen.findByRole("menuitem", {
-      name: /Insert @ mention/,
+      name: design === "framed" ? /Mention someone/ : /Insert @ mention/,
     });
     const channel = await screen.findByRole("menuitem", {
-      name: /Insert # channel/,
+      name: design === "framed" ? /Link a channel/ : /Insert # channel/,
     });
     const command = await screen.findByRole("menuitem", {
-      name: /Insert \/ command/,
+      name: design === "framed" ? /Command or skill/ : /Insert \/ command/,
     });
 
     expect(mention.getAttribute("data-disabled")).toBeNull();
     expect(channel.getAttribute("data-disabled")).toBeNull();
     // Slash command stays honestly disabled when this chat declares no commands.
-    expect(command.getAttribute("data-disabled")).toBe("");
+    // (The framed row is also today's own button, which then writes the sign itself.)
+    expect(command.getAttribute("data-disabled")).toBe(design === "framed" ? null : "");
     fireEvent.click(mention);
     await waitFor(() => expect(textarea.value).toContain("@"));
   });
 
   it("a chat picker inserts a chip while retaining plain text", async () => {
-    renderComposer(<ChatMentionsContext.Provider value={{
+    renderComposer(<MentionsContext.Provider value={{
       candidates: [{ key: "a", seed: "a", label: "Alice", projectId: null, pm: false }],
       reachOf: () => ({ notified: true, reason: null }),
-    }}><ComposerInput /></ChatMentionsContext.Provider>);
+    }}><ComposerInput /></MentionsContext.Provider>);
     const field = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
     fireEvent.change(field, { target: { value: "hello @al" } });
     await screen.findByRole("option", { name: /Alice/ });
@@ -1256,8 +1302,8 @@ describe("ComposerInput image attachments", () => {
 
       // "+" menu omits "Insert @ mention" while keeping other items.
       openAddContentMenu();
-      await screen.findByRole("menuitem", { name: /Insert # channel/ });
-      expect(screen.queryByRole("menuitem", { name: /Insert @ mention/ })).toBeNull();
+      await screen.findByRole("menuitem", { name: design === "framed" ? /Link a channel/ : /Insert # channel/ });
+      expect(screen.queryByRole("menuitem", { name: design === "framed" ? /Mention someone/ : /Insert @ mention/ })).toBeNull();
 
       unmount();
     }
@@ -1312,7 +1358,7 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     const item = await screen.findByRole("menuitem", {
-      name: "Add attachment",
+      name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment",
     });
 
     expect(item.getAttribute("data-disabled")).toBe(null);
@@ -1324,7 +1370,7 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Add attachment" }),
+      await screen.findByRole("menuitem", { name: design === "framed" ? /^Add a(n image| file)/ : "Add attachment" }),
     );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
@@ -1441,7 +1487,7 @@ function openAddContentMenu() {
   fireEvent.click(button);
 }
 
-describe("ComposerInput steer fork", () => {
+describeDesigns("ComposerInput steer fork", (design) => {
   function contractWithSteer(
     steer: (input: unknown) => void,
     options: {
@@ -1474,13 +1520,15 @@ describe("ComposerInput steer fork", () => {
   }
 
   function renderComposerWithAuxiliaryBar(contract: ChatContract) {
-    return render(
+    const view = render(
       <ChatContractProvider contract={contract}>
         <AuxiliaryChatBar>
           <ComposerInput />
         </AuxiliaryChatBar>
       </ChatContractProvider>,
     );
+    showWaiting();
+    return view;
   }
 
   beforeEach(() => {
@@ -1674,7 +1722,7 @@ describe("ComposerInput steer fork", () => {
   function queueEditor(contract: ChatContract) {
     return (
       <ChatContractProvider contract={contract}>
-        <AuxiliaryChatBar />
+        <AuxiliaryChatBar><ComposerInput /></AuxiliaryChatBar>
       </ChatContractProvider>
     );
   }
@@ -1688,6 +1736,7 @@ describe("ComposerInput steer fork", () => {
     (message) => {
       const edit = vi.fn();
       const { rerender } = render(queueEditor(editableQueueContract(edit)));
+      showWaiting();
       fireEvent.click(
         screen.getByRole("button", { name: "Edit queued message" }),
       );
@@ -1711,6 +1760,7 @@ describe("ComposerInput steer fork", () => {
   it("reloads current queue content on every explicit edit without overwriting an active draft", () => {
     const edit = vi.fn();
     const { rerender } = render(queueEditor(editableQueueContract(edit)));
+    showWaiting();
     fireEvent.click(
       screen.getByRole("button", { name: "Edit queued message" }),
     );
@@ -1760,6 +1810,7 @@ describe("ComposerInput steer fork", () => {
           }),
       );
       render(queueEditor(editableQueueContract(edit)));
+      showWaiting();
       fireEvent.click(
         screen.getByRole("button", { name: "Edit queued message" }),
       );
@@ -1812,6 +1863,7 @@ describe("ComposerInput steer fork", () => {
         }),
     );
     const { rerender } = render(queueEditor(editableQueueContract(edit)));
+    showWaiting();
     fireEvent.click(
       screen.getByRole("button", { name: "Edit queued message" }),
     );
@@ -1865,6 +1917,7 @@ describe("ComposerInput steer fork", () => {
         }),
       ),
     );
+    showWaiting();
     fireEvent.click(
       screen.getAllByRole("button", { name: "Move queued message down" })[0]!,
     );
@@ -1962,7 +2015,7 @@ describe("ComposerInput steer fork", () => {
         ?.getAttribute("aria-label"),
     ).toBe("Queue state: Sent");
     fireEvent.click(
-      screen.getAllByRole("button", { name: "Interrupt & send" })[0]!,
+      screen.getAllByRole("button", { name: design === "framed" ? "Send now" : "Interrupt & send" })[0]!,
     );
     expect(redirectQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
 
@@ -2024,7 +2077,6 @@ describe("ComposerInput steer fork", () => {
   it("requires a deliberate second action to cancel a queued phone prompt", () => {
     const cancelQueuedMessage = vi.fn();
     const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     const match = window.matchMedia;
     window.matchMedia = () => ({ matches: true } as MediaQueryList);
     document.documentElement.setAttribute("data-lens-mobile", "true");
@@ -2039,14 +2091,17 @@ describe("ComposerInput steer fork", () => {
       }));
       const remove = screen.getByRole("button", { name: "Cancel queued message" });
       fireEvent.click(remove);
+      const asked = screen.getByRole("dialog", { name: "Cancel queued message?" });
+      fireEvent.click(within(asked).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(cancelQueuedMessage).not.toHaveBeenCalled();
       expect(remove.textContent).toContain("Cancel");
       fireEvent.click(remove);
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel queued message" }));
       expect(cancelQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
     } finally {
       document.documentElement.removeAttribute("data-lens-mobile");
       window.matchMedia = match;
-      confirm.mockRestore();
     }
   });
 
@@ -2384,7 +2439,7 @@ describe("ComposerInput steer fork", () => {
       });
     const view = renderComposerWithAuxiliaryBar(queueContract());
 
-    const redirect = screen.getByRole("button", { name: "Steer now" });
+    const redirect = screen.getByRole("button", { name: design === "framed" ? "Send now" : "Steer now" });
     fireEvent.click(redirect);
     fireEvent.click(redirect);
     expect(redirectQueuedMessage).toHaveBeenCalledTimes(1);
@@ -2403,7 +2458,7 @@ describe("ComposerInput steer fork", () => {
     );
 
     expect(screen.getByLabelText("Queue state: Steering")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: design === "framed" ? "Send now" : "Steer now" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();

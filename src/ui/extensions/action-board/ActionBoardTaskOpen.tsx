@@ -6,6 +6,8 @@
 // acceptance criteria and subtasks when present. The discussion follows it
 // in `ActionDetail`. A subtask is a ticket like any other: it opens in place
 // as the same card, and its own subtasks open in turn.
+import { useShownHere } from "@/ui/workbench/frame/shownHere";
+import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   ArrowUpRight, Bug, ChevronDown, ChevronRight, Clock, CornerLeftUp, Pencil, Plus, Sparkles, Tag, TrendingUp, Wrench,
@@ -15,7 +17,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Identicon, Input,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { AuthoredMarkdown, PeekFor } from "@/ui/extensions/host";
+import { AuthoredMarkdown, loadAuthoredMarkdown, MentionField, PeekFor, type CommentMentionControl, type MentionFieldHandle } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL, actionDisplayTitle, criteriaLines, storyProgress, taskType,
   type ActionItem, type ActionStatus,
@@ -25,7 +27,7 @@ import { ActionStatusChip, type TicketLifecycleChoice, Pill, PriorityGlyph, Stat
 import { usePhoneBoard } from "./usePhoneBoard";
 import { ActionItemBlockedChip } from "./ActionBoardBlockedMark";
 import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
-import { TicketFrameControls, ticketHeaderDeclaration } from "./actionBoardTicketHeader";
+import { TicketFrameControls, shownTicket, ticketHeaderDeclaration } from "./actionBoardTicketHeader";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import "./action-board.css";
@@ -36,6 +38,7 @@ import "./ticketConversation.css";
 import { authoredLineBreaks } from "./taskDescriptionText";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { backendRefusalText } from "./actionBoardStore";
+import { said } from "@/lib/boardWord";
 
 /** Subtasks shown before "Show more". */
 export const SUBTASKS_SHOWN = 6;
@@ -70,8 +73,9 @@ export function TaskTypeGlyph({ item }: { item: Pick<ActionItem, "labels"> }) {
 
 /** A ticket's owner as its avatar, or a dashed ring when nobody owns it. */
 export function TaskOwnerMark({ id }: { id: string }) {
+  const { name } = useTicketOwnerDisplay()(null, id);
   return id
-    ? <Identicon seed={id} className="lens-task-owner-mark" />
+    ? <Identicon seed={agentFaceSeed(name, id)} className="lens-task-owner-mark" />
     : <span className="lens-task-owner-mark lens-task-owner-none" aria-hidden="true" />;
 }
 
@@ -142,7 +146,7 @@ export function TaskMetaLine({
     <>
       {owner.candidates.map((choice) => (
         <DropdownMenuItem key={choice.id} onSelect={() => owner.assign(choice.id)}>
-          <Identicon seed={choice.id} className="lens-task-owner-mark" />
+          <Identicon seed={agentFaceSeed(choice.label, choice.id)} className="lens-task-owner-mark" />
           {choice.label}
         </DropdownMenuItem>
       ))}
@@ -152,7 +156,7 @@ export function TaskMetaLine({
   const ownerPicker = owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
     <DropdownMenu>
       {/* The owner menu keeps its click; hovering it peeks at the owner (Operator: every chip peeks). */}
-      <PeekFor anchor="inline" {...(ownerId ? { person: { name: shownOwner.unknown ? ownerId : ownerName, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+      <PeekFor anchor="inline" {...(ownerId ? { person: { name: shownOwner.unknown ? ownerId : ownerName, role: said(item.egregoreProjectId, "Owner of this ticket"), projectId: item.egregoreProjectId || null } } : {})}>
         <DropdownMenuTrigger asChild>
           <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
             title={ownerTitle} aria-label={`Change owner: ${ownerName || "none"}`}>
@@ -167,13 +171,14 @@ export function TaskMetaLine({
       </DropdownMenuContent>
     </DropdownMenu>
   ) : (
-    <PeekFor openOnClick {...(ownerId ? { person: { name: shownOwner.unknown ? ownerId : ownerName, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+    <PeekFor openOnClick {...(ownerId ? { person: { name: shownOwner.unknown ? ownerId : ownerName, role: said(item.egregoreProjectId, "Owner of this ticket"), projectId: item.egregoreProjectId || null } } : {})}>
       <span className="lens-task-chip" title={ownerTitle}>{ownerFace}</span>
     </PeekFor>
   );
   const frame = useContext(TicketFrameControls);
   const age = formatRelativeTime(item.updatedAt);
   const ageTitle = `Updated ${age} · created ${formatRelativeTime(item.createdAt)}`;
+  useShownHere(frame?.taskId === item.id ? shownTicket(item) : null);
   const framed = useSurfaceHeader(frame?.taskId === item.id ? ticketHeaderDeclaration({
     task: item,
     popOut: frame.popOut,
@@ -191,7 +196,7 @@ export function TaskMetaLine({
     ? <div className="lens-board-mobile-field"><span>{label}</span>{value}</div>
     : value;
   return (
-    <div className="lens-task-meta" role="group" aria-label="Task details">
+    <div className="lens-task-meta" role="group" aria-label={said(item.egregoreProjectId, "Ticket details")}>
       <TicketOwnerNamesSource projectIds={[item.egregoreProjectId]} />
       {showStatus ? field("Status",
         <ActionStatusChip lifecycle={lifecycle} status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas} ring />
@@ -216,7 +221,7 @@ export function TaskMetaLine({
           {age}
         </span>}
         {metadata && lifecycleAction ? <details className="ticket-more">
-          <summary aria-label="More ticket actions">•••</summary>{lifecycleAction}
+          <summary aria-label={said(item.egregoreProjectId, "More ticket actions")}>•••</summary>{lifecycleAction}
         </details> : lifecycleAction}
         {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
         {onOpenOwn ? (
@@ -233,6 +238,9 @@ export function TaskMetaLine({
     </div>
   );
 }
+
+/** What draws a ticket's text is fetched with the ticket, so the text is not drawn twice. */
+export const ticketTextReady: Promise<unknown> = loadAuthoredMarkdown().catch(() => undefined);
 
 /**
  * The description as written, in the chat's Markdown renderer: labels in
@@ -545,7 +553,7 @@ export function TaskTitleField({ value, onChange, onSave, onCancel, autoFocus }:
       ref={field}
       className="lens-task-title-field"
       aria-label="Title"
-      placeholder="New action"
+      placeholder="Title"
       value={value}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={editKeys(onSave, onCancel, true)}
@@ -554,23 +562,36 @@ export function TaskTitleField({ value, onChange, onSave, onCancel, autoFocus }:
 }
 
 /** A text field of the card (description, acceptance criteria), edited where it is drawn, as raw text. */
-export function TaskTextField({ label, placeholder, value, onChange, onSave, onCancel }: {
+export function TaskTextField({ label, placeholder, value, line = false, autoFocus, className = "lens-task-text-field", control, onChange, onSave, onCancel }: {
+  /** One line of text that wraps: Enter ends it. */
+  line?: boolean;
+  autoFocus?: boolean;
+  className?: string;
   label: string;
   placeholder: string;
   value: string;
+  control?: CommentMentionControl | null;
   onChange: (value: string) => void;
   onSave: () => void;
   onCancel: () => void;
 }) {
+  const field = useRef<MentionFieldHandle>(null);
+  useEffect(() => {
+    if (autoFocus) field.current?.element?.focus({ preventScroll: true });
+  }, [autoFocus]);
   return (
-    <textarea
-      className="lens-task-text-field"
-      aria-label={label}
+    <MentionField
+      ref={field}
+      className={className}
+      label={label}
       placeholder={placeholder}
       value={value}
-      rows={2}
-      onChange={(event) => onChange(event.target.value)}
-      onKeyDown={editKeys(onSave, onCancel, false)}
+      control={control}
+      rows={line ? 1 : 2}
+      autoGrow={false}
+      showStatus={false}
+      onChange={(next) => onChange(line ? next.replace(/\s*\n\s*/g, " ") : next)}
+      onKeyDown={editKeys(onSave, onCancel, line)}
     />
   );
 }

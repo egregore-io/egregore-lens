@@ -1,6 +1,6 @@
 # Running Subagents & Workers Contract
 
-Status: IN BUILD · T-552 · 2026-11-29
+Status: IN BUILD · 2026-11-29
 
 This contract defines how canonical running subagents and background workers are
 validated, owned, kept fresh, deduplicated, and surfaced across Lens (`NexusStore`,
@@ -83,7 +83,7 @@ distinguish four states strictly:
 | `runtimePhase` is `"unavailable"` or `"disconnected"` (or any non-`undefined`, non-`"awaitingSnapshot"`, non-`"ready"` phase) | Per-agent snapshot refused (`unauthorized`, `notFound`, `unavailable`, `invalidSnapshot`), watch failed, or stream disconnected/closed | **Return `[]` immediately.** Never read retained `runtimeSnapshot.runtime` and never fall back to `fleetRuntime` or `member`. |
 | `runtimePhase === "ready"` with `runtime === null` or `!isRuntimeLiveForSubagents(runtime)` | Authoritative snapshot proved runtime absent, stopped (`active === false` / `stoppedAt != null`), or offline | **Return `[]` immediately.** Never fall back to stale `fleetRuntime` or `member`. |
 | `runtimePhase === "ready"` with live `runtime` and `runtime.subagents !== undefined` (including `[]`) | Authoritative snapshot explicitly reported current subagents (empty `[]` means zero running) | **Return `liveSubagentsOf(runtime.subagents)`.** Do not refill an empty `[]` from `fleetRuntime` or `member`. |
-| `runtimePhase === "ready"` with live `runtime` and `runtime.subagents === undefined` | Older Gateway without T-552 `subagents` field on `runtime.snapshot` | Fall back to `fleetRuntime` (if live and `subagents !== undefined`), else `member` (if `isLivePresence(member.presence)`). |
+| `runtimePhase === "ready"` with live `runtime` and `runtime.subagents === undefined` | Older Gateway without  `subagents` field on `runtime.snapshot` | Fall back to `fleetRuntime` (if live and `subagents !== undefined`), else `member` (if `isLivePresence(member.presence)`). |
 | `runtimePhase === "awaitingSnapshot"` with `awaitingRecovery !== true` | Initial watch handshake before any refusal or disconnect | Ignore any retained `runtimeSnapshot.runtime`; fall back to live `fleetRuntime` / `member`. |
 | `runtimePhase === "awaitingSnapshot"` with `awaitingRecovery === true` | Reconnecting after a refused (`unavailable` / `notFound` / `unauthorized` / invalid) or `disconnected` watch | **Return `[]` immediately.** Keep the refusal veto latched across `connecting` until a fresh `ready` snapshot clears `awaitingRecovery`. |
 | `runtimePhase === undefined` | Fleet-only surfaces (`RailSection`, `AgentsGrid`, `Dashboard`, `ProjectNexusIntegration`) or legacy host without `events:runtime-snapshot` | Check `runtime` (if live and `subagents !== undefined`) -> `fleetRuntime` (if live and `subagents !== undefined`) -> `member` (if `isLivePresence(member.presence)`). |

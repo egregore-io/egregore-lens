@@ -26,16 +26,36 @@ import type {
   ActionItemsGroupIntoStoryInput,
   ActionItemsGroupIntoStoryResult,
 } from "@/runtime/types/projects";
+import { useNotesShownElsewhere } from "./ticketSeats";
 import {
+  applyOptimisticTicket,
+  beginTicketWrite,
   BoardGestureRefused,
+  clearBoardEntityStore,
   createActionItem,
   currentActionItemsDoor,
   currentActionItemsVisit,
   createExtensionStorage,
   deleteActionItem,
+  diffTicketPatch,
+  ensureTicket,
+  getConfirmedTicketByIdOrRef,
+  getTicketByIdOrRef,
+  hasBoardEntityDoorProvider,
+  hasOptimisticTickets,
+  isTicketStale,
   listActionItems,
+  mergeTicketEntity,
+  reconcileFullBoardTickets,
   refreshActionColumns,
+  registerBoardEntityDoorProvider,
+  removeTicketEntity,
+  subscribeTicketEntity,
+  syncBoardEntityVisit,
   updateActionItem,
+  upsertDecisionEntities,
+  upsertTicketEntities,
+  upsertTicketEntity,
   useOpenExtensionSurface,
   type PersistedActionItem,
 } from "@/ui/extensions/host";
@@ -61,6 +81,7 @@ const ACTION_BOARD_ASSISTANT_SESSION_KEY = "assistant-session";
 export function usePersistentActionItems() {
   const [items, setItemsState] = useState<ActionItem[]>(() => readCachedItems());
   const itemsRef = useRef(items);
+  const [initialPending, setInitialPending] = useState(true);
 
   const replaceItems = useCallback((next: ActionItem[]) => {
     itemsRef.current = next;
@@ -70,11 +91,13 @@ export function usePersistentActionItems() {
   // The store notifies on every cache write (its own refreshes included), so
   // the hook only follows the cache; it never applies a refresh result itself.
   useEffect(() => {
-    const refresh = () => replaceItems(readCachedItems());
+    const refresh = () => replaceItems(overlayOptimisticTickets(readCachedItems()));
     const unsubscribe = subscribeActionBoardItems(refresh);
     refresh();
-    void refreshActionBoardItems();
-    return unsubscribe;
+    let mounted = true;
+    const settled = () => { if (mounted) setInitialPending(false); };
+    void readActionBoardForView().then(settled, settled);
+    return () => { mounted = false; unsubscribe(); };
   }, [replaceItems]);
 
   const setItems = useCallback(
@@ -87,21 +110,138 @@ export function usePersistentActionItems() {
     [replaceItems],
   );
 
-  return [items, setItems] as const;
+  return [items, setItems, initialPending] as const;
 }
 
-/** Follow one persisted task by its permanent alias in the board's shared cache. */
-export function useActionBoardTask(taskRef: string) {
-  const read = useCallback(() => readActionBoardItems().find((item) => item.ref === taskRef), [taskRef]);
-  const task = useSyncExternalStore(subscribeActionBoardItems, read, read);
-  const [loaded, setLoaded] = useState(false);
+// --- The tickets a person owns ---
+//
+// The phone's Workspace drawer shows three lines and a count. It asks for these
+// alone, and only while it is open: the board itself is hundreds of times larger.
+let assignedRead: ActionItem[] | null = null;
+let assignedAsking: Promise<void> | null = null;
+let assignedAgain = false;
+
+async function readAssignedItems(): Promise<void> {
+  const door = currentActionItemsDoor();
+  const visit = currentActionItemsVisit();
+  if (!door.listAssigned) return;
+  const { items } = await door.listAssigned();
+  if (currentActionItemsVisit() !== visit) return;
+  assignedRead = items.map(normalizeActionItem).filter(Boolean) as ActionItem[];
+}
+
+export function useAssignedActionItems(): { items: ActionItem[]; pending: boolean } {
+  const [state, setState] = useState({ items: assignedRead ?? [], pending: assignedRead === null });
   useEffect(() => {
     let mounted = true;
-    void refreshActionBoardItems().then(() => {
-      if (mounted) setLoaded(true);
-    });
-    return () => { mounted = false; };
+    const show = () => { if (mounted) setState({ items: assignedRead ?? [], pending: assignedRead === null }); };
+    const ask = (event?: Event) => {
+      if (event && !classifyBoardRefreshEvent(event).items) return;
+      if (assignedAsking) { assignedAgain = true; void assignedAsking.then(show); return; }
+      assignedAsking = (async () => {
+        do {
+          assignedAgain = false;
+          await readAssignedItems().catch(() => undefined);
+        } while (assignedAgain);
+      })().finally(() => { assignedAsking = null; });
+      void assignedAsking.then(show);
+    };
+    ask();
+    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, ask);
+    return () => { mounted = false; window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, ask); };
   }, []);
+  return state;
+}
+
+function overlayOptimisticTickets(items: ActionItem[]): ActionItem[] {
+  if (!hasOptimisticTickets()) return items;
+  let changed = false;
+  const next = items.map((item) => {
+    const live = getTicketByIdOrRef(item.id);
+    if (!live) return item;
+    const normalized = cachedNormalizedEntityTask(live);
+    if (!normalized || normalized === item) return item;
+    changed = true;
+    return normalized;
+  });
+  return changed ? next : items;
+}
+
+/** Read board items for detail views; only triggers `board.items_list` when `loadBoard` is true. */
+export function useActionBoardItemsForDetail(loadBoard: boolean): ActionItem[] {
+  const [items, setItems] = useState<ActionItem[]>(() => overlayOptimisticTickets(readCachedItems()));
+  useEffect(() => {
+    const refresh = () => setItems(overlayOptimisticTickets(readCachedItems()));
+    const unsubscribe = subscribeActionBoardItems(refresh);
+    refresh();
+    if (loadBoard) {
+      void readActionBoardForView();
+    }
+    return unsubscribe;
+  }, [loadBoard]);
+  return items;
+}
+
+/** Read already-cached board items without triggering a full `board.items_list` read (for single-ticket views opened from chips). */
+export function useCachedActionBoardItems(): ActionItem[] {
+  return useActionBoardItemsForDetail(false);
+}
+
+const normalizedTaskSnapshotCache = new WeakMap<PersistedActionItem, ActionItem | undefined>();
+
+function cachedNormalizedEntityTask(entity: PersistedActionItem): ActionItem | undefined {
+  if (normalizedTaskSnapshotCache.has(entity)) return normalizedTaskSnapshotCache.get(entity);
+  const normalized = normalizeActionItem(entity) ?? undefined;
+  normalizedTaskSnapshotCache.set(entity, normalized);
+  return normalized;
+}
+
+/**
+ * Follow one persisted task by its permanent alias in the unified entity store.
+ * Fetches ONLY this ticket (`board.items_get` / `board.item_get`) when not already
+ * held — never triggers a 1.8 MB `board.items_list` read just to open a chip!
+ */
+export function useActionBoardTask(taskRef: string) {
+  const read = useCallback(() => {
+    const fromEntity = getTicketByIdOrRef(taskRef);
+    if (fromEntity) return cachedNormalizedEntityTask(fromEntity);
+    return readActionBoardItems().find((item) => item.ref === taskRef);
+  }, [taskRef]);
+  const subscribe = useCallback((listener: () => void) => {
+    const unsubEntity = subscribeTicketEntity(taskRef, listener);
+    const unsubBoard = subscribeActionBoardItems(listener);
+    return () => {
+      unsubEntity();
+      unsubBoard();
+    };
+  }, [taskRef]);
+  const task = useSyncExternalStore(subscribe, read, read);
+  const readStale = useCallback(() => isTicketStale(taskRef), [taskRef]);
+  const stale = useSyncExternalStore(subscribe, readStale, readStale);
+  const [loaded, setLoaded] = useState(() => Boolean(read()));
+  useEffect(() => {
+    let mounted = true;
+    const owner = currentBoardOwner();
+    syncBoardEntityVisit(currentActionItemsVisit());
+    if (!hasBoardEntityDoorProvider()) {
+      registerBoardEntityDoorProvider(() => currentBoardOwner());
+    }
+    const settle = () => {
+      if (mounted) setLoaded(true);
+    };
+    const existing = read();
+    if (existing && !existing.lean && !stale) {
+      setLoaded(true);
+      return () => { mounted = false; };
+    }
+    if (existing) setLoaded(true);
+    if (owner && (owner.getBatch || owner.get)) {
+      void ensureTicket(taskRef, owner).then(settle, settle);
+    } else if (!existing) {
+      void readActionBoardForView().then(settle, settle);
+    }
+    return () => { mounted = false; };
+  }, [taskRef, read, stale]);
   return { task, loaded };
 }
 
@@ -147,7 +287,8 @@ export function findAuthoritativeActionBoardItemByRef(
     }
     authoritativeItemsByRef.set(items, index);
   }
-  return index.get(ref) ?? null;
+  const found = index.get(ref);
+  return found && !found.lean ? found : null;
 }
 
 /**
@@ -156,6 +297,8 @@ export function findAuthoritativeActionBoardItemByRef(
  * at dispatch (a ticket moved to another project is a stale target).
  */
 export function cachedItemScope(id: string): string | null {
+  const entity = getTicketByIdOrRef(id);
+  if (entity) return entity.egregoreProjectId || "";
   const item = readCachedItems().find((candidate) => candidate.id === id);
   return item ? item.egregoreProjectId || "" : null;
 }
@@ -369,6 +512,11 @@ function serializedItem(item: ActionItem): string {
   return serialized;
 }
 
+/** What the phone's own copy says before the board answers. It can be shortened: a text in it is no text to edit. */
+function readPhoneCopy(items: ActionItem[]): ActionItem[] {
+  return actionBoardStorage.phoneScoped ? items.map((item) => ({ ...item, lean: true })) : items;
+}
+
 function compactItemForLocalCache(item: ActionItem): Record<string, unknown> {
   const isTerminal = TERMINAL_CACHE_STATUSES.has(item.status);
   const textLimit = isTerminal ? 120 : 240;
@@ -486,11 +634,14 @@ function currentCacheFingerprint(): string | null {
   return cacheTextFingerprint(actionBoardStorage.readText(ITEMS_CACHE_KEY));
 }
 
+// Panes read the items as a React snapshot, so an empty cache must be the same list every time.
+const NO_ITEMS = Object.freeze([]) as unknown as ActionItem[];
+
 function readCachedItems(): ActionItem[] {
   if (useIdbItemCache()) {
     if (cachedRead) return cachedRead.items;
     const raw = actionBoardStorage.readText(ITEMS_CACHE_KEY);
-    if (!raw) return [];
+    if (!raw) return NO_ITEMS;
     const fingerprint = cacheTextFingerprint(raw);
     const fresh = parseCachedArray(raw)
       .map(normalizeActionItem)
@@ -511,7 +662,7 @@ function readCachedItems(): ActionItem[] {
   const fresh = parseCachedArray(raw)
     .map(normalizeActionItem)
     .filter(Boolean) as ActionItem[];
-  const items = shareUnchangedItems(fresh);
+  const items = shareUnchangedItems(readPhoneCopy(fresh));
   cachedRead = { fingerprint, fullFingerprint: null, items };
   if (itemSubscribers > 0) cachedReadFresh = true;
   return items;
@@ -521,26 +672,48 @@ type CacheDeltaHint = {
   upserts?: readonly ActionItem[];
   deletes?: readonly string[];
   headSeq?: number;
+  skipReconcile?: boolean;
 };
 
 let inMemoryCacheSeq = 0;
 
+function syncEntitiesFromCacheWrite(items: readonly ActionItem[], deltaHint?: CacheDeltaHint): void {
+  syncBoardEntityVisit(currentActionItemsVisit());
+  if (!hasBoardEntityDoorProvider()) {
+    registerBoardEntityDoorProvider(() => currentBoardOwner());
+  }
+  if (deltaHint?.skipReconcile) {
+    if (items.length) upsertTicketEntities(items);
+    return;
+  }
+  if (deltaHint && (deltaHint.upserts !== undefined || deltaHint.deletes !== undefined)) {
+    if (deltaHint.upserts?.length) upsertTicketEntities(deltaHint.upserts, { laneSeq: deltaHint.headSeq });
+    if (deltaHint.deletes?.length) {
+      for (const id of deltaHint.deletes) removeTicketEntity(id);
+    }
+    return;
+  }
+  reconcileFullBoardTickets(items, { laneSeq: deltaHint?.headSeq });
+}
+
 /** Write the cache. Never throws: a storage failure is logged and reported. */
 function writeCachedItems(items: ActionItem[], deltaHint?: CacheDeltaHint): unknown {
   if (useIdbItemCache()) {
-    const shared = deltaHint ? items : shareUnchangedItems(items.map(normalizeActionItem).filter(Boolean) as ActionItem[]);
+    syncEntitiesFromCacheWrite(items, deltaHint);
+    const isIncrementalDelta = Boolean(deltaHint && (deltaHint.upserts !== undefined || deltaHint.deletes !== undefined));
+    const shared = isIncrementalDelta ? items : shareUnchangedItems(items.map(normalizeActionItem).filter(Boolean) as ActionItem[]);
     inMemoryCacheSeq += 1;
     const token = `idb:${inMemoryCacheSeq}`;
     cachedRead = { fingerprint: token, fullFingerprint: token, items: shared };
     cachedReadFresh = itemSubscribers > 0;
-    if (deltaHint) {
+    if (isIncrementalDelta && deltaHint) {
       queueActionBoardIdbDelta({
         upserts: deltaHint.upserts,
         deletes: deltaHint.deletes,
         headSeq: deltaHint.headSeq ?? boardHeadSeq,
       });
     } else {
-      queueActionBoardIdbDelta({ fullReplace: shared, headSeq: boardHeadSeq });
+      queueActionBoardIdbDelta({ fullReplace: shared, headSeq: deltaHint?.headSeq ?? boardHeadSeq });
     }
     if (!legacyLocalCacheCleared) {
       legacyLocalCacheCleared = true;
@@ -569,6 +742,7 @@ function writeCachedItems(items: ActionItem[], deltaHint?: CacheDeltaHint): unkn
     if (fullChanged) {
       for (const listener of [...readStatusListeners]) listener();
     }
+    syncEntitiesFromCacheWrite(shared, deltaHint);
     return null;
   }
   const prevRead = cachedRead;
@@ -606,6 +780,7 @@ function writeCachedItems(items: ActionItem[], deltaHint?: CacheDeltaHint): unkn
   };
 
   if (isScrollActive()) {
+    syncEntitiesFromCacheWrite(shared, deltaHint);
     clearPendingLocalCacheFlush();
     const expectedGeneration = cacheGeneration;
     pendingLocalCacheFlush = runWhenScrollIdle(() => {
@@ -616,7 +791,11 @@ function writeCachedItems(items: ActionItem[], deltaHint?: CacheDeltaHint): unkn
     notifyItemListeners();
     return null;
   }
-  return commitLocalStorageWrite();
+  const writeErr = commitLocalStorageWrite();
+  if (writeErr === null) {
+    syncEntitiesFromCacheWrite(shared, deltaHint);
+  }
+  return writeErr;
 }
 
 function failureText(error: unknown): string {
@@ -692,10 +871,27 @@ let boardHeadOwner: ReturnType<typeof currentBoardOwner> = null;
 let boardHeadVisit = -1;
 let fullItemRefreshRequested = false;
 
+/**
+ * What a list or an event says of a ticket, over what is held of it. Delegates
+ * monotonic `boardSeq` / `updatedAt` ordering and explicit `lean` preservation
+ * to the unified core entity store so both agree identically.
+ */
+function overHeldItem(held: ActionItem | undefined, item: ActionItem, laneSeq?: number): ActionItem {
+  const { next } = mergeTicketEntity(held, item, laneSeq ? { laneSeq } : {});
+  return (normalizeActionItem(next) ?? next) as ActionItem;
+}
+
+function overHeldItems(items: ActionItem[], headSeq?: number): ActionItem[] {
+  if (!cachedRead || !items.some((item) => item.lean)) return items;
+  const held = new Map(cachedRead.items.map((item) => [item.id, item]));
+  return items.map((item) => overHeldItem(held.get(item.id), item, headSeq));
+}
+
 function patchItemsWithDelta(
   current: readonly ActionItem[],
   changed: readonly ActionItem[],
   deletedIds: readonly string[],
+  laneSeq?: number,
 ): ActionItem[] {
   const deleted = new Set(deletedIds);
   const byId = new Map<string, ActionItem>();
@@ -703,11 +899,16 @@ function patchItemsWithDelta(
     if (!deleted.has(item.id)) byId.set(item.id, item);
   }
   for (const item of changed) {
-    byId.set(item.id, item);
+    byId.set(item.id, overHeldItem(byId.get(item.id), item, laneSeq));
   }
   return Array.from(byId.values()).sort(
     (a, b) => (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt),
   );
+}
+
+/** For a view that opens: a read that is on its way is as good as one of its own. */
+function readActionBoardForView(): Promise<ActionItem[]> {
+  return refreshLoop ? refreshLoop.then(() => readCachedItems()) : refreshActionBoardItems();
 }
 
 export function refreshActionBoardItems(options?: { full?: boolean }): Promise<ActionItem[]> {
@@ -769,8 +970,10 @@ async function readBackendOnce(forceFull = false): Promise<void> {
         refreshRequested = true;
         return;
       }
+      const startedAnew = actionBoardStorage.phoneScoped &&
+        typeof delta.headSeq === "number" && delta.headSeq < boardHeadSeq;
       if (
-        !delta.fullReload &&
+        !delta.fullReload && !startedAnew &&
         cachedRead !== null &&
         cachedRead.fullFingerprint !== null &&
         currentCacheFingerprint() === startedAtCache
@@ -779,11 +982,17 @@ async function readBackendOnce(forceFull = false): Promise<void> {
           .map(normalizeActionItem)
           .filter(Boolean) as ActionItem[];
         const deletedIds = delta.deletedItemIds ?? [];
-        next = patchItemsWithDelta(cachedRead.items, normalized, deletedIds);
         nextHeadSeq = Math.max(boardHeadSeq, delta.headSeq ?? 0);
+        next = patchItemsWithDelta(cachedRead.items, normalized, deletedIds, nextHeadSeq || undefined);
         appliedDeltaHint = { upserts: normalized, deletes: deletedIds, headSeq: nextHeadSeq };
       }
     } catch (error) {
+      if (actionBoardStorage.phoneScoped) {
+        // The line broke or was too slow for a small answer: the whole list would not get through either. What is held
+        // stays, marked as stale, and the next event, view or connection asks again from the same place.
+        if (generation === cacheGeneration) setReadFailure(failureText(error));
+        return;
+      }
       // Fall back cleanly to a full authoritative list read.
       reportRendererFailure(
         "action_board.delta_sync.fallback",
@@ -796,7 +1005,7 @@ async function readBackendOnce(forceFull = false): Promise<void> {
 
   if (next === null) {
     const loaded = await loadBackendItems();
-    next = loaded.items;
+    next = overHeldItems(loaded.items, loaded.headSeq);
     failure = loaded.failure;
     nextHeadSeq = loaded.headSeq ?? 0;
     appliedDeltaHint = undefined;
@@ -826,7 +1035,12 @@ async function readBackendOnce(forceFull = false): Promise<void> {
     refreshRequested = true;
     return;
   }
-  const cacheFailure = writeCachedItems(next, appliedDeltaHint);
+  const cacheFailure = writeCachedItems(
+    next,
+    failure !== null
+      ? { skipReconcile: true }
+      : appliedDeltaHint ?? (nextHeadSeq > 0 ? { headSeq: nextHeadSeq } : undefined),
+  );
   if (cacheFailure) {
     itemReadWitness = null;
     boardHeadSeq = 0;
@@ -883,6 +1097,10 @@ function classifyBoardRefreshEvent(event?: Event): {
   if (isResync) {
     return { items: true, tracks: true, decisions: true, columns: true, isResync: true };
   }
+  if (detail?.catchUp === true) {
+    // Events were missed, of whatever kind; what is held is right up to its place. The items ask what changed since.
+    return { items: true, tracks: true, decisions: true, columns: true, isResync: false };
+  }
   const kind = typeof detail?.kind === "string" ? detail.kind.trim().toLowerCase() : null;
   // Jira connection-status / sync metadata events are owned by jiraBoard.ts and must never
   // fan out into Action Board items/tracks/decisions/columns refreshes.
@@ -925,7 +1143,7 @@ function classifyBoardRefreshEvent(event?: Event): {
   };
 }
 
-function boardEventMayAffectItem(event: Event, targetItemId: string): boolean {
+export function boardEventMayAffectItem(event: Event, targetItemId: string): boolean {
   const plan = classifyBoardRefreshEvent(event);
   if (!plan.items) return false;
   if (plan.isResync) return true;
@@ -1000,7 +1218,7 @@ function tryApplyPushedItemEvent(
     const normalized = normalizeActionItem(detail.item);
     if (!normalized) return false;
     cancelPendingBoardChangedFor(normalized.id);
-    const next = patchItemsWithDelta(cachedRead.items, [normalized], []);
+    const next = patchItemsWithDelta(cachedRead.items, [normalized], [], laneSeq);
     const nextHead = Math.max(boardHeadSeq, laneSeq);
     recentInPlacePatched.set(normalized.id, Date.now());
     const cacheFailure = writeCachedItems(next, { upserts: [normalized], headSeq: nextHead });
@@ -1053,7 +1271,8 @@ function onBackendActionItemsChanged(event?: Event) {
   if (plan.items && itemSubscribers > 0) {
     if (plan.isResync) {
       cancelAllPendingBoardChangedTimers();
-      void refreshActionBoardItems({ full: true });
+      // The phone's line breaks often, and its whole list is large: it asks what changed since.
+      void refreshActionBoardItems({ full: !actionBoardStorage.phoneScoped });
     } else if (!tryApplyPushedItemEvent(detail, event)) {
       void refreshActionBoardItems();
     }
@@ -1100,9 +1319,14 @@ async function loadBackendItems(): Promise<{
     let loaded = result.items.map(normalizeActionItem).filter(Boolean) as ActionItem[];
     const migrated = actionBoardStorage.phoneScoped || actionBoardStorage.readText(ITEMS_MIGRATED_KEY) === "true";
     if (!migrated && loaded.length === 0 && legacy.length > 0) {
-      const created = await Promise.all(
-        legacy.map((item) => createActionItem(toPersistedActionItem(item))),
-      );
+      // A partial import would make the next load skip the remaining local rows.
+      if (legacy.some(item => !item.egregoreProjectId?.trim() && !item.parent_id)) {
+        throw new Error("Assign a project to each local ticket before importing the board.");
+      }
+      const created = await Promise.all(legacy.map(item => createActionItem({
+        ...toPersistedActionItem(item),
+        metadata: { ticketType: item.idea ? "idea" : "issue", ...item.metadata },
+      })));
       loaded = created.map(normalizeActionItem).filter(Boolean) as ActionItem[];
       actionBoardStorage.writeJson(`${ITEMS_KEY}.bak`, legacy);
       actionBoardStorage.writeText(ITEMS_MIGRATED_KEY, "true");
@@ -1214,11 +1438,12 @@ function applyReply(owner: object, id: string, order: number, reply: PersistedAc
   return true;
 }
 
-export async function updateActionBoardItem(
+async function persistActionBoardItemUpdate(
   id: string,
   patch: Partial<PersistedActionItem>,
   visit?: BoardVisit,
   options?: Parameters<BoardOwner["update"]>[2],
+  allowOptimistic = true,
 ): Promise<PersistedActionItem> {
   // A write bound to a visit is sent only from that visit. Every write is
   // applied only on the visit it was SENT on (given, or current at the send):
@@ -1229,29 +1454,65 @@ export async function updateActionBoardItem(
   if (!owner) return options ? updateActionItem(id, patch, options) : updateActionItem(id, patch);
   const order = sendWrite(owner, id);
   const generation = beginPersist();
+  const finishWrite = beginTicketWrite(id);
+  // Capture the confirmed server copy BEFORE applying any optimistic overlay so
+  // planning-status routing inspects the actual source column, not the optimistic target.
+  const sourceItem =
+    (getConfirmedTicketByIdOrRef(id) as ActionItem | null) ?? readActionBoardItems().find((row) => row.id === id);
+  const optimistic = allowOptimistic && getTicketByIdOrRef(id) ? applyOptimisticTicket(id, patch) : null;
+  if (optimistic) notifyItemListeners();
   try {
     const closed = patch.status && options?.expectedProjectId !== undefined && options.expectedUpdatedAt !== undefined
       ? await closeIfGoverned(owner, id, patch.status, {
           expectedProjectId: options.expectedProjectId, expectedUpdatedAt: options.expectedUpdatedAt,
           updateNote: options.updateNote,
+          ...(options.deferDiscussionCloseMs !== undefined
+            ? { deferDiscussionCloseMs: options.deferDiscussionCloseMs }
+            : {}),
         }, () => isBoardVisitCurrent(sentOn)) : null;
     if (!closed && !isBoardVisitCurrent(sentOn)) throw new OwnerRetiredError(null);
     if (!closed && patch.status === "done") throw new Error("Use Close on the current ticket.");
     let updated = closed;
     if (!updated && (patch.status === "backlog" || patch.status === "todo") && Object.keys(patch).length === 1) {
-      const item = readActionBoardItems().find(row => row.id === id);
-      if (!item || !owner.movePlanning) throw new Error("Planning is unavailable. Refresh the Board.");
-      updated = await owner.movePlanning(id, patch.status === "todo" ? "todo" : "backlog", {
-        expectedProjectId: item.egregoreProjectId || "", expectedUpdatedAt: item.updatedAt,
-      });
+      if (sourceItem && (sourceItem.status === "backlog" || sourceItem.status === "todo")) {
+        if (!owner.movePlanning) throw new Error("Planning is unavailable. Refresh the Board.");
+        updated = await owner.movePlanning(id, patch.status === "todo" ? "todo" : "backlog", {
+          expectedProjectId: options?.expectedProjectId ?? (sourceItem.egregoreProjectId || ""),
+          expectedUpdatedAt: options?.expectedUpdatedAt ?? sourceItem.updatedAt,
+        });
+      }
     }
     updated ??= options ? await owner.update(id, patch, options) : await owner.update(id, patch);
     // The backend write succeeded; applying it is the owner's and the newest write's alone.
-    if (generation === cacheGeneration && isBoardVisitCurrent(sentOn)) applyReply(owner, id, order, updated);
+    if (generation === cacheGeneration && isBoardVisitCurrent(sentOn)) {
+      const applied = applyReply(owner, id, order, updated);
+      if (optimistic) {
+        optimistic.commit(applied ? updated : null);
+      } else if (applied) {
+        upsertTicketEntity(updated);
+      }
+    } else {
+      optimistic?.rollback();
+      if (optimistic) notifyItemListeners();
+    }
     return updated;
+  } catch (error) {
+    optimistic?.rollback();
+    if (optimistic) notifyItemListeners();
+    throw error;
   } finally {
+    finishWrite();
     endPersist();
   }
+}
+
+export function updateActionBoardItem(
+  id: string,
+  patch: Partial<PersistedActionItem>,
+  visit?: BoardVisit,
+  options?: Parameters<BoardOwner["update"]>[2],
+): Promise<PersistedActionItem> {
+  return persistActionBoardItemUpdate(id, patch, visit, options, true);
 }
 
 /**
@@ -1330,7 +1591,9 @@ export async function addManualBoardLink(item: ActionItem, link: CreateLink): Pr
   }
   await visit.door.addBoardLink({ ...link, fromId: item.id });
   if (!isBoardVisitCurrent(visit)) throw new Error("Link saved in the previous Board.");
-  window.dispatchEvent(new Event(LENS_ACTION_ITEMS_REFRESH_EVENT));
+  window.dispatchEvent(new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+    detail: { kind: "link", change: "created", sourceItemId: item.id, ...(link.toType === "item" ? { targetItemId: link.toRef } : {}) },
+  }));
 }
 
 /**
@@ -1363,9 +1626,63 @@ export async function groupActionBoardItemsIntoStory(
   }
 }
 
-export function saveActionBoardItem(item: ActionItem, visit?: BoardVisit): Promise<PersistedActionItem> {
-  const { status: _status, completedAt: _completedAt, statusChangedAt: _changed, ...patch } = toPersistedActionItem(item);
-  return updateActionBoardItem(item.id, patch, visit);
+export type SaveActionBoardItemOptions = {
+  editedFields?: ReadonlySet<string>;
+  expectedProjectId?: string;
+  expectedUpdatedAt?: number;
+};
+
+export function saveActionBoardItem(
+  item: ActionItem,
+  visit?: BoardVisit,
+  options?: SaveActionBoardItemOptions,
+): Promise<PersistedActionItem> {
+  const persisted = toPersistedActionItem(item);
+  const fence =
+    options?.expectedUpdatedAt !== undefined || options?.expectedProjectId !== undefined
+      ? {
+          ...(options.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: options.expectedUpdatedAt } : {}),
+          ...(options.expectedProjectId !== undefined ? { expectedProjectId: options.expectedProjectId } : {}),
+        }
+      : undefined;
+  if (options?.editedFields) {
+    const { status: _status, completedAt: _completedAt, statusChangedAt: _changed, ...fullPatch } = persisted;
+    const sparse: Record<string, unknown> = {};
+    for (const field of options.editedFields) {
+      if (field === "status" || field === "completedAt" || field === "statusChangedAt") continue;
+      if (field in fullPatch) {
+        sparse[field] = fullPatch[field as keyof typeof fullPatch];
+      }
+    }
+    return persistActionBoardItemUpdate(
+      item.id,
+      sparse as Partial<PersistedActionItem>,
+      visit,
+      fence,
+      false,
+    );
+  }
+  // Always diff against the CONFIRMED server copy (never an unconfirmed optimistic overlay)
+  // so overlapping saves never drop fields that an earlier in-flight save is still trying to write.
+  const existing = getConfirmedTicketByIdOrRef(item.id) ?? readCachedItems().find((row) => row.id === item.id) ?? null;
+  if (existing) {
+    const normalizedExisting = normalizeActionItem(existing);
+    const base = normalizedExisting
+      ? { ...toPersistedActionItem(normalizedExisting), ...(existing.lean ? { lean: true } : {}) }
+      : existing;
+    const changed = diffTicketPatch(base, { ...persisted, ...(item.lean ? { lean: true } : {}) });
+    delete changed.status;
+    delete changed.completedAt;
+    delete changed.statusChangedAt;
+    // Always preserve updatedAt only when another field changed (never send empty no-op patches unless caller changed fields).
+    const keys = Object.keys(changed).filter((k) => k !== "updatedAt");
+    if (keys.length === 0) {
+      return Promise.resolve(existing);
+    }
+    return persistActionBoardItemUpdate(item.id, changed, visit, fence, false);
+  }
+  const { status: _status, completedAt: _completedAt, statusChangedAt: _changed, ...patch } = persisted;
+  return persistActionBoardItemUpdate(item.id, patch, visit, fence, false);
 }
 
 /**
@@ -1375,11 +1692,46 @@ export function saveActionBoardItem(item: ActionItem, visit?: BoardVisit): Promi
  * threads is refused unless `delete_threads` is passed (C37/C39): read the
  * refusal with `commentThreadsBlockingDelete`.
  */
-export async function deleteActionBoardItem(
+export function deleteActionBoardItem(
   id: string,
   options: { delete_threads?: boolean } = {},
   visit?: BoardVisit,
 ): Promise<void> {
+  return sendDelete(id, visit, async () => {
+    if (visit) await visit.door.delete(id, options);
+    else await deleteActionItem(id, options);
+  });
+}
+
+/** Delete one ticket so that it can come back. Refused, with nothing deleted, where the board cannot do that. */
+export function deleteActionBoardItemWithUndo(id: string, visit: BoardVisit): Promise<{ id: string; deletion: string }> {
+  const { deleteWithUndo } = visit.door;
+  if (!deleteWithUndo) return Promise.reject(new Error(UNDO_UNAVAILABLE));
+  return sendDelete(id, visit, () => deleteWithUndo(id, { delete_threads: true }));
+}
+
+const UNDO_UNAVAILABLE = "Undo is unavailable for this ticket";
+
+/** The board refused a delete only because it cannot keep the ticket for Undo: nothing was deleted. */
+export function undoUnavailable(error: unknown): boolean {
+  return backendRefusalText(error).includes(UNDO_UNAVAILABLE);
+}
+
+/**
+ * Whether deleting hides a ticket's comments (Undo brings them back) instead of
+ * erasing them, as the board itself says now; null when it does not say.
+ */
+export async function boardKeepsDeleted(visit: BoardVisit): Promise<boolean | null> {
+  const { sharedDiscussionsEnabled } = visit.door;
+  if (!sharedDiscussionsEnabled) return false;
+  try {
+    return await sharedDiscussionsEnabled() === true;
+  } catch {
+    return null;
+  }
+}
+
+async function sendDelete<T>(id: string, visit: BoardVisit | undefined, send: () => Promise<T>): Promise<T> {
   // A delete bound to a visit is sent only from that visit, through its door.
   if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
   // Applied only on the exact visit it was SENT on (given, or current at the send).
@@ -1392,16 +1744,15 @@ export async function deleteActionBoardItem(
   const order = owner ? sendWrite(owner, id) : 0;
   const generation = beginPersist();
   try {
-    if (visit) await visit.door.delete(id, options);
-    else await deleteActionItem(id, options);
-    if (!owner) return;
+    const answer = await send();
+    if (!owner) return answer;
     // Its reply counts only on its own visit and only if no LATER write of
     // the item was applied meanwhile: then (and only then) its place in the
     // order is recorded and the row leaves the cache. A stale reply (A1 on
     // A2, or after a same-id recreation) changes nothing.
-    if (generation !== cacheGeneration || !isBoardVisitCurrent(sentOn)) return;
+    if (generation !== cacheGeneration || !isBoardVisitCurrent(sentOn)) return answer;
     const applied = ledger(writesApplied, owner);
-    if (order <= (applied.get(id) ?? 0)) return;
+    if (order <= (applied.get(id) ?? 0)) return answer;
     applied.set(id, order);
     try {
       localRevision += 1;
@@ -1412,6 +1763,7 @@ export async function deleteActionBoardItem(
     } catch (error) {
       console.warn("Action Board could not drop a deleted item from its cache.", error);
     }
+    return answer;
   } finally {
     endPersist();
   }
@@ -1475,7 +1827,13 @@ async function persistItemDelta(previous: ActionItem[], next: ActionItem[], gene
       if (!existing) {
         await createActionItem(toPersistedActionItem(item));
       } else if (JSON.stringify(existing) !== JSON.stringify(item)) {
-        await updateActionItem(item.id, toPersistedActionItem(item));
+        const delta = diffTicketPatch(
+          { ...toPersistedActionItem(existing), ...(existing.lean ? { lean: true } : {}) },
+          { ...toPersistedActionItem(item), ...(item.lean ? { lean: true } : {}) },
+        );
+        if (Object.keys(delta).length > 0) {
+          await updateActionItem(item.id, delta);
+        }
       }
     }
     for (const item of previous) {
@@ -1490,6 +1848,11 @@ async function persistItemDelta(previous: ActionItem[], next: ActionItem[], gene
 function toPersistedActionItem(item: ActionItem): PersistedActionItem {
   const normalized = normalizeActionItem(item) as ActionItem;
   delete normalized.boardLinks;
+  // What the list left out is not known here, and so it is not written.
+  if (normalized.lean) {
+    delete normalized.lean;
+    delete (normalized as Partial<ActionItem>).description;
+  }
   return {
     ...normalized,
     metadata: Object.fromEntries(
@@ -1556,7 +1919,9 @@ actionBoardStorage.onPhoneReset?.(() => {
   clearPendingLocalCacheFlush();
   cancelAllPendingBoardChangedTimers();
   if (useIdbItemCache()) clearActionBoardIdbCache();
+  clearBoardEntityStore();
   cachedRead = null;
+  assignedRead = null;
   cachedReadFresh = false;
   cachedTracksRead = null;
   itemReadWitness = null;
@@ -1816,6 +2181,7 @@ export function deleteActionBoardTrack(
 }
 
 export type ActionBoardTracks = {
+  initialPending: boolean;
   tracks: ActionTrack[];
   status: ProjectActionItemsReadStatus | { state: "unavailable" };
   create: (projectId: string, input: ActionTrackCreateInput) => Promise<ActionTrack>;
@@ -1838,6 +2204,7 @@ export function useActionBoardTracks(enabled = true): ActionBoardTracks {
   const source = enabled ? runtimeSource : null;
   const [tracks, setTracks] = useState<ActionTrack[]>(() => readActionBoardTracks());
   const [status, setStatus] = useState(readActionBoardTracksStatus);
+  const [settledSource, setSettledSource] = useState<ActionTracksSource | null>(null);
 
   useEffect(() => {
     if (!source) return;
@@ -1847,14 +2214,17 @@ export function useActionBoardTracks(enabled = true): ActionBoardTracks {
     };
     const unsubscribe = subscribeActionBoardTracks(source, refresh);
     refresh();
-    void refreshActionBoardTracks();
-    return unsubscribe;
+    let mounted = true;
+    const settled = () => { if (mounted) setSettledSource(source); };
+    void refreshActionBoardTracks().then(settled, settled);
+    return () => { mounted = false; unsubscribe(); };
   }, [source]);
 
   return useMemo(() => {
     const unavailable = () => Promise.reject(new Error(NO_TRACK_SOURCE_ERROR));
     return {
       tracks,
+      initialPending: !!source && source !== settledSource,
       // No runtime is an unavailable state, never "current".
       status: enabled && !runtimeSource ? { state: "unavailable" as const } : status,
       create: (projectId, input) =>
@@ -1864,7 +2234,7 @@ export function useActionBoardTracks(enabled = true): ActionBoardTracks {
         source ? reorderActionBoardTracks(source, projectId, trackIds) : unavailable(),
       remove: (id) => (source ? deleteActionBoardTrack(source, id) : unavailable()),
     };
-  }, [enabled, runtimeSource, source, status, tracks]);
+  }, [enabled, runtimeSource, source, settledSource, status, tracks]);
 }
 
 // --- Open decisions for the Projects dashboard ------------------------------
@@ -1943,6 +2313,7 @@ async function readDecisionsOnce(owner: ProjectDecisionsOwner, state: DecisionOw
       if (decisionOwners.get(owner) !== state) return;
       rows.push(...page.decisions);
     }
+    upsertDecisionEntities(rows);
     next = Object.freeze({
       owner,
       state: "current" as const,
@@ -2405,6 +2776,7 @@ export interface ActionItemUpdatesState {
 export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesState {
   const runtime = useLensRuntimeOptional();
   const actionItems = runtime?.actionItems ?? null;
+  const without = useNotesShownElsewhere();
   const [updates, setUpdates] = useState<ActionItemUpdate[]>([]);
   const [loading, setLoading] = useState<boolean>(Boolean(itemId));
   const [error, setError] = useState<string | null>(null);
@@ -2426,7 +2798,7 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
       const gen = generationRef.current;
       if (!opts.silent) setLoading(true);
       try {
-        const result = await actionItems.listUpdates(itemId);
+        const result = await actionItems.listUpdates(itemId, ...(without.length ? [without] : []));
         if (generationRef.current !== gen) return;
         const list = Array.isArray(result?.updates) ? result.updates : [];
         const serialized = JSON.stringify(list);
@@ -2451,7 +2823,7 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
         }
       }
     },
-    [actionItems, itemId],
+    [actionItems, itemId, without],
   );
 
   useEffect(() => {

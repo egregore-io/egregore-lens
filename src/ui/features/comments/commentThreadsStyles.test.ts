@@ -158,7 +158,7 @@ describe("comment threads stylesheet", () => {
     expect(narrow).toBeDefined();
     expect(declarations(".lens-comments-reply-row", narrow)["flex-wrap"]).toBe("wrap");
     // the field sits in its mention holder, which is the row's flex item.
-    expect(declarations(".lens-comments-reply-row > .lens-comments-mention-field", narrow).flex).toBe("1 1 100%");
+    expect(declarations(".lens-comments-reply-row > .lens-comments-field > .lens-comments-mention-field", narrow).flex).toBe("1 1 100%");
     expect(declarations(".lens-comments-reply-row > .lens-comments-send", narrow)["margin-inline-start"]).toBe("auto");
     expect(declarations(".lens-comments-reply-row > .lens-comments-voice", narrow)["margin-inline-start"]).toBe("auto");
     // the recipient control is retired with the picker; its rules are gone too.
@@ -166,8 +166,8 @@ describe("comment threads stylesheet", () => {
     expect(SOURCE).not.toContain("lens-comments-recipient-control");
     // Wide (the dialog), the row stays one line; the narrow rule comes after the base one so it wins.
     expect(declarations(".lens-comments-reply-row")["flex-wrap"]).toBeUndefined();
-    expect(declarations(".lens-comments-reply-row > .lens-comments-mention-field").flex).toBe("1 1 8rem");
-    expect(SOURCE.indexOf("@container lens-comment-reply")).toBeGreaterThan(SOURCE.indexOf(".lens-comments-reply-row > .lens-comments-mention-field {"));
+    expect(declarations(".lens-comments-reply-row > .lens-comments-field > .lens-comments-mention-field").flex).toBe("1 1 8rem");
+    expect(SOURCE.indexOf("@container lens-comment-reply")).toBeGreaterThan(SOURCE.indexOf(".lens-comments-reply-row > .lens-comments-field > .lens-comments-mention-field {"));
   });
 
   it("draws Lens's focus ring on a control focused by script, and on the focusable heading", () => {

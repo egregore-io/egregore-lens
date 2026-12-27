@@ -1,0 +1,939 @@
+/**
+ * Settings > Nexus — Obsidian Deco surface.
+ *
+ * Purely presentational component wired to `useNexusSettings`.
+ * Omits every capability Nexus does not yet expose (growing automatically
+ * once `NexusSystemPort` capabilities turn true). While `pluginsList` is
+ * false, Managed by Lens rows show only their purpose and "Managed by Lens"
+ * with no version, running status, dot, or detail sheet. Sign-in mounts the
+ * standalone `Wizard` dialog directly without redirecting to the old dashboard.
+ */
+
+import { useCallback, useEffect } from "react";
+import {
+  ChevronRight,
+  KeyRound,
+  LayoutGrid,
+  Minus,
+  Network,
+  Plus,
+  Puzzle,
+  UserRound,
+  Users,
+  X,
+} from "lucide-react";
+import { useSettingsLook } from "@/ui/design/patterns/settingRows";
+import { LineFigure, type LineSheet } from "@/ui/design/primitives/display/LineFigure";
+import { HarnessMark } from "./components/HarnessMark";
+import { Avatar } from "./components/NexusDirectory";
+import { Wizard } from "./components/Wizard";
+import { useNexusSnapshot } from "./hooks";
+import {
+  formatGbValue,
+  type NexusPluginRowModel,
+  type NexusSettingsTabId,
+} from "./nexusSettingsModel";
+import type { NexusUi } from "./runtime";
+import { useNexusSettings } from "./useNexusSettings";
+import { NexusMark } from "./components/NexusNetwork";
+import "./nexusSettingsDeco.css";
+
+function HeroWave({ active }: { active: boolean }) {
+  const draw = useCallback(
+    ({ ctx, width: w, height: h, time: t, ink }: LineSheet) => {
+      if (!active || w <= 10 || h <= 10) return;
+      const x0 = w * 0.48;
+      const x1 = w - (w < 680 ? 0 : 170);
+      if (x1 <= x0 + 20) return;
+      for (let l = 0; l < 11; l += 1) {
+        const z = l / 10;
+        ctx.beginPath();
+        for (let x = x0; x <= x1; x += 2) {
+          const env = Math.pow(Math.sin(Math.min(1, (x - x0) / (x1 - x0)) * Math.PI), 0.8);
+          const y =
+            h * 0.5 +
+            h *
+              0.36 *
+              env *
+              (1 - z * 0.8) *
+              Math.sin(x * 0.0125 + z * 1.6 - t * 0.24) *
+              (0.6 + 0.4 * Math.sin(x * 0.004 + 1 + t * 0.05));
+          if (x === x0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.save();
+        ctx.strokeStyle = ink;
+        ctx.globalAlpha = 0.28 * (1 - z * 0.7);
+        ctx.lineWidth = l === 0 ? 1.1 : 0.75;
+        ctx.stroke();
+        ctx.restore();
+      }
+    },
+    [active],
+  );
+  if (!active) return null;
+  return <LineFigure draw={draw} className="nx-ns-hero-wave" />;
+}
+
+function RamWave({
+  historyValues,
+  totalLabel,
+}: {
+  historyValues: readonly number[];
+  totalLabel: string;
+}) {
+  const draw = useCallback(
+    ({ ctx, width: w, height: h, time: t, ink }: LineSheet) => {
+      if (w <= 10 || h <= 10) return;
+      const mid = h / 2;
+      const series =
+        historyValues.length >= 2
+          ? historyValues
+          : [0.35, 0.42, 0.4, 0.48, 0.52, 0.5, 0.56];
+      const peak = Math.max(1, ...series);
+      const sampleAt = (x: number): number => {
+        const f = (x / w) * (series.length - 1);
+        const i = Math.floor(f);
+        const a = series[i] ?? 0;
+        const b = series[i + 1] ?? a;
+        return Math.max(0.08, (a + (b - a) * (f - i)) / peak);
+      };
+      for (let l = 0; l < 9; l += 1) {
+        const z = l / 8;
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 1.5) {
+          const y =
+            mid +
+            (mid - 3) *
+              sampleAt(x) *
+              (1 - z * 0.84) *
+              Math.sin(x * 0.11 + z * 1.5 - t * 0.35);
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.save();
+        ctx.strokeStyle = ink;
+        ctx.globalAlpha = 0.75 * (1 - z * 0.72);
+        ctx.lineWidth = l === 0 ? 1.15 : 0.75;
+        ctx.stroke();
+        ctx.restore();
+      }
+    },
+    [historyValues],
+  );
+  return (
+    <LineFigure
+      draw={draw}
+      className="nx-ns-ram-wave"
+      label={`RAM in use since yesterday, now ${totalLabel}`}
+    />
+  );
+}
+
+function PluginIcon({ kind }: { kind: NexusPluginRowModel["icon"] }) {
+  if (kind === "key") return <KeyRound size={16} aria-hidden="true" />;
+  if (kind === "user") return <UserRound size={16} aria-hidden="true" />;
+  if (kind === "layout") return <LayoutGrid size={16} aria-hidden="true" />;
+  return <Puzzle size={16} aria-hidden="true" />;
+}
+
+export interface NexusSettingsDecoProps {
+  ui: NexusUi;
+  tab?: NexusSettingsTabId;
+  onTabChange?: (tab: NexusSettingsTabId) => void;
+}
+
+export function NexusSettingsDeco({
+  ui,
+  tab,
+  onTabChange,
+}: NexusSettingsDecoProps) {
+  const look = useSettingsLook();
+  const snapshot = useNexusSnapshot(ui.store);
+  const { state, actions } = useNexusSettings(ui, { tab, onTabChange });
+  const { model } = state;
+
+  // Claim the full settings column so SettingsPage does not render a duplicate header/tabs.
+  useEffect(() => {
+    look?.onInner?.(true);
+    return () => look?.onInner?.(false);
+  }, [look]);
+
+  // Ensure active tab stays valid when Records is omitted
+  const activeTab: NexusSettingsTabId = model.visibleTabs.some(
+    (t) => t.id === state.tab,
+  )
+    ? state.tab
+    : "general";
+
+  // Escape closes plugin detail sheet (honoring defaultPrevented)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (state.selectedPlugin) {
+        actions.openPlugin(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [state.selectedPlugin, actions]);
+
+  const { general, ram, connection, plugins, records } = model;
+
+  return (
+    <div className="nx-ns-shell" data-testid="nexus-settings-deco">
+      <div className="nx-ns-pane">
+        <nav className="nx-ns-subnav" aria-label="Nexus settings navigation">
+          <button type="button" aria-current="page">
+            Nexus
+          </button>
+          <button type="button" onClick={actions.openProviderManagement}>
+            Provider Management
+          </button>
+          <button type="button" onClick={actions.openMachinesAndDevices}>
+            Machines and Devices
+          </button>
+        </nav>
+
+        <header className="nx-ns-head">
+          <h1>Nexus</h1>
+          <p>This computer’s Nexus, and what holds for every agent.</p>
+        </header>
+
+        <div className="nx-ns-tabs" role="tablist" aria-label="Nexus settings sections">
+          {model.visibleTabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              className="nx-ns-tab"
+              aria-selected={activeTab === item.id}
+              onClick={() => actions.setTab(item.id)}
+            >
+              <span>{item.label}</span>
+              {model.tabAttention[item.id] ? (
+                <span className="nx-ns-dot" aria-label="Needs attention" />
+              ) : null}
+            </button>
+          ))}
+        </div>
+
+        {activeTab === "general" ? (
+          <div data-testid="nexus-settings-general">
+            <section
+              className="nx-ns-hero"
+              data-running={general.running ? "true" : "false"}
+            >
+              <HeroWave active={general.running} />
+              <span className="nx-ns-logo" aria-hidden="true">
+                <NexusMark />
+              </span>
+              <div>
+                <h2>{general.headline}</h2>
+                <p>{general.summaryLine}</p>
+              </div>
+              {general.daemonControlSupported ? (
+                <div className="nx-ns-go">
+                  {general.running ? (
+                    <>
+                      <button
+                        type="button"
+                        className="nx-ns-btn"
+                        disabled={Boolean(state.busyDaemon)}
+                        onClick={() => void actions.restartDaemon()}
+                      >
+                        {state.busyDaemon ? state.busyDaemon : "Restart"}
+                      </button>
+                      <button
+                        type="button"
+                        className="nx-ns-btn"
+                        disabled={Boolean(state.busyDaemon)}
+                        onClick={() => void actions.stopDaemon()}
+                      >
+                        Stop
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="nx-ns-btn"
+                      data-tone="key"
+                      disabled={Boolean(state.busyDaemon)}
+                      onClick={() => void actions.startDaemon()}
+                    >
+                      {state.busyDaemon ? state.busyDaemon : "Start Nexus"}
+                    </button>
+                  )}
+                </div>
+              ) : !state.writeAuthenticated ? (
+                <div className="nx-ns-go">
+                  <button
+                    type="button"
+                    className="nx-ns-btn"
+                    data-tone="key"
+                    onClick={actions.openSignIn}
+                  >
+                    Sign in
+                  </button>
+                </div>
+              ) : null}
+            </section>
+
+            {state.generalNotice ? (
+              <div
+                className="nx-ns-notice"
+                data-tone={state.generalNotice.tone}
+                role={state.generalNotice.tone === "error" ? "alert" : "status"}
+              >
+                {state.generalNotice.text}
+              </div>
+            ) : null}
+
+            <section className="nx-ns-section">
+              <h3>What belongs to Nexus</h3>
+              <button
+                type="button"
+                className="nx-ns-row"
+                onClick={actions.openAgents}
+              >
+                <span className="nx-ns-ic">
+                  <Users size={16} aria-hidden="true" />
+                </span>
+                <span className="nx-ns-grow">
+                  <span className="nx-ns-nm">Agents</span>
+                  <span className="nx-ns-sm">
+                    {general.localAgentCount}{" "}
+                    {general.localAgentCount === 1 ? "agent" : "agents"} on this
+                    computer, {general.workingAgentCount} at work
+                  </span>
+                </span>
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                className="nx-ns-row"
+                onClick={actions.openProviderManagement}
+              >
+                <span className="nx-ns-ic">
+                  <KeyRound size={16} aria-hidden="true" />
+                </span>
+                <span className="nx-ns-grow">
+                  <span className="nx-ns-nm">Provider Management</span>
+                  <span className="nx-ns-sm">
+                    Accounts, allowances, and which agent runs on each
+                  </span>
+                </span>
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                className="nx-ns-row"
+                onClick={actions.openMachinesAndDevices}
+              >
+                <span className="nx-ns-ic">
+                  <Network size={16} aria-hidden="true" />
+                </span>
+                <span className="nx-ns-grow">
+                  <span className="nx-ns-nm">Machines and Devices</span>
+                  <span className="nx-ns-sm">
+                    Phones, browsers, remote access, and linked computers
+                  </span>
+                </span>
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
+            </section>
+
+            {general.checkupSupported ? (
+              <section className="nx-ns-section">
+                <h3>Is everything all right</h3>
+                <div className="nx-ns-row">
+                  <span className="nx-ns-grow">
+                    <span className="nx-ns-nm">Check-up</span>
+                    <span className="nx-ns-sm">
+                      Looks at Nexus, the harnesses, and the accounts of your
+                      agents.
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="nx-ns-btn"
+                    disabled={state.runningCheckup}
+                    onClick={() => void actions.runCheckup()}
+                  >
+                    {state.runningCheckup ? "Checking…" : "Check now"}
+                  </button>
+                </div>
+              </section>
+            ) : null}
+          </div>
+        ) : null}
+
+        {activeTab === "ram" ? (
+          <div data-testid="nexus-settings-ram">
+            {ram.loading && !ram.available ? (
+              <div aria-busy="true" data-testid="nexus-settings-ram-loading">
+                <div className="nx-ns-skel" />
+                <div className="nx-ns-skel" />
+                <div className="nx-ns-skel" />
+              </div>
+            ) : (
+              <>
+                <div className="nx-ns-ram-top">
+                  <div>
+                    <h2>{ram.totalGbLabel}</h2>
+                    <p>{ram.summarySentence}</p>
+                  </div>
+                  <div>
+                    <RamWave
+                      historyValues={ram.historyValues}
+                      totalLabel={ram.totalGbLabel}
+                    />
+                    <p className="nx-ns-ends">
+                      <span>Yesterday</span>
+                      <span>Now</span>
+                    </p>
+                  </div>
+                </div>
+
+                {ram.limitsAvailable ? (
+                  <section className="nx-ns-section">
+                    <h3>Limits for every agent</h3>
+                    <p className="nx-ns-section-note">
+                      A harness or an agent with its own limits keeps them.
+                    </p>
+
+                    <div className="nx-ns-row">
+                      <span className="nx-ns-grow">
+                        <span className="nx-ns-nm">Slow down at</span>
+                        <span className="nx-ns-sm">
+                          The agent keeps working, only slower.
+                        </span>
+                      </span>
+                      <span className="nx-ns-num">
+                        <button
+                          type="button"
+                          className="nx-ns-btn"
+                          data-icon-only="true"
+                          aria-label="Slow down at: less"
+                          disabled={state.savingLimits}
+                          onClick={() => actions.stepLimit(0, -0.5)}
+                        >
+                          <Minus size={13} aria-hidden="true" />
+                        </button>
+                        <b>{formatGbValue(ram.draftHighGb)}</b>
+                        <button
+                          type="button"
+                          className="nx-ns-btn"
+                          data-icon-only="true"
+                          aria-label="Slow down at: more"
+                          disabled={state.savingLimits}
+                          onClick={() => actions.stepLimit(0, 0.5)}
+                        >
+                          <Plus size={13} aria-hidden="true" />
+                        </button>
+                      </span>
+                    </div>
+
+                    <div className="nx-ns-row">
+                      <span className="nx-ns-grow">
+                        <span className="nx-ns-nm">Stop at</span>
+                        <span className="nx-ns-sm">
+                          The agent stops, and starts again in the same chat.
+                        </span>
+                      </span>
+                      <span className="nx-ns-num">
+                        <button
+                          type="button"
+                          className="nx-ns-btn"
+                          data-icon-only="true"
+                          aria-label="Stop at: less"
+                          disabled={state.savingLimits}
+                          onClick={() => actions.stepLimit(1, -0.5)}
+                        >
+                          <Minus size={13} aria-hidden="true" />
+                        </button>
+                        <b>{formatGbValue(ram.draftMaxGb)}</b>
+                        <button
+                          type="button"
+                          className="nx-ns-btn"
+                          data-icon-only="true"
+                          aria-label="Stop at: more"
+                          disabled={state.savingLimits}
+                          onClick={() => actions.stepLimit(1, 0.5)}
+                        >
+                          <Plus size={13} aria-hidden="true" />
+                        </button>
+                      </span>
+                    </div>
+
+                    {ram.limitsError ? (
+                      <div className="nx-ns-notice" data-tone="error" role="alert">
+                        {ram.limitsError}
+                      </div>
+                    ) : null}
+
+                    {ram.limitsDirty ? (
+                      <div className="nx-ns-savebar">
+                        <span>Counts when an agent starts again.</span>
+                        <button
+                          type="button"
+                          className="nx-ns-btn"
+                          data-tone="quiet"
+                          disabled={state.savingLimits}
+                          onClick={actions.undoLimits}
+                        >
+                          Undo
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-ns-btn"
+                          data-tone="key"
+                          disabled={state.savingLimits || Boolean(ram.limitsError)}
+                          onClick={() => void actions.saveLimits()}
+                        >
+                          {state.savingLimits ? "Saving…" : "Save"}
+                        </button>
+                      </div>
+                    ) : null}
+
+                    {state.ramNotice ? (
+                      <div
+                        className="nx-ns-notice"
+                        data-tone={state.ramNotice.tone}
+                        role={state.ramNotice.tone === "error" ? "alert" : "status"}
+                      >
+                        {state.ramNotice.text}
+                      </div>
+                    ) : null}
+                  </section>
+                ) : null}
+
+                {ram.overrides.length > 0 ? (
+                  <section className="nx-ns-section">
+                    <h3>With their own limits</h3>
+                    {ram.overrides.map((item) => (
+                      <button
+                        key={`${item.kind}-${item.id}`}
+                        type="button"
+                        className="nx-ns-row"
+                        onClick={() => {
+                          if (item.kind === "harness" && item.harnessKind) {
+                            actions.openHarness(item.harnessKind);
+                          } else if (item.member) {
+                            actions.openAgentRam(item.member);
+                          }
+                        }}
+                      >
+                        {item.kind === "harness" && item.harnessKind ? (
+                          <span className="nx-ns-ic">
+                            <HarnessMark harness={item.harnessKind} />
+                          </span>
+                        ) : item.member ? (
+                          <span className="nx-ns-face-chip">
+                            <Avatar m={item.member} snapshot={snapshot} />
+                          </span>
+                        ) : null}
+                        <span className="nx-ns-grow">
+                          <span className="nx-ns-nm">{item.label}</span>
+                          <span className="nx-ns-sm">{item.limitsText}</span>
+                        </span>
+                        <ChevronRight size={15} aria-hidden="true" />
+                      </button>
+                    ))}
+                  </section>
+                ) : null}
+
+                {ram.topConsumers.length > 0 ? (
+                  <section className="nx-ns-section">
+                    <h3>Who uses most</h3>
+                    {ram.topConsumers.map((row) => (
+                      <button
+                        key={row.agentId}
+                        type="button"
+                        className="nx-ns-row"
+                        disabled={!row.member}
+                        onClick={() => {
+                          if (row.member) actions.openAgentRam(row.member);
+                        }}
+                      >
+                        <span className="nx-ns-face-chip">
+                          {row.member ? (
+                            <Avatar m={row.member} snapshot={snapshot} />
+                          ) : (
+                            row.name.slice(0, 1).toUpperCase()
+                          )}
+                        </span>
+                        <span className="nx-ns-grow">
+                          <span className="nx-ns-nm">{row.name}</span>
+                        </span>
+                        <span className="nx-ns-bar" aria-hidden="true">
+                          <i style={{ width: `${row.barPercent}%` }} />
+                        </span>
+                        <b className="nx-ns-gb">{row.gbLabel}</b>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="nx-ns-btn nx-ns-all-btn"
+                      data-tone="quiet"
+                      onClick={actions.openAgents}
+                    >
+                      All agents
+                    </button>
+                  </section>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {activeTab === "connection" ? (
+          <div data-testid="nexus-settings-connection">
+            <section className="nx-ns-section">
+              <h3>How Lens finds Nexus</h3>
+              <div className="nx-ns-row">
+                <span className="nx-ns-grow">
+                  <span className="nx-ns-nm">Find Nexus</span>
+                  <span className="nx-ns-sm">
+                    {connection.mode === "custom"
+                      ? "Lens uses the address you give."
+                      : "Lens finds it by itself."}
+                  </span>
+                </span>
+                <span className="nx-ns-seg" role="group" aria-label="Find Nexus">
+                  <button
+                    type="button"
+                    aria-pressed={connection.mode === "auto"}
+                    onClick={() => actions.setConnectionMode("auto")}
+                  >
+                    Automatic
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={connection.mode === "custom"}
+                    onClick={() => actions.setConnectionMode("custom")}
+                  >
+                    Own address
+                  </button>
+                </span>
+              </div>
+
+              {connection.mode === "custom" ? (
+                <div className="nx-ns-row">
+                  <label className="nx-ns-nm nx-ns-grow" htmlFor="nx-ns-gateway-addr">
+                    Address
+                  </label>
+                  <input
+                    id="nx-ns-gateway-addr"
+                    type="text"
+                    className="nx-ns-input"
+                    placeholder="http://127.0.0.1:4100"
+                    value={connection.draftAddress}
+                    onChange={(e) => actions.setAddressDraft(e.currentTarget.value)}
+                  />
+                </div>
+              ) : (
+                <div className="nx-ns-row">
+                  <span className="nx-ns-grow">
+                    <span className="nx-ns-nm">Address</span>
+                    <span className="nx-ns-sm">
+                      {connection.currentAddress || "Automatic discovery"}
+                    </span>
+                  </span>
+                </div>
+              )}
+
+              <div className="nx-ns-row">
+                <span className="nx-ns-grow">
+                  <span className="nx-ns-nm">Test the connection</span>
+                  <span className="nx-ns-sm" data-tone={connection.probeTone}>
+                    {connection.probeText}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="nx-ns-btn"
+                  disabled={!connection.canTest || connection.testing}
+                  onClick={() => void actions.testConnection()}
+                >
+                  {connection.testing ? "Testing…" : "Test"}
+                </button>
+              </div>
+
+              {connection.dirty ? (
+                <div className="nx-ns-savebar">
+                  <span>Lens tries the address before it uses it.</span>
+                  <button
+                    type="button"
+                    className="nx-ns-btn"
+                    data-tone="quiet"
+                    disabled={state.savingConnection}
+                    onClick={actions.undoConnection}
+                  >
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    className="nx-ns-btn"
+                    data-tone="key"
+                    disabled={!connection.canSave || state.savingConnection}
+                    onClick={() => void actions.saveConnection()}
+                  >
+                    {state.savingConnection ? "Saving…" : "Save"}
+                  </button>
+                </div>
+              ) : null}
+
+              {state.connectionNotice ? (
+                <div
+                  className="nx-ns-notice"
+                  data-tone={state.connectionNotice.tone}
+                  role={state.connectionNotice.tone === "error" ? "alert" : "status"}
+                >
+                  {state.connectionNotice.text}
+                </div>
+              ) : null}
+            </section>
+
+            <section className="nx-ns-section">
+              <h3>Access</h3>
+              <div className="nx-ns-row">
+                <span className="nx-ns-grow">
+                  <span className="nx-ns-nm">Sign in again</span>
+                  <span className="nx-ns-sm">
+                    If Lens cannot send messages to Nexus.
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="nx-ns-btn"
+                  onClick={actions.openSignIn}
+                >
+                  Sign in
+                </button>
+              </div>
+            </section>
+
+            <p className="nx-ns-link-line">
+              This computer, your phones and other computers are under{" "}
+              <button
+                type="button"
+                className="nx-ns-link"
+                onClick={actions.openMachinesAndDevices}
+              >
+                Machines and Devices
+              </button>
+              .
+            </p>
+          </div>
+        ) : null}
+
+        {activeTab === "plugins" ? (
+          <div data-testid="nexus-settings-plugins">
+            <section className="nx-ns-section">
+              <h3>Managed by Lens</h3>
+              {plugins.managedByLens.map((plugin) =>
+                plugins.liveInventorySupported ? (
+                  <button
+                    key={plugin.id}
+                    type="button"
+                    className="nx-ns-row"
+                    onClick={() => actions.openPlugin(plugin.id)}
+                  >
+                    <span className="nx-ns-ic">
+                      <PluginIcon kind={plugin.icon} />
+                    </span>
+                    <span className="nx-ns-grow">
+                      <span className="nx-ns-nm">
+                        {plugin.name}
+                        {plugin.version ? <small>{plugin.version}</small> : null}
+                      </span>
+                      <span
+                        className="nx-ns-sm"
+                        data-tone={plugin.error ? "warn" : undefined}
+                      >
+                        {plugin.error || plugin.description}
+                      </span>
+                    </span>
+                    <span
+                      className="nx-ns-state"
+                      data-dot={plugin.running ? "good" : "warn"}
+                    >
+                      {plugin.stateLabel}
+                    </span>
+                  </button>
+                ) : (
+                  <div key={plugin.id} className="nx-ns-row">
+                    <span className="nx-ns-ic">
+                      <PluginIcon kind={plugin.icon} />
+                    </span>
+                    <span className="nx-ns-grow">
+                      <span className="nx-ns-nm">{plugin.name}</span>
+                      <span className="nx-ns-sm">{plugin.description}</span>
+                    </span>
+                    <span className="nx-ns-state">Managed by Lens</span>
+                  </div>
+                ),
+              )}
+            </section>
+
+            {plugins.liveInventorySupported && plugins.others.length > 0 ? (
+              <section className="nx-ns-section">
+                <h3>Others</h3>
+                {plugins.others.map((plugin) => (
+                  <button
+                    key={plugin.id}
+                    type="button"
+                    className="nx-ns-row"
+                    onClick={() => actions.openPlugin(plugin.id)}
+                  >
+                    <span className="nx-ns-ic">
+                      <PluginIcon kind={plugin.icon} />
+                    </span>
+                    <span className="nx-ns-grow">
+                      <span className="nx-ns-nm">
+                        {plugin.name}
+                        {plugin.version ? <small>{plugin.version}</small> : null}
+                      </span>
+                      <span
+                        className="nx-ns-sm"
+                        data-tone={plugin.error ? "warn" : undefined}
+                      >
+                        {plugin.error || plugin.description}
+                      </span>
+                    </span>
+                    <span
+                      className="nx-ns-state"
+                      data-dot={plugin.running ? "good" : "warn"}
+                    >
+                      {plugin.stateLabel}
+                    </span>
+                  </button>
+                ))}
+              </section>
+            ) : null}
+
+            <p className="nx-ns-link-line">
+              Lens’s own plugins live under{" "}
+              <button
+                type="button"
+                className="nx-ns-link"
+                onClick={actions.openLensPlugins}
+              >
+                Plugins
+              </button>
+              .
+            </p>
+          </div>
+        ) : null}
+
+        {activeTab === "records" ? (
+          <div data-testid="nexus-settings-records">
+            <section className="nx-ns-section">
+              <h3>Records</h3>
+              {records.logsSupported ? (
+                <div className="nx-ns-row">
+                  <span className="nx-ns-grow">
+                    <span className="nx-ns-nm">Log</span>
+                    <span className="nx-ns-sm">{records.logSubtitle}</span>
+                  </span>
+                  {records.retentionLabel !== "Not reported" ? (
+                    <span className="nx-ns-val">{records.retentionLabel}</span>
+                  ) : null}
+                </div>
+              ) : null}
+              {records.rebuildSearchIndexSupported ? (
+                <div className="nx-ns-row">
+                  <span className="nx-ns-grow">
+                    <span className="nx-ns-nm">Search in chats</span>
+                    <span className="nx-ns-sm">
+                      {records.searchIndexSizeLabel
+                        ? `Index takes ${records.searchIndexSizeLabel}.`
+                        : "Rebuild the local search index."}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="nx-ns-btn"
+                    onClick={() => void actions.rebuildSearchIndex()}
+                  >
+                    Make it again
+                  </button>
+                </div>
+              ) : null}
+            </section>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Plugin detail sheet — only when live inventory is supported */}
+      {plugins.liveInventorySupported && state.selectedPlugin ? (
+        <>
+          <div
+            className="nx-ns-sheet-backdrop"
+            onClick={() => actions.openPlugin(null)}
+            aria-hidden="true"
+          />
+          <section
+            className="nx-ns-sheet"
+            role="dialog"
+            aria-label={state.selectedPlugin.name}
+            data-testid="nexus-settings-plugin-sheet"
+          >
+            <button
+              type="button"
+              className="nx-ns-btn nx-ns-sheet-close"
+              data-tone="quiet"
+              data-icon-only="true"
+              aria-label="Close"
+              onClick={() => actions.openPlugin(null)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+            <h2>{state.selectedPlugin.name}</h2>
+            <p className="nx-ns-sm">
+              {[
+                state.selectedPlugin.version
+                  ? `Version ${state.selectedPlugin.version}`
+                  : null,
+                state.selectedPlugin.managedByLens
+                  ? "Managed by Lens"
+                  : "Managed outside Lens",
+              ]
+                .filter(Boolean)
+                .join(", ")}
+            </p>
+            <p className="nx-ns-sm">{state.selectedPlugin.description}</p>
+            {state.selectedPlugin.error ? (
+              <div className="nx-ns-notice" data-tone="error" role="status">
+                {state.selectedPlugin.error}
+              </div>
+            ) : null}
+            <section className="nx-ns-section">
+              <h3>What it does in Nexus</h3>
+              {state.selectedPlugin.capabilities.map((cap) => (
+                <div key={cap} className="nx-ns-row">
+                  <span>{cap}</span>
+                </div>
+              ))}
+            </section>
+          </section>
+        </>
+      ) : null}
+
+      {/* Standalone Sign-in dialog (no redirect to old dashboard) */}
+      {state.signInOpen ? (
+        <Wizard
+          ui={ui}
+          onDismiss={actions.closeSignIn}
+          onSetUpPasskey={() => {
+            actions.closeSignIn();
+            actions.openMachinesAndDevices();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}

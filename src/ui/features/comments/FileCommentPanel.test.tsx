@@ -89,28 +89,24 @@ describe("file comment panel", () => {
       document.documentElement.removeAttribute("data-lens-mobile");
     }
   });
-  it("filters file notes and navigates by exact alias", async () => {
+  it("lists file notes and navigates by exact alias", async () => {
     const thread = await fileThread(3, 3, "Check the paragraph");
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     const { threads } = await port.listThreads({ kind: "file", path: PATH });
     const onFocus = vi.fn();
     render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={threads.map(({thread,entries}) =>
       ({thread, latest: entries.at(-1) ?? null}))} port={port} onClose={() => {}} onFocus={onFocus} />);
-    fireEvent.click(screen.getByRole("button", { name: "Resolved 0" }));
-    expect(screen.queryByText("Check the paragraph")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open 1" }));
     fireEvent.click(screen.getByText("Check the paragraph"));
     const alias = threads.find(row => row.thread.id === thread.id)!.thread.alias;
     expect(onFocus).toHaveBeenCalledWith({ kind: "thread", path: PATH, threadAlias: alias });
   });
-  it("keeps the anchored draft and its context through Notes filters and float/dock", async () => {
+  it("keeps the anchored draft and its context through float and dock", async () => {
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={[]} port={port} onClose={() => {}} onFocus={() => {}} />);
     const field = await screen.findByPlaceholderText("Write a comment");
     fireEvent.change(field, { target: { value: "Check totals" } });
     expect(screen.getByText("| A | B |")).toBeTruthy();
     expect(screen.getByText(/No owner/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Resolved 0" }));
     fireEvent.click(screen.getByRole("button", { name: "Float notes" }));
     expect(field.closest("[data-file-notes=float]")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dock notes" }));
@@ -429,7 +425,9 @@ describe("file comment panel", () => {
 
     const showOlder = within(panel).getByRole("button", { name: "Show older comment threads" });
     fireEvent.click(showOlder);
-    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(2));
+    await waitFor(() => expect(within(panel.querySelector<HTMLElement>(".lens-comments")!).getByRole("button", { name: "Resolved 1" })).toBeTruthy());
+    fireEvent.click(within(panel.querySelector<HTMLElement>(".lens-comments")!).getByRole("button", { name: /^Resolved/ }));
+    expect(within(panel).getAllByRole("article")).toHaveLength(2);
     expect(panel.textContent).toContain("Oldest closed note on the table");
     expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
   });
@@ -455,7 +453,9 @@ describe("file comment panel", () => {
     view.rerender(
       <FileCommentPanel focus={focusOn(BLOCKS[1])} marks={marks} port={port} onClose={() => undefined} onFocus={() => undefined} />,
     );
-    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(9));
+    await waitFor(() => expect(within(panel.querySelector<HTMLElement>(".lens-comments")!).getByRole("button", { name: "Resolved 9" })).toBeTruthy());
+    fireEvent.click(within(panel.querySelector<HTMLElement>(".lens-comments")!).getByRole("button", { name: /^Resolved/ }));
+    expect(within(panel).getAllByRole("article")).toHaveLength(9);
     fireEvent.click(within(panel).getByRole("button", { name: "Show older comment threads" }));
     await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(14));
     expect(panel.textContent).toContain("Closed paragraph thread 1");
@@ -575,7 +575,7 @@ describe("file comment panel", () => {
   });
 
   it("(Operator 12-10): the file owner leads the composer as its chip, with no draft owner pill or picker, and Save works in both new & reply composers for code and markdown files", async () => {
-    const PY_PATH = "/home/operator/Downloads/temp/python-refresher.py";
+    const PY_PATH = "/home/user/Downloads/temp/python-refresher.py";
     const PY_CONTENTS = "def greet():\n    return 'hi'\n";
     const existing = await domain.openCommentThread({
       kind: "file",
@@ -709,7 +709,7 @@ describe("file comment panel", () => {
     await waitFor(() => expect(screen.getByText("New code line draft")).toBeTruthy());
 
     // Also verify Save in both new & reply composers works cleanly on a non-project Markdown file
-    const MD_PATH = "/home/operator/Downloads/temp/notes.md";
+    const MD_PATH = "/home/user/Downloads/temp/notes.md";
     const mdThread = await domain.openCommentThread({
       kind: "file",
       v: 1,

@@ -1124,65 +1124,6 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Modal overlay layout (dialogs in settings pages)                   */
-  /* The lens-modal-overlay background/blur is already set by            */
-  /* projects.css !important rules; this layer adds layout only.        */
-  /* ------------------------------------------------------------------ */
-
-  /* fixed inset-0 z-[120] flex items-center justify-center px-6 py-8 */
-  .lens-settings-modal-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 120;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding-inline: var(--lens-space-6);
-    padding-top: var(--lens-space-8);
-    padding-bottom: var(--lens-space-8);
-  }
-
-  /* w-full max-w-[26.25rem] border bg-card p-4 */
-  .lens-settings-modal-panel {
-    width: 100%;
-    max-width: 26.25rem; /* lens-style-allow: max-w-[26.25rem] fixed dialog width */
-    border: 1px solid var(--lens-border-subtle);
-    background: var(--lens-bg-secondary);
-    padding: var(--lens-space-4);
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* Delete dialog buttons (shared pattern)                              */
-  /* ------------------------------------------------------------------ */
-
-  /* bg-destructive text-destructive-foreground hover:bg-destructive/90 */
-  .lens-settings-delete-btn {
-    background: var(--lens-danger);
-    color: var(--lens-text-primary);
-    transition: background-color var(--lens-duration-fast) var(--lens-easing-standard);
-  }
-
-  .lens-settings-delete-btn:hover {
-    background: color-mix(in srgb, var(--lens-danger) 90%, transparent);
-  }
-
-  /* mt-5 flex justify-end gap-2 (dialog action row) */
-  .lens-settings-dialog-actions {
-    margin-top: var(--lens-space-5);
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--lens-space-2);
-  }
-
-  /* mt-2 text-sm leading-6 text-muted-foreground (dialog body text) */
-  .lens-settings-dialog-body {
-    margin-top: var(--lens-space-2);
-    font-size: var(--lens-text-sm);
-    line-height: 1.5rem;
-    color: var(--lens-text-muted);
-  }
-
-  /* ------------------------------------------------------------------ */
   /* Misc shared atoms                                                    */
   /* ------------------------------------------------------------------ */
 
@@ -1939,24 +1880,7 @@
   /* More-presets modal: bundled extras + community presets.json + user CSS
      themes as preset cards. */
   .lens-settings-preset-modal {
-    width: min(45rem, 92vw); /* lens-style-allow: settings-final metrics */
-  }
-
-  .lens-settings-preset-modal-titlebar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: var(--lens-space-3) var(--lens-space-4);
-    border-bottom: 1px solid var(--lens-border-subtle);
-    font-size: var(--lens-text-sm);
-    font-weight: 600;
-    color: var(--lens-text-primary);
-  }
-
-  .lens-settings-preset-modal-body {
-    padding: var(--lens-space-4);
-    max-height: 60vh; /* lens-style-allow: settings-final metrics */
-    overflow-y: auto;
+    --dialog-width: 45rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-preset-modal-grid {

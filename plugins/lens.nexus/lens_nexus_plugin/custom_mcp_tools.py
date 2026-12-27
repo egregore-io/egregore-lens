@@ -345,6 +345,9 @@ class CustomMcpToolCache:
             return None
         return [dict(item) for item in tools]
 
+    def forget(self, key: str) -> None:
+        self._entries.pop(key, None)
+
     def set(
         self,
         key: str,

@@ -1,5 +1,7 @@
+import { saveComment } from "@/ui/features/comments/Discussion";
+import { useResolvedFold } from "@/ui/features/comments/ResolvedFold";
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
 import {
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -12,10 +14,12 @@ import {
   useRef,
   useState,
 } from "react";
+import { Button } from "@/ui/design/primitives";
+import { ModalDialog } from "@/ui/design/patterns/frames";
+import { createPortal } from "react-dom";
 import { ApproveTicketField, type ApproveTicketPicker } from "./ApproveTicketField";
 import {
   ArrowLeft,
-  ArrowUpRight,
   Bell,
   Calendar,
   ChartBar,
@@ -51,13 +55,7 @@ import {
   User,
   Users,
   Wallet,
-  X,
 } from "lucide-react";
-import {
-  ReviewNoteDraftContext,
-  type ReviewNoteDraft,
-  type ReviewNoteDraftStore,
-} from "@/ui/features/explorer/review/reviewDraftContext";
 import { useLensRuntimeOptional } from "@/runtime";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { MockupReviewHost } from "../MockupReviewHost";
@@ -85,6 +83,7 @@ import { DraftBadge, PhoneChangeList, SavedBar, SaveSheetBody, SendSheetBody, Un
 import { buildSendMessage, editFileName, editSendKey, saveEditVersion, type SavedEdit } from "../elementEdit/elementEditSave";
 import type { MockupEditSpec } from "../MobileMockupFrame";
 import { useRunNotes, type RunNote } from "./designRunNotes";
+import { WaitingNotes } from "./WaitingNotes";
 import { LeaderOverlay, measureLink, NotesDock, type DockLayout } from "./DockedNotes";
 import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
 import type { MockupHeaderState } from "../mockupHeader";
@@ -92,10 +91,7 @@ import { BoardPreviewRenderer, previewKey, rememberPageHeight, useBoardPreview }
 import {
   boardFor,
   boardTitle,
-  canvasLayout,
-  canvasZoomCamera,
   compareOther,
-  directionColor,
   directionRevisions,
   orderedRevisions,
   resolveSelection,
@@ -112,6 +108,8 @@ import {
   type DesignRunRevision,
   type DesignRunSelection,
 } from "./designRunModel";
+import { flowLayout, flowZoomCamera, lineage, type FlowMoves } from "./designRunFlow";
+import { readMoves, saveMoves } from "./flowMoves";
 import "./designRun.css";
 
 // Design Runs one to one. Sample data and simulated actions in the approved
@@ -131,6 +129,8 @@ export type DesignRunMode = "canvas" | "structured";
 export type DesignRunViewProps = {
   run: DesignRunManifest;
   root: string;
+  /** False while nobody can see the pane. */
+  onScreen?: boolean;
   /** The link the pane opened: the run's manifest path. */
   manifestPath: string;
   /** A one-shot exact target from a deep link; `version` names a review version of that board (G8). */
@@ -164,7 +164,7 @@ export type DesignRunViewProps = {
    * current tickets. Choosing re-reads that ticket fresh before Approve is enabled.
    */
   ticketPicker?: ApproveTicketPicker;
-  /** A newer generation waiting to be shown; adopted when the reviewer is not noting or editing. */
+  /** A newer generation: taken in at once, unless it lacks the page someone works on. */
   newer?: DesignRunManifest | null;
   onAdoptNewer?: () => void;
   /** Branch from selected (4.1): resolves with the created revision once the run shows it. */
@@ -274,12 +274,7 @@ const Icon = (props: { act: string; label: string; icon: ReactNode; active?: boo
 );
 
 function Letter({ run, rev, short }: { run: DesignRunManifest; rev: DesignRunRevision; short?: boolean }) {
-  const direction = runDirection(run, rev);
-  return (
-    <span className="dr-letter" style={{ "--t": directionColor(run, direction) } as CSSProperties}>
-      {short ? direction.letter : revisionChip(rev)}
-    </span>
-  );
+  return <span className="dr-letter">{short ? runDirection(run, rev).letter : revisionChip(rev)}</span>;
 }
 
 export function DesignRunView(props: DesignRunViewProps) {
@@ -353,9 +348,9 @@ export function DesignRunView(props: DesignRunViewProps) {
         // The opener may be in the pane header, outside the run (G1).
         sheetOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
       }
-      const dialog = root?.querySelector<HTMLElement>(".dr-sheet");
+      const dialog = document.querySelector<HTMLElement>(".dr-sheet");
       if (dialog && !dialog.contains(document.activeElement)) {
-        dialog.querySelector<HTMLElement>("textarea, input, .dr-sheet > .dr-between [data-act=close]")?.focus();
+        dialog.querySelector<HTMLElement>("textarea, input")?.focus();
       }
       return;
     }
@@ -478,8 +473,19 @@ export function DesignRunView(props: DesignRunViewProps) {
     requestReveal();
   };
   const adjust = (value: number) => {
-    setZoom((z) => ({ ...z, [zoomKey]: Math.max(0.48, Math.min(3.6, value)) }));
-    if (map) requestReveal();
+    if (!map) {
+      setZoom((z) => ({ ...z, board: Math.max(0.48, Math.min(3.6, value)) }));
+      return;
+    }
+    // The buttons and keys zoom around the chosen version while it is in view, else the middle.
+    const next = clampMap(value);
+    const tile = layout.tiles.find((t) => t.revision === current.revision);
+    const middle = { x: stageSize.width / 2, y: stageSize.height / 2 };
+    const at = tile ? { x: layout.originX + camera.dx + tile.x + layout.tileWidth / 2, y: layout.originY + camera.dy + tile.y + layout.tileHeight / 2 } : middle;
+    const seen = at.x > 0 && at.y > 0 && at.x < stageSize.width && at.y < stageSize.height;
+    setCamera(flowZoomCamera(layout, layoutAt(next), camera, seen ? at : middle));
+    setZoom((z) => ({ ...z, map: next }));
+    requestReveal();
   };
 
   // Canvas geometry (draw).
@@ -487,16 +493,39 @@ export function DesignRunView(props: DesignRunViewProps) {
   // G9 (Operator): every revision keeps its tile; one without this board shows "Not in C3" in its frame.
   const tiles = revisions;
   const artboards = revisions.filter((r) => boardFor(r, current)).length;
-  const layout = useMemo(() => canvasLayout({
-    revisions: tiles.map((r) => r.id),
-    parents: Object.fromEntries(tiles.map((r) => [r.id, revisionParent(run, r)])),
+  const parents = useMemo(() => Object.fromEntries(tiles.map((r) => [r.id, revisionParent(run, r)])), [run]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A direction the person dragged stays where it was put; undo steps back through the moves.
+  const [moves, setMoves] = useState<{ now: FlowMoves; done: FlowMoves[]; undone: FlowMoves[] }>(() => ({ now: readMoves(run.id), done: [], undone: [] }));
+  const settleMoves = (next: typeof moves) => {
+    setMoves(next);
+    saveMoves(run.id, next.now);
+  };
+  // On the canvas undo is about the directions, except while editing a mock-up.
+  const undoesMoves = map && tool !== "edit";
+  const undoMove = () => {
+    const last = moves.done.at(-1);
+    if (last) settleMoves({ now: last, done: moves.done.slice(0, -1), undone: [...moves.undone, moves.now] });
+  };
+  const redoMove = () => {
+    const next = moves.undone.at(-1);
+    if (next) settleMoves({ now: next, done: [...moves.done, moves.now], undone: moves.undone.slice(0, -1) });
+  };
+  const layoutAt = useCallback((value: number) => flowLayout({
+    directions: run.directions.map((d) => ({ id: d.id, revisions: directionRevisions(run, d.id).map((r) => r.id) })),
+    parents,
     width: stageSize.width || 800,
     height: stageSize.height || 600,
-    board: boardSize,
-    phone,
+    board: { width: viewport.width, height: viewport.height },
     compact,
-    zoom: zoom.map,
-  }), [tiles.map((r) => r.id).join(), stageSize.width, stageSize.height, boardSize.width, boardSize.height, phone, compact, zoom.map, run]); // eslint-disable-line react-hooks/exhaustive-deps
+    zoom: value,
+    moved: moves.now,
+  }), [moves.now, run, parents, stageSize.width, stageSize.height, viewport.width, viewport.height, compact]);
+  const layout = useMemo(() => layoutAt(zoom.map), [layoutAt, zoom.map]);
+  // The chosen version's whole line, back to the first idea, stands out.
+  const line = useMemo(() => lineage(current.revision, parents), [current.revision, parents]);
+  // How far in the map goes: a tile as large as its board, however small the whole flow stands.
+  const deepest = useMemo(() => Math.max(3.6, viewport.width / layoutAt(1).tileWidth), [layoutAt, viewport.width]);
+  const clampMap = (value: number) => Math.max(0.48, Math.min(deepest, value));
   const two = compare && stageSize.width >= 630;
   const boardWidth = structuredBoardWidth(stageSize.width || 800, boardSize, { compact, two, zoom: zoom.board });
   const scale = map ? layout.scale : boardWidth / boardSize.width;
@@ -530,26 +559,53 @@ export function DesignRunView(props: DesignRunViewProps) {
   }, [revealPending, stageSize.width, stageSize.height, layout]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Pan by dragging the background; the wheel is below.
-  const drag = useRef<{ x: number; y: number; dx: number; dy: number; id: number; moved: boolean } | null>(null);
+  // A direction is dragged by its name instead.
+  const drag = useRef<{ x: number; y: number; dx: number; dy: number; id: number; moved: boolean; lane?: string; from?: FlowMoves; now?: FlowMoves } | null>(null);
   const [dragging, setDragging] = useState(false);
   const suppressClick = useRef(false);
   const onPointerDown = (event: ReactPointerEvent) => {
     if (!map || tool === "edit" || tool === "note") return;
     if ((event.target as Element).closest("button, .dr-label")) return;
+    const lane = tool === "look" && event.pointerType !== "touch" && event.button === 0
+      ? (event.target as Element).closest<HTMLElement>("[data-lane]")?.dataset.lane : undefined;
+    if (lane && layout.unit > 0) {
+      const at = moves.now[lane] ?? { x: 0, y: 0 };
+      drag.current = { x: event.clientX, y: event.clientY, dx: at.x, dy: at.y, id: event.pointerId, moved: false, lane, from: moves.now };
+      return;
+    }
     drag.current = { x: event.clientX, y: event.clientY, dx: camera.dx, dy: camera.dy, id: event.pointerId, moved: false };
   };
   const onPointerMove = (event: ReactPointerEvent) => {
     const d = drag.current;
     if (!d || d.id !== event.pointerId || !map) return;
+    // Let go where the stage could not hear it: the drag ended there.
+    if (event.buttons === 0) {
+      endDrag();
+      return;
+    }
     const x = event.clientX - d.x;
     const y = event.clientY - d.y;
     if (!d.moved && Math.hypot(x, y) < 5) return;
+    // Held from the first real move, so letting go outside the stage still ends it; a plain
+    // click keeps its own target.
+    if (!d.moved) event.currentTarget.setPointerCapture?.(event.pointerId);
     d.moved = true;
     suppressClick.current = true;
     setDragging(true);
+    if (d.lane) {
+      if (!(layout.unit > 0)) return;
+      const now = { ...d.from, [d.lane]: { x: d.dx + x / layout.unit, y: d.dy + y / layout.unit } };
+      d.now = now;
+      setMoves((m) => ({ ...m, now }));
+      return;
+    }
     setCamera({ dx: d.dx + x, dy: d.dy + y });
   };
-  const endDrag = () => {
+  // The drag itself knows where it ended; the last move may not have been drawn yet.
+  const endDrag = (cancelled = false) => {
+    const d = drag.current;
+    if (d?.now && cancelled) setMoves((m) => ({ ...m, now: d.from! }));
+    else if (d?.now) settleMoves({ now: d.now, done: [...moves.done, d.from!].slice(-50), undone: [] });
     drag.current = null;
     setDragging(false);
     window.setTimeout(() => {
@@ -564,16 +620,6 @@ export function DesignRunView(props: DesignRunViewProps) {
   const wheelView = useRef({ zoom, camera });
   wheelView.current = { zoom, camera };
   const focusAnchor = useRef<{ scroller: HTMLElement; ratio: number; x: number; y: number } | null>(null);
-  const layoutAt = (value: number) => canvasLayout({
-    revisions: tiles.map((r) => r.id),
-    parents: Object.fromEntries(tiles.map((r) => [r.id, revisionParent(run, r)])),
-    width: stageSize.width || 800,
-    height: stageSize.height || 600,
-    board: boardSize,
-    phone,
-    compact,
-    zoom: value,
-  });
   const onWheel = (event: WheelEvent, stage: HTMLElement) => {
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest(".review-note-card, .review-picker, .dr-sheet, .dr-notes") || isTyping(document.activeElement)) return;
@@ -595,9 +641,9 @@ export function DesignRunView(props: DesignRunViewProps) {
         setCamera(next);
         return;
       }
-      const value = Math.max(0.48, Math.min(3.6, z.map * factor));
+      const value = clampMap(z.map * factor);
       if (value === z.map) return;
-      const next = canvasZoomCamera(layoutAt(z.map), layoutAt(value), c, point);
+      const next = flowZoomCamera(layoutAt(z.map), layoutAt(value), c, point);
       wheelView.current = { zoom: { ...z, map: value }, camera: next };
       setZoom((prev) => ({ ...prev, map: value }));
       setCamera(next);
@@ -641,8 +687,20 @@ export function DesignRunView(props: DesignRunViewProps) {
 
   // Click and double-click (or double-tap) on a board (targetClick).
   const lastClick = useRef<{ r: string; at: number } | null>(null);
-  const onTileClick = (revision: string, point: { x: number; y: number } | null = null) => {
+  const onTileClick = (revision: string, point: { x: number; y: number } | null = null, second = false) => {
     if (suppressClick.current || tool === "pan") return;
+    // Shift+click takes a second version and compares: the earlier one stands on the left.
+    if (second && map && tool === "look" && revision !== current.revision) {
+      const order = revisions.map((r) => r.id);
+      const later = order.indexOf(revision) > order.indexOf(current.revision) ? revision : current.revision;
+      const earlier = later === revision ? current.revision : revision;
+      setSel(selectRevision(run, current, later));
+      setOther(earlier);
+      setOtherVersion(null);
+      setCompare(true);
+      setZoom((z) => ({ ...z, board: 1 }));
+      return;
+    }
     // under Note or Edit text, a click on another board's picture makes that board live and
     // picks at the same point there, so the first pick is not lost.
     if ((tool === "note" || tool === "edit") && revision !== current.revision && point && runRevision(run, revision) &&
@@ -706,6 +764,17 @@ export function DesignRunView(props: DesignRunViewProps) {
       return;
     }
     // Ctrl+Z and Ctrl+Shift+Z step through the unsaved changes; up and down widen or narrow.
+    if (undoesMoves && !sheet && !isTyping(event.target) && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      const back = key === "z" && !event.shiftKey;
+      const forth = key === "y" || (key === "z" && event.shiftKey);
+      if ((back && moves.done.length) || (forth && moves.undone.length)) {
+        if (back) undoMove();
+        else redoMove();
+        event.preventDefault();
+        return;
+      }
+    }
     if (tool === "edit" && !sheet && !isTyping(event.target)) {
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
@@ -766,22 +835,44 @@ export function DesignRunView(props: DesignRunViewProps) {
     requestReveal();
   }, [pendingRevision, run]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Updates announce a newer revision without moving a reviewer mid-edit (plan 3.1).
+  // A newer run is taken in at once, whatever tool is on: its versions are in the list, and the
+  // page on screen stays as it is. Only a run without that page waits until nobody works on it.
   const { newer, onAdoptNewer } = props;
+  const working = tool === "note" || tool === "edit";
+  const shownEntry = boardFor(rev, current)?.entry;
+  const newerRev = newer ? runRevision(newer, current.revision) : undefined;
+  const takesPageAway = Boolean(newer) && (newerRev ? boardFor(newerRev, current)?.entry : undefined) !== shownEntry;
   useEffect(() => {
-    // a saved edit adds a page; with no unsaved changes, Edit takes it at once.
-    if (!newer || !onAdoptNewer || tool === "note" || (tool === "edit" && draft.ops.length > 0) || sheet) return;
+    if (!newer || !onAdoptNewer || sheet || (working && takesPageAway)) return;
     const known = new Set(run.revisions.map((r) => r.id));
     const added = newer.revisions.filter((r) => !known.has(r.id)).map((r) => r.label);
     onAdoptNewer();
     if (added.length) notify(`${listJoin(added)} published`);
-  }, [newer, onAdoptNewer, tool, sheet, run.revisions, notify]);
+  }, [newer, onAdoptNewer, working, takesPageAway, sheet, run.revisions, notify]);
+  // On the canvas more versions make the whole flow smaller: the page that is worked on keeps its
+  // place and size.
+  const drawn = useRef({ run, layout });
+  useLayoutEffect(() => {
+    const before = drawn.current;
+    drawn.current = { run, layout };
+    if (before.run === run || before.run.id !== run.id || !map || !working) return;
+    const was = before.layout.tiles.find((t) => t.revision === current.revision);
+    const value = zoom.map * (before.layout.tileWidth / layout.tileWidth);
+    const after = layoutAt(value);
+    const now = after.tiles.find((t) => t.revision === current.revision);
+    if (!was || !now) return;
+    setZoom((z) => ({ ...z, map: value }));
+    setCamera((c) => ({
+      dx: c.dx + before.layout.originX + was.x - after.originX - now.x,
+      dy: c.dy + before.layout.originY + was.y - after.originY - now.y,
+    }));
+  }, [run, layout]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 5.1: the run's notes from the review store, per board file (no second store).
   const runtime = useLensRuntimeOptional();
   const reviewApi = runtime?.comments?.review;
   const commentsPort = useRuntimeCommentsPort();
-  const { notes, edited, refresh: refreshNotes, accept: acceptNoteFile, shownVersion } = useRunNotes(run, props.root);
+  const { notes, edited, refresh: refreshNotes, accept: acceptNoteFile, shownVersion } = useRunNotes(run, props.root, props.onScreen);
   // G8 (Operator): a link's review version opens that version of the board when it exists; one the
   // board does not have is "Not in this run", like any missing target, and never falls back silently.
   // HOLD r2: the linked version stays across views (Canvas pictures, Compare) until the reviewer
@@ -883,11 +974,17 @@ export function DesignRunView(props: DesignRunViewProps) {
     }
     if (narrow) setNotesOpen(false);
   };
+  const resolvedFold = useResolvedFold(props.root);
   const resolveNote = async (note: RunNote) => {
     try {
       await (note.resolved ? commentsPort?.reopenThread(note.threadId) : commentsPort?.closeThread(note.threadId));
       if (replying === note.threadId) setReplying(null);
       await refreshNotes();
+      // Open again, it stands among the open ones and is the one in sight.
+      if (note.resolved && !compact) {
+        setPicked(note.threadId);
+        scrollListTo(note.threadId);
+      }
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not update the note.");
     }
@@ -1040,7 +1137,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     if (compact) setPhonePeek(null);
     scrollListTo(id);
   };
-  const sendReply = async (note: RunNote, body: string) => {
+  const sendReply = async (note: RunNote, body: string, files: readonly AttachmentRef[]) => {
     if (!commentsPort) {
       notify("Replies are unavailable in this window.");
       throw new Error("unavailable");
@@ -1049,7 +1146,7 @@ export function DesignRunView(props: DesignRunViewProps) {
       if (note.resolved) await commentsPort.reopenThread(note.threadId);
       // the file owner's @name leads a saved reply (the live board knows its owner).
       const owner = note.path === liveBoardPath && host?.ownerLabel ? { label: host.ownerLabel } : null;
-      await commentsPort.appendComment(note.threadId, withOwnerLead(body, owner));
+      await saveComment(commentsPort, note.threadId, withOwnerLead(body, owner), files);
       await refreshNotes();
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not save the reply.");
@@ -1205,7 +1302,11 @@ export function DesignRunView(props: DesignRunViewProps) {
     const text = buildSendMessage({ by: byName, title: saved.sourcePath.split("/").pop() ?? saved.sourcePath, saved, ops: saved.ops, extra });
     const owner = await send(text, editSendKey(saved.savedPath));
     const note = saved.ops.find((op) => op.note)?.note;
-    if (mark && note && commentsPort) {
+    // The message has the note's own words. What else was written there and not sent would be lost with it.
+    const { unsent = [], comments = [] } = (note && noteById(note.threadId)) ?? {};
+    if (mark && note && comments.slice(1).some(({ id }) => unsent.includes(id))) {
+      notify("The note stays open: a comment there was not sent.");
+    } else if (mark && note && commentsPort) {
       try {
         await commentsPort.appendComment(note.threadId, `Answered by ${saved.savedPath.split("/").pop()} (edit ${saved.number}).`);
         await commentsPort.closeThread(note.threadId);
@@ -1219,17 +1320,20 @@ export function DesignRunView(props: DesignRunViewProps) {
   };
   const saveEdits = async (andSend: boolean) => {
     const workspace = runtime?.workspace;
-    if (!editPath || !workspace?.readFile || !workspace.readTree || !workspace.saveBinaryFileCopy) {
+    if (!editPath || !workspace?.readFile || !workspace.readTree || !workspace.saveBinaryFileCopy || !reviewApi?.content) {
       throw new Error("Saving is unavailable in this window.");
     }
     const ops = draft.ops;
-    const saved = await saveEditVersion({ workspace: workspace as never, sourcePath: editPath, draft, savedBy: byName, owner: ownerName });
+    const saved = await saveEditVersion({
+      workspace: workspace as never, content: reviewApi.content, sourcePath: editPath,
+      shown: host?.sourceHash ? { version: host.version, sourceHash: host.sourceHash } : null, draft, savedBy: byName, owner: ownerName,
+    });
     const record: Saved = { ...saved, from: rev.label, fromRevision: rev.id, ops, sent: null };
     writeDraft(editPath, emptyDraft);
     setSavedEdit(record);
     setPendingEntry(saved.savedPath.split("/").pop() ?? null);
     selectElement(null);
-    notify(`New version saved beside ${sourceName}`);
+    notify(`New version saved beside ${sourceName}${saved.changedSince ? `. ${sourceName} itself has changed since; that is not in it` : ""}`);
     props.onRunRefresh?.();
     if (andSend) {
       try {
@@ -1284,7 +1388,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   const navigator = nav ? (
     <aside className="dr-aside" aria-label="Navigator">
       <div className="dr-sidebody">
-        <div className="dr-between dr-upper">Screens <span>{String(run.screens.length).padStart(2, "0")}</span></div>
+        <div className="dr-between dr-cap">Screens</div>
         {run.screens.map((s) => {
           const ScreenIcon = SCREEN_ICONS[s.icon ?? ""] ?? LayoutTemplate;
           return (
@@ -1292,47 +1396,45 @@ export function DesignRunView(props: DesignRunViewProps) {
               className={`dr-line${s.id === current.screen ? " is-active" : ""}`} onClick={() => chooseScreen(s.id)} />
           );
         })}
-        <hr />
-        <div className="dr-between dr-upper">Directions {canBranch ? <Icon act="branch" label="New direction" icon={<Plus aria-hidden />} onClick={() => setSheet({ kind: "branch" })} /> : null}</div>
+        <div className="dr-between dr-cap">Directions {canBranch ? <Icon act="branch" label="New direction" icon={<Plus aria-hidden />} onClick={() => setSheet({ kind: "branch" })} /> : null}</div>
         {run.directions.map((direction) => {
           const revs = directionRevisions(run, direction.id);
-          const root = revs[0];
-          if (!root) return null;
+          const newest = revs.filter((r) => !r.edit).at(-1) ?? revs[0];
+          if (!newest) return null;
+          const open = direction.id === rev.direction;
+          // Newest on top; a saved edit stays right under the version it came from.
+          const listed = revs.filter((r) => !r.edit || !revs.some((v) => v.id === r.edit!.of)).reverse()
+            .flatMap((r) => [r, ...revs.filter((e) => e.edit?.of === r.id && e.id !== r.id)]);
+          const pick = (id: string) => {
+            chooseRevision(id);
+            if (narrow) setNav(false);
+          };
           return (
             <div key={direction.id}>
-              <button type="button" data-act={`rev:${root.id}`}
-                className={`dr-b dr-line${revs.length === 1 && root.id === current.revision ? " is-active" : ""}`}
-                onClick={() => {
-                  chooseRevision(root.id);
-                  if (narrow) setNav(false);
-                }}>
-                <Letter run={run} rev={root} short />
-                <span className="dr-grow dr-clip" style={{ textAlign: "left" }}>{direction.name}</span>
-                {revs.length === 1 && approved.has(root.id) ? <Check aria-hidden /> : null}
+              <button type="button" data-act={`rev:${newest.id}`} aria-expanded={revs.length > 1 ? open : undefined}
+                className={`dr-b dr-line dr-way${open ? " is-active" : ""}`} onClick={() => pick(newest.id)}>
+                <Letter run={run} rev={newest} short />
+                <span className="dr-grow dr-clip">{direction.name}</span>
+                {revs.length === 1 && approved.has(newest.id) ? <Check aria-hidden /> : null}
+                {revs.length > 1 ? <small>{revs.length}</small> : null}
               </button>
-              {revs.length > 1 ? (
+              {open && revs.length > 1 ? (
                 <div className="dr-indent">
-                  {revs.map((r) => r.edit ? (
+                  {listed.map((r) => r.edit ? (
                     // a saved edit, "edit N" under the version it came from.
                     <button key={r.id} type="button" data-act={`rev:${r.id}`}
                       className={`dr-b dr-line ee-navedit${r.id === current.revision ? " is-active" : ""}`}
-                      onClick={() => {
-                        chooseRevision(r.id);
-                        if (narrow) setNav(false);
-                      }}>
+                      onClick={() => pick(r.id)}>
                       <span className="ee-navchip">e{r.edit.number}</span>
                       <span className="ee-navtext"><b>edit {r.edit.number}</b>
                         {r.edit.changes ? <small>{r.edit.changes} change{r.edit.changes === 1 ? "" : "s"}{r.edit.by ? ` · ${r.edit.by}` : ""}</small> : null}</span>
                       {savedEdit && r.boards.some((b) => `${props.root}/${b.entry}` === savedEdit.savedPath) ? <span className="ee-new">New</span> : null}
                     </button>
                   ) : (
-                    <button key={r.id} type="button" data-act={`rev:${r.id}`}
+                    <button key={r.id} type="button" data-act={`rev:${r.id}`} title={r.title} aria-label={`${r.label} · ${r.title}`}
                       className={`dr-b dr-line${r.id === current.revision ? " is-active" : ""}`}
-                      onClick={() => {
-                        chooseRevision(r.id);
-                        if (narrow) setNav(false);
-                      }}>
-                      {r.label} · {r.title}
+                      onClick={() => pick(r.id)}>
+                      <b>{r.label}</b><span className="dr-grow dr-clip">{r.title}</span>
                       {approved.has(r.id) ? <Check aria-hidden /> : null}
                     </button>
                   ))}
@@ -1341,7 +1443,8 @@ export function DesignRunView(props: DesignRunViewProps) {
             </div>
           );
         })}
-        <hr />
+      </div>
+      <div className="dr-sidebody dr-sideend">
         <Btn act="history" label="Version history" icon={<History aria-hidden />} className="dr-line" onClick={() => setSheet({ kind: "history" })} />
       </div>
       {canBranch ? (
@@ -1430,7 +1533,7 @@ export function DesignRunView(props: DesignRunViewProps) {
   const label = (r: DesignRunRevision, withFocus: boolean) => (
     <div className="dr-label" data-act={`rev:${r.id}`} onClick={() => chooseRevision(r.id)}>
       <Letter run={run} rev={r} />
-      <b className="dr-clip dr-grow">{boardTitle(run, r)}</b>
+      <b className="dr-clip dr-grow">{map && !r.edit ? r.title : boardTitle(run, r)}</b>
       {edited.has(`${props.root}/${boardFor(r, current)?.entry}`) ? <span title="Edited"><Pencil aria-hidden /></span> : null}
       {approved.has(r.id) ? <span className="dr-live"><Check aria-hidden /></span> : null}
       {withFocus ? (
@@ -1440,17 +1543,6 @@ export function DesignRunView(props: DesignRunViewProps) {
     </div>
   );
 
-  // Unsent notes survive the board remounting between Canvas, focus and Structured (plan 3.3).
-  const noteDrafts = useRef(new Map<string, ReviewNoteDraftStore>());
-  const noteDraftStore = (path: string): ReviewNoteDraftStore => {
-    let store = noteDrafts.current.get(path);
-    if (!store) {
-      let value: ReviewNoteDraft | null = null;
-      store = { get: () => value, set: (next) => { value = next; } };
-      noteDrafts.current.set(path, store);
-    }
-    return store;
-  };
   const liveBoard = (r: DesignRunRevision, displayWidth: number, withFocus: boolean, inTile = false) => {
     const board = boardFor(r, current)!;
     const path = `${props.root}/${board.entry}`;
@@ -1468,7 +1560,6 @@ export function DesignRunView(props: DesignRunViewProps) {
       );
     }
     return (
-      <ReviewNoteDraftContext.Provider key={path} value={noteDraftStore(path)}>
       <MockupReviewHost
         key={linkedVersion?.path === path ? `${path}#v${linkedVersion.version}` : path}
         {...(linkedVersion?.path === path ? { initialVersion: linkedVersion.version } : {})}
@@ -1507,30 +1598,54 @@ export function DesignRunView(props: DesignRunViewProps) {
         linkPulse={compact}
         revealNote={revealReq}
       />
-      </ReviewNoteDraftContext.Provider>
     );
   };
 
+  // Only versions in or near view ask for their picture; one far off keeps its empty frame.
+  const near = (t: { x: number; y: number }) => {
+    const x = layout.originX + camera.dx + t.x;
+    const y = layout.originY + camera.dy + t.y;
+    const margin = 240;
+    return x + layout.tileWidth > -margin && y + layout.tileHeight > -margin
+      && x < (stageSize.width || 800) + margin && y < (stageSize.height || 600) + margin;
+  };
   let stageBody: ReactNode;
   if (map) {
     stageBody = (
-      <div ref={boardRef} className="dr-board" style={{ left: layout.originX, top: layout.originY, transform: `translate(${camera.dx}px, ${camera.dy}px)` }}>
+      <div ref={boardRef} className={`dr-board${layout.tileWidth < 150 ? " is-far" : ""}`} style={{ left: layout.originX, top: layout.originY, transform: `translate(${camera.dx}px, ${camera.dy}px)` }}>
+        {layout.frames.map((f) => {
+          const direction = run.directions.find((d) => d.id === f.direction)!;
+          const count = directionRevisions(run, direction.id).length;
+          const on = direction.id === rev.direction;
+          return (
+            <div key={f.direction} className={`dr-lane${on ? " is-on" : ""}`} style={{ left: f.x, top: f.y, width: f.width, height: f.height }}>
+              <div className="dr-lane-name" data-lane={direction.id} title="Drag to move this direction. Double-click puts it back."
+                onDoubleClick={() => {
+                  if (!moves.now[direction.id]) return;
+                  const { [direction.id]: _, ...rest } = moves.now;
+                  settleMoves({ now: rest, done: [...moves.done, moves.now].slice(-50), undone: [] });
+                }}>
+                <span className="dr-letter" aria-hidden>{direction.letter}</span>
+                <b className="dr-clip">{direction.name}</b>
+                {count > 1 ? <small>{count} versions</small> : null}
+              </div>
+            </div>
+          );
+        })}
         <svg className="dr-wires" width="1" height="1" aria-hidden>
-          <defs>
-            <marker id="dr-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-              <path className="dr-arrowhead" d="M0 0L6 3L0 6Z" />
-            </marker>
-          </defs>
-          {layout.wires.map((w) => (
-            <path key={`${w.from}-${w.to}`} className="dr-wire" d={w.d} strokeWidth="1.5" strokeLinejoin="round" fill="none" markerEnd="url(#dr-arrow)" />
+          {[...layout.wires].sort((a, b) => Number(line.has(a.to)) - Number(line.has(b.to))).map((w) => (
+            <g key={`${w.from}-${w.to}`} className={line.has(w.to) && line.has(w.from) ? "is-line" : undefined}>
+              <path className="dr-wire" d={w.d} />
+              <path className="dr-tip" d="M-8.5-5L-1.5 0L-8.5 5" transform={`translate(${w.tip.x} ${w.tip.y}) rotate(${w.tip.turn})`} />
+            </g>
           ))}
         </svg>
         {layout.tiles.map((t) => {
           const r = runRevision(run, t.revision)!;
           return (
             <PreviewTile key={t.revision} run={run} rev={r} root={props.root} sel={current}
-              selected={t.revision === current.revision} x={t.x} y={t.y} width={layout.tileWidth} height={layout.tileHeight}
-              viewport={viewport} label={label(r, true)} onClick={(point) => onTileClick(t.revision, point)}
+              selected={t.revision === current.revision} inLine={line.has(t.revision)} near={near(t)} x={t.x} y={t.y} width={layout.tileWidth} height={layout.tileHeight}
+              viewport={viewport} label={label(r, true)} onClick={(point, second) => onTileClick(t.revision, point, second)}
               problem={props.broken?.[boardFor(r, current)?.entry ?? ""]}
               shown={boardFor(r, current) ? pictureVersion(`${props.root}/${boardFor(r, current)!.entry}`) : null}
               pins={notes.filter((n) => !n.resolved && n.boards.some((b) => b.revision === r.id && b.screen === current.screen && b.state === current.state && b.viewport === current.viewport))}
@@ -1541,16 +1656,6 @@ export function DesignRunView(props: DesignRunViewProps) {
                 ? liveBoard(r, layout.tileWidth, false, true) : undefined} />
           );
         })}
-        <div className="dr-summary" style={{ left: layout.summary.x, top: layout.summary.y, width: layout.tileWidth, height: layout.tileHeight }}>
-          <div className="dr-hintcard">
-            <div className="dr-row">
-              <Letter run={run} rev={rev} />
-              <b className="dr-clip">{runDirection(run, rev).name}</b>
-            </div>
-            <p style={{ marginTop: 6 }}>{rev.title} · {isApproved ? "Approved" : "In review"}</p>
-          </div>
-          <Btn act="focus" label={`Open ${rev.label}`} icon={<ArrowUpRight aria-hidden />} onClick={() => enterFocus()} />
-        </div>
       </div>
     );
   } else {
@@ -1583,8 +1688,7 @@ export function DesignRunView(props: DesignRunViewProps) {
       : (touch ? "Tap an element to edit it" : <>Click an element to edit it · <kbd>↑</kbd> <kbd>↓</kbd> wider or narrower · <kbd>Esc</kbd> stops</>)}</div>
     : map ? (
       <div className="dr-canvasmeta">
-        <GitBranch aria-hidden />
-        <b>{runDirection(run, rev).name} / {rev.label}</b>
+        <span className="dr-path"><GitBranch aria-hidden /><b className="dr-clip">{runDirection(run, rev).name} / {rev.label}</b></span>
         <span className="dr-grow" />
         <span className="dr-desk">Drag to pan · Double-click to focus</span>
         <span className="dr-compact">Double-tap to focus</span>
@@ -1660,8 +1764,8 @@ export function DesignRunView(props: DesignRunViewProps) {
             onClick={() => selectTool(k)} />
         ))}
         <span className="dr-vline" />
-        <Btn act="undo" label="Undo" icon={<Undo2 aria-hidden />} text={null} className="" disabled={!editing || !draft.ops.length} onClick={editUndo} />
-        <Btn act="redo" label="Redo" icon={<Redo2 aria-hidden />} text={null} className="" disabled={!editing || !draft.undone.length} onClick={editRedo} />
+        <Btn act="undo" label="Undo" icon={<Undo2 aria-hidden />} text={null} className="" disabled={undoesMoves ? !moves.done.length : !editing || !draft.ops.length} onClick={undoesMoves ? undoMove : editUndo} />
+        <Btn act="redo" label="Redo" icon={<Redo2 aria-hidden />} text={null} className="" disabled={undoesMoves ? !moves.undone.length : !editing || !draft.undone.length} onClick={undoesMoves ? redoMove : editRedo} />
       </div>
       <div className="dr-zoom" role="group" aria-label="Zoom">
         <Icon act="minus" label="Zoom out" icon={<Minus aria-hidden />} onClick={() => adjust(zoom[zoomKey] * 0.8)} />
@@ -1689,12 +1793,10 @@ export function DesignRunView(props: DesignRunViewProps) {
     if (!sheet) return null;
     const close = () => setSheet(null);
     const frame = (title: string, body: ReactNode, action?: ReactNode) => (
-      <div className="dr-shade" onClick={(event) => event.target === event.currentTarget && close()}>
-        <div className="dr-sheet" role="dialog" aria-modal="true" aria-label={title}>
-          <div className="dr-between"><h2>{title}</h2><Icon act="close" label="Close" icon={<X aria-hidden />} onClick={close} /></div>
-          <form onSubmit={(event) => event.preventDefault()}>{body}{action}</form>
-        </div>
-      </div>
+      <ModalDialog title={title} onClose={close} closeOnOverlayMouseDown bodyClassName="dr-sheet" footer={action}
+        formProps={{ onSubmit: (event) => event.preventDefault() }}>
+        {body}
+      </ModalDialog>
     );
     if (sheet.kind === "history") {
       return frame("Version history", <div className="dr-log">{history.slice().reverse().map((line, i) => <div key={i}>{line}</div>)}</div>);
@@ -1710,10 +1812,10 @@ export function DesignRunView(props: DesignRunViewProps) {
         return frame(`Review ${rev.label} · ${runDirection(run, rev).name}`, (
           <p>You're viewing {rev.label} v{historical.version}. Its latest is v{historical.latest}, and an approval covers the latest only. Review v{historical.latest} first, then approve it.</p>
         ), (
-          <button className="dr-b dr-solid" type="submit" onClick={() => {
+          <Button variant="primary" type="submit" onClick={() => {
             setLinkedVersion(null);
             close();
-          }}>Review latest (v{historical.latest})</button>
+          }}>Review latest (v{historical.latest})</Button>
         ));
       }
       return frame(`Review ${rev.label} · ${runDirection(run, rev).name}`, (
@@ -1724,7 +1826,7 @@ export function DesignRunView(props: DesignRunViewProps) {
           {props.approveUnavailable ? <small>{props.approveUnavailable}</small> : null}
         </>
       ), (
-        <button className="dr-b dr-solid" type="submit" disabled={!props.onApprove || (Boolean(props.scopeHash) && !sheetScope)}
+        <Button variant="primary" type="submit" disabled={!props.onApprove || (Boolean(props.scopeHash) && !sheetScope)}
           onClick={async () => {
             if (!props.onApprove) return;
             try {
@@ -1735,7 +1837,7 @@ export function DesignRunView(props: DesignRunViewProps) {
             } catch (error) {
               notify(error instanceof Error ? error.message : "Could not record approval.");
             }
-          }}>{isApproved ? "Reopen review" : "Approve"}</button>
+          }}>{isApproved ? "Reopen review" : "Approve"}</Button>
       ));
     }
     if (sheet.kind === "save") {
@@ -1744,9 +1846,9 @@ export function DesignRunView(props: DesignRunViewProps) {
         <SaveSheetBody count={draft.ops.length} editName={editName} folder={folderName} sourceName={sourceName} notes={notesHere}
           owner={ownerName} sendAfter={sendAfter} onSendAfter={setSendAfter} />
       ), (
-        <div className="ee-acts">
-          <button className="dr-b dr-btn" type="button" onClick={close}>Cancel</button>
-          <button className="dr-b dr-solid" type="submit" data-act="confirm-save" disabled={busy || !draft.ops.length} onClick={async () => {
+        <>
+          <Button variant="ghost" onClick={close}>Cancel</Button>
+          <Button variant="primary" type="submit" data-act="confirm-save" disabled={busy || !draft.ops.length} onClick={async () => {
             setBusy(true);
             try {
               close();
@@ -1757,8 +1859,8 @@ export function DesignRunView(props: DesignRunViewProps) {
             } finally {
               setBusy(false);
             }
-          }}><Check aria-hidden />Save as new version</button>
-        </div>
+          }}><Check aria-hidden />Save as new version</Button>
+        </>
       ));
     }
     if (sheet.kind === "send" && savedEdit) {
@@ -1767,9 +1869,9 @@ export function DesignRunView(props: DesignRunViewProps) {
         <SendSheetBody owner={owner} ops={savedEdit.ops} note={savedEdit.ops.find((op) => op.note)?.note ?? null}
           extra={sendExtra} onExtra={setSendExtra} markNote={markNote} onMarkNote={setMarkNote} />
       ), (
-        <div className="ee-acts">
-          <button className="dr-b dr-btn" type="button" onClick={close}>Cancel</button>
-          <button className="dr-b dr-solid" type="submit" data-act="confirm-send" disabled={busy} onClick={async () => {
+        <>
+          <Button variant="ghost" onClick={close}>Cancel</Button>
+          <Button variant="primary" type="submit" data-act="confirm-send" disabled={busy} onClick={async () => {
             setBusy(true);
             try {
               await sendEdits(savedEdit, sendExtra, markNote);
@@ -1780,8 +1882,8 @@ export function DesignRunView(props: DesignRunViewProps) {
             } finally {
               setBusy(false);
             }
-          }}><Send aria-hidden />Send</button>
-        </div>
+          }}><Send aria-hidden />Send</Button>
+        </>
       ));
     }
     if (sheet.kind === "branch" && canBranch) {
@@ -1793,7 +1895,7 @@ export function DesignRunView(props: DesignRunViewProps) {
           <label>Direction name<input name="direction" required maxLength={28} placeholder="Quiet rail" autoFocus /></label>
         </>
       ), (
-        <button className="dr-b dr-solid" type="submit" disabled={!props.onBranch}
+        <Button variant="primary" type="submit" disabled={!props.onBranch}
           onClick={async (event) => {
             const form = event.currentTarget.form;
             const name = (form?.elements.namedItem("direction") as HTMLInputElement | null)?.value.trim() ?? "";
@@ -1805,18 +1907,18 @@ export function DesignRunView(props: DesignRunViewProps) {
             } catch (error) {
               notify(error instanceof Error ? error.message : "Could not create the branch.");
             }
-          }}>Create branch</button>
+          }}>Create branch</Button>
       ));
     }
     if (sheet.kind === "missing" && missing) {
       return frame("Not in this mock-up", (
         <p>{describeTarget(run, missing)} isn't in {run.title}. Choose a revision in the navigator, or open the published default.</p>
       ), (
-        <button className="dr-b dr-solid" type="submit" onClick={() => {
+        <Button variant="primary" type="submit" onClick={() => {
           setSel(run.default);
           onTargetConsumed?.();
           close();
-        }}>Open {runRevision(run, run.default.revision)?.label ?? "default"}</button>
+        }}>Open {runRevision(run, run.default.revision)?.label ?? "default"}</Button>
       ));
     }
     return null;
@@ -1835,7 +1937,7 @@ export function DesignRunView(props: DesignRunViewProps) {
         <main className="dr-main">
           {head}
           <div ref={stageRef} className={`dr-stage${map ? " is-map" : ""}${dragging ? " is-dragging" : ""}`} data-tool={tool}
-            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}
+            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={() => endDrag()} onPointerCancel={() => endDrag(true)}
             onMouseOver={onStageOver} onMouseOut={onStageOut} onClickCapture={onStageClickCapture}>
             {stageBody}
             {float}
@@ -1847,9 +1949,11 @@ export function DesignRunView(props: DesignRunViewProps) {
         {notesOpen || (editing && !compact) ? (
           // G2: 's Notes panel hosting Lens's own notes; the Send island stays
           // with the live board at the bottom right. docked on the right edge (variant A).
-          <NotesDock run={run} notes={notes} current={current} layout={editing && !compact ? "rail" : dockLayout}
+          <NotesDock run={run} resolvedFold={resolvedFold} sourceAgent={props.sourceAgent} onSent={refreshNotes} notes={notes} current={current} layout={editing && !compact ? "rail" : dockLayout}
             livePath={map ? null : liveBoardPath} hot={compact ? null : hot} picked={picked} replying={replying}
-            owner={host?.ownerControl} listRef={listRef}
+            owner={host?.ownerControl} ownerLabel={host?.ownerLabel ?? null} listRef={listRef}
+            waiting={<WaitingNotes notes={notes} islandPath={host ? liveBoardPath : null} sourceAgent={props.sourceAgent ?? null}
+              labelOf={(n) => runRevision(run, n.boards[0]?.revision ?? "")?.label ?? ""} onSent={refreshNotes} />}
             onHover={(id) => !compact && setHot(id)}
             onPick={pickNote}
             onLocate={(n) => locate(n, false)}
@@ -1858,7 +1962,7 @@ export function DesignRunView(props: DesignRunViewProps) {
               if (id) setPicked(id);
             }}
             onSend={sendReply}
-            onResolve={(n) => void resolveNote(n)}
+            onResolve={resolveNote}
             onClose={() => {
               setNotesOpen(false);
               returnFocus("Notes");
@@ -1900,7 +2004,7 @@ export function DesignRunView(props: DesignRunViewProps) {
         ) : null}
       </div>
       {phoneEdit}
-      {sheetBody}
+      {sheetBody ? createPortal(sheetBody, document.body) : null}
       {toast ? <div className="dr-toast" role="status">{toast}</div> : null}
       <BoardPreviewRenderer />
     </div>
@@ -2058,6 +2162,10 @@ function PreviewTile(props: {
   root: string;
   sel: DesignRunSelection;
   selected: boolean;
+  /** The chosen version grew from this one. */
+  inLine?: boolean;
+  /** In or close to view. A picture already taken stays; a new one is only made when near. */
+  near?: boolean;
   x: number;
   y: number;
   width: number;
@@ -2065,7 +2173,7 @@ function PreviewTile(props: {
   viewport: { width: number; height: number };
   label: ReactNode;
   /** point: where on the board picture it was clicked, as fractions of the frame. */
-  onClick: (point: { x: number; y: number } | null) => void;
+  onClick: (point: { x: number; y: number } | null, second?: boolean) => void;
   still?: boolean;
   /** The live review guest replaces the picture (Note and Edit on the selected map board). */
   live?: ReactNode;
@@ -2089,11 +2197,12 @@ function PreviewTile(props: {
       height: props.viewport.height,
     }
     : null, [path, props.viewport.width, props.viewport.height, shownKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const picture = useBoardPreview(request);
+  const near = props.near ?? true;
+  const picture = useBoardPreview(request, near);
   // on the phone the picture is the page itself; its picker reports the page height pins need.
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   useEffect(() => {
-    if (!picture.html || !request) return;
+    if (!near || !picture.html || !request) return;
     let port: MessagePort | undefined;
     const connect = (event: MessageEvent) => {
       if (port || !frameRef.current || event.source !== frameRef.current.contentWindow ||
@@ -2111,9 +2220,9 @@ function PreviewTile(props: {
       if (port) port.onmessage = null;
       port?.close();
     };
-  }, [picture.html, request?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [near, picture.html, request?.key]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <div className={`dr-tile${props.selected ? " is-selected" : ""}`} data-r={props.rev.id} tabIndex={0}
+    <div className={`dr-tile${props.selected ? " is-selected" : ""}${props.inLine ? " is-line" : ""}`} data-r={props.rev.id} tabIndex={0}
       aria-label={`${props.rev.label} · ${boardTitle(props.run, props.rev)}`}
       style={props.still ? { width: props.width, height: props.height } : { left: props.x, top: props.y, width: props.width, height: props.height }}
       onClick={(event) => {
@@ -2123,12 +2232,13 @@ function PreviewTile(props: {
           && event.clientX >= frame.left && event.clientX <= frame.right && event.clientY >= frame.top && event.clientY <= frame.bottom
           ? { x: (event.clientX - frame.left) / frame.width, y: (event.clientY - frame.top) / frame.height }
           : null;
-        props.onClick(point);
+        props.onClick(point, event.shiftKey);
       }}>
       {props.label}
       {props.live ? <div className="dr-frame dr-frame-live">{props.live}</div> : <div className="dr-frame">
         <div className="dr-art" style={{ inset: 0, width: "100%", height: "100%" }}>
-          {picture.src ? <img alt="" src={picture.src} draggable={false} /> : picture.html ? (
+          {/* Far off, neither the picture nor a page is mounted; both are kept and come back at once. */}
+          {!near ? null : picture.src ? <img alt="" src={picture.src} draggable={false} /> : picture.html ? (
             // Phone: the board's own page at its viewport size, scaled to the tile and inert.
             <iframe ref={frameRef} title={`${props.rev.label} preview`} tabIndex={-1} sandbox="allow-scripts" referrerPolicy="no-referrer"
               className="dr-art-frame" srcDoc={picture.html}

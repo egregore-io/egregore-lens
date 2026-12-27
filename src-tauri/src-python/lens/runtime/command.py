@@ -40,10 +40,16 @@ _LAZY_LOCK = threading.RLock()
 _LAZY_LOAD_LOCK = threading.RLock()
 
 
+def normalize_domain_name(domain: str) -> str:
+    """Canonical domain key shared by lazy loaders and plugin lane owners (`-` -> `_`)."""
+    return domain.rsplit(".", 1)[-1].replace("-", "_")
+
+
 def register_lazy_domain(domain: str, loader: Callable[[], None]) -> None:
     """Register a one-shot lazy domain loader invoked on first command dispatch."""
+    key = normalize_domain_name(domain)
     with _LAZY_LOCK:
-        _LAZY_DOMAIN_LOADERS[domain] = loader
+        _LAZY_DOMAIN_LOADERS[key] = loader
 
 
 def clear_lazy_domains() -> None:
@@ -60,17 +66,18 @@ def ensure_domain_loaded(domain: str) -> bool:
     like ``lens.schemas`` in opposite orders. If ``loader()`` raises, the domain
     remains registered so subsequent callers retry cleanly.
     """
+    key = normalize_domain_name(domain)
     with _LAZY_LOCK:
-        if domain not in _LAZY_DOMAIN_LOADERS:
+        if key not in _LAZY_DOMAIN_LOADERS:
             return False
     with _LAZY_LOAD_LOCK:
         with _LAZY_LOCK:
-            loader = _LAZY_DOMAIN_LOADERS.get(domain)
+            loader = _LAZY_DOMAIN_LOADERS.get(key)
         if loader is None:
             return False
         loader()
         with _LAZY_LOCK:
-            _LAZY_DOMAIN_LOADERS.pop(domain, None)
+            _LAZY_DOMAIN_LOADERS.pop(key, None)
         return True
 
 
@@ -88,14 +95,14 @@ def _needs_lazy_load(name: str) -> bool:
             return False
         target_wire = _RENAME_ALIASES.get(name, name)
         if "." in target_wire:
-            domain = target_wire.split(".", 1)[0]
+            domain = normalize_domain_name(target_wire.split(".", 1)[0])
             if domain in _LAZY_DOMAIN_LOADERS:
                 return True
         pending = set(_LAZY_DOMAIN_LOADERS)
     resolved = _name_index().get(name)
     if resolved is None:
         return True
-    if "." in resolved and resolved.split(".", 1)[0] in pending:
+    if "." in resolved and normalize_domain_name(resolved.split(".", 1)[0]) in pending:
         return True
     return False
 
@@ -377,7 +384,7 @@ def _ipc_wrap(wire: str, impl: Callable) -> Callable:
     ) -> Any:
         if __body and __body != "body" and "body" in kwargs:
             kwargs[__body] = kwargs.pop("body")
-        if "app_handle" in kwargs:
+        if kwargs.get("app_handle") is not None:
             from lens.log_bridge import install_frontend_log_handler
 
             install_frontend_log_handler(kwargs["app_handle"])

@@ -1,6 +1,7 @@
 export {
   dismissToast,
   runToastAction,
+  holdToast,
   toast,
   useToasts,
   type ToastEntry,

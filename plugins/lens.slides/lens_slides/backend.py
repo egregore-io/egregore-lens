@@ -40,6 +40,7 @@ from lens.appspace import resolve_lens_data_home
 from lens.bridge_defaults import DEFAULT_STARTING_CWD
 from lens.domains.workspace import file_edit
 from lens.domains.workspace.files import _open_regular_file, _workspace_file_metadata
+from lens.platform_support import private_file_mode
 from lens.plugin import BackendHost, PluginCommandError
 
 from lens_slides.officecli import (
@@ -289,7 +290,7 @@ def _write_private_file(path: Path, data: bytes) -> None:
             if written <= 0:
                 raise OSError("Short write while writing snapshot file.")
             view = view[written:]
-        os.fchmod(fd, 0o600)
+        private_file_mode(fd)
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -316,12 +317,14 @@ def _atomic_write_private_file(path: Path, data: bytes) -> None:
             if written <= 0:
                 raise OSError("Short write while writing snapshot file.")
             view = view[written:]
-        os.fchmod(fd, 0o600)
+        private_file_mode(fd)
         os.fsync(fd)
         closed = True
         os.close(fd)
         os.replace(tmp_name, str(path))
         replaced = True
+        if os.name == "nt":
+            return  # Windows cannot fsync a directory via os.open.
         dir_fd = os.open(
             str(path.parent),
             os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _O_CLOEXEC,

@@ -120,6 +120,8 @@ describe("Nexus role driver", () => {
   it("the launch's first prompt is the boot line, then the operator's own prompt", () => {
     expect(launchFirstPrompt("Load skills: a", "  ")).toBe("Load skills: a");
     expect(launchFirstPrompt("Load skills: a", "Read the plan.")).toBe("Load skills: a\n\nRead the plan.");
+    expect(launchFirstPrompt("", "Read the plan.")).toBe("Read the plan.");
+    expect(launchFirstPrompt("", null)).toBe("");
   });
 
   it("wires readAgentConfigLibrary, setProjectMember, and cwd/gateway args on readAgentConfig", async () => {

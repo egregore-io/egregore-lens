@@ -374,6 +374,12 @@ describe("Shell tab is a live PTY", () => {
     expect(bridge.terminalAttach.mock.calls.map(([arg]) => arg.endpointId)).not.toContain("local-shell");
   });
 
+  it("the header has no Shell button where Lens cannot start a shell", () => {
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: { localShells: false } });
+    render(<HeaderBuiltInScaffoldsPill />);
+    expect(screen.queryByRole("button", { name: "Open Shell" })).toBeNull();
+  });
+
   it("the header >_ Shell button waits for a pending project folder, then opens the Main shell there", async () => {
     // A work area to open the Main shell tab into.
     const state = mocks.layoutState as ReturnType<typeof layoutState>;

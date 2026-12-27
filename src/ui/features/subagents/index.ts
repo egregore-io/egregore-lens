@@ -1,6 +1,7 @@
 export {
   dedupeMachineSubagents,
   formatSubagentElapsed,
+  helpersInWords,
   formatSubagentsRunningLabel,
   liveSubagentsOf,
   normalizeNexusSubagent,

@@ -18,6 +18,7 @@ const scenes = {
   file: { x: 466, y: 111, tone: mix(green, 72, blue), glow: mix(amber, 52, light) },
   range: { x: 560, y: 102, tone: mix(blue, 70, indigo), glow: mix(blue, 32, light) },
   file_mark: { x: 443, y: 112, tone: mix(orange, 46, pink), glow: mix(amber, 64, light) },
+  element: { x: 456, y: 108, tone: mix(indigo, 58, green), glow: mix(orange, 48, light) },
 };
 
 type ThreadScene = keyof typeof scenes;
@@ -80,6 +81,11 @@ function Landmark({ kind, ink, sun, mid }: { kind: ThreadScene; ink: string; sun
       <path d="M547 129C539 113 515 102 515 76A42 42 0 0 1 599 76C599 102 575 113 567 129Z M548 138H566L564 149H550Z"/>
       <path d="M552 128C541 104 519 56 557 34C535 59 549 94 555 128Z M562 128C573 104 595 56 557 34C579 59 565 94 559 128Z" fill={sun}/>
       <path d="M547 128 550 139M567 128 564 139" stroke={ink} strokeWidth="2"/>
+    </>;
+    case "element": return <>
+      <path d="M470 212 540 176H640L760 216V240H470Z M548 180V138H590V180Z M592 180V138H634V180Z M570 136V94H612V136Z"/>
+      <path d="M562 152h14v14h-14zm44 0h14v14h-14zM584 108h14v14h-14z" fill={sun}/>
+      <path d="M591 94V72M591 72l14 6-14 6" fill="none" stroke={ink} strokeWidth="2.6"/>
     </>;
   }
 }

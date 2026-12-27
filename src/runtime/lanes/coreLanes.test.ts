@@ -7,7 +7,7 @@
  * listeners waited on raw native channels nothing emitted, so the pages never
  * refreshed.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { LensRuntimeProvider } from "../LensRuntimeProvider";
@@ -16,8 +16,15 @@ import { onDisplayShapeUpdated } from "../implementations/tauriCommands";
 import { useDisplayWindow } from "@/stores/session/sessions/displayShape/useDisplayWindow";
 
 const subscribeLane = vi.fn();
-vi.mock("./laneChannel", () => ({ subscribeLane: (...args: unknown[]) => subscribeLane(...args) }));
+vi.mock("./laneChannel", async (original) => ({
+  ...(await original<typeof import("./laneChannel")>()),
+  subscribeLane: (...args: unknown[]) => subscribeLane(...args),
+}));
 
+const invokeBackend = vi.fn();
+vi.mock("../transports/nativeBackend", () => ({ invokeBackend: (...args: unknown[]) => invokeBackend(...args) }));
+
+import { getControlRequestsSnapshot, rereadControlRequests, respondToControlRequest } from "@/stores/controlRequests/controlRequests";
 import {
   LENS_COMMENT_THREADS_REFRESH_EVENT,
   LENS_NEEDS_YOU_NOTIFY_EVENT,
@@ -300,5 +307,155 @@ describe("core notice lanes -> window events", () => {
       window.removeEventListener(LENS_NEEDS_YOU_NOTIFY_EVENT, onNotify);
       window.removeEventListener(LENS_PROJECTS_NEEDS_BADGE_EVENT, onBadge);
     }
+  });
+});
+
+describe("control requests that a window missed", () => {
+  const request = (id: string) => ({ purpose: "task_wait", request_id: id, target_id: `task-${id}`, audience: "both",
+    session_id: "s1", metadata: {}, allowed_actions: ["wait"], instructions: "" });
+  const waiting = () => getControlRequestsSnapshot().filter((entry) => !entry.resolution).map((entry) => entry.requestId);
+  let raise!: Handler;
+  let gap!: (reason: string) => void;
+  let stop!: () => void;
+  let open: ReturnType<typeof request>[] = [];
+  const reads = () => invokeBackend.mock.calls.filter(([command]) => command === "sessions.open_controls").length;
+
+  // Answered cards leave after a while; no test may leave that to the next one.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); });
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+
+  async function start() {
+    subscribeLane.mockImplementation(async (lane: string, handler: Handler, options: { onGap: (reason: string) => void }) => {
+      if (lane === CONTROLS_LANE) { raise = handler; gap = options.onGap; }
+      return { channelId: lane, ack: { ok: true }, close: vi.fn() };
+    });
+    invokeBackend.mockReset();
+    invokeBackend.mockImplementation(async () => ({ requests: open }));
+    stop = subscribeCoreNoticeLanes();
+    await flush();
+  }
+  afterEach(async () => {
+    stop();
+    await rereadControlRequests(async () => []);
+    await vi.advanceTimersByTimeAsync(7_000);
+    vi.useRealTimers();
+    subscribeLane.mockReset();
+    invokeBackend.mockReset();
+    open = [];
+  });
+
+  it("appear after a gap, and an answered one goes away, with one read each time", async () => {
+    await start();
+    expect(reads()).toBe(1);
+    raise({ type: "control.request", seq: 1, payload: request("a") });
+    expect(waiting()).toEqual(["a"]);
+    // "b" was raised and "a" answered while nothing arrived here.
+    open = [request("b")];
+    expect(waiting()).toEqual(["a"]);
+    gap("evicted");
+    await flush();
+    expect(waiting()).toEqual(["b"]);
+    expect(reads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(reads()).toBe(2);
+  });
+
+  it("are read when a window opens", async () => {
+    open = [request("early")];
+    await start();
+    expect(waiting()).toEqual(["early"]);
+  });
+
+  it("keep what happens during the read, and a gap meanwhile reads once more", async () => {
+    await start();
+    raise({ type: "control.request", seq: 1, payload: request("a") });
+    const answers: ((value: unknown) => void)[] = [];
+    invokeBackend.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    gap("evicted");
+    raise({ type: "control.request", seq: 2, payload: request("new") });
+    raise({ type: "control.resolved", seq: 3, payload: { request_id: "late", action: "wait" } });
+    gap("evicted");
+    gap("evicted");
+    answers[0]!({ requests: [request("a"), request("late")] });
+    await flush();
+    expect(waiting()).toEqual(["a", "new"]);
+    expect(answers).toHaveLength(2);
+    answers[1]!({ requests: [request("a"), request("new")] });
+    await flush();
+    expect(waiting()).toEqual(["a", "new"]);
+    expect(answers).toHaveLength(2);
+  });
+
+  /** Holds every read until its answer is given. */
+  function holdReads() {
+    const answers: { resolve(value: unknown): void; reject(error: Error): void }[] = [];
+    invokeBackend.mockImplementation(() => new Promise((resolve, reject) => answers.push({ resolve, reject })));
+    return answers;
+  }
+
+  it("never lose a newer request to the older answer of a read", async () => {
+    await start();
+    raise({ type: "control.request", seq: 1, payload: request("a") });
+    const answers = holdReads();
+    gap("evicted");
+    // Raised again for the same task, with a new id.
+    raise({ type: "control.request", seq: 2, payload: { ...request("b"), target_id: "task-a" } });
+    expect(waiting()).toEqual(["b"]);
+    answers[0]!.resolve({ requests: [request("a")] });
+    await flush();
+    expect(waiting()).toEqual(["b"]);
+  });
+
+  it("stand side by side when two sessions ask about the same target", async () => {
+    await start();
+    raise({ type: "control.request", seq: 1, payload: { ...request("a"), target_id: "task" } });
+    raise({ type: "control.request", seq: 2, payload: { ...request("b"), target_id: "task", session_id: "s2" } });
+    expect(waiting()).toEqual(["a", "b"]);
+  });
+
+  it("do not come back when the person answered here during the read", async () => {
+    await start();
+    raise({ type: "control.request", seq: 1, payload: request("a") });
+    const answers = holdReads();
+    gap("evicted");
+    const [entry] = getControlRequestsSnapshot();
+    await respondToControlRequest({ chat: { respondControl: async () => ({ ok: true, success: true }) } } as never, entry!, "wait");
+    // No echo on the bus; the answered card has gone by itself.
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(getControlRequestsSnapshot()).toEqual([]);
+    answers[0]!.resolve({ requests: [request("a")] });
+    await flush();
+    expect(getControlRequestsSnapshot()).toEqual([]);
+  });
+
+  it("are read once more when a gap came during a read that failed", async () => {
+    await start();
+    const answers = holdReads();
+    gap("reset");
+    gap("evicted");
+    answers[0]!.reject(new Error("bridge is away"));
+    await flush();
+    expect(answers).toHaveLength(2);
+    answers[1]!.resolve({ requests: [request("a")] });
+    await flush();
+    expect(waiting()).toEqual(["a"]);
+    // A failure alone starts nothing.
+    gap("reset");
+    answers[2]!.reject(new Error("bridge is away"));
+    await flush();
+    expect(answers).toHaveLength(3);
+    expect(waiting()).toEqual(["a"]);
+  });
+
+  it("stay as they are when the read fails, and the next gap reads again", async () => {
+    await start();
+    raise({ type: "control.request", seq: 1, payload: request("a") });
+    invokeBackend.mockRejectedValueOnce(new Error("bridge is away"));
+    gap("reset");
+    await flush();
+    expect(waiting()).toEqual(["a"]);
+    gap("reset");
+    await flush();
+    expect(waiting()).toEqual([]);
   });
 });

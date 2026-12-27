@@ -849,6 +849,30 @@ export async function saveWorkspaceFileEdit(input: {
   });
 }
 
+/** Unless `created` or `renamed`, nothing on disk changed and `message` says why. */
+export interface WorkspaceFileNameResult {
+  status: "created" | "renamed" | "exists" | "refused" | "failed";
+  path: string;
+  message: string | null;
+  /** Renamed, but its comments could not follow: they are still kept with the old name. */
+  comments_stayed?: true;
+}
+
+/** One empty file in an existing folder; an existing name is refused, never overwritten. */
+export async function createWorkspaceFile(folder: string, name: string): Promise<WorkspaceFileNameResult> {
+  return invokeBackend<WorkspaceFileNameResult>("workspace.create_workspace_file", { folder, name });
+}
+
+/** What Lens keeps under the file's path: a rename leaves it with the old name. `null`: not known. */
+export async function readFileRecords(path: string): Promise<{ comments: number; earlier_versions: boolean | null }> {
+  return invokeBackend("workspace.read_file_records", { path });
+}
+
+/** A new name in the same folder. */
+export async function renameWorkspaceFile(path: string, name: string): Promise<WorkspaceFileNameResult> {
+  return invokeBackend<WorkspaceFileNameResult>("workspace.rename_workspace_file", { path, name });
+}
+
 export const MAX_BINARY_WORKSPACE_EDIT_BYTES = 50 * 1024 * 1024;
 const BINARY_IPC_CHUNK_BYTES = 1024 * 1024;
 const SINGLE_SHOT_BINARY_MAX_BYTES = 2 * 1024 * 1024;

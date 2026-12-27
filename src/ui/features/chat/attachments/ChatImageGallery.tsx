@@ -16,7 +16,7 @@ import {
   type OverlayRenderProps,
 } from "@/ui/workbench/overlays/overlayRegistry";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
-import { isRenderableImageUrl } from "./ChatImageThumbnail";
+import { isPictureData, isRenderableImageUrl } from "./ChatImageThumbnail";
 import "./chatImageGallery.css";
 
 const MAX_SCALE = 8;
@@ -305,6 +305,10 @@ function useGalleryImageSource(image: ChatGalleryImage | undefined): {
 }
 
 async function loadGalleryImage(image: ChatGalleryImage): Promise<string | null> {
+  if (image.load) {
+    const picture = await image.load().catch(() => null);
+    return isPictureData(picture) ? picture : null;
+  }
   const bridge = typeof window !== "undefined" ? window.lensElectron : undefined;
   const path = image.localPath;
   const attempts: (() => Promise<string>)[] = [];

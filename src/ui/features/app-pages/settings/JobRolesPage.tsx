@@ -25,6 +25,7 @@ import {
   useProjectJobRoles,
   type JobRoleDefinition,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
+import { useSettingsLook } from "@/ui/design/patterns/settingRows";
 import { SettingsGroup } from "./controls";
 import { JOB_ROLES_ROWS, jobRoleRowId } from "./jobRolesSettingsIds";
 import type { NativeSettingsRenderProps } from "./nativeSettingsTypes";
@@ -123,7 +124,8 @@ function JobRoleRow({
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const errorId = `lens-job-role-rename-error-${role.id}`;
-  const toneVar = jobRoleColorVar(role.color);
+  // Silver in the quiet look: there colour is kept for a state.
+  const quiet = useSettingsLook();
 
   const handleRenameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
@@ -146,10 +148,10 @@ function JobRoleRow({
           <PopoverTrigger asChild>
             <button
               type="button"
-              className={`lens-job-role-badge-btn ${jobRoleColorClass(role.color)}`}
+              className={quiet ? "lens-job-role-badge-btn" : `lens-job-role-badge-btn ${jobRoleColorClass(role.color)}`}
               aria-label={`Change icon and color for ${role.label}`}
               title="Change icon and color"
-              style={{ color: toneVar }}
+              style={quiet ? undefined : { color: jobRoleColorVar(role.color) }}
             >
               <JobRoleIcon icon={role.icon} size={14} />
             </button>
@@ -246,6 +248,7 @@ type HydrationState = Readonly<{ projectId: string; status: "loading" | "ready" 
  */
 export function ProjectJobRolesPage({ projectId }: NativeSettingsRenderProps) {
   const [hydration, setHydration] = useState<HydrationState | null>(null);
+  const quiet = useSettingsLook();
 
   useEffect(() => {
     if (!projectId) return;
@@ -277,10 +280,11 @@ export function ProjectJobRolesPage({ projectId }: NativeSettingsRenderProps) {
   }
   const status = hydration?.projectId === projectId ? hydration.status : "loading";
   if (status === "loading") {
+    if (quiet) return <div data-lens-opening-pending="" className="lens-job-role-place" />;
     return (
       <div className="lens-settings-stack">
         <SettingsGroup title="Role library" rowId={JOB_ROLES_ROWS.library}>
-          <div className="lens-job-role-empty" role="status">
+          <div data-lens-opening-pending="" className="lens-job-role-empty" role="status">
             Loading this project&rsquo;s roles…
           </div>
         </SettingsGroup>
@@ -305,6 +309,7 @@ function ProjectJobRolesEditor({
   loadFailed: boolean;
 }) {
   const roles = useProjectJobRoles(projectId);
+  const quiet = useSettingsLook();
   const [newLabel, setNewLabel] = useState("");
   const [newIcon, setNewIcon] = useState<JobRoleIconId>("tag");
   const [newColor, setNewColor] = useState<JobRoleColorToken>("blue");
@@ -406,15 +411,17 @@ function ProjectJobRolesEditor({
       <SettingsGroup
         title="Role library"
         rowId={JOB_ROLES_ROWS.library}
-        hint="Only this project uses these roles. Skills and Jobs for a role are set in the project's Control Center → Roles."
+        count={roles.length}
+        hint={quiet ? "Only this project uses them. What a role knows and does is set in the project."
+          : "Only this project uses these roles. Skills and Jobs for a role are set in the project's Control Center → Roles."}
         actions={
           <div className="lens-job-role-group-actions">
-            <span className="lens-job-role-count-tag">
+            {quiet ? null : <span className="lens-job-role-count-tag">
               {roles.length} {roles.length === 1 ? "role" : "roles"}
-            </span>
+            </span>}
             <Button type="button" variant="ghost" size="sm" onClick={handleReset} data-settings-row={JOB_ROLES_ROWS.reset}>
               <RotateCcw size={13} aria-hidden="true" />
-              <span>Reset to defaults</span>
+              <span>{quiet ? "Start over" : "Reset to defaults"}</span>
             </Button>
           </div>
         }
@@ -425,10 +432,10 @@ function ProjectJobRolesEditor({
               <PopoverTrigger asChild>
                 <button
                   type="button"
-                  className={`lens-job-role-style-btn ${jobRoleColorClass(newColor)}`}
+                  className={quiet ? "lens-job-role-style-btn" : `lens-job-role-style-btn ${jobRoleColorClass(newColor)}`}
                   aria-label="Pick icon and color for new role"
                   title="Pick icon and color"
-                  style={{ color: jobRoleColorVar(newColor) }}
+                  style={quiet ? undefined : { color: jobRoleColorVar(newColor) }}
                 >
                   <JobRoleIcon icon={newIcon} size={14} />
                   <ChevronDown size={11} className="lens-job-role-style-chev" aria-hidden="true" />
@@ -448,7 +455,7 @@ function ProjectJobRolesEditor({
               aria-label="New job role name"
               aria-invalid={addError ? "true" : undefined}
               aria-describedby={addError ? "lens-job-role-add-error" : undefined}
-              placeholder="Add job role (e.g. Security, Release Lead)…"
+              placeholder={quiet ? "New role, for example Security" : "Add job role (e.g. Security, Release Lead)…"}
               maxLength={48}
               className="lens-job-role-add-input"
               onChange={(event) => {
@@ -459,7 +466,7 @@ function ProjectJobRolesEditor({
 
             <Button type="submit" size="sm">
               <Plus size={13} aria-hidden="true" />
-              <span>Add role</span>
+              <span>{quiet ? "Add" : "Add role"}</span>
             </Button>
           </div>
           {addError ? (
@@ -472,7 +479,8 @@ function ProjectJobRolesEditor({
         {lastDeleted ? (
           <div className="lens-job-role-undo-banner" role="status">
             <span className="lens-job-role-undo-text">
-              Deleted &ldquo;{lastDeleted.role.label}&rdquo; from this project. Members with this role now show as Unassigned.
+              {quiet ? <>&ldquo;{lastDeleted.role.label}&rdquo; is deleted. Agents with this role now have none.</>
+                : <>Deleted &ldquo;{lastDeleted.role.label}&rdquo; from this project. Members with this role now show as Unassigned.</>}
             </span>
             <Button type="button" variant="ghost" size="sm" onClick={handleUndoDelete}>
               <Undo2 size={13} aria-hidden="true" />
@@ -515,9 +523,9 @@ function ProjectJobRolesEditor({
         )}
       </SettingsGroup>
 
-      <p className="lens-job-role-footer-note">
+      {quiet ? null : <p className="lens-job-role-footer-note">
         Gateway access permissions (admin, human, system, agent) are managed separately by the Gateway.
-      </p>
+      </p>}
     </div>
   );
 }

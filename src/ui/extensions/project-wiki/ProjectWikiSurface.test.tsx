@@ -407,21 +407,21 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
   it("makes tickets and paths live: in the related line and in the text", async () => {
     readProjectDocMock.mockResolvedValue({
       ...doc,
-      related: ["T-119", "/home/operator/notes/recap.md", "roadmap"],
-      body: "Follows T-24 and `/home/operator/src/app.ts`; see TR-3 later.",
+      related: ["T-119", "/home/user/notes/recap.md", "roadmap"],
+      body: "Follows T-24 and `/home/user/src/app.ts`; see TR-3 later.",
     });
     renderDocument();
 
     await screen.findByRole("heading", { name: "Roadmap" });
     fireEvent.click(screen.getByRole("button", { name: "T-119" }));
     expect(openTaskTabMock).toHaveBeenCalledWith("T-119");
-    expect(screen.getByTestId("path-link").getAttribute("href")).toBe("/home/operator/notes/recap.md");
+    expect(screen.getByTestId("path-link").getAttribute("href")).toBe("/home/user/notes/recap.md");
     // A related document opens in its own tab.
     fireEvent.click(within(screen.getByTitle("related: roadmap")).getByRole("button", { name: "Roadmap" }));
     expect(openSurfaceMock).toHaveBeenCalledWith(roadmapTab);
     // The renderer gets the source as written and links references on its
     // parsed tree, a path code span too in a document.
-    expect(screen.getByTestId("markdown").textContent).toBe("Follows T-24 and `/home/operator/src/app.ts`; see TR-3 later.");
+    expect(screen.getByTestId("markdown").textContent).toBe("Follows T-24 and `/home/user/src/app.ts`; see TR-3 later.");
     expect(screen.getByTestId("markdown").getAttribute("data-paths-in-code")).toBe("true");
   });
 

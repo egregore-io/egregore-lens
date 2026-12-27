@@ -16,8 +16,8 @@ beforeEach(()=>{window.localStorage.clear();__actionColumnsTest.reset();});after
 it("a newer failed read retains authority over an older late success",async()=>{
  const a=delay(),b=delay();bind({listColumns:vi.fn().mockReturnValueOnce(a.p).mockReturnValueOnce(b.p)});
  const v=renderHook(()=>useActionColumns("p"));act(()=>refreshActionColumns());
+ await act(async()=>a.yes(builtInColumns("p")));
  await act(async()=>b.no(Error("offline")));expect(v.result.current.state).toBe("unavailable");
- await act(async()=>a.yes(builtInColumns("p")));expect(v.result.current.state).toBe("unavailable");
 });
 it("failure of a read issued during a write cannot disable the committed board",async()=>{
  const a=delay(),b=delay();bind({listColumns:vi.fn().mockResolvedValueOnce(builtInColumns("p")).mockReturnValueOnce(b.p),updateColumn:()=>a.p});

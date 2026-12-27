@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test, beforeEach, afterEach } = require("node:test");
-const { createTerminalPtyHost, TerminalAccessError } = require("./terminalPtyHost.cjs");
+const { createTerminalPtyHost, localShellsSupported, TerminalAccessError } = require("./terminalPtyHost.cjs");
 const { createTerminalIpc, isLensAppDocumentUrl, TERMINAL_CHANNELS } = require("./terminalIpc.cjs");
 
 const DEV_URL = "http://localhost:1421";
@@ -1535,8 +1535,19 @@ test("the pinned entry: exact dev origin+path, or the packaged index.html; query
 test("install registers exactly the terminal channels", () => {
   const { ipc } = ipcWith();
   const registered = [];
-  ipc.install({ handle: (channel) => registered.push(channel) });
+  ipc.install({ handle: (channel) => registered.push(channel), on() {} });
   assert.deepEqual(registered, TERMINAL_CHANNELS);
+});
+
+test("the window is told whether this computer can start a shell, by the rule that refuses one", () => {
+  const { ipc } = ipcWith();
+  let answer;
+  ipc.install({ handle() {}, on: (channel, listener) => { if (channel === "lens:terminal-local-shells") answer = listener; } });
+  const event = {};
+  answer(event);
+  assert.equal(event.returnValue, process.platform !== "win32");
+  assert.equal(localShellsSupported({ platform: "win32" }), false);
+  assert.equal(localShellsSupported({ platform: "linux" }), true);
 });
 
 // ---------------------------------------------------------------------------------------

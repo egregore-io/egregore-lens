@@ -124,7 +124,7 @@ describe("Filter agents page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Filter agents" }));
     expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "filters" }, { title: "Nexus" });
     fireEvent.click(screen.getByRole("button", { name: "Agents · 4" }));
-    expect(ui.ctx.nav.openSurface).toHaveBeenLastCalledWith("nexus", { view: "agents" }, { title: "Nexus" });
+    expect(ui.ctx.nav.openSurface).toHaveBeenLastCalledWith("nexus-agents", {}, { title: "Agents" });
   });
 });
 

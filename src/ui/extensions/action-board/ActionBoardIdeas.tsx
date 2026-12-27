@@ -26,6 +26,7 @@ import {
   updateActionBoardItem,
 } from "./actionBoardStore";
 import "./action-board-i2.css";
+import { wordOf } from "@/lib/boardWord";
 
 /** The ideas a board shows: its project's, or every project's on the global board. */
 export function ideasOf(items: readonly ActionItem[], scope: string | null): ActionItem[] {
@@ -92,7 +93,7 @@ function sendJot(entry: Jot, onError: (message: string | null) => void) {
   const intent = captureBoardIntent(entry.scope, "");
   onError(null);
   publishJots([entry, ...jotList.filter((other) => other.key !== entry.key)]);
-  const pending = createBoardTicket(intent, entry.projectName, { title: entry.title, idea: true });
+  const pending = createBoardTicket(intent, entry.projectName, { title: entry.title, idea: true, metadata: { ticketType: "idea" } });
   pending.then(
     () => removeJot(entry.key),
     () => publishJots(jotList.map((other) => other.key === entry.key ? { ...other, failed: true } : other)),
@@ -137,7 +138,7 @@ export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
     const pending = dispatchBoardGesture(intent, () => deleteActionBoardItem(item.id, {}, gestureVisit(intent)))
       .catch((failure: unknown) => {
         const threads = commentThreadsBlockingDelete(failure, item.id);
-        throw threads ? new Error(`This idea has ${threads.count} comment ${threads.count === 1 ? "thread" : "threads"}: open it as a ticket to delete it with them.`) : failure;
+        throw threads ? new Error(`This idea has ${threads.count} comment ${threads.count === 1 ? "thread" : "threads"}: open it as a ${wordOf(item.egregoreProjectId)} to delete it with them.`) : failure;
       });
     reportBoardGesture(intent, pending, setError, backendRefusalText);
   };
@@ -156,7 +157,8 @@ export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
           ref={input}
           type="text"
           aria-label="New idea"
-          placeholder="Jot an idea and press Enter…"
+          disabled={!scope}
+          placeholder={scope ? "Jot an idea and press Enter…" : "Choose a project to jot an idea"}
           autoComplete="off"
           maxLength={300}
           onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
@@ -245,6 +247,7 @@ function IdeaRow({ item, open, promoting, projectLabel, onToggle, onPromoteMenu,
   onPromote(status: string): void;
   onDiscard(): void;
 }) {
+  const word = wordOf(item.egregoreProjectId);
   const title = actionDisplayTitle(item);
   return (
     <li className="lens-board-idea" data-open={open || undefined}>
@@ -259,7 +262,7 @@ function IdeaRow({ item, open, promoting, projectLabel, onToggle, onPromoteMenu,
       </span>
       <span className="lens-board-idea-acts">
         <Button variant="outline" size="xs" type="button" aria-haspopup="dialog" aria-expanded={promoting}
-          title="Make it a ticket on the board" onClick={onPromoteMenu}>
+          title={`Make it a ${word} on the board`} onClick={onPromoteMenu}>
           <ArrowUp aria-hidden="true" />Promote
         </Button>
         <IconButton variant="ghost" size="icon-xs" type="button" aria-label={`Discard ${title}`} title="Discard" onClick={onDiscard}>
@@ -292,6 +295,7 @@ function PromotePanel({ item, onPromote, onCancel }: {
   onPromote(status: string): void;
   onCancel(): void;
 }) {
+  const word = wordOf(item.egregoreProjectId);
   const board = useActionColumns(item.egregoreProjectId || "");
   const open = board.columns.filter(column =>
     column.kind === "not_started" && (column.id === "backlog" || column.id === "todo"));
@@ -300,7 +304,7 @@ function PromotePanel({ item, onPromote, onCancel }: {
   return (
     <div className="lens-board-idea-promote" role="dialog" aria-label={`Promote ${actionDisplayTitle(item)}`}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onCancel(); } }}>
-      <div className="lens-board-idea-promote-h">Create ticket in</div>
+      <div className="lens-board-idea-promote-h">Create {word} in</div>
       {!chosen && <p role="status">No Backlog or To do column available.</p>}
       <div className="lens-board-idea-cols" role="radiogroup" aria-label="Column">
         {open.map((column) => (
@@ -311,7 +315,7 @@ function PromotePanel({ item, onPromote, onCancel }: {
       <div className="lens-board-idea-promote-foot">
         <Button variant="ghost" size="xs" type="button" onClick={onCancel}>Cancel</Button>
         <Button variant="primary" size="xs" type="button" disabled={!chosen} onClick={() => onPromote(chosen)}>
-          Create ticket
+          Create {word}
         </Button>
       </div>
     </div>

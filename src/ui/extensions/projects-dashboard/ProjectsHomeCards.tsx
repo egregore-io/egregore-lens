@@ -208,7 +208,7 @@ function activityAge(timestamp: number) {
   return age === "now" ? "Just now" : `${age} ago`;
 }
 
-function ArchivedProjects({ projects, restore }: {
+export function ArchivedProjects({ projects, restore }: {
   projects: readonly ProjectMeta[]; restore: CardsProps["onRestore"];
 }) {
   const [open, setOpen] = useState(false);

@@ -1,7 +1,6 @@
 # Chat Pane Binding Contract — standard-contract spec
 
-## Authored mentions (T-981)
-
+## Authored mentions
 On desktop and phone, Nexus channel and DM inputs and their block-answer
 fields use C40's mention grammar and chips. At Send only the author's text
 and answers are routing input, never generated quotes, headers or attachment
@@ -10,7 +9,7 @@ receipt permits one additional Nexus DM per unique live mentioned agent not
 already addressed, with only the authored text. No additional send on
 refusal, uncertain receipt, or changed authority. Missing or ambiguous names
 are reported separately; secondary errors do not retry the primary.
-Agent session inputs (including their peeks) stay literal under T-1303.
+Agent session inputs (including their peeks) stay literal under .
 
 Status: SPEC IN PROGRESS (2026-07-06)
 Tracker row: C13 in docs/contracts/00-index.md
@@ -92,14 +91,12 @@ const nexusAgentBinding: ChatPaneBinding = {
 
 `target` is durable carrier data. It must be a plain, acyclic object whose property values are JSON-compatible: strings, finite numbers, booleans, null, arrays, and plain objects only. Functions, symbols, class instances, Dates, Maps, Sets, cyclic graphs, `undefined`, and values that would be dropped or changed by JSON serialization are invalid. Core validates this shape generically, before dedupe, hashing, persistence, or native-boundary serialization, and rejects invalid bindings fail-closed.
 
-### Mermaid diagrams (T-1126)
-
+### Mermaid diagrams
 Files Read and chat render Mermaid fences lazily as non-interactive SVG images.
 Copy retains the original text. Enlargement scrolls within the block. Unsupported
 configuration, malformed diagrams and render failures show source with an error.
 
-### Whole-message actions (T-1022)
-
+### Whole-message actions
 A writable chat declares its whole-message action with
 `ChatIdentityContract.messageAction`. Omit it for the default Quote
 (regular, agent and direct chats); channel adapters declare Reply
@@ -116,8 +113,7 @@ replacement Gateway cannot contribute, and an outgoing message carrying a
 quote or a reply is fenced to that source. Previously sent quotes and replies
 still render on every surface.
 
-### Settled message accessory (T-1311)
-
+### Settled message accessory
 A chat owner may supply `ChatMessageAccessoryContext` beside Copy. The
 optional renderer receives the role, author kind if present, and settled message body, excluding reply
 and quote cards and attachment metadata. It grants no composer, reply or
@@ -222,8 +218,7 @@ only a name: exact briefs do not read that name-bound endpoint or inherit its
 cache until an exact-source artifact API exists. This limitation does not
 hide tool outputs in the transcript or change recorded history.
 
-### Claude Code no-op reply (T-1044)
-
+### Claude Code no-op reply
 In an exact Claude Code session, hide the visible assistant text only when a
 completed turn's whole visible reply trims to `No response requested.`.
 Keep tool rows, recorded messages, and token usage unchanged. An unfinished
@@ -294,7 +289,7 @@ This contract does not define Nexus thread target fields beyond the exact projec
 
 ## Lane control requests
 
-T-480 reuses the control request renderer and responder in the workbench
+ reuses the control request renderer and responder in the workbench
 attention toast and Projects Needs you rows. Those seats suppress countdowns
 and pane shortcuts. URL elicitations expose a sign-in link and use the same
 guarded responder for confirmation or decline. Offer replacement unmounts
@@ -387,8 +382,7 @@ its text and client message ID match the request dispatched on that lane.
 Saved history also treats a keyed `cleared` as terminal and ignores a later
 `ended` for that operation.
 
-## Outgoing delivery on the owning row (T-606)
-
+## Outgoing delivery on the owning row
 For a channel post, Lens mounts a renderer-only outgoing row on the exact
 Gateway, channel incarnation and source visit before the write settles. The
 Gateway keeps the canonical ID and echoes the opaque client nonce only in the
@@ -411,6 +405,26 @@ the owning adapter supplies its recorded delivery proof.
 stable presentation row ID. The source must recheck its exact lane, operation,
 and current viewer before admitting it. An unconfirmed outcome never opens a
 fresh send. The retry keeps the row and must not consume the current draft.
+
+## Transcript reveal
+
+Nexus uses the same skeleton and fade for cold and cached opens, pane
+restoration and replacement windows after reconnect. The mounted transcript
+measures behind it. For online Gateway sessions, wait for this visit’s
+latest history merge on the same lane, including an unchanged page.
+The merge and layout share one deadline. A late merge updates the visible
+rows without covering them again. Wait for aligned rows, stable geometry and the final
+scroll position across two frames, bounded to 600 ms once mounted. Reduced
+motion swaps directly. Live updates and older pages leave the chat visible.
+The composer remains usable throughout. Gather hands over a message already
+visible in the opening chat, so that first handoff skips the skeleton.
+
+Following readers return to the newest row. Deliberately detached readers
+return to their retained turn and offset with the unread count intact. A
+message link takes precedence. A resize or layout adjustment cannot detach
+a following reader. Hidden panes consume no short-page fills. On reveal or
+reflow, check for an underfilled viewport without waiting for a scroll.
+Paging up expands from the currently mounted window, including live appends.
 
 ## Reading during streaming
 
@@ -458,8 +472,7 @@ status or specific harness is required for local requests. A fresh snapshot
 supersedes pending rows; preserve an in-flight answer only for the same offer.
 Never replay an answer after a gap, change of authority or reconnect.
 
-## Draft edit actions (T-1311)
-
+## Draft edit actions
 On phones with speech input, an empty idle draft replaces the disabled
 Send icon in place with Record. Recording exposes Stop. Text, attachments,
 pending sends and session Stop retain their normal actions.

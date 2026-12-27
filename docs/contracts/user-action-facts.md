@@ -111,7 +111,7 @@ file for a workspace edit only when both hold:
    when the grant names the file the pane displayed. If the path now names
    another file, Files shows that file and requires a new explicit Edit.
 2. **Not restricted by Lens's internal project-home rules or a read-only
-   covering workspace link (T-578).**
+   covering workspace link.**
    - *Project-document admission* (host-owned, separate from C44
      discovery): inside `<data home>/projects/<id>/`, only an existing page
      in the home Lens created for a project, directly under `plans/`, `docs/`
@@ -217,6 +217,16 @@ BOM, the line-ending kind, the visit and whether the host admitted it.
    `written: false`; the draft is kept. Cleanup runs on every exit, even when
    closing a stage during an earlier refusal fails.
 
+On Windows the editor checks file identity, contents, reparse points, hard
+links, the read-only attribute and write access. It creates the sibling with
+the source access list protected against additional inherited grants, flushes
+the bytes, carries over ordinary file attributes and calls `ReplaceFileW`
+without ignoring permission merge errors. A sharing violation leaves the
+draft available for retry. Save a Copy uses a rename that refuses collisions.
+Windows has no equivalent directory sync here. Success confirms the file
+flush and publication, with no further guarantee against a power loss.
+The owner, group, mode and extended attribute checks above apply on Linux.
+
 Outcomes: `refused` or `failed` happen before the rename, so the file on disk
 is unchanged and the message says so. `uncertain` means the rename happened
 but the folder sync after it failed. The new bytes are in place, but
@@ -241,8 +251,35 @@ request with the same `action_id` — including a different owner, path, or
 payload — is refused (`action_reused`) without mutating disk or consuming an
 unrelated staged upload.
 
-### Binary workspace edit and copy (T-584 / T-519)
+### New files and new names
 
+`workspace.create_workspace_file(folder, name)` and
+`workspace.rename_workspace_file(path, name)` serve the names typed in the
+Files list. They write no content and never replace a file. `name` is one file
+name: no separator, control character, `.` or `..`, at most 255 bytes. On
+Windows its reserved characters and device names (`CON`, `NUL.txt`) are refused
+too.
+
+- Create opens the new name exclusively in an existing folder and leaves an
+  empty file. An existing file, folder or link of that name is `exists`.
+- Rename takes one regular file (never a link or a folder) and stays in its
+  folder. It publishes the new name with a hard link and removes the old one,
+  under the lock of a save. A disk without hard links gets a last look and a
+  rename. `notes.md` to `Notes.md` works where the disk ignores case; where both
+  names stand in the folder the answer is `exists`, even for one linked file.
+- A read-only linked folder refuses both, by the rule of an edit. Everything
+  under Lens's projects home, also through a link that leads out of it, refuses both: a page's history and links are kept
+  by its name. An unreadable link policy refuses.
+
+`workspace.read_file_records(path)` answers what a rename would leave with the
+old name: the number of comment threads and review notes, and whether Lens
+holds earlier versions. It only reads; asking about a file starts no record.
+
+The result is `created`, `renamed`, `exists`, `refused` or `failed`, with the
+path as it is now and the reason. Outside the first two, nothing changed.
+Gateway mobile does not admit these commands.
+
+### Binary workspace edit and copy
 Binary documents (such as PDFs) use the same host admission (`admit_file_edit`
 with the Files pane visit token), grant binding, lock, staging, metadata
 preservation, and atomic rename rules as the text workspace writer, with a
@@ -290,8 +327,7 @@ history recording (`comments.review_record_save`) is verified against the
 committed `savedSha256` receipt and decoupled so a history error warns without
 misreporting a committed C30 save as failed.
 
-### Whole text across the transport (T-517)
-
+### Whole text across the transport
 The Files preview and the edit baseline share the 2 MiB ceiling, and both
 cross the Electron bridge whole up to it, never shortened to the bridge's
 500,000-character display cap. The result types declare it
@@ -316,7 +352,9 @@ committed replay returns its receipt unchecked.
 
 ### Lifecycle and fencing
 
-Entering edit mode emits `file.edit` intent. Typing remains local. Cancelling
+Entering edit mode emits `file.edit` intent. In a Markdown file on a computer
+the first change enters it (C42). A box ticked in the reading view is one
+`file.edit` of its own with `details.source: "reading-check"`. Typing remains local. Cancelling
 emits `cancelled`. Both routes emit `started` followed by exactly one of
 `succeeded` or `failed`, with `details.mode` naming the route (`session` or
 `workspace`). The workspace route carries no session identity. A refusal or a
@@ -370,7 +408,8 @@ UI work binds to one live selection and one edit attempt:
   visit is dropped. A write already dispatched still finishes, but only as its
   own action: its facts complete, and nothing of it reaches the UI.
 - From Save file until the save settles, the edit is locked: the editor is
-  read-only, and typing, Discard, a new Edit and a version-view toggle cannot
+  read-only (Markdown written in place stays writable, and what is typed then
+  belongs to the next edit, or to this one if the save fails), and typing, Discard, a new Edit and a version-view toggle cannot
   change or cancel it.
 - While a historical version is shown, the edit is suspended, not
   discarded. A refused or failed save keeps its draft and its message for

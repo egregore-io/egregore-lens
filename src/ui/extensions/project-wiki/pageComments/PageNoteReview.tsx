@@ -1,26 +1,31 @@
 // Drafts live with the page editor until a person submits a review. Each submitted
 // note becomes a normal file comment. Each recipient gets the normal C40 receipt.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
 import type { CommentFilePlacement } from "@/ports/comments/CommentsPort";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { Button } from "@/ui/design/primitives";
 import {
   allTargetsOf,
   CommentRecipientPicker,
+  DiscussionBox,
   mentionTargetsOf,
   resolveCommentRecipients,
+  saveComment,
   sendComment,
-  useCommentMentions,
+  useDiscussionDraft,
   type CommentMentionControl,
 } from "./commentsDoor";
 import type { PageCommentsController } from "./usePageComments";
 
 type Note = {
   body: string;
+  files?: readonly AttachmentRef[];
   source: string;
   placement: CommentFilePlacement;
   recipient: string;
   recipients: string[];
+  requestId?: string;
   thread?: string;
   entry?: string;
   accepted?: string[];
@@ -55,8 +60,9 @@ function resolve(c:PageCommentsController, recipient:string, body:string) {
   const delivery = c.panelDelivery;
   if (!delivery || !selected) return null;
   const addressing = resolveCommentRecipients({...delivery,ownerLinkId:selected.linkId,
-    ownerId:selected.recipient.targetId,ownerLabel:selected.label}, body);
-  return addressing.recipients[0] && keyOf(addressing.recipients[0].target) === recipient
+    ownerId:selected.recipient.targetId,ownerLabel:selected.label}, body, undefined, "required");
+  return addressing.unreachable.some(item => item.role === "owner" && item.peerSkipped) ||
+    (addressing.recipients[0] && keyOf(addressing.recipients[0].target) === recipient)
     ? {addressing,delivery} : null;
 }
 
@@ -70,8 +76,9 @@ export function NoteComposer({controller:c,placement}: {
 }) {
   const {review,get,update} = useReview(c);
   const [source] = useState(c.source);
-  const [body,setBody] = useState("");
-  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const draftKey = JSON.stringify([c.pagePath,placement.startLine,placement.endLine,placement.quote ?? ""]);
+  const draft = useDiscussionDraft(c.port ?? null,draftKey);
+  const body = draft.text;
   const defaultRecipient = c.shownOwnerTarget ? keyOf(c.shownOwnerTarget) :
     c.shownOwnership?.owner?.kind === "human" ? HERE : "";
   const [choice, choose] = useState<string>();
@@ -92,45 +99,22 @@ export function NoteComposer({controller:c,placement}: {
       reachOf: () => ({ notified: true, reason: null }),
     };
   }, [c.panelDelivery, pmLinkId]);
-  const mentions = useCommentMentions({
-    control: mentionControl,
-    value: body,
-    onChange: (next) => {
-      if (choice === undefined && defaultRecipient) choose(defaultRecipient);
-      setBody(next);
-    },
-    fieldRef,
-    disabled: review.busy,
-  });
-  const ready = c.source === source && !!body.trim() && !review.busy &&
-    (recipient === HERE || (resolved && !resolved.addressing.unreachable.length));
-  function stage() {
-    if (!ready || get().busy) return;
-    const note = {placement,source,body:body.trim(),recipient,recipients:bind(c,recipient,body)};
+  const write = (next:string) => {
+    if (choice === undefined && defaultRecipient) choose(defaultRecipient);
+    draft.setText(next);
+  };
+  const ready = c.source === source && !review.busy &&
+    (recipient === HERE || (resolved && resolved.addressing.unreachable.every(item => item.peerSkipped)));
+  async function stage(text:string, files:readonly AttachmentRef[]) {
+    if (!ready || get().busy) return false;
+    const note = {placement,source,body:text,...(files.length && {files}),recipient,recipients:bind(c,recipient,body)};
     update({notes:[...get().notes,note],busy:false});
     c.close();
+    return true;
   }
   return <aside className="lens-note-review" aria-label="New review note">
     <strong>Comment on lines {placement.startLine}–{placement.endLine}</strong>
     <q>{placement.quote || placement.anchor}</q>
-    {mentions.list(
-      <textarea
-        ref={fieldRef}
-        aria-label="Review note"
-        rows={4}
-        placeholder="Add a note…"
-        value={body}
-        {...mentions.fieldProps}
-        onKeyDown={(e) => {
-          mentions.handleKeyDown(e);
-        }}
-        onChange={e => {
-          if (choice === undefined && defaultRecipient) choose(defaultRecipient);
-          setBody(e.target.value);
-          mentions.handleChange(e);
-        }}
-      />,
-    )}
     <CommentRecipientPicker
       ariaLabel="Recipient"
       value={recipient}
@@ -140,11 +124,12 @@ export function NoteComposer({controller:c,placement}: {
       pmLinkId={pmLinkId}
       onChange={choose}
     />
-    {resolved?.addressing.recipients.slice(1).map(({target})=><small key={keyOf(target)}>Also @{target.label}</small>)}
+    {resolved?.addressing.recipients.filter(r => r.role !== "owner").map(({target})=><small key={keyOf(target)}>Also @{target.label}</small>)}
     {resolved?.addressing.unreachable.map(item => <small key={item.name}>{item.reason}</small>)}
     {source !== c.source && <p role="alert">This page changed. Select the passage again.</p>}
-    <div><Button size="sm" variant="ghost" onClick={c.close}>Cancel</Button>
-      <Button size="sm" variant="primary" disabled={!ready} onClick={stage}>Add to review</Button></div>
+    <DiscussionBox port={c.port ?? null} draft={{...draft,setText:write}} draftKey={draftKey} label="Review note" placeholder="Add a note…"
+      saveText="Add to review" saveTitle="Add to review" busy={!ready} mentions={mentionControl} focused
+      onSave={stage} onCancel={c.close} />
   </aside>;
 }
 
@@ -159,7 +144,7 @@ function drift(note:Note, source:string) {
 
 function destination(note:Note, current:PageCommentsController) {
   const next = resolve(current,note.recipient,note.body);
-  if (!next || next.addressing.unreachable.length ||
+  if (!next || next.addressing.unreachable.some(item => !item.peerSkipped) ||
     JSON.stringify(bind(current,note.recipient,note.body)) !== JSON.stringify(note.recipients)) return null;
   return next;
 }
@@ -181,12 +166,19 @@ async function submit(note:Note, getCurrent:()=>PageCommentsController|null) {
   }
   const current = ensure();
   if (!note.thread) {
-    const thread = await port.openThread({kind:"file",path,placement:note.placement,
-      ...(current.subjectProjectId && {projectId:current.subjectProjectId})});
-    note.thread = thread.id;
+    const subject = {kind:"file" as const,path,placement:note.placement,
+      ...(current.subjectProjectId && {projectId:current.subjectProjectId})};
+    if (port.openWithEntry) {
+      const requestId = note.requestId ??= crypto.randomUUID();
+      const saved = note.files
+        ? await port.openWithEntry(subject, note.body, requestId, undefined, note.files)
+        : await port.openWithEntry(subject, note.body, requestId);
+      note.thread = saved.thread.id;
+      note.entry = saved.entry.id;
+    } else note.thread = (await port.openThread(subject)).id;
   }
   ensure();
-  if (!note.entry) note.entry = (await port.appendComment(note.thread,note.body)).id;
+  if (!note.entry) note.entry = (await saveComment(port,note.thread,note.body,note.files ?? [])).id;
   current.comments.refresh();
   if (note.recipient === HERE) return;
   const {delivery,addressing} = destination(note,ensure())!;
@@ -238,7 +230,7 @@ export function ReviewTray({controller:c}:{controller:PageCommentsController}) {
   return <section className="lens-note-review lens-note-tray" aria-label="Review drafts">
     {notes.map((note,i)=><div key={i}>
       <span>Lines {note.placement.startLine}–{note.placement.endLine}</span>
-      <strong>{note.body}</strong>
+      <strong>{note.body || note.files?.map(({name}) => name).join(", ")}</strong>
       <CommentRecipientPicker
         ariaLabel={"Recipient for note " + (i + 1)}
         value={note.recipient}

@@ -33,6 +33,18 @@ function peer(invoke, budget = { count: 0, bytes: 0 }) {
   };
 }
 
+test("phones cannot invoke local installation controls or read sign-in material", async () => {
+  const calls = [];
+  const phone = peer(async command => { calls.push(command); });
+  for (const command of ["nexus.harness_installations", "nexus.harness_install_action",
+    "nexus.opencode_keys", "nexus.opencode_key_check", "nexus.opencode_key_save", "nexus.opencode_key_remove"]) {
+    const denied = await phone.read(null, { command, args: { kind: "claude", action: "start" } });
+    assert.match(denied.envelope.message, /on your computer/);
+  }
+  assert.deepEqual(calls, []);
+  phone.close();
+});
+
 test("registry replicas transfer only changed models and deny phone settings edits", async () => {
   let value = { models: ["whisper", "kokoro"].map(name => ({
     name, type: "speech", enabled: true, location: "node", revision: "a".repeat(64),
@@ -159,4 +171,20 @@ test("a send does not wait for a pending opted-in read", async () => {
   assert.equal(send.envelope.value, "sent");
   resolve(rows);
   assert.equal((await pending).replica.revision, revision(rows));
+});
+
+test("a live tail comes whole once; after that only what differs, also from another mount", async () => {
+  let events = rows;
+  const phone = peer(async () => ({ live: true, events }));
+  const tail = { command: "nexus.observe_tail" };
+  const chat = { name: "River", agentId: "a", sessionId: "s", gateway: "https://fixture.invalid" };
+  const first = await phone.read(seed, { ...tail, args: { ...chat, observerEpoch: 1 } });
+  assert.deepEqual(first.envelope.value.events, rows);
+  events = [...rows.slice(1), { id: 60, body: "new" }];
+  const next = await phone.read({ v: 1, base: first.replica.revision }, { ...tail, args: { ...chat, observerEpoch: 2, withSubmissions: true } });
+  assert.equal(next.envelope.value, null);
+  assert.deepEqual(next.replica.ops, [[["events"], 0, 1, []], [["events"], 59, 0, [{ id: 60, body: "new" }]]]);
+  const other = await phone.read({ v: 1, base: first.replica.revision }, { ...tail, args: { ...chat, sessionId: "t" } });
+  assert.equal(other.envelope.value.events.length, 60);
+  phone.close();
 });

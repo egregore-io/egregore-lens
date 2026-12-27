@@ -33,6 +33,7 @@ function harness({ records = null, handOff } = {}) {
   const created = [];
   const stored = { value: records };
   const timers = [];
+  const logged = [];
   const manager = createWorkbenchWindows({
     async createWindow({ windowId, bounds, onCreated }) {
       const win = fakeWindow(++nextId);
@@ -56,6 +57,7 @@ function harness({ records = null, handOff } = {}) {
       },
     },
     newWindowId: () => `popout-${created.length + 1}`,
+    log: (_tag, event, _summary, _level, outcome, data) => logged.push([event, outcome, data]),
     timers: {
       setTimeout(fn, ms) {
         const timer = { fn, ms, cleared: false };
@@ -78,7 +80,7 @@ function harness({ records = null, handOff } = {}) {
       }
     }
   };
-  return { manager, main, created, stored, event, fire, timers };
+  return { manager, main, created, stored, event, fire, timers, logged };
 }
 
 const tab = (surfaceId, extra = {}) => ({
@@ -347,4 +349,463 @@ test("a subframe of a Lens window cannot drive the window IPC", async () => {
   assert.equal(h.manager.handlers["lens:window-save-layout"](fromSubframe, layoutOf("tech")), false);
   assert.equal(h.manager.handlers["lens:window-close-self"](fromSubframe), false);
   assert.deepEqual(h.manager.handlers["lens:window-take-inbox"](fromSubframe), { windowId: null, deliveries: [] });
+});
+
+const vanish = (win) => { win.destroyed = true; win.emit("closed"); };
+
+test("a separate window that nobody closed comes back where it stood, with its tabs, and stays away after a few times", async () => {
+  const h = harness();
+  const bounds = { x: 10, y: 20, width: 900, height: 700 };
+  const opened = await h.manager.openPopout({ windowId: "popout-kept", bounds });
+  const layout = JSON.stringify({ surfaces: { files: { kind: "files" } } });
+  h.manager.handlers["lens:window-save-layout"](h.event(opened.win), layout);
+  for (let times = 1; times <= 3; times += 1) {
+    vanish(h.created.at(-1));
+    await settle();
+    assert.equal(h.created.length, times + 1);
+    assert.deepEqual([h.created.at(-1).windowId, h.created.at(-1).bounds], ["popout-kept", bounds]);
+    assert.equal(h.manager.handlers["lens:window-take-inbox"](h.event(h.created.at(-1))).savedLayout, layout);
+  }
+  vanish(h.created.at(-1));
+  await settle();
+  assert.equal(h.created.length, 4);
+  assert.deepEqual(h.logged.map(([event, outcome]) => [event, outcome]), [
+    ...[1, 2, 3].flatMap(() => [["lens.window.closed", "vanished"], ["lens.window.brought_back", "recovered"]]), ["lens.window.closed", "vanished"], ["lens.window.brought_back", "given_up"],
+  ]);
+  // Its tabs are not lost: the next start of Lens opens it again.
+  assert.deepEqual(h.stored.value.popouts.map(({ windowId }) => windowId), ["popout-kept"]);
+});
+
+test("a separate window that closes for a reason says which, and does not come back", async () => {
+  const h = harness();
+  const refused = h.manager.handlers["lens:window-move-tabs"](h.event(h.main), { target: { kind: "new" }, tabs: [tab("tech")] });
+  refused.catch(() => undefined);
+  await settle();
+  h.fire(10_000);
+  await assert.rejects(refused, /did not take the tabs/);
+  const empty = await h.manager.openPopout({ windowId: "popout-empty" });
+  h.manager.handlers["lens:window-close-self"](h.event(empty.win));
+  const last = await h.manager.openPopout({ windowId: "popout-last" });
+  h.main.close();
+  await settle();
+  assert.equal(last.win.destroyed, true);
+  assert.deepEqual(h.logged.map(([event, cause]) => [event, cause]), ["tabs_not_taken", "empty", "quit"].map((cause) => ["lens.window.closed", cause]));
+  assert.equal(h.created.length, 3);
+});
+
+test("saveLayout before takeInbox never overwrites a restored pop-out's mirrored layout", async () => {
+  const h = harness();
+  const kept = JSON.stringify({ surfaces: { mockups: { kind: "mockups" } } });
+  const empty = JSON.stringify({ surfaces: { filler: { kind: "chat" } } });
+  h.stored.value = { version: 1, popouts: [{ windowId: "popout-restored", bounds: null, layout: kept }] };
+  const restorePromise = h.manager.restore();
+  await settle();
+  const restored = h.created[0];
+  // Early saveLayout before takeInbox must be refused so the mirrored layout survives.
+  assert.equal(h.manager.handlers["lens:window-save-layout"](h.event(restored), empty), false);
+  const inbox = h.manager.handlers["lens:window-take-inbox"](h.event(restored));
+  assert.equal(inbox.savedLayout, kept);
+  await restorePromise;
+  // Once ready, subsequent layout saves succeed.
+  assert.equal(h.manager.handlers["lens:window-save-layout"](h.event(restored), empty), true);
+});
+
+test("window close logging distinguishes titlebar close from external OS/renderer close", async () => {
+  const h = harness();
+  h.manager.handlers["lens:window-take-inbox"](h.event(h.main));
+
+  const a = await h.manager.openPopout({ windowId: "popout-titlebar" });
+  h.manager.noteWindowCommandClose(a.win.webContents);
+  a.win.close();
+  h.fire(6000);
+  await settle();
+  const deliveryA = lastInbox(h.main);
+  h.manager.onInboxAck(h.event(h.main), { requestId: deliveryA.requestId, ok: true });
+  await settle();
+
+  const b = await h.manager.openPopout({ windowId: "popout-os" });
+  b.win.close();
+  h.fire(6000);
+  await settle();
+  const deliveryB = lastInbox(h.main);
+  h.manager.onInboxAck(h.event(h.main), { requestId: deliveryB.requestId, ok: true });
+  await settle();
+
+  const origins = h.logged.filter(([event]) => event === "lens.window.closed").map(([, , data]) => data.origin);
+  assert.deepEqual(origins, ["titlebar", "os_or_renderer"]);
+});
+
+test("closing a pop-out cancels the fallback kill timer once moveTabs begins, even on validation error or slow ack", async () => {
+  const h = harness();
+  h.manager.handlers["lens:window-take-inbox"](h.event(h.main));
+
+  const oversize = await h.manager.openPopout({ windowId: "popout-oversize" });
+  oversize.win.close();
+  const hugeState = { "file-edits": { text: "x".repeat(300_000) } };
+  await assert.rejects(
+    h.manager.handlers["lens:window-move-tabs"](h.event(oversize.win), {
+      target: { kind: "window", windowId: "main" },
+      tabs: [tab("files-big", { state: hugeState })],
+      closeSource: true,
+    }),
+    /exceeds/,
+  );
+  h.fire(6000);
+  await settle();
+  assert.equal(oversize.win.destroyed, false);
+  assert.equal(lastInbox(h.main), undefined);
+
+  const slow = await h.manager.openPopout({ windowId: "popout-slow" });
+  slow.win.close();
+  const movePromise = h.manager.handlers["lens:window-move-tabs"](h.event(slow.win), {
+    target: { kind: "window", windowId: "main" },
+    tabs: [tab("chat-slow")],
+    closeSource: true,
+  });
+  await settle();
+  h.fire(6000);
+  await settle();
+  assert.equal(slow.win.destroyed, false);
+  const delivery = lastInbox(h.main);
+  assert.equal(delivery.tabs.length, 1);
+  assert.equal(delivery.tabs[0].surfaceId, "chat-slow");
+  h.manager.onInboxAck(h.event(h.main), { requestId: delivery.requestId, ok: true, surfaceIds: ["chat-slow"] });
+  await movePromise;
+  assert.equal(slow.win.destroyed, true);
+});
+
+test("closing a pop-out waits for an in-flight outbound move from that pop-out before destroying it", async () => {
+  const h = harness();
+  h.manager.handlers["lens:window-take-inbox"](h.event(h.main));
+  const source = await h.manager.openPopout({ windowId: "popout-mid-transfer" });
+  const peer = await h.manager.openPopout({ windowId: "popout-peer" });
+  h.manager.handlers["lens:window-take-inbox"](h.event(peer.win));
+
+  const firstMove = h.manager.handlers["lens:window-move-tabs"](h.event(source.win), {
+    target: { kind: "window", windowId: "popout-peer" },
+    tabs: [tab("shell-mid")],
+  });
+  await settle();
+  const peerDelivery = lastInbox(peer.win);
+  assert.equal(peerDelivery.tabs[0].surfaceId, "shell-mid");
+
+  const closeMove = h.manager.handlers["lens:window-move-tabs"](h.event(source.win), {
+    target: { kind: "window", windowId: "main" },
+    tabs: [tab("chat-other")],
+    closeSource: true,
+  });
+  await settle();
+  const mainDelivery = lastInbox(h.main);
+  h.manager.onInboxAck(h.event(h.main), { requestId: mainDelivery.requestId, ok: true, surfaceIds: ["chat-other"] });
+  await settle();
+  assert.equal(source.win.destroyed, false);
+
+  h.manager.onInboxAck(h.event(peer.win), { requestId: peerDelivery.requestId, ok: true, surfaceIds: ["shell-mid"] });
+  await Promise.all([firstMove, closeMove]);
+  assert.equal(source.win.destroyed, true);
+});
+
+test("startup restore keeps overflow and failed pop-outs persisted until main actually adopts them", async () => {
+  const failOpenFor = "popout-fail";
+  const created = [];
+  const stored = {
+    value: {
+      version: 1,
+      popouts: [
+        { windowId: "popout-ok", bounds: null, layout: JSON.stringify({ surfaces: { a: { kind: "chat" } } }) },
+        { windowId: "popout-fail", bounds: null, layout: JSON.stringify({ surfaces: { b: { kind: "chat" } } }) },
+        { windowId: "popout-overflow", bounds: null, layout: JSON.stringify({ surfaces: { c: { kind: "chat" } } }) },
+      ],
+    },
+  };
+  const timers = [];
+  const logged = [];
+  let nextId = 1;
+  const manager = createWorkbenchWindows({
+    maxRestore: 2,
+    async createWindow({ windowId, bounds, onCreated }) {
+      if (windowId === failOpenFor) throw new Error("window creation failed");
+      const win = fakeWindow(++nextId);
+      win.windowId = windowId;
+      win.bounds = bounds;
+      created.push(win);
+      onCreated(win);
+      return win;
+    },
+    send(win, channel, payload) { win.sent.push({ channel, payload }); },
+    terminal: { handOff: () => ({ handedOff: false }) },
+    store: { read: () => stored.value, write: (v) => { stored.value = v; } },
+    newWindowId: () => `popout-new-${created.length + 1}`,
+    log: (_tag, event, _summary, _level, outcome, data) => logged.push([event, outcome, data]),
+    timers: {
+      setTimeout(fn, ms) { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
+      clearTimeout(t) { if (t) t.cleared = true; },
+    },
+  });
+  const main = fakeWindow(1);
+  manager.attachMain(main);
+  const event = (win) => ({ sender: win.webContents });
+  manager.handlers["lens:window-take-inbox"](event(main));
+
+  const restorePromise = manager.restore();
+  await settle();
+  manager.handlers["lens:window-take-inbox"](event(created[0]));
+  await settle();
+
+  const failDelivery = lastInbox(main);
+  assert.equal(failDelivery?.adoptWindowId, "popout-fail");
+  assert.ok(stored.value.popouts.some((p) => p.windowId === "popout-fail"));
+  manager.onInboxAck(event(main), { requestId: failDelivery.requestId, ok: true, surfaceIds: ["b"] });
+  await settle();
+  assert.equal(stored.value.popouts.some((p) => p.windowId === "popout-fail"), false);
+
+  const overflowDelivery = lastInbox(main);
+  assert.equal(overflowDelivery?.adoptWindowId, "popout-overflow");
+  assert.ok(stored.value.popouts.some((p) => p.windowId === "popout-overflow"));
+  manager.onInboxAck(event(main), { requestId: overflowDelivery.requestId, ok: false, error: "busy" });
+  await restorePromise;
+  assert.ok(stored.value.popouts.some((p) => p.windowId === "popout-overflow"));
+  assert.ok(logged.some(([ev]) => ev === "lens.window.restore_adopt_failed"));
+});
+
+test("pop-out remains closable after either a single-batch or non-final multi-batch close transfer fails", async () => {
+  const h = harness();
+  h.manager.handlers["lens:window-take-inbox"](h.event(h.main));
+
+  // Single-batch close transfer rejected by main ack.
+  const single = await h.manager.openPopout({ windowId: "popout-retry-single" });
+  single.win.close();
+  const singleCloseReqsBefore = single.win.sent.filter((m) => m.channel === "lens:window-close-requested").length;
+  assert.equal(singleCloseReqsBefore, 1);
+
+  const failSingle = h.manager.handlers["lens:window-move-tabs"](h.event(single.win), {
+    target: { kind: "window", windowId: "main" },
+    tabs: [tab("chat-single")],
+    closeSource: true,
+  });
+  await settle();
+  const initialDelivery = lastInbox(h.main);
+  h.manager.onInboxAck(h.event(h.main), { requestId: initialDelivery.requestId, ok: false, error: "main busy" });
+  await assert.rejects(failSingle, /main busy/);
+  assert.equal(single.win.destroyed, false);
+
+  // Clicking close a second time must re-request close (entry.closing was rolled back).
+  single.win.close();
+  const singleCloseReqsAfter = single.win.sent.filter((m) => m.channel === "lens:window-close-requested").length;
+  assert.equal(singleCloseReqsAfter, 2);
+  const retrySingle = h.manager.handlers["lens:window-move-tabs"](h.event(single.win), {
+    target: { kind: "window", windowId: "main" },
+    tabs: [tab("chat-single")],
+    closeSource: true,
+  });
+  await settle();
+  const retryDelivery = lastInbox(h.main);
+  h.manager.onInboxAck(h.event(h.main), { requestId: retryDelivery.requestId, ok: true, surfaceIds: ["chat-single"] });
+  await retrySingle;
+  assert.equal(single.win.destroyed, true);
+
+  // Non-final batch of a multi-batch close (closeSource omitted while source.closing is true) fails.
+  const batched = await h.manager.openPopout({ windowId: "popout-retry-batch" });
+  batched.win.close();
+  assert.equal(batched.win.sent.filter((m) => m.channel === "lens:window-close-requested").length, 1);
+
+  const failFirstBatch = h.manager.handlers["lens:window-move-tabs"](h.event(batched.win), {
+    target: { kind: "window", windowId: "main" },
+    tabs: [tab("chat-first-batch")],
+  });
+  await settle();
+  const batchDelivery = lastInbox(h.main);
+  h.manager.onInboxAck(h.event(h.main), { requestId: batchDelivery.requestId, ok: false, error: "first batch failed" });
+  await assert.rejects(failFirstBatch, /first batch failed/);
+  assert.equal(batched.win.destroyed, false);
+
+  batched.win.close();
+  assert.equal(batched.win.sent.filter((m) => m.channel === "lens:window-close-requested").length, 2);
+});
+
+test("acknowledged pop-out close waits past 6s for delayed peer ACK without firing stale fallback; hung fallback fences late live return", async () => {
+  const h = harness();
+  h.manager.handlers["lens:window-take-inbox"](h.event(h.main));
+
+  const source = await h.manager.openPopout({ windowId: "popout-delayed-peer" });
+  const peer = await h.manager.openPopout({ windowId: "popout-slow-peer" });
+  h.manager.handlers["lens:window-take-inbox"](h.event(source.win));
+  h.manager.handlers["lens:window-take-inbox"](h.event(peer.win));
+
+  // Pop-out mirrors stale layout containing both tabA and tabB before dragging tabA to peer.
+  const staleLayout = JSON.stringify({
+    schemaVersion: 2,
+    regions: { main: { tree: { type: "leaf", id: "l", surfaceId: "tabA", tabSurfaceIds: ["tabA", "tabB"] } } },
+    surfaces: { tabA: { id: "tabA", kind: "chat" }, tabB: { id: "tabB", kind: "chat" } },
+  });
+  h.manager.handlers["lens:window-save-layout"](h.event(source.win), staleLayout);
+
+  // Drag tabA to peer (peer will not ACK until past the 6s close timeout).
+  const dragMove = h.manager.handlers["lens:window-move-tabs"](h.event(source.win), {
+    target: { kind: "window", windowId: "popout-slow-peer" },
+    tabs: [tab("tabA")],
+  });
+  await settle();
+  const peerDelivery = lastInbox(peer.win);
+  assert.equal(peerDelivery.tabs[0].surfaceId, "tabA");
+
+  // User closes pop-out while tabA is still awaiting peer ACK; renderer immediately acknowledges close.
+  source.win.close();
+  assert.equal(source.win.sent.filter((m) => m.channel === "lens:window-close-requested").length, 1);
+  h.manager.onCloseAck(h.event(source.win));
+
+  // Timer advances past 6s: fallback MUST NOT fire while renderer acknowledged close and awaits peer ACK.
+  h.fire(6000);
+  await settle();
+  assert.equal(lastInbox(h.main), undefined);
+  assert.equal(source.win.destroyed, false);
+
+  // At 7s peer ACKs tabA; renderer releases tabA and returns only tabB to main.
+  h.manager.onInboxAck(h.event(peer.win), { requestId: peerDelivery.requestId, ok: true, surfaceIds: ["tabA"] });
+  await dragMove;
+  const closeMove = h.manager.handlers["lens:window-move-tabs"](h.event(source.win), {
+    target: { kind: "window", windowId: "main" },
+    tabs: [tab("tabB")],
+    closeSource: true,
+  });
+  await settle();
+  const mainDelivery = lastInbox(h.main);
+  assert.deepEqual(mainDelivery.tabs.map((t) => t.surfaceId), ["tabB"]);
+  assert.equal(mainDelivery.adoptLayout, undefined);
+  h.manager.onInboxAck(h.event(h.main), { requestId: mainDelivery.requestId, ok: true, surfaceIds: ["tabB"] });
+  await closeMove;
+  assert.equal(source.win.destroyed, true);
+
+  // Hung renderer (no close ack) triggers fallback at 6s and fences any late live return from source.
+  const hung = await h.manager.openPopout({ windowId: "popout-hung-fenced" });
+  h.manager.handlers["lens:window-take-inbox"](h.event(hung.win));
+  hung.win.close();
+  h.fire(6000);
+  await settle();
+  await assert.rejects(
+    h.manager.handlers["lens:window-move-tabs"](h.event(hung.win), {
+      target: { kind: "window", windowId: "main" },
+      tabs: [tab("tabB")],
+      closeSource: true,
+    }),
+    /already returning/,
+  );
+  const fallbackDelivery = lastInbox(h.main);
+  assert.equal(fallbackDelivery.adoptWindowId, "popout-hung-fenced");
+  h.manager.onInboxAck(h.event(h.main), { requestId: fallbackDelivery.requestId, ok: true, surfaceIds: [] });
+  await settle();
+  assert.equal(hung.win.destroyed, true);
+});
+
+test("closing pop-out settles dispatched inbound transfers by actual ACK, rejects undispatched and late arrivals, and preserves PTY chain without rollback", async () => {
+  const handoffs = [];
+  const h = harness({
+    handOff: (endpointId, from, to) => {
+      handoffs.push({ endpointId, from, to });
+      return { handedOff: true };
+    },
+  });
+  h.manager.handlers["lens:window-take-inbox"](h.event(h.main));
+
+  // Part A: Undispatched delivery to a not-yet-ready pop-out is rejected immediately on close with PTY handback.
+  const unreadyClosing = await h.manager.openPopout({ windowId: "popout-unready-closing" });
+  const senderWin = await h.manager.openPopout({ windowId: "popout-sender-src" });
+  h.manager.handlers["lens:window-take-inbox"](h.event(senderWin.win));
+  const undispatchedInbound = h.manager.handlers["lens:window-move-tabs"](h.event(senderWin.win), {
+    target: { kind: "window", windowId: "popout-unready-closing" },
+    tabs: [tab("tab-undispatched", { terminalEndpointId: "pty-undispatched" })],
+  });
+  await settle();
+  assert.equal(handoffs.length, 1);
+  unreadyClosing.win.close();
+  await assert.rejects(undispatchedInbound, /closing/);
+  assert.equal(handoffs.length, 2);
+  assert.equal(handoffs[1].to, senderWin.win.webContents);
+
+  // Part B: Dispatched delivery to ready pop-out P where P adopts C before close and Main receives
+  // P's positive ACK after OS close begins -> C survives once in Main and PTY follows Q -> P -> Main
+  // with zero rollback to Q, while new arrivals to P after close begins are rejected.
+  handoffs.length = 0;
+  const closingWin = await h.manager.openPopout({ windowId: "popout-closing-dest" });
+  h.manager.handlers["lens:window-take-inbox"](h.event(closingWin.win));
+
+  const dispatchedInbound = h.manager.handlers["lens:window-move-tabs"](h.event(senderWin.win), {
+    target: { kind: "window", windowId: "popout-closing-dest" },
+    tabs: [tab("tab-adopted-c", { terminalEndpointId: "pty-c" })],
+  });
+  await settle();
+  const cDelivery = lastInbox(closingWin.win);
+  assert.equal(cDelivery.tabs[0].surfaceId, "tab-adopted-c");
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0].from, senderWin.win.webContents);
+  assert.equal(handoffs[0].to, closingWin.win.webContents);
+
+  // OS close reaches Main BEFORE P's positive ACK for C arrives.
+  closingWin.win.close();
+  h.manager.onCloseAck(h.event(closingWin.win));
+
+  // New arrivals into closingWin are immediately fenced out.
+  await assert.rejects(
+    h.manager.handlers["lens:window-move-tabs"](h.event(senderWin.win), {
+      target: { kind: "window", windowId: "popout-closing-dest" },
+      tabs: [tab("tab-late-inbound")],
+    }),
+    /closing/,
+  );
+
+  // Main now receives P's positive ACK for C: senderWin's move resolves cleanly (no rollback!).
+  h.manager.onInboxAck(h.event(closingWin.win), {
+    requestId: cDelivery.requestId,
+    ok: true,
+    surfaceIds: ["tab-adopted-c"],
+  });
+  await dispatchedInbound;
+  assert.equal(handoffs.length, 1, "positive ACK must settle without rolling PTY back to senderWin");
+
+  // P returns both its original tab and adopted C (with pty-c) to Main and closes.
+  const closeMove = h.manager.handlers["lens:window-move-tabs"](h.event(closingWin.win), {
+    target: { kind: "window", windowId: "main" },
+    tabs: [tab("tab-original"), tab("tab-adopted-c", { terminalEndpointId: "pty-c" })],
+    closeSource: true,
+  });
+  await settle();
+  const mainDelivery = lastInbox(h.main);
+  assert.deepEqual(mainDelivery.tabs.map((t) => t.surfaceId), ["tab-original", "tab-adopted-c"]);
+  h.manager.onInboxAck(h.event(h.main), {
+    requestId: mainDelivery.requestId,
+    ok: true,
+    surfaceIds: ["tab-original", "tab-adopted-c"],
+  });
+  await closeMove;
+  assert.equal(closingWin.win.destroyed, true);
+  assert.equal(handoffs.length, 2, "PTY must follow Q -> P -> Main with zero rollback");
+  assert.equal(handoffs[0].from, senderWin.win.webContents);
+  assert.equal(handoffs[0].to, closingWin.win.webContents);
+  assert.equal(handoffs[1].from, closingWin.win.webContents);
+  assert.equal(handoffs[1].to, h.main.webContents);
+});
+
+test("closeSelf waiting on an unacknowledged dispatched inbound delivery finishes closing when ackTimeoutMs expires", async () => {
+  const h = harness();
+  h.manager.handlers["lens:window-take-inbox"](h.event(h.main));
+  const closingWin = await h.manager.openPopout({ windowId: "popout-timeout-close" });
+  const senderWin = await h.manager.openPopout({ windowId: "popout-timeout-sender" });
+  h.manager.handlers["lens:window-take-inbox"](h.event(closingWin.win));
+  h.manager.handlers["lens:window-take-inbox"](h.event(senderWin.win));
+
+  const inbound = h.manager.handlers["lens:window-move-tabs"](h.event(senderWin.win), {
+    target: { kind: "window", windowId: "popout-timeout-close" },
+    tabs: [tab("tab-unacked")],
+  });
+  await settle();
+  assert.equal(lastInbox(closingWin.win)?.tabs[0]?.surfaceId, "tab-unacked");
+
+  const closeSelfPromise = h.manager.handlers["lens:window-close-self"](h.event(closingWin.win));
+  await settle();
+  assert.equal(closingWin.win.destroyed, false);
+
+  h.fire(10_000);
+  await assert.rejects(inbound, /in time/);
+  assert.equal(await closeSelfPromise, true);
+  assert.equal(closingWin.win.destroyed, true);
 });

@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Gauge, X } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { useUsage, type UsageAccount, type UsageProvider, type UsageWindow } from "@/ports/usage/UsagePort";
@@ -204,18 +203,13 @@ export function UsageQuickViewModal({
   return (
     <DialogFrame
       overlay={false}
-      placement="center"
       ariaLabel="Usage"
+      title={<>Usage <small>% left · 100% is full</small></>}
+      closeLabel="Close usage"
       onClose={() => close()}
       returnFocusTo={null}
       panelClassName="lens-usage-modal"
-      header={
-        <header className="lens-usage-modal-head">
-          <span className="lens-usage-modal-title">
-            <Gauge size={15} aria-hidden="true" />
-            <h2>Usage</h2>
-            <small>% left · 100% is full</small>
-          </span>
+      tools={
           <div className="lens-usage-modal-actions">
             <Button
               ref={editStripButtonRef}
@@ -236,16 +230,7 @@ export function UsageQuickViewModal({
             >
               Open CLI Manager
             </Button>
-            <button
-              type="button"
-              className="usage-icon"
-              aria-label="Close usage"
-              onClick={() => close()}
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
           </div>
-        </header>
       }
     >
       <div className="lens-usage-quick-list">

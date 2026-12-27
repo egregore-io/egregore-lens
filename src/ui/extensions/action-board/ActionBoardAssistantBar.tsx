@@ -5,8 +5,10 @@ import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
 import type { RestoredMessage } from "@/ui/extensions/host";
 import { assistantHistoryDisplayContent } from "./actionBoardAssistant";
 import type { CaptureMode } from "./actionBoardModel";
+import { said } from "@/lib/boardWord";
 
 export function ActionBoardAssistantBar({
+  projectId,
   assistantMessages,
   assistantSessionId,
   error,
@@ -17,6 +19,7 @@ export function ActionBoardAssistantBar({
   onSubmit,
   running,
 }: {
+  projectId: string | null;
   assistantMessages: RestoredMessage[];
   assistantSessionId: string | null;
   error: string | null;
@@ -61,7 +64,7 @@ export function ActionBoardAssistantBar({
           className="lens-board-fab"
         >
           <Plus className="lens-board-rail-heading-glyph" />
-          New action
+          {said(projectId, "New ticket")}
         </Button>
       </div>
     );
@@ -109,12 +112,12 @@ export function ActionBoardAssistantBar({
           onSubmit={onSubmit}
           placeholder={
             running
-              ? "Action Board assistant is creating actions..."
-              : "Ask Action Board to create actions..."
+              ? said(projectId, "Action Board assistant is creating tickets...")
+              : said(projectId, "Ask Action Board to create tickets...")
           }
           renderMessageContent={assistantHistoryDisplayContent}
           sessionId={assistantSessionId}
-          submitLabel={running ? "Creating actions" : "Create actions"}
+          submitLabel={said(projectId, running ? "Creating tickets" : "Create tickets")}
         />
       </div>
     </div>

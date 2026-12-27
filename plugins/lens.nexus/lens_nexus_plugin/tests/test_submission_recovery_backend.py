@@ -193,6 +193,10 @@ async def test_lookup_does_not_relabel_foreign_operation_or_command_mapping(tmp_
         return False
     monkeypatch.setattr(SessionsResource, "prove_prompt_origin", no_origin)
     result = await backend.submission_recovery(NexusSubmissionRecoveryArgs(name="Claude", agentId="a", sessionId="s", gateway=client.configured_gateway), None)
+    if change == "mapping":
+        # Its arrival is known. Nobody looks again, so nothing can replace it.
+        assert result.entries == [] and journal.pending(scope, "a", "s")[0]["commandId"] == "cmd-prior"
+        return
     assert result.entries[0].command is None
     assert result.entries[0].status in ("unavailable", "operation_changed")
 
@@ -416,24 +420,12 @@ async def test_local_operator_submission_scope_survives_token_rotation_and_recon
 
     started1 = _make_local_operator_backend(tmp_path, "token-start-1")
 
-    async def ack_prompt(self, text, **kwargs):
-        return {
-            "disposition": "acknowledged",
-            "sessionId": "s",
-            "clientMessageId": kwargs["client_message_id"],
-            "receipt": {
-                "commandId": "cmd-rot-1",
-                "clientMessageId": kwargs["client_message_id"],
-                "sessionId": "s",
-                "state": "queued",
-                "seq": 10,
-                "revision": 1,
-            },
-        }
+    async def lost_reply(self, text, **kwargs):
+        return {"disposition": "ack_pending_uncertain", "sessionId": "s", "clientMessageId": kwargs["client_message_id"]}
 
-    monkeypatch.setattr(BoundSession, "prompt", ack_prompt)
+    monkeypatch.setattr(BoundSession, "prompt", lost_reply)
     outcome = await started1.prompt(prompt_args(), None)
-    assert outcome.disposition == "acknowledged"
+    assert outcome.disposition == "ack_pending_uncertain"
 
     # Restart with a freshly minted local-operator access token for the same proved identity.
     started2 = _make_local_operator_backend(tmp_path, "token-start-2")
@@ -459,18 +451,9 @@ async def test_local_operator_submission_scope_survives_token_rotation_and_recon
     assert len(recovery.entries) == 1
     assert recovery.entries[0].status == "accepted"
 
-    # Consumer reconciliation under the rotated token cleanly retires the row.
-    await started2.submission_recovery(
-        NexusSubmissionRecoveryArgs(
-            name="Claude",
-            agentId="a",
-            sessionId="s",
-            gateway="http://localhost:19999",
-            reconciled=[{"clientMessageId": "original", "commandId": "cmd-rot-1"}],
-        ),
-        None,
-    )
-    assert SubmissionJournal(tmp_path).pending(started2._submission_scope("http://localhost:19999"), "a", "s") == []
+    # What was found under the rotated token is known from then on.
+    [record] = SubmissionJournal(tmp_path).pending(started2._submission_scope("http://localhost:19999"), "a", "s")
+    assert (record["clientMessageId"], record["commandId"]) == ("original", "cmd-rot-1")
 
 
 @pytest.mark.asyncio
@@ -562,3 +545,261 @@ async def test_prompt_and_steer_preparation_failures_log_real_exception(tmp_path
     assert "not a database" in str(prompt_records[0].exc_info[1]).lower()
     assert "sensitive prompt body" not in caplog.text
     assert "sensitive steer body" not in caplog.text
+
+
+def refused_command(**changes):
+    return {"commandId": "cmd-steer", "clientMessageId": "original", "sessionId": "s", "state": "failed", "mode": "redirect",
+            "seq": 9, "revision": 2, "error": "no active turn to steer", "errorCode": -32006, "correlationOwned": True, **changes}
+
+
+def answer_steer(backend, monkeypatch, frame, commands):
+    """One redirect, answered by `frame`; Nexus's own record of it is `commands`."""
+    from contextlib import nullcontext
+    from lens_nexus.resources.sessions import SessionsResource
+    from lens_nexus_plugin import backend as backend_module
+    sent, reads = [], []
+
+    async def reader(*args, **kwargs):
+        return SimpleNamespace(
+            send_steer=lambda text, *, client_message_id, agent_id: sent.append(client_message_id),
+            steer_result=lambda cid: frame and {"t": "steer.err", "clientMessageId": cid, **frame},
+            command_receipt=lambda cid: None)
+
+    async def lookup(self, **kwargs):
+        reads.append(kwargs["client_message_id"])
+        if isinstance(commands, Exception):
+            raise commands
+        return QueueSnapshot(target="Claude", sessionId="s", seq=9, revision=9, commands=commands)
+
+    monkeypatch.setattr(backend, "_session_reader", reader)
+    monkeypatch.setattr(backend_module, "_lease_reader", lambda *a: nullcontext())
+    monkeypatch.setattr(backend_module, "_STEER_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(SessionsResource, "queue_snapshot", lookup)
+    return sent, reads
+
+
+def steer_args():
+    from lens_nexus_plugin.bridge_models import NexusSteerArgs
+    return NexusSteerArgs(**prompt_args().model_dump(by_alias=True, exclude_none=True, exclude={"retry"}))
+
+
+REFUSAL = {"status": 409, "error": "no active turn to steer"}
+
+
+@pytest.mark.asyncio
+async def test_redirect_nexus_refused_by_code_is_reported_as_refused(tmp_path, monkeypatch):
+    backend, _ = make_backend(tmp_path)
+    sent, reads = answer_steer(backend, monkeypatch, REFUSAL, [refused_command()])
+    result = await backend.steer(steer_args(), None)
+    assert (result.disposition, result.client_message_id) == ("refused_no_turn", "original")
+    assert sent == reads == ["original"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame,commands", [
+    (None, [refused_command()]),                                                          # no answer at all
+    ({"status": 503, "error": "daemon IPC request timed out"}, [refused_command()]),      # the wait ended first
+    (REFUSAL, []),                                                                        # words, but no record
+    (REFUSAL, ConnectionError("gone")),
+    (REFUSAL, [refused_command(errorCode=None)]),
+    (REFUSAL, [refused_command(errorCode=-32011)]),                                       # Nexus does not know either
+    (REFUSAL, [refused_command(state="started", errorCode=None)]),
+    (REFUSAL, [refused_command(clientMessageId="another")]),
+    (REFUSAL, [refused_command(correlationOwned=False)]),
+])
+async def test_redirect_without_that_code_stays_unknown(tmp_path, monkeypatch, frame, commands):
+    backend, _ = make_backend(tmp_path)
+    sent, _ = answer_steer(backend, monkeypatch, frame, commands)
+    result = await backend.steer(steer_args(), None)
+    assert result.disposition == "ack_pending_uncertain"
+    assert sent == ["original"]
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_only_the_prompt_is_left_of_a_refused_redirect(tmp_path, monkeypatch):
+    from lens_nexus.resources.sessions import BoundSession, SessionsResource
+    backend, _ = make_backend(tmp_path)
+    answer_steer(backend, monkeypatch, REFUSAL, [refused_command()])
+    await backend.steer(steer_args(), None)
+
+    async def disappear(self, text, **kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(BoundSession, "prompt", disappear)
+    with pytest.raises(asyncio.CancelledError):
+        await backend.prompt(prompt_args().model_copy(update={"client_message_id": "original:prompt"}), None)
+    restarted, _ = make_backend(tmp_path)
+
+    async def lookup(self, **kwargs):
+        return QueueSnapshot(target="Claude", sessionId="s", seq=9, revision=9, commands=[])
+
+    monkeypatch.setattr(SessionsResource, "queue_snapshot", lookup)
+    result = await restarted.submission_recovery(NexusSubmissionRecoveryArgs(
+        name="Claude", agentId="a", sessionId="s", gateway="http://localhost:19999",
+        queueEntries=[{"commandId": "cmd-steer", "clientMessageId": "original"}]), None)
+    assert [(entry.client_message_id, entry.operation) for entry in result.entries] == [("original:prompt", "prompt")]
+    assert [(row.command_id, row.client_message_id) for row in result.dismissed] == [("cmd-steer", "original")]
+
+
+def _owned(client: str, state: str = "started") -> dict:
+    return {"commandId": f"cmd-{client}", "clientMessageId": client, "sessionId": "s", "state": state, "mode": "queue",
+            "seq": 9, "revision": 2, "correlationOwned": True}
+
+
+def _recovery(**more) -> NexusSubmissionRecoveryArgs:
+    return NexusSubmissionRecoveryArgs(name="Claude", agentId="a", sessionId="s", gateway="http://localhost:19999", **more)
+
+
+@pytest.mark.asyncio
+async def test_only_messages_without_a_known_arrival_are_looked_up(tmp_path, monkeypatch):
+    from lens_nexus.resources.sessions import BoundSession, SessionsResource
+    backend, _ = make_backend(tmp_path)
+    lookups, told = [], {}
+
+    async def prompt(self, text, **kwargs):
+        client = kwargs["client_message_id"]
+        if client.startswith("lost"):
+            return {"disposition": "ack_pending_uncertain", "sessionId": "s", "clientMessageId": client}
+        return {"disposition": "acknowledged", "sessionId": "s", "clientMessageId": client, "receipt": {
+            "commandId": f"cmd-{client}", "clientMessageId": client, "sessionId": "s", "state": "queued", "seq": 10, "revision": 1}}
+
+    async def lookup(self, **kwargs):
+        lookups.append(kwargs["client_message_id"])
+        return QueueSnapshot(target="Claude", sessionId="s", seq=9, revision=9, commands=told.get(lookups[-1], []))
+
+    monkeypatch.setattr(BoundSession, "prompt", prompt)
+    monkeypatch.setattr(SessionsResource, "queue_snapshot", lookup)
+    for client in [*(f"known-{index}" for index in range(20)), "lost-1", "lost-2", "lost-3"]:
+        await backend.prompt(prompt_args().model_copy(update={"client_message_id": client}), None)
+    await asyncio.gather(*backend._arrival_notes)
+    # Lens has heard of one of them meanwhile.
+    result = await backend.submission_recovery(_recovery(reconciled=[{"clientMessageId": "lost-1", "commandId": "cmd-lost-1"}]), None)
+    assert lookups == ["lost-2", "lost-3"] and [entry.status for entry in result.entries] == ["searching", "searching"]
+    told["lost-2"] = [_owned("lost-2")]
+    result = await backend.submission_recovery(_recovery(), None)
+    assert [(entry.client_message_id, entry.status) for entry in result.entries] == [("lost-2", "accepted"), ("lost-3", "searching")]
+    lookups.clear()
+    assert [entry.client_message_id for entry in (await backend.submission_recovery(_recovery(), None)).entries] == ["lost-3"]
+    assert lookups == ["lost-3"]
+    # Only when no event can come is one that Nexus has looked up too, because the chat says so.
+    told["known-7"] = [_owned("known-7", "completed")]
+    result = await backend.submission_recovery(_recovery(named=["known-7"]), None)
+    assert [(entry.client_message_id, entry.status) for entry in result.entries] == [("known-7", "accepted"), ("lost-3", "searching")]
+    # Known or not: the same request is never a second send.
+    from lens_nexus_plugin.submission_recovery import SubmissionJournal
+    journal, scope = SubmissionJournal(tmp_path), backend._submission_scope("http://localhost:19999")
+    for client in ("known-1", "lost-2", "lost-3"):
+        assert not journal.capture(scope, "http://localhost:19999", "a", "s", "Claude", client, "prompt", "hello", now=1)
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_writes_to_disk_once_however_many_messages_are_open(tmp_path, monkeypatch):
+    import threading
+    from contextlib import contextmanager
+    from lens_nexus.resources.sessions import SessionsResource
+    from lens_nexus_plugin.submission_recovery import SubmissionJournal
+    backend, _ = make_backend(tmp_path)
+    scope, journal = backend._submission_scope("http://localhost:19999"), SubmissionJournal(tmp_path)
+    for index in range(20):
+        journal.capture(scope, "http://localhost:19999", "a", "s", "Claude", f"m{index}", "prompt", "hello", now=index)
+
+    async def lookup(self, **kwargs):
+        return QueueSnapshot(target="Claude", sessionId="s", seq=9, revision=9, commands=[_owned(kwargs["client_message_id"])])
+
+    monkeypatch.setattr(SessionsResource, "queue_snapshot", lookup)
+    changes, threads, opened = [], set(), SubmissionJournal._db
+
+    @contextmanager
+    def counted(self):
+        threads.add(threading.current_thread())
+        with opened(self) as db:
+            before = db.total_changes
+            yield db
+            changes.append(db.total_changes > before)
+
+    monkeypatch.setattr(SubmissionJournal, "_db", counted)
+    result = await backend.submission_recovery(_recovery(), None)
+    assert [entry.status for entry in result.entries] == ["accepted"] * 20
+    assert changes.count(True) == 1 and threading.current_thread() not in threads
+
+
+def test_known_messages_leave_room_for_new_ones_and_open_ones_are_never_pushed_out(tmp_path):
+    from lens_nexus_plugin.submission_recovery import SubmissionJournal
+    journal = SubmissionJournal(tmp_path, capacity=4)
+    capture = lambda client, now: journal.capture("scope", "g", "a", "s", "Claude", client, "prompt", "hello", now=now)
+    assert capture("open", 1)
+    for index in range(12):
+        assert capture(f"known-{index}", 2 + index)
+        journal.settle("scope", {f"known-{index}": f"cmd-{index}"})
+    assert [record["clientMessageId"] for record in journal.pending("scope", "a", "s")] == ["open", "known-9", "known-10", "known-11"]
+    assert [record["clientMessageId"] for record in journal.inspection_order("scope", "a", "s")] == ["open"]
+    for index in range(3):
+        assert capture(f"open-{index}", 20 + index)
+    with pytest.raises(ValueError, match="capacity"):
+        capture("one-too-many", 30)
+
+
+@pytest.mark.asyncio
+async def test_opening_a_chat_tells_what_was_left_open_and_what_was_dismissed(tmp_path, monkeypatch):
+    from lens_nexus_plugin.bridge_models import NexusObserveArgs, NexusQueueDismissArgs
+    from lens_nexus_plugin.submission_recovery import SubmissionJournal
+    gateway = "http://localhost:19999"
+    backend, _ = make_backend(tmp_path)
+    scope, journal = backend._submission_scope(gateway), SubmissionJournal(tmp_path)
+    for client in ("heard", "open"):
+        journal.capture(scope, gateway, "a", "s", "Claude", client, "prompt", "hello", now=1)
+    generation = (await backend._nexus()).sessions.source_generation
+    for session in ("s", "other"):
+        await backend.queue_dismiss(NexusQueueDismissArgs(name="Claude", agentId="a", sessionId=session, gateway=gateway,
+            sourceGeneration=generation, commandId=f"gone-{session}", evidence="other"), None)
+    reader = SimpleNamespace(live=True, turn_active=False, queue_live=True, tail=lambda: [],
+                             queue_snapshot=lambda: {"sessionId": "s", "commands": [_owned("heard"), {**_owned("open"), "correlationOwned": False}]})
+    backend._observers = SimpleNamespace(ensure=lambda *_a, **_k: reader, lookup=lambda *_: reader)
+    args = dict(name="Claude", agentId="a", sessionId="s", expectedGatewayUrl=gateway)
+    told = await backend.observe_tail(NexusObserveArgs(**args, withSubmissions=True), None)
+    assert told.submissions.model_dump(by_alias=True, exclude_none=True) == {
+        "open": 1, "dismissed": [{"commandId": "gone-s", "evidence": "other"}]}
+    assert (await backend.observe_tail(NexusObserveArgs(**args), None)).submissions is None
+    # Nexus's queue has already spoken of one: nobody asks about it again.
+    assert [record["clientMessageId"] for record in journal.inspection_order(scope, "a", "s")] == ["open"]
+
+
+@pytest.mark.asyncio
+async def test_slow_empty_answers_do_not_keep_a_later_message_from_its_turn(tmp_path, monkeypatch):
+    """Every one of them is an answer. Together they use up the time of a round."""
+    from contextlib import contextmanager
+    from lens_nexus.resources.sessions import SessionsResource
+    from lens_nexus_plugin import backend as module
+    from lens_nexus_plugin.submission_recovery import SubmissionJournal
+    gateway = "http://localhost:19999"
+    backend, _ = make_backend(tmp_path)
+    scope, journal = backend._submission_scope(gateway), SubmissionJournal(tmp_path)
+    for index in range(12):
+        journal.capture(scope, gateway, "a", "s", "Claude", f"m{index:02}", "prompt", "hello", now=index)
+    clock, reads = [0.0], []
+    monkeypatch.setattr(module, "_recovery_now", lambda: clock[0])
+
+    async def lookup(self, **kwargs):
+        reads.append(kwargs["client_message_id"])
+        clock[0] += 1.9
+        return QueueSnapshot(target="Claude", sessionId="s", seq=9, revision=9, commands=[_owned("m11")] if reads[-1] == "m11" else [])
+
+    monkeypatch.setattr(SessionsResource, "queue_snapshot", lookup)
+    writes, opened = [], SubmissionJournal._db
+
+    @contextmanager
+    def counted(self):
+        with opened(self) as db:
+            before = db.total_changes
+            yield db
+            writes.append(db.total_changes > before)
+
+    monkeypatch.setattr(SubmissionJournal, "_db", counted)
+    for round_ in range(3):
+        writes.clear()
+        restarted, _ = make_backend(tmp_path)
+        result = await restarted.submission_recovery(_recovery(), None)
+        assert len(result.entries) == 12 and writes.count(True) <= 2
+    assert reads.count("m11") == 1 and max(reads.count(f"m{index:02}") for index in range(12)) <= 2
+    assert [entry.client_message_id for entry in result.entries if entry.status == "accepted"] == ["m11"]
+

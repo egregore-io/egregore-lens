@@ -5,8 +5,8 @@ your normal Nexus send.
     python3 -I lens_command.py ask --source <you> --file questions.json
     python3 -I lens_command.py ask --source <you> --header Deploy \\
         --question "Ship tonight?" --option "Yes (Recommended)" --option "No"
-    python3 -I lens_command.py thread history T-63/TH-1
-    python3 -I lens_command.py thread --home <data> reply T-63/TH-1 --who <you> < reply.txt
+    lens-cmd thread history T-63/TH-1
+    lens-cmd --home <data> thread reply T-63/TH-1 --who <you> < reply.txt
 
 A Lens command is one JSON object in a message body:
 {"type": "<command type>", "source": "<who sent it>", "payload": {"id": "...", ...}}

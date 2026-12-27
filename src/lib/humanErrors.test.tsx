@@ -67,7 +67,7 @@ describe("RegionErrorBoundary", () => {
         </RegionErrorBoundary>,
       );
       expect(screen.getByText("This panel ran into a problem.")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Open again" })).toBeTruthy();
       const details = container.querySelector("details");
       expect(details).toBeTruthy();
       expect(details?.hasAttribute("open")).toBe(false);

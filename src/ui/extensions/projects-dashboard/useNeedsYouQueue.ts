@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LENS_NEEDS_YOU_NOTIFY_EVENT, LENS_NEEDS_YOU_REFRESH_EVENT } from "@/lib/protocol";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -49,8 +49,8 @@ function readNotice(detail: unknown): NeedsYouNotice | null {
  */
 export function useNeedsYouQueue(onNotify?: (notice: NeedsYouNotice) => void): NeedsYouQueue {
   const actionItems = useLensRuntimeOptional()?.actionItems;
-  const list = actionItems?.listNeedsYou;
-  const resolveDoor = actionItems?.resolveNeedsYou;
+  // Bound to the runtime, not to the call: one read for each runtime.
+  const { list, resolveDoor } = useMemo(() => ({ list: actionItems?.listNeedsYou, resolveDoor: actionItems?.resolveNeedsYou }), [actionItems]);
   const [snapshot, setSnapshot] = useState<{
     state: NeedsYouQueue["state"];
     items: readonly NeedsYouItem[];
@@ -90,7 +90,8 @@ export function useNeedsYouQueue(onNotify?: (notice: NeedsYouNotice) => void): N
 
   useEffect(() => {
     if (!list) {
-      setSnapshot({ state: "unavailable", items: NO_ITEMS, counts: NO_COUNTS, error: null });
+      setSnapshot((previous) => previous.state === "unavailable" ? previous
+        : { state: "unavailable", items: NO_ITEMS, counts: NO_COUNTS, error: null });
       return;
     }
     void read();
@@ -119,9 +120,9 @@ export function useNeedsYouQueue(onNotify?: (notice: NeedsYouNotice) => void): N
   }, [read, resolveDoor]);
 
   const refetch = useCallback(() => void read(), [read]);
-  return {
+  return useMemo(() => ({
     ...snapshot,
     refetch,
     resolve: resolveDoor ? resolve : null,
-  };
+  }), [refetch, resolve, resolveDoor, snapshot]);
 }

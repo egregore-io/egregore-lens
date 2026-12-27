@@ -139,7 +139,7 @@ describe("cache-first peeks with background refresh", () => {
   it("TicketPeek paints cached ticket, manual latest update, and comment count on frame 0 and refreshes count", async () => {
     const task = {
       id: "task-1826",
-      ref: "T-1826",
+      ref: "T-26",
       title: "Peeks paint instantly from cache",
       description: "Cache-first peeks.",
       status: "in_progress",
@@ -157,7 +157,7 @@ describe("cache-first peeks with background refresh", () => {
         createdAt: 1_700_000_000_000,
       },
     };
-    const lookupRef = vi.fn(async () => ({ ref: "T-1826", kind: "task", task }));
+    const lookupRef = vi.fn(async () => ({ ref: "T-26", kind: "task", task }));
     const listUpdates = vi.fn(async () => ({
       updates: [
         {
@@ -185,7 +185,7 @@ describe("cache-first peeks with background refresh", () => {
     );
 
     const first = render(
-      <PeekCard target={{ kind: "ticket", alias: "T-1826" }} actions={{}} expanded={false} onExpand={() => undefined} />,
+      <PeekCard target={{ kind: "ticket", alias: "T-26" }} actions={{}} expanded={false} onExpand={() => undefined} />,
     );
     await screen.findByText("Peeks paint instantly from cache");
     await screen.findByText(/Manual benchmark note/);
@@ -196,7 +196,7 @@ describe("cache-first peeks with background refresh", () => {
     // Re-open with pending comment count refresh: title, latest manual update, AND count 3 paint on frame 0!
     pendingSummaries = deferred();
     const second = render(
-      <PeekCard target={{ kind: "ticket", alias: "T-1826" }} actions={{}} expanded={false} onExpand={() => undefined} />,
+      <PeekCard target={{ kind: "ticket", alias: "T-26" }} actions={{}} expanded={false} onExpand={() => undefined} />,
     );
     expect(second.container.querySelector(".lens-peek-loading")).toBeNull();
     expect(screen.getByText("Peeks paint instantly from cache")).toBeTruthy();
@@ -335,7 +335,7 @@ describe("cache-first peeks with background refresh", () => {
     };
 
     registerBuiltinPeekOwner(
-      "lens.t1826-proto",
+      "lens.peek-proto",
       { id: "item", version: 1, mode: "description" },
       {
         peekProvider: {
@@ -346,7 +346,7 @@ describe("cache-first peeks with background refresh", () => {
 
     const first = render(
       <ProtocolPeekCard
-        target={{ plugin: "lens.t1826-proto", kind: "item", id: "x-1" }}
+        target={{ plugin: "lens.peek-proto", kind: "item", id: "x-1" }}
         scope={{ projectId: "p1" }}
         actions={{}}
         expanded={false}
@@ -360,7 +360,7 @@ describe("cache-first peeks with background refresh", () => {
     nextResolve = deferred();
     const second = render(
       <ProtocolPeekCard
-        target={{ plugin: "lens.t1826-proto", kind: "item", id: "x-1" }}
+        target={{ plugin: "lens.peek-proto", kind: "item", id: "x-1" }}
         scope={{ projectId: "p1" }}
         actions={{}}
         expanded={false}
@@ -384,7 +384,7 @@ describe("cache-first peeks with background refresh", () => {
     nextResolve = deferred();
     const third = render(
       <ProtocolPeekCard
-        target={{ plugin: "lens.t1826-proto", kind: "item", id: "x-1" }}
+        target={{ plugin: "lens.peek-proto", kind: "item", id: "x-1" }}
         scope={{ projectId: "p1" }}
         actions={{}}
         expanded={false}
@@ -403,7 +403,7 @@ describe("cache-first peeks with background refresh", () => {
     nextResolve = deferred();
     const fourth = render(
       <ProtocolPeekCard
-        target={{ plugin: "lens.t1826-proto", kind: "item", id: "x-1" }}
+        target={{ plugin: "lens.peek-proto", kind: "item", id: "x-1" }}
         scope={{ projectId: "p1" }}
         actions={{}}
         expanded={false}
@@ -412,7 +412,7 @@ describe("cache-first peeks with background refresh", () => {
     );
     expect(fourth.container.querySelector('[data-peek-loading="true"]')).not.toBeNull();
     expect(screen.queryByText("Fresh Protocol Title")).toBeNull();
-    unregisterPluginPeeks("lens.t1826-proto");
+    unregisterPluginPeeks("lens.peek-proto");
     await waitFor(() => expect(screen.getByText("Preview unavailable.")).toBeTruthy());
   });
 
@@ -431,7 +431,7 @@ describe("cache-first peeks with background refresh", () => {
     };
     disposers.push(
       registerScopedReferenceKind({
-        id: "test.t1826/agent",
+        id: "test.peek/agent",
         grammar: { type: "sigil-name", sigil: "@" },
         provider: {
           index: () => new Map([["Verifier", { id: "g\na_verifier\ns_verifier", label: "Verifier" }]]),
@@ -447,7 +447,7 @@ describe("cache-first peeks with background refresh", () => {
         target={{
           kind: "scoped",
           style: "agent",
-          reference: { kind: "test.t1826/agent", text: "@Verifier", value: "Verifier" },
+          reference: { kind: "test.peek/agent", text: "@Verifier", value: "Verifier" },
           entry: { id: "g\na_verifier\ns_verifier", label: "Verifier" },
           scope: { gateway: "http://g" },
         }}
@@ -466,7 +466,7 @@ describe("cache-first peeks with background refresh", () => {
     installLensRuntime(createTestRuntime());
     const pendingSecond = deferred<PeekVisit | null>();
     registerBuiltinPeekOwner(
-      "lens.t1826-switch",
+      "lens.peek-switch",
       { id: "item", version: 1, mode: "description" },
       {
         peekProvider: {
@@ -486,7 +486,7 @@ describe("cache-first peeks with background refresh", () => {
 
     const view = render(
       <ProtocolPeekCard
-        target={{ plugin: "lens.t1826-switch", kind: "item", id: "item-1" }}
+        target={{ plugin: "lens.peek-switch", kind: "item", id: "item-1" }}
         scope={{ projectId: "p1" }}
         actions={{}}
         expanded={false}
@@ -499,7 +499,7 @@ describe("cache-first peeks with background refresh", () => {
     // item-1's view MUST NOT leak onto item-2 or into item-2's cache slot.
     view.rerender(
       <ProtocolPeekCard
-        target={{ plugin: "lens.t1826-switch", kind: "item", id: "item-2" }}
+        target={{ plugin: "lens.peek-switch", kind: "item", id: "item-2" }}
         scope={{ projectId: "p1" }}
         actions={{}}
         expanded={false}
@@ -513,7 +513,7 @@ describe("cache-first peeks with background refresh", () => {
     // Opening item-2 fresh still sees loading (never item-1's cached view).
     const fresh = render(
       <ProtocolPeekCard
-        target={{ plugin: "lens.t1826-switch", kind: "item", id: "item-2" }}
+        target={{ plugin: "lens.peek-switch", kind: "item", id: "item-2" }}
         scope={{ projectId: "p1" }}
         actions={{}}
         expanded={false}

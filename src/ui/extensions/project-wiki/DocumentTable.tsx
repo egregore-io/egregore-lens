@@ -1,12 +1,11 @@
 import {
-  createContext, useContext, useEffect, useLayoutEffect, useRef, useState,
+  createContext, useContext, useLayoutEffect, useRef, useState,
   type ComponentPropsWithoutRef, type PointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { Layers, Maximize2, Minimize2, RotateCcw } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { createExtensionStorage } from "@/ui/extensions/host";
-import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import "./DocumentTable.css";
 
 type Scope = { documentKey?: string; tableKey?: string };
@@ -92,10 +91,6 @@ function TableView({ page, block, table }: ViewProps) {
     setWidths(Array.isArray(saved) && saved.length === columns.length && saved.every(Number.isFinite)
       ? saved.map(clamp) : defaults(columns.length));
   }, [table.children, expanded, page, block, storage, widths.length]);
-
-  useEffect(() => {
-    if (expanded) return bindModalEscapeDismissal(() => setHeight(null));
-  }, [expanded]);
 
   function commit(next: number[] | null) {
     setWidths(next ?? defaults(cells.length));
@@ -185,7 +180,7 @@ function TableView({ page, block, table }: ViewProps) {
     {!expanded ? content : <div style={{ height }} />}
     {expanded && createPortal(<DialogFrame ariaLabel={title} returnFocusTo={expandButton.current}
       overlayClassName="nerve-table-overlay" panelClassName="nerve-table-box nerve-table-expanded"
-      header={toolbar(true)} closeOnOverlayMouseDown onClose={() => setHeight(null)}>
+      layout="own" header={toolbar(true)} closeOnOverlayMouseDown onClose={() => setHeight(null)}>
       {content}
     </DialogFrame>, document.body)}
   </div>;

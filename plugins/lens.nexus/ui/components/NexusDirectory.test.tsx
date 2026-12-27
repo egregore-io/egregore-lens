@@ -156,9 +156,8 @@ describe("Agent profile", () => {
     expect(within(hero).getByText("Working")).toBeTruthy();
     expect(within(hero).getByText("Codex")).toBeTruthy();
     expect(within(hero).getByText("This machine · local")).toBeTruthy();
-    const account = (await screen.findByRole("combobox", { name: "Switch account" })) as HTMLSelectElement;
-    expect(account.value).toBe("acc_1");
-    expect(screen.getByText(/· 2 min ago$/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Configured account: (?!No account|Checking)/ })).toBeTruthy();
+    expect(screen.getByText("2 min ago")).toBeTruthy();
     expect(screen.queryByText("Shared spaces")).toBeNull();
     expect(screen.queryByText("Project role")).toBeNull();
     fireEvent.click(within(hero).getByRole("button", { name: /Message/ }));
@@ -166,7 +165,8 @@ describe("Agent profile", () => {
       agentId: "a_designer",
       sessionId: "s_designer",
     });
-    fireEvent.click(screen.getByRole("button", { name: /Refining the usage strip/ }));
+    expect(screen.getByTestId("nexus-profile-task").textContent).toContain("Refining the usage strip");
+    fireEvent.click(screen.getByRole("button", { name: /^Codex · .*Since/ }));
     expect(ui.openAgentSession).toHaveBeenCalledWith("Designer", { agentId: "a_designer", sessionId: "s_designer" });
   });
 

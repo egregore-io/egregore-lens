@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
@@ -298,7 +298,7 @@ it("Ctrl+W after narrowing cannot close a stashed right pane", () => {
   expect(harness.layout.state.surfaces[right]).toBeDefined();
 });
 
-it("a hidden rail does not reserve its former in-flow header width", () => {
+it("a hidden rail does not reserve its former in-flow header width", async () => {
   const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.matches(".lens-tiled-root")) return new DOMRect(0, 0, 736, 500);
     if (this.matches(".lens-tiled-side") && !this.hidden) return new DOMRect(520, 0, 216, 500);
@@ -307,14 +307,22 @@ it("a hidden rail does not reserve its former in-flow header width", () => {
   const width = () => document.documentElement.style.getPropertyValue("--side-panel-width-px");
   try {
     const harness = mount();
-    expect(parseInt(width(), 10)).toBeGreaterThanOrEqual(216);
+    await waitFor(() => expect(parseInt(width(), 10)).toBeGreaterThanOrEqual(216));
     act(() => setRailShellNarrowForTests(true));
     expect(harness.stashed()).not.toBeNull();
-    expect(width()).toBe("0px");
+    await waitFor(() => expect(width()).toBe("0px"));
   } finally {
     rect.mockRestore();
     document.documentElement.style.removeProperty("--side-panel-width-px");
   }
+});
+
+it("a pane that was large when the window turned narrow is still on screen once it is small", () => {
+  const harness = mount();
+  act(() => harness.layout.maximizeSurface(harness.layout.state.regions.right.activeSurfaceId!));
+  act(() => setRailShellNarrowForTests(true));
+  act(() => harness.layout.restoreMaximizedSurface());
+  expect(harness.side()?.dataset.narrowOverlay).toBe("true");
 });
 
 it("dismisses the right overlay on a press outside it", () => {

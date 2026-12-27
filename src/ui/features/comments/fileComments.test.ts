@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { formatCommentRelativeTime, fullTime, isoTime } from "./commentFormat";
 import type { CommentThreadView } from "@/ports/comments/CommentsPort";
 import {
+  anchorMatchesShownLines,
+  comparableText,
   ANCHOR_MAX_CHARS,
   anchorText,
   blockForLine,
@@ -103,6 +105,19 @@ describe("file comment placement", () => {
 
   it("labels lines compactly", () => {
     expect([lineLabel(3, 3), lineLabel(3, 9)]).toEqual(["L3", "L3–9"]);
+  });
+});
+
+describe("words a comment was made on", () => {
+  it("are compared without the marks of a highlight", () => {
+    expect(comparableText("be ==ever==.")).toBe(comparableText("be ever."));
+  });
+});
+
+describe("the item a comment was made on", () => {
+  it("is the same whether its box is ticked or not, and another when its words differ", () => {
+    const on = (line: string) => anchorMatchesShownLines([line], { startLine: 1, endLine: 1, anchor: "- [ ] one", block: "list_item" });
+    expect([on("- [x] one"), on("- [X]  one"), on("- [x] two"), on("[x] one")]).toEqual([true, true, false, false]);
   });
 });
 

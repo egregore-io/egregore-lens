@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, Check, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { ConfirmDialog } from "@/ui/design/patterns";
+import { InnerHead, RowButton, RowGroup, SaveLine, SettingLine, StateWord, TextField, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import {
   connectJira, jiraCall, pickSync, resolveJiraDoor, useJiraBoard, useNow,
   type JiraBoardDoor, type JiraConnectionView, type JiraLinkView, type JiraSyncView,
@@ -69,6 +70,7 @@ export function JiraConnections({ door: explicit, openRouting = openJiraRouting 
 }
 
 function Shell({ back, crumb, children }: { back(): void; crumb: string; children: ReactNode }) {
+  if (useSettingsLook()) return <><InnerHead back="Jira" onBack={back} title={crumb} />{children}</>;
   return <div className="lens-jira-board">
     <nav className="lens-jira-crumb" aria-label="Jira">
       <button type="button" className="lens-jira-btn" data-variant="quiet" onClick={back}>
@@ -89,6 +91,7 @@ export function connectionHealth(c: JiraConnectionView): { tone: "good" | "warn"
 
 function Badge({ connection }: { connection: JiraConnectionView }) {
   const health = connectionHealth(connection);
+  if (useSettingsLook()) return <StateWord tone={health.tone}>{connection.tokenRejected ? "Needs a new token" : health.label}</StateWord>;
   return <span className="lens-jira-badge" data-tone={health.tone}>
     <span className="lens-jira-dot" data-tone={health.tone} aria-hidden="true" />{health.label}
   </span>;
@@ -127,6 +130,28 @@ function ConnectionList({ board, now, open, reconnect, add, openRouting }: {
   open(id: string): void; reconnect(id: string): void; add(): void; openRouting(projectId: string): void;
 }) {
   const { connections, links } = board;
+  if (useSettingsLook()) return <>
+    {board.phase === "error" && <p role="alert" data-tone="bad">{board.error ?? "Could not read the Jira connections."}</p>}
+    <RowGroup title="Connections" count={connections.length} rowId={BOARD_ROWS.jiraConnections} aria-label="Jira connections" aria-busy={board.phase === "loading" || undefined}
+      action={<RowButton aria-label="Add a Jira connection" onClick={add}><Plus aria-hidden="true" />Add</RowButton>}>
+      {connections.map(c => {
+        const site = siteHost(c.siteUrl);
+        const users = usedBy(c.connectionId, links).map(link => link.projectName);
+        return <SettingLine key={c.connectionId} data-connection={c.connectionId} label={customLabel(c) ? `${c.label}, ${site}` : site}
+          hint={`${c.email}. ${users.length ? `Used by ${new Intl.ListFormat("en").format(users)}.` : "No project uses it yet."}`}
+          onOpen={() => open(c.connectionId)}><Badge connection={c} /></SettingLine>;
+      })}
+      {board.phase === "ready" && !connections.length && <p className="lens-rows-none">No Jira connections yet.</p>}
+    </RowGroup>
+    {links.length > 0 && <RowGroup title="Projects" say="Where each project’s tickets go.">
+      {links.map(link => {
+        const connection = connections.find(c => c.connectionId === link.connectionId);
+        return <SettingLine key={link.projectId} label={link.projectName} onOpen={() => openRouting(link.projectId)}
+          hint={!link.jiraProjectKey || !connection ? "Not sent to Jira" : connection.tokenRejected ? "Waits for a new token"
+            : `Goes to ${link.jiraProjectName ?? link.jiraProjectKey} on ${siteHost(connection.siteUrl)}`} />;
+      })}
+    </RowGroup>}
+  </>;
   return <div className="lens-jira-board">
     <div className="lens-jira-top">
       <h2 data-settings-row={BOARD_ROWS.jiraConnections}>Connections · {connections.length}</h2>
@@ -193,6 +218,18 @@ function NewConnection({ door, done, cancel }: { door: JiraBoardDoor | undefined
     else setFailure(shortJiraReason(answer.error));
   }
   const invalid = (field: JiraField) => (failure?.fields.includes(field) ? true : undefined);
+  if (useSettingsLook()) return <form onSubmit={event => void submit(event)} aria-busy={busy || undefined}>
+    <RowGroup>
+      <SettingLine label="Site" stacked><TextField type="url" name="jira-site" aria-label="Site" placeholder="https://your-site.atlassian.net"
+        required disabled={busy} aria-invalid={invalid("site")} value={siteUrl} onChange={event => setSiteUrl(event.target.value)} /></SettingLine>
+      <SettingLine label="Email" stacked><TextField type="email" name="jira-email" aria-label="Email" placeholder="you@example.com"
+        required disabled={busy} aria-invalid={invalid("email")} value={email} onChange={event => setEmail(event.target.value)} /></SettingLine>
+      <TokenField inputRef={token} busy={busy} invalid={invalid("token")} again={Boolean(failure)} />
+    </RowGroup>
+    {failure && <p role="alert" data-tone="bad">{failure.text}</p>}
+    <div className="lens-row-actions" data-end=""><RowButton kind="quiet" disabled={busy} onClick={cancel}>Cancel</RowButton>
+      <RowButton type="submit" kind="key" disabled={busy}>Connect</RowButton></div>
+  </form>;
   return <section className="lens-jira">
     <h2>Connect Jira Cloud</h2>
     <form onSubmit={event => void submit(event)} aria-busy={busy || undefined}>
@@ -221,6 +258,10 @@ function NewConnection({ door, done, cancel }: { door: JiraBoardDoor | undefined
 function TokenField({ inputRef, busy, invalid, again, label = "API token" }: {
   inputRef: RefObject<HTMLInputElement>; busy: boolean; invalid?: true; again: boolean; label?: string;
 }) {
+  if (useSettingsLook()) return <SettingLine label={label} hint="Make one in your Atlassian account, under Security. Lens keeps it and never shows it again." stacked>
+    <TextField ref={inputRef} type="password" name="jira-token" aria-label={label} placeholder={again ? "Paste it here again" : "Paste it here"}
+      required disabled={busy} aria-invalid={invalid} defaultValue="" />
+  </SettingLine>;
   return <label className="lens-jira-field">{label}
     <input ref={inputRef} className="lens-jira-input" type="password" name="jira-token" aria-label={label}
       placeholder={again ? "Paste the API token again" : "Paste an API token"}
@@ -252,6 +293,15 @@ function ReplaceToken({ door, connection, done, cancel }: {
     if (answer.ok) done();
     else setFailure(shortJiraReason(answer.error).text);
   }
+  if (useSettingsLook()) return <form onSubmit={event => void submit(event)} aria-busy={busy || undefined}>
+    <RowGroup say={connection.tokenRejected ? "Jira no longer takes the saved token." : undefined}>
+      <SettingLine label="Signed in as">{connection.email}</SettingLine>
+      <TokenField inputRef={token} busy={busy} invalid={failure ? true : undefined} again={Boolean(failure)} label="New API token" />
+    </RowGroup>
+    {failure && <p role="alert" data-tone="bad">{failure}</p>}
+    <div className="lens-row-actions" data-end=""><RowButton kind="quiet" disabled={busy} onClick={cancel}>Cancel</RowButton>
+      <RowButton type="submit" kind="key" disabled={busy}>Connect</RowButton></div>
+  </form>;
   return <section className="lens-jira">
     <h2>Replace API token</h2>
     <p className="lens-jira-lead">{connection.email} · {siteHost(connection.siteUrl)}</p>
@@ -274,13 +324,19 @@ function LabelRow({ door, connection, reload }: { door: JiraBoardDoor | undefine
   const [draft, setDraft] = useState(connection.label);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const look = useSettingsLook();
+  if (look) return <>
+    <SettingLine label="Name" stacked><TextField aria-label="Connection name" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} /></SettingLine>
+    <SaveLine changed={draft.trim() !== connection.label} saving={busy} error={failure}
+      onUndo={() => { setDraft(connection.label); setFailure(null); }} onSave={() => void save()} />
+  </>;
   if (!editing) {
     return <>{connection.label || siteHost(connection.siteUrl)}{" "}
       <button type="button" className="lens-jira-btn" data-variant="quiet" data-size="sm"
         onClick={() => { setDraft(connection.label); setFailure(null); setEditing(true); }}>Rename</button></>;
   }
-  async function save(event: FormEvent) {
-    event.preventDefault();
+  async function save(event?: FormEvent) {
+    event?.preventDefault();
     if (busy) return;
     setBusy(true);
     // Label-only edit: no token is sent; the saved one stays.
@@ -304,6 +360,7 @@ function ConnectionDetail({ door, connection, links, now, openRouting, reload, r
   door: JiraBoardDoor | undefined; connection: JiraConnectionView; links: JiraLinkView[]; now: number;
   openRouting(projectId: string): void; reload(): Promise<void>; replace(): void; gone(): void;
 }) {
+  const look = useSettingsLook();
   const [syncing, setSyncing] = useState(false);
   const [sync, setSync] = useState<JiraSyncView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -354,6 +411,34 @@ function ConnectionDetail({ door, connection, links, now, openRouting, reload, r
     setConfirm(null);
     gone();
   }
+  const confirmDisconnect = <ConfirmDialog open={confirm !== null} destructive title="Disconnect Jira?" description={confirm?.text}
+    confirmLabel="Disconnect" busy={disconnecting} error={disconnectError}
+    onCancel={() => setConfirm(null)} onConfirm={() => void disconnect()} />;
+  if (look) return <>
+    {(rejected || connection.lastError) && <div className="lens-row-save"><p role="status"><StateWord tone="warn">{rejected
+      ? "Jira no longer takes the saved token." : "Jira did not answer the last check. Lens keeps trying."}</StateWord></p>
+      {rejected && <RowButton kind="key" onClick={replace}>New token</RowButton>}</div>}
+    <RowGroup>
+      <SettingLine label="Connection" hint={`Last checked ${syncedAgo(connection.lastSyncAt, now)}.`}><Badge connection={connection} /></SettingLine>
+      <SettingLine label="Site">{site}</SettingLine>
+      <SettingLine label="Signed in as">{connection.accountName && connection.accountName !== connection.email
+        ? `${connection.accountName}, ${connection.email}` : connection.email}</SettingLine>
+      <LabelRow key={connection.label} door={door} connection={connection} reload={reload} />
+      <SettingLine label="API token">{rejected ? "Not accepted" : connection.tokenSet ? "Saved" : "None"}
+        {!rejected && <RowButton aria-label="Replace the API token" onClick={replace}>Replace</RowButton>}</SettingLine>
+    </RowGroup>
+    <RowGroup title="Used by">
+      {users.map(link => <SettingLine key={link.projectId} label={link.projectName} onOpen={() => openRouting(link.projectId)} />)}
+      {!users.length && <p className="lens-rows-none">No project uses this connection yet.</p>}
+    </RowGroup>
+    {error && <p role="alert" data-tone="bad">{error}</p>}
+    <div className="lens-row-actions">
+      {!rejected && <RowButton disabled={syncing || !users.length} onClick={() => void syncNow()}><RefreshCw aria-hidden="true" />Sync now</RowButton>}
+      <RowButton kind="quiet" disabled={disconnecting} onClick={() => void askDisconnect()}>Disconnect</RowButton>
+      {sync && !syncing && <StateWord tone={sync.errorCount > 0 || !sync.ok ? "warn" : "good"}>{syncResultText(sync)}</StateWord>}
+    </div>
+    {confirmDisconnect}
+  </>;
   const syncTone = sync && (sync.errorCount > 0 || !sync.ok) ? "warn" : undefined;
   return <section className="lens-jira-detail">
     <div className="lens-jira-top"><h2>Connection</h2><Badge connection={connection} /></div>
@@ -384,8 +469,6 @@ function ConnectionDetail({ door, connection, links, now, openRouting, reload, r
           {syncing ? <><Spin />Syncing…</> : <><RefreshCw aria-hidden="true" />Sync now</>}
         </button>}
     </div>
-    <ConfirmDialog open={confirm !== null} destructive title="Disconnect Jira?" description={confirm?.text}
-      confirmLabel="Disconnect" busy={disconnecting} error={disconnectError}
-      onCancel={() => setConfirm(null)} onConfirm={() => void disconnect()} />
+    {confirmDisconnect}
   </section>;
 }

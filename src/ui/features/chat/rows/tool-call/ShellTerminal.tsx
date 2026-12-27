@@ -23,9 +23,11 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
     ? "error"
     : calls.some((call) => call.status === "running")
       ? "running"
-      : calls.some((call) => call.status === "unknown")
-        ? "unknown"
-        : "done";
+      : calls.some((call) => call.status === "stopped")
+        ? "stopped"
+        : calls.some((call) => call.status === "unknown")
+          ? "unknown"
+          : "done";
   const cwd =
     [...runs].reverse().find(({ run }) => run.cwd)?.run.cwd ?? null;
 

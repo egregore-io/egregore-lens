@@ -2022,13 +2022,16 @@ class LaneBus:
             self._maybe_finish_deferred_close(current)
 
     def _listen(self, run_gen: int | None = None) -> None:
+        af_unix = getattr(socket, "AF_UNIX", None)
+        if af_unix is None:
+            return
         path = self.nudge_path
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             path.unlink()
         except FileNotFoundError:
             pass
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        sock = socket.socket(af_unix, socket.SOCK_DGRAM)
         try:
             sock.bind(str(path))
             os.chmod(path, 0o600)

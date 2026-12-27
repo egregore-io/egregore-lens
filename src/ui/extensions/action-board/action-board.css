@@ -863,6 +863,10 @@
     color: #000;
   }
 
+  :root[data-theme="light"] .lens-board-action-check[data-done="true"] {
+    color: var(--lens-gleam);
+  }
+
   .lens-board-action-check[data-done="false"] {
     border-color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
     color: transparent;
@@ -1437,7 +1441,7 @@
   }
 
   .lens-board-kanban-card[data-selected="true"] {
-    background: var(--lens-bg-hover);
+    background: var(--lens-surface-current, var(--lens-bg-hover));
   }
 
   .lens-project-action-card-head[data-dragging="true"] {
@@ -2518,7 +2522,7 @@
       justify-content: flex-end;
     }
 
-    .lens-task-open .lens-comments-reply-row > .lens-comments-mention-field {
+    .lens-task-open .lens-comments-reply-row > .lens-comments-field > .lens-comments-mention-field {
       flex: 1 0 100%;
     }
   }
@@ -2691,7 +2695,7 @@
   /* The open task's card: the board's own selected marks; its task expands
      inside it, under its head. */
   .lens-project-action-column-cards > article[data-selected="true"] {
-    background: var(--lens-bg-hover);
+    background: var(--lens-surface-current, var(--lens-bg-hover));
   }
 
   /* A task expanded in place (ExpandInPlace): right under its row or card
@@ -3731,7 +3735,7 @@
     gap: var(--lens-space-2);
   }
 
-  .lens-task-open .lens-comments-composer > .lens-comments-mention-field {
+  .lens-task-open .lens-comments-composer > .lens-comments-field > .lens-comments-mention-field {
     flex: 1 1 12rem;
     min-width: 0;
   }

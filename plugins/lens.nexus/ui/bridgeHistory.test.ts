@@ -1,0 +1,3377 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import {
+  BridgeHistoryController,
+  bridgeHistoryTurnsToRows,
+  parseBridgeSessionHistory,
+} from "./bridgeHistory";
+import {
+  BridgeLiveHub,
+  joinHistoryWithBridgeRows,
+  type BridgeLiveTransport,
+} from "./bridgeChatReader";
+import { BRIDGE_SWITCH_KEYS } from "./bridgeSwitches";
+import { NexusUi } from "./runtime";
+import type { PluginContext } from "./plugin-api";
+
+type EmitFn = Parameters<BridgeLiveTransport["onEvent"]>[0];
+
+function createMockTransport(options?: {
+  capabilities?: string[];
+  onRequest?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const emitRef: { current: EmitFn | null } = { current: null };
+  const capabilities = options?.capabilities ?? ["agents", "history", "live_wal", "send"];
+  const requestSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (!options?.onRequest) return { ok: false as const, error: "not_implemented" };
+    try {
+      const result = await options.onRequest(method, params);
+      return { ok: true as const, result };
+    } catch (error) {
+      return {
+        ok: false as const,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
+  const transport: BridgeLiveTransport = {
+    async status() {
+      return { available: false, reason: "connecting" };
+    },
+    request: requestSpy,
+    onEvent(listener) {
+      emitRef.current = listener;
+      return () => {
+        emitRef.current = null;
+      };
+    },
+  };
+  const connect = (bootId = "boot_hist_1") => {
+    emitRef.current?.({
+      type: "status",
+      status: {
+        available: true,
+        daemonBootId: bootId,
+        capabilities,
+      },
+    });
+    emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: bootId,
+      snapshot: null,
+      replay: [],
+    });
+  };
+  return { transport, emitRef, requestSpy, connect };
+}
+
+describe("bridgeHistory", () => {
+  it("replaces a live row only when the saved block has the same (agentId, sessionId, helperId, stepId) and finished=true, keeping the exact same row key before and after", async () => {
+    let stage: "streaming" | "finalized" = "streaming";
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        expect(params?.method).toBe("session.history");
+        if (stage === "streaming") {
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId: "boot_1", liveSeq: 5 },
+            contiguousFinishedStep: 10,
+            turns: [
+              {
+                turnId: "t_2",
+                status: "streaming",
+                firstStep: 11,
+                lastStep: 11,
+                startedAt: 1700000010000,
+                finalizedAt: null,
+                messages: [
+                  {
+                    id: "m_2",
+                    ordinal: 0,
+                    role: "assistant",
+                    author: "worker",
+                    createdAt: 1700000010000,
+                    finalizedAt: null,
+                    blocks: [
+                      {
+                        blockId: "m_2:0",
+                        type: "text",
+                        stepNumber: 11,
+                        stepId: "st_11",
+                        helperId: null,
+                        callId: null,
+                        finished: false,
+                        truncated: false,
+                        text: "Partial saved",
+                        createdAt: 1700000010000,
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                turnId: "t_1",
+                status: "finalized",
+                firstStep: 10,
+                lastStep: 10,
+                startedAt: 1700000001000,
+                finalizedAt: 1700000002000,
+                messages: [
+                  {
+                    id: "m_1",
+                    ordinal: 0,
+                    role: "user",
+                    author: "operator",
+                    createdAt: 1700000001000,
+                    finalizedAt: 1700000001000,
+                    blocks: [
+                      {
+                        blockId: "m_1:0",
+                        type: "text",
+                        stepNumber: 10,
+                        stepId: "st_10",
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "Hello",
+                        createdAt: 1700000001000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            openTurn: {
+              turnId: "t_2",
+              startedAt: 1700000010000,
+              ended: false,
+              frames: [
+                {
+                  event: "live.piece",
+                  bootId: "boot_1",
+                  liveSeq: 5,
+                  bridgeSeq: 5,
+                  agentId: "a_worker",
+                  sessionId: "s_worker",
+                  step: 11,
+                  occurredAt: 1700000010500,
+                  data: {
+                    pieceKind: "text",
+                    turnId: "t_2",
+                    stepId: "st_11",
+                    payload: { text: "Partial saved + live stream" },
+                  },
+                },
+              ],
+            },
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          livePosition: { bootId: "boot_1", liveSeq: 6 },
+          contiguousFinishedStep: 11,
+          turns: [
+            {
+              turnId: "t_2",
+              status: "finalized",
+              firstStep: 11,
+              lastStep: 11,
+              startedAt: 1700000010000,
+              finalizedAt: 1700000011000,
+              messages: [
+                {
+                  id: "m_2",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1700000010000,
+                  finalizedAt: 1700000011000,
+                  blocks: [
+                    {
+                      blockId: "m_2:0",
+                      type: "text",
+                      stepNumber: 11,
+                      stepId: "st_11",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Final saved answer",
+                      createdAt: 1700000010000,
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              turnId: "t_1",
+              status: "finalized",
+              firstStep: 10,
+              lastStep: 10,
+              startedAt: 1700000001000,
+              finalizedAt: 1700000002000,
+              messages: [
+                {
+                  id: "m_1",
+                  ordinal: 0,
+                  role: "user",
+                  author: "operator",
+                  createdAt: 1700000001000,
+                  finalizedAt: 1700000001000,
+                  blocks: [
+                    {
+                      blockId: "m_1:0",
+                      type: "text",
+                      stepNumber: 10,
+                      stepId: "st_10",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Hello",
+                      createdAt: 1700000001000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_1");
+
+    const close = history.openSession("a_worker", "s_worker");
+    await vi.waitFor(() => {
+      expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready");
+    });
+
+    // While saved block st_11 has finished=false, the live row stays live in place!
+    const whileLive = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })!;
+    expect(whileLive.map((r) => ({ body: r.body, source: r.rowSource }))).toEqual([
+      { body: "Hello", source: "pact" },
+      { body: "Partial saved + live stream", source: "live" },
+    ]);
+    const liveKeyBefore = whileLive[1]!.key;
+
+    // Now saved history reports st_11 with finished=true -> saved block wins AND keeps exact same key!
+    stage = "finalized";
+    await history.retry("a_worker", "s_worker");
+    const afterSaved = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })!;
+    expect(afterSaved.map((r) => ({ body: r.body, source: r.rowSource }))).toEqual([
+      { body: "Hello", source: "pact" },
+      { body: "Final saved answer", source: "pact" },
+    ]);
+    expect(afterSaved[1]!.key).toBe(liveKeyBefore);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("updates tool_call rows in place by callId across saved and live frames without duplicating or downgrading finished status", () => {
+    const savedHistory = parseBridgeSessionHistory({
+      sessionId: "s_worker",
+      agentId: "a_worker",
+      livePosition: { bootId: "boot_1", liveSeq: 10 },
+      contiguousFinishedStep: 1,
+      turns: [
+        {
+          turnId: "t_1",
+          status: "streaming",
+          firstStep: 1,
+          lastStep: 2,
+          startedAt: 1000,
+          finalizedAt: null,
+          messages: [
+            {
+              id: "m_1",
+              ordinal: 0,
+              role: "assistant",
+              author: "worker",
+              createdAt: 1000,
+              finalizedAt: null,
+              blocks: [
+                {
+                  blockId: "m_1:0",
+                  type: "tool_call",
+                  stepNumber: 2,
+                  stepId: "st_open_tool",
+                  helperId: null,
+                  callId: "toolu_1",
+                  finished: false,
+                  truncated: false,
+                  name: "Bash",
+                  input: { command: "echo hi" },
+                  status: "in_progress",
+                  createdAt: 1000,
+                },
+                {
+                  blockId: "m_1:1",
+                  type: "tool_call",
+                  stepNumber: 3,
+                  stepId: "st_done_tool",
+                  helperId: null,
+                  callId: "toolu_2",
+                  finished: true,
+                  truncated: false,
+                  name: "Read",
+                  input: { path: "README.md" },
+                  output: "done-body",
+                  status: "completed",
+                  createdAt: 1001,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      openTurn: null,
+      hasMore: false,
+      nextBefore: null,
+    })!;
+    const savedRows = bridgeHistoryTurnsToRows(savedHistory.turns, {
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      author: "worker",
+      me: "operator",
+    });
+
+    const liveRows = [
+      {
+        key: "bridge:tool:main:toolu_1",
+        rowSource: "live" as const,
+        author: "worker",
+        authorKind: "agent",
+        sessionId: "s_worker",
+        bridgeAgentId: "a_worker",
+        bridgeHelperId: null,
+        bridgeStepId: "st_result_tool",
+        bridgeFinished: false,
+        mine: false,
+        when: 1002,
+        body: "",
+        tool: { id: "toolu_1", name: "Bash", status: "done", args: "", result: "hi" },
+      },
+      // Late in_progress for already-finished toolu_2 must NOT downgrade status back to running.
+      {
+        key: "bridge:tool:main:toolu_2",
+        rowSource: "live" as const,
+        author: "worker",
+        authorKind: "agent",
+        sessionId: "s_worker",
+        bridgeAgentId: "a_worker",
+        bridgeHelperId: null,
+        bridgeStepId: "st_done_tool",
+        bridgeFinished: false,
+        mine: false,
+        when: 1003,
+        body: "",
+        tool: { id: "toolu_2", name: "Read", status: "running", args: "", result: "" },
+      },
+    ];
+
+    const joined = joinHistoryWithBridgeRows(savedRows, liveRows);
+    expect(joined).toHaveLength(2);
+    expect(joined[0]!.key).toBe("bridge:tool:main:toolu_1");
+    expect(joined[0]!.tool).toEqual({
+      id: "toolu_1",
+      name: "Bash",
+      status: "done",
+      args: '{"command":"echo hi"}',
+      result: "hi",
+    });
+    expect(joined[1]!.key).toBe("bridge:tool:main:toolu_2");
+    expect(joined[1]!.tool).toEqual({
+      id: "toolu_2",
+      name: "Read",
+      status: "done",
+      args: '{"path":"README.md"}',
+      result: "done-body",
+    });
+  });
+
+  it("preserves (turn, ordinal) order for legacy blocks without step numbers and pages older turns with the opaque before cursor", async () => {
+    const cursorsSeen: Array<string | undefined> = [];
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const innerParams = (params?.params ?? {}) as { before?: string };
+        cursorsSeen.push(innerParams.before);
+        if (!innerParams.before) {
+          return {
+            sessionId: "s_legacy",
+            agentId: "a_legacy",
+            livePosition: { bootId: "boot_1", liveSeq: 1 },
+            contiguousFinishedStep: null,
+            turns: [
+              {
+                turnId: "t_new",
+                status: "finalized",
+                firstStep: null,
+                lastStep: null,
+                startedAt: 2000,
+                finalizedAt: 2100,
+                messages: [
+                  {
+                    id: "m_new_2",
+                    ordinal: 1,
+                    role: "assistant",
+                    author: "legacy",
+                    createdAt: 2050,
+                    finalizedAt: 2100,
+                    blocks: [
+                      {
+                        blockId: "m_new_2:0",
+                        type: "text",
+                        stepNumber: null,
+                        stepId: null,
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "Newer reply",
+                        createdAt: 2050,
+                      },
+                    ],
+                  },
+                  {
+                    id: "m_new_1",
+                    ordinal: 0,
+                    role: "user",
+                    author: "operator",
+                    createdAt: 2000,
+                    finalizedAt: 2000,
+                    blocks: [
+                      {
+                        blockId: "m_new_1:0",
+                        type: "text",
+                        stepNumber: null,
+                        stepId: null,
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "Newer question",
+                        createdAt: 2000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "opaque_cursor_page_2",
+          };
+        }
+        return {
+          sessionId: "s_legacy",
+          agentId: "a_legacy",
+          livePosition: { bootId: "boot_1", liveSeq: 1 },
+          contiguousFinishedStep: null,
+          turns: [
+            {
+              turnId: "t_old",
+              status: "finalized",
+              firstStep: null,
+              lastStep: null,
+              startedAt: 1000,
+              finalizedAt: 1100,
+              messages: [
+                {
+                  id: "m_old_1",
+                  ordinal: 0,
+                  role: "user",
+                  author: "operator",
+                  createdAt: 1000,
+                  finalizedAt: 1000,
+                  blocks: [
+                    {
+                      blockId: "m_old_1:0",
+                      type: "text",
+                      stepNumber: null,
+                      stepId: null,
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Older legacy turn",
+                      createdAt: 1000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_1");
+
+    const close = history.openSession("a_legacy", "s_legacy");
+    await vi.waitFor(() => {
+      expect(history.sessionState("a_legacy", "s_legacy")?.status).toBe("ready");
+    });
+    expect(history.sessionState("a_legacy", "s_legacy")?.hasMore).toBe(true);
+    expect(
+      history.rowsForSession("a_legacy", "s_legacy", { author: "legacy", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Newer question", "Newer reply"]);
+
+    await history.loadEarlier("a_legacy", "s_legacy");
+    expect(cursorsSeen).toEqual([undefined, "opaque_cursor_page_2"]);
+    expect(history.sessionState("a_legacy", "s_legacy")?.hasMore).toBe(false);
+    expect(
+      history.rowsForSession("a_legacy", "s_legacy", { author: "legacy", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Older legacy turn", "Newer question", "Newer reply"]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("preserves unsaved live turns and re-reads session.history from page 1 when bootId changes", async () => {
+    let activeBoot = "boot_A";
+    let calls = 0;
+    const mock = createMockTransport({
+      onRequest: async () => {
+        calls += 1;
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          livePosition: { bootId: activeBoot, liveSeq: calls },
+          contiguousFinishedStep: 1,
+          turns: [
+            {
+              turnId: `t_${activeBoot}`,
+              status: "finalized",
+              firstStep: 1,
+              lastStep: 1,
+              startedAt: 1000,
+              finalizedAt: 1100,
+              messages: [
+                {
+                  id: `m_${activeBoot}`,
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1000,
+                  finalizedAt: 1100,
+                  blocks: [
+                    {
+                      blockId: `m_${activeBoot}:0`,
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: `st_${activeBoot}`,
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: `Saved from ${activeBoot}`,
+                      createdAt: 1000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_A");
+
+    const close = history.openSession("a_worker", "s_worker");
+    await vi.waitFor(() => {
+      const st = history.sessionState("a_worker", "s_worker");
+      expect(st?.status).toBe("ready");
+      expect(st?.bootId).toBe("boot_A");
+    });
+
+    // Live frame from boot_A arrives.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_A",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 2,
+        occurredAt: 1200,
+        data: { pieceKind: "text", turnId: "t_live_A", stepId: "st_live_A", payload: { text: "Live A" } },
+      },
+    });
+    expect(
+      history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Saved from boot_A", "Live A"]);
+
+    // Daemon restarts with boot_B -> unsaved live A stays visible and session.history is read anew!
+    activeBoot = "boot_B";
+    mock.connect("boot_B");
+    await vi.waitFor(() => {
+      const st = history.sessionState("a_worker", "s_worker");
+      expect(st?.status).toBe("ready");
+      expect(st?.bootId).toBe("boot_B");
+    });
+    expect(calls).toBe(2);
+    expect(
+      history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Saved from boot_B", "Live A"]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("retains zero frames for closed chats and releases live + saved state when a chat closes", async () => {
+    const mock = createMockTransport({
+      onRequest: async () => ({
+        sessionId: "s_open",
+        agentId: "a_open",
+        livePosition: { bootId: "boot_1", liveSeq: 1 },
+        contiguousFinishedStep: 1,
+        turns: [],
+        openTurn: null,
+        hasMore: false,
+        nextBefore: null,
+      }),
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_1");
+
+    // Live frames arrive for a CLOSED session -> ZERO buffered frames!
+    for (let i = 1; i <= 5; i += 1) {
+      mock.emitRef.current?.({
+        type: "event",
+        event: "live.piece",
+        data: {
+          event: "live.piece",
+          bootId: "boot_1",
+          liveSeq: i,
+          bridgeSeq: i,
+          agentId: "a_closed",
+          sessionId: "s_closed",
+          step: i,
+          occurredAt: 1000 + i,
+          data: { pieceKind: "text", turnId: "t_1", stepId: `st_${i}`, payload: { text: "ignored" } },
+        },
+      });
+    }
+    expect(hub.bufferedLiveCount()).toBe(0);
+    expect(hub.openReaderCount()).toBe(0);
+    expect(history.openSessionCount()).toBe(0);
+
+    // Open a chat -> tracked while open; close it -> released completely (0 frames, 0 sessions).
+    const close = history.openSession("a_open", "s_open");
+    await vi.waitFor(() => {
+      expect(history.sessionState("a_open", "s_open")?.status).toBe("ready");
+    });
+    expect(hub.openReaderCount()).toBe(1);
+    expect(history.openSessionCount()).toBe(1);
+
+    close();
+    expect(hub.openReaderCount()).toBe(0);
+    expect(history.openSessionCount()).toBe(0);
+    expect(hub.bufferedLiveCount()).toBe(0);
+
+    history.stop();
+    hub.stop();
+  });
+
+  it("surfaces failed history reads with retry instead of an empty chat, and expands truncated blocks via session.history.block", async () => {
+    let shouldFail = true;
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        if (params?.method === "session.history.block") {
+          return {
+            sessionId: "s_worker",
+            blockId: "m_1:0",
+            block: {
+              blockId: "m_1:0",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_1",
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text: "Complete expanded output body",
+              createdAt: 1000,
+            },
+          };
+        }
+        if (shouldFail) throw new Error("history store unavailable");
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          livePosition: { bootId: "boot_1", liveSeq: 1 },
+          contiguousFinishedStep: 1,
+          turns: [
+            {
+              turnId: "t_1",
+              status: "finalized",
+              firstStep: 1,
+              lastStep: 1,
+              startedAt: 1000,
+              finalizedAt: 1100,
+              messages: [
+                {
+                  id: "m_1",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1000,
+                  finalizedAt: 1100,
+                  blocks: [
+                    {
+                      blockId: "m_1:0",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "st_1",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: true,
+                      fullBytes: 4096,
+                      text: "Truncated preview…",
+                      createdAt: 1000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_1");
+
+    const close = history.openSession("a_worker", "s_worker");
+    await vi.waitFor(() => {
+      expect(history.sessionState("a_worker", "s_worker")?.status).toBe("error");
+    });
+    expect(history.sessionState("a_worker", "s_worker")?.error).toContain("history store unavailable");
+
+    // Retry succeeds -> shows truncated block, then loadFullBlock fetches the full text.
+    shouldFail = false;
+    await history.retry("a_worker", "s_worker");
+    expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready");
+    expect(history.sessionState("a_worker", "s_worker")?.error).toBeNull();
+    const beforeExpand = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })!;
+    expect(beforeExpand[0]?.body).toBe("Truncated preview…");
+    expect(beforeExpand[0]?.bridgeTruncated).toBe(true);
+    expect(beforeExpand[0]?.bridgeFullBytes).toBe(4096);
+
+    const expanded = await history.loadFullBlock("a_worker", "s_worker", "m_1:0");
+    expect(expanded).toBe(true);
+    const afterExpand = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })!;
+    expect(afterExpand[0]?.body).toBe("Complete expanded output body");
+    expect(afterExpand[0]?.bridgeTruncated).toBe(false);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("drops stale session.history answers when the chat closed or changed meanwhile", async () => {
+    let resolveSlow!: (value: unknown) => void;
+    let callNum = 0;
+    const mock = createMockTransport({
+      onRequest: async () => {
+        callNum += 1;
+        if (callNum === 1) {
+          return new Promise((resolve) => {
+            resolveSlow = resolve;
+          });
+        }
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          livePosition: { bootId: "boot_1", liveSeq: 2 },
+          contiguousFinishedStep: 2,
+          turns: [
+            {
+              turnId: "t_fresh",
+              status: "finalized",
+              firstStep: 2,
+              lastStep: 2,
+              startedAt: 2000,
+              finalizedAt: 2100,
+              messages: [
+                {
+                  id: "m_fresh",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 2000,
+                  finalizedAt: 2100,
+                  blocks: [
+                    {
+                      blockId: "m_fresh:0",
+                      type: "text",
+                      stepNumber: 2,
+                      stepId: "st_fresh",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Fresh answer",
+                      createdAt: 2000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_1");
+
+    // Open session (starts slow request #1), then close and reopen (starts fresh request #2).
+    const closeFirst = history.openSession("a_worker", "s_worker");
+    closeFirst();
+    const closeSecond = history.openSession("a_worker", "s_worker");
+    await vi.waitFor(() => {
+      expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready");
+    });
+
+    // Now the stale request #1 resolves late -> MUST be dropped!
+    resolveSlow({
+      sessionId: "s_worker",
+      agentId: "a_worker",
+      livePosition: { bootId: "boot_1", liveSeq: 1 },
+      contiguousFinishedStep: 1,
+      turns: [
+        {
+          turnId: "t_stale",
+          status: "finalized",
+          firstStep: 1,
+          lastStep: 1,
+          startedAt: 1000,
+          finalizedAt: 1100,
+          messages: [
+            {
+              id: "m_stale",
+              ordinal: 0,
+              role: "assistant",
+              author: "worker",
+              createdAt: 1000,
+              finalizedAt: 1100,
+              blocks: [
+                {
+                  blockId: "m_stale:0",
+                  type: "text",
+                  stepNumber: 1,
+                  stepId: "st_stale",
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "Stale answer",
+                  createdAt: 1000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      openTurn: null,
+      hasMore: false,
+      nextBefore: null,
+    });
+    await Promise.resolve();
+
+    expect(
+      history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Fresh answer"]);
+
+    closeSecond();
+    history.stop();
+    hub.stop();
+  });
+
+  it("gates bridge history behind lens.bridge.history (off by default) and serves full history through NexusUi without Gateway calls when enabled", async () => {
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        if (params?.method === "whoami") {
+          return { name: "person", project: "main-project", nodeId: "node_local_h" };
+        }
+        if (params?.method === "agents.roster") {
+          return {
+            livePosition: { bootId: "boot_h", liveSeq: 3 },
+            agents: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                harness: "claude",
+                mode: "headless",
+                computer: "local",
+                project: "main-project",
+                avatar: null,
+                presence: "online",
+                currentWork: null,
+                turnActive: false,
+                backgroundTasks: 0,
+                subagents: [],
+                openQuestions: [],
+                lastActiveAt: 1700000005000,
+              },
+            ],
+          };
+        }
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          livePosition: { bootId: "boot_h", liveSeq: 3 },
+          contiguousFinishedStep: 2,
+          turns: [
+            {
+              turnId: "t_1",
+              status: "finalized",
+              firstStep: 1,
+              lastStep: 2,
+              startedAt: 1000,
+              finalizedAt: 2000,
+              messages: [
+                {
+                  id: "m_1",
+                  ordinal: 0,
+                  role: "user",
+                  author: "person",
+                  createdAt: 1000,
+                  finalizedAt: 1000,
+                  blocks: [
+                    {
+                      blockId: "m_1:0",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "st_1",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Survive reload?",
+                      createdAt: 1000,
+                    },
+                  ],
+                },
+                {
+                  id: "m_2",
+                  ordinal: 1,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1500,
+                  finalizedAt: 2000,
+                  blocks: [
+                    {
+                      blockId: "m_2:0",
+                      type: "text",
+                      stepNumber: 2,
+                      stepId: "st_2",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Yes, from session.history.",
+                      createdAt: 1500,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "status") {
+        return { configured: true, connected: false, error: "Gateway stopped" };
+      }
+      throw new Error(`Unexpected Gateway call: ${verb}`);
+    });
+
+    const prevElectron = window.lensElectron;
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport },
+    });
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+    const ctx = {
+      backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v, set: () => {} },
+      events: { on: () => () => {} },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      // With switches off: bridge history is inactive.
+      expect(ui.isBridgeFeatureEnabled("history")).toBe(false);
+      expect(ui.bridgeHistory.isActive()).toBe(false);
+
+      // Enable agents + history switches, connect bridge.
+      ui.setBridgeFeatureEnabled("agents", true);
+      ui.setBridgeFeatureEnabled("history", true);
+      mock.connect("boot_h");
+      await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+
+      const authority = {
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        gatewayUrl: ui.store.getSnapshot().status!.gatewayUrl!,
+      };
+      const unsub = ui.subscribeBridgeLiveSession("a_worker", "s_worker", () => {});
+      await ui.bootstrapSession("worker", "s_worker", true, authority);
+
+      const rows = ui.sessionConversationRows("worker", "person", authority);
+      expect(rows.map((r) => r.body)).toEqual([
+        "Survive reload?",
+        "Yes, from session.history.",
+      ]);
+      expect(invoke.mock.calls.filter(([v]) => v === "session_transcript" || v === "observe_tail")).toHaveLength(0);
+
+      unsub();
+      expect(ui.bridgeHistory.openSessionCount()).toBe(0);
+    } finally {
+      ui.dispose();
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: prevElectron,
+      });
+    }
+  });
+
+  it("prunes live steps from the reader once their saved finished blocks arrive in session.history", async () => {
+    let call = 0;
+    const mock = createMockTransport({
+      onRequest: async () => {
+        call += 1;
+        if (call === 1) {
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId: "boot_p", liveSeq: 1 },
+            contiguousFinishedStep: null,
+            turns: [],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          livePosition: { bootId: "boot_p", liveSeq: 5 },
+          contiguousFinishedStep: 2,
+          turns: [
+            {
+              turnId: "t_done",
+              status: "finalized",
+              firstStep: 1,
+              lastStep: 2,
+              startedAt: 1000,
+              finalizedAt: 2000,
+              messages: [
+                {
+                  id: "m_done",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1000,
+                  finalizedAt: 2000,
+                  blocks: [
+                    {
+                      blockId: "m_done:0",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "st_1",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Checked the logs.",
+                      createdAt: 1000,
+                    },
+                    {
+                      blockId: "m_done:1",
+                      type: "tool_call",
+                      stepNumber: 2,
+                      stepId: "st_2",
+                      helperId: null,
+                      callId: "call_read",
+                      finished: true,
+                      truncated: false,
+                      name: "read_file",
+                      input: { path: "app.ts" },
+                      output: "ok",
+                      status: "completed",
+                      createdAt: 1500,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_p");
+
+    const close = history.openSession("a_worker", "s_worker");
+    await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+
+    // Stream two steps that will become finished + one step that remains running.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_p",
+        liveSeq: 2,
+        step: 1,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        occurredAt: 1000,
+        data: { pieceKind: "text", turnId: "t_done", stepId: "st_1", payload: { delta: "Checked the logs." } },
+      },
+    });
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_p",
+        liveSeq: 3,
+        step: 2,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        occurredAt: 1500,
+        data: {
+          pieceKind: "tool_call",
+          turnId: "t_done",
+          stepId: "st_2",
+          payload: { toolCallId: "call_read", name: "read_file", status: "completed", output: "ok" },
+        },
+      },
+    });
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_p",
+        liveSeq: 4,
+        step: 3,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        occurredAt: 2200,
+        data: { pieceKind: "text", turnId: "t_open", stepId: "st_3", payload: { delta: "Still writing..." } },
+      },
+    });
+    expect(hub.openSessionStepCount("a_worker", "s_worker")).toBe(3);
+
+    // Reconnect refreshes session.history -> finished st_1 & call_read are pruned, leaving only st_3 live.
+    mock.emitRef.current?.({ type: "gap", reason: "resync" });
+    await vi.waitFor(() => expect(call).toBe(2));
+    await vi.waitFor(() => expect(hub.openSessionStepCount("a_worker", "s_worker")).toBe(1));
+
+    const rows = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
+    expect(rows.map((r) => r.tool ? `${r.tool.name}:${r.tool.status}` : r.body)).toEqual([
+      "Checked the logs.",
+      "read_file:done",
+      "Still writing...",
+    ]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("does not auto-load earlier pages again after a failure until retried explicitly", async () => {
+    let earlierAttempts = 0;
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = (params?.params ?? {}) as Record<string, unknown>;
+        if (!inner.before) {
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId: "boot_e", liveSeq: 1 },
+            contiguousFinishedStep: 2,
+            turns: [
+              {
+                turnId: "t_2",
+                status: "finalized",
+                firstStep: 2,
+                lastStep: 2,
+                startedAt: 2000,
+                finalizedAt: 2100,
+                messages: [
+                  {
+                    id: "m_2",
+                    ordinal: 0,
+                    role: "assistant",
+                    author: "worker",
+                    createdAt: 2000,
+                    finalizedAt: 2100,
+                    blocks: [
+                      {
+                        blockId: "m_2:0",
+                        type: "text",
+                        stepNumber: 2,
+                        stepId: "st_2",
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "Recent",
+                        createdAt: 2000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            openTurn: null,
+            hasMore: true,
+            nextBefore: "cursor_old",
+          };
+        }
+        earlierAttempts += 1;
+        if (earlierAttempts === 1) {
+          throw new Error("storage busy");
+        }
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          livePosition: { bootId: "boot_e", liveSeq: 1 },
+          contiguousFinishedStep: 1,
+          turns: [
+            {
+              turnId: "t_1",
+              status: "finalized",
+              firstStep: 1,
+              lastStep: 1,
+              startedAt: 1000,
+              finalizedAt: 1100,
+              messages: [
+                {
+                  id: "m_1",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1000,
+                  finalizedAt: 1100,
+                  blocks: [
+                    {
+                      blockId: "m_1:0",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "st_1",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Earlier",
+                      createdAt: 1000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_e");
+
+    const close = history.openSession("a_worker", "s_worker");
+    await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+
+    await history.loadEarlier("a_worker", "s_worker");
+    expect(earlierAttempts).toBe(1);
+    expect(history.sessionState("a_worker", "s_worker")?.olderError).toContain("storage busy");
+
+    // Repeated automatic loadEarlier calls do nothing while failed.
+    await history.loadEarlier("a_worker", "s_worker");
+    expect(earlierAttempts).toBe(1);
+
+    // Explicit retry succeeds and clears olderError.
+    await history.retryEarlier("a_worker", "s_worker");
+    expect(earlierAttempts).toBe(2);
+    expect(history.sessionState("a_worker", "s_worker")?.olderError).toBeNull();
+    expect(
+      history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Earlier", "Recent"]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("matches the recorded chat row by row across a reload in the middle of a tool call", async () => {
+    const recordedTurns = [
+      {
+        turnId: "turn_past",
+        status: "finalized",
+        firstStep: 1,
+        lastStep: 2,
+        startedAt: 1000,
+        finalizedAt: 1500,
+        messages: [
+          {
+            id: "msg_u1",
+            ordinal: 0,
+            role: "user",
+            author: "operator",
+            clientMessageId: "cm_u1",
+            createdAt: 1000,
+            finalizedAt: 1000,
+            blocks: [
+              {
+                blockId: "msg_u1:0",
+                type: "text",
+                stepNumber: 1,
+                stepId: "st_1",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Inspect the config file",
+                createdAt: 1000,
+              },
+            ],
+          },
+          {
+            id: "msg_a1",
+            ordinal: 1,
+            role: "assistant",
+            author: "worker",
+            createdAt: 1100,
+            finalizedAt: 1500,
+            blocks: [
+              {
+                blockId: "msg_a1:0",
+                type: "thinking",
+                stepNumber: 2,
+                stepId: "st_2",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Let me check config.json.",
+                createdAt: 1100,
+              },
+              {
+                blockId: "msg_a1:1",
+                type: "text",
+                stepNumber: 2,
+                stepId: "st_2",
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: "Opening config.json now.",
+                createdAt: 1200,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const openTurnToolRunning = {
+      event: "live.piece",
+      bootId: "boot_tool",
+      liveSeq: 10,
+      step: 3,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      occurredAt: 2000,
+      data: {
+        pieceKind: "tool_call",
+        turnId: "turn_live",
+        stepId: "st_3",
+        payload: {
+          toolCallId: "call_cfg",
+          name: "read_file",
+          args: { path: "config.json" },
+          status: "in_progress",
+        },
+      },
+    };
+    const openTurnToolDone = {
+      event: "live.piece",
+      bootId: "boot_tool",
+      liveSeq: 11,
+      step: 3,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      occurredAt: 2400,
+      data: {
+        pieceKind: "tool_call",
+        turnId: "turn_live",
+        stepId: "st_3",
+        payload: {
+          toolCallId: "call_cfg",
+          name: "read_file",
+          status: "completed",
+          output: "{\"port\":4100}",
+        },
+      },
+    };
+    const openTurnFinalText = {
+      event: "live.piece",
+      bootId: "boot_tool",
+      liveSeq: 12,
+      step: 4,
+      agentId: "a_worker",
+      sessionId: "s_worker",
+      occurredAt: 2600,
+      data: {
+        pieceKind: "text",
+        turnId: "turn_live",
+        stepId: "st_4",
+        payload: { delta: "Port is set to 4100." },
+      },
+    };
+
+    // Simulate a fresh window reload right while call_cfg is running, and its completion arrives
+    // while session.history is still in flight.
+    let resolveHistory!: (value: unknown) => void;
+    const mock = createMockTransport({
+      onRequest: () => new Promise((resolve) => { resolveHistory = resolve; }),
+    });
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_tool");
+
+    const close = history.openSession("a_worker", "s_worker");
+    // Completion arrives live before session.history resolves.
+    mock.emitRef.current?.({ type: "event", event: "live.piece", data: openTurnToolDone });
+    mock.emitRef.current?.({ type: "event", event: "live.piece", data: openTurnFinalText });
+
+    // session.history resolves with saved turns + the in-flight openTurn (running tool frame).
+    resolveHistory({
+      sessionId: "s_worker",
+      agentId: "a_worker",
+      livePosition: { bootId: "boot_tool", liveSeq: 10 },
+      contiguousFinishedStep: 2,
+      turns: recordedTurns,
+      openTurn: {
+        turnId: "turn_live",
+        startedAt: 2000,
+        ended: false,
+        frames: [openTurnToolRunning],
+      },
+      hasMore: false,
+      nextBefore: null,
+    });
+
+    await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+
+    const rows = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
+    const summary = rows.map((r) => ({
+      key: r.key,
+      mine: r.mine,
+      channel: r.channel ?? null,
+      body: r.body,
+      tool: r.tool
+        ? { id: r.tool.id, name: r.tool.name, status: r.tool.status, args: r.tool.args, result: r.tool.result }
+        : null,
+    }));
+
+    expect(summary).toEqual([
+      {
+        key: "bridge:step:main:st_1",
+        mine: true,
+        channel: null,
+        body: "Inspect the config file",
+        tool: null,
+      },
+      {
+        key: "bridge:step:main:st_2:reasoning",
+        mine: false,
+        channel: "reasoning",
+        body: "Let me check config.json.",
+        tool: null,
+      },
+      {
+        key: "bridge:step:main:st_2",
+        mine: false,
+        channel: null,
+        body: "Opening config.json now.",
+        tool: null,
+      },
+      {
+        key: "bridge:tool:main:call_cfg",
+        mine: false,
+        channel: null,
+        body: "",
+        tool: {
+          id: "call_cfg",
+          name: "read_file",
+          status: "done",
+          args: "{\"path\":\"config.json\"}",
+          result: "{\"port\":4100}",
+        },
+      },
+      {
+        key: "bridge:step:main:st_4",
+        mine: false,
+        channel: null,
+        body: "Port is set to 4100.",
+        tool: null,
+      },
+    ]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("matches the recorded chat row by row when Nexus restarts in the middle of an answer", async () => {
+    let pendingResolve: ((value: unknown) => void) | null = null;
+    let boot = "boot_one";
+    const mock = createMockTransport({
+      onRequest: () => {
+        if (boot === "boot_one") {
+          return Promise.resolve({
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId: "boot_one", liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [
+              {
+                turnId: "turn_1",
+                status: "finalized",
+                firstStep: 1,
+                lastStep: 1,
+                startedAt: 1000,
+                finalizedAt: 1100,
+                messages: [
+                  {
+                    id: "msg_u1",
+                    ordinal: 0,
+                    role: "user",
+                    author: "operator",
+                    createdAt: 1000,
+                    finalizedAt: 1000,
+                    blocks: [
+                      {
+                        blockId: "msg_u1:0",
+                        type: "text",
+                        stepNumber: 1,
+                        stepId: "st_1",
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "Explain the layout",
+                        createdAt: 1000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          });
+        }
+        return new Promise((resolve) => {
+          pendingResolve = resolve;
+        });
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_one");
+
+    const close = history.openSession("a_worker", "s_worker");
+    await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+
+    // Mid-answer live chunk (pieceSeq 1) arrives on boot_one.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_one",
+        liveSeq: 2,
+        step: 2,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        occurredAt: 1500,
+        data: { pieceKind: "text", turnId: "turn_2", pieceSeq: 1, stepId: "st_2", payload: { delta: "Part one, " } },
+      },
+    });
+    expect(
+      history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Explain the layout", "Part one, "]);
+
+    // Nexus restarts with boot_two while answering. Both saved and unsaved prefix stay visible while boot_two loads.
+    boot = "boot_two";
+    mock.connect("boot_two");
+    expect(
+      history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Explain the layout", "Part one, "]);
+
+    // New chunk (pieceSeq 3) from boot_two arrives before boot_two's session.history resolves.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_two",
+        liveSeq: 3,
+        step: 2,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        occurredAt: 2300,
+        data: { pieceKind: "text", turnId: "turn_2", pieceSeq: 3, stepId: "st_2", payload: { delta: "and done." } },
+      },
+    });
+
+    // boot_two's session.history answers with the persisted user turn + openTurn frames (liveSeq 1 & 2).
+    pendingResolve!({
+      sessionId: "s_worker",
+      agentId: "a_worker",
+      livePosition: { bootId: "boot_two", liveSeq: 2 },
+      contiguousFinishedStep: 1,
+      turns: [
+        {
+          turnId: "turn_1",
+          status: "finalized",
+          firstStep: 1,
+          lastStep: 1,
+          startedAt: 1000,
+          finalizedAt: 1100,
+          messages: [
+            {
+              id: "msg_u1",
+              ordinal: 0,
+              role: "user",
+              author: "operator",
+              createdAt: 1000,
+              finalizedAt: 1000,
+              blocks: [
+                {
+                  blockId: "msg_u1:0",
+                  type: "text",
+                  stepNumber: 1,
+                  stepId: "st_1",
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "Explain the layout",
+                  createdAt: 1000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      openTurn: {
+        turnId: "turn_2",
+        startedAt: 2000,
+        ended: false,
+        frames: [
+          {
+            event: "live.piece",
+            bootId: "boot_two",
+            liveSeq: 1,
+            step: 2,
+            agentId: "a_worker",
+            sessionId: "s_worker",
+            occurredAt: 2100,
+            data: { pieceKind: "text", turnId: "turn_2", pieceSeq: 1, stepId: "st_2", payload: { delta: "Part one, " } },
+          },
+          {
+            event: "live.piece",
+            bootId: "boot_two",
+            liveSeq: 2,
+            step: 2,
+            agentId: "a_worker",
+            sessionId: "s_worker",
+            occurredAt: 2200,
+            data: { pieceKind: "text", turnId: "turn_2", pieceSeq: 2, stepId: "st_2", payload: { delta: "part two, " } },
+          },
+        ],
+      },
+      hasMore: false,
+      nextBefore: null,
+    });
+
+    await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.bootId).toBe("boot_two"));
+
+    const rows = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
+    expect(
+      rows.map((r) => ({ mine: r.mine, body: r.body })),
+    ).toEqual([
+      { mine: true, body: "Explain the layout" },
+      { mine: false, body: "Part one, part two, and done." },
+    ]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("renders Stopped. for interrupted turns and cancelled turn_error blocks in step order", () => {
+    const rows = bridgeHistoryTurnsToRows(
+      [
+        {
+          turnId: "turn_stopped_headed",
+          status: "interrupted",
+          firstStep: 10,
+          lastStep: 12,
+          startedAt: 1000,
+          finalizedAt: 1500,
+          messages: [
+            {
+              id: "m_u",
+              ordinal: 0,
+              role: "user",
+              author: "operator",
+              clientMessageId: "cmsg_1",
+              createdAt: 1000,
+              finalizedAt: 1500,
+              blocks: [
+                {
+                  blockId: "b_u",
+                  type: "text",
+                  stepNumber: 10,
+                  stepId: "st_10",
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "hold please",
+                  name: null,
+                  input: "",
+                  output: "",
+                  status: null,
+                  createdAt: 1000,
+                },
+              ],
+            },
+            {
+              id: "m_a",
+              ordinal: 1,
+              role: "assistant",
+              author: "claude-hd",
+              clientMessageId: null,
+              createdAt: 1100,
+              finalizedAt: 1500,
+              blocks: [
+                {
+                  blockId: "b_t",
+                  type: "tool_call",
+                  stepNumber: 12,
+                  stepId: "st_12",
+                  helperId: null,
+                  callId: "toolu_1",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "Bash",
+                  input: "{\"command\":\"sleep 30\"}",
+                  output: "User rejected tool use",
+                  status: "failed",
+                  createdAt: 1200,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          turnId: "turn_cancelled_headless",
+          status: "final",
+          firstStep: 1,
+          lastStep: 2,
+          startedAt: 500,
+          finalizedAt: 700,
+          messages: [
+            {
+              id: "m_a0",
+              ordinal: 0,
+              role: "assistant",
+              author: "claude-hl",
+              clientMessageId: null,
+              createdAt: 600,
+              finalizedAt: 700,
+              blocks: [
+                {
+                  blockId: "b_err0",
+                  type: "turn_error",
+                  stepNumber: null,
+                  stepId: null,
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "ACP prompt turn was cancelled",
+                  name: null,
+                  input: "",
+                  output: "",
+                  status: null,
+                  createdAt: 700,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      { agentId: "a_1", sessionId: "s_1", author: "claude", me: "operator" },
+    );
+
+    expect(rows.map((r) => ({ body: r.body, systemLine: r.systemLine, turnFailed: r.turnFailed }))).toEqual([
+      { body: "Stopped.", systemLine: true, turnFailed: true },
+      { body: "hold please", systemLine: undefined, turnFailed: undefined },
+      { body: "", systemLine: undefined, turnFailed: undefined },
+      { body: "Stopped.", systemLine: true, turnFailed: true },
+    ]);
+    // Stopped tool inside an interrupted turn renders as "stopped" without rejected boilerplate.
+    expect(rows[2]?.tool?.status).toBe("stopped");
+    expect(rows[2]?.tool?.result).toBe("");
+  });
+
+  it("deduplicates repeated Stopped. markers, skips empty answer rows, and strips Claude stopped-while-running boilerplate", () => {
+    const claudeStoppedBoilerplate =
+      "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed. Correction to the text above: this call was stopped while running, not refused before it ran.";
+    const rows = bridgeHistoryTurnsToRows(
+      [
+        // Back-to-back empty interrupted turn must NOT emit a second Stopped. line.
+        {
+          turnId: "turn_dup_stop_2",
+          status: "interrupted",
+          firstStep: 25,
+          lastStep: 25,
+          startedAt: 2600,
+          finalizedAt: 2650,
+          messages: [],
+        },
+        {
+          turnId: "turn_headed_stop_1",
+          status: "interrupted",
+          firstStep: 20,
+          lastStep: 24,
+          startedAt: 2000,
+          finalizedAt: 2500,
+          messages: [
+            {
+              id: "m_u2",
+              ordinal: 0,
+              role: "user",
+              author: "operator",
+              clientMessageId: "cmsg_stop_2",
+              createdAt: 2000,
+              finalizedAt: 2500,
+              blocks: [
+                {
+                  blockId: "b_u2",
+                  type: "text",
+                  stepNumber: 20,
+                  stepId: "st_20",
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "run sleep 35",
+                  name: null,
+                  input: "",
+                  output: "",
+                  status: null,
+                  createdAt: 2000,
+                },
+              ],
+            },
+            {
+              id: "m_a2",
+              ordinal: 1,
+              role: "assistant",
+              author: "claude-hd",
+              clientMessageId: null,
+              createdAt: 2100,
+              finalizedAt: 2500,
+              blocks: [
+                {
+                  blockId: "b_empty",
+                  type: "text",
+                  stepNumber: 21,
+                  stepId: "st_21",
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "   \n\n  ",
+                  name: null,
+                  input: "",
+                  output: "",
+                  status: null,
+                  createdAt: 2100,
+                },
+                {
+                  blockId: "b_t2",
+                  type: "tool_call",
+                  stepNumber: 22,
+                  stepId: "st_22",
+                  helperId: null,
+                  callId: "toolu_sleep",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "Bash",
+                  input: "{\"command\":\"sleep 35\"}",
+                  output: claudeStoppedBoilerplate,
+                  status: "failed",
+                  createdAt: 2200,
+                },
+                {
+                  blockId: "b_err_dup_1",
+                  type: "turn_error",
+                  stepNumber: 23,
+                  stepId: "st_23",
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "Interrupted by user",
+                  name: null,
+                  input: "",
+                  output: "",
+                  status: null,
+                  createdAt: 2400,
+                },
+                {
+                  blockId: "b_err_dup_2",
+                  type: "turn_error",
+                  stepNumber: 24,
+                  stepId: "st_24",
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "Prompt turn was interrupted",
+                  name: null,
+                  input: "",
+                  output: "",
+                  status: null,
+                  createdAt: 2450,
+                },
+              ],
+            },
+          ],
+        },
+        // Genuine failed tool in a completed (non-stopped) turn stays "error" with its message.
+        {
+          turnId: "turn_normal_fail",
+          status: "finalized",
+          firstStep: 10,
+          lastStep: 12,
+          startedAt: 1000,
+          finalizedAt: 1200,
+          messages: [
+            {
+              id: "m_a_fail",
+              ordinal: 0,
+              role: "assistant",
+              author: "claude-hd",
+              clientMessageId: null,
+              createdAt: 1100,
+              finalizedAt: 1200,
+              blocks: [
+                {
+                  blockId: "b_t_fail",
+                  type: "tool_call",
+                  stepNumber: 11,
+                  stepId: "st_11",
+                  helperId: null,
+                  callId: "toolu_fail",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "Bash",
+                  input: "{\"command\":\"false\"}",
+                  output: "command exited with status 1",
+                  status: "failed",
+                  createdAt: 1100,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      { agentId: "a_1", sessionId: "s_1", author: "claude", me: "operator" },
+    );
+
+    // No empty non-tool assistant text rows.
+    expect(rows.filter((r) => !r.tool && !r.systemLine && !r.body.trim())).toHaveLength(0);
+    // Exactly one Stopped. line despite two turn_error blocks + a second empty interrupted turn.
+    expect(rows.filter((r) => r.body === "Stopped.")).toHaveLength(1);
+    const stoppedTool = rows.find((r) => r.tool?.id === "toolu_sleep");
+    expect(stoppedTool?.tool?.status).toBe("stopped");
+    expect(stoppedTool?.tool?.result).toBe("");
+    const failedTool = rows.find((r) => r.tool?.id === "toolu_fail");
+    expect(failedTool?.tool?.status).toBe("error");
+    expect(failedTool?.tool?.result).toBe("command exited with status 1");
+  });
+
+  it("merges split-turn tool_result patches by callId without spawning a ghost 'tool' or duplicate Stopped.", () => {
+    const rows = bridgeHistoryTurnsToRows(
+      [
+        // Newer split turn caused by a late nameless tool_result + second interrupted TurnEnd:
+        {
+          turnId: "turn_split_2",
+          status: "interrupted",
+          firstStep: 162,
+          lastStep: 162,
+          startedAt: 2200,
+          finalizedAt: 2250,
+          messages: [
+            {
+              id: "m_split_2_a",
+              ordinal: 0,
+              role: "assistant",
+              author: "claude-hd",
+              clientMessageId: null,
+              createdAt: 2200,
+              finalizedAt: 2250,
+              blocks: [
+                {
+                  blockId: "b_split_2_t",
+                  type: "tool_call",
+                  stepNumber: 162,
+                  stepId: "st_162",
+                  helperId: null,
+                  callId: "toolu_bash_split",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "tool",
+                  input: "",
+                  output: "The user doesn't want to proceed with this tool use.",
+                  status: "failed",
+                  createdAt: 2200,
+                },
+              ],
+            },
+          ],
+        },
+        // Original interrupted turn with the Bash tool_use start:
+        {
+          turnId: "turn_split_1",
+          status: "interrupted",
+          firstStep: 161,
+          lastStep: 162,
+          startedAt: 2000,
+          finalizedAt: 2150,
+          messages: [
+            {
+              id: "m_split_1_u",
+              ordinal: 0,
+              role: "user",
+              author: "operator",
+              clientMessageId: "cmsg_split_1",
+              createdAt: 2000,
+              finalizedAt: 2150,
+              blocks: [
+                {
+                  blockId: "b_split_1_u",
+                  type: "text",
+                  stepNumber: 161,
+                  stepId: "st_161",
+                  helperId: null,
+                  callId: null,
+                  finished: true,
+                  truncated: false,
+                  text: "run sleep 35",
+                  name: null,
+                  input: "",
+                  output: "",
+                  status: null,
+                  createdAt: 2000,
+                },
+              ],
+            },
+            {
+              id: "m_split_1_a",
+              ordinal: 1,
+              role: "assistant",
+              author: "claude-hd",
+              clientMessageId: null,
+              createdAt: 2050,
+              finalizedAt: 2150,
+              blocks: [
+                {
+                  blockId: "b_split_1_t",
+                  type: "tool_call",
+                  stepNumber: 162,
+                  stepId: "st_162",
+                  helperId: null,
+                  callId: "toolu_bash_split",
+                  finished: true,
+                  truncated: false,
+                  text: "",
+                  name: "Bash",
+                  input: "{\"command\":\"sleep 35\"}",
+                  output: "",
+                  status: "in_progress",
+                  createdAt: 2050,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      { agentId: "a_hd", sessionId: "s_hd", author: "claude-hd", me: "operator" },
+    );
+
+    const toolRows = rows.filter((r) => Boolean(r.tool));
+    expect(toolRows).toHaveLength(1);
+    expect(toolRows[0]?.tool).toMatchObject({
+      id: "toolu_bash_split",
+      name: "Bash",
+      status: "stopped",
+      args: "{\"command\":\"sleep 35\"}",
+      result: "",
+    });
+    expect(rows.filter((r) => r.body === "Stopped.")).toHaveLength(1);
+  });
+
+  it("ignores turn_recorded for closed chats and refreshes open chats once on live.turn_recorded", async () => {
+    const queriedSessions: string[] = [];
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        const inner = (params?.params ?? {}) as Record<string, unknown>;
+        const sid = String(inner.sessionId ?? "");
+        queriedSessions.push(sid);
+        return {
+          sessionId: sid,
+          agentId: "a_worker",
+          livePosition: { bootId: "boot_rec", liveSeq: queriedSessions.length },
+          contiguousFinishedStep: queriedSessions.length > 1 ? 1 : null,
+          turns:
+            queriedSessions.length > 1
+              ? [
+                  {
+                    turnId: "t_rec",
+                    status: "finalized",
+                    firstStep: 1,
+                    lastStep: 1,
+                    startedAt: 1000,
+                    finalizedAt: 1200,
+                    messages: [
+                      {
+                        id: "m_rec",
+                        ordinal: 0,
+                        role: "assistant",
+                        author: "worker",
+                        createdAt: 1000,
+                        finalizedAt: 1200,
+                        blocks: [
+                          {
+                            blockId: "m_rec:0",
+                            type: "text",
+                            stepNumber: 1,
+                            stepId: "st_rec",
+                            helperId: null,
+                            callId: null,
+                            finished: true,
+                            truncated: false,
+                            text: "Saved reply",
+                            createdAt: 1000,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ]
+              : [],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_rec", capabilities: ["history", "live_wal"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_rec",
+      snapshot: null,
+      replay: [],
+    });
+
+    // Closed chat receives turn_recorded -> zero session.history queries.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        bootId: "boot_rec",
+        liveSeq: 1,
+        agentId: "a_other",
+        sessionId: "s_closed",
+        turnId: "t_closed",
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(queriedSessions).toEqual([]);
+
+    // Open chat receives live piece, then live.turn_recorded -> reads page 1 once and prunes live steps.
+    const close = history.openSession("a_worker", "s_open");
+    await vi.waitFor(() => expect(queriedSessions).toEqual(["s_open"]));
+
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_rec",
+        liveSeq: 2,
+        step: 1,
+        agentId: "a_worker",
+        sessionId: "s_open",
+        occurredAt: 1000,
+        data: { pieceKind: "text", turnId: "t_rec", stepId: "st_rec", payload: { delta: "Saved reply" } },
+      },
+    });
+    expect(hub.openSessionStepCount("a_worker", "s_open")).toBe(1);
+
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        bootId: "boot_rec",
+        liveSeq: 3,
+        agentId: "a_worker",
+        sessionId: "s_open",
+        turnId: "t_rec",
+      },
+    });
+
+    await vi.waitFor(() => expect(queriedSessions).toEqual(["s_open", "s_open"]));
+    await vi.waitFor(() => expect(hub.openSessionStepCount("a_worker", "s_open")).toBe(0));
+
+    const rows = history.rowsForSession("a_worker", "s_open", { author: "worker", me: "operator" }) ?? [];
+    expect(rows.map((r) => r.body)).toEqual(["Saved reply"]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("drops a late loadEarlier answer or error when a disjoint page-1 refresh replaced the cursor", async () => {
+    type Deferred = {
+      params: Record<string, unknown>;
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+    };
+    const pending: Deferred[] = [];
+    const mock = createMockTransport({
+      onRequest: (_method, params) =>
+        new Promise((resolve, reject) => {
+          pending.push({
+            params: ((params?.params ?? {}) as Record<string, unknown>),
+            resolve,
+            reject,
+          });
+        }),
+    });
+
+    const makeTurn = (id: string, stepNumber: number, text: string) => ({
+      turnId: id,
+      status: "finalized",
+      firstStep: stepNumber,
+      lastStep: stepNumber,
+      startedAt: 1000 + stepNumber,
+      finalizedAt: 1100 + stepNumber,
+      messages: [
+        {
+          id: `m_${id}`,
+          ordinal: 0,
+          role: "assistant",
+          author: "worker",
+          createdAt: 1000 + stepNumber,
+          finalizedAt: 1100 + stepNumber,
+          blocks: [
+            {
+              blockId: `m_${id}:0`,
+              type: "text",
+              stepNumber,
+              stepId: `st_${stepNumber}`,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              text,
+              createdAt: 1000 + stepNumber,
+            },
+          ],
+        },
+      ],
+    });
+    const makePage = (turns: unknown[], more: { hasMore?: boolean; nextBefore?: string | null } = {}) => ({
+      sessionId: "s_worker",
+      agentId: "a_worker",
+      livePosition: { bootId: "boot_cursor", liveSeq: 1 },
+      contiguousFinishedStep: null,
+      turns,
+      openTurn: null,
+      hasMore: more.hasMore ?? false,
+      nextBefore: more.nextBefore ?? null,
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_cursor", capabilities: ["history", "live_wal"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_cursor",
+      snapshot: null,
+      replay: [],
+    });
+
+    const close = history.openSession("a_worker", "s_worker");
+    expect(pending).toHaveLength(1);
+    pending[0]!.resolve(makePage([makeTurn("t_2", 2, "two")], { hasMore: true, nextBefore: "before_two" }));
+    await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+
+    // Start loadEarlier with old cursor "before_two", leave it in flight.
+    const staleLoad = history.loadEarlier("a_worker", "s_worker");
+    expect(pending).toHaveLength(2);
+    expect(pending[1]!.params.before).toBe("before_two");
+    expect(history.sessionState("a_worker", "s_worker")?.loadingOlder).toBe(true);
+
+    // Meanwhile a gap refresh brings back disjoint newer turns and a new cursor "before_four".
+    mock.emitRef.current?.({ type: "gap", reason: "resync" });
+    expect(pending).toHaveLength(3);
+    pending[2]!.resolve(
+      makePage([makeTurn("t_5", 5, "five"), makeTurn("t_4", 4, "four")], {
+        hasMore: true,
+        nextBefore: "before_four",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(
+        (history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? []).map((r) => r.body),
+      ).toEqual(["four", "five"]),
+    );
+
+    // Late answer for old cursor "before_two" arrives -> must be dropped without appending t_1 or overwriting nextBefore.
+    pending[1]!.resolve(makePage([makeTurn("t_1", 1, "one")], { hasMore: false, nextBefore: null }));
+    await staleLoad;
+
+    expect(history.sessionState("a_worker", "s_worker")).toMatchObject({
+      hasMore: true,
+      loadingOlder: false,
+      olderError: null,
+    });
+    expect(
+      (history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? []).map((r) => r.body),
+    ).toEqual(["four", "five"]);
+
+    // Now start loadEarlier with "before_four", leave it in flight, then refresh disjoint again -> late error must also be dropped.
+    const staleErrorLoad = history.loadEarlier("a_worker", "s_worker");
+    expect(pending).toHaveLength(4);
+    expect(pending[3]!.params.before).toBe("before_four");
+
+    mock.emitRef.current?.({ type: "gap", reason: "resync" });
+    expect(pending).toHaveLength(5);
+    pending[4]!.resolve(
+      makePage([makeTurn("t_7", 7, "seven"), makeTurn("t_6", 6, "six")], {
+        hasMore: true,
+        nextBefore: "before_six",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(
+        (history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? []).map((r) => r.body),
+      ).toEqual(["six", "seven"]),
+    );
+
+    pending[3]!.reject(new Error("stale cursor expired"));
+    await staleErrorLoad;
+
+    expect(history.sessionState("a_worker", "s_worker")).toMatchObject({
+      hasMore: true,
+      loadingOlder: false,
+      olderError: null,
+      error: null,
+    });
+
+    // Next loadEarlier uses the fresh cursor "before_six" cleanly without needing retry.
+    const freshLoad = history.loadEarlier("a_worker", "s_worker");
+    expect(pending).toHaveLength(6);
+    expect(pending[5]!.params.before).toBe("before_six");
+    pending[5]!.resolve(makePage([makeTurn("t_5", 5, "five")], { hasMore: false, nextBefore: null }));
+    await freshLoad;
+
+    expect(
+      (history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? []).map((r) => r.body),
+    ).toEqual(["five", "six", "seven"]);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("merges incomplete PACT (1,2,4,5) with WAL replay (3,4,5) by exact pieceSeq into one unsaved answer without cuts or duplicates", async () => {
+    const mock = createMockTransport({
+      onRequest: async () => ({
+        sessionId: "s_merge",
+        agentId: "a_merge",
+        livePosition: { bootId: "boot_m", liveSeq: 10 },
+        contiguousFinishedStep: null,
+        turns: [
+          {
+            turnId: "turn_partial_1",
+            status: "finalized",
+            complete: false,
+            expectedPieces: 6,
+            firstStep: 10,
+            lastStep: 10,
+            startedAt: 1000,
+            finalizedAt: 2000,
+            messages: [
+              {
+                id: "m_p1",
+                ordinal: 0,
+                role: "assistant",
+                author: "worker",
+                createdAt: 1000,
+                finalizedAt: 2000,
+                blocks: [
+                  { blockId: "b1", type: "text", stepNumber: 10, stepId: "st_10", pieceSeq: 1, helperId: null, callId: null, finished: true, truncated: false, text: "A", createdAt: 1001 },
+                  { blockId: "b2", type: "text", stepNumber: 10, stepId: "st_10", pieceSeq: 2, helperId: null, callId: null, finished: true, truncated: false, text: "B", createdAt: 1002 },
+                  { blockId: "b4", type: "text", stepNumber: 10, stepId: "st_10", pieceSeq: 4, helperId: null, callId: null, finished: true, truncated: false, text: "D", createdAt: 1004 },
+                  { blockId: "b5", type: "text", stepNumber: 10, stepId: "st_10", pieceSeq: 5, helperId: null, callId: null, finished: true, truncated: false, text: "E", createdAt: 1005 },
+                ],
+              },
+            ],
+          },
+        ],
+        openTurn: null,
+        hasMore: false,
+        nextBefore: null,
+      }),
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_m");
+
+    const close = history.openSession("a_merge", "s_merge");
+    await vi.waitFor(() => expect(history.sessionState("a_merge", "s_merge")?.status).toBe("ready"));
+
+    // WAL replays pieces 3, 4, 5 for the same turnId (simulating Gateway down >120s and Lens reopen).
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_m",
+      snapshot: null,
+      replay: [
+        {
+          walKey: "wal_partial_1",
+          frames: [
+            { event: "live.piece", bootId: "boot_m", liveSeq: 3, bridgeSeq: 3, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1003, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 3, stepId: "st_10", payload: { text: "C" } } },
+            { event: "live.piece", bootId: "boot_m", liveSeq: 4, bridgeSeq: 4, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1004, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 4, stepId: "st_10", payload: { text: "D" } } },
+            { event: "live.piece", bootId: "boot_m", liveSeq: 5, bridgeSeq: 5, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1005, data: { pieceKind: "text", turnId: "turn_partial_1", pieceSeq: 5, stepId: "st_10", payload: { text: "E" } } },
+            { event: "live.piece", bootId: "boot_m", liveSeq: 6, bridgeSeq: 6, agentId: "a_merge", sessionId: "s_merge", step: 10, occurredAt: 1006, data: { pieceKind: "turn_end", turnId: "turn_partial_1", pieceSeq: 6, pieceCount: 6, payload: { status: "completed" } } },
+          ],
+        },
+      ],
+    });
+    await vi.waitFor(() => {
+      const rows = history.rowsForSession("a_merge", "s_merge", { author: "worker", me: "operator" }) ?? [];
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.body).toBe("ABCDE");
+    });
+
+    const rows = history.rowsForSession("a_merge", "s_merge", { author: "worker", me: "operator" })!;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.body).toBe("ABCDE");
+    expect(rows[0]!.bridgeUnsaved).toBe(true);
+    expect(rows[0]!.bridgeTurnComplete).toBe(false);
+    expect(rows[0]!.bridgeMissingPieceSeqs).toBeUndefined();
+    // Live WAL steps must NOT be pruned while PACT reports complete: false.
+    expect(hub.openSessionStepCount("a_merge", "s_merge")).toBeGreaterThan(0);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("marks remaining missing sequence gaps when neither incomplete PACT nor WAL has a piece", async () => {
+    const mock = createMockTransport({
+      onRequest: async () => ({
+        sessionId: "s_gap",
+        agentId: "a_gap",
+        livePosition: { bootId: "boot_g", liveSeq: 5 },
+        contiguousFinishedStep: null,
+        turns: [
+          {
+            turnId: "turn_gap_1",
+            status: "finalized",
+            complete: false,
+            expectedPieces: 5,
+            firstStep: 1,
+            lastStep: 1,
+            startedAt: 1000,
+            finalizedAt: 2000,
+            messages: [
+              {
+                id: "m_g1",
+                ordinal: 0,
+                role: "assistant",
+                author: "worker",
+                createdAt: 1000,
+                finalizedAt: 2000,
+                blocks: [
+                  { blockId: "g1", type: "text", stepNumber: 1, stepId: "st_1", pieceSeq: 1, helperId: null, callId: null, finished: true, truncated: false, text: "A", createdAt: 1001 },
+                  { blockId: "g4", type: "text", stepNumber: 1, stepId: "st_1", pieceSeq: 4, helperId: null, callId: null, finished: true, truncated: false, text: "D", createdAt: 1004 },
+                ],
+              },
+            ],
+          },
+        ],
+        openTurn: null,
+        hasMore: false,
+        nextBefore: null,
+      }),
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_g");
+
+    const close = history.openSession("a_gap", "s_gap");
+    await vi.waitFor(() => expect(history.sessionState("a_gap", "s_gap")?.status).toBe("ready"));
+
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_g",
+      snapshot: null,
+      replay: [
+        {
+          walKey: "wal_gap_1",
+          frames: [
+            { event: "live.piece", bootId: "boot_g", liveSeq: 2, bridgeSeq: 2, agentId: "a_gap", sessionId: "s_gap", step: 1, occurredAt: 1002, data: { pieceKind: "text", turnId: "turn_gap_1", pieceSeq: 2, stepId: "st_1", payload: { text: "B" } } },
+          ],
+        },
+      ],
+    });
+    await vi.waitFor(() => {
+      const rows = history.rowsForSession("a_gap", "s_gap", { author: "worker", me: "operator" }) ?? [];
+      expect(rows.map((r) => r.body)).toEqual([
+        "AB",
+        "Missing piece 3 of this turn.",
+        "D",
+      ]);
+    });
+
+    const rows = history.rowsForSession("a_gap", "s_gap", { author: "worker", me: "operator" })!;
+    expect(rows[0]!.body).toBe("AB");
+    expect(rows[0]!.bridgeMissingPieceSeqs).toEqual([3]);
+    expect(rows[1]!.systemLine).toBe(true);
+    expect(rows[1]!.body).toContain("Missing piece 3");
+    expect(rows[2]!.body).toBe("D");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("keeps live rows visible on early complete turn_recorded until session.history hands back the saved complete turn", async () => {
+    const pending: Array<{ resolve: (v: unknown) => void }> = [];
+    const mock = createMockTransport({
+      onRequest: (method) => {
+        if (method === "live.wal.read") return Promise.resolve({ turns: [] });
+        return new Promise((resolve) => {
+          pending.push({ resolve });
+        });
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_e");
+
+    const close = history.openSession("a_early", "s_early");
+    expect(pending).toHaveLength(1);
+    pending[0]!.resolve({
+      sessionId: "s_early",
+      agentId: "a_early",
+      livePosition: { bootId: "boot_e", liveSeq: 1 },
+      contiguousFinishedStep: 0,
+      turns: [],
+      openTurn: null,
+      hasMore: false,
+      nextBefore: null,
+    });
+    await vi.waitFor(() => expect(history.sessionState("a_early", "s_early")?.status).toBe("ready"));
+
+    // Live piece streams, then an early complete live.turn_recorded arrives BEFORE session.history resolves.
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.piece",
+      data: {
+        event: "live.piece",
+        bootId: "boot_e",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_early",
+        sessionId: "s_early",
+        step: 5,
+        occurredAt: 2000,
+        data: { pieceKind: "text", turnId: "turn_early_1", pieceSeq: 1, stepId: "st_5", payload: { text: "Live answer" } },
+      },
+    });
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.turn_recorded",
+      data: {
+        event: "live.turn_recorded",
+        bootId: "boot_e",
+        liveSeq: 3,
+        bridgeSeq: 3,
+        agentId: "a_early",
+        sessionId: "s_early",
+        turnId: "turn_early_1",
+        complete: true,
+        expectedPieces: 2,
+        recordedPieces: 2,
+        missingPieces: [],
+        dropped: false,
+        occurredAt: 2100,
+      },
+    });
+
+    // Refresh was triggered, and while it is in flight the visible live copy MUST remain intact.
+    expect(pending).toHaveLength(2);
+    expect(
+      history.rowsForSession("a_early", "s_early", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["Live answer"]);
+    expect(
+      history.rowsForSession("a_early", "s_early", { author: "worker", me: "operator" })?.[0]?.rowSource,
+    ).toBe("live");
+
+    // Once session.history returns the saved complete turn, rowSource upgrades cleanly to pact without duplication.
+    pending[1]!.resolve({
+      sessionId: "s_early",
+      agentId: "a_early",
+      livePosition: { bootId: "boot_e", liveSeq: 3 },
+      contiguousFinishedStep: 5,
+      turns: [
+        {
+          turnId: "turn_early_1",
+          status: "finalized",
+          complete: true,
+          firstStep: 5,
+          lastStep: 5,
+          startedAt: 2000,
+          finalizedAt: 2100,
+          messages: [
+            {
+              id: "m_e1",
+              ordinal: 0,
+              role: "assistant",
+              author: "worker",
+              createdAt: 2000,
+              finalizedAt: 2100,
+              blocks: [
+                { blockId: "be1", type: "text", stepNumber: 5, stepId: "st_5", pieceSeq: 1, helperId: null, callId: null, finished: true, truncated: false, text: "Live answer", createdAt: 2000 },
+              ],
+            },
+          ],
+        },
+      ],
+      openTurn: null,
+      hasMore: false,
+      nextBefore: null,
+    });
+    await vi.waitFor(() =>
+      expect(
+        history.rowsForSession("a_early", "s_early", { author: "worker", me: "operator" })?.[0]?.rowSource,
+      ).toBe("pact"),
+    );
+    const finalRows = history.rowsForSession("a_early", "s_early", { author: "worker", me: "operator" })!;
+    expect(finalRows).toHaveLength(1);
+    expect(finalRows[0]!.body).toBe("Live answer");
+    expect(finalRows[0]!.rowSource).toBe("pact");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("preserves prefix A across same-boot suffix reconnect and rehydrates WAL-only turns on pane reopen via live.wal.read", async () => {
+    const walTurns = [
+      {
+        walKey: "wal_unsaved_1",
+        frames: [
+          { event: "live.piece", bootId: "boot_r", liveSeq: 1, bridgeSeq: 1, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1001, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 1, payload: { text: "A" } } },
+          { event: "live.piece", bootId: "boot_r", liveSeq: 2, bridgeSeq: 2, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1002, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 2, payload: { text: "B" } } },
+        ],
+      },
+    ];
+    let walReadCalls = 0;
+    const mock = createMockTransport({
+      onRequest: async (method) => {
+        if (method === "live.wal.read") {
+          walReadCalls += 1;
+          return { turns: walTurns };
+        }
+        return {
+          sessionId: "s_r",
+          agentId: "a_r",
+          livePosition: { bootId: "boot_r", liveSeq: 2 },
+          contiguousFinishedStep: 0,
+          turns: [],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_r", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_r",
+      snapshot: null,
+      replay: [],
+    });
+
+    // 1. Open pane -> live piece A arrives.
+    const close1 = history.openSession("a_r", "s_r");
+    await vi.waitFor(() => expect(history.sessionState("a_r", "s_r")?.status).toBe("ready"));
+    // Simulate same-boot socket reconnect returning ONLY suffix piece C (fromOffsets > 0) after A & B.
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_r",
+      snapshot: null,
+      replay: [
+        {
+          walKey: "wal_unsaved_1",
+          frames: [
+            { event: "live.piece", bootId: "boot_r", liveSeq: 3, bridgeSeq: 3, agentId: "a_r", sessionId: "s_r", step: 1, occurredAt: 1003, data: { pieceKind: "text", turnId: "turn_r1", pieceSeq: 3, payload: { text: "C" } } },
+          ],
+        },
+      ],
+    });
+    expect(
+      history.rowsForSession("a_r", "s_r", { author: "worker", me: "operator" })?.map((r) => r.body),
+    ).toEqual(["ABC"]);
+
+    // 2. Close pane (releases in-memory reader), then reopen -> live.wal.read rehydrates WAL from byte 0!
+    close1();
+    expect(hub.openReaderCount()).toBe(0);
+    const close2 = history.openSession("a_r", "s_r");
+    await vi.waitFor(() =>
+      expect(
+        history.rowsForSession("a_r", "s_r", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(["AB"]),
+    );
+    expect(walReadCalls).toBe(2);
+
+    close2();
+    history.stop();
+    hub.stop();
+  });
+
+  it("surfaces live.wal_error visibly in session state for disk_full and io_error", async () => {
+    const mock = createMockTransport({
+      onRequest: async () => ({
+        sessionId: "s_wal_err",
+        agentId: "a_wal_err",
+        livePosition: { bootId: "boot_w", liveSeq: 1 },
+        contiguousFinishedStep: 0,
+        turns: [],
+        openTurn: null,
+        hasMore: false,
+        nextBefore: null,
+      }),
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_w");
+
+    const close = history.openSession("a_wal_err", "s_wal_err");
+    await vi.waitFor(() => expect(history.sessionState("a_wal_err", "s_wal_err")?.status).toBe("ready"));
+    expect(history.sessionState("a_wal_err", "s_wal_err")?.walError).toBeNull();
+
+    mock.emitRef.current?.({
+      type: "event",
+      event: "live.wal_error",
+      data: {
+        event: "live.wal_error",
+        bootId: "boot_w",
+        bridgeSeq: 2,
+        sessionId: "s_wal_err",
+        data: {
+          reason: "disk_full",
+          sessionId: "s_wal_err",
+          turnId: "turn_full_1",
+          message: "No space left on device",
+        },
+      },
+    });
+
+    const st = history.sessionState("a_wal_err", "s_wal_err");
+    expect(st?.walError).toContain("Disk is full");
+    expect(st?.error).toContain("Disk is full");
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("expands a truncated BridgeTurnTable block via loadFullBlock from preview length to full text", async () => {
+    const fullText = "L".repeat(20_480);
+    const previewText = fullText.slice(0, 16_384);
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        if (params?.method === "session.history.block") {
+          return {
+            block: {
+              blockId: "blk_long_1",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_long_1",
+              pieceSeq: 1,
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              fullBytes: 20_480,
+              text: fullText,
+              createdAt: 1001,
+            },
+          };
+        }
+        return {
+          sessionId: "s_exp",
+          agentId: "a_exp",
+          livePosition: { bootId: "boot_e", liveSeq: 1 },
+          contiguousFinishedStep: 1,
+          turns: [
+            {
+              turnId: "turn_exp_1",
+              status: "finalized",
+              complete: true,
+              expectedPieces: 2,
+              firstStep: 1,
+              lastStep: 1,
+              startedAt: 1000,
+              finalizedAt: 1100,
+              messages: [
+                {
+                  id: "m_exp",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1000,
+                  finalizedAt: 1100,
+                  blocks: [
+                    {
+                      blockId: "blk_long_1",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "st_long_1",
+                      pieceSeq: 1,
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: true,
+                      fullBytes: 20_480,
+                      text: previewText,
+                      createdAt: 1001,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_e");
+
+    const close = history.openSession("a_exp", "s_exp");
+    await vi.waitFor(() => expect(history.sessionState("a_exp", "s_exp")?.status).toBe("ready"));
+    const before = history.rowsForSession("a_exp", "s_exp", { author: "worker", me: "operator" }) ?? [];
+    expect(before[0]?.body.length).toBe(16_384);
+    expect(before[0]?.bridgeTruncated).toBe(true);
+
+    const expanded = await history.loadFullBlock("a_exp", "s_exp", "blk_long_1");
+    expect(expanded).toBe(true);
+    const after = history.rowsForSession("a_exp", "s_exp", { author: "worker", me: "operator" }) ?? [];
+    expect(after[0]?.body.length).toBe(20_480);
+    expect(after[0]?.bridgeTruncated).toBeFalsy();
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("preserves merged pieceSeqs coverage when loadFullBlock expands a truncated merged block whose response omits pieceSeqs", async () => {
+    const fullText = "K".repeat(20_480);
+    const previewText = fullText.slice(0, 16_384);
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        if (params?.method === "session.history.block") {
+          return {
+            block: {
+              blockId: "blk_merged_20k",
+              type: "text",
+              stepNumber: 1,
+              stepId: "st_m20k",
+              pieceSeq: 1,
+              // Real Core `session.history.block` omits `pieceSeqs` on merged expansion!
+              helperId: null,
+              callId: null,
+              finished: true,
+              truncated: false,
+              fullBytes: 20_480,
+              text: fullText,
+              createdAt: 1001,
+            },
+          };
+        }
+        return {
+          sessionId: "s_mexp",
+          agentId: "a_mexp",
+          livePosition: { bootId: "boot_me", liveSeq: 1 },
+          contiguousFinishedStep: 1,
+          turns: [
+            {
+              turnId: "turn_mexp_1",
+              status: "finalized",
+              complete: true,
+              expectedPieces: 3,
+              firstStep: 1,
+              lastStep: 1,
+              startedAt: 1000,
+              finalizedAt: 1100,
+              messages: [
+                {
+                  id: "m_mexp",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: 1000,
+                  finalizedAt: 1100,
+                  blocks: [
+                    {
+                      blockId: "blk_merged_20k",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "st_m20k",
+                      pieceSeq: 1,
+                      pieceSeqs: [1, 2],
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: true,
+                      fullBytes: 20_480,
+                      text: previewText,
+                      createdAt: 1001,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_me");
+
+    const close = history.openSession("a_mexp", "s_mexp");
+    await vi.waitFor(() => expect(history.sessionState("a_mexp", "s_mexp")?.status).toBe("ready"));
+    expect(
+      history.rowsForSession("a_mexp", "s_mexp", { author: "worker", me: "operator" })?.[0]?.body.length,
+    ).toBe(16_384);
+
+    const ok = await history.loadFullBlock("a_mexp", "s_mexp", "blk_merged_20k");
+    expect(ok).toBe(true);
+    const after = history.rowsForSession("a_mexp", "s_mexp", { author: "worker", me: "operator" }) ?? [];
+    expect(after[0]?.body.length).toBe(20_480);
+    expect(after[0]?.bridgeTruncated).toBeFalsy();
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("rehydrates WAL-only turns from byte 0 when a pane is closed, reopened offline, and reconnected on the same boot with empty replay", async () => {
+    let walReadCalls = 0;
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method) => {
+        if (method === "live.wal.read") {
+          walReadCalls += 1;
+          return {
+            sessionId: "s_off",
+            turns: [
+              {
+                walKey: "s_off:main:turn_wal_only",
+                turnId: "turn_wal_only",
+                helperId: null,
+                nextOffset: 256,
+                corruptedLines: 0,
+                frames: [
+                  {
+                    event: "live.piece",
+                    bootId: "boot_same",
+                    liveSeq: 1,
+                    bridgeSeq: 1,
+                    agentId: "a_off",
+                    sessionId: "s_off",
+                    step: 1,
+                    occurredAt: 1001,
+                    data: { pieceKind: "text", turnId: "turn_wal_only", pieceSeq: 1, payload: { text: "Unsaved A" } },
+                  },
+                ],
+              },
+            ],
+            walErrors: [],
+          };
+        }
+        return {
+          sessionId: "s_off",
+          agentId: "a_off",
+          livePosition: { bootId: "boot_same", liveSeq: 1 },
+          contiguousFinishedStep: 0,
+          turns: [],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_same");
+
+    // 1. WAL-only turn A is visible.
+    const close1 = history.openSession("a_off", "s_off");
+    await vi.waitFor(() =>
+      expect(
+        history.rowsForSession("a_off", "s_off", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(["Unsaved A"]),
+    );
+    expect(walReadCalls).toBe(1);
+
+    // 2. Close pane (deletes table), disconnect bridge, reopen pane OFFLINE.
+    close1();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: false, reason: "disconnected", daemonBootId: "boot_same" },
+    });
+    const close2 = history.openSession("a_off", "s_off");
+
+    // 3. Reconnect on the SAME boot with empty replay (as when transport retained consumed offsets).
+    mock.connect("boot_same");
+    await vi.waitFor(() =>
+      expect(
+        history.rowsForSession("a_off", "s_off", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(["Unsaved A"]),
+    );
+    expect(walReadCalls).toBe(2);
+
+    close2();
+    history.stop();
+    hub.stop();
+  });
+
+  it("surfaces startup and live.wal.read walErrors diagnostics and clears them once retry recovers the WAL", async () => {
+    let readable = false;
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method) => {
+        if (method === "live.wal.read") {
+          if (!readable) {
+            return {
+              sessionId: "s_perm",
+              turns: [],
+              walErrors: [
+                {
+                  walKey: "s_perm:main:turn_perm",
+                  sessionId: "s_perm",
+                  path: "/tmp/turn_perm.wal",
+                  reason: "read_error",
+                  message: "Permission denied",
+                  corruptedLines: 0,
+                },
+              ],
+            };
+          }
+          return {
+            sessionId: "s_perm",
+            turns: [
+              {
+                walKey: "s_perm:main:turn_perm",
+                turnId: "turn_perm",
+                helperId: null,
+                nextOffset: 128,
+                corruptedLines: 0,
+                frames: [
+                  {
+                    event: "live.piece",
+                    bootId: "boot_p",
+                    liveSeq: 1,
+                    bridgeSeq: 1,
+                    agentId: "a_perm",
+                    sessionId: "s_perm",
+                    step: 1,
+                    occurredAt: 1001,
+                    data: { pieceKind: "text", turnId: "turn_perm", pieceSeq: 1, payload: { text: "Recovered WAL" } },
+                  },
+                ],
+              },
+            ],
+            walErrors: [],
+          };
+        }
+        return {
+          sessionId: "s_perm",
+          agentId: "a_perm",
+          livePosition: { bootId: "boot_p", liveSeq: 1 },
+          contiguousFinishedStep: 0,
+          turns: [],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_p");
+
+    const close = history.openSession("a_perm", "s_perm");
+    await vi.waitFor(() => {
+      const st = history.sessionState("a_perm", "s_perm");
+      expect(st?.walError).toContain("Permission denied");
+    });
+
+    // Restore permissions and retry -> WAL turn appears and walError clears.
+    readable = true;
+    await history.retry("a_perm", "s_perm");
+    await vi.waitFor(() => {
+      expect(
+        history.rowsForSession("a_perm", "s_perm", { author: "worker", me: "operator" })?.map((r) => r.body),
+      ).toEqual(["Recovered WAL"]);
+      expect(history.sessionState("a_perm", "s_perm")?.walError).toBeNull();
+    });
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("propagates unscoped subscribe walErrors to newly opened panes and surfaces live.wal.read request errors", async () => {
+    let failRead = true;
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method) => {
+        if (method === "live.wal.read") {
+          if (failRead) {
+            throw new Error("EACCES opening WAL directory");
+          }
+          return { sessionId: "s_sub_err", turns: [], walErrors: [] };
+        }
+        return {
+          sessionId: "s_sub_err",
+          agentId: "a_sub_err",
+          livePosition: { bootId: "boot_se", liveSeq: 1 },
+          contiguousFinishedStep: 0,
+          turns: [],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.emitRef.current?.({
+      type: "status",
+      status: { available: true, daemonBootId: "boot_se", capabilities: ["history", "live_wal", "live_wal_read"] },
+    });
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_se",
+      snapshot: null,
+      replay: [],
+      walErrors: [
+        {
+          walKey: "unknown.wal",
+          sessionId: null,
+          path: "/tmp/unknown.wal",
+          reason: "read_error",
+          message: "startup EACCES",
+          corruptedLines: 0,
+        },
+      ],
+    });
+
+    const close = history.openSession("a_sub_err", "s_sub_err");
+    // Immediately shows startup unscoped walError before live.wal.read even resolves.
+    expect(history.sessionState("a_sub_err", "s_sub_err")?.walError).toContain("startup EACCES");
+
+    // When live.wal.read rejects, walError reflects the read failure instead of swallowing it.
+    await vi.waitFor(() => {
+      expect(history.sessionState("a_sub_err", "s_sub_err")?.walError).toContain("EACCES opening WAL directory");
+    });
+
+    // Once fixed and retried, walError clears cleanly.
+    failRead = false;
+    await history.retry("a_sub_err", "s_sub_err");
+    await vi.waitFor(() => {
+      expect(history.sessionState("a_sub_err", "s_sub_err")?.walError).toBeNull();
+    });
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+});

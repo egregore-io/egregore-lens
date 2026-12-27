@@ -1,7 +1,58 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives";
+import { NumberField, OneOf, OnOff, RowButton, RowGroup, SettingLine, useSettingsLook, type RowWords } from "@/ui/design/patterns/settingRows";
 import "./settings.css";
+
+/** The words of one row in the quiet look; null where the pages keep their own form. */
+export function useRowWords(rowId: string): RowWords | null {
+  const look = useSettingsLook();
+  return look && (look.rows[rowId] ?? {});
+}
+
+function named<T extends string>(options: readonly { value: T; label: string; disabled?: boolean }[], words: RowWords) {
+  return options.map((option) => ({ ...option, label: words.options?.[option.value] ?? option.label }));
+}
+
+/** One choice of a few that are all in sight; in the quiet look one button. */
+export function ChoiceRow<T extends string>({ label, rowId = settingsRowId(label), ariaLabel = label, options, value, testidPrefix, onChange }: {
+  label: string;
+  rowId?: string;
+  ariaLabel?: string;
+  options: readonly { value: T; label: string; icon?: ReactNode }[];
+  value: T;
+  testidPrefix: string;
+  onChange: (value: T) => void;
+}) {
+  const words = useRowWords(rowId);
+  if (words) return (
+    <SettingLine label={label} rowId={rowId}>
+      <OneOf label={words.label ?? label} value={value} options={named(options, words)} onChange={onChange} testid={testidPrefix} />
+    </SettingLine>
+  );
+  return (
+    <div className="lens-settings-surface-row" data-settings-row={rowId}>
+      <span className="lens-settings-surface-label">{label}</span>
+      <div className="lens-settings-theme-button-group" role="group" aria-label={ariaLabel}>
+        {options.map((option) => (
+          <Button
+            key={option.value}
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onChange(option.value)}
+            aria-pressed={value === option.value}
+            className="lens-settings-theme-button"
+            data-testid={`${testidPrefix}-${option.label.toLowerCase()}`}
+          >
+            {option.icon}
+            <span>{option.label}</span>
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function SelectRow({
   label,
@@ -18,6 +69,12 @@ export function SelectRow({
   disabled?: boolean;
   onChange: (value: string) => void;
 }) {
+  const words = useRowWords(settingsRowId(label));
+  if (words) return (
+    <SettingRow label={label} hint={hint}>
+      <OneOf label={words.label ?? label} value={value} options={named(options, words)} disabled={disabled} onChange={onChange} />
+    </SettingRow>
+  );
   return (
     <SettingRow label={label} hint={hint}>
       <label className="lens-settings-select-wrapper">
@@ -90,6 +147,7 @@ export function IconAction({
   rowId?: string;
   onClick: () => void;
 }) {
+  if (useSettingsLook()) return <RowButton kind="quiet" data-settings-row={rowId} disabled={disabled} onClick={onClick}>{icon}{children}</RowButton>;
   return (
     <Button
       type="button"
@@ -121,9 +179,10 @@ export function ToggleRow({
   testid?: string;
   onChange: (value: boolean) => void;
 }) {
+  const words = useRowWords(settingsRowId(label));
   return (
     <SettingRow label={label} hint={hint}>
-      <Button
+      {words ? <OnOff label={words.label ?? label} value={checked} disabled={disabled} data-testid={testid} onChange={onChange} /> : <Button
         type="button"
         variant="ghost"
         role="switch"
@@ -135,7 +194,7 @@ export function ToggleRow({
         data-testid={testid}
       >
         <span className="lens-settings-toggle-thumb" />
-      </Button>
+      </Button>}
     </SettingRow>
   );
 }
@@ -174,6 +233,7 @@ export function SliderRow({
   value,
   min,
   max,
+  step,
   suffix,
   onChange,
 }: {
@@ -182,9 +242,17 @@ export function SliderRow({
   value: number;
   min: number;
   max: number;
+  /** How far one press goes in the quiet look. */
+  step?: number;
   suffix?: string;
   onChange: (value: number) => void;
 }) {
+  const words = useRowWords(settingsRowId(label));
+  if (words) return (
+    <SettingRow label={label} hint={hint}>
+      <NumberField label={words.label ?? label} value={value} min={min} max={max} step={step} onChange={onChange} />
+    </SettingRow>
+  );
   return (
     <SettingRow label={label} hint={hint}>
       <div className="lens-settings-slider-row">
@@ -222,6 +290,7 @@ export function FontSizeRow({
   suffix: string;
   onChange: (value: number) => void;
 }) {
+  const words = useRowWords(settingsRowId(label));
   const [draft, setDraft] = useState(String(value));
 
   useEffect(() => {
@@ -234,6 +303,11 @@ export function FontSizeRow({
     onChange(Math.min(max, Math.max(min, next)));
   };
 
+  if (words) return (
+    <SettingRow label={label} hint={hint}>
+      <NumberField label={words.label ?? label} value={value} min={min} max={max} unit={suffix} onChange={onChange} />
+    </SettingRow>
+  );
   return (
     <SettingRow label={label} hint={hint}>
       <div className="lens-settings-font-size-row">
@@ -276,13 +350,19 @@ export function SettingRow({
   label,
   hint,
   rowId,
+  stacked,
+  wide,
   children,
 }: {
   label: string;
   hint?: string;
   rowId?: string;
+  stacked?: boolean;
+  /** The control always stands under the words, for long text. */
+  wide?: boolean;
   children: ReactNode;
 }) {
+  if (useSettingsLook()) return <SettingLine label={label} hint={hint} rowId={rowId ?? settingsRowId(label)} stacked={stacked} wide={wide}>{children}</SettingLine>;
   return (
     <div className="lens-settings-row" data-settings-row={rowId ?? settingsRowId(label)}>
       <div className="lens-settings-row-label">
@@ -298,18 +378,23 @@ export function SettingRow({
  * sits ABOVE the card; the card holds only the rows. */
 export function SettingsGroup({
   actions,
+  count,
   children,
   hint,
   rowId,
   title,
 }: {
   actions?: ReactNode;
+  /** How many there are; said beside the title in the quiet look. */
+  count?: number;
   children: ReactNode;
   hint?: string;
   /** Anchor the whole group as one searchable row. */
   rowId?: string;
   title?: string;
 }) {
+  const words = useRowWords(title ? `group-${settingsRowId(title)}` : "");
+  if (words) return <RowGroup title={words.label ?? title} count={count} say={hint} action={words.label === "" ? undefined : actions} rowId={rowId}>{children}</RowGroup>;
   return (
     <section className="lens-settings-group" data-settings-row={rowId}>
       {title || actions ? (

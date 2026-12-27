@@ -21,7 +21,7 @@ import {
 
 afterEach(cleanup);
 
-const PATH = "/home/operator/project/.nerve/briefs/close-brief.md";
+const PATH = "/home/user/project/.nerve/briefs/close-brief.md";
 const SOURCE = [
   "---",
   "author: Planner",
@@ -482,7 +482,7 @@ describe("reading saved local page notes", () => {
     const note = threadOn("TH-42", 9, 11);
     const {send} = setup({author:null,threads:[note],readRevision:async () => SOURCE});
     const saved = await screen.findByRole("region",{name:"Saved on this page"});
-    expect(within(saved).getByText("Note on TH-42")).toBeTruthy();
+    await waitFor(() => expect(saved.textContent).toContain("Note on TH-42"));
     expect(within(saved).getByText(/Nobody has been notified/)).toBeTruthy();
     expect(within(saved).getByText(/Choose an owner to send later/)).toBeTruthy();
     fireEvent.click(within(saved).getByRole("button",{name:"Open thread TH-42"}));
@@ -494,7 +494,7 @@ describe("reading saved local page notes", () => {
     const thread = threadOn("TH-43", 9, 11);
     const {send,port} = setup({owner:AGENT_COORDINATOR, threads:[thread], readRevision:async () => SOURCE});
     const saved = await screen.findByRole("region",{name:"Saved on this page"});
-    expect(within(saved).getByText("Note on TH-43")).toBeTruthy();
+    await waitFor(() => expect(saved.textContent).toContain("Note on TH-43"));
     const button = await screen.findByRole("button",{name:"Send 1 comment to @triage"});
     expect(send).not.toHaveBeenCalled();
     fireEvent.click(button);

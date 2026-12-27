@@ -7,7 +7,7 @@ import {
 } from "@/stores/workbench/railShell";
 import { editorScopeOf } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 
-/** Cmd/Ctrl+B toggles the left rail between expanded and the 46px icon spine,
+/** Cmd/Ctrl+B toggles the left rail between expanded and the folded rail,
  * keeping the collapsed spine visible (restoring left if it was ever closed).
  * Refuses to mutate the shared Projects rail preference during a locked
  * takeover (e.g. Settings or Coding Mode). */

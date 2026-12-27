@@ -3,6 +3,7 @@
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
 import { cloneElement, forwardRef, useCallback, useContext, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { addressPathOf, pathOfAddress } from "@/files/paths";
 import { usePhoneOverlay } from "@/lib/phoneHistory";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { RESTORE_PHONE_MENU, usePhoneLayout } from "@/ui/design/utils/phonePeek";
@@ -452,10 +453,10 @@ export function FileChip({
   const remainingTrailingPunct = trailingPunct ? trailingPunct.slice(absorbedSuffix.length) : "";
   const effectiveWritten = absorbedSuffix && !written.endsWith(absorbedSuffix) ? `${written}${absorbedSuffix}` : written;
   const effectiveHref = resolvedPath
-    ? effectivePath
-    : href && candidates.includes(href)
-      ? path
-      : (href ?? path);
+    ? addressPathOf(effectivePath)
+    : href && candidates.includes(pathOfAddress(href))
+      ? addressPathOf(path)
+      : (href ?? addressPathOf(path));
   const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
   const doc = missing || folder ? null : documentPresentation(effectivePath, { documentKind, reviewer, verdict, round });

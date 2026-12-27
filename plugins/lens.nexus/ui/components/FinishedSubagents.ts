@@ -41,16 +41,19 @@ function isTask(value: unknown): value is FinishedSubagent {
 export function useFinishedSubagents(ui: NexusUi, sessionIds: readonly string[]) {
   const [tasks, setTasks] = useState<FinishedSubagent[] | null>(null);
   const backend = ui.ctx?.backend;
+  const hasBridgeRead = typeof ui.readSessionSubagents === "function";
   const key = [...new Set(sessionIds.filter(Boolean))].sort().join("\n");
   useEffect(() => {
     setTasks(null);
     const ids = key ? key.split("\n") : [];
-    if (!ids.length || typeof backend?.invoke !== "function") return;
+    if (!ids.length || (!hasBridgeRead && typeof backend?.invoke !== "function")) return;
     let live = true;
     void Promise.all(
       ids.map((sessionId) =>
         Promise.resolve(
-          backend.invoke<Reply>("session_subagents", { sessionId, limit: FINISHED_LIMIT }),
+          hasBridgeRead
+            ? ui.readSessionSubagents({ sessionId, limit: FINISHED_LIMIT })
+            : backend!.invoke<Reply>("session_subagents", { sessionId, limit: FINISHED_LIMIT }),
         ).then(
           (reply) =>
             reply && reply.available === true && Array.isArray(reply.subagents)
@@ -77,7 +80,7 @@ export function useFinishedSubagents(ui: NexusUi, sessionIds: readonly string[])
     return () => {
       live = false;
     };
-  }, [key, backend]);
+  }, [key, backend, hasBridgeRead, ui]);
   return tasks;
 }
 

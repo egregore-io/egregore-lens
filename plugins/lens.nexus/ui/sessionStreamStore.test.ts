@@ -855,6 +855,29 @@ describe("NexusSessionStreamStore", () => {
     expect(store.getSnapshot("organizer").turnEndRevision).toBe(ended);
   });
 
+  it.each([
+    ["unknown", {}, true],
+    ["unknown", { turnOver: true }, false],
+    ["unavailable", { turnOver: true }, false],
+    ["nativeOpen", { turnOver: true }, true],
+  ] as const)("ends a turn its owner calls %s with %j: running %s", (state, extra, running) => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("organizer", "s_organizer");
+    const observe = (next: "nativeOpen" | "unknown" | "unavailable", revision: number) => store.apply({
+      session: "organizer", op: "queue_snapshot",
+      observation: { sessionId: "s_organizer", state: next, owner: "boot", revision, steerCapability: "none" },
+    });
+    observe("nativeOpen", 1);
+    observe(state, 2);
+    expect(store.getSnapshot("organizer").turnActive).toBe(true);
+    store.apply({ session: "organizer", op: "turn_active", turnActive: false, ...extra });
+    const after = store.getSnapshot("organizer");
+    expect(after.turnActive).toBe(running);
+    expect(after.turnEndRevision > 0).toBe(!running);
+    // Nothing was proved idle, so Lens does not say so.
+    expect(after.observation?.state).toBe(state);
+  });
+
   it("drops native ownership on exact lane rebind", () => {
     const store = new NexusSessionStreamStore();
     store.bindRuntimeSession("organizer", "S1");

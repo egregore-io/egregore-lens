@@ -3,8 +3,7 @@
 Lens owns one subscription usage store per Lens data home. Its readings are
 vendor observations, not a sum of agent tokens or a project cost estimate.
 
-## Refresh ownership (T-370)
-
+## Refresh ownership
 - Polling admission is scoped to the canonical subscription monitor database
   path, normally `<LENS_DATA_HOME>/usage/subscriptions.sqlite3`. Alias paths to
   that same database cannot obtain a second budget.
@@ -23,8 +22,7 @@ vendor observations, not a sum of agent tokens or a project cost estimate.
   evidence. A refresh request does not bypass the store's cooldown or promise
   that a vendor can always return a new reading.
 
-## Shared allowance bars (T-553)
-
+## Shared allowance bars
 The shipped usage panel and compact Projects Center strip use one
 `UsageAllowanceBars` component. A vendor's governing weekly and short-window
 allowances overlap on the same 0–100% track, each with a distinct series colour,
@@ -48,8 +46,7 @@ with a Claude/GPT window. Known retained values can keep dimmed fills labelled
 last known; a passed reset has no fill and awaits an update. Other measures
 keep their provider labels and units in the quick view.
 
-## Projects Center usage seat (T-302 correction)
-
+## Projects Center usage seat
 The global Projects Center mounts the original compact Usage strip, not the
 large Harness usage widget. It
 subscribes through `useUsage` to the same `UsageStore` as the monitor host,
@@ -74,8 +71,7 @@ Focused monitor, store and strip tests enforce these rules. Test Lens
 acceptance must use private state under the shared test-Lens lock; fixture
 quota readings are labeled synthetic, never presented as vendor verification.
 
-## Active-agent inventory seat (T-546)
-
+## Active-agent inventory seat
 Core usage flows must never name a concrete extension to check active provider
 agents before account removal. Instead, Lens exposes a declared generic backend
 seat (`lens.plugin.agent_inventory`) via

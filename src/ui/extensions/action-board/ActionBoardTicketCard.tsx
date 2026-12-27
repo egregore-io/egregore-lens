@@ -11,6 +11,7 @@ import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type Tick
 import { ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
 import { BoardMarks, BoardProgress } from "./BoardProgress";
 import { JiraChip } from "./jira/JiraChip";
+import { TicketCardSeats } from "./ticketSeats";
 
 export const BoardTicketCard = memo(function BoardTicketCard({
   item, library, parent, subtasks, signals, discussion, now, selected, dragProps, onOpen,
@@ -97,6 +98,7 @@ export const BoardTicketCard = memo(function BoardTicketCard({
         {discussion?.open ? <span className="lens-abl-talk"><Talk taskId={item.id} discussion={discussion} /></span> : null}
         <Owner item={item} reviewing={kind === "review"} library={library} />
         {!library && item.project && <span className="lens-board-card-project">· {item.project}</span>}
+        <TicketCardSeats item={item} />
       </div>
     </div>
   );

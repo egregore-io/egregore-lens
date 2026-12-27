@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { useToasts } from "@/stores/toasts";
 import { useMemo, useState } from "react";
 import { mentionTargetsOf } from "./recipientDecision";
 import { fileOwnerRecipient } from "@/ports/comments/CommentsPort";
@@ -298,6 +299,7 @@ function Harness({
         autoPickReason={ownership.autoPickReason}
         saving={ownership.saving}
         unsentCount={ownership.unsent.length}
+        unsentTo={ownership.unsentTo}
         lastSend={ownership.lastSend}
         sending={ownership.sending}
         sendError={ownership.sendError}
@@ -314,6 +316,34 @@ function Harness({
 }
 
 describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
+  it("a margin reply previews its parent even when the port only exposes the latest mark", async () => {
+    const mark = makeDraftMark("t1", "TH-1", "@pilot hello", 10);
+    mark.latest!.address = "TH-1:001:001";
+    const parent = { ...mark.latest!, id: "parent", address: "TH-1:001", provenance: "relay",
+      author: { kind: "agent", label: "nel", id: "a_nel" } };
+    const port = { listEntries: async () => ({ threadId: "t1", entries: [parent], olderEntries: null }),
+      subscribe: () => () => undefined } as unknown as DeliveringCommentsPort;
+    const delivery: CommentDelivery = {
+      targets: [nelTarget, designerTarget], ownerLinkId: null, projectManagerLinkId: null, unavailableReason: null, send: vi.fn(),
+    };
+    const hook = renderHook(() => useFileOwnership({ port, path: "/repo/plan.md", marks: [mark], delivery }));
+    await waitFor(() => expect(hook.result.current.notSent.get("t1")?.to).toEqual(["nel", "pilot"]));
+    expect(hook.result.current.unsentTo).toEqual(["nel", "pilot"]);
+  });
+
+  it("says that an owner was not changed also when another file is shown meanwhile", async () => {
+    let refuse!: (error: Error) => void;
+    const port = { getFileOwner: async (path: string) => ({ path, storageKind: "record", owner: null, source: "none", projectId: null }),
+      setFileOwner: () => new Promise((_, reject) => { refuse = reject; }), subscribe: () => () => undefined } as unknown as DeliveringCommentsPort;
+    const hook = renderHook(({ path }) => useFileOwnership({ port, path, marks: [], delivery: null }), { initialProps: { path: "/repo/plan.md" } });
+    const toasts = renderHook(() => useToasts());
+    let done!: Promise<boolean>;
+    act(() => { done = hook.result.current.setOwner({ id: "bot", label: "bot", kind: "agent", recipient: null }); });
+    hook.rerender({ path: "/repo/other.md" });
+    await act(async () => { refuse(new Error("Nexus did not answer.")); expect(await done).toBe(false); });
+    expect(toasts.result.current.at(-1)?.message).toBe("The owner of plan.md was not changed. Nexus did not answer.");
+  });
+
   it.each(["pending", "failed"])("%s owner read never preselects the PM in a new thread", async (phase) => {
     const readOwner = vi.fn((): Promise<CommentFileOwnershipView> => phase === "failed"
       ? Promise.reject(new Error("Owner read failed"))
@@ -362,7 +392,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     expect(recipientsOf(captured.current)).toEqual([nelTarget.linkId]);
   });
 
-  it("a comment already sent (here: refused by Nexus) keeps its record and is not offered again; Send offers only never-sent drafts, no Retry", async () => {
+  it("a comment that Nexus refused is still offered, with the ones that were never sent", async () => {
     const initial: CommentFileOwnershipView = {
       path: "/repo/plan.md",
       storageKind: "record",
@@ -385,14 +415,13 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m-1" }));
 
     const { unmount } = render(<Harness initialOwnership={initial} marks={[refusedMark, freshMark]} send={send} />);
-    expect(await screen.findByRole("button", { name: "Send 1 comment to @nel" })).toBeTruthy();
-    expect(screen.getByText("1 draft")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Send 2 comments to @nel" })).toBeTruthy();
+    expect(screen.getByText("2 drafts")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /retry|retarget|clear/i })).toBeNull();
     unmount();
 
     render(<Harness initialOwnership={initial} marks={[refusedMark]} send={send} />);
-    await screen.findByRole("button", { name: "File owner: @nel" });
-    expect(screen.queryByRole("button", { name: /send|retry|retarget|clear/i })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Send 1 comment to @nel" })).toBeTruthy();
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -480,7 +509,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     expect(captured.current?.ownerId).toBe("a_nel");
     expect(captured.current?.projectManagerLinkId).toBeNull();
     expect(screen.getByRole("button", { name: "Pick owner to send 1 comment" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Send 1 comment to whom they mention" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send 1 comment to @pilot" }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     // Only the mention; never the namesake "nel" (a_nel_new).
     expect(send.mock.calls.map(([target]) => target.recipient.targetId)).toEqual(["a_pilot"]);
@@ -507,7 +536,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       const { rerender } = render(
         <Harness initialOwnership={initial} marks={[makeDraftMark("t1", "TH-1", "@nel ask @pilot and @ghost", 10)]} send={send} />,
       );
-      fireEvent.click(await screen.findByRole("button", { name: "Send 1 comment to @nel" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Send 1 comment to @nel and @pilot" }));
       await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
       expect(send.mock.calls.map(([target]) => target.label)).toEqual(["nel", "pilot"]);
       expect(await screen.findByText("Sent to @nel")).toBeTruthy();
@@ -545,9 +574,9 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     const before = [nelTarget, worker];
     const after = [nelTarget, newWorker];
     const { rerender, unmount } = render(<Harness initialOwnership={initial} marks={marks} targets={before} send={send} />);
-    await screen.findByRole("button", { name: "Send 1 comment to @nel" });
+    await screen.findByRole("button", { name: "Send 1 comment to @nel and @bot" });
     rerender(<Harness initialOwnership={initial} marks={marks} targets={after} send={send} />);
-    fireEvent.click(screen.getByRole("button", { name: "Send 1 comment to @nel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send 1 comment to @nel and @bot" }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     expect(send.mock.calls.map(([target]) => target.recipient.targetId)).toEqual(["a_nel", "a_bot_2"]);
     unmount();
@@ -555,7 +584,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
     send.mockClear();
     const gone = [nelTarget];
     const second = render(<Harness initialOwnership={initial} marks={marks} targets={before} send={send} />);
-    await screen.findByRole("button", { name: "Send 1 comment to @nel" });
+    await screen.findByRole("button", { name: "Send 1 comment to @nel and @bot" });
     second.rerender(<Harness initialOwnership={initial} marks={marks} targets={gone} send={send} />);
     fireEvent.click(screen.getByRole("button", { name: "Send 1 comment to @nel" }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
@@ -683,7 +712,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       messageId: "m-narrow-1",
     }));
     const initial: CommentFileOwnershipView = {
-      path: "/home/operator/Downloads/temp/python-refresher.py",
+      path: "/home/user/Downloads/temp/python-refresher.py",
       storageKind: "record",
       owner: null,
       source: "none",
@@ -714,7 +743,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
   it("auto-pick is gated OFF and never selects an automatic owner or ambient PM/asker default", async () => {
     expect(AUTO_PICK_OWNER_ENABLED).toBe(false);
     const initial: CommentFileOwnershipView = {
-      path: "/home/operator/Downloads/temp/python-refresher.py",
+      path: "/home/user/Downloads/temp/python-refresher.py",
       storageKind: "record",
       owner: null,
       source: "none",
@@ -947,7 +976,7 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership", () => {
       state: "online",
     };
     const initial: CommentFileOwnershipView = {
-      path: "/home/operator/Downloads/temp/legacy-owned.py",
+      path: "/home/user/Downloads/temp/legacy-owned.py",
       storageKind: "record",
       owner: { kind: "agent", id: "nel", label: "nel", recipient: null },
       source: "mockup_owner",

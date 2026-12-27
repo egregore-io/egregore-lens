@@ -111,7 +111,7 @@ function briefDoc(patch: Partial<ProjectDoc> = {}, content = BRIEF): ProjectDoc 
     status: "draft",
     importance: "",
     updated_at: Date.now() - 12 * 60_000,
-    path: "/home/operator/project/.internal/docs/close-brief.md",
+    path: "/home/user/project/.internal/docs/close-brief.md",
     wikilinks: [],
     metadata: {},
     content,
@@ -491,7 +491,7 @@ describe("Nerve Center page", () => {
     cleanups.push(registerPageHistoryDoor(({ label, updatedAt }) => <button type="button">{label} ({updatedAt > 0 ? "door" : ""})</button>));
     renderPage();
     expect(screen.getByText("owner chip for triage")).toBeTruthy();
-    expect(owner.mock.calls[0][0]).toMatchObject({ projectId: "project-1", pagePath: "/home/operator/project/.internal/docs/close-brief.md" });
+    expect(owner.mock.calls[0][0]).toMatchObject({ projectId: "project-1", pagePath: "/home/user/project/.internal/docs/close-brief.md" });
     expect(screen.queryByTitle("Owner: triage")).toBeNull();
     expect(screen.getByRole("button", { name: "updated 12m ago (door)" })).toBeTruthy();
     const margin = margins[margins.length - 1];
@@ -565,7 +565,7 @@ describe("Nerve Center page", () => {
     const writer = vi.fn<ProjectPageWriter>();
     const { container } = renderPage({ writer });
     const scope = scopes[scopes.length - 1];
-    expect(scope).toMatchObject({ projectId: "project-1", pagePath: "/home/operator/project/.internal/docs/close-brief.md", enabled: true, fallbackOwner: "triage" });
+    expect(scope).toMatchObject({ projectId: "project-1", pagePath: "/home/user/project/.internal/docs/close-brief.md", enabled: true, fallbackOwner: "triage" });
     expect(scope.source.startsWith("---")).toBe(true);
     expect(within(screen.getByTestId("scope")).getByRole("heading", { level: 1, name: "Close brief" })).toBeTruthy();
     expect(within(screen.getByTestId("comments-body")).getByTestId("ticket-close")).toBeTruthy();
@@ -688,7 +688,7 @@ describe("Nerve Center page", () => {
         <PageComponentRegistryProvider registry={makeRegistry()}>
           <NerveHomeApiProvider api={createNerveHomeApi()}>
             <ProjectNerveCenterTab
-              projectId="project-1" projectName="Lens" nerveRoot="/home/operator/project/.internal"
+              projectId="project-1" projectName="Lens" nerveRoot="/home/user/project/.internal"
               page={page} target={{}} onPage={setPage} onTarget={() => {}}
               onOpenDocumentTab={() => {}} onOpenFolder={() => {}} trackers={null}
             />
@@ -783,7 +783,7 @@ describe("Nerve Center page", () => {
 
   it("a sibling tab in the same leaf unmounts the page's host; the draft is there when the tab comes back", () => {
     // Reviewer, hold 3 finding 1: hosts share the app's drafts, which outlive any host's mount.
-    const key = pageDraftKey("project-1", "/home/operator/project/.internal/docs/close-brief.md");
+    const key = pageDraftKey("project-1", "/home/user/project/.internal/docs/close-brief.md");
     APP_PAGE_DRAFTS.set(key, undefined);
     const writer = vi.fn<ProjectPageWriter>(async (input) => briefDoc({}, input.content));
     const host = () => (
@@ -1264,7 +1264,7 @@ describe("a same page read again (the page comments' file watcher)", () => {
 
 describe("C-043: Mark read on a page", () => {
   afterEach(cleanup);
-  const PATH = "/home/operator/project/.internal/docs/close-brief.md";
+  const PATH = "/home/user/project/.internal/docs/close-brief.md";
 
   /** A section row's read chip elsewhere in the app, reading the same receipts. */
   function SectionChip() {

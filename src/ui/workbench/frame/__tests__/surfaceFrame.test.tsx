@@ -9,6 +9,7 @@
  * jsdom cannot compute :hover, so the reveal rules are pinned on the shipped
  * stylesheet; tests/browser/surface-frame-layout.mjs proves them in Chromium.
  */
+import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import postcss, { type Rule } from "postcss";
@@ -235,13 +236,16 @@ describe("the general header: same controls in every placement, by policy", () =
     state = { ...state, maximized: { surfaceId: filesId, regionId: "right", restore: null } as never };
     const port = mockPort(state);
     render(
-      <TiledRegion
-        renderContext={renderContext("right")}
-        node={state.regions.right.tree!}
-        port={port}
-        renderSurface={(s) => <DeclaringSurface id={s.id} />}
-        activeSurfaceId={filesId}
-      />,
+      <>
+        <RailStripSeat port={port} />
+        <TiledRegion
+          renderContext={renderContext("right")}
+          node={state.regions.right.tree!}
+          port={port}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />}
+          activeSurfaceId={filesId}
+        />
+      </>,
     );
     const restore = screen.getByRole("button", { name: "Restore" });
     fireEvent.click(restore);
@@ -751,4 +755,29 @@ describe("every pop-out shows a visible × and closes with × and Esc", () => {
     const phoneCapsule = rules().find((r) => r.selectors.includes(`html[data-lens-phone] ${shown}`))!;
     expect(phoneCapsule.decls.get("position")).toMatch(/^sticky$/);
   });
+});
+
+describe("a pane that has the focus", () => {
+  const bare = (html: string) => {
+    document.body.innerHTML = html;
+    const without: string[] = [];
+    root.walkRules((rule) => {
+      if (rule.nodes.some((node) => node.type === "decl" && node.prop === "outline" && node.value === "none")) {
+        without.push(...rule.selectors.filter((one) => one.endsWith(":focus-visible")).map((one) => one.replace(/:focus-visible$/, "")));
+      }
+    });
+    return without.some((selector) => document.querySelector("[data-it]")!.matches(selector));
+  };
+
+  it.each([
+    ["a pane of the work area or the side, small or large", '<div data-surface-frame="rail" tabindex="-1" class="lens-tile-frame" data-it></div>'],
+    ["a floating pane", '<div data-surface-frame="overlay" tabindex="-1" class="lens-floating-surface" data-it></div>'],
+    ["the Browser in it", '<div data-surface-frame="rail"><section tabindex="-1" class="browser-surface" data-it></section></div>'],
+    ["the Files body in it", '<div data-surface-frame="rail"><div role="region" tabindex="-1" data-it></div></div>'],
+  ])("draws no ring around %s", (_name, html) => expect(bare(html)).toBe(true));
+
+  it.each([
+    ["a button", "<button data-it></button>"], ["a field", "<input data-it>"], ["a link", '<a href="#" data-it></a>'],
+    ["a row walked with the arrows", '<div role="option" tabindex="-1" data-it></div>'], ["a button that Tab skips", '<button tabindex="-1" data-it></button>'],
+  ])("leaves the mark of %s inside", (_name, html) => expect(bare(`<div data-surface-frame="rail">${html}</div>`)).toBe(false));
 });

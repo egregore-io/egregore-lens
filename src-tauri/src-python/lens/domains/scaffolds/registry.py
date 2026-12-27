@@ -403,7 +403,7 @@ AGENT_SECTION_PARAMS: set[str] = {
 }
 
 
-def _classify_annotation(ann: Any) -> tuple[str, bool, list[str] | None]:
+def _classify_annotation(annotation: Any) -> tuple[str, bool, list[str] | None]:
     """Map a typing annotation to (kind, optional, choices?) for the UI.
 
     kind ∈ {int, float, bool, str, select, json}. select is for Literal
@@ -412,8 +412,8 @@ def _classify_annotation(ann: Any) -> tuple[str, bool, list[str] | None]:
     """
     import typing as _t
 
-    origin = _t.get_origin(ann)
-    args = _t.get_args(ann)
+    origin = _t.get_origin(annotation)
+    args = _t.get_args(annotation)
 
     optional = False
     if origin is _t.Union:
@@ -421,22 +421,22 @@ def _classify_annotation(ann: Any) -> tuple[str, bool, list[str] | None]:
         if len(non_none) < len(args):
             optional = True
         if len(non_none) == 1:
-            ann = non_none[0]
-            origin = _t.get_origin(ann)
-            args = _t.get_args(ann)
+            annotation = non_none[0]
+            origin = _t.get_origin(annotation)
+            args = _t.get_args(annotation)
         else:
             return ("json", optional, None)
 
     if origin is _t.Literal:
         return ("select", optional, [str(a) for a in args])
 
-    if ann is bool:
+    if annotation is bool:
         return ("bool", optional, None)
-    if ann is int:
+    if annotation is int:
         return ("int", optional, None)
-    if ann is float:
+    if annotation is float:
         return ("float", optional, None)
-    if ann is str:
+    if annotation is str:
         return ("str", optional, None)
 
     return ("json", optional, None)
@@ -468,8 +468,8 @@ def _scaffold_schema(sid: str, cls: type, entry: dict[str, Any]) -> ScaffoldSche
             continue
         if name in _HIDDEN_SCAFFOLD_PARAMS:
             continue
-        ann = param.annotation if param.annotation is not inspect.Parameter.empty else str
-        kind, optional, choices = _classify_annotation(ann)
+        annotation = param.annotation if param.annotation is not inspect.Parameter.empty else str
+        kind, optional, choices = _classify_annotation(annotation)
         default = (
             param.default
             if param.default is not inspect.Parameter.empty

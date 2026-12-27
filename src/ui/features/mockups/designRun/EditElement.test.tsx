@@ -14,6 +14,7 @@ type EditProp = { edit: { on: true; ops: { id: string; kind: string }[]; select:
   onInspect: (info: ElementInfo | null, failed: string[]) => void; editBar?: { node: React.ReactNode } | null } | null;
 const live = vi.hoisted(() => ({ props: null as null | { path: string; elementEdit?: EditProp; onHeaderChange?: (h: unknown) => void } }));
 const host = vi.hoisted(() => ({ sendToOwner: null as unknown }));
+vi.mock("../useMockupOwner", () => ({ useMockupRecipients: () => ({ project: null, standalone: false, delivery: null }) }));
 vi.mock("../MockupReviewHost", async () => {
   const React = await import("react");
   return {
@@ -22,7 +23,7 @@ vi.mock("../MockupReviewHost", async () => {
       const report = props.onHeaderChange;
       React.useEffect(() => {
         report?.({
-          versions: [], version: 1, openNotes: 0, notesOpen: false, editingText: false, canvasMode: "look", zoom: 1, fitZoom: true,
+          versions: [], version: 1, sourceHash: "shown", openNotes: 0, notesOpen: false, editingText: false, canvasMode: "look", zoom: 1, fitZoom: true,
           ownerLabel: "Orator", operatorName: "Director", sendToOwner: host.sendToOwner as MockupHeaderState["sendToOwner"],
           onVersionChange: () => undefined, onSelectLook: () => undefined, onSelectNote: () => undefined, onToggleEditText: () => undefined,
           onToggleNotes: () => undefined, onZoomOut: () => undefined, onZoomIn: () => undefined, onZoomReset: () => undefined, onZoomFit: () => undefined,
@@ -48,11 +49,11 @@ vi.mock("./boardPreviews", () => ({
   useBoardPreview: () => ({ src: "data:image/png;base64,", failed: false, pageHeight: 850 }),
 }));
 
-const root = "/work/t1754-integrations-mockups";
+const root = "/work/integrations-mockups";
 const secondRevision = `${root}/integrations-v2.html`;
 const page = (entry: string) => ["desktop", "phone"].map((viewport) => ({ screen: "page", state: "default", viewport, entry }));
 const baseRun: DesignRunManifest = {
-  schema: "lens.design-run", version: 1, generation: 1, id: "folder-int", title: "t1754-integrations-mockups", ticket: null,
+  schema: "lens.design-run", version: 1, generation: 1, id: "folder-int", title: "integrations-mockups", ticket: null,
   screens: [{ id: "page", label: "Page", icon: "LayoutTemplate", states: [{ id: "default", label: "Default" }] }],
   viewports: [{ id: "desktop", kind: "desktop", width: 1360, height: 850 }, { id: "phone", kind: "phone", width: 390, height: 844 }],
   directions: [{ id: "dir-integrations", letter: "A", name: "Integrations" }],
@@ -86,15 +87,18 @@ const sync: ElementInfo = {
   palette: { fills: [{ name: "--jira-primary", value: "#2c2c2c", token: "--jira-primary" }], texts: [], sizes: [12, 14, 16] },
 };
 
+const jsdomModule = "jsdom";
+const PAGE = "<html><body><main id=\"app\"></main><script>render()</script></body></html>";
 function fakeRuntime() {
+  const disk = { kept: PAGE, keptHash: "shown", now: PAGE, nowHash: "sha256:shown" };
   const writes: { copyPath?: string | null; sourcePath: string; text: string }[] = [];
   const append = vi.fn(async () => ({}));
   const close = vi.fn(async () => ({}));
   runtimeFixture.runtime = {
     workspace: {
-      readTree: vi.fn(async () => ({ path: root, updated_at: 0, root: { name: "t1754-integrations-mockups", path: root, is_dir: true, children:
+      readTree: vi.fn(async () => ({ path: root, updated_at: 0, root: { name: "integrations-mockups", path: root, is_dir: true, children:
         ["integrations-v1.html", "integrations-v2.html", "integrations-v2.html.review.json"].map((name) => ({ name, path: `${root}/${name}`, is_dir: false })) } })),
-      readFile: vi.fn(async (path: string) => ({ path, contents: "<html><body><main id=\"app\"></main><script>render()</script></body></html>", binary: false, content_hash: "abc" })),
+      readFile: vi.fn(async (path: string) => ({ path, contents: disk.now, binary: false, content_hash: disk.nowHash })),
       saveBinaryFileCopy: vi.fn(async (input: { sourcePath: string; copyPath?: string | null; bytes: Uint8Array }) => {
         writes.push({ sourcePath: input.sourcePath, copyPath: input.copyPath, text: new TextDecoder().decode(input.bytes) });
         return { path: input.copyPath, status: "saved", message: null };
@@ -102,7 +106,7 @@ function fakeRuntime() {
     },
     comments: {
       append, closeThread: close, reopenThread: vi.fn(),
-      review: { open: vi.fn(async (path: string) => path === secondRevision ? {
+      review: { content: vi.fn(async () => ({ data_url: `data:text/html;base64,${btoa(disk.kept)}`, source_hash: disk.keptHash })), open: vi.fn(async (path: string) => path === secondRevision ? {
         path, versions: [{ number: 1 }], suggestions: [], marks: [{
           number: 2, thread: { id: "t2", state: "open" }, version: 1, page: 1, rect: [0.6, 0.5, 0.2, 0.04], sent: true, quote: "Sync now Configure",
           key: "element:2.5.0.2", entries: [{ author: { type: "user", id: "user", label: "Director" }, body: "Sync now and Configure are too close together." }],
@@ -110,7 +114,7 @@ function fakeRuntime() {
       } : { path, versions: [{ number: 1 }], suggestions: [], marks: [] }) },
     },
   };
-  return { writes, append, close };
+  return { writes, append, close, files: disk };
 }
 
 function setup(width = 1280, overrides: Partial<DesignRunViewProps> = {}) {
@@ -278,6 +282,41 @@ describe("Edit an element", () => {
     await waitFor(() => expect(append).toHaveBeenCalledWith("t2", expect.objectContaining({ body: "Answered by integrations-v2-edit-1.html (edit 1)." })));
     expect(close).toHaveBeenCalledWith("t2");
     expect((await screen.findAllByText("Sent to @Orator")).length).toBeGreaterThan(0);
+  });
+
+  it("Save puts the changes on the page they were made on, though the file has other content by now", async () => {
+    const { writes, files, setRun } = setup();
+    const row = (first: string) => `<div class="row service"><div></div><div></div><div class="actions"><button>${first}</button><button>Configure</button></div></div>`;
+    const page = (...rows: string[]) => `<html><body><main id="app">${rows.map((r) => `<section class="box">${r}</section>`).join("")}</main></body></html>`;
+    files.kept = page("", "", "", row("Sync now"));
+    // The same place in the newer page is another button.
+    files.now = page("", "", "", row("Delete all"), row("Sync now"));
+    files.nowHash = "sha256:newer";
+    await startEdit();
+    inspect(sync);
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Sync all" } });
+    setRun({ ...baseRun, generation: 2 });
+    const save = async () => {
+      fireEvent.click(document.querySelector<HTMLElement>('[data-act="save-edits"]')!);
+      await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save as new version" })); });
+    };
+    // Without that page nothing is written and the change is kept.
+    files.keptHash = "another";
+    await save();
+    await screen.findByText(/Not saved: Lens could not read the page as you saw it/);
+    expect(writes).toEqual([]);
+    expect(screen.getByText("Unsaved: 1 change")).toBeTruthy();
+    expect(edit()!.edit!.ops).toHaveLength(1);
+    files.keptHash = "shown";
+    await save();
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes.map((w) => w.copyPath)).not.toContain(secondRevision);
+    // The saved page as it opens, with its own script run (no @types/jsdom in this repo).
+    const { JSDOM } = await import(/* @vite-ignore */ jsdomModule);
+    const { window: opened } = new JSDOM(writes[0]!.text, { runScripts: "dangerously" }) as { window: Window };
+    await new Promise((resolve) => opened.setTimeout(resolve, 30));
+    expect([...opened.document.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sync all", "Configure"]);
+    await screen.findByText(/integrations-v2\.html itself has changed since; that is not in it/);
   });
 
   it("unsaved changes survive the pane closing as a draft, with a badge to come back to them", async () => {

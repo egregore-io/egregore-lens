@@ -62,14 +62,14 @@ describe("parsePage", () => {
   });
 
   it("keeps plain Markdown verbatim and reads a page with no header", () => {
-    const { page, errors } = parsePage("Follows T-24 and `/home/operator/src/app.ts`; see TR-3 later.");
+    const { page, errors } = parsePage("Follows T-24 and `/home/user/src/app.ts`; see TR-3 later.");
     expect(errors).toEqual([]);
     expect(page.frontmatter.plugins).toEqual([]);
     expect(page.bodyStartLine).toBe(1);
     expect(page.nodes).toEqual([
       {
         type: "markdown",
-        markdown: "Follows T-24 and `/home/operator/src/app.ts`; see TR-3 later.",
+        markdown: "Follows T-24 and `/home/user/src/app.ts`; see TR-3 later.",
         range: { startLine: 1, endLine: 1 },
       },
     ]);

@@ -13,6 +13,16 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .job_facts import (
+    declared_condition,
+    declared_text,
+    message_source,
+    plain_sentence,
+    script_label,
+    sends_messages,
+    serves_web_page,
+    shell_value,
+)
 from .nexus_loops_runner import bus_context, operator_environment
 from .nexus_sdk_jobs import (
     canonical_target,
@@ -24,7 +34,8 @@ from .nexus_sdk_jobs import (
 UNIT = re.compile(r"[A-Za-z0-9_@.:-]+\.(?:timer|service)\Z")
 logger = logging.getLogger(__name__)
 PROPERTIES = ("Id,LoadState,ActiveState,UnitFileState,ExecMainStartTimestamp,"
-              "LastTriggerUSec,NextElapseUSecRealtime,Result,ActiveEnterTimestamp")
+              "LastTriggerUSec,NextElapseUSecRealtime,Result,ActiveEnterTimestamp,"
+              "InactiveEnterTimestamp")
 JOURNAL_EVENTS = {
     "7d4958e842da4a758f6c1cdc7b36dcc5": ("starting", "Service starting"),
     "39f53479d3a045ac8e11786248231fbf": ("success", "Service started"),
@@ -63,9 +74,9 @@ def run_quietly(argv, *, input=None, env=None):
 
 
 def change_source(record, op, runner=run_quietly):
-    argv = ["nexus", "source", op, record["source"]]
+    cli = bus_context(record)["nexus_cli"]
+    argv = [cli, "source", op, record["source"]]
     if runner is run_quietly:
-        argv[0] = bus_context(record)["nexus_cli"]
         result = runner(argv, env=operator_environment(record))
     else:
         result = runner(argv)
@@ -89,7 +100,38 @@ def timestamp(value):
         return None
 
 
+def _answers_from_afar(path, mounts=Path("/proc/self/mounts")):
+    """Whether a path lies in a folder another computer or program answers for.
+
+    Such a folder can stop answering, and a read there then never returns. The
+    mount table is read instead of the path itself, which would already wait.
+    A home that lives in such a folder stays readable.
+    """
+    try:
+        table = mounts.read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+
+    def mount_of(target):
+        best = ("", "")
+        for line in table:
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            place = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), parts[1])
+            if (target == place or target.startswith(place.rstrip("/") + "/")) and len(place) >= len(best[0]):
+                best = (place, parts[2])
+        return best
+
+    place, kind = mount_of(os.path.normpath(path))
+    # "fuseblk" is a local disk.
+    remote = kind == "fuse" or kind.startswith(("fuse.", "nfs", "smb")) or kind in ("cifs", "9p", "afs", "ceph", "autofs")
+    return remote and place != mount_of(str(Path.home()))[0]
+
+
 def _small_text(path, limit):
+    if _answers_from_afar(path):
+        return ""
     try:
         if not stat.S_ISREG(path.stat().st_mode):
             return ""
@@ -107,14 +149,12 @@ def _setting(body, key):
     return matches[-1].strip() if matches else ""
 
 
-def _nexus_job(command, working_dir=""):
-    """Recognize direct calls and bounded, local command wrappers without running them."""
+def _program_text(command, working_dir=""):
+    """Return the command with the text of its local programs, and whether one was read."""
     try:
         words = shlex.split(command)
     except ValueError:
-        return False, None, False
-    if not words:
-        return False, None, False
+        return command, False
     words = [w.replace("%h", str(Path.home())) for w in words]
     bodies = [command]
     working = Path(working_dir.replace("%h", str(Path.home()))).expanduser()
@@ -124,7 +164,36 @@ def _nexus_job(command, working_dir=""):
             path = working / path
         if path.is_absolute():
             bodies.append(_small_text(path, 256 * 1024))
-    corpus = "\n".join(bodies)
+    return "\n".join(bodies), any(bodies[1:])
+
+
+def _job_target(corpus):
+    label = r"([A-Za-z0-9][\w.:-]{0,95})"
+    for pattern in (r"--(?:target|to)[= ]+[\"']?" + label,
+                    r"--target[\"']\s*,\s*(?:default\s*=\s*)?[\"']" + label,
+                    r"^(?:(?:const|let|var)\s+)?TARGET\s*=\s*[\"']" + label):
+        for match in re.finditer(pattern, corpus, re.M):
+            target = canonical_target(match[1])
+            if target:
+                return target
+    # A shell program that fills in several recipients has no single one to show.
+    named = set(re.findall(r"--target[= ]+[\"']?((?:agent|thread):)?\$\{?(\w+)", corpus))
+    if len(named) == 1:
+        prefix, name = named.pop()
+        value = shell_value(corpus, name)
+        return canonical_target(prefix + value) if value else None
+    return None
+
+
+def _nexus_job(command, working_dir=""):
+    """Recognize direct calls and bounded, local command wrappers without running them."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False, None, False
+    if not words:
+        return False, None, False
+    corpus, _ = _program_text(command, working_dir)
     nexus_name = re.search(r"\bnexus\b", corpus, re.I)
     bus_op = re.search(r"\b(?:notify|push|send|publish)\b", corpus)
     # Named Nexus maintenance scripts may be moved or offline during a scan.
@@ -132,16 +201,40 @@ def _nexus_job(command, working_dir=""):
                 for w in words[:4])
     if not ((nexus_name and bus_op) or named):
         return False, None, False
-    label = r"([A-Za-z0-9][\w.:-]{0,95})"
-    target = None
-    for pattern in (r"--(?:target|to)[= ]+[\"']?" + label,
-                    r"--target[\"']\s*,\s*(?:default\s*=\s*)?[\"']" + label,
-                    r"^TARGET\s*=\s*[\"']" + label):
-        match = re.search(pattern, corpus, re.M)
-        if match:
-            target = canonical_target(match[1])
-            break
-    return True, target, bool(re.search(r"(?:^|/)nexus\s+notify\b", command))
+    return True, _job_target(corpus), bool(re.search(r"(?:^|/)nexus\s+notify\b", command))
+
+
+def _job_facts(command, working_dir, stem, target, reminder, service_body="", timer_body="", timed=False):
+    """What the unit and its program declare; anything not written down stays None."""
+    corpus, program_read = _program_text(command, working_dir)
+    source, declared = message_source(corpus)
+    page = serves_web_page(corpus)
+    sends = sends_messages(corpus)
+
+    def declared_line(key):
+        return _setting(service_body, key) or _setting(timer_body, key)
+
+    source_label = declared_text(declared_line("X-Job-Source"))
+    # An always-on program listens when it names what it watches, or tells its
+    # target under a source of its own. A web page only speaks when it is used.
+    listens = None if timed else bool(source_label or (target and declared and not page))
+    if listens is False and page:
+        source, declared = None, True
+    return dict(
+        description=plain_sentence(_setting(service_body, "Description"), stem),
+        source_label=source_label,
+        listens=listens,
+        condition=declared_condition(declared_line("X-Job-Condition")),
+        script=None if reminder else script_label(command),
+        tells="target" if target else "nobody" if program_read and not sends else "unknown",
+        _source=source,
+        _source_by_name=None if declared else stem,
+    )
+
+
+def adopted_program_listens(command, working_dir, target):
+    """The same reading for an always-on program Nexus has taken over."""
+    return _job_facts(command, working_dir or "", "", target, False)["listens"]
 
 
 def _extract_reminder_message(command: str) -> str | None:
@@ -150,7 +243,7 @@ def _extract_reminder_message(command: str) -> str | None:
         words = shlex.split(command)
     except ValueError:
         return None
-    if len(words) < 3 or Path(words[0]).name != "nexus" or words[1] != "notify":
+    if len(words) < 3 or Path(words[0]).stem.lower() != "nexus" or words[1] != "notify":
         return None
     value_flags = {"--target", "--to", "--source", "--summary", "--priority", "--project", "-t", "-s"}
     bool_flags = {"--stdin", "--json", "--quiet", "--wake"}
@@ -269,7 +362,9 @@ class SystemdAdapter:
                 schedule = _timer_schedule(timer)
                 kind = "reminder" if reminder else "script" if timer else "watcher"
                 owner_kind, owner_id = resolve_owner(None, None, target)
-                found.append(dict(id="systemd:" + activation, name=path.stem, origin="systemd",
+                facts = _job_facts(command, _setting(body, "WorkingDirectory"), path.stem,
+                                   target, reminder, body, timer, timed=bool(timer))
+                found.append(dict(facts, id="systemd:" + activation, name=path.stem, origin="systemd",
                                   kind=kind, target=target, unit=activation, schedule=schedule,
                                   owner_kind=owner_kind, owner_id=owner_id,
                                   _service=path.name))
@@ -289,11 +384,19 @@ class SystemdAdapter:
                 script = next((Path(w).name for w in words if re.fullmatch(
                     r"[\w/.-]+\.(?:sh|py|js)", w)), None)
                 owner_kind, owner_id = resolve_owner(None, None, target)
-                found.append(dict(id="cron:" + digest, name=script or "Nexus cron job", origin="cron",
+                facts = _job_facts(command, "", Path(script).stem if script else "", target, reminder,
+                                   timed=True)
+                found.append(dict(facts, id="cron:" + digest, name=script or "Nexus cron job", origin="cron",
                                   kind="reminder" if reminder else "script", unit=None,
                                   target=target, schedule=" ".join(parts[:-1]),
                                   owner_kind=owner_kind, owner_id=owner_id,
                                   _service=None))
+        # A source two programs share says nothing about either of them.
+        sources = [(row["_service"] or row["id"], row["_source"]) for row in found if row["_source"]]
+        for row in found:
+            own = row["_service"] or row["id"]
+            if any(source == row["_source"] and other != own for other, source in sources):
+                row["_source"] = None
         return found
 
     def latest_journal_states(self, services):
@@ -572,4 +675,7 @@ def status(row, states, journal_state=None):
         attention = None
     if row.get("kind") == "watcher" and service.get("ActiveState") == "active":
         outcome = "listening"
-    return dict(enabled=enabled, last_run=last, next_run=following, result=outcome, attention=attention)
+    running = service.get("ActiveState") in ("active", "activating", "reloading") if service else None
+    since = timestamp(service.get("ActiveEnterTimestamp" if running else "InactiveEnterTimestamp"))
+    return dict(enabled=enabled, last_run=last, next_run=following, result=outcome, attention=attention,
+                running=running, since=since)

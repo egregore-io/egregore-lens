@@ -1,11 +1,12 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import type { LayoutPort } from "@/ports";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { toast } from "@/stores/toasts";
 import type { OperatorSessionIdentity } from "@/ui/workbench/contracts/types";
 import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
-import { sessionShellKeyOfTab } from "@/ui/terminal/shellTabs";
+import { isShellTabOpen, sessionShellKeyOfTab } from "@/ui/terminal/shellTabs";
+import { localShellsAvailable } from "@/ui/terminal/localShell";
 
 export function operatorSessionShellKey(identity: OperatorSessionIdentity | undefined): string | null {
   if (!identity?.sessionId.trim()) return null;
@@ -98,4 +99,20 @@ export function useOperatorShellSelection(sessionKey: string | null) {
     }
   }, [frame, layout, sessionKey]);
   return frame;
+}
+
+/** Read-only shell availability & open state for an operator session, keeping
+ * workbench layout store access inside the host shell layer. */
+export function useChatOperatorShellState(
+  identity: OperatorSessionIdentity | undefined,
+  frameKey?: string | null,
+): Readonly<{ offered: boolean; open: boolean; waiting: boolean }> {
+  const layout = useLayoutPortOptional();
+  const contextFrame = useSurfaceFrameKey();
+  const resolvedFrame = frameKey ?? contextFrame;
+  const offered = localShellsAvailable();
+  const sessionKey = operatorSessionShellKey(identity);
+  const open = Boolean(layout && sessionKey && isShellTabOpen(layout, { sessionKey }));
+  const waiting = offered && (!layout || !sessionKey || !resolvedFrame);
+  return useMemo(() => ({ offered, open, waiting }), [offered, open, waiting]);
 }

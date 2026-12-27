@@ -40,6 +40,22 @@ describe("responsivenessObserver", () => {
     expect(marks[1]!.details?.trigger).toBe("keydown");
   });
 
+  it("names the kind of control that was pressed, never its label", () => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { cb(performance.now()); return 1; });
+    installResponsivenessObserver();
+    const host = document.body.appendChild(document.createElement("div"));
+    host.innerHTML = '<button class="lens-composer-control" title="secret">secret</button>' +
+      '<button data-frame-action="expand">secret</button><button data-frame-action="secret">secret</button>';
+    try {
+      for (const button of host.children) button.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    } finally {
+      host.remove();
+    }
+    const marks = getLensPerfMarks().filter((mark) => mark.kind === "interaction_paint");
+    expect(marks.map((mark) => mark.details?.control)).toEqual(["composer-control", "pane-expand", undefined]);
+    expect(JSON.stringify(marks)).not.toContain("secret");
+  });
+
   it("records pane_first_paint, history_load, and lifecycle_ready marks with trace_id", () => {
     recordPaneFirstPaint("board", 120, { trace_id: "tr_pane_1" });
     recordHistoryLoad(210, { trace_id: "tr_hist_1", session_id: "s_1", rows: 50 });

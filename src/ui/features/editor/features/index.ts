@@ -1,6 +1,7 @@
 import type { Extension } from "@codemirror/state";
 import { editorFindEnabled, editorMenuEnabled } from "./defaults";
 import { findFeature } from "./find";
+import { heldLineFeature } from "./heldLine";
 import { lineCommentsFeature, type LineCommentOptions } from "./lineComments";
 import { menuFeature } from "./menu";
 
@@ -17,6 +18,7 @@ export type EditorFeatureOptions = {
 // Find before it would collapse a selection).
 export function editorFeatures(options: EditorFeatureOptions = {}): Extension[] {
   return [
+    heldLineFeature,
     ...(editorFindEnabled ? [findFeature()] : []),
     ...(editorMenuEnabled ? [menuFeature()] : []),
     ...(options.lineComments ? [lineCommentsFeature(options.lineComments)] : []),

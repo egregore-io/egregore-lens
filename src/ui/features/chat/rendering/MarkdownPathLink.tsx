@@ -487,7 +487,7 @@ export function MarkdownPathLink({
   // styles): its name and telling folder, the lines at the reference or a
   // thumbnail on hover, Files on click. An author's own link text stays its label.
   const written = textFromChildren(children) || target.raw;
-  const authored = /^(?:\/|~\/|file:)/i.test(written.trim()) ? undefined : written;
+  const authored = /^(?:\/|~[\\/]|file:|[a-z]:[\\/])/i.test(written.trim()) ? undefined : written;
   const exactCandidates = exactLocalFileCandidates(
     target.raw,
     target.path,

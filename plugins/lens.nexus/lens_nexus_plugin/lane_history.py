@@ -782,6 +782,18 @@ def live_key(row):
             f"row:{row['when']}:{row['role']}")
 
 
+def failed_turns(store, lane):
+    """The kept lines that say why a turn failed, each with the message it answers. No recording holds them."""
+    copy = store.live_copy(lane)
+    asked, failed = None, []
+    for row in copy[1] if copy else ():
+        if row.get("role") == "operator":
+            asked = row.get("messageId") or row.get("id")
+        elif row.get("turnFailed"):
+            failed.append({"after": asked, "row": row})
+    return failed
+
+
 def live_version(row):
     """The observe source uses numeric sequence IDs, sometimes prefixed by its boot."""
     value = str(row.get("sourceSeq", ""))

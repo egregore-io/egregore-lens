@@ -14,4 +14,5 @@ export * from "./terminalBinding";
 export * from "./surfaceDefinitions";
 export * from "./surfaceCardinality";
 export * from "./paneTabs";
+export * from "./bringSplitsTogether";
 export * from "../contracts";

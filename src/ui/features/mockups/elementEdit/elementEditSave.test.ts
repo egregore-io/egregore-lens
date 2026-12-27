@@ -32,6 +32,13 @@ describe("the saved file's name", () => {
   });
 });
 
+const sha = "78b172b4".repeat(8);
+const shown = { version: 1, sourceHash: sha };
+/** The review store's copy of the page as it was shown. */
+const keeps = (text: string, hash = sha) => vi.fn(async () => ({
+  data_url: `data:text/html;base64,${btoa(String.fromCharCode(...new TextEncoder().encode(text)))}`, source_hash: hash,
+}));
+
 describe("Save as new version", () => {
   it("writes the new page and edits.json beside it through the new-file door, and never the reviewed file", async () => {
     const original = "<!doctype html><html><body><main id=\"app\"></main><script>render()</script></body></html>";
@@ -39,7 +46,7 @@ describe("Save as new version", () => {
     const workspace = {
       readFile: vi.fn(async (path: string, _cwd?: string | null, _max?: number | null, visitId?: string | null) => {
         expect(visitId).toMatch(/^mockup-edit-/);
-        return { path, contents: original, truncated: false, binary: false, content_hash: "78b172b4" };
+        return { path, contents: original, truncated: false, binary: false, content_hash: `sha256:${sha}` };
       }),
       readTree: vi.fn(async () => ({ root: { children: [{ name: "integrations-v2.html" }, { name: "integrations-v1.html" }] } })),
       saveBinaryFileCopy: vi.fn(async (input: { sourcePath: string; copyPath?: string | null; bytes: Uint8Array; visitId: string | null }) => {
@@ -47,8 +54,8 @@ describe("Save as new version", () => {
         return { path: input.copyPath!, status: "saved", message: null };
       }),
     };
-    const saved = await saveEditVersion({ workspace, sourcePath: source, draft, savedBy: "Director", owner: "Orator" });
-    expect(saved).toMatchObject({ savedPath: `${root}/integrations-v2-edit-1.html`, editsPath: `${root}/integrations-v2-edit-1.html.edits.json`, number: 1, count: 2, scripted: true });
+    const saved = await saveEditVersion({ workspace, content: keeps(original), shown, sourcePath: source, draft, savedBy: "Director", owner: "Orator" });
+    expect(saved).toMatchObject({ savedPath: `${root}/integrations-v2-edit-1.html`, editsPath: `${root}/integrations-v2-edit-1.html.edits.json`, number: 1, count: 2, scripted: true, changedSince: false });
     expect(writes.map((w) => w.copyPath)).toEqual([`${root}/integrations-v2-edit-1.html`, `${root}/integrations-v2-edit-1.html.edits.json`]);
     // Every write is a new file; the reviewed file is only ever the source the copy is made beside.
     expect(writes.every((w) => w.copyPath !== source && w.sourcePath === source)).toBe(true);
@@ -66,22 +73,58 @@ describe("Save as new version", () => {
       { n: 2, kind: "style", selector: "div.actions", key: "element:2.5.0.2", quote: "Services", before: { gap: "8px" }, after: { gap: "12px" },
         instruction: edits.instructions[1].slice(3), viewport: "desktop 1360", note: { number: 2, text: "Sync now and Configure are too close together." } },
     ]);
-    expect(edits).toMatchObject({ schema: "lens.mockup-edits.v1", source: "integrations-v2.html", source_hash: "78b172b4", saved_as: "integrations-v2-edit-1.html", saved_by: "Director", owner: "Orator", replay: "script" });
+    expect(edits).toMatchObject({ schema: "lens.mockup-edits.v1", source: "integrations-v2.html", source_hash: `sha256:${sha}`, saved_as: "integrations-v2-edit-1.html", saved_by: "Director", owner: "Orator", replay: "script" });
   });
 
   it("stops before writing when the page cannot be read whole", async () => {
     const save = vi.fn();
     await expect(saveEditVersion({
       workspace: { readFile: async () => ({ path: source, contents: "x", truncated: true, binary: false }), readTree: async () => ({ root: {} }), saveBinaryFileCopy: save },
-      sourcePath: source, draft, savedBy: "Director", owner: null,
+      content: keeps("x"), shown, sourcePath: source, draft, savedBy: "Director", owner: null,
     })).rejects.toThrow(/too large/);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("saves the page as it was shown when the file holds something newer, and says so", async () => {
+    const writes: string[] = [];
+    const workspace = {
+      readFile: async (path: string) => ({ path, contents: "<body>Newer</body>", truncated: false, binary: false, content_hash: "sha256:other" }),
+      readTree: async () => ({ root: { children: [{ name: "integrations-v2.html" }] } }),
+      saveBinaryFileCopy: async (input: { copyPath?: string | null; bytes: Uint8Array }) => {
+        writes.push(new TextDecoder("utf-8", { ignoreBOM: true }).decode(input.bytes));
+        return { path: input.copyPath!, status: "saved", message: null };
+      },
+    };
+    const content = keeps("\uFEFF<body>Résumé 進捗\r\n</body>");
+    const saved = await saveEditVersion({ workspace, content, shown: { version: 3, sourceHash: sha }, sourcePath: source, draft, savedBy: "Director", owner: null });
+    expect(content).toHaveBeenCalledWith(source, 3);
+    expect(writes[0]!.startsWith("\uFEFF<body>Résumé 進捗\r\n<script data-lens-edits")).toBe(true);
+    expect(writes[0]).not.toContain("Newer");
+    expect(JSON.parse(writes[1]!).source_hash).toBe(`sha256:${sha}`);
+    expect(saved.changedSince).toBe(true);
+    const text = buildSendMessage({ by: "Director", title: "integrations-v2.html", saved, ops: draft.ops, extra: "" });
+    expect(text).toContain("It has changed since");
+    expect(text).not.toContain("unchanged");
+  });
+
+  it("writes nothing when the page it was shown cannot be had", async () => {
+    const save = vi.fn();
+    const workspace = {
+      readFile: async (path: string) => ({ path, contents: "x", truncated: false, binary: false, content_hash: `sha256:${sha}` }),
+      readTree: async () => ({ root: {} }), saveBinaryFileCopy: save,
+    };
+    const attempt = (content: ReturnType<typeof keeps>, at: typeof shown | null = shown) =>
+      saveEditVersion({ workspace, content, shown: at, sourcePath: source, draft, savedBy: "Director", owner: null });
+    await expect(attempt(keeps("x", "other"))).rejects.toThrow(/could not read the page as you saw it/);
+    await expect(attempt(vi.fn(async () => { throw new Error("Unknown file review version"); }))).rejects.toThrow(/could not read the page as you saw it/);
+    await expect(attempt(keeps("x"), null)).rejects.toThrow(/could not read the page as you saw it/);
     expect(save).not.toHaveBeenCalled();
   });
 });
 
 describe("Send to the owner", () => {
   it("one message: full paths, the steps in plain words, each selector and review key, the view, and Operator's line", () => {
-    const saved = { sourcePath: source, savedPath: `${root}/integrations-v2-edit-1.html`, editsPath: `${root}/integrations-v2-edit-1.html.edits.json`, number: 1, count: 2, scripted: true };
+    const saved = { sourcePath: source, savedPath: `${root}/integrations-v2-edit-1.html`, editsPath: `${root}/integrations-v2-edit-1.html.edits.json`, number: 1, count: 2, scripted: true, changedSince: false };
     const text = buildSendMessage({ by: "Director", title: "integrations-v2.html", saved, ops: draft.ops, extra: "Keep the gap on the phone layout too." });
     expect(text).toContain("Director edited integrations-v2.html and saved it as a new version (2 changes).");
     expect(text).toContain("The page builds its markup in its script, so change it there");

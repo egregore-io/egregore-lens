@@ -2,13 +2,18 @@ import type { ProjectDocSummary } from "@/ui/extensions/host";
 import { nerveByline } from "./projectWikiModel";
 
 export const collectionTones: Record<string, string> = {
-  plans: "var(--lens-project-blue)",
-  specs: "var(--lens-project-purple)",
-  briefs: "var(--lens-project-orange)",
-  reports: "var(--lens-project-green)",
-  documents: "var(--lens-project-indigo)",
-  rcas: "var(--lens-md-code)",
+  plans: "var(--lens-section-plans)",
+  specs: "var(--lens-section-specs)",
+  briefs: "var(--lens-section-briefs)",
+  reports: "var(--lens-section-reports)",
+  documents: "var(--lens-section-documents)",
+  rcas: "var(--lens-section-rcas)",
 };
+
+export function sectionTone(id: string): string {
+  if (id === "decisions") return "var(--lens-section-decisions)";
+  return collectionTones[id] ?? collectionTones.documents;
+}
 
 export function isDirectory(id: string) {
   return Object.prototype.hasOwnProperty.call(collectionTones, id);

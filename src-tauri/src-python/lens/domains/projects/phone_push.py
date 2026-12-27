@@ -62,6 +62,7 @@ from lens.schemas import (
     NeedsYouPushVapidKeyArgs,
     NeedsYouPushVapidKeyResult,
 )
+from lens.platform_support import private_file_mode
 from lens.stores import scaffold_cache
 from lens.stores.needs_you_schema import ensure_needs_you_schema
 
@@ -199,7 +200,7 @@ def _write_vapid_to_file(path: Path, keypair: VapidKeyPair) -> None:
     fd = os.open(str(tmp_path), flags, 0o600)
     try:
         try:
-            os.fchmod(fd, 0o600)
+            private_file_mode(fd)
         except OSError:
             pass
         view = memoryview(payload)

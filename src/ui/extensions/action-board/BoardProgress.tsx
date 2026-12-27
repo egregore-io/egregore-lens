@@ -1,22 +1,25 @@
+import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { Eye } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { FileChip } from "@/ui/extensions/host";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { humanTaskTypeLabel, humanUiPartLabel, humanVerdictLabel, humanizeEnumToken } from "@/lib/humanLabels";
 import { actionDisplayTitle, statusLabel, taskType, type ActionItem } from "./actionBoardModel";
-import { activeBoardLinks, hasHold, mockupProgress, needsMockup, possiblyStuck, updateLine } from "./actionBoardListModel";
+import { activeBoardLinks, hasHold, isPersonAssignee, mockupProgress, needsMockup, possiblyStuck, updateLine } from "./actionBoardListModel";
 import { itemKind } from "./actionBoardColumns";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import "./board-progress.css";
+import { said } from "@/lib/boardWord";
 
 /** The active round's reviewed_by link, independent of the ticket's owner. */
 export function LinkedReviewer({ reviewer, projectId }: { reviewer: string; projectId?: string | null }) {
   const ownerDisplay = useTicketOwnerDisplay();
+  const you = isPersonAssignee(reviewer);
   const resolved = ownerDisplay(projectId, reviewer);
-  const label = resolved.name || reviewer;
-  return <span className="lens-abl-own" data-reviewer-link="true" title={`Reviewer (linked): ${resolved.title || label}`}>
+  const label = you ? "You" : resolved.name || reviewer;
+  return <span className="lens-abl-own" data-reviewer-link="true" title={`Reviewer (linked): ${you ? label : resolved.title || label}`}>
     <span className="lens-abl-oav">
-      <Identicon seed={label} className="lens-abl-av" />
+      <Identicon seed={you ? label : agentFaceSeed(label, reviewer)} className="lens-abl-av" />
       <i className="lens-abl-rv lens-identity-signal" aria-hidden="true"><Eye /></i>
     </span>
     <span className="lens-abl-nm">{label}</span>
@@ -51,7 +54,7 @@ function currentStep(item: ActionItem, links: ReturnType<typeof activeBoardLinks
 export function BoardMarks({ item, withProgress }: { item: ActionItem; withProgress?: boolean }) {
   const uiPart = item.metadata?.ui_part ? humanUiPartLabel(String(item.metadata.ui_part)) : "";
   return <span className="lens-board-marks">
-    <span data-board-type={taskType(item)?.toLowerCase() || "ticket"}>{humanTaskTypeLabel(taskType(item), "Ticket")}</span>
+    <span data-board-type={taskType(item)?.toLowerCase() || "ticket"}>{humanTaskTypeLabel(taskType(item), said(item.egregoreProjectId, "Ticket"))}</span>
     {uiPart && <span>{uiPart}</span>}
     {hasHold(item) && !(withProgress && item.activeReview?.verdict?.toUpperCase() === "HOLD") && <strong>Held</strong>}
     {possiblyStuck(item) && <b>Possibly stuck</b>}

@@ -70,9 +70,9 @@ describe("assertLabBinding hostile-env isolation", () => {
   });
 
   it("refuses HOME/NEXUS_HOME outside the lab root even when LAB_ROOT is /tmp", () => {
-    const { env } = labEnv({ HOME: "/home/operator" });
+    const { env } = labEnv({ HOME: "/home/user" });
     expect(() => assertLabBinding(env)).toThrow(/HOME=.*escapes|does not exist/);
-    const { env: env2 } = labEnv({ NEXUS_HOME: "/home/operator/.nexus" });
+    const { env: env2 } = labEnv({ NEXUS_HOME: "/home/user/.nexus" });
     expect(() => assertLabBinding(env2)).toThrow(/NEXUS_HOME/);
   });
 

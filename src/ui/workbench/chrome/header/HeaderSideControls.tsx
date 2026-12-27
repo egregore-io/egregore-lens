@@ -11,6 +11,8 @@ type HeaderSideControlsProps = {
   sideHeaderMinWidth: string;
   sideHeaderWidth: string;
   sideOpen: boolean;
+  /** Its tabs are drawn: not over a pane that has a row of its own there. */
+  stripShown?: boolean;
 };
 
 export function HeaderSideControls({
@@ -21,6 +23,7 @@ export function HeaderSideControls({
   sideHeaderMinWidth,
   sideHeaderWidth,
   sideOpen,
+  stripShown = sideOpen,
 }: HeaderSideControlsProps) {
   return (
     <div
@@ -39,7 +42,7 @@ export function HeaderSideControls({
         <TitlebarPortal slot="narrow-rail">
           <div
             className="lens-header-side-tab-area"
-            data-visible={sideOpen || freezeSideHeader ? "true" : "false"}
+            data-visible={stripShown || freezeSideHeader ? "true" : "false"}
           >
             {children}
           </div>

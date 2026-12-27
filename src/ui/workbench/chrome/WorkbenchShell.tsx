@@ -356,7 +356,7 @@ function WorkbenchShellFrame({
   const engine = useWorkbenchEngine();
   const popout = isPopoutWindowId(layout.windowId);
   // this window's part in the window model (tabs in and out, focus from another
-  // window, the window list; a pop-out's ×, Esc and OS close return its tabs).
+  // window, the window list; a pop-out's × and OS close return its tabs).
   useOsWindowHost(layout, {
     surfaceSnapshot: (surfaceId) => engine.stores.surfaceState.getState().records[surfaceId]?.snapshot,
   });
@@ -527,7 +527,8 @@ function WorkbenchShellFrame({
           this positioned container. Mounted after the workbench so it
           stacks on top via DOM order even at the same z-index. */}
       <AppHeader />
-      {!popout && resolvedLastChat ? (
+      {/* A chat of a plugin is reached through the ease of access button. */}
+      {!popout && resolvedLastChat?.kind === "egregore" ? (
         <LastChatCornerButton
           chatTitle={cornerTitle}
           hidden={cornerHidden}

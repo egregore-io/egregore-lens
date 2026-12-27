@@ -4,6 +4,7 @@
 // (`workspace.read_workspace_file`, metadata for the chip, the first lines
 // for the peek), the desktop bridge's image thumbnail, and a plugin kind's
 // own peek for agents, channels and messages.
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { isCredentialPreviewPath } from "@/lib/filePreviewName";
 import {
   lensRuntimeVisit,
@@ -13,6 +14,18 @@ import {
   type LensRuntimeContract,
   type PersistedActionItem,
 } from "@/runtime";
+import {
+  ensureDecision,
+  ensureTicket,
+  entityDoorFromRuntime,
+  getDecisionByIdOrRef,
+  getTicketByIdOrRef,
+  isDecisionStale,
+  isTicketStale,
+  subscribeDecisionEntity,
+  subscribeTicketEntity,
+  syncBoardEntityVisit,
+} from "@/stores/entities/boardEntityStore";
 import type { ProjectCommit, ProjectSymbolMatch } from "@/runtime/types/projects";
 import type { CommitLinkTarget } from "@/ui/features/projects/commitUri";
 import type { SymbolLinkTarget } from "@/ui/features/projects/symbolUri";
@@ -51,6 +64,10 @@ export type AliasDataOptions = {
   retryNonce?: number;
 };
 
+function entityDoorForRuntime(runtime: LensRuntimeContract | null) {
+  return entityDoorFromRuntime(runtime);
+}
+
 /** The view, cache key and lookup belong to the same installed runtime visit. */
 export function useAliasData(
   alias: string,
@@ -73,10 +90,60 @@ export function useAliasData(
 ): ReferenceDataState<AliasTarget> | null {
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
+  syncBoardEntityVisit(visit);
+
+  const subscribeEntity = useCallback(
+    (listener: () => void) =>
+      kind === "task"
+        ? subscribeTicketEntity(alias, listener)
+        : subscribeDecisionEntity(alias, listener),
+    [alias, kind],
+  );
+  const readTicket = useCallback(() => (kind === "task" ? getTicketByIdOrRef(alias) : null), [alias, kind]);
+  const readDecision = useCallback(() => (kind === "decision" ? getDecisionByIdOrRef(alias) : null), [alias, kind]);
+  const liveTicket = useSyncExternalStore(subscribeEntity, readTicket, readTicket);
+  const liveDecision = useSyncExternalStore(subscribeEntity, readDecision, readDecision);
+
   const key = visit !== null ? `ref:${visit}:${alias}` : null;
   // Interactive callers (peeks, overlays) omit `priority` and run ahead of passive chips.
   const priority = options.priority ?? "high";
-  const state = useReferenceData(key, aliasLoader(alias, kind, runtime), { ...options, priority });
+  const hasLive = kind === "task" ? liveTicket !== null : liveDecision !== null;
+  const liveStale = hasLive && (kind === "task" ? isTicketStale(alias) : isDecisionStale(alias));
+  // When a held record was marked stale by a disconnect/catch-up gap, keep showing the
+  // held copy immediately (never blank!) while revalidating once on first use.
+  useEffect(() => {
+    if (options.enabled === false || !hasLive || !liveStale) return;
+    const door = entityDoorForRuntime(runtime);
+    if (!door) return;
+    if (kind === "task" && (door.getBatch || door.get)) {
+      void ensureTicket(alias, door, { allowLean: true });
+    } else if (kind === "decision" && (door.getDecisionsBatch || door.getDecision)) {
+      void ensureDecision(alias, door);
+    }
+  }, [alias, hasLive, kind, liveStale, options.enabled, runtime]);
+
+  // Keep referenceData subscribed whenever enabled so refreshReferenceData and board
+  // refresh events always find active readers; acquireReferenceData skips redundant RPCs
+  // when the entity store already holds a fresh record.
+  const state = useReferenceData(key, aliasLoader(alias, kind, runtime), {
+    ...options,
+    priority,
+  });
+
+  const liveState = useMemo<ReferenceDataState<AliasTarget> | null>(() => {
+    if (kind === "task" && liveTicket) {
+      return { status: "ready", data: { kind: "task", task: liveTicket } };
+    }
+    if (kind === "decision" && liveDecision) {
+      return { status: "ready", data: { kind: "decision", decision: liveDecision } };
+    }
+    return null;
+  }, [kind, liveDecision, liveTicket]);
+
+  // Held copy ALWAYS wins over transient `unavailable` so a line cut never blanks known chips.
+  // An authoritative `missing` clears the held copy in boardEntityStore (making liveState null),
+  // so `missing` wins only when it is newer than any held copy.
+  if (liveState) return liveState;
   if (options.enabled === false) return state;
   return state ?? { status: "unavailable" as const };
 }
@@ -86,12 +153,37 @@ export function aliasLoader(
   want: "task" | "decision",
   runtime: LensRuntimeContract | null = null,
 ): ReferenceLoader<AliasTarget> {
+  const door = entityDoorForRuntime(runtime);
   const lookup = runtime?.projects?.lookupRef;
   return async () => {
-    if (!lookup) return { status: "unavailable" };
+    if (want === "task" && door?.getBatch) {
+      const res = await ensureTicket(alias, door, { allowLean: true, forceRefresh: true });
+      if (res.status === "ready") return { status: "ready", data: { kind: "task", task: res.entity } };
+      if (res.status === "missing") return { status: "missing" };
+    }
+    if (want === "decision" && door?.getDecisionsBatch) {
+      const res = await ensureDecision(alias, door, { forceRefresh: true });
+      if (res.status === "ready") return { status: "ready", data: { kind: "decision", decision: res.entity } };
+      if (res.status === "missing") return { status: "missing" };
+    }
+    if (!lookup) {
+      if (want === "task" && door?.get) {
+        const res = await ensureTicket(alias, door, { allowLean: true, forceRefresh: true });
+        if (res.status === "ready") return { status: "ready", data: { kind: "task", task: res.entity } };
+        if (res.status === "missing") return { status: "missing" };
+      }
+      if (want === "decision" && door?.getDecision) {
+        const res = await ensureDecision(alias, door, { forceRefresh: true });
+        if (res.status === "ready") return { status: "ready", data: { kind: "decision", decision: res.entity } };
+        if (res.status === "missing") return { status: "missing" };
+      }
+      return { status: "unavailable" };
+    }
     try {
       const found = await lookup(alias);
-      if (want === "task" && found?.kind === "task" && found.task) return { status: "ready", data: { kind: "task", task: found.task } };
+      if (want === "task" && found?.kind === "task" && found.task) {
+        return { status: "ready", data: { kind: "task", task: found.task } };
+      }
       if (want === "decision" && found?.kind === "decision" && found.decision && found.decision.ref === alias) {
         return { status: "ready", data: { kind: "decision", decision: found.decision } };
       }

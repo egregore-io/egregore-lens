@@ -7,6 +7,9 @@
 // links through `remarkReferences` (on the parsed Markdown tree, never the
 // source string) or `ReferenceText` (plain text), and opens through
 // `openReference`; nothing else in the app carries its own pattern.
+import type { ChatMediaAttachment } from "@/runtime/types/chat";
+import { addressPathOf, isHomePath as writtenFromHome } from "@/files/paths";
+import { parseEntryAddress } from "@/threads/entryAddress";
 import type { PeekProvider } from "./peekProtocol";
 import {
   decodeBarePathProvenanceTitle,
@@ -239,7 +242,7 @@ export type AgentPeekLiveState = Readonly<{
   settledNotice?: AgentPeekSettledNotice | null;
   canSend?: boolean;
   cannotSendReason?: string | null;
-  send?: (text: string) => Promise<void>;
+  send?: (text: string, attachments?: readonly ChatMediaAttachment[]) => Promise<void>;
   openMain?: () => void;
   openRail?: () => void;
 }>;
@@ -353,25 +356,41 @@ const decisionKind = aliasKind("decision", "D-[1-9]\\d*");
 // projects.ref_lookup accepts positive aliases of up to 16 digits. A thread
 // entry (TH-3#2) is a different address and cannot be shortened to its thread.
 const DISCUSSION_NUMBER = "[1-9]\\d{0,15}";
-const DISCUSSION = `(?:[TD]-${DISCUSSION_NUMBER}/)?TH-${DISCUSSION_NUMBER}`;
+// One message in a discussion has more after a colon. parseEntryAddress says whether it is one.
+const DISCUSSION = `(?:[TD]-${DISCUSSION_NUMBER}/)?TH-${DISCUSSION_NUMBER}(?::\\w+)*`;
 const DISCUSSION_EXACT = new RegExp(`^${DISCUSSION}$`);
 const DISCUSSION_IN_TEXT = new RegExp(`(?<![\\w@#!/-])${DISCUSSION}(?![\\w#/-])`, "g");
 const PRECEDING_DISCUSSIONS = new RegExp(`(?<![\\w@#!/-]|\\w\\.)(?:${DISCUSSION}[—–,;])+$`);
 const FOLLOWING_DISCUSSIONS = new RegExp(`^(?:[—–,;]${DISCUSSION})+(?![\\w#/-]|\\.\\w)`);
 const discussionRef = (text: string): Reference => ({ kind: "discussion", text, value: text });
+/** What people see of a reference to one message: its discussion. */
+export const shownDiscussion = (written: string) => written.replace(/:.*$/s, "");
+function namesMessage(text: string): boolean {
+  try {
+    parseEntryAddress(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 const discussionKind: ReferenceKind = {
   id: "discussion",
   exact(token) {
     const text = token.trim();
-    return DISCUSSION_EXACT.test(text) ? discussionRef(text) : null;
+    return DISCUSSION_EXACT.test(text) && (!text.includes(":") || namesMessage(text)) ? discussionRef(text) : null;
   },
-  scan: (text, limit) => aliasSpans(text, DISCUSSION_IN_TEXT, limit, discussionRef),
+  scan: (text, limit) => aliasSpans(text, DISCUSSION_IN_TEXT, limit, discussionRef).map((span) => {
+    if (!span.ref.text.includes(":") || namesMessage(span.ref.text)) return span;
+    // `TH-12:30` is the discussion, and then something else.
+    const ref = discussionRef(shownDiscussion(span.ref.text));
+    return { ...span, end: span.start + ref.text.length, ref };
+  }),
 };
 
-// A `~/` path, with an optional `:line[:column]` or `#L<line>` (as absolute paths are read).
-const HOME_PATH = /^~\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+$/;
+// A `~/` path (`~\` on Windows), with an optional `:line[:column]` or `#L<line>` (as absolute paths are read).
+const HOME_PATH = /^~[\\/][^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+$/;
 const HOME_PATH_IN_TEXT =
-  /(?<![\w~./:-])~\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?/g;
+  /(?<![\w~./:-])~[\\/][^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?/g;
 const HOME_LOCATION = /^(.*?)(?::(\d+)(?::\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?$/;
 
 function homePathReference(raw: string): Reference | null {
@@ -381,25 +400,33 @@ function homePathReference(raw: string): Reference | null {
   const match = HOME_LOCATION.exec(normalized);
   const path = match?.[1] ?? normalized;
   const line = Number(match?.[2] ?? match?.[3] ?? 0);
-  if (path.length <= 2 || path.endsWith("/")) return null;
+  if (path.length <= 2 || /[\\/]$/.test(path)) return null;
   return { kind: "path", text, value: path, path, ...(line > 0 ? { line } : {}) };
 }
 
 /** Whether a path reference is under the user's home (`~/`): it opens once this runtime's home is known. */
 export function isHomePath(ref: Reference): boolean {
-  return ref.kind === "path" && ref.text.startsWith("~/");
+  return ref.kind === "path" && writtenFromHome(ref.text);
 }
 
 const FILE_URL_IN_TEXT =
   /(?<![\w:/.])file:\/\/(?:localhost)?\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?/gi;
+
+/** `C:\Users\Ana Maria\notes.md`: on Windows a person's name is often in the folder. Not a command (`C:\bin\node.exe a\b.js`). */
+function spacesOnlyInFolders(text: string): boolean {
+  const parts = text.split(/[\\/]/);
+  const file = parts.pop()!;
+  return /^[a-z]:$/i.test(parts.shift() ?? "") && !/\s/.test(file) &&
+    parts.every((part) => !/[\t\r\n:"'`<>|*?]|\s\s|\s-|\.\w+\s|\s$/.test(part));
+}
 
 const pathKind: ReferenceKind = {
   id: "path",
   ownsWord: true,
   exact(token) {
     const text = token.trim();
-    if (text.startsWith("~/")) return homePathReference(text);
-    if ((!/^file:\/\/(?:localhost)?\//i.test(text) && !text.startsWith("/")) || /\s/.test(text)) return null;
+    if (writtenFromHome(text)) return homePathReference(text);
+    if (!/^(?:(?:file:\/\/(?:localhost)?)?\/|[a-z]:(?:\\|\/(?!\/)))/i.test(text) || (/\s/.test(text) && !spacesOnlyInFolders(text))) return null;
     const target = parseLocalFileLink({ href: text, text });
     if (!target || !isLinkableLocalPath(target.path)) return null;
     return { kind: "path", text, value: target.path, path: target.path, ...(target.line ? { line: target.line } : {}) };
@@ -444,9 +471,9 @@ const pathKind: ReferenceKind = {
   href: (ref) => {
     if (isHomePath(ref)) return `${REFERENCE_SCHEME}path:${encodeURIComponent(ref.text)}`;
     if (/^file:\/\//i.test(ref.text)) {
-      return `${ref.value}${ref.line ? `:${ref.line}` : ""}`;
+      return addressPathOf(`${ref.value}${ref.line ? `:${ref.line}` : ""}`);
     }
-    return ref.text;
+    return addressPathOf(ref.text);
   },
 };
 
@@ -1326,7 +1353,7 @@ export type CodeSpanLink = { start: number; end: number; url: string; kind: stri
 // An absolute path or an http(s) address as a word of code: at the start, or
 // after a space, an opening bracket or a quote (as bare paths are found in prose).
 const CODE_WORD =
-  /(^|[\s([<{'"\u201c\u2018])((?:\/|https?:\/\/)[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/gi;
+  /(^|[\s([<{'"\u201c\u2018])((?:\/|[a-z]:(?:\\|\/(?!\/))|https?:\/\/)[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/gi;
 
 /**
  * The links inside one INLINE code span's text (never a fenced block): a span
@@ -1591,7 +1618,7 @@ function pushTextWithBarePaths(
     const encodedPunct = match.trailingPunct ? encodeGeneratedTrailingPunct(match.trailingPunct) : undefined;
     // A marked link: it counts in the row's budget (ReferenceBudget) like
     // every generated reference, so many paths never mount many live chips.
-    const link = markedLink(match.path, "path", [{ type: "text", value: match.path }]);
+    const link = markedLink(addressPathOf(match.path), "path", [{ type: "text", value: match.path }]);
     out.push(encodedPunct ? { ...link, data: { hProperties: { "data-lens-generated-punct": encodedPunct } } } : link);
     budget.left -= 1;
     at = match.end;

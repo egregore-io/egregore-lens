@@ -141,8 +141,8 @@ function AuditRows({ item }: { item: ActionItem }) {
     </article>)}
     {snapshot?.limited && <small>Checked the 500 most recent entries across all projects.</small>}
     {choosing && <DialogFrame title="Link to a ticket" returnFocusTo={trigger.current} onClose={() => setChoosing(undefined)}>
-      <div className="ticket-audit-picker">{tickets.map(ticket =>
-        <button type="button" key={ticket.id} disabled={saving} onClick={() => void submit(choosing, ticket.id)}>
+      <div className="lens-dialog-rows">{tickets.map(ticket =>
+        <button type="button" className="lens-dialog-row" key={ticket.id} disabled={saving} onClick={() => void submit(choosing, ticket.id)}>
           {ticket.ref} {ticket.title}
         </button>)}</div>
     </DialogFrame>}

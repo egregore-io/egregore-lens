@@ -35,10 +35,24 @@ from lens.stores.scaffold_cache import _connect_ui_cache_db
 SenderFn = Callable[..., str]
 DEFAULT_OVERFLOW_MAX_CHARS = 1800
 _NON_AGENT_RECIPIENTS = frozenset({"", "unassigned"})
+# Good to know, nothing to do: these never start a turn. They go along with another notice, or
+# reach an agent while it is in a turn anyway.
+QUIET_RULES = frozenset({"closed_by_person", "reopened_by_person"})
 _IDEM_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._:-]+")
 _DELIVERY_FAILURE_BACKOFF_LOCK = threading.Lock()
 _DELIVERY_FAILURE_BACKOFF: dict[tuple[str, str], tuple[int, int]] = {}
+# Maps (db_key, recipient_id) -> seen_absent_from_roster. A missing recipient stays
+# paused (items left un-notified) until the live roster lists them again.
+_PAUSED_MISSING_RECIPIENTS: dict[tuple[str, str], bool] = {}
 _DELIVERY_FAILURE_BACKOFF_MS = 60_000
+_MISSING_RECIPIENT_RE = re.compile(
+    r"cannot resolve nexus agentid|not found:\s*agent|agent_not_found|recipient_purged|no longer exists|unknown recipient",
+    re.IGNORECASE,
+)
+
+
+def _is_missing_recipient_error(exc: Exception) -> bool:
+    return bool(_MISSING_RECIPIENT_RE.search(str(exc or "")))
 
 
 def _sanitize_idem_segment(value: str) -> str:
@@ -218,7 +232,7 @@ def send_message(
     sender: SenderFn | None = None,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
-    """``lens msg <to> --priority urgent|normal --topic "<subject>" -m "..."``.
+    """``lens-cmd msg <to> --priority urgent|normal --topic "<subject>" -m "..."``.
     Urgent delivers immediately via ``sender``; normal goes into the recipient's inbox."""
     recipient = (to or "").strip()
     clean_topic = (topic or "").strip()
@@ -406,7 +420,7 @@ def evaluate_inbox_digests(
                 continue
             unread = conn.execute(
                 """
-                SELECT id, sender_id, topic, body, created_at_ms, notified_at_ms
+                SELECT id, sender_id, topic, body, created_at_ms, notified_at_ms, rule
                 FROM board_inbox_messages
                 WHERE recipient_id = ? AND read_at_ms IS NULL
                 ORDER BY topic ASC, created_at_ms ASC
@@ -444,6 +458,14 @@ def evaluate_inbox_digests(
                 continue
 
             with _DELIVERY_FAILURE_BACKOFF_LOCK:
+                paused = _PAUSED_MISSING_RECIPIENTS.get((db_key, recipient_id))
+                if paused is not None:
+                    if fresh and paused:
+                        _PAUSED_MISSING_RECIPIENTS.pop((db_key, recipient_id), None)
+                    else:
+                        if not fresh and not paused:
+                            _PAUSED_MISSING_RECIPIENTS[(db_key, recipient_id)] = True
+                        continue
                 backoff = _DELIVERY_FAILURE_BACKOFF.get((db_key, recipient_id))
             if backoff is not None:
                 set_at, until_at = backoff
@@ -461,7 +483,13 @@ def evaluate_inbox_digests(
 
             should_notify = False
             reason = ""
-            if is_idle and not eligible_for_idle_inbox:
+            only_quiet = all(
+                set(str(r[6] or "").split(",")) <= QUIET_RULES for r in unnotified_rows
+            )
+            if only_quiet:
+                should_notify = fresh and turn_active
+                reason = "quiet"
+            elif is_idle and not eligible_for_idle_inbox:
                 # Rule 2: idle non-PM agent with NO active tickets/reviews does NOT get an inbox notice (PM rule applies).
                 should_notify = False
             elif is_idle and eligible_for_idle_inbox:
@@ -559,6 +587,34 @@ def evaluate_inbox_digests(
         try:
             msg_id = sender(recipient_id, notice, priority="normal", idempotency_key=idem_key)
         except Exception as exc:  # noqa: BLE001 — isolate per-recipient failure so earlier deliveries commit
+            if _is_missing_recipient_error(exc):
+                facts_now = runtime_facts.get(recipient_id)
+                fresh_now = isinstance(facts_now, dict) and facts_now.get("fresh") is True
+                with _DELIVERY_FAILURE_BACKOFF_LOCK:
+                    _DELIVERY_FAILURE_BACKOFF.pop((db_key, recipient_id), None)
+                    first_pause = (db_key, recipient_id) not in _PAUSED_MISSING_RECIPIENTS
+                    _PAUSED_MISSING_RECIPIENTS[(db_key, recipient_id)] = not fresh_now
+                if first_pause:
+                    logger.warning(
+                        "inbox notifications paused for missing agent %s (%d unread item(s)): %s — will resume automatically if the agent returns, or reassign their tickets / clear their inbox",
+                        recipient_id,
+                        len(notify_rows),
+                        exc,
+                    )
+                    try:
+                        from lens.domains.logs.events import emit_lens_nexus_event
+
+                        emit_lens_nexus_event(
+                            event="board.inbox.recipient_missing",
+                            level="warn",
+                            component="lens.board.inbox",
+                            outcome="paused",
+                            summary=f"Inbox notifications paused for missing agent {recipient_id} ({len(notify_rows)} unread item(s)); will resume if the agent returns.",
+                            data={"recipient": recipient_id, "count": len(notify_rows), "reason": str(exc)},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
             logger.warning("inbox digest delivery failed for %s: %s", recipient_id, exc)
             with _DELIVERY_FAILURE_BACKOFF_LOCK:
                 _DELIVERY_FAILURE_BACKOFF[(db_key, recipient_id)] = (
@@ -569,6 +625,7 @@ def evaluate_inbox_digests(
 
         with _DELIVERY_FAILURE_BACKOFF_LOCK:
             _DELIVERY_FAILURE_BACKOFF.pop((db_key, recipient_id), None)
+            _PAUSED_MISSING_RECIPIENTS.pop((db_key, recipient_id), None)
         sent_ids = [str(r[0]) for r in notify_rows]
         succeeded.append((recipient_id, len(notify_rows), reason, overflow_path, msg_id, sent_ids))
 

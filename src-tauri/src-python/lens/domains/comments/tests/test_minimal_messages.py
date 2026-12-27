@@ -50,3 +50,13 @@ def test_a_reply_may_echo_the_pointer_or_the_old_location_fields():
               "payload": {"id": "TH-7", "type": "file", "content": "Yes.", "path": "/x.md", "anchor": "a"}}
     assert _parse_reply(json.dumps(today)) == ("TH-7", "file", "Yes.")
     assert _parse_reply(json.dumps(before)) == ("TH-7", "file", "Yes.")
+
+
+def test_notification_commands_use_lens_cmd_and_never_python_or_script(monkeypatch, tmp_path):
+    default_home = tmp_path / "egregore-lens"
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    msg = json.loads(encode_message("TH-628", "file", 0, "Check line 42", home=default_home, location=LOCATION))
+    assert msg["payload"]["reply"] == 'lens-cmd thread reply TH-628 "<your reply>"'
+    assert msg["payload"]["history"] == "lens-cmd thread history TH-628"
+    assert "python3" not in msg["payload"]["reply"] and "lens_thread.py" not in msg["payload"]["reply"]
+    assert "python3" not in msg["payload"]["history"] and "lens_thread.py" not in msg["payload"]["history"]

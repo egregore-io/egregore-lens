@@ -241,3 +241,16 @@ def test_image_approval_requires_exact_decodable_bytes(tmp_path):
         with pytest.raises(ValueError):
             export_release(root, **package)
     assert not list(root.iterdir())
+
+
+def test_history_and_publishing_require_supported_locks(monkeypatch, tmp_path):
+    from lens.domains.projects import guide_release, nerve_history
+
+    monkeypatch.setattr(guide_release, "fcntl", None)
+    monkeypatch.setattr(nerve_history, "fcntl", None)
+    monkeypatch.delattr(os, "geteuid", raising=False)
+    with pytest.raises(ValueError, match="unavailable"):
+        select_release(tmp_path, release="1", manifest_sha256="1" * 64, expected_current=None)
+    directory, _, problem = nerve_history._open_home(tmp_path)
+    assert directory is None and "unavailable" in problem
+    assert not list(tmp_path.iterdir())

@@ -3,7 +3,7 @@ import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensProjectsRuntime, type LensRuntimeContract } from "@/runtime";
 import { ThemeScope, type ThemeAttributes } from "@/ui/design/ThemeScope";
-import { evictProjectDetailCacheSafe, readProjectDetailCachedSafe } from "./projectReadCacheAccess";
+import { evictProjectDetailCacheSafe, followProjectDetailSafe, followedProjectDetailSafe } from "./projectReadCacheAccess";
 import { projectThemeScope, readAppearance, type Appearance, type ThemeTab } from "./projectAppearance";
 
 export type ProjectAppearanceState = Readonly<{
@@ -250,6 +250,7 @@ function createSource(projects: LensProjectsRuntime, id: string): SourceRecord {
   let sequence = 0;
   let fetchSubscribers = 0;
   let pendingTimer: number | null = null;
+  let unfollow: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
   const clearPendingTimer = () => {
@@ -293,7 +294,7 @@ function createSource(projects: LensProjectsRuntime, id: string): SourceRecord {
     let valid = false;
     let mismatched = false;
     try {
-      const { project } = await readProjectDetailCachedSafe(projects, id);
+      const { project } = await followedProjectDetailSafe(projects, id);
       if (project.id === id) {
         valid = true;
         next = project.metadata?.appearance ? readAppearance(project.metadata.appearance) : null;
@@ -352,6 +353,7 @@ function createSource(projects: LensProjectsRuntime, id: string): SourceRecord {
           window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
         }
         armPendingTimer();
+        unfollow = followProjectDetailSafe(projects, id);
         void refresh();
       }
 
@@ -364,6 +366,8 @@ function createSource(projects: LensProjectsRuntime, id: string): SourceRecord {
               window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
             }
             clearPendingTimer();
+            unfollow?.();
+            unfollow = null;
             sequence++;
           }
         }

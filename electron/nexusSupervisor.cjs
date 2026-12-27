@@ -8,6 +8,7 @@ const https = require("node:https");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const { bundledPluginEnv, ensureBundledPlugins } = require("./bundledPlugins.cjs");
 const { stopChildGracefully } = require("./bridgeShutdown.cjs");
 
 const NEXUS_VERSION_LOCK_FILE = "nexus-version-lock.json";
@@ -15,16 +16,23 @@ const NEXUS_BUNDLE_MANIFEST_FILE = "nexus-bundle-manifest.json";
 
 const DEFAULT_HEALTH_PATH = "/api/v1/health";
 const DEFAULT_STARTUP_POLL_MS = 150;
-const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
+const DEFAULT_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 45_000 : 15_000;
+const DEFAULT_WIN32_FIRST_START_TIMEOUT_MS = 120_000;
 const DEFAULT_HEALTH_INTERVAL_MS = 5_000;
 const DEFAULT_HEALTH_TIMEOUT_MS = 2_000;
 const DEFAULT_UNHEALTHY_THRESHOLD = 3;
+// A process that ends is replaced at once. One that still runs and does not answer
+// may be working: it is stopped only after a minute without any answer.
+const DEFAULT_SILENT_THRESHOLD = 12;
 const DEFAULT_INITIAL_BACKOFF_MS = 500;
 const DEFAULT_MAX_BACKOFF_MS = 15_000;
 const DEFAULT_CRASH_LOOP_WINDOW_MS = 60_000;
 const DEFAULT_MAX_CRASH_LOOP_RESTARTS = 5;
 const DEFAULT_HEALTHY_RESET_MS = 10_000;
-const DEFAULT_STOP_TIMEOUT_MS = 3_000;
+// Nexus gives itself five seconds to shut down in order.
+const DEFAULT_STOP_TIMEOUT_MS = 8_000;
+const GATEWAY_STOP_TIMEOUT_MS = 1_500;
+const PREVIOUS_STOP_MS = 6_500;
 
 function readJsonFileSync(filePath) {
   try {
@@ -34,13 +42,34 @@ function readJsonFileSync(filePath) {
   }
 }
 
+// The packaged child publishes a numeric loopback origin. Never copy the
+// discovery record (which carries credentials) or use this hint for routing.
+function bundledOrigin(value) {
+  const match = typeof value === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(value);
+  return match && Number(match[1]) <= 65535 ? value : null;
+}
+
 function isExecutableSync(filePath) {
   try {
-    fs.accessSync(filePath, fs.constants.X_OK);
+    const mode = process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK;
+    fs.accessSync(filePath, mode);
     return true;
   } catch {
     return false;
   }
+}
+
+function isValidIpcEndpointPath(socketPath, platform = process.platform) {
+  if (!socketPath || typeof socketPath !== "string" || socketPath.includes("\0")) {
+    return false;
+  }
+  if (platform === "win32") {
+    if (/^\\\\\.\\pipe\\/i.test(socketPath)) {
+      return /^\\\\\.\\pipe\\[^\\]+/i.test(socketPath);
+    }
+    return path.win32.isAbsolute(socketPath);
+  }
+  return path.isAbsolute(socketPath);
 }
 
 function sha256FileSync(filePath) {
@@ -149,9 +178,10 @@ function resolveBundledNexusRuntime({ rootDir, env = process.env, verifyChecksum
     }
   }
 
+  const defaultRelBin = path.join("bin", process.platform === "win32" ? "nexus.exe" : "nexus");
   const relBin = typeof manifest.binary === "string" && manifest.binary.trim()
     ? manifest.binary.trim()
-    : path.join("bin", "nexus");
+    : defaultRelBin;
   const binaryPath = path.resolve(bundleDir, relBin);
   let realBundle;
   try {
@@ -218,6 +248,41 @@ function resolveBundledNexusRuntime({ rootDir, env = process.env, verifyChecksum
   };
 }
 
+/** Windows has no SIGTERM: a signal ends the daemon at once. So it is asked over its own local connection. */
+function askDaemonToStop(nexusHome, pid) {
+  const info = readJsonFileSync(path.join(nexusHome, "daemon-ipc-endpoint.json"));
+  if (!info || info.pid !== pid || typeof info.path !== "string" || !isValidIpcEndpointPath(info.path)) {
+    return Promise.reject(new Error("No connection to this daemon"));
+  }
+  const body = Buffer.from(JSON.stringify({
+    version: 1, requestId: crypto.randomUUID(), token: info.token,
+    caller: { name: "operator", project: "default", sessionId: "local-operator", runtimeId: "local-operator", kind: "human", tier: "admin" },
+    call: { mode: "query", method: "local.daemon.shutdown", params: { processId: pid } },
+  }));
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(body.length);
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ path: info.path });
+    let answer = Buffer.alloc(0);
+    const fail = () => { socket.destroy(); reject(new Error("The daemon did not take the request")); };
+    socket.setTimeout(2_000, fail);
+    socket.once("error", fail);
+    socket.once("close", fail);
+    socket.once("connect", () => socket.write(Buffer.concat([head, body])));
+    socket.on("data", chunk => {
+      answer = Buffer.concat([answer, chunk]);
+      if (answer.length < 4 || answer.length < 4 + answer.readUInt32BE(0)) return;
+      try {
+        if (JSON.parse(answer.subarray(4, 4 + answer.readUInt32BE(0))).result?.accepted !== true) return fail();
+      } catch {
+        return fail();
+      }
+      resolve();
+      socket.destroy();
+    });
+  });
+}
+
 /**
  * Probe the Nexus daemon AF_UNIX IPC endpoint declared in `$NEXUS_HOME/daemon-ipc-endpoint.json`.
  */
@@ -228,7 +293,7 @@ function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS
     return Promise.resolve({ ok: false, reason: "endpoint_missing" });
   }
   // Real Nexus `daemon-ipc-endpoint.json` (revision 1) uses `path`; accept legacy
-  // `socketPath` / `socket_path` only as fallbacks.
+  // `socketPath` / `socket_path` and Windows `pipe` / `pipePath` / `pipe_path` as fallbacks.
   const rawPath =
     typeof info.path === "string" && info.path.trim()
       ? info.path.trim()
@@ -236,9 +301,15 @@ function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS
         ? info.socketPath.trim()
         : typeof info.socket_path === "string" && info.socket_path.trim()
           ? info.socket_path.trim()
-          : "";
+          : typeof info.pipe === "string" && info.pipe.trim()
+            ? info.pipe.trim()
+            : typeof info.pipePath === "string" && info.pipePath.trim()
+              ? info.pipePath.trim()
+              : typeof info.pipe_path === "string" && info.pipe_path.trim()
+                ? info.pipe_path.trim()
+                : "";
   const socketPath = rawPath;
-  if (!socketPath || !path.isAbsolute(socketPath) || socketPath.includes("\0")) {
+  if (!isValidIpcEndpointPath(socketPath)) {
     return Promise.resolve({ ok: false, reason: "endpoint_invalid" });
   }
 
@@ -385,6 +456,7 @@ function detectExternalSystemdInstall({ env = process.env, nexusHome } = {}) {
   }
   const markers = [
     path.join(candidateHome, ".config", "systemd", "user", "nexus-daemon.service"),
+    path.join(candidateHome, ".config", "systemd", "user", "nexus-gateway.service"),
     path.join(candidateHome, ".local", "state", "nexus", "current"),
   ];
   for (const marker of markers) {
@@ -441,16 +513,24 @@ function createNexusSupervisor(options = {}) {
   const onStatusChange =
     typeof options.onStatusChange === "function" ? options.onStatusChange : null;
 
+  const platform = options.platform ?? process.platform;
   const startupPollMs = options.startupPollMs ?? DEFAULT_STARTUP_POLL_MS;
-  const startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
+  const startupTimeoutMs = options.startupTimeoutMs ?? (platform === "win32" ? 45_000 : 15_000);
+  const firstStartTimeoutMs =
+    options.firstStartTimeoutMs
+    ?? (options.startupTimeoutMs === undefined && platform === "win32"
+      ? DEFAULT_WIN32_FIRST_START_TIMEOUT_MS
+      : startupTimeoutMs);
   const healthIntervalMs = options.healthIntervalMs ?? DEFAULT_HEALTH_INTERVAL_MS;
   const healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
   const unhealthyThreshold = options.unhealthyThreshold ?? DEFAULT_UNHEALTHY_THRESHOLD;
+  const silentThreshold = options.silentThreshold ?? DEFAULT_SILENT_THRESHOLD;
   const initialBackoffMs = options.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
   const maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
   const crashLoopWindowMs = options.crashLoopWindowMs ?? DEFAULT_CRASH_LOOP_WINDOW_MS;
   const maxCrashLoopRestarts = options.maxCrashLoopRestarts ?? DEFAULT_MAX_CRASH_LOOP_RESTARTS;
   const healthyResetMs = options.healthyResetMs ?? DEFAULT_HEALTHY_RESET_MS;
+  const askFirst = options.askFirst ?? process.platform === "win32";
   const defaultStopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
 
   const logFilePath =
@@ -468,6 +548,10 @@ function createNexusSupervisor(options = {}) {
   let state = "idle";
   let ownership = "none"; // "none" | "adopted" | "supervised"
   let child = null;
+  let gatewayChild = null;
+  let gatewayDrain = null;
+  let pluginsReady = false;
+  let daemonEnv = null;
   let stopping = false;
   let stopPromise = null;
   let startedOnce = false;
@@ -476,6 +560,8 @@ function createNexusSupervisor(options = {}) {
   let healthTimer = null;
   let restartTimer = null;
   let healthySinceMs = null;
+  let daemonStartedAtMs = null;
+  let firstStart = false;
   let consecutiveFailures = 0;
   let restartCount = 0;
   let backoffAttempt = 0;
@@ -487,6 +573,52 @@ function createNexusSupervisor(options = {}) {
   let daemonBootId = null;
   let adoptedPid = null;
   let healthCheckInFlight = null;
+  let busy = false;
+
+  const handoffFile = path.join(nexusHome, ".lens-bundled-gateway.json");
+  const previous = readJsonFileSync(handoffFile);
+  let bundledGatewayUrl = bundledOrigin(previous?.url);
+  // The IPC boot ID changes on every daemon start. An origin alone cannot
+  // distinguish a surviving bundled daemon from an external replacement.
+  let bundledBootId = typeof previous?.daemonBootId === "string" && previous.daemonBootId.trim()
+    ? previous.daemonBootId : null;
+
+  function saveHandoff(stoppingChildren = {}) {
+    const temp = handoffFile + "." + crypto.randomUUID();
+    try {
+      fs.writeFileSync(temp, JSON.stringify({ url: bundledGatewayUrl, daemonBootId: bundledBootId, ...stoppingChildren }),
+        { flag: "wx", mode: 0o600 });
+      const retryable = new Set(["EPERM", "EACCES", "EBUSY"]);
+      const maxAttempts = process.platform === "win32" ? 5 : 1;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          fs.renameSync(temp, handoffFile);
+          break;
+        } catch (err) {
+          if (attempt >= maxAttempts || !retryable.has(err?.code)) throw err;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * attempt);
+        }
+      }
+    } catch {
+      try { fs.unlinkSync(temp); } catch { /* best effort */ }
+    }
+  }
+
+  // A second Lens can start while the first is closing its Gateway, then
+  // daemon. Let those specific children exit before the normal adoption
+  // probes. Never signal them or use this file to authorize a daemon spawn.
+  async function waitForPreviousStop(gen) {
+    const { stoppingAt, daemonPid, gatewayPid } = previous;
+    const alive = pid => {
+      if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    while (!stopping && gen === generation && Date.now() >= stoppingAt &&
+           Date.now() - stoppingAt < PREVIOUS_STOP_MS &&
+           (alive(daemonPid) || alive(gatewayPid))) {
+      await new Promise(resolve => setTimeout(resolve, startupPollMs));
+    }
+  }
 
   function statusSnapshot() {
     const manifest = resolvedRuntime?.manifest || null;
@@ -502,6 +634,10 @@ function createNexusSupervisor(options = {}) {
       expectedNexusVersion: lock?.nexusVersion || null,
       pid: ownership === "supervised" ? (child?.pid ?? null) : adoptedPid,
       daemonBootId,
+      gatewayPid: gatewayChild?.pid ?? null,
+      bundledGatewayUrl,
+      firstStart,
+      startedAt: daemonStartedAtMs,
       restartCount,
       consecutiveFailures,
       lastError,
@@ -553,15 +689,44 @@ function createNexusSupervisor(options = {}) {
 
   function buildDaemonEnv(runtime) {
     const binDir = path.join(runtime.bundleDir, "bin");
-    const existingPath = env.PATH || "/usr/bin:/bin";
-    return {
+    const winPathKey = process.platform === "win32"
+      ? Object.keys(env).find(key => key.toLowerCase() === "path" && env[key])
+        ?? Object.keys(env).find(key => key.toLowerCase() === "path")
+      : undefined;
+    const existingPath = (winPathKey ? env[winPathKey] : env.PATH)
+      || (process.platform === "win32" ? "" : "/usr/bin:/bin");
+    // A desktop install can create this directory after the daemon starts.
+    const installBin = process.platform === "linux" && env.HOME
+      ? path.join(env.HOME, ".opencode", "bin") : null;
+    const nodeRuntime = path.join(runtime.bundleDir, "node-runtime");
+    // lens-cmd of this Lens for its agents, last: one the person installed wins.
+    // Read at each start, as an AppImage is mounted at another place each time.
+    const commands = path.join(rootDir, "scripts");
+    const hasLensCmd = fs.existsSync(path.join(commands, "lens-cmd"))
+      || (process.platform === "win32" && fs.existsSync(path.join(commands, "lens-cmd.cmd")));
+    const nextEnv = {
       ...env,
+      ...bundledPluginEnv({ runtimeDir: runtime.bundleDir, nexusHome, env }),
       NEXUS_HOME: nexusHome,
       NEXUS_RUNTIME_DIR: runtime.bundleDir,
       LENS_BUNDLED_NEXUS_DIR: runtime.bundleDir,
       LENS_SUPERVISED_NEXUS: "1",
-      PATH: `${binDir}${path.delimiter}${existingPath}`,
     };
+    if (process.platform === "win32") {
+      for (const key of Object.keys(nextEnv)) {
+        if (key.toLowerCase() === "path" && key !== "PATH") delete nextEnv[key];
+      }
+    }
+    // Gateway lifecycle scripts use /usr/bin/env node. An older system
+    // Node cannot run them, even when Gateway itself runs under Electron.
+    nextEnv.PATH = [
+      binDir,
+      ...(fs.existsSync(nodeRuntime) ? [nodeRuntime] : []),
+      ...(existingPath ? [existingPath] : []),
+      ...(installBin && !existingPath.split(path.delimiter).includes(installBin) ? [installBin] : []),
+      ...(hasLensCmd ? [commands] : []),
+    ].join(path.delimiter);
+    return nextEnv;
   }
 
   function healthPathForRuntime() {
@@ -570,6 +735,68 @@ function createNexusSupervisor(options = {}) {
       resolvedRuntime?.versionLock?.healthPath ||
       DEFAULT_HEALTH_PATH
     );
+  }
+
+  // Gateway owns port selection and publishes discovery only after readiness.
+  // An old discovery file must never stand in for a replacement process.
+  function gatewayRecord() {
+    const record = readJsonFileSync(path.join(nexusHome, "gateway.json"));
+    if (!Number.isSafeInteger(record?.pid) || record.pid <= 0 || !record.url) return null;
+    if (gatewayChild) return record.pid === gatewayChild.pid ? record : null;
+    try {
+      process.kill(record.pid, 0);
+    } catch (error) {
+      if (error.code !== "EPERM") return null;
+    }
+    return record;
+  }
+
+  /** Ends Lens's own daemon, in order. The limit is longer than the daemon's own. */
+  function stopDaemon(daemon, timeoutMs = defaultStopTimeoutMs) {
+    return stopChildGracefully(daemon, {
+      timeoutMs,
+      ...(askFirst ? { ask: () => { askDaemonToStop(nexusHome, daemon.pid).catch(() => daemon.kill("SIGTERM")); } } : {}),
+    });
+  }
+
+  function stopGateway(timeoutMs = GATEWAY_STOP_TIMEOUT_MS) {
+    if (!gatewayChild) return gatewayDrain;
+    const old = gatewayChild;
+    gatewayChild = null;
+    gatewayDrain = stopChildGracefully(old, { timeoutMs }).finally(() => { gatewayDrain = null; });
+    return gatewayDrain;
+  }
+
+  function launchGateway(gen, activeDaemon) {
+    const script = path.join(resolvedRuntime.bundleDir, "gateway", "scripts", "gateway-serve.mjs");
+    const worker = spawnFn(process.execPath, [script, "--api-only"], {
+      cwd: resolvedRuntime.bundleDir,
+      env: {
+        ...daemonEnv,
+        ELECTRON_RUN_AS_NODE: "1",
+        NEXUS_GATEWAY_DISCOVERY: "write",
+        NEXUS_GATEWAY_BIND: "127.0.0.1",
+        HOST: "127.0.0.1",
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
+    gatewayChild = worker;
+    emitLog("lens.nexus.supervisor.gateway_start", { gatewayPid: worker.pid });
+    worker.stderr?.on("data", chunk => writeStderr?.(`[lens-gateway] ${chunk}`));
+    function failed(error) {
+      if (gatewayChild !== worker || child !== activeDaemon || stopping || gen !== generation) return;
+      gatewayChild = null;
+      lastError = error;
+      clearTimers();
+      scheduleRestart(gen, "gateway_exit", true);
+    }
+    worker.once("error", err => failed(err.message));
+    worker.once("exit", (code, signal) => failed(`Gateway exited (code=${code}, signal=${signal})`));
+  }
+
+  function matchesBundledDaemon(ipc) {
+    return Boolean(ipc?.ok && bundledGatewayUrl && bundledBootId && ipc.daemonBootId === bundledBootId);
   }
 
   async function runHealthProbe() {
@@ -585,12 +812,22 @@ function createNexusSupervisor(options = {}) {
       lastHealth = result;
       return result;
     }
-    const httpProbe = await probeHttpFn(
-      gatewayUrl,
-      healthPathForRuntime(),
-      healthTimeoutMs,
-    );
+    const worker = gatewayChild;
+    const url = gatewayUrl || gatewayRecord()?.url;
+    const httpProbe = !url && gatewayChild
+      ? { ok: false, reason: "gateway_not_published" }
+      : await probeHttpFn(url || "", healthPathForRuntime(), healthTimeoutMs);
     const ok = Boolean(ipc.ok && httpProbe && httpProbe.ok);
+    if (ok && !stopping && !gatewayUrl && worker && worker === gatewayChild &&
+        bundledOrigin(url) && gatewayRecord()?.url === url &&
+        (child || matchesBundledDaemon(ipc))) {
+      const bootId = typeof ipc.daemonBootId === "string" && ipc.daemonBootId.trim() ? ipc.daemonBootId : null;
+      if (bundledGatewayUrl !== url || bundledBootId !== bootId) {
+        bundledGatewayUrl = url;
+        bundledBootId = bootId;
+        saveHandoff();
+      }
+    }
     const result = {
       ok,
       checkedAt: new Date().toISOString(),
@@ -606,22 +843,78 @@ function createNexusSupervisor(options = {}) {
     return result;
   }
 
+  /** Nexus runs and its Gateway answers, only not that all is well: it is busy, not dead. */
+  function answersBusy(probe) {
+    return Boolean(!probe.ok && probe.ipc?.ok && probe.http?.statusCode);
+  }
+
+  /** Bundled Gateway process is still alive and setting up before publishing gateway.json. */
+  function gatewayStillSettingUp(probe) {
+    return Boolean(
+      !probe.ok
+      && probe.ipc?.ok
+      && gatewayChild
+      && gatewayChild.exitCode === null
+      && gatewayChild.signalCode === null
+      && probe.reason === "gateway_not_published",
+    );
+  }
+
   async function waitForStartupHealth(gen, activeChild) {
-    const deadline = Date.now() + startupTimeoutMs;
+    const effectiveStartupTimeoutMs =
+      firstStart && platform === "win32" ? firstStartTimeoutMs : startupTimeoutMs;
+    const deadline = Date.now() + effectiveStartupTimeoutMs;
     while (!stopping && gen === generation) {
       if (
-        !activeChild ||
         child !== activeChild ||
-        activeChild.exitCode !== null ||
-        activeChild.signalCode !== null
+        (activeChild ? activeChild.exitCode !== null || activeChild.signalCode !== null : ownership !== "adopted")
       ) {
         return false;
       }
       const probe = await runHealthProbe();
-      if (stopping || gen !== generation || child !== activeChild) return false;
-      if (probe.ok) {
+      if (stopping || gen !== generation || child !== activeChild || restartTimer || state === "failed") return false;
+      // A null child is a Gateway-only repair. Recheck the same daemon
+      // before every spawn, including retries after a Gateway exit.
+      if (!activeChild && !matchesBundledDaemon(probe.ipc)) {
+        await stopGateway();
+        if (!stopping && gen === generation) waitForExternalDaemon(gen, "daemon_changed", probe);
+        return false;
+      }
+      if (activeChild && probe.ipc?.ok && !pluginsReady) {
+        try {
+          const ensure = options.ensureBundledPlugins || ensureBundledPlugins;
+          await ensure({ resourcesPath: path.dirname(resolvedRuntime.bundleDir), env: daemonEnv });
+        } catch (error) {
+          if (child !== activeChild) return false;
+          // IPC opens before the daemon finishes installing default plugins.
+          // Keep the same daemon alive while its registry fills in.
+          if (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, Math.max(250, startupPollMs)));
+            continue;
+          }
+          lastError = error.message;
+          emitLog("lens.nexus.supervisor.plugin_setup_failed", { reason: lastError });
+          await handleUnhealthySupervisor(gen, "plugin_setup_failed");
+          return false;
+        }
+        if (stopping || gen !== generation || child !== activeChild) return false;
+        pluginsReady = true;
+      }
+      if (probe.ipc?.ok && !gatewayUrl && !gatewayChild && !gatewayRecord()
+          && fs.existsSync(path.join(resolvedRuntime.bundleDir, "gateway", "scripts", "gateway-serve.mjs"))) {
+        try {
+          launchGateway(gen, activeChild);
+        } catch (error) {
+          lastError = error.message;
+          scheduleRestart(gen, "gateway_spawn_failed", true);
+          return false;
+        }
+        continue;
+      }
+      if (probe.ok && (activeChild || !probe.http?.skipped)) {
         consecutiveFailures = 0;
         lastError = null;
+        firstStart = false;
         healthySinceMs = Date.now();
         setState("healthy", "lens.nexus.supervisor.healthy", {
           daemonBootId,
@@ -631,12 +924,22 @@ function createNexusSupervisor(options = {}) {
         return true;
       }
       if (Date.now() >= deadline) {
-        lastError = `Nexus did not become healthy within ${startupTimeoutMs}ms (${probe.reason || "unknown"})`;
+        lastError = `Nexus did not become healthy within ${effectiveStartupTimeoutMs}ms (${probe.reason || "unknown"})`;
         emitLog("lens.nexus.supervisor.startup_timeout", {
           reason: probe.reason || "timeout",
-          timeoutMs: startupTimeoutMs,
+          timeoutMs: effectiveStartupTimeoutMs,
         });
-        await handleUnhealthySupervisor(gen, "startup_timeout");
+        if (answersBusy(probe) || gatewayStillSettingUp(probe)) {
+          consecutiveFailures = 0;
+          setState(
+            "unhealthy",
+            gatewayStillSettingUp(probe) ? "lens.nexus.supervisor.gateway_setting_up" : "lens.nexus.supervisor.gateway_busy",
+            { reason: probe.reason },
+          );
+          startHealthLoop(gen);
+          return false;
+        }
+        await handleUnhealthySupervisor(gen, "startup_timeout", probe.ipc?.ok && gatewayChild);
         return false;
       }
       await new Promise((resolve) => {
@@ -663,9 +966,16 @@ function createNexusSupervisor(options = {}) {
     if (stopping || gen !== generation) return statusSnapshot();
     if (healthCheckInFlight) return healthCheckInFlight;
     healthCheckInFlight = (async () => {
+      const daemon = child;
+      const gateway = gatewayChild;
       const probe = await runHealthProbe();
-      if (stopping || gen !== generation) return statusSnapshot();
+      if (stopping || gen !== generation || child !== daemon || gateway !== gatewayChild) return statusSnapshot();
 
+      if (!daemon && gateway && probe.ipc?.ok && !matchesBundledDaemon(probe.ipc)) {
+        await stopGateway();
+        if (!stopping && gen === generation) waitForExternalDaemon(gen, "daemon_changed", probe);
+        return statusSnapshot();
+      }
       if (probe.ok) {
         if (
           healthySinceMs !== null &&
@@ -675,7 +985,9 @@ function createNexusSupervisor(options = {}) {
         }
         const wasUnhealthy = state !== "healthy";
         consecutiveFailures = 0;
+        busy = false;
         lastError = null;
+        firstStart = false;
         if (wasUnhealthy) {
           healthySinceMs = Date.now();
           setState("healthy", "lens.nexus.supervisor.recovered", {
@@ -685,6 +997,18 @@ function createNexusSupervisor(options = {}) {
         return statusSnapshot();
       }
 
+      if (answersBusy(probe) || gatewayStillSettingUp(probe)) {
+        consecutiveFailures = 0;
+        if (!busy) {
+          emitLog(
+            gatewayStillSettingUp(probe) ? "lens.nexus.supervisor.gateway_setting_up" : "lens.nexus.supervisor.gateway_busy",
+            { reason: probe.reason },
+          );
+        }
+        busy = true;
+        return statusSnapshot();
+      }
+      busy = false;
       consecutiveFailures += 1;
       lastError = `Health check failed (${probe.reason || "unknown"})`;
       emitLog("lens.nexus.supervisor.health_check_failed", {
@@ -693,15 +1017,15 @@ function createNexusSupervisor(options = {}) {
         threshold: unhealthyThreshold,
       });
 
-      if (consecutiveFailures >= unhealthyThreshold) {
+      if (consecutiveFailures === unhealthyThreshold) {
         healthySinceMs = null;
         setState("unhealthy", "lens.nexus.supervisor.unhealthy", {
           reason: probe.reason || "unknown",
           consecutiveFailures,
         });
-        if (ownership === "supervised") {
-          await handleUnhealthySupervisor(gen, "health_check_failed");
-        }
+      }
+      if (consecutiveFailures >= silentThreshold && (ownership === "supervised" || gatewayChild)) {
+        await handleUnhealthySupervisor(gen, "health_check_failed", probe.ipc?.ok && gatewayChild);
       }
       return statusSnapshot();
     })().finally(() => {
@@ -710,15 +1034,21 @@ function createNexusSupervisor(options = {}) {
     return healthCheckInFlight;
   }
 
-  async function handleUnhealthySupervisor(gen, reason) {
+  async function handleUnhealthySupervisor(gen, reason, gatewayOnly = false) {
     if (stopping || gen !== generation) return;
-    if (ownership !== "supervised") return;
+    if (ownership !== "supervised" && !gatewayChild) return;
     clearTimers();
     const activeChild = child;
+    await stopGateway();
+    if (stopping || gen !== generation || child !== activeChild) return;
+    if (gatewayOnly || ownership === "adopted") {
+      scheduleRestart(gen, reason, true);
+      return;
+    }
     child = null;
     if (activeChild) {
       try {
-        await stopChildGracefully(activeChild, { timeoutMs: defaultStopTimeoutMs });
+        await stopDaemon(activeChild);
       } catch {
         // ignore
       }
@@ -727,7 +1057,7 @@ function createNexusSupervisor(options = {}) {
     scheduleRestart(gen, reason);
   }
 
-  function scheduleRestart(gen, reason) {
+  function scheduleRestart(gen, reason, gatewayOnly = false) {
     if (stopping || gen !== generation) return;
     const now = Date.now();
     crashTimestamps = crashTimestamps.filter((ts) => now - ts <= crashLoopWindowMs);
@@ -761,7 +1091,12 @@ function createNexusSupervisor(options = {}) {
     restartTimer = setTimeout(() => {
       restartTimer = null;
       if (stopping || gen !== generation) return;
-      void spawnSupervised(gen, reason);
+      if (gatewayOnly && (child || ownership === "adopted")) {
+        setState("starting", "lens.nexus.supervisor.gateway_restart");
+        void waitForStartupHealth(gen, child);
+      } else {
+        void spawnSupervised(gen, reason);
+      }
     }, delayMs);
     if (typeof restartTimer.unref === "function") restartTimer.unref();
   }
@@ -823,6 +1158,7 @@ function createNexusSupervisor(options = {}) {
           logExtra: { avoidedDuplicateSpawn: true, trigger: reason },
         });
       }
+      if (existing.ipc?.ok || gatewayRecord()) return waitForExternalDaemon(gen, reason, existing);
     }
 
     const runtime = resolveRuntimeFn({ rootDir, env });
@@ -847,6 +1183,7 @@ function createNexusSupervisor(options = {}) {
     }
 
     ownership = "supervised";
+    firstStart = !fs.existsSync(path.join(nexusHome, "gateway.json")) && !fs.existsSync(handoffFile);
     try {
       fs.mkdirSync(nexusHome, { recursive: true, mode: 0o700 });
     } catch {
@@ -856,13 +1193,14 @@ function createNexusSupervisor(options = {}) {
     const daemonArgs = Array.isArray(options.daemonArgs)
       ? options.daemonArgs
       : ["daemon", "run"];
-    const spawnEnv = buildDaemonEnv(runtime);
+    pluginsReady = false;
+    daemonEnv = buildDaemonEnv(runtime);
 
     let spawned;
     try {
       spawned = spawnFn(runtime.binaryPath, daemonArgs, {
         cwd: runtime.bundleDir,
-        env: spawnEnv,
+        env: daemonEnv,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (err) {
@@ -875,10 +1213,12 @@ function createNexusSupervisor(options = {}) {
     }
 
     child = spawned;
+    daemonStartedAtMs = Date.now();
     setState("starting", "lens.nexus.supervisor.start", {
       reason,
       binaryPath: runtime.binaryPath,
       args: daemonArgs,
+      firstStart,
     });
 
     if (spawned.stderr && typeof spawned.stderr.on === "function") {
@@ -897,7 +1237,7 @@ function createNexusSupervisor(options = {}) {
         reason: lastError,
       });
       clearTimers();
-      scheduleRestart(gen, "process_error");
+      void Promise.resolve(stopGateway()).then(() => scheduleRestart(gen, "process_error"));
     });
 
     spawned.once("exit", (code, signal) => {
@@ -914,7 +1254,7 @@ function createNexusSupervisor(options = {}) {
         signal,
         reason: "unexpected_exit",
       });
-      scheduleRestart(gen, "unexpected_exit");
+      void Promise.resolve(stopGateway()).then(() => scheduleRestart(gen, "unexpected_exit"));
     });
 
     await waitForStartupHealth(gen, spawned);
@@ -957,14 +1297,30 @@ function createNexusSupervisor(options = {}) {
       return statusSnapshot();
     }
 
+    if (resolvedRuntime.ok && !adoptOnly && !forceSupervise && !gatewayUrl && previous?.stoppingAt) {
+      await waitForPreviousStop(gen);
+      if (stopping || gen !== generation) return statusSnapshot();
+    }
+
     // Adopt an already-healthy daemon in `nexusHome` unless forced to supervise.
     if (!forceSupervise) {
       const existing = await runHealthProbe();
       if (stopping || gen !== generation) return statusSnapshot();
+      if (resolvedRuntime.ok && !adoptOnly && !externalSystemd.detected && !gatewayUrl &&
+          matchesBundledDaemon(existing.ipc) && !gatewayRecord() &&
+          fs.existsSync(path.join(resolvedRuntime.bundleDir, "gateway", "scripts", "gateway-serve.mjs"))) {
+        // An interrupted Lens exit may leave only its daemon alive. Own
+        // just the new Gateway and wait for its published HTTP health.
+        ownership = "adopted";
+        daemonEnv = buildDaemonEnv(resolvedRuntime);
+        setState("starting", "lens.nexus.supervisor.gateway_repair");
+        await waitForStartupHealth(gen, null);
+        return statusSnapshot();
+      }
       if (existing.ok) {
         return adoptRunningDaemon(gen, existing);
       }
-      if (adoptOnly) {
+      if (adoptOnly || existing.ipc?.ok || gatewayRecord()) {
         return waitForExternalDaemon(gen, "initial_start", existing);
       }
     }
@@ -1013,11 +1369,13 @@ function createNexusSupervisor(options = {}) {
     healthySinceMs = null;
 
     emitLog("lens.nexus.supervisor.restart_requested", { reason });
+    await stopGateway();
+    if (stopping || gen !== generation) return statusSnapshot();
 
     if (ownership === "supervised" && child) {
       const oldChild = child;
       child = null;
-      await stopChildGracefully(oldChild, { timeoutMs: defaultStopTimeoutMs });
+      await stopDaemon(oldChild);
     } else if (!forceSupervise) {
       const existing = await runHealthProbe();
       if (stopping || gen !== generation) return statusSnapshot();
@@ -1044,7 +1402,7 @@ function createNexusSupervisor(options = {}) {
   }
 
   async function checkHealth() {
-    if (disabled || stopping || state === "stopped") {
+    if (disabled || stopping || ["stopped", "starting", "restarting", "failed"].includes(state)) {
       return statusSnapshot();
     }
     return checkHealthInternal(generation);
@@ -1052,7 +1410,7 @@ function createNexusSupervisor(options = {}) {
 
   function isRunning() {
     return Boolean(
-      stopPromise ||
+      stopPromise || gatewayChild || gatewayDrain ||
         (ownership === "supervised" &&
           child &&
           child.exitCode === null &&
@@ -1068,13 +1426,18 @@ function createNexusSupervisor(options = {}) {
 
     const activeChild = ownership === "supervised" ? child : null;
     const wasAdopted = ownership === "adopted";
+    if (activeChild && !gatewayUrl) {
+      saveHandoff({ stoppingAt: Date.now(), daemonPid: activeChild.pid, gatewayPid: gatewayChild?.pid });
+    }
     child = null;
 
     const run = (async () => {
+      const gateway = await stopGateway(Math.min(timeoutMs, GATEWAY_STOP_TIMEOUT_MS));
       let outcome = { forced: false, alreadyExited: true };
       if (activeChild) {
-        outcome = await stopChildGracefully(activeChild, { timeoutMs });
+        outcome = await stopDaemon(activeChild, timeoutMs);
       }
+      if (gateway?.forced) outcome.forced = true;
       setState("stopped", "lens.nexus.supervisor.stopped", {
         forced: Boolean(outcome.forced),
         adoptedLeftRunning: wasAdopted,
@@ -1106,6 +1469,7 @@ function createNexusSupervisor(options = {}) {
 module.exports = {
   NEXUS_VERSION_LOCK_FILE,
   NEXUS_BUNDLE_MANIFEST_FILE,
+  isValidIpcEndpointPath,
   detectExternalSystemdInstall,
   readVersionLock,
   resolveBundledNexusRuntime,

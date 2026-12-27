@@ -34,14 +34,15 @@ describe("composer working directory projection", () => {
     expect(buildComposerWorkingDirectory(state, true)).toEqual({ path: "/work/new-folder", status: "reported" });
   });
 
-  it("does not infer a folder from a missing snapshot or missing exact runtime", () => {
-    expect(buildComposerWorkingDirectory(undefined, true)).toEqual(unavailable);
-    expect(buildComposerWorkingDirectory(ready([]), true)).toEqual(unavailable);
-    expect(buildComposerWorkingDirectory(ready([{ ...runtime, runtimeId: "s_other" }]), true)).toEqual(unavailable);
+  it("waits for the exact runtime and its first working folder before showing scope", () => {
+    expect(buildComposerWorkingDirectory(createRuntimeSnapshotState(binding), true)).toBeUndefined();
+    expect(buildComposerWorkingDirectory(undefined, true)).toBeUndefined();
+    expect(buildComposerWorkingDirectory(ready([]), true)).toBeUndefined();
+    expect(buildComposerWorkingDirectory(ready([{ ...runtime, runtimeId: "s_other" }]), true)).toBeUndefined();
   });
 
   it.each([undefined, "", " \t\n"])("hides missing or blank cwd (%j)", cwd => {
-    expect(buildComposerWorkingDirectory(ready([{ ...runtime, cwd }]), true)).toEqual(unavailable);
+    expect(buildComposerWorkingDirectory(ready([{ ...runtime, cwd }]), true)).toBeUndefined();
   });
 
   it("does not trim significant path characters", () => {
@@ -65,6 +66,6 @@ describe("composer working directory projection", () => {
     const connecting = reduceRuntimeSnapshotState(createRuntimeSnapshotState(binding),
       { ...envelope, kind: "connecting" });
     const state = reduceRuntimeSnapshotState(connecting, { ...frame([runtime]), [field]: "other-owner" });
-    expect(buildComposerWorkingDirectory(state, true)).toEqual(unavailable);
+    expect(buildComposerWorkingDirectory(state, true)).toBeUndefined();
   });
 });

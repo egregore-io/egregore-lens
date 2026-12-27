@@ -43,7 +43,7 @@ function makeViewModel(
   return {
     bootError: null,
     canRewind: false,
-    chatId: "chat-t1823",
+    chatId: "chat-bottom-up",
     draft: "",
     inFlight: false,
     listRewindSnapshots: async () => [],
@@ -51,7 +51,7 @@ function makeViewModel(
     ready: true,
     readonly: false,
     rows,
-    sessionId: "s_t1823",
+    sessionId: "s_bottom_up",
     suggestions: [],
     toolCalls: [],
     branchFromMessage: vi.fn(),
@@ -115,6 +115,24 @@ describe("LensMessageView bottom-up d0..d-20 rendering and scroll-up paging", ()
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("expands from the mounted window after live replies extend a detached view", async () => {
+    const rows = makeMessages(44).map(row => ({ ...row, role: "assistant" as const }));
+    const model = (count: number) => makeViewModel({ chatId: "detached-growth", rows: rows.slice(0, count) });
+    const view = render(<LensMessageView viewModel={model(24)} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 4000, clientHeight: 600, scrollTop: 3400 });
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    fireEvent.keyDown(scroller, { key: "PageUp" });
+    geometry.scrollTop = 2000;
+    fireEvent.scroll(scroller);
+    view.rerender(<LensMessageView viewModel={model(44)} />);
+    expect(scroller.querySelectorAll(".lens-copilot__turn")).toHaveLength(40);
+    expect(view.container.textContent).not.toContain("Turn #00");
+    geometry.scrollTop = 20;
+    fireEvent.scroll(scroller);
+    expect(view.container.textContent).toContain("Turn #00");
   });
 
   it("paints only the newest 20 turns (d0..d-20) first, pinned to bottom, and pages older turns on scroll-up", async () => {
@@ -194,6 +212,30 @@ describe("LensMessageView bottom-up d0..d-20 rendering and scroll-up paging", ()
     await waitFor(() => expect(geometry.scrollTop).toBe(2020));
     expect(document.querySelectorAll(".lens-copilot__turn")).toHaveLength(45);
     expect(view.container.textContent).toContain("Older #00");
+  });
+
+  it("asks for older rows before the top is reached, and leaves the reader where they went meanwhile", async () => {
+    const rows = makeMessages(20, "Turn", 10);
+    const loadBefore = vi.fn(async () => undefined);
+    const model = (all: typeof rows, loadingBefore = false) => makeViewModel({ rows: all, pagination: { hasBefore: true, loadingBefore, loadBefore } });
+    const view = render(<LensMessageView viewModel={model(rows)} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 4000, clientHeight: 600, scrollTop: 3400 });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    geometry.scrollTop = 2000;
+    fireEvent.scroll(scroller);
+    expect(loadBefore).not.toHaveBeenCalled();
+    geometry.scrollTop = 1100;
+    fireEvent.scroll(scroller);
+    expect(loadBefore).toHaveBeenCalledTimes(1);
+    view.rerender(<LensMessageView viewModel={model(rows, true)} />);
+    // They read on while the rows are on their way.
+    geometry.scrollTop = 700;
+    fireEvent.scroll(scroller);
+    geometry.scrollHeight = 5000;
+    view.rerender(<LensMessageView viewModel={model([...makeMessages(10, "Turn", 0), ...rows])} />);
+    await waitFor(() => expect(geometry.scrollTop).toBe(1700));
   });
 
   it("resets cleanly to newest 20 turns pinned to bottom when switching threads, and expands for rowReveal", () => {
@@ -456,6 +498,143 @@ describe("LensMessageView bottom-up d0..d-20 rendering and scroll-up paging", ()
       geometry.scrollTop = 5;
       fireEvent.scroll(scroller);
       expect(loadBefore).toHaveBeenCalledTimes(3);
+    } finally {
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCancelRaf;
+    }
+  });
+
+  it("preserves scroll anchor across a concurrent live update before loadingBefore flips true, and clears pendingPrepend on no-op loadBefore", async () => {
+    const originalRaf = window.requestAnimationFrame;
+    const originalCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(16);
+      return 1;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = vi.fn();
+
+    try {
+      let resolveLoad!: () => void;
+      const loadBefore = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveLoad = resolve;
+          }),
+      );
+      const initialRows = makeMessages(20, "Msg", 10);
+      const raceIds = {
+        chatId: "chat-remote-prepend-race",
+        sessionId: "s_remote_prepend_race",
+      };
+      const view = render(
+        <LensMessageView
+          viewModel={makeViewModel({
+            ...raceIds,
+            rows: initialRows,
+            pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+          })}
+        />,
+      );
+      const scroller = messagesElement();
+      const geometry = scrollGeometry(scroller, {
+        scrollHeight: 1600,
+        clientHeight: 500,
+        scrollTop: 1100,
+      });
+
+      // Detach upward and scroll near the top to start remote loadBefore.
+      fireEvent.scroll(scroller);
+      geometry.scrollTop = 40;
+      fireEvent.scroll(scroller);
+      expect(loadBefore).toHaveBeenCalledTimes(1);
+
+      // Race A: before loadBefore flips loadingBefore=true or resolves, a concurrent
+      // live tail update re-renders LensMessageView.
+      const streamedRows = initialRows.map((row, idx) =>
+        idx === initialRows.length - 1 ? { ...row, content: `${row.content} streaming...` } : row,
+      );
+      view.rerender(
+        <LensMessageView
+          viewModel={makeViewModel({
+            ...raceIds,
+            rows: streamedRows,
+            pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+          })}
+        />,
+      );
+
+      // Now loadBefore resolves and prepends 10 older messages (+1600px height so the
+      // restored position 1640 sits below the 2-viewport preload threshold).
+      await act(async () => {
+        resolveLoad();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      const olderRows = makeMessages(10, "Older", 0);
+      geometry.scrollHeight = 3200;
+      view.rerender(
+        <LensMessageView
+          viewModel={makeViewModel({
+            ...raceIds,
+            rows: [...olderRows, ...streamedRows],
+            pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+          })}
+        />,
+      );
+
+      // Anchor must shift by +1600px (40 -> 1640), NOT stay yanked at the top (40).
+      expect(geometry.scrollTop).toBe(1640);
+
+      // Race B: a subsequent no-op loadBefore (e.g. swallowed error or empty page)
+      // must clear pendingPrependRef on settle so sending a new user message auto-pins.
+      let resolveNoop!: () => void;
+      const noopLoadBefore = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveNoop = resolve;
+          }),
+      );
+      view.rerender(
+        <LensMessageView
+          viewModel={makeViewModel({
+            ...raceIds,
+            rows: [...olderRows, ...streamedRows],
+            pagination: { hasBefore: true, loadingBefore: false, loadBefore: noopLoadBefore },
+          })}
+        />,
+      );
+      geometry.scrollTop = 20;
+      fireEvent.scroll(scroller);
+      expect(noopLoadBefore).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveNoop();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      // Without any manual scroll, user sends a new message -> must auto-pin to bottom.
+      const withSentUser = [
+        ...olderRows,
+        ...streamedRows,
+        {
+          id: "sent-after-noop",
+          kind: "message" as const,
+          role: "user" as const,
+          content: "hello after noop",
+          timestamp: 1_700_000_999_000,
+          metadata: { outgoingStatus: "sent" as const },
+        },
+      ];
+      geometry.scrollHeight = 3400;
+      view.rerender(
+        <LensMessageView
+          viewModel={makeViewModel({
+            ...raceIds,
+            rows: withSentUser,
+            pagination: { hasBefore: true, loadingBefore: false, loadBefore: noopLoadBefore },
+          })}
+        />,
+      );
+      expect(geometry.scrollTop).toBe(3400);
     } finally {
       window.requestAnimationFrame = originalRaf;
       window.cancelAnimationFrame = originalCancelRaf;

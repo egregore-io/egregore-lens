@@ -268,6 +268,60 @@ function AlwaysAllow({ request }: { request: WaitingAgentRequest }) {
   );
 }
 
+/** What an agent asks, what led to it, and every way to answer it: the body of its row. */
+export function WaitingAgentAnswer({ request, pressGuard, embedded = false }: {
+  request: WaitingAgentRequest;
+  /** Inside a card that says who asks and what for. */
+  embedded?: boolean;
+  /** One for the whole list: a press held on one request never answers the next. */
+  pressGuard: ReturnType<typeof useHeldControlPressGuard>;
+}) {
+  const { agent, workingDirectory } = request;
+  const path = request.control.presentation?.details?.path;
+  const places = <>
+    {agent.parent && <ParentChip name={agent.parent.name} />}
+    {workingDirectory && (
+      <span className="lens-waiting-parent-chip" title="Working folder">
+        <Folder aria-hidden="true" />
+        <span>{workingDirectory}</span>
+      </span>
+    )}
+    {path && (
+      <span className="lens-waiting-parent-chip" title={path}>
+        <Pencil aria-hidden="true" />
+        <span>{path}</span>
+      </span>
+    )}
+  </>;
+  return (
+    <>
+      {embedded ? (agent.parent || workingDirectory || path) && <div className="lens-waiting-row-byline">{places}</div> : (
+        <div className="lens-waiting-row-ask">
+          <AgentAvatar agent={agent} />
+          <div>
+            <div className="lens-waiting-row-byline">
+              <strong>{agent.name}</strong>
+              {places}
+            </div>
+            {request.control.instructions && <p>{request.control.instructions}</p>}
+          </div>
+        </div>
+      )}
+      <ContextPeek request={request} />
+      <WaitingControlRequest
+        request={request.control}
+        pressGuard={pressGuard}
+        approvalActions={request.quickActions}
+        alwaysAction={request.ruleOffer && <AlwaysAllow request={request} />}
+        submitLabel={request.kind === "form" ? "Submit" : request.kind === "question" ? "Send" : undefined}
+        answerSingleChoice={request.kind === "question"}
+      />
+    </>
+  );
+}
+
+export const waitingRequestLabel = (request: WaitingAgentRequest) => KIND_MARKS[request.kind].label;
+
 function WaitingAgentRow({
   request,
   open,
@@ -284,8 +338,6 @@ function WaitingAgentRow({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const detailId = useId();
   const { agent } = request;
-  const path = request.control.presentation?.details?.path;
-  const { workingDirectory } = request;
   return (
     <li
       className="lens-waiting-row"
@@ -337,37 +389,7 @@ function WaitingAgentRow({
       </div>
       {open && (
         <div className="lens-waiting-row-detail" data-kind={request.kind} id={detailId}>
-          <div className="lens-waiting-row-ask">
-            <AgentAvatar agent={agent} />
-            <div>
-              <div className="lens-waiting-row-byline">
-                <strong>{agent.name}</strong>
-                {agent.parent && <ParentChip name={agent.parent.name} />}
-                {workingDirectory && (
-                  <span className="lens-waiting-parent-chip" title="Working folder">
-                    <Folder aria-hidden="true" />
-                    <span>{workingDirectory}</span>
-                  </span>
-                )}
-                {path && (
-                  <span className="lens-waiting-parent-chip" title={path}>
-                    <Pencil aria-hidden="true" />
-                    <span>{path}</span>
-                  </span>
-                )}
-              </div>
-              {request.control.instructions && <p>{request.control.instructions}</p>}
-            </div>
-          </div>
-          <ContextPeek request={request} />
-          <WaitingControlRequest
-            request={request.control}
-            pressGuard={pressGuard}
-            approvalActions={request.quickActions}
-            alwaysAction={request.ruleOffer && <AlwaysAllow request={request} />}
-            submitLabel={request.kind === "form" ? "Submit" : request.kind === "question" ? "Send" : undefined}
-            answerSingleChoice={request.kind === "question"}
-          />
+          <WaitingAgentAnswer request={request} pressGuard={pressGuard} />
         </div>
       )}
     </li>

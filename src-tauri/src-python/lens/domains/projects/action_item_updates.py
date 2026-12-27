@@ -12,12 +12,15 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from lens.domains.projects import board_lane
 from lens.domains.projects.action_board_rules import has_control_character
+from lens.domains.projects.uncounted_notes import COUNTED_NOTE, is_uncounted_note
 from lens.schemas import (
     ActionItemLatestUpdate,
+    ActionItemNote,
     ActionItemUpdate,
     ActionItemUpdateAddArgs,
     ActionItemUpdatesListArgs,
@@ -186,8 +189,10 @@ def insert_update(
         if dup is not None:
             return None
 
-    count_row = conn.execute(
-        "SELECT COUNT(*) FROM action_item_updates WHERE item_id = ?",
+    # What was done is no word about the ticket: it neither fills the ticket nor
+    # is refused by a full one (whatever waits for it would never start).
+    count_row = None if is_uncounted_note(kind, cleaned_body, source, auto) else conn.execute(
+        f"SELECT COUNT(*) FROM action_item_updates WHERE item_id = ? AND {COUNTED_NOTE}",
         (item_id,),
     ).fetchone()
     if count_row is not None and int(count_row[0]) >= MAX_UPDATES_PER_ITEM:
@@ -255,7 +260,7 @@ _REDUNDANT_ASSIGN_NOTE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Historical CLI `lens projects ticket status|assign` wrote a duplicate manual note alongside
+# Historical CLI `lens-cmd projects ticket status|assign` wrote a duplicate manual note alongside
 # the automatic status_change/assignee_change row. Exclude those exact duplicates from summaries.
 _LEGACY_CLI_DUP_FILTER = (
     "NOT (kind = 'note' AND auto = 0 AND source = 'cli' "
@@ -530,17 +535,18 @@ def list_updates_for_item(
     item_id: str,
     *,
     limit: int | None = None,
+    without: Sequence[str] = (),
 ) -> list[ActionItemUpdate]:
     effective_limit = MAX_LIST_UPDATES if limit is None else max(1, min(int(limit), MAX_LIST_UPDATES))
     rows = conn.execute(
         f"""
         SELECT id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id
         FROM action_item_updates
-        WHERE item_id = ? AND {_LEGACY_CLI_DUP_FILTER}
+        WHERE item_id = ? AND {_LEGACY_CLI_DUP_FILTER} {"AND NOT (auto = 0 AND body GLOB ?) " * len(without)}
         ORDER BY created_at DESC, rowid DESC
         LIMIT ?
         """,
-        (item_id, effective_limit),
+        (item_id, *without, effective_limit),
     ).fetchall()
     from lens.domains.projects._agent_identity import resolve_agent_display_names_batch
 
@@ -560,6 +566,20 @@ def list_updates_for_item(
     return updates
 
 
+def notes_matching(conn: sqlite3.Connection, forms: Sequence[str], item_id: str | None = None) -> list[ActionItemNote]:
+    """Notes of these forms (``*`` is any text), oldest first: what a plugin that
+    shows them itself reads. Of one ticket, or of all."""
+    where = " OR ".join("body GLOB ?" for _ in forms)
+    rows = conn.execute(
+        f"SELECT id, item_id, author, body, created_at FROM action_item_updates "
+        f"WHERE kind = 'note' AND auto = 0 AND ({where}) {'AND item_id = ? ' if item_id else ''}"
+        "ORDER BY created_at, rowid",
+        (*forms, *([item_id] if item_id else ())),
+    ).fetchall()
+    return [ActionItemNote(id=str(row[0]), itemId=str(row[1]), author=str(row[2]), body=str(row[3]),
+                           createdAt=int(round(float(row[4]) * 1000))) for row in rows]
+
+
 async def action_item_updates_list_impl(
     body: ActionItemUpdatesListArgs,
     app_handle: "AppHandle",
@@ -569,10 +589,14 @@ async def action_item_updates_list_impl(
         raise RuntimeError("item_id cannot be empty")
     conn = _connect_ui_cache_db()
     try:
-        updates = list_updates_for_item(conn, item_id)
+        updates = list_updates_for_item(conn, item_id, without=body.without)
+        state = None
+        if body.include_done_check:
+            from lens.domains.projects.done_check import history
+            state = history(conn, item_id)
     finally:
         conn.close()
-    return ActionItemUpdatesListResult(updates=updates)
+    return ActionItemUpdatesListResult(updates=updates, doneCheck=state)
 
 
 async def action_item_update_add_impl(

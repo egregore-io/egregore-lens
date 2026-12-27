@@ -1,0 +1,10 @@
+@layer lens-patterns {
+  .lens-soft-scroll {
+    --up: 0px; --down: 0px;
+    min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 26px 44px;
+    scrollbar-width: thin; scrollbar-color: var(--lens-border-strong) transparent;
+    mask-image: linear-gradient(transparent, black var(--up), black calc(100% - var(--down)), transparent);
+  }
+  .lens-soft-scroll[data-up] { --up: 26px; }
+  .lens-soft-scroll[data-down] { --down: 44px; }
+}

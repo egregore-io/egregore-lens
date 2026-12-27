@@ -349,3 +349,77 @@ export function parseAcpModelCatalog(
       : "Switching models from Lens is not wired for this agent yet",
   };
 }
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function resolveHeadedActiveChoice(
+  catalog: AcpModelCatalog,
+  activeId: string | null,
+): { choice: NativeChoice; effort: string | null; aliasMatch: boolean } | null {
+  if (!activeId || catalog.backend !== "headed") return null;
+  const sameReport = catalog.reported?.modelId === activeId ? catalog.reported : null;
+  // Exact same-snapshot choiceId evidence from reportedActive (e.g. Claude statusline).
+  if (sameReport?.choiceId) {
+    const byChoiceId = catalog.choices.find((value) => value.id === sameReport.choiceId);
+    if (byChoiceId) {
+      return {
+        choice: byChoiceId,
+        effort: sameReport.effort ?? null,
+        aliasMatch: byChoiceId.id !== activeId,
+      };
+    }
+  }
+  const exact = catalog.choices.find((value) => value.id === activeId);
+  if (exact) {
+    const effort =
+      sameReport?.effort
+        ? sameReport.effort
+        : catalog.switchFacts.confirmed?.modelId === exact.id
+          ? catalog.switchFacts.confirmed.effort ?? null
+          : null;
+    return { choice: exact, effort, aliasMatch: false };
+  }
+  // Effort-suffixed response ids (e.g. Antigravity's "<modelId>-<effort>").
+  const suffixed = catalog.choices.flatMap((choice) => {
+    const level = choice.efforts?.find((candidate) => activeId === `${choice.id}-${candidate}`);
+    return level ? [{ choice, level }] : [];
+  });
+  if (suffixed.length === 1) {
+    const { choice, level } = suffixed[0]!;
+    const reportedEffort = sameReport?.effort ?? null;
+    return { choice, effort: reportedEffort ?? level, aliasMatch: false };
+  }
+  // Explicit resolvedModelId match (e.g. Claude CLI initialize rows and "default").
+  // When both an explicit row and "default" resolve to the same concrete model,
+  // prefer the explicit non-default choice so exactly one row is highlighted.
+  // Effort is attached ONLY when catalog.reported belongs to this exact activeId.
+  const resolvedMatches = catalog.choices.filter((choice) => choice.resolvedModelId === activeId);
+  if (resolvedMatches.length > 0) {
+    const explicit = resolvedMatches.filter((choice) => choice.id !== "default");
+    const chosen = explicit.length === 1 ? explicit[0] : resolvedMatches.length === 1 ? resolvedMatches[0] : null;
+    if (chosen) {
+      return {
+        choice: chosen,
+        effort: sameReport?.effort ?? null,
+        aliasMatch: chosen.id !== activeId,
+      };
+    }
+  }
+  // Unambiguous family-alias match when a headed harness reports a versioned model id.
+  // Effort is attached ONLY when catalog.reported belongs to this exact activeId.
+  const aliasMatches = catalog.choices.filter((choice) => {
+    if (!choice.alias || !choice.id.trim()) return false;
+    const token = new RegExp(`(?:^|[-_/:])${escapeRegExp(choice.id)}(?:$|[-_/:])`, "i");
+    return token.test(activeId);
+  });
+  if (aliasMatches.length === 1) {
+    return {
+      choice: aliasMatches[0]!,
+      effort: sameReport?.effort ?? null,
+      aliasMatch: true,
+    };
+  }
+  return null;
+}

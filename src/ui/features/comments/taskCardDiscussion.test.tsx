@@ -111,7 +111,7 @@ afterEach(async () => {
 
 it("keeps real authors, kinds and timestamps in the ticket discussion", async () => {
   const thread = await savedThread("PASS is only text here");
-  render(<Bridge><CommentThreads subject={subject} presentation="card" label="Ticket comments" /></Bridge>);
+  render(<Bridge><CommentThreads subject={subject} presentation="card" onOwnPage label="Ticket comments" /></Bridge>);
   const entry = await screen.findByRole("listitem", { name: /^Comment / });
   expect(within(entry).getByText("Comment")).toBeTruthy();
   expect(within(entry).getByText("You")).toBeTruthy();

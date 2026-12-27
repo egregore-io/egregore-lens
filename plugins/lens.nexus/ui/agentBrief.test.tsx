@@ -571,6 +571,16 @@ describe("AgentBrief", () => {
     expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
   });
 
+  it("renders no Open terminal where Lens cannot open an agent's terminal on this computer", async () => {
+    const { ui } = await fakeUi({ runtime: { transport: "pty", capabilities: ["prompt", "observe", "attach"] } });
+    const { getSnapshot } = ui.store;
+    ui.store.getSnapshot = () => ({ ...getSnapshot(), status: { ...getSnapshot().status!, localAgentTerminals: false } });
+    render(<AgentBrief ui={ui} name="integrator" />);
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    tab("Session");
+    expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+  });
+
   it("renders busy as a live running lane instead of offline", async () => {
     const { ui } = await fakeUi({ presence: "busy" });
 
@@ -1201,14 +1211,14 @@ describe("AgentBrief", () => {
     const remoteMember = {
       agentId: "a_announcer",
       identity: "nexus-identity-announcer",
-      name: "Announcer@agent-box",
+      name: "Announcer@other-computer",
       sessionId: "s_announcer",
       agent: "claude",
       role: "builder",
       presence: "offline",
       currentWork: null,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
       remoteName: "Announcer",
     };
     const remoteFleetRuntime: NexusRuntime = {
@@ -1219,10 +1229,11 @@ describe("AgentBrief", () => {
       harness: "claude",
       transport: "pty",
       capabilities: ["prompt", "observe", "attach"],
+      cwd: "C:\\work\\lens",
       startedAt: now - 120_000,
       lastHeartbeat: now - 30_000,
       remote: true,
-      node: "agent-box",
+      node: "other-computer",
     };
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
       ...snapshot,
@@ -1233,8 +1244,8 @@ describe("AgentBrief", () => {
     const rendered = render(
       <AgentBrief
         ui={ui}
-        name="Announcer@agent-box"
-        authority={{ agentId: "a_announcer", sessionId: "s_announcer", node: "agent-box" }}
+        name="Announcer@other-computer"
+        authority={{ agentId: "a_announcer", sessionId: "s_announcer", node: "other-computer" }}
         gatewayUrl="http://nexus"
       />,
     );
@@ -1248,7 +1259,8 @@ describe("AgentBrief", () => {
 
       tab("Session");
       expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
-      expect(kvValue("Interface", "nexus-agent-brief-runtime")).toBe("Headed · agent-box");
+      expect(kvValue("Interface", "nexus-agent-brief-runtime")).toBe("Headed · other-computer");
+      expect(kvValue("Working folder", "nexus-agent-brief-runtime")).toBe("C:\\work\\lens");
       expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).not.toBeNull();
       expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Running");
     } finally {
@@ -1372,7 +1384,7 @@ describe("AgentBrief", () => {
       ui.dispose();
     });
 
-    it("draws an Action Board comment relay as the comment card, never its JSON", async () => {
+    it("draws a comment on the Action Board as one quiet line, never its text or its JSON", async () => {
       const relay = JSON.stringify({ type: "message-thread", source: "action-board", payload: {
         id: "D-118/TH-617", type: "decision", seq: 2, content: "Ship **Postgres**",
         history: "python3 -I /opt/lens_thread.py --home /data/lens history D-118/TH-617" } });
@@ -1383,12 +1395,12 @@ describe("AgentBrief", () => {
       const { ui } = await fakeUi({ dm });
       render(<AgentBrief ui={ui} name="integrator" />);
       const panel = await screen.findByTestId("nexus-agent-brief-dm");
-      const card = await within(panel).findByTestId("action-board-comment");
-      expect(card.querySelector(".nx-abc-title")?.textContent).toBe("Action Board · comment by Principal One on D-118");
-      expect(await within(card).findByText("Postgres", { selector: "strong" })).toBeTruthy();
-      expect(card.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|history/);
+      // The board passed it on: only the ordinary message has its sender's face.
+      await waitFor(() => expect(panel.querySelectorAll(".nx-ab-msgav")).toHaveLength(1));
+      expect((await within(panel).findByTestId("commented-line")).textContent).toBe("Principal One commented on D-118");
+      expect(panel.textContent).not.toMatch(/Postgres|payload|python3|lens_thread|history/);
       // Another source's JSON stays as written.
-      expect([...panel.querySelectorAll(".nx-ab-msg > div > p")].map((p) => p.textContent))
+      expect([...panel.querySelectorAll(".nx-ab-msg > div > p:not(.nx-commented)")].map((p) => p.textContent))
         .toEqual(['{"type":"message-thread","source":"other"}']);
       ui.dispose();
     });

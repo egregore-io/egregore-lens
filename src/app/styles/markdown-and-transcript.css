@@ -305,7 +305,7 @@
     flex-wrap: wrap;
     gap: 0.35rem;
     font-size: var(--lens-text-micro);
-    color: var(--lens-warning-text, var(--lens-text-primary));
+    color: var(--lens-warning-ink);
   }
 
   /* Numbered gutter on every fenced block (wire dcCodeBlock). Numbers are

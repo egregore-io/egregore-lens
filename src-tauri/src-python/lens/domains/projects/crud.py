@@ -16,6 +16,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lens.stores.comments_moved import discussions_moved, remember_relink
 from lens.bridge_events import emit_change
 from lens.domains.projects._helpers import (
     _PROJECT_FIELDS,
@@ -1120,7 +1121,12 @@ async def relink_project_runtime_link_impl(
                 raise RuntimeError("project manager changed concurrently during relink")
             manager_event = {"change": "relinked", "revision": next_rev}
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
-        if "file_owners" in tables:
+        # In Nexus the host changes the owners of files and the recipients.
+        moved = discussions_moved(conn)
+        if moved:
+            remember_relink(conn, project_id=project_id, kind=kind, source=source,
+                            former=expected_target_id, next_target=new_target_id)
+        if "file_owners" in tables and not moved:
             conn.execute(
                 """
                 UPDATE file_owners
@@ -1130,7 +1136,7 @@ async def relink_project_runtime_link_impl(
                 """,
                 (new_target_id, now, project_id, kind, source, expected_target_id),
             )
-        if "comment_thread_recipients" in tables and "comment_threads" in tables:
+        if "comment_thread_recipients" in tables and "comment_threads" in tables and not moved:
             active_rows = conn.execute(
                 """
                 SELECT r.id, r.thread_id

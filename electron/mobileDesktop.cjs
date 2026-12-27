@@ -55,14 +55,14 @@ async function ensurePrivateSubdir(storageRoot, segments) {
     }
     if (stat) {
       if (stat.isSymbolicLink() || !stat.isDirectory() ||
-          stat.uid !== process.getuid() || (stat.mode & 0o077)) {
+          (process.platform !== "win32" && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {
         throw new Error("Lens attachment storage is not private.");
       }
     } else {
       await fs.mkdir(current, { mode: 0o700 });
       stat = await fs.lstat(current);
       if (stat.isSymbolicLink() || !stat.isDirectory() ||
-          stat.uid !== process.getuid() || (stat.mode & 0o077)) {
+          (process.platform !== "win32" && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {
         throw new Error("Lens attachment storage is not private.");
       }
     }

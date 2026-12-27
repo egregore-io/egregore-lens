@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, nativeTheme, screen, session, shell, webContents } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, nativeImage, nativeTheme, screen, session, shell, utilityProcess, webContents } = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -16,32 +16,21 @@ if (process.env.LENS_ELECTRON_USER_DATA_DIR) {
   app.setPath("sessionData", userDataDir);
 }
 
-// Bound V8 old-space headroom so Chromium triggers incremental/major GC
-// proactively instead of letting dead JS objects expand toward the 4 GiB default
-// ceiling before collecting. Overridable via LENS_RENDERER_MAX_OLD_SPACE_MB.
+// Before anything touches the profile. Lens from source runs as often as one likes.
+const { closeUnseen, comeForward, profileOf, startWhenAlone } = require("./closingLens.cjs");
+const profile = app?.isPackaged ? profileOf(app) : null;
+const place = profile?.take();
+if (place === "open") app.exit(0);
+
 if (app && app.commandLine && typeof app.commandLine.appendSwitch === "function") {
   const feature = "DocumentPolicyIncludeJSCallStacksInCrashReports";
   const existing = app.commandLine.getSwitchValue?.("enable-features") || "";
   if (!existing.split(",").includes(feature)) {
     app.commandLine.appendSwitch("enable-features", [existing, feature].filter(Boolean).join(","));
   }
-  const rawMaxOldSpace = Number(process.env.LENS_RENDERER_MAX_OLD_SPACE_MB || 512);
-  const maxOldSpaceMb =
-    Number.isFinite(rawMaxOldSpace) && rawMaxOldSpace >= 256
-      ? Math.round(rawMaxOldSpace)
-      : 512;
-  const existingJsFlags =
-    typeof app.commandLine.getSwitchValue === "function"
-      ? String(app.commandLine.getSwitchValue("js-flags") || "").trim()
-      : "";
-  if (!existingJsFlags.includes("--max-old-space-size")) {
-    const mergedFlags = existingJsFlags
-      ? `${existingJsFlags} --max-old-space-size=${maxOldSpaceMb}`
-      : `--max-old-space-size=${maxOldSpaceMb}`;
-    app.commandLine.appendSwitch("js-flags", mergedFlags);
-  }
 }
 
+const { createCommentFileService } = require("./commentFileService.cjs");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const {
   DEFAULT_MAX_AGE_MS,
@@ -60,7 +49,9 @@ const {
 } = require("./imageDataUrl.cjs");
 const { createArtifactServerRegistry } = require("./artifactServer.cjs");
 const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
+const { noteTypedAddress } = require("./browserGuestDownloads.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
+const { installBrowserGuestShortcuts } = require("./browserGuestShortcuts.cjs");
 const { createTerminalIpc } = require("./terminalIpc.cjs");
 const { installExternalLinkHandler } = require("./externalLinks.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
@@ -70,20 +61,42 @@ const {
   stopChildGracefully,
   installGracefulBridgeQuit,
 } = require("./bridgeShutdown.cjs");
+const { createDeathLog, createReloadGuard, watchHelpers, watchPage } = require("./processDeaths.cjs");
+const { createCrashMarkerStore, createGpuRecovery } = require("./gpuRecovery.cjs");
+const { keepSystemMenuAway } = require("./systemMenu.cjs");
 const { installRendererWatchdog } = require("./rendererWatchdog.cjs");
-const { openExternalWebUrl, openExternalPath } = require("./openExternal.cjs");
+const { browserOpener, openExternalWebUrl, openExternalPath } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
 const { installMockupHost } = require("./mockupHost.cjs");
-const { resolveMockupRoot, readMockupVersion, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
+const { resolveMockupRoot, readMockupVersion, readSharedMockupVersion, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
 const { createMockupPicking } = require("./mockupPicker.cjs");
 const { createWorkbenchWindows } = require("./workbenchWindows.cjs");
 const { createNexusSupervisor } = require("./nexusSupervisor.cjs");
+const { answerThreadCli, createSharedDiscussions } = require("./sharedDiscussions.cjs");
+const { createSharedProjects } = require("./sharedProjects.cjs");
+const { createCoreSettingsHost } = require("./coreSettings.cjs");
+const { resolveCoreFeatureSwitches } = require("./coreFeatureSwitches.cjs");
+const coreSwitches = resolveCoreFeatureSwitches(process.env);
+const { createCoreBridgeHost } = require("./coreBridgeHost.cjs");
+const { createBridgeLiveHost } = require("./bridgeLiveHost.cjs");
+const { registerPluginRegistryIpc } = require("./pluginRegistry.cjs");
+const { dataHomeOf, prepareDataHome } = require("./dataHome.cjs");
+const { createFileWatch } = require("./fileWatch.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
-const isDev = process.env.NODE_ENV !== "production";
+const isDev =
+  process.env.NODE_ENV === "development" ||
+  (process.env.NODE_ENV !== "production" && !app?.isPackaged);
 const iconDir = path.join(rootDir, isDev ? "public" : "dist");
+const windowIconPath = path.join(
+  iconDir,
+  process.platform === "win32" ? "lens-icon.ico" : "lens-icon.png",
+);
+if (process.platform === "win32" && typeof app?.setAppUserModelId === "function") {
+  app.setAppUserModelId("io.egregore.lens");
+}
 const maxBridgeLineChars = Number(process.env.LENS_ELECTRON_MAX_LINE_CHARS || 32_000_000);
 const bridgeInvokeTimeoutMs = Number(
   process.env.LENS_ELECTRON_INVOKE_TIMEOUT_MS || 35_000,
@@ -96,11 +109,7 @@ const maxImageDataUrlBytes = Number(
 );
 
 function resolveLensDataHome() {
-  const override = process.env.LENS_DATA_HOME || process.env.EGREGORE_LENS_DATA_HOME;
-  if (override) return path.resolve(override);
-  const xdgDataHome = process.env.XDG_DATA_HOME;
-  if (xdgDataHome) return path.resolve(xdgDataHome, "egregore-lens");
-  return path.join(os.homedir(), ".local", "share", "egregore-lens");
+  return dataHomeOf(process.env).dir;
 }
 
 function lensTempRoot() {
@@ -148,7 +157,7 @@ class PythonBridge {
       python !== "python3" &&
       path.resolve(python).startsWith(path.resolve(bundledRoot) + path.sep);
     const env = {
-      ...process.env,
+      ...dataHomeOf(process.env).env,
       MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX || "2",
       // Prevent multi-MB transcript/JSON buffers from raising glibc's dynamic
       // mmap threshold to 32 MiB and pinning freed buffers on the main heap.
@@ -161,6 +170,12 @@ class PythonBridge {
         .join(path.delimiter),
       ...(usingBundledPython ? { PYTHONNOUSERSITE: "1" } : {}),
     };
+    const nexusDir = process.env.LENS_BUNDLED_NEXUS_DIR || path.join(path.dirname(rootDir), "nexus");
+    const bin = path.join(nexusDir, "bin");
+    if (fs.existsSync(path.join(bin, process.platform === "win32" ? "nexus.exe" : "nexus"))) {
+      env.LENS_BUNDLED_NEXUS_DIR = nexusDir;
+      env.PATH = [bin, env.PATH].filter(Boolean).join(path.delimiter);
+    }
     if (usingBundledPython) {
       delete env.PYTHONHOME;
       delete env.VIRTUAL_ENV;
@@ -207,6 +222,7 @@ class PythonBridge {
           for (const win of BrowserWindow.getAllWindows()) {
             sendToWindow(win, "lens:bridge-restarted", record);
           }
+          discussions.heard(null);
         }
       }
     });
@@ -263,7 +279,9 @@ class PythonBridge {
     this.child = null;
     this.pending.rejectAll(new Error("Python bridge stopped"));
     if (!child) return { forced: false, alreadyExited: true };
-    const drain = stopChildGracefully(child, { timeoutMs }).finally(() => {
+    // Windows has no SIGTERM: a kill there ends Python in the middle of a save. The end of its input asks it.
+    const ask = process.platform === "win32" ? { ask: () => {} } : {};
+    const drain = stopChildGracefully(child, { timeoutMs, ...ask }).finally(() => {
       if (this.drainingPromise === drain) {
         this.drainingPromise = null;
       }
@@ -326,7 +344,18 @@ class PythonBridge {
       else this.pending.reject(message.id, errorFromBridgeResponse(message));
       return;
     }
+    if (message.type === "threadCli") {
+      // Only the process that asked hears the answer, and nobody when it is gone.
+      const child = this.child;
+      void answerThreadCli(message, loadDiscussionsHost).then(answer => {
+        if (this.child === child && child?.stdin.writable) child.stdin.write(`${JSON.stringify(answer)}\n`, "utf8", () => {});
+      });
+      return;
+    }
     if (message.type === "event") {
+      discussions.heard({ channel: message.event, payload: message.payload });
+      // The lanes that the main process asked for itself.
+      if (message.event.startsWith("lanes:comments-")) return;
       for (const win of BrowserWindow.getAllWindows()) {
         sendToWindow(win, "lens:event", {
           event: message.event,
@@ -339,13 +368,109 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
+const commentFiles = createCommentFileService({
+  root: path.join(resolveLensDataHome(), "comment-files"),
+  fork: () => utilityProcess.fork(path.join(__dirname, "commentFileWorker.cjs"),
+    [path.join(resolveLensDataHome(), "comment-files")], { serviceName: "Lens comment files" }),
+  onState(id, state) {
+    for (const win of BrowserWindow.getAllWindows()) sendToWindow(win, "lens:comment-files-state", { id, state });
+  },
+});
+const loadDiscussionsHost = () => require("./sharedDiscussionsHost.bundle.cjs");
+const invokePython = bridge.invoke.bind(bridge);
+const discussions = createSharedDiscussions({
+  invoke: invokePython, load: loadDiscussionsHost,
+  parts: {
+    get nexusHome() { return nexusSupervisor.getStatus().nexusHome; },
+    dataHome: resolveLensDataHome(),
+    commentFiles,
+    get boardManifest() { return require("../plugins/lens.action-board/lens-plugin.json"); },
+  },
+  warn(event) {
+    void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
+  },
+});
+// Every window and the phone come through here.
+bridge.invoke = (command, args, readSignal) => discussions.admit(command, () => invokePython(command, args, readSignal), args);
+const shownTakeoverNotices = new Set();
+const pendingTakeoverNotices = [];
+function emitTakeoverNotice(kind, notice) {
+  if (typeof notice !== "string" || !notice.trim()) return;
+  const key = `${kind}:${notice}`;
+  if (shownTakeoverNotices.has(key)) return;
+  shownTakeoverNotices.add(key);
+  const payload = { kind, notice };
+  const windows = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+  if (windows.length === 0) {
+    pendingTakeoverNotices.push(payload);
+    return;
+  }
+  for (const win of windows) {
+    sendToWindow(win, "lens:event", { event: "core.takeover_notice", payload });
+  }
+}
+const sharedProjects = createSharedProjects({
+  load: loadDiscussionsHost,
+  parts: {
+    get nexusHome() { return nexusSupervisor.getStatus().nexusHome; },
+    dataHome: resolveLensDataHome(),
+    onTakeoverNotice: (notice) => emitTakeoverNotice("projects", notice),
+  },
+  warn(event) {
+    void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
+  },
+});
+const coreSettings = createCoreSettingsHost({
+  load: () => loadDiscussionsHost().localSettingsHost({
+    nexusHome: nexusSupervisor.getStatus().nexusHome,
+    dataHome: resolveLensDataHome(),
+    onTakeoverNotice: (notice) => emitTakeoverNotice("settings", notice),
+    warn(event) {
+      void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
+    },
+  }),
+  warn(event) {
+    void invokePython("logs.append_nexus_events", { entries: [{ event, summary: event, level: "warn", component: "lens.electron" }] }).catch(() => {});
+  },
+});
+
+const bridgeLiveHost = createBridgeLiveHost({
+  load: loadDiscussionsHost,
+  nexusHome: () => nexusSupervisor.getStatus().nexusHome,
+  warn(event) {
+    void invokePython("logs.append_nexus_events", {
+      entries: [{ event, summary: event, level: "warn", component: "lens.electron" }],
+    }).catch(() => {});
+  },
+});
+
+const pluginRegistryHost = createCoreBridgeHost({
+  name: "plugins",
+  load: loadDiscussionsHost,
+  start: (bundle) =>
+    bundle.localPluginRegistryHost({
+      nexusHome: nexusSupervisor.getStatus().nexusHome,
+      pluginsDir: path.join(rootDir, "plugins"),
+      dataHome: resolveLensDataHome(),
+      onTakeoverNotice: (notice) => emitTakeoverNotice("plugins", notice),
+    }),
+  warn(event) {
+    void invokePython("logs.append_nexus_events", {
+      entries: [{ event, summary: event, level: "warn", component: "lens.electron" }],
+    }).catch(() => {});
+  },
+});
 const nexusSupervisor = createNexusSupervisor({
   rootDir,
   dataHome: resolveLensDataHome(),
-  env: process.env,
+  env: dataHomeOf(process.env).env,
   onStatusChange(status) {
     for (const win of BrowserWindow.getAllWindows()) {
       sendToWindow(win, "lens:nexus-status", status);
+    }
+    if (status && (status.state === "running" || status.state === "healthy" || status.ready === true)) {
+      if (coreSwitches.projects) void sharedProjects.retryPlugin?.();
+      if (coreSwitches.settingsAndLook) void coreSettings.retryPlugin?.();
     }
   },
 });
@@ -433,9 +558,14 @@ function stopAttachmentRetention() {
 }
 const artifactServers = createArtifactServerRegistry({
   allowedOrigins: allowedArtifactOrigins(),
+  onLocalhostChange: () => {
+    for (const win of BrowserWindow.getAllWindows()) sendToWindow(win, "lens:event", { event: "lens:localhost-changed" });
+  },
 });
+const downloadsFolder = () => app.getPath("downloads");
 const browserGuestHost = createBrowserGuestHost({
   artifactRoots: {},
+  downloadsFolder,
   electronSession: session,
 });
 // Lens serves mock-ups itself on a private session; installed once the app is ready.
@@ -526,7 +656,77 @@ function loadAppWindow(win, windowId = null) {
 }
 
 let quittingWorkbench = false;
+
+/** One record for the structured log, while there is somebody to take it. */
+function tellLogs(entry) {
+  if (!bridge.child || bridge.shuttingDown) return;
+  void bridge.invoke("logs.append_nexus_events", { entries: [entry] }).catch(() => {});
+}
+const logDeath = createDeathLog({ report: tellLogs });
+function flushAllRendererStorage() {
+  const sessions = new Set();
+  if (session?.defaultSession) sessions.add(session.defaultSession);
+  let openWindows = 0;
+  for (const win of BrowserWindow.getAllWindows?.() ?? []) {
+    if (!win.isDestroyed?.()) {
+      openWindows += 1;
+      if (win.webContents?.session) sessions.add(win.webContents.session);
+    }
+  }
+  if (sessions.size === 0) return openWindows === 0;
+  let ok = true;
+  for (const target of sessions) {
+    if (typeof target.flushStorageData !== "function") {
+      ok = false;
+      continue;
+    }
+    try {
+      target.flushStorageData();
+    } catch {
+      ok = false;
+    }
+  }
+  return ok;
+}
+const gpuCrashStore = createCrashMarkerStore(path.join(app.getPath("userData"), "lens-gpu-crashes.json"));
+const gpuRecovery = createGpuRecovery({
+  log: logDeath,
+  flushStorage: flushAllRendererStorage,
+  canRelaunch: Boolean(app?.isPackaged),
+  crashStore: gpuCrashStore,
+  quitting: () => signalQuitRequested || quittingWorkbench || bridge.shuttingDown,
+  relaunchApp: ({ disableGpu }) => {
+    const args = process.argv.slice(1);
+    if (disableGpu && !args.includes("--disable-gpu")) args.push("--disable-gpu");
+    profile?.markClosing?.();
+    app.relaunch({ args });
+    app.quit();
+  },
+});
+watchHelpers(app, logDeath, { onGpuGone: (death) => gpuRecovery.onGpuGone(death) });
+/** The system's file window: until it closes, its Lens window gets no press and no key. */
+async function whileFileWindowOpen(kind, ask) {
+  const began = Date.now();
+  const tell = (state, extra) => tellLogs({
+    event: `lens.file_window.${state}`, summary: `The system's ${kind} window ${state}`,
+    level: "info", component: "lens.electron", outcome: "ok", data: { kind, ...extra },
+  });
+  tell("opened");
+  try {
+    return await ask();
+  } finally {
+    tell("closed", { open_ms: Date.now() - began });
+  }
+}
 const workbenchWindows = new WeakSet();
+// The first main window owns one opening for the lifetime of this process.
+// A replacement renderer or window cannot acquire it again.
+let openingWindow;
+ipcMain.on("lens:take-opening", event => {
+  const allowed = event.sender === openingWindow && event.senderFrame === event.sender.mainFrame;
+  if (allowed) openingWindow = null;
+  event.returnValue = allowed;
+});
 
 /** The one hardening every Lens workbench window gets: the main window and every pop-out
  * use exactly these preferences and this preload. */
@@ -559,24 +759,48 @@ function initialWindowBackgroundColor() {
  */
 async function createWindow({ windowId = null, bounds = null, onCreated } = {}) {
   const popout = Boolean(windowId);
+  const main = popout ? null : require("./mainWindowPlacement.cjs").mainWindowPlacement(app, screen);
   const win = new BrowserWindow({
     title: "Egregore Lens",
-    icon: path.join(iconDir, "lens-icon.png"),
-    width: bounds?.width || (popout ? 980 : 1200),
-    height: bounds?.height || (popout ? 720 : 800),
-    ...(popout && Number.isFinite(bounds?.x) && Number.isFinite(bounds?.y) ? { x: bounds.x, y: bounds.y } : {}),
-    minWidth: popout ? 560 : 800,
-    minHeight: popout ? 420 : 600,
+    icon: windowIconPath,
+    ...(main ? main.options : {
+      width: bounds?.width || 980,
+      height: bounds?.height || 720,
+      ...(Number.isFinite(bounds?.x) && Number.isFinite(bounds?.y) ? { x: bounds.x, y: bounds.y } : {}),
+      minWidth: 560,
+      minHeight: 420,
+    }),
     frame: false,
-    backgroundColor: initialWindowBackgroundColor(),
+    backgroundColor: popout ? initialWindowBackgroundColor() : DARK_WINDOW_BG,
     webPreferences: workbenchWebPreferences(),
   });
+  keepSystemMenuAway(win);
 
   workbenchWindows.add(win.webContents);
-  require("./rendererWatch.cjs").watchRenderer(win, bridge, {
+  win.webContents.once("did-finish-load", () => {
+    while (pendingTakeoverNotices.length > 0) {
+      const payload = pendingTakeoverNotices.shift();
+      sendToWindow(win, "lens:event", { event: "core.takeover_notice", payload });
+    }
+  });
+  if (!popout && openingWindow === undefined) {
+    openingWindow = win.webContents;
+    const expire = () => { openingWindow = null; };
+    win.webContents.once("render-process-gone", expire);
+    win.webContents.once("destroyed", expire);
+  }
+  const diagnostics = require("./rendererWatch.cjs").watchRenderer(win, bridge, {
+    internal: isDev || process.env.NODE_ENV === "test",
     appEntry: lensAppEntry,
     getContents: () => webContents.getAllWebContents(),
     quitting: () => signalQuitRequested || quittingWorkbench,
+    gpuRecovery,
+  });
+  gpuRecovery.registerWindow(win, {
+    windowId: windowId || "main",
+    hasUnsafeDraft: () => Boolean(diagnostics?.hasUnsafeDraft?.()),
+    hasRestartVeto: () => Boolean(diagnostics?.hasRestartVeto?.()),
+    reload: () => loadAppWindow(win, windowId),
   });
   // Before the app entry loads, so its commit is witnessed for terminal admission (L1).
   terminalIpc.trackWindow(win.webContents);
@@ -591,84 +815,54 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
     process.stdout.write(`[renderer] ${message}\n`);
   });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
-    process.stdout.write(`[renderer:did-fail-load] ${code} ${desc} ${String(url).split("#", 1)[0]}\n`);
+    process.stdout.write(`[renderer:did-fail-load] ${code} ${desc} ${String(url).split(/[?#]/, 1)[0]}\n`);
   });
-  const RENDERER_CRASH_WINDOW_MS = 60_000;
-  const RENDERER_CRASH_MAX_RELOADS = 3;
-  const rendererCrashTimestamps = [];
+  const reloads = createReloadGuard();
   win.webContents.on("render-process-gone", (_e, details) => {
     const reason = (details && details.reason) || "unknown";
     const exitCode = details && typeof details.exitCode === "number" ? details.exitCode : null;
-    const now = Date.now();
-    while (
-      rendererCrashTimestamps.length > 0 &&
-      now - rendererCrashTimestamps[0] > RENDERER_CRASH_WINDOW_MS
-    ) {
-      rendererCrashTimestamps.shift();
-    }
     const shouldIgnore =
       reason === "clean-exit" || bridge.shuttingDown || win.isDestroyed();
-    let action = "ignored";
-    let attempt = rendererCrashTimestamps.length;
-    if (!shouldIgnore) {
-      if (rendererCrashTimestamps.length < RENDERER_CRASH_MAX_RELOADS) {
-        rendererCrashTimestamps.push(now);
-        attempt = rendererCrashTimestamps.length;
-        action = "auto_reload";
-      } else {
-        action = "reload_suppressed_crash_loop";
-      }
-    }
+    const { allowed, attempt } = shouldIgnore ? { allowed: false, attempt: 0 } : reloads.next();
+    const action = shouldIgnore ? "ignored" : allowed ? "auto_reload" : "reload_suppressed_crash_loop";
     const record = {
       reason,
       exitCode,
       windowId: windowId || "main",
       action,
       attempt,
-      maxAttempts: RENDERER_CRASH_MAX_RELOADS,
-      windowMs: RENDERER_CRASH_WINDOW_MS,
+      maxAttempts: reloads.max,
+      windowMs: reloads.windowMs,
+      renderer: diagnostics?.() ?? null,
     };
     process.stdout.write(`[renderer:gone] ${JSON.stringify(record)}\n`);
-    if (bridge.child && !bridge.shuttingDown) {
-      try {
-        void bridge
-          .invoke("logs.append_nexus_events", {
-            entries: [
-              {
-                event: "lens.renderer.process_gone",
-                summary: `Renderer process gone (${reason}, exit=${exitCode}): ${action}`,
-                level: action === "ignored" ? "info" : "error",
-                component: "lens.electron",
-                outcome: action === "auto_reload" ? "recovered" : action,
-                data: record,
-              },
-            ],
-          })
-          .catch(() => {});
-      } catch {
-        // Best-effort structured logging; never block crash recovery.
-      }
-    }
+    tellLogs({
+      event: "lens.renderer.process_gone",
+      summary: `Renderer process gone (${reason}, exit=${exitCode}): ${action}`,
+      level: action === "ignored" ? "info" : "error",
+      component: "lens.electron",
+      outcome: action === "auto_reload" ? "recovered" : action,
+      data: record,
+    });
     if (action === "auto_reload") {
-      Promise.resolve(loadAppWindow(win, windowId)).catch((err) => {
-        process.stdout.write(
-          `[renderer:gone-reload-failed] ${JSON.stringify({
-            windowId: windowId || "main",
-            reason,
-            error: err && err.message ? err.message : String(err),
-          })}\n`,
-        );
+      // Not from inside the event: its process is still being taken down.
+      setImmediate(() => {
+        if (win.isDestroyed() || bridge.shuttingDown || quittingWorkbench) return;
+        Promise.resolve(loadAppWindow(win, windowId)).catch((err) => {
+          process.stdout.write(
+            `[renderer:gone-reload-failed] ${JSON.stringify({
+              windowId: windowId || "main",
+              reason,
+              error: err && err.message ? err.message : String(err),
+            })}\n`,
+          );
+        });
       });
     }
   });
   installRendererWatchdog(win, {
     windowId: windowId || "main",
-    reportEvent: (entry) => {
-      if (!bridge.child || bridge.shuttingDown) return;
-      void bridge
-        .invoke("logs.append_nexus_events", { entries: [entry] })
-        .catch(() => {});
-    },
+    reportEvent: tellLogs,
   });
   // Web links that ask for a new window (Streamdown "Open link", _blank) open in the
   // system browser; the app never spawns a child window for them, and main-frame
@@ -681,6 +875,7 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
     { appEntry: lensAppEntry },
   );
   installBrowserGuestSecurity(win, session, {
+    downloadsFolder,
     isKnownPartition: (partition) =>
       Boolean(mockups?.isPartition(partition)) || browserGuestHost.isKnownPartition(partition),
   });
@@ -689,19 +884,23 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
     if (mockups?.isPartition(params?.partition)) hardenMockupWebviewPreferences(webPreferences);
   });
   win.webContents.on("did-attach-webview", (_event, guest) => {
+    watchPage(guest, {
+      windowId: windowId || "main",
+      part: guest.session === mockups?.partition ? "mock-up" : "site",
+      log: logDeath,
+      quitting: () => bridge.shuttingDown || quittingWorkbench,
+    });
     mockups?.guardGuest(guest);
     if (guest.session === mockups?.partition) return;
     // A focused website consumes keystrokes outside the React window.
-    guest.on("before-input-event", (event, input) => {
-      if (input.type !== "keyDown" || input.alt || input.shift || !(input.control || input.meta)
-        || input.key?.toLowerCase() !== "l" || win.isDestroyed()) return;
-      event.preventDefault();
-      win.webContents.send("lens:browser-address-shortcut", guest.id);
-    });
+    installBrowserGuestShortcuts(win, guest);
   });
 
   if (popout) onCreated?.(win);
-  else osWindows.attachMain(win);
+  else {
+    main.attach(win);
+    osWindows.attachMain(win);
+  }
 
   try {
     await loadAppWindow(win, windowId);
@@ -719,12 +918,200 @@ const OBSERVER_CLIENT_SCOPED_COMMANDS = new Set([
 ]);
 const desktopObserverClients = new Set();
 
+const WORKER_LOG_READ_COMMANDS = new Set([
+  "logs.sources",
+  "logs.search",
+  "logs.facets",
+  "logs.window",
+]);
+const WORKER_FILE_READ_COMMANDS = new Set([
+  "workspace.read_workspace_tree",
+  "workspace.read_workspace_file",
+]);
+
+let coreFilesAndLogs = null;
+function getCoreFilesAndLogs() {
+  if (coreFilesAndLogs) return coreFilesAndLogs;
+  if (!coreSwitches.filesLogsSearch) {
+    coreFilesAndLogs = { files: null, logs: null, ioWorker: null };
+    return coreFilesAndLogs;
+  }
+  try {
+    const hostBundle = require("./sharedDiscussionsHost.bundle.cjs");
+    const { createCoreIoClient } = require("./coreIoClient.cjs");
+    const dataHome = dataHomeOf(process.env).dir;
+    const logsRoot = path.join(dataHome, "logs");
+    const nexusHome = nexusSupervisor.getStatus().nexusHome;
+    const ioWorker = createCoreIoClient({
+      defaultCwd: process.cwd(),
+      logsRoot,
+      nexusHome,
+    });
+    const files = hostBundle.createCoreFilesService({
+      defaultCwd: process.cwd(),
+      encodeThumbnail(buf) {
+        if (nativeImage && typeof nativeImage.createFromBuffer === "function") {
+          const img = nativeImage.createFromBuffer(buf);
+          if (!img.isEmpty()) {
+            const size = img.getSize();
+            const maxDim = Math.max(size.width, size.height);
+            const resized = maxDim > 256
+              ? (size.width >= size.height ? img.resize({ width: 256 }) : img.resize({ height: 256 }))
+              : img;
+            return resized.toDataURL();
+          }
+        }
+        return `data:image/png;base64,${buf.toString("base64")}`;
+      },
+    });
+    const logs = hostBundle.createCoreLogsService({
+      logsRoot,
+      nexusHome,
+    });
+    coreFilesAndLogs = { files, logs, ioWorker };
+  } catch (err) {
+    console.warn("Core files/logs host unavailable:", err instanceof Error ? err.message : String(err));
+    coreFilesAndLogs = { files: null, logs: null, ioWorker: null };
+  }
+  return coreFilesAndLogs;
+}
+
+const NEEDS_YOU_COMMANDS = new Set([
+  "projects.needs_you_list",
+  "projects.needs_you_request",
+  "projects.needs_you_resolve",
+  "projects.needs_you_clear_for_reply",
+]);
+
+let needsYouHostPromise = null;
+let needsYouFallbackWarned = false;
+function getNeedsYouHost() {
+  if (!coreSwitches.needsYou) {
+    return Promise.reject(new Error("Core Needs you switch is off in this build."));
+  }
+  if (needsYouHostPromise) return needsYouHostPromise;
+  const nexusHome = nexusSupervisor.getStatus().nexusHome;
+  const dataHome = dataHomeOf(process.env).dir;
+  needsYouHostPromise = (async () => {
+    const hostBundle = require("./sharedDiscussionsHost.bundle.cjs");
+    const service = await hostBundle.localNeedsYouHost({
+      nexusHome,
+      dataHome,
+      onTakeoverNotice: (notice) => emitTakeoverNotice("needs_you", notice),
+    });
+    service.subscribe((ev) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send("lens:needs-you-changed", ev);
+        }
+      }
+    });
+    if (typeof hostBundle.wireNeedsYouPushForwarder === "function") {
+      hostBundle.wireNeedsYouPushForwarder(service, (payload) => {
+        if (!bridge.shuttingDown && !signalQuitRequested) {
+          return bridge.invoke("projects.needs_you_push_deliver", payload);
+        }
+      });
+    }
+    return service;
+  })().catch((err) => {
+    needsYouHostPromise = null;
+    throw err;
+  });
+  return needsYouHostPromise;
+}
+
 ipcMain.handle("lens:invoke", (event, command, args) => {
   if (command === "nexus.observe_release_client") {
     return answerInvoke(
       () => Promise.reject(new Error("Observer client release is host-managed.")),
       command,
       args,
+      bridge.pending.timeoutMs,
+    );
+  }
+  if (typeof command === "string" && (command.startsWith("workspace.") || command.startsWith("logs."))) {
+    const core = getCoreFilesAndLogs();
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    if (core.ioWorker && WORKER_FILE_READ_COMMANDS.has(command)) {
+      return answerInvoke(
+        () => core.ioWorker.runFileRead(command, payload),
+        command,
+        payload,
+        bridge.pending.timeoutMs,
+      );
+    }
+    if (core.files && core.files.handles(command)) {
+      return answerInvoke(
+        () => core.files.invoke(command, payload),
+        command,
+        payload,
+        bridge.pending.timeoutMs,
+      );
+    }
+    if (core.ioWorker && WORKER_LOG_READ_COMMANDS.has(command)) {
+      return answerInvoke(
+        () => core.ioWorker.runLogQuery(command, payload),
+        command,
+        payload,
+        bridge.pending.timeoutMs,
+      );
+    }
+    if (core.logs && core.logs.handles(command)) {
+      return answerInvoke(
+        () => core.logs.invoke(command, payload),
+        command,
+        payload,
+        bridge.pending.timeoutMs,
+      );
+    }
+  }
+  if (command === "search.text" && coreSwitches.filesLogsSearch) {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    const core = getCoreFilesAndLogs();
+    if (core.ioWorker && typeof core.ioWorker.runSearch === "function") {
+      return answerInvoke(
+        () => core.ioWorker.runSearch(command, payload),
+        command,
+        payload,
+        bridge.pending.timeoutMs,
+      );
+    }
+    return answerInvoke(
+      async () => {
+        const hostBundle = require("./sharedDiscussionsHost.bundle.cjs");
+        return hostBundle.searchWorkspaceText(payload);
+      },
+      command,
+      payload,
+      bridge.pending.timeoutMs,
+    );
+  }
+  if (NEEDS_YOU_COMMANDS.has(command)) {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    return answerInvoke(
+      async () => {
+        let service = null;
+        try {
+          service = await getNeedsYouHost();
+        } catch (err) {
+          if (!needsYouFallbackWarned) {
+            needsYouFallbackWarned = true;
+            console.warn(
+              "Needs you is using the previous store because the Lens bridge is unavailable:",
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+          return bridge.invoke(command, args);
+        }
+        if (command === "projects.needs_you_list") return service.list(payload);
+        if (command === "projects.needs_you_request") return service.request(payload);
+        if (command === "projects.needs_you_resolve") return service.resolve(payload);
+        if (command === "projects.needs_you_clear_for_reply") return service.clearForReply(payload);
+        throw new Error(`Unhandled needs_you command: ${command}`);
+      },
+      command,
+      payload,
       bridge.pending.timeoutMs,
     );
   }
@@ -780,7 +1167,10 @@ ipcMain.handle("lens:window-command", (event, command) => {
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   }
-  if (command === "close") win.close();
+  if (command === "close") {
+    osWindows.noteWindowCommandClose(event.sender);
+    win.close();
+  }
 });
 
 ipcMain.handle("lens:get-user-home-path", () => app.getPath("home"));
@@ -815,6 +1205,12 @@ function assertWorkbenchMainFrame(event, what) {
   }
 }
 
+/** One stored version of a mock-up, from the reviews that count now. */
+async function storedMockup(file, review) {
+  if (await discussions.on()) return readSharedMockupVersion(file, await discussions.reviewOf(file, review), discussions.reviewContent);
+  return readMockupVersion(file, review, (command, args) => bridge.invoke(command, args), resolveLensDataHome());
+}
+
 // register a mock-up with Lens's own host and get the address its <webview> loads. The
 // address never leaves the pane; the person sees the file and its ticket.
 ipcMain.handle("lens:mockup-open", async (event, input) => {
@@ -824,9 +1220,7 @@ ipcMain.handle("lens:mockup-open", async (event, input) => {
   const resolved = await resolveMockupRoot(input?.filePath, projectRoots);
   if (!resolved) throw new Error("This file can't be shown as a mock-up.");
   const sender = event.sender;
-  const html = input?.review === undefined ? input?.html : await readMockupVersion(
-    resolved.file, input.review, (command, args) => bridge.invoke(command, args), resolveLensDataHome(),
-  );
+  const html = input?.review === undefined ? input?.html : await storedMockup(resolved.file, input.review);
   if (sender.isDestroyed()) throw new Error("This Lens window closed.");
   assertWorkbenchMainFrame(event, "open a mock-up");
   const { token, url } = mockups.host.open({ root: resolved.root, file: resolved.file, html, owner: sender.id });
@@ -857,6 +1251,31 @@ ipcMain.handle("lens:mockup-pick", (event, input) => {
 ipcMain.handle("lens:mockup-close", (event, token) => {
   assertWorkbenchMainFrame(event, "close a mock-up");
   if (typeof token === "string") mockups?.host.close(token, event.sender.id);
+});
+
+// tell a window when a file it shows changes on the disk.
+const fileWatch = createFileWatch({
+  tell: (owner, file) => {
+    const target = webContents.fromId(owner);
+    if (target && !target.isDestroyed()) target.send("lens:event", { event: "lens:file-changed", payload: { path: file } });
+  },
+});
+const fileWatchOwners = new Set();
+ipcMain.on("lens:file-watch", (event, file, on) => {
+  // Nobody waits for an answer, and a window that closes still says what it no longer shows: no error here.
+  if (!workbenchWindows.has(event.sender) || event.senderFrame !== event.sender.mainFrame) return;
+  const sender = event.sender;
+  const owner = sender.id;
+  if (!on) { fileWatch.remove(owner, file); return; }
+  fileWatch.add(owner, file);
+  if (fileWatchOwners.has(owner)) return;
+  fileWatchOwners.add(owner);
+  // A window that loads again starts without a word of what it showed before.
+  sender.on("did-navigate", () => fileWatch.removeOwner(owner));
+  sender.once("destroyed", () => {
+    fileWatchOwners.delete(owner);
+    fileWatch.removeOwner(owner);
+  });
 });
 
 // keep Electron window background aligned with resolved Lens Appearance.
@@ -954,6 +1373,7 @@ const osWindows = createWorkbenchWindows({
     },
   },
   newWindowId: () => `popout-${require("node:crypto").randomUUID()}`,
+  log: logDeath,
 });
 osWindows.install(ipcMain);
 
@@ -978,6 +1398,13 @@ ipcMain.handle("lens:browser-resolve-guest", (event, input) => {
   browserGuestDestroyListeners.set(key, { sender, onDestroyed });
   sender.once("destroyed", onDestroyed);
   return { identity: handle.identity, partition: handle.partition };
+});
+
+ipcMain.handle("lens:browser-typed-address", (event, input) => {
+  const guest = Number.isInteger(input?.guestId) ? webContents.fromId(input.guestId) : null;
+  const known = !guest && input?.guestId === undefined && browserGuestHost.isKnownPartition(input?.partition);
+  if (!guest && !known) return false;
+  return noteTypedAddress(event.sender, { url: input.url, guest, guestSession: known ? session.fromPartition(input.partition) : null });
 });
 
 ipcMain.handle("lens:browser-dispose-guest", (_event, input) => {
@@ -1026,6 +1453,12 @@ ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
   return filePath;
 });
 
+ipcMain.on("lens:comment-files-limits", (event) => { event.returnValue = commentFiles.limits; });
+ipcMain.handle("lens:comment-files", (event, operation, args) => {
+  assertWorkbenchMainFrame(event, "store a file of a comment");
+  return commentFiles.fromWindow(operation, args);
+});
+
 ipcMain.handle("lens:write-file-attachment", async (event, input) => {
   assertWorkbenchMainFrame(event, "write file attachment");
   const raw = input?.bytes;
@@ -1072,7 +1505,7 @@ ipcMain.handle("lens:write-file-attachment", async (event, input) => {
 });
 
 ipcMain.handle("lens:open-external", async (_event, url) => {
-  await openExternalWebUrl(url, shell);
+  await openExternalWebUrl(url, browserOpener(shell));
   return { ok: true };
 });
 
@@ -1082,10 +1515,10 @@ ipcMain.handle("lens:open-path", async (_event, filePath) => {
 
 ipcMain.handle("lens:pick-folder-path", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
-  const result = await dialog.showOpenDialog(win ?? undefined, {
+  const result = await whileFileWindowOpen("folder", () => dialog.showOpenDialog(win ?? undefined, {
     title: "Choose folder",
     properties: ["openDirectory", "createDirectory"],
-  });
+  }));
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0] || null;
 });
@@ -1095,10 +1528,10 @@ ipcMain.handle("lens:pick-file-path", async (event) => {
   if (!stillTrusted) throw new Error("Only the Lens workbench can open the file chooser.");
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win || win.isDestroyed()) return null;
-  const result = await dialog.showOpenDialog(win, {
+  const result = await whileFileWindowOpen("file", () => dialog.showOpenDialog(win, {
     title: "Open file",
     properties: ["openFile"],
-  });
+  }));
   if (result.canceled || !stillTrusted()) return null;
   // Selection grants no file access; the renderer must send this same path
   // through the normal workspace read and (if editing) admission flow.
@@ -1119,11 +1552,11 @@ ipcMain.handle("lens:new-file", async (event, startDirectory) => {
     const directory = typeof startDirectory === "string" && startDirectory.length < 4096 &&
       !startDirectory.includes("\0") && path.isAbsolute(startDirectory)
       ? startDirectory : null;
-    const result = await dialog.showSaveDialog(win, {
+    const result = await whileFileWindowOpen("new file", () => dialog.showSaveDialog(win, {
       title: "New file",
       buttonLabel: "Create file",
       defaultPath: path.join(directory || os.homedir(), "untitled.txt"),
-    });
+    }));
     if (result.canceled || !stillTrusted()) return { status: "cancelled" };
     const selected = result.filePath;
     if (typeof selected !== "string" || !path.isAbsolute(selected) || selected.includes("\0")) {
@@ -1143,7 +1576,7 @@ ipcMain.handle("lens:new-file", async (event, startDirectory) => {
 
 ipcMain.handle("lens:pick-image-file-path", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
-  const result = await dialog.showOpenDialog(win ?? undefined, {
+  const result = await whileFileWindowOpen("image", () => dialog.showOpenDialog(win ?? undefined, {
     title: "Choose image",
     properties: ["openFile"],
     filters: [
@@ -1152,7 +1585,7 @@ ipcMain.handle("lens:pick-image-file-path", async (event) => {
         extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"],
       },
     ],
-  });
+  }));
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0] || null;
 });
@@ -1161,6 +1594,43 @@ ipcMain.handle("lens:export-slides-pdf", async (event, input) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   return exportSlidesPdf(input || {}, win ?? undefined);
 });
+
+require("./vendorView.cjs").registerVendorView({
+  ipcMain, BrowserWindow, WebContentsView: require("electron").WebContentsView, session,
+  assertTrusted: event => assertWorkbenchMainFrame(event, "use a vendor page"),
+});
+
+const supportsFirstPrograms = process.platform === "linux" || process.platform === "win32";
+let programPresence = supportsFirstPrograms
+  ? require("./firstPrograms.cjs").firstPrograms().catch(() => null) : null;
+ipcMain.handle("lens:first-programs", event => {
+  assertWorkbenchMainFrame(event, "read local program availability");
+  const first = programPresence;
+  programPresence = null;
+  return first ?? (supportsFirstPrograms ? require("./firstPrograms.cjs").firstPrograms() : null);
+});
+
+discussions.connect(ipcMain, event => assertWorkbenchMainFrame(event, "read discussions"));
+bridgeLiveHost.connect(ipcMain, event => assertWorkbenchMainFrame(event, "read bridge live"));
+// Always connected: the window asks whether they are on while it loads and waits for the answer.
+// Without one it stays frozen, also when the switch is off.
+sharedProjects.connect(ipcMain, event => assertWorkbenchMainFrame(event, "read projects"));
+coreSettings.connect(ipcMain, event => assertWorkbenchMainFrame(event, "read settings"));
+ipcMain.on("lens:plugins-on", (event) => {
+  event.returnValue = Boolean(coreSwitches.pluginRegistry);
+});
+
+if (coreSwitches.pluginRegistry) {
+  registerPluginRegistryIpc({
+    ipcMain,
+    getService: pluginRegistryHost.getService,
+    broadcast(channel, payload) {
+      for (const win of BrowserWindow.getAllWindows()) {
+        sendToWindow(win, channel, payload);
+      }
+    },
+  });
+}
 
 ipcMain.handle("lens:nexus-status", (event) => {
   assertWorkbenchMainFrame(event, "read Nexus supervisor status");
@@ -1182,12 +1652,67 @@ ipcMain.handle("lens:nexus-restart", async (event, input) => {
 });
 
 app.whenReady().then(() => {
+  if (place === "closing") return startWhenAlone({ app, profile, dialog, start: startLens });
+  if (place !== "open") startLens();
+});
+
+function startLens() {
   const readyAt = Date.now();
+  let dataHomeNotice = null;
+  try {
+    const { dir, named } = dataHomeOf(process.env);
+    dataHomeNotice = prepareDataHome(dir, { named });
+  } catch (error) {
+    if (error.refused) {
+      dialog.showErrorBox("Egregore Lens cannot start", error.message);
+      app.quit();
+      return;
+    }
+    console.warn("Lens could not make its data folder private:", error.message);
+  }
+  if (process.platform === "linux" && process.env.APPIMAGE) {
+    void require("./linuxLauncher.cjs").installLauncher(path.join(iconDir, "lens-icon.png"))
+      .catch(error => console.warn("Lens launcher installation failed", error.message));
+  }
   mockups = installMockupHost(session);
   void nexusSupervisor.start().catch((error) => {
     console.error("Lens Nexus supervisor start error:", error?.message || error);
   });
-  bridge.start();
+  // Stamp a fresh boot token for this Lens launch and clear any stale core projection files
+  // before starting hosts or Python so Python's one-time boot latch never mistakes an old
+  // projection file from an earlier start for an active core on a switch-off or offline restart.
+  process.env.LENS_CORE_BOOT_TOKEN = crypto.randomUUID();
+  clearStaleCoreProjectionFiles(resolveLensDataHome());
+  // Settle where comments, core projects, and core settings live BEFORE starting Python
+  // (`bridge.start()`) so Python sees fresh projection files when enabled and none when off/offline.
+  const pending = [
+    discussions.start(),
+    coreSwitches.projects ? sharedProjects.start() : null,
+    coreSwitches.settingsAndLook ? coreSettings.start() : null,
+  ].filter(x => x && typeof x.then === "function");
+  const startBackendAndWindow = () => {
+    if (quittingWorkbench) return;
+    bridge.start();
+    openLens(readyAt, dataHomeNotice);
+  };
+  if (pending.length) void Promise.all(pending).then(startBackendAndWindow);
+  else startBackendAndWindow();
+}
+
+function clearStaleCoreProjectionFiles(dataHome) {
+  if (!dataHome) return;
+  for (const name of ["core-settings.json", "core-projects.json"]) {
+    try {
+      fs.rmSync(path.join(dataHome, name), { force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+}
+
+function openLens(readyAt, dataHomeNotice) {
+  // Closed while that was being settled.
+  if (quittingWorkbench) return;
   const createStartAt = Date.now();
   // Start creating and loading the main window immediately before requiring
   // and booting mobileServer.cjs so synchronous module loading never delays first paint.
@@ -1226,6 +1751,10 @@ app.whenReady().then(() => {
       return osWindows.restore();
     })
     .catch((error) => console.error("Could not open Lens window", error));
+  if (dataHomeNotice) {
+    void dialog.showMessageBox({ type: "warning", title: "Egregore Lens", message: dataHomeNotice, buttons: ["OK"] })
+      .catch(() => {});
+  }
   scheduleAttachmentRetention();
   // Disabled startup also reconciles the Lens Android registration; it
   // never opens a socket or starts a second bridge.
@@ -1235,6 +1764,7 @@ app.whenReady().then(() => {
       const { startMobileServer } = require("./mobileServer.cjs");
       return startMobileServer({
         dist: path.join(rootDir, "dist"),
+        phoneDiscussions: discussions.phone,
         tempRoot: lensTempRoot(),
         sessionsRoot: lensSessionsRoot(),
         dataHome: resolveLensDataHome(),
@@ -1252,11 +1782,15 @@ app.whenReady().then(() => {
   } else {
     void Promise.resolve().then(startMobileDeferred);
   }
-});
+}
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
+
+if (profile) {
+  app.on("second-instance", () => { if (!quittingWorkbench) comeForward(BrowserWindow.getAllWindows()); });
+}
 
 app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) {
@@ -1267,15 +1801,32 @@ app.on("activate", () => {
 app.on("before-quit", () => {
   // quitting keeps every pop-out (and its tabs) for the next start.
   quittingWorkbench = true;
+  gpuRecovery.dispose();
   osWindows.beginQuit();
   stopAttachmentRetention();
   mobileServer?.close();
   mobileServer = null;
+  discussions.stop();
+  bridgeLiveHost.stop();
+  void commentFiles.stop();
+  void sharedProjects.stop?.();
+  void coreSettings.stop?.();
+  clearStaleCoreProjectionFiles(resolveLensDataHome());
 });
+const coreIoStopper = {
+  isRunning: () => Boolean(coreFilesAndLogs?.ioWorker),
+  stop: () => {
+    const worker = coreFilesAndLogs?.ioWorker;
+    if (!worker) return undefined;
+    coreFilesAndLogs.ioWorker = null;
+    return worker.close();
+  },
+};
 installGracefulBridgeQuit({
   app,
   bridge,
-  extraStoppers: [nexusSupervisor],
+  extraStoppers: [nexusSupervisor, coreIoStopper],
+  onQuitting: () => closeUnseen(profile, BrowserWindow.getAllWindows()),
 });
 
 // Systemd unit restarts send SIGTERM; route through graceful quit so mobileServer

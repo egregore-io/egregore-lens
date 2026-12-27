@@ -1,0 +1,6277 @@
+"""Tests for Changes: read-only git reader, paging, line tracking, history cutoff, worktree watcher, attribution, and store."""
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lens.plugin.tool_permissions import PluginToolCaller
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+MAKER = PluginToolCaller(agent_id="a_s_maker", name="Maker")
+REVIEWER = PluginToolCaller(agent_id="a_s_reviewer", name="Reviewer")
+NOBODY = PluginToolCaller(agent_id="local-cli", name="local-cli")
+
+
+class Host:
+    pass
+
+
+def git(folder: Path, *args: str, at: int = 1_700_000_000, stdin: str | None = None) -> str:
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(folder),
+        "GIT_AUTHOR_NAME": "Git Author",
+        "GIT_AUTHOR_EMAIL": "author@example.invalid",
+        "GIT_COMMITTER_NAME": "Git Author",
+        "GIT_COMMITTER_EMAIL": "author@example.invalid",
+        "GIT_AUTHOR_DATE": f"@{at} +0000",
+        "GIT_COMMITTER_DATE": f"@{at} +0000",
+    }
+    res = subprocess.run(
+        ["git", *args],
+        cwd=folder,
+        env=env,
+        input=stdin,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.strip()
+
+
+def init_sample_repo(root: Path, *, base_ts: int = 1_700_000_000) -> dict[str, Any]:
+    """Create a repository with merges, an inner merge, moved lines, word edits, and an unmerged branch."""
+    root.mkdir(parents=True, exist_ok=True)
+    git(root, "init", "-q", "-b", "main")
+    (root / "app.py").write_text(
+        "\n".join([
+            "def first_block():",
+            "    alpha = 1",
+            "    beta = 2",
+            "    gamma = 3",
+            "    return alpha + beta + gamma",
+            "",
+            "def middle_one():",
+            "    return 10",
+            "",
+            "def middle_two():",
+            "    return 20",
+            "",
+            "def greet(name):",
+            "    return f'Hello, {name}!'",
+            "",
+            "def tail_anchor():",
+            "    return 99",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+    git(root, "add", "app.py")
+    git(root, "commit", "-q", "-m", "Initial commit", at=base_ts + 100)
+
+    # Feature branch with an inner merge + moved block + single-word edit + test file.
+    git(root, "checkout", "-q", "-b", "feature-main")
+    git(root, "checkout", "-q", "-b", "feature-sub")
+    (root / "helper.py").write_text("def help_value():\n    return 7\n", encoding="utf-8")
+    git(root, "add", "helper.py")
+    git(root, "commit", "-q", "-m", "Add helper", at=base_ts + 200)
+    git(root, "checkout", "-q", "feature-main")
+    (root / "app.py").write_text(
+        "\n".join([
+            "def middle_one():",
+            "    return 10",
+            "",
+            "def middle_two():",
+            "    return 20",
+            "",
+            "def greet(name):",
+            "    return f'Welcome, {name}!'",
+            "",
+            "def tail_anchor():",
+            "    return 99",
+            "",
+            "def first_block():",
+            "    alpha = 1",
+            "    beta = 2",
+            "    gamma = 3",
+            "    return alpha + beta + gamma",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+    (root / "test_app.py").write_text("def test_greet():\n    assert True\n", encoding="utf-8")
+    git(root, "add", "app.py", "test_app.py")
+    git(root, "commit", "-q", "-m", "Move block and update greeting", at=base_ts + 300)
+    git(root, "merge", "-q", "--no-ff", "-m", "Merge inner helper", "feature-sub", at=base_ts + 400)
+    inner_merge = git(root, "rev-parse", "HEAD")
+
+    git(root, "checkout", "-q", "main")
+    git(root, "merge", "-q", "--no-ff", "-m", "Merge feature work", "feature-main", at=base_ts + 500)
+    outer_merge = git(root, "rev-parse", "HEAD")
+
+    # Second unattributed merge on main.
+    git(root, "checkout", "-q", "-b", "side-cleanup")
+    (root / "notes.txt").write_text("cleanup\n", encoding="utf-8")
+    git(root, "add", "notes.txt")
+    git(root, "commit", "-q", "-m", "Cleanup note", at=base_ts + 600)
+    git(root, "checkout", "-q", "main")
+    git(root, "merge", "-q", "--no-ff", "-m", "Merge cleanup", "side-cleanup", at=base_ts + 700)
+    second_merge = git(root, "rev-parse", "HEAD")
+
+    # Unmerged work branch.
+    git(root, "checkout", "-q", "-b", "work-in-progress")
+    (root / "draft.py").write_text("DRAFT = True\n", encoding="utf-8")
+    git(root, "add", "draft.py")
+    git(root, "commit", "-q", "-m", "Draft work on branch", at=base_ts + 800)
+    wip_oid = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "main")
+
+    return {
+        "root": root,
+        "outer_merge": outer_merge,
+        "inner_merge": inner_merge,
+        "second_merge": second_merge,
+        "wip_branch": "work-in-progress",
+        "wip_oid": wip_oid,
+    }
+
+
+class ChangesWorld:
+    def __init__(
+        self,
+        home: Path,
+        tools: Any,
+        events: list[Any],
+        event_signal: threading.Event,
+        data: Any = None,
+    ) -> None:
+        self.home = home
+        self.tools = tools
+        self.events = events
+        self.event_signal = event_signal
+        self.data = data
+        self.live_agents: dict[str, tuple[str, str]] = {}
+        self.app = Host()
+
+    def run(self, wire: str, **body: Any) -> Any:
+        from lens.runtime.command import dispatch, to_jsonable
+
+        return to_jsonable(asyncio.run(dispatch(wire, body, self.app)))
+
+    def tool(self, name: str, who: PluginToolCaller, **arguments: Any) -> Any:
+        return asyncio.run(self.tools.call_tool(name, arguments, who, app_handle=self.app))["structuredContent"]
+
+    def create_project_with_repo(self, repo_path: Path, *, name: str = "Demo Project", label: str = "demo") -> tuple[str, str]:
+        from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+        project_id = f"proj_{time.time_ns()}"
+        resource_id = f"res_{time.time_ns()}"
+        now = time.time()
+        with _connect_ui_cache_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO projects (id, name, icon, color, description, created_at, updated_at)
+                VALUES (?, ?, NULL, NULL, '', ?, ?)
+                """,
+                (project_id, name, now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO project_resources (id, project_id, kind, label, uri, path, role, metadata_json, created_at, updated_at)
+                VALUES (?, ?, 'repo', ?, ?, ?, 'workspace', '{}', ?, ?)
+                """,
+                (resource_id, project_id, label, repo_path.as_uri(), str(repo_path), now, now),
+            )
+            conn.commit()
+        return project_id, resource_id
+
+    def link_repo(self, project_id: str, repo_path: Path, *, label: str = "extra") -> str:
+        from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+        resource_id = f"res_{time.time_ns()}"
+        now = time.time()
+        with _connect_ui_cache_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO project_resources (id, project_id, kind, label, uri, path, role, metadata_json, created_at, updated_at)
+                VALUES (?, ?, 'repo', ?, ?, ?, 'workspace', '{}', ?, ?)
+                """,
+                (resource_id, project_id, label, repo_path.as_uri(), str(repo_path), now, now),
+            )
+            conn.commit()
+        return resource_id
+
+    def create_ticket(
+        self,
+        project_id: str,
+        title: str = "Track change",
+        *,
+        status: str = "in_progress",
+        parent_id: str | None = None,
+    ) -> Any:
+        from lens.domains.projects.action_items import action_item_create_impl
+        from lens.schemas import ActionItem, ActionItemCreateArgs
+
+        now = int(time.time() * 1000)
+        item = ActionItem(
+            id=f"item-{time.time_ns()}",
+            title=title,
+            status=status,
+            createdAt=now,
+            updatedAt=now,
+            egregoreProjectId=project_id,
+            parent_id=parent_id,
+        )
+        return asyncio.run(action_item_create_impl(ActionItemCreateArgs(item=item), self.app))
+
+    def link_commit_attribution(
+        self,
+        item_id: str,
+        *,
+        to_type: str,
+        to_ref: str,
+        agent_id: str,
+        agent_name: str,
+    ) -> None:
+        from lens.stores.board_schema import ensure_board_schema
+        from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+        now = time.time()
+        with _connect_ui_cache_db() as conn:
+            ensure_board_schema(conn)
+            conn.execute(
+                """
+                INSERT INTO board_links (id, from_id, to_type, to_ref, kind, state, metadata_json, revision, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'implemented_in', 'active', ?, 1, ?, ?)
+                """,
+                (
+                    f"lnk_{time.time_ns()}",
+                    item_id,
+                    to_type,
+                    to_ref,
+                    json.dumps({"agentId": agent_id, "agentName": agent_name}),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import lens.appspace as appspace
+    import lens.domains.projects._helpers as helpers
+    import lens.stores.scaffold_cache as cache
+    from lens.bus import default_bus, reset_default_bus
+    from lens.domains.projects.service import ProjectsService
+    from lens.plugin.data.api import DataLayer
+    from lens.plugin.host import shut_down_backends
+    from lens.plugin.interop import InteropBroker
+    from lens.plugin.loader import load_bundled_plugins
+    from lens.plugin.tools import PluginToolRegistry
+    from lens.runtime.command import _REGISTRY
+
+    (tmp_path / "cache").mkdir()
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(cache, "UI_CACHE_DB_PATH", tmp_path / "cache" / "ui-cache.sqlite3")
+    monkeypatch.setattr(appspace, "LENS_DATA_HOME", tmp_path)
+    monkeypatch.setattr(appspace, "CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setattr(helpers, "LENS_DATA_HOME", tmp_path)
+    for wire in [wire for wire in _REGISTRY if wire.startswith("activity.")]:
+        monkeypatch.delitem(_REGISTRY, wire)
+    ProjectsService()
+    reset_default_bus()
+    bus = default_bus()
+    bus.set_delivery("sync")
+    root = tmp_path / "plugins"
+    root.mkdir()
+    (root / "lens.activity").symlink_to(Path(__file__).resolve().parents[1])
+    tools = PluginToolRegistry()
+    interop = InteropBroker(tmp_path / "interop.sqlite3")
+    data_layer = DataLayer(tmp_path)
+    registry = load_bundled_plugins(
+        root,
+        interop=interop,
+        tool_registry=tools,
+        lane_bus=bus,
+        data_layer=data_layer,
+    )
+    assert registry.get("lens.activity").error is None
+    events: list[Any] = []
+    signal = threading.Event()
+
+    def capture(event: Any) -> None:
+        events.append(event)
+        signal.set()
+
+    bus.subscribe("lens.core", "lens.activity/changes", capture)
+    loaded = registry.get("lens.activity")
+    plugin_data = getattr(loaded.host, "data", None) if loaded and loaded.host else None
+    w = ChangesWorld(tmp_path, tools, events, signal, data=plugin_data)
+
+    async def _world_live_agents(_app: Any) -> dict[str, tuple[str, str]]:
+        return dict(w.live_agents)
+
+    monkeypatch.setattr("lens_activity.backend._live_nexus_agents", _world_live_agents)
+    yield w
+    asyncio.run(shut_down_backends())
+    interop.close()
+    close_engine = getattr(data_layer._engine, "close", None)
+    if callable(close_engine):
+        close_engine()
+    bus.close()
+    for wire in [wire for wire in _REGISTRY if wire.startswith("activity.")]:
+        _REGISTRY.pop(wire)
+    reset_default_bus()
+    import gc
+
+    gc.collect()
+
+
+def test_reads_merges_branches_children_files_moved_lines_and_changed_spans(world: ChangesWorld, tmp_path: Path):
+    repo = init_sample_repo(tmp_path / "repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    listing = world.run("activity.changes_list", projectId=project_id)
+    assert [gate["id"] for gate in listing["gates"]] == ["review", "tests", "install", "done"]
+    assert listing["totalBranches"] == 1
+    assert listing["olderBranchesCount"] == 0
+    assert [item["subject"] for item in listing["branches"]] == ["Draft work on branch"]
+    assert [item["subject"] for item in listing["merges"]] == ["Merge cleanup", "Merge feature work"]
+
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=repo["outer_merge"])
+    assert detail["kind"] == "merge"
+    assert detail["explained"] is False
+    assert detail["explanation"] is None
+    assert detail["title"] == "Merge feature work"
+    assert [child["oid"] for child in detail["children"]] == [repo["inner_merge"]]
+    file_map = {item["path"]: item for item in detail["files"]}
+    assert set(file_map.keys()) == {"app.py", "helper.py", "test_app.py"}
+    assert file_map["test_app.py"]["isTest"] is True
+    assert file_map["app.py"]["isTest"] is False
+
+    diff = world.run("activity.change_diff", projectId=project_id, repoId=repo_id, oid=repo["outer_merge"], path="app.py")
+    assert len(diff["files"]) == 1
+    app_diff = diff["files"][0]
+    assert app_diff["movedLines"] > 0
+    lines = [line for hunk in app_diff["hunks"] for line in hunk["lines"]]
+    moved_from = [line for line in lines if line["kind"] == "moved_from"]
+    moved_to = [line for line in lines if line["kind"] == "moved_to"]
+    assert moved_from and moved_from[0]["movedCount"] >= 3
+    assert moved_from[0]["movedToLine"] is not None
+    assert len(moved_to) >= 3
+
+    del_greet = next(line for line in lines if line["kind"] == "del" and "Hello" in line["text"])
+    add_greet = next(line for line in lines if line["kind"] == "add" and "Welcome" in line["text"])
+    assert del_greet["text"][del_greet["changedSpan"][0] : del_greet["changedSpan"][1]] == "Hello"
+    assert add_greet["text"][add_greet["changedSpan"][0] : add_greet["changedSpan"][1]] == "Welcome"
+
+
+def test_separate_lists_and_cursors_reach_all_forty_branches_and_five_merges(world: ChangesWorld, tmp_path: Path):
+    repo_root = tmp_path / "paged-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base", at=1_700_000_000)
+
+    expected_merges: list[str] = []
+    for idx in range(5):
+        branch = f"merged-item-{idx}"
+        git(repo_root, "checkout", "-q", "-b", branch)
+        (repo_root / f"m{idx}.txt").write_text(f"merge {idx}\n", encoding="utf-8")
+        git(repo_root, "add", f"m{idx}.txt")
+        git(repo_root, "commit", "-q", "-m", f"Work {idx}", at=1_700_000_100 + idx * 20)
+        git(repo_root, "checkout", "-q", "main")
+        git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge item {idx}", branch, at=1_700_000_110 + idx * 20)
+        expected_merges.append(git(repo_root, "rev-parse", "HEAD"))
+
+    # Create 40 unmerged branches with distinct commit timestamps.
+    expected_branches: set[str] = set()
+    git(repo_root, "checkout", "-q", "-b", "seed-wip")
+    (repo_root / "wip.txt").write_text("wip\n", encoding="utf-8")
+    git(repo_root, "add", "wip.txt")
+    git(repo_root, "commit", "-q", "-m", "Unmerged tip", at=1_700_001_000)
+    wip_tip = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "branch", "-D", "seed-wip")
+
+    updates = "\n".join(f"create refs/heads/open/branch-{idx:02d} {wip_tip}" for idx in range(40)) + "\n"
+    git(repo_root, "update-ref", "--stdin", stdin=updates)
+    expected_branches = {f"open/branch-{idx:02d}" for idx in range(40)}
+
+    project_id, _ = world.create_project_with_repo(repo_root, label="paged")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # First page with limit=10 returns merges AND branches without merges disappearing.
+    first = world.run("activity.changes_list", projectId=project_id, limit=10)
+    assert len(first["merges"]) == 5
+    assert "mergesNextCursor" not in first
+    assert len(first["branches"]) == 10
+    assert first["totalBranches"] == 40
+    assert first.get("branchesNextCursor")
+
+    # Page through all 40 unmerged branches using branchesCursor.
+    seen_branches = {item["branch"] for item in first["branches"]}
+    cursor = first["branchesNextCursor"]
+    while cursor:
+        nxt = world.run("activity.changes_list", projectId=project_id, limit=10, branchesCursor=cursor)
+        for item in nxt["branches"]:
+            assert item["branch"] not in seen_branches
+            seen_branches.add(item["branch"])
+        cursor = nxt.get("branchesNextCursor")
+    assert seen_branches == expected_branches
+
+    # Page through all 5 merges using mergesCursor with limit=2.
+    seen_merges: list[str] = []
+    m_cursor: str | None = None
+    while True:
+        page = world.run(
+            "activity.changes_list",
+            projectId=project_id,
+            limit=2,
+            mergesCursor=m_cursor,
+            includeUnmerged=False,
+        )
+        for item in page["merges"]:
+            assert item["oid"] not in seen_merges
+            seen_merges.append(item["oid"])
+        m_cursor = page.get("mergesNextCursor")
+        if not m_cursor:
+            break
+    assert set(seen_merges) == set(expected_merges)
+
+
+def test_project_line_branch_and_install_commit_line_tracking(world: ChangesWorld, tmp_path: Path):
+    repo_root = tmp_path / "line-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base on main", at=1_700_000_000)
+
+    # Build line branches off main (main stays frozen, like a real release/build line).
+    git(repo_root, "checkout", "-q", "-b", "build-line")
+    git(repo_root, "checkout", "-q", "-b", "feature-alpha")
+    (repo_root / "alpha.txt").write_text("alpha\n", encoding="utf-8")
+    git(repo_root, "add", "alpha.txt")
+    git(repo_root, "commit", "-q", "-m", "Alpha work", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "build-line")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", "Merge alpha into build-line", "feature-alpha", at=1_700_000_200)
+    merge_alpha = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "-b", "feature-beta")
+    (repo_root / "beta.txt").write_text("beta\n", encoding="utf-8")
+    git(repo_root, "add", "beta.txt")
+    git(repo_root, "commit", "-q", "-m", "Beta work", at=1_700_000_300)
+    git(repo_root, "checkout", "-q", "build-line")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", "Merge beta into build-line", "feature-beta", at=1_700_000_400)
+    merge_beta = git(repo_root, "rev-parse", "HEAD")
+
+    # Extra unmerged work ahead of build-line.
+    git(repo_root, "checkout", "-q", "-b", "feature-gamma")
+    (repo_root / "gamma.txt").write_text("gamma\n", encoding="utf-8")
+    git(repo_root, "add", "gamma.txt")
+    git(repo_root, "commit", "-q", "-m", "Gamma pending", at=1_700_000_500)
+    git(repo_root, "checkout", "-q", "main")
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="line-test")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # Default line is main: no merges yet, all branches unmerged.
+    on_main = world.run("activity.changes_list", projectId=project_id)
+    assert on_main["merges"] == []
+    assert "feature-alpha" in {item["branch"] for item in on_main["branches"]}
+    assert "feature-beta" in {item["branch"] for item in on_main["branches"]}
+
+    # Point the project's line at build-line: merges appear, merged branches disappear from unmerged.
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, ref="build-line")
+    on_build_line = world.run("activity.changes_list", projectId=project_id)
+    assert [m["oid"] for m in on_build_line["merges"]] == [merge_beta, merge_alpha]
+    assert {b["branch"] for b in on_build_line["branches"]} == {"feature-gamma"}
+
+    # Reset line back to default, then record the install gate with merge_alpha -> commit becomes the line!
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id)
+    world.run(
+        "activity.change_gate_event",
+        projectId=project_id,
+        changeKey=f"{repo_id}:merge:{merge_alpha}",
+        gateId="install",
+        note="Installed build",
+        repoId=repo_id,
+        oid=merge_alpha,
+    )
+    after_install = world.run("activity.changes_list", projectId=project_id)
+    assert after_install["repos"][0]["lineOid"] == merge_alpha
+    assert [m["oid"] for m in after_install["merges"]] == [merge_alpha]
+    unmerged_names = {b["branch"] for b in after_install["branches"]}
+    assert "feature-alpha" not in unmerged_names
+    assert "feature-beta" in unmerged_names
+    assert "feature-gamma" in unmerged_names
+
+
+def test_history_cutoff_keeps_past_out_of_review_and_preserves_open_ticket_branches(world: ChangesWorld, tmp_path: Path):
+    repo_root = tmp_path / "cutoff-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base", at=1_700_000_000)
+
+    # Past merge (before Changes was switched on).
+    git(repo_root, "checkout", "-q", "-b", "old-merged")
+    (repo_root / "old.txt").write_text("old\n", encoding="utf-8")
+    git(repo_root, "add", "old.txt")
+    git(repo_root, "commit", "-q", "-m", "Old feature", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", "Old merge", "old-merged", at=1_700_000_200)
+    old_merge = git(repo_root, "rev-parse", "HEAD")
+
+    # Three old unmerged branches: one untouched, one linked to an open ticket, one linked to a closed ticket.
+    for name, offset in (("stale-branch", 210), ("open-ticket-branch", 220), ("closed-ticket-branch", 230)):
+        git(repo_root, "checkout", "-q", "-b", name, "main")
+        (repo_root / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+        git(repo_root, "add", f"{name}.txt")
+        git(repo_root, "commit", "-q", "-m", f"Work on {name}", at=1_700_000_000 + offset)
+    git(repo_root, "checkout", "-q", "main")
+
+    # Cutoff at 1_700_000_500 (500s after base).
+    cutoff_ms = 1_700_000_500 * 1000
+
+    # New merge + new branch after Changes was switched on.
+    git(repo_root, "checkout", "-q", "-b", "fresh-merged")
+    (repo_root / "fresh.txt").write_text("fresh\n", encoding="utf-8")
+    git(repo_root, "add", "fresh.txt")
+    git(repo_root, "commit", "-q", "-m", "Fresh feature", at=1_700_000_600)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", "Fresh merge", "fresh-merged", at=1_700_000_700)
+    fresh_merge = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "-b", "moved-branch", "main")
+    (repo_root / "moved.txt").write_text("moved\n", encoding="utf-8")
+    git(repo_root, "add", "moved.txt")
+    git(repo_root, "commit", "-q", "-m", "Moved after cutoff", at=1_700_000_800)
+    git(repo_root, "checkout", "-q", "main")
+
+    project_id, _ = world.create_project_with_repo(repo_root, label="cutoff")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=cutoff_ms)
+
+    open_ticket = world.create_ticket(project_id, title="Open work", status="in_progress")
+    closed_ticket = world.create_ticket(project_id, title="Done work", status="done")
+    world.link_commit_attribution(
+        open_ticket.id, to_type="branch", to_ref="open-ticket-branch", agent_id="a_s_maker", agent_name="Maker"
+    )
+    world.link_commit_attribution(
+        closed_ticket.id, to_type="branch", to_ref="closed-ticket-branch", agent_id="a_s_maker", agent_name="Maker"
+    )
+
+    listing = world.run("activity.changes_list", projectId=project_id)
+    merges_by_oid = {m["oid"]: m for m in listing["merges"]}
+    assert merges_by_oid[old_merge]["historical"] is True
+    assert merges_by_oid[old_merge]["gate"] is None
+    assert merges_by_oid[fresh_merge]["historical"] is False
+    assert merges_by_oid[fresh_merge]["gate"]["gateId"] == "done"
+
+    active_branch_names = {b["branch"] for b in listing["branches"]}
+    assert active_branch_names == {"moved-branch", "open-ticket-branch"}
+    assert listing["totalBranches"] == 2
+    assert listing["olderBranchesCount"] == 2
+    assert "olderBranches" not in listing
+
+    # Loading older branches on demand reveals stale + closed-ticket branches without gates.
+    with_older = world.run("activity.changes_list", projectId=project_id, includeOlderBranches=True)
+    older_names = {b["branch"] for b in with_older["olderBranches"]}
+    assert older_names == {"stale-branch", "closed-ticket-branch"}
+    assert all(b["historical"] is True and b["gate"] is None for b in with_older["olderBranches"])
+
+
+def test_first_page_under_one_second_with_one_thousand_branches(world: ChangesWorld, tmp_path: Path):
+    repo_root = tmp_path / "many-branches"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "readme.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "readme.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    git(repo_root, "checkout", "-q", "-b", "seed-branch")
+    (repo_root / "feature.txt").write_text("work\n", encoding="utf-8")
+    git(repo_root, "add", "feature.txt")
+    git(repo_root, "commit", "-q", "-m", "Branch work", at=1_700_000_100)
+    tip_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "branch", "-D", "seed-branch")
+
+    ref_updates = "\n".join(f"create refs/heads/work/item-{idx:04d} {tip_oid}" for idx in range(1000)) + "\n"
+    git(repo_root, "update-ref", "--stdin", stdin=ref_updates)
+
+    project_id, _ = world.create_project_with_repo(repo_root, label="large")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    started = time.perf_counter()
+    first_page = world.run("activity.changes_list", projectId=project_id, limit=30)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 1.0, f"first page with 1,000 branches took {elapsed:.3f}s"
+    assert first_page["totalBranches"] == 1000
+    assert len(first_page["branches"]) == 30
+    assert first_page.get("branchesNextCursor")
+
+    # Cached read serves almost instantaneously.
+    cached_start = time.perf_counter()
+    second_read = world.run("activity.changes_list", projectId=project_id, limit=30)
+    cached_elapsed = time.perf_counter() - cached_start
+    assert cached_elapsed < 0.25
+    assert second_read["totalBranches"] == 1000
+
+
+def test_attribution_reads_board_links_and_never_guesses(world: ChangesWorld, tmp_path: Path):
+    repo = init_sample_repo(tmp_path / "attr-repo")
+    project_id, _ = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    ticket = world.create_ticket(project_id, title="Keep known makers")
+
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="merge_commit",
+        to_ref=repo["outer_merge"],
+        agent_id="a_s_maker",
+        agent_name="Maker",
+    )
+
+    listing = world.run("activity.changes_list", projectId=project_id)
+    by_oid = {item["oid"]: item for item in listing["merges"]}
+
+    known = by_oid[repo["outer_merge"]]
+    assert known["makers"] == ["Maker"]
+    assert [t["ref"] for t in known["tickets"]] == [ticket.ref]
+
+    # The second merge has no board_links record -> never guesses from git author or branch name.
+    unknown = by_oid[repo["second_merge"]]
+    assert unknown["agents"] == []
+    assert unknown["makers"] == ["?"]
+    assert unknown["tickets"] == []
+
+
+def test_store_explanation_proof_verdicts_gate_progression_and_custom_gates(world: ChangesWorld, tmp_path: Path):
+    from lens.plugin.tools import PluginToolError
+
+    repo = init_sample_repo(tmp_path / "store-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    ticket = world.create_ticket(project_id, title="Move through gates")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id="a_s_maker",
+        agent_name="Maker",
+    )
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=change_key, ready=True)
+
+    # Initially unexplained, at Review gate with no reviewer yet (not automatically operator's turn).
+    initial = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert initial["explained"] is False
+    assert initial["gate"]["gateId"] == "review"
+    assert initial["gate"]["turn"] == ""
+    assert initial["gate"]["reason"] == "No reviewer yet"
+
+    # Reviewer writes explanation, before/now, steps, importance, and tags.
+    explained = world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+        title="Cleaner greeting and helper",
+        explanation="Moves the helper block and updates the greeting.",
+        before="Greeting used an older word.",
+        now="Greeting welcomes the user cleanly.",
+        steps=[{"title": "Greeting update", "text": "Changes the text.", "files": ["app.py"]}],
+        tag="normal",
+        tagReason="Touches user-facing copy.",
+        tags=["Greeting"],
+    )["note"]
+    assert explained["explained"] is True
+    assert explained["writtenBy"] == "a_s_reviewer"
+
+    # Stopping without a comment or reason is refused.
+    with pytest.raises(PluginToolError, match="comment"):
+        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="stop")
+
+    # Stopping with a reason holds the change at Review and assigns turn to the maker.
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="stop",
+        reason="Add a test for empty names.",
+    )
+    stopped = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert stopped["gate"]["gateId"] == "review"
+    assert stopped["gate"]["stopped"] is True
+    assert stopped["gate"]["stoppedBy"] == "Reviewer"
+    assert stopped["gate"]["turn"] == "Maker"
+
+    # Passing moves the change past Review and Tests: no run failed.
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+    at_merge = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert at_merge["gate"]["gateId"] == "install"
+    assert at_merge["gate"]["passedGateIds"] == ["review", "tests"]
+    # What the reviewer said before stays readable behind the newest word.
+    (review,) = at_merge["verdicts"]
+    assert review["verdict"] == "pass"
+    assert [(said["verdict"], said["reason"], said["commentId"], said["commentCount"]) for said in review["earlier"]] == [
+        ("stop", "Add a test for empty names.", None, 0)
+    ]
+    assert at_merge["repoPath"] == str(repo["root"].resolve())
+
+    # A passing build entry is told by event and keeps it there.
+    world.events.clear()
+    world.tool(
+        "activity__set",
+        MAKER,
+        ticket=ticket.ref,
+        source="lens.ext.build-queue",
+        kind="build",
+        key="run-green-1",
+        state="passed",
+        commit=repo["wip_oid"],
+        durationS=12,
+    )
+    assert any(ev.type == "changes.updated" and ev.payload["projectId"] == project_id for ev in world.events)
+    at_install = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert at_install["gate"]["gateId"] == "install"
+    assert at_install["gate"]["passedGateIds"] == ["review", "tests"]
+
+    # Attach proof and link an extra ticket manually.
+    world.tool(
+        "activity__change_proof_add",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        proof={"kind": "test_flip", "label": "Greeting uses Welcome", "before": "failed", "now": "passed"},
+    )
+    extra_ticket = world.create_ticket(project_id, title="Follow-up")
+    world.run("activity.change_link_ticket", projectId=project_id, changeKey=change_key, ticketRef=extra_ticket.ref)
+
+    # Recording the install gate event moves it to Released (done).
+    world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="install", note="Installed")
+    done = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert done["gate"]["gateId"] == "done"
+    assert len(done["proofs"]) == 1
+    assert extra_ticket.ref in [t["ref"] for t in done["tickets"]]
+
+    # Customise gates per project (rename, add custom gate, remove one).
+    updated_gates = world.run(
+        "activity.change_gates_set",
+        projectId=project_id,
+        gates=[
+            {"id": "review", "name": "Code check", "hint": "Peer read", "kind": "review"},
+            {"id": "security", "name": "Security", "hint": "Audit sign-off", "kind": "custom"},
+            {"id": "done", "name": "Released", "hint": "", "kind": "done"},
+        ],
+    )["gates"]
+    assert [g["id"] for g in updated_gates] == ["review", "security", "done"]
+    custom_view = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert custom_view["gate"]["gateId"] == "security"
+
+    # Unknown caller cannot write explanations or verdicts.
+    with pytest.raises(PluginToolError, match="known agent"):
+        world.tool("activity__change_explain", NOBODY, projectId=project_id, changeKey=change_key, explanation="nope")
+
+    # Plugin off: tools are unavailable.
+    world.tools.set_plugins_off(["lens.activity"])
+    with pytest.raises(PluginToolError):
+        world.tool("activity__changes_list", MAKER, projectId=project_id)
+    world.tools.set_plugins_off([])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify watcher is Linux-specific")
+def test_ref_watcher_publishes_event_without_timer_and_invalidates_cache(world: ChangesWorld, tmp_path: Path):
+    repo = init_sample_repo(tmp_path / "watch-repo")
+    project_id, _ = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    initial = world.run("activity.changes_list", projectId=project_id, watch=True)
+    assert initial["live"] is True
+    assert initial["totalBranches"] == 1
+    world.events.clear()
+    world.event_signal.clear()
+
+    # Create a new local branch -> kernel inotify wakes the watcher and publishes changes.updated.
+    git(repo["root"], "branch", "new-watched-branch", repo["wip_oid"])
+    assert world.event_signal.wait(timeout=3.0), "expected event-driven changes.updated from git ref watcher"
+    assert any(
+        ev.type == "changes.updated" and ev.payload["projectId"] == project_id
+        for ev in world.events
+    )
+
+    refreshed = world.run("activity.changes_list", projectId=project_id, watch=True)
+    assert refreshed["totalBranches"] == 2
+    assert any(item["branch"] == "new-watched-branch" for item in refreshed["branches"])
+
+    world.run("activity.changes_unwatch", projectId=project_id)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify watcher is Linux-specific")
+def test_ref_watcher_shares_watch_across_two_worktrees_and_keeps_events_until_last_owner_leaves(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo = init_sample_repo(tmp_path / "main-worktree")
+    linked_worktree = tmp_path / "linked-worktree"
+    git(repo["root"], "worktree", "add", "-q", "-b", "wt-branch", str(linked_worktree), "main")
+
+    project_one, _ = world.create_project_with_repo(repo["root"], name="First", label="first")
+    project_two, _ = world.create_project_with_repo(linked_worktree, name="Second", label="second")
+    world.run("activity.change_config_set", projectId=project_one, enabledAt=1_699_000_000_000)
+    world.run("activity.change_config_set", projectId=project_two, enabledAt=1_699_000_000_000)
+
+    first_list = world.run("activity.changes_list", projectId=project_one, watch=True)
+    second_list = world.run("activity.changes_list", projectId=project_two, watch=True)
+    assert first_list["live"] is True
+    assert second_list["live"] is True
+
+    # Both projects receive ref events when a branch is added in the shared repository.
+    world.events.clear()
+    world.event_signal.clear()
+    git(repo["root"], "branch", "shared-wt-one", repo["wip_oid"])
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        notified = {ev.payload["projectId"] for ev in world.events if ev.type == "changes.updated"}
+        if {project_one, project_two}.issubset(notified):
+            break
+        time.sleep(0.05)
+    notified = {ev.payload["projectId"] for ev in world.events if ev.type == "changes.updated"}
+    assert {project_one, project_two}.issubset(notified)
+
+    # Unwatching the first worktree must NOT stop events for the second worktree.
+    world.run("activity.changes_unwatch", projectId=project_one)
+    world.events.clear()
+    world.event_signal.clear()
+    git(linked_worktree, "branch", "shared-wt-two", repo["wip_oid"])
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        notified = {ev.payload["projectId"] for ev in world.events if ev.type == "changes.updated"}
+        if project_two in notified:
+            break
+        time.sleep(0.05)
+    notified = {ev.payload["projectId"] for ev in world.events if ev.type == "changes.updated"}
+    assert project_two in notified
+    assert project_one not in notified
+
+    world.run("activity.changes_unwatch", projectId=project_two)
+
+
+def test_reports_live_false_when_platform_watcher_is_unavailable(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity import git_watch
+
+    repo = init_sample_repo(tmp_path / "nonlive-repo")
+    project_id, _ = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # Simulate an OS without inotify by disabling watch_repo on the watcher class.
+    monkeypatch.setattr(git_watch.GitRefWatcher, "watch_repo", lambda self, *a, **kw: False)
+    monkeypatch.setattr(git_watch.GitRefWatcher, "supported", property(lambda self: False))
+
+    listing = world.run("activity.changes_list", projectId=project_id, watch=True)
+    assert listing["live"] is False
+
+
+def test_rejects_unsafe_git_arguments(world: ChangesWorld, tmp_path: Path):
+    repo = init_sample_repo(tmp_path / "safe-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+
+    with pytest.raises(Exception):
+        world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid="--exec=bad")
+    with pytest.raises(Exception):
+        world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch="--all")
+    with pytest.raises(Exception):
+        world.run("activity.change_diff", projectId=project_id, repoId=repo_id, oid=repo["outer_merge"], path="../etc/passwd")
+
+
+def test_in_progress_branch_waits_for_review_readiness_and_turn_follows_named_reviewer(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo = init_sample_repo(tmp_path / "workflow-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # Branch linked to an in_progress ticket with no explanation or handoff is "In progress", not Review.
+    in_prog_ticket = world.create_ticket(project_id, title="Active build", status="in_progress")
+    world.link_commit_attribution(
+        in_prog_ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id="a_s_maker",
+        agent_name="Maker",
+    )
+
+    listing = world.run("activity.changes_list", projectId=project_id)
+    wip = next(item for item in listing["branches"] if item["branch"] == repo["wip_branch"])
+    assert wip["inProgress"] is True
+    assert wip["gate"] is None
+
+    # A clean merge already counts under Released (done), never waiting in Review.
+    merge_item = next(item for item in listing["merges"] if item["oid"] == repo["outer_merge"])
+    assert merge_item["gate"]["gateId"] == "done"
+
+    # Handing over the in-progress branch (or writing an explanation) moves it from In progress to Review.
+    wip_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=wip_key, ready=True)
+    after_handoff = world.run("activity.changes_list", projectId=project_id)
+    wip_ready = next(item for item in after_handoff["branches"] if item["branch"] == repo["wip_branch"])
+    assert wip_ready["inProgress"] is False
+    assert wip_ready["gate"]["gateId"] == "review"
+    assert wip_ready["gate"]["turn"] == ""
+    assert wip_ready["gate"]["reason"] == "No reviewer yet"
+
+    # Naming an agent reviewer on the branch assigns turn to that agent, not the operator.
+    world.live_agents = {"a_s_reviewer": ("Reviewer", "reviewer-seed")}
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=wip_key,
+        role="reviewer",
+        agentId="a_s_reviewer",
+    )
+    after_agent_rev = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert after_agent_rev["gate"]["turn"] == "Reviewer"
+    assert after_agent_rev["reviewerChosen"] is True
+
+    # Asking the operator explicitly makes it "You" (Your turn).
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=wip_key,
+        role="reviewer",
+        agentId="operator",
+    )
+    after_op_rev = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert after_op_rev["gate"]["turn"] == "You"
+
+
+def test_cleans_unexplained_commit_subject_prefixes_and_trailing_ticket_refs(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "clean-title-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "a.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "a.txt")
+    git(repo_root, "commit", "-q", "-m", "Initial", at=1_700_000_000)
+
+    git(repo_root, "checkout", "-q", "-b", "branch-one")
+    (repo_root / "b.txt").write_text("one\n", encoding="utf-8")
+    git(repo_root, "add", "b.txt")
+    git(repo_root, "commit", "-q", "-m", "feat(queue): wire safe retries (T-42)", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", "Join: held data goes with the chat (T-77)", "branch-one", at=1_700_000_200)
+    merge_oid = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "-b", "feat/t99-windows-dialogs-and-card-builder")
+    (repo_root / "c.txt").write_text("two\n", encoding="utf-8")
+    git(repo_root, "add", "c.txt")
+    git(repo_root, "commit", "-q", "-m", "T-99: newest commit subject unrelated to branch", at=1_700_000_300)
+    branch_tip = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    project_id, _ = world.create_project_with_repo(repo_root, label="titles")
+    ticket = world.create_ticket(project_id, title="Dialogs", status="in_review")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="commit",
+        to_ref=branch_tip,
+        agent_id="a_s_builder",
+        agent_name="Builder",
+    )
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    listing = world.run("activity.changes_list", projectId=project_id)
+    merge = next(m for m in listing["merges"] if m["oid"] == merge_oid)
+    branch = next(b for b in listing["branches"] if b["branch"] == "feat/t99-windows-dialogs-and-card-builder")
+    assert merge["title"] == "Held data goes with the chat"
+    assert merge["subject"] == "Join: held data goes with the chat (T-77)"
+    assert branch["title"] == "Windows dialogs and card"
+
+
+def test_resolves_commit_attribution_and_agent_names_with_avatar_seed_and_total_merges(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity import backend as activity_backend
+
+    repo = init_sample_repo(tmp_path / "seed-repo")
+    project_id, _ = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    ticket = world.create_ticket(project_id, title="Direct commit link", status="in_review")
+
+    # Board link with to_type='commit' and empty agentName (like real Lens DB rows) on the newest merge.
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="commit",
+        to_ref=repo["second_merge"],
+        agent_id="a_s_builder_1",
+        agent_name="",
+    )
+
+    async def fake_live_agents(_app: Any) -> dict[str, tuple[str, str]]:
+        return {"a_s_builder_1": ("Builder", "builder-identity-seed")}
+
+    monkeypatch.setattr(activity_backend, "_live_nexus_agents", fake_live_agents)
+    listing = world.run("activity.changes_list", projectId=project_id, limit=1)
+    # Page 1 returned 1 merge, while totalMerges reports all 2 merges on the line.
+    assert len(listing["merges"]) == 1
+    assert listing["totalMerges"] == 2
+    entry = listing["merges"][0]
+    assert entry["makers"] == ["Builder"]
+    assert entry["agents"] == [{"id": "a_s_builder_1", "name": "Builder", "avatarSeed": "builder-identity-seed"}]
+
+
+def test_resolves_merge_attribution_from_child_commits_and_unassigned_tickets(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+    from lens_activity import backend as activity_backend
+
+    repo = init_sample_repo(tmp_path / "child-attr-repo")
+    project_id, _ = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # Ticket with project_id = NULL (legacy/unassigned ticket whose commit landed in this repo).
+    ticket = world.create_ticket(project_id, title="Unassigned ticket", status="in_review")
+    with _connect_ui_cache_db() as conn:
+        conn.execute("UPDATE action_items SET project_id = NULL WHERE id = ?", (ticket.id,))
+        conn.commit()
+
+    # Pin lives on an inner child commit inside outer_merge, not on outer_merge itself.
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="pin",
+        to_ref=repo["inner_merge"][:9],
+        agent_id="a_s_maker",
+        agent_name="",
+    )
+
+    async def fake_live_agents(_app: Any) -> dict[str, tuple[str, str]]:
+        return {"a_s_maker": ("Maker", "maker-identity-seed")}
+
+    monkeypatch.setattr(activity_backend, "_live_nexus_agents", fake_live_agents)
+    listing = world.run("activity.changes_list", projectId=project_id)
+    outer = next(m for m in listing["merges"] if m["oid"] == repo["outer_merge"])
+    assert outer["makers"] == ["Maker"]
+    assert [t["ref"] for t in outer["tickets"]] == [ticket.ref]
+
+
+def test_branch_diff_pins_requested_head_oid_against_line_merge_base(world: ChangesWorld, tmp_path: Path):
+    repo = init_sample_repo(tmp_path / "branch-oid-diff-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    first_oid = repo["wip_oid"]
+    # Add a second commit on the unmerged branch.
+    git(repo["root"], "checkout", "-q", repo["wip_branch"])
+    (repo["root"] / "wip.txt").write_text("draft\nsecond commit line\n", encoding="utf-8")
+    git(repo["root"], "add", "wip.txt")
+    git(repo["root"], "commit", "-q", "-m", "Extend draft", at=1_700_000_900)
+    second_oid = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "-q", "main")
+
+    # Requesting the branch pinned to first_oid returns only the first commit's lines.
+    first_diff = world.run(
+        "activity.change_diff",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+        oid=first_oid,
+    )
+    first_lines = [line["text"] for f in first_diff["files"] for h in f["hunks"] for line in h["lines"]]
+    assert "DRAFT = True" in first_lines
+    assert "second commit line" not in first_lines
+
+    # Requesting the branch pinned to second_oid returns the full branch diff from merge-base to second_oid.
+    second_diff = world.run(
+        "activity.change_diff",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+        oid=second_oid,
+    )
+    second_lines = [line["text"] for f in second_diff["files"] for h in f["hunks"] for line in h["lines"]]
+    assert "DRAFT = True" in second_lines
+    assert "second commit line" in second_lines
+
+
+def test_operator_stop_verdict_requires_verified_open_user_comment_on_this_change(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.domains.comments.threads import (
+        comment_entry_append_impl,
+        comment_thread_close_impl,
+        comment_thread_open_impl,
+    )
+    from lens.schemas import CommentEntryAppendArgs, CommentThreadOpenArgs, CommentThreadStateArgs
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    repo = init_sample_repo(tmp_path / "stop-verdict-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert repo["wip_oid"] in detail.get("commitOids", [])
+    wip_key = detail["changeKey"]
+    wip_file = str(repo["root"] / "draft.py")
+
+    def open_and_note(
+        *,
+        path: str,
+        revision: dict[str, str] | None,
+        body: str,
+        as_agent: bool = False,
+        close_after: bool = False,
+        created_at_s: float | None = None,
+    ) -> str:
+        subject: dict[str, Any] = {
+            "kind": "file",
+            "v": 1,
+            "path": path,
+            "startLine": 1,
+            "endLine": 1,
+            "block": "code",
+            "anchor": "DRAFT = True",
+            "projectId": project_id,
+        }
+        if revision is not None:
+            subject["revision"] = revision
+        thread = asyncio.run(comment_thread_open_impl(CommentThreadOpenArgs(subject=subject), Host()))
+        if as_agent or created_at_s is not None:
+            entry_ts = created_at_s if created_at_s is not None else time.time()
+            with _connect_ui_cache_db() as conn:
+                conn.execute(
+                    """INSERT INTO comment_entries
+                       (id, thread_id, number, kind, author_type, author_id, author_label, source,
+                        relay_provider_id, relay_message_id, body, created_at, metadata_json)
+                       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')""",
+                    (
+                        f"entry-{thread.id}",
+                        thread.id,
+                        "reply" if as_agent else "note",
+                        "agent" if as_agent else "user",
+                        "a_s_reviewer" if as_agent else "operator",
+                        "Reviewer" if as_agent else "You",
+                        "relay" if as_agent else "local_user",
+                        "nexus" if as_agent else None,
+                        f"msg-{thread.id}" if as_agent else None,
+                        body,
+                        entry_ts,
+                    ),
+                )
+                conn.commit()
+        else:
+            asyncio.run(
+                comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body=body), Host())
+            )
+        if close_after:
+            asyncio.run(comment_thread_close_impl(CommentThreadStateArgs(thread_id=thread.id), Host()))
+        return thread.id
+
+    # 1. Missing commentId is refused even when commentCount > 0 is passed.
+    with pytest.raises(ValueError, match="comment"):
+        world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=wip_key,
+            verdict="stop",
+            commentCount=5,
+        )
+
+    # 2. Old file comment without revision is refused.
+    old_id = open_and_note(path=wip_file, revision=None, body="Old note", created_at_s=1_600_000_000.0)
+    with pytest.raises(ValueError, match="comment"):
+        world.run("activity.change_verdict", projectId=project_id, changeKey=wip_key, verdict="stop", commentId=old_id)
+
+    # 3. Comment on another commit / branch is refused.
+    other_id = open_and_note(
+        path=wip_file,
+        revision={"commit": repo["outer_merge"], "branch": "feature-main"},
+        body="Other work",
+    )
+    with pytest.raises(ValueError, match="comment"):
+        world.run("activity.change_verdict", projectId=project_id, changeKey=wip_key, verdict="stop", commentId=other_id)
+
+    # 4. Agent-only comment on this change is refused.
+    agent_id = open_and_note(
+        path=wip_file,
+        revision={"commit": repo["wip_oid"], "branch": repo["wip_branch"]},
+        body="Agent note",
+        as_agent=True,
+    )
+    with pytest.raises(ValueError, match="comment"):
+        world.run("activity.change_verdict", projectId=project_id, changeKey=wip_key, verdict="stop", commentId=agent_id)
+
+    # 5. Closed/resolved user comment on this change is refused.
+    closed_id = open_and_note(
+        path=wip_file,
+        revision={"commit": repo["wip_oid"], "branch": repo["wip_branch"]},
+        body="Already resolved",
+        close_after=True,
+    )
+    with pytest.raises(ValueError, match="comment"):
+        world.run("activity.change_verdict", projectId=project_id, changeKey=wip_key, verdict="stop", commentId=closed_id)
+
+    # 5b. Open user comment predating when the change began is refused.
+    stale_time_id = open_and_note(
+        path=wip_file,
+        revision={"commit": repo["wip_oid"], "branch": repo["wip_branch"]},
+        body="Predates change start",
+        created_at_s=1_600_000_000.0,
+    )
+    with pytest.raises(ValueError, match="comment"):
+        world.run("activity.change_verdict", projectId=project_id, changeKey=wip_key, verdict="stop", commentId=stale_time_id)
+
+    # 6. Open user comment on this change's line since it began SUCCEEDS and records commentId.
+    valid_id = open_and_note(
+        path=wip_file,
+        revision={"commit": repo["wip_oid"], "branch": repo["wip_branch"]},
+        body="Please replace draft flag.",
+    )
+    saved = world.run(
+        "activity.change_verdict",
+        projectId=project_id,
+        changeKey=wip_key,
+        verdict="stop",
+        commentId=valid_id,
+    )
+    assert saved["verdict"]["verdict"] == "stop"
+    assert saved["verdict"]["commentId"] == valid_id
+    # Among the earlier reviews it still leads to the comment, its only reason.
+    passed = world.run("activity.change_verdict", projectId=project_id, changeKey=wip_key, verdict="pass")
+    (stop,) = passed["verdict"]["earlier"]
+    assert (stop["verdict"], stop["reason"], stop["commentId"], stop["commentCount"]) == ("stop", None, valid_id, 1)
+
+    # 7. After the branch merges into main, the comment written on the branch commit STILL validates for the merge.
+    git(repo["root"], "merge", "-q", "--no-ff", "-m", "Merge draft work", repo["wip_branch"], at=1_700_000_950)
+    merged_oid = git(repo["root"], "rev-parse", "HEAD")
+    merge_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=merged_oid)
+    assert repo["wip_oid"] in merge_detail.get("commitOids", [])
+    merged_stop = world.run(
+        "activity.change_verdict",
+        projectId=project_id,
+        changeKey=merge_detail["changeKey"],
+        verdict="stop",
+        commentId=valid_id,
+    )
+    assert merged_stop["verdict"]["commentId"] == valid_id
+
+    # 8. When discussions have moved to Nexus (discussions_moved == True), Stop verifies via read_in_nexus.
+    with _connect_ui_cache_db() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('shared_discussions', '{}', ?)",
+            (time.time(),),
+        )
+        conn.commit()
+
+    nexus_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_thread_cli(method: str, args: dict[str, Any], _agent_id: Any) -> dict[str, Any]:
+        nexus_calls.append((method, args))
+        if method == "comments.threads_list" and args.get("thread_id") == "nexus-th-1":
+            return {
+                "threads": [{
+                    "thread": {
+                        "id": "nexus-th-1",
+                        "ref": "TH-77",
+                        "state": "open",
+                        "subject_kind": "file",
+                        "subject": {
+                            "kind": "file",
+                            "v": 1,
+                            "path": wip_file,
+                            "startLine": 1,
+                            "endLine": 1,
+                            "block": "code",
+                            "anchor": "DRAFT = True",
+                            "revision": {"commit": repo["wip_oid"], "branch": repo["wip_branch"]},
+                        },
+                    },
+                    "entries": [{
+                        "id": "nexus-en-1",
+                        "author": {"type": "user", "id": "operator", "label": "You"},
+                        "source": "local_user",
+                        "created_at": int(time.time() * 1000),
+                    }],
+                    "entries_before": None,
+                }],
+                "threads_before": None,
+            }
+        if method == "comments.threads_list" and args.get("thread_id") in whole_threads:
+            return {
+                "threads": [{
+                    "thread": {
+                        "id": args["thread_id"],
+                        "ref": "TH-78",
+                        "state": "open",
+                        "subject_kind": "element",
+                        "subject": {
+                            "kind": "element", "v": 1, "owner": "lens.activity", "elementId": merge_detail["changeKey"],
+                            "projectId": project_id, "title": "Draft work", "link": "lens://project/change",
+                            **whole_threads[args["thread_id"]],
+                        },
+                    },
+                    **page_of(args["thread_id"], None, 50),
+                }],
+                "threads_before": None,
+            }
+        if method == "comments.entries_list":
+            page = page_of(args["thread_id"], args["before"], args["limit"])
+            return {"thread_id": args["thread_id"], "entries": page["entries"], "before": page["entries_before"]}
+        return {"threads": [], "threads_before": None}
+
+    # How many replies of agents came after the person's comment. "endless" never gets to one.
+    replies = {"whole-50": 50, "whole-460": 460}
+
+    def page_of(thread_id: str, before: int | None, limit: int) -> dict[str, Any]:
+        """The entries before one number, the oldest first. Number 1 is the person's."""
+        if thread_id == "endless":
+            return {"entries": [entry(7)], "entries_before": 7}
+        end = before or replies.get(thread_id, 0) + 2
+        start = max(1, end - limit)
+        return {"entries": [entry(number) for number in range(start, end)], "entries_before": start if start > 1 else None}
+
+    def entry(number: int) -> dict[str, Any]:
+        person = number == 1
+        return {
+            "id": f"nexus-whole-{number}",
+            "author": {"type": "user" if person else "agent", "id": "operator" if person else "a_s_builder", "label": "Name"},
+            "source": "local_user" if person else "relay",
+            "created_at": int(time.time() * 1000),
+        }
+
+    # Comments on a change as a whole: on this one, and on what only looks like it.
+    whole_threads: dict[str, dict[str, str]] = {
+        "whole": {},
+        "whole-50": {},
+        "whole-460": {},
+        "endless": {},
+        "whole-of-another-change": {"elementId": wip_key},
+        "whole-of-another-project": {"projectId": "elsewhere"},
+        "whole-of-another-plugin": {"owner": "lens.other"},
+    }
+    world.app.thread_cli = fake_thread_cli
+    try:
+        nexus_stop = world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=merge_detail["changeKey"],
+            verdict="stop",
+            commentId="nexus-th-1",
+        )
+        assert nexus_stop["verdict"]["commentId"] == "nexus-th-1"
+        assert any(m == "comments.threads_list" and a.get("thread_id") == "nexus-th-1" for m, a in nexus_calls)
+
+        # 9. A comment on the change as a whole is enough, when it is on this very change, however many replies followed.
+        accepted = ("whole", "whole-50", "whole-460")
+        for comment_id in accepted:
+            whole_stop = world.run(
+                "activity.change_verdict",
+                projectId=project_id,
+                changeKey=merge_detail["changeKey"],
+                verdict="stop",
+                commentId=comment_id,
+            )
+            assert whole_stop["verdict"]["commentId"] == comment_id
+
+        for refused in ("missing-in-nexus", *(name for name in whole_threads if name not in accepted)):
+            with pytest.raises(ValueError, match="comment"):
+                world.run(
+                    "activity.change_verdict",
+                    projectId=project_id,
+                    changeKey=merge_detail["changeKey"],
+                    verdict="stop",
+                    commentId=refused,
+                )
+    finally:
+        delattr(world.app, "thread_cli")
+
+
+def test_ticket_changes_lists_branches_merges_and_manually_linked_changes_for_a_ticket(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    # Project without a linked repository returns changes=None.
+    bare_project_id = f"proj_{time.time_ns()}"
+    now = time.time()
+    with _connect_ui_cache_db() as conn:
+        conn.execute(
+            "INSERT INTO projects (id, name, icon, color, description, created_at, updated_at) VALUES (?, 'NoRepo', NULL, NULL, '', ?, ?)",
+            (bare_project_id, now, now),
+        )
+        conn.commit()
+    bare_ticket = world.create_ticket(bare_project_id, title="No repo ticket", status="todo")
+    bare_res = world.run("activity.ticket_changes", itemId=bare_ticket.id)
+    assert bare_res["changes"] is None
+
+    # Project with a repo: one merge linked via board_links + one branch linked manually.
+    repo = init_sample_repo(tmp_path / "ticket-changes-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Track changes on ticket", status="in_review")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="commit",
+        to_ref=repo["outer_merge"],
+        agent_id="a_s_maker",
+        agent_name="Maker",
+    )
+    wip_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    world.run(
+        "activity.change_link_ticket",
+        projectId=project_id,
+        changeKey=wip_key,
+        ticketRef=ticket.ref,
+        unlink=False,
+    )
+
+    listed = world.run("activity.ticket_changes", itemId=ticket.id)
+    assert listed["projectId"] == project_id
+    keys = [item["changeKey"] for item in listed["changes"]]
+    assert keys == [wip_key, f"{repo_id}:merge:{repo['outer_merge']}"]
+    assert all(item["oid"] != repo["second_merge"] for item in listed["changes"])
+
+    # Unlinking the branch removes it from the ticket's changes.
+    world.run(
+        "activity.change_link_ticket",
+        projectId=project_id,
+        changeKey=wip_key,
+        ticketRef=ticket.ref,
+        unlink=True,
+    )
+    after_unlink = world.run("activity.ticket_changes", itemId=ticket.id)
+    assert [item["changeKey"] for item in after_unlink["changes"]] == [f"{repo_id}:merge:{repo['outer_merge']}"]
+
+
+def test_ticket_changes_finds_merges_past_100_and_keeps_uncovered_direct_commits(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "deep-history-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("0\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="deep")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    old_ticket = world.create_ticket(project_id, title="Old merged work", status="done")
+    direct_ticket = world.create_ticket(project_id, title="Direct commit work", status="done")
+
+    # 1. Create a merge for old_ticket BEFORE 105 newer merges.
+    git(repo_root, "checkout", "-q", "-b", "old-work")
+    (repo_root / "old.txt").write_text("old\n", encoding="utf-8")
+    git(repo_root, "add", "old.txt")
+    git(repo_root, "commit", "-q", "-m", f"feat: build old work ({old_ticket.ref})", at=1_700_000_100)
+    old_child_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge {old_ticket.ref} old work", "old-work", at=1_700_000_200)
+    old_merge_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # 2. Add a direct commit on main (no merge) for old_ticket AND one for direct_ticket.
+    (repo_root / "direct-old.txt").write_text("hotfix\n", encoding="utf-8")
+    git(repo_root, "add", "direct-old.txt")
+    git(repo_root, "commit", "-q", "-m", f"fix: direct follow-up ({old_ticket.ref})", at=1_700_000_300)
+    direct_old_oid = git(repo_root, "rev-parse", "HEAD")
+
+    (repo_root / "direct-only.txt").write_text("solo\n", encoding="utf-8")
+    git(repo_root, "add", "direct-only.txt")
+    git(repo_root, "commit", "-q", "-m", f"chore: direct solo ({direct_ticket.ref})", at=1_700_000_400)
+    direct_only_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # 3. Bury old_merge under 105 newer merges so it sits past the newest 100 merges page.
+    for i in range(105):
+        ts = 1_700_001_000 + i * 10
+        bname = f"filler-{i}"
+        git(repo_root, "checkout", "-q", "-b", bname)
+        (repo_root / "filler.txt").write_text(f"{i}\n", encoding="utf-8")
+        git(repo_root, "add", "filler.txt")
+        git(repo_root, "commit", "-q", "-m", f"Filler {i}", at=ts)
+        git(repo_root, "checkout", "-q", "main")
+        git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge filler {i}", bname, at=ts + 1)
+
+    # old_ticket finds its old merge past 100, deduplicates old_child_oid, and keeps direct_old_oid in commits.
+    old_res = world.run("activity.ticket_changes", itemId=old_ticket.id)
+    assert [c["oid"] for c in old_res["changes"]] == [old_merge_oid]
+    commit_oids = [c["oid"] for c in old_res["commits"]]
+    assert direct_old_oid in commit_oids
+    assert old_child_oid not in commit_oids
+
+    # direct_ticket has no merges, so changes is empty and its direct commit stays visible in commits.
+    direct_res = world.run("activity.ticket_changes", itemId=direct_ticket.id)
+    assert direct_res["changes"] == []
+    assert [c["oid"] for c in direct_res["commits"]] == [direct_only_oid]
+
+
+def test_ticket_changes_failed_git_raises_and_partial_repo_sets_incomplete(
+    world: ChangesWorld, tmp_path: Path, monkeypatch
+):
+    from lens_activity import commits as commits_mod, git_reader as gr_mod
+    from lens.domains.projects.repo_branches import _Git, _GitFailed
+
+    repo = init_sample_repo(tmp_path / "fail-check-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    ticket = world.create_ticket(project_id, title="Failure must not look empty", status="in_progress")
+
+    # 1. If git log --grep fails (exit 128), find_ticket_changes raises instead of returning empty.
+    real_run = _Git.run
+
+    def fail_grep(self, root, *args, **kwargs):
+        if any(str(a).startswith("--grep=") for a in args):
+            ok = kwargs.get("ok", (0,))
+            if 128 in ok:
+                return 128, b""
+            raise _GitFailed(128, "fatal: git log failed")
+        return real_run(self, root, *args, **kwargs)
+
+    monkeypatch.setattr(_Git, "run", fail_grep)
+    with pytest.raises((RuntimeError, _GitFailed)):
+        world.run("activity.ticket_changes", itemId=ticket.id)
+    monkeypatch.setattr(_Git, "run", real_run)
+
+    # 2. If one of several repositories fails during commits.of_ticket, incomplete is True.
+    second_broken = tmp_path / "missing-repo"
+    from types import SimpleNamespace
+    from lens.domains.projects import repo_commits as rc_mod
+
+    monkeypatch.setattr(
+        rc_mod,
+        "_repos",
+        lambda pid: [
+            SimpleNamespace(id=repo_id, label="ok", real=str(repo["root"])),
+            SimpleNamespace(id="broken", label="broken", real=str(second_broken)),
+        ],
+    )
+    ref_num = int(ticket.ref.split("-")[1])
+    partial = commits_mod.of_ticket(project_id, ref_num)
+    assert partial["incomplete"] is True
+
+    # 3. Many linked SHAs resolve from one cached rev-list --parents call instead of N*5 git calls.
+    calls: list[tuple[str, ...]] = []
+
+    def counting_run(self, root, *args, **kwargs):
+        calls.append(tuple(str(a) for a in args))
+        return real_run(self, root, *args, **kwargs)
+
+    tip_sha = git(repo["root"], "rev-parse", f"{repo['outer_merge']}^2")
+    reader = gr_mod.GitChangesReader()
+    monkeypatch.setattr(_Git, "run", counting_run)
+    many_shas = {repo["outer_merge"], repo["inner_merge"], tip_sha, *(f"{i:040x}" for i in range(40))}
+    first = reader.find_ticket_changes(
+        repo_id, "main", str(repo["root"]), ref_number=ref_num, linked_shas=many_shas, linked_branches=set()
+    )
+    first_calls = len(calls)
+    calls.clear()
+    second = reader.find_ticket_changes(
+        repo_id, "main", str(repo["root"]), ref_number=ref_num, linked_shas=many_shas, linked_branches=set()
+    )
+    second_calls = len(calls)
+    assert [m["oid"] for m in first["merges"]] == [repo["outer_merge"]]
+    assert [m["oid"] for m in second["merges"]] == [repo["outer_merge"]]
+    # Cold call does one rev-list --parents plus log/refs (well under 15, never 43*5=215).
+    assert first_calls < 15
+    # Warm call reuses cached line graph and merge record (even fewer git calls).
+    assert second_calls < first_calls
+
+
+def test_commit_detail_attribution_part_of_in_your_lens_and_file_order(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    repo_root = tmp_path / "commit-window-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "app.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "app.ts")
+    git(repo_root, "commit", "-q", "-m", "Initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    ticket = world.create_ticket(project_id, title="Commit detail ticket", status="in_review")
+
+    # 1. Direct commit on main (not part of any change, no Lens attribution).
+    (repo_root / "direct.ts").write_text("export const direct = true;\n", encoding="utf-8")
+    git(repo_root, "add", "direct.ts")
+    git(repo_root, "commit", "-q", "-m", "chore: standalone direct commit", at=1_700_000_050)
+    direct_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # 2. Branch with a multi-file commit (test file + source file + binary file), merged into main.
+    git(repo_root, "checkout", "-q", "-b", "feat/sample-work")
+    (repo_root / "app.test.ts").write_text("expect(1).toBe(1);\n", encoding="utf-8")
+    (repo_root / "app.ts").write_text("export const a = 2;\n", encoding="utf-8")
+    (repo_root / "icon.bin").write_bytes(b"\x00\x01\x02\x03\xff\xfe")
+    git(repo_root, "add", "app.test.ts", "app.ts", "icon.bin")
+    git(repo_root, "commit", "-q", "-m", f"feat(ui): update app ({ticket.ref})", at=1_700_000_100)
+    merged_child_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge {ticket.ref}: sample work", "feat/sample-work", at=1_700_000_200)
+    merge_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # 3. Unmerged branch with two commits (first is older, second has an unrelated subject).
+    git(repo_root, "checkout", "-q", "-b", "feat/t77-pending-work-builder")
+    (repo_root / "pending.ts").write_text("export const pending = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "pending.ts")
+    git(repo_root, "commit", "-q", "-m", "feat: first pending commit", at=1_700_000_300)
+    pending_oid = git(repo_root, "rev-parse", "HEAD")
+    (repo_root / "pending2.ts").write_text("export const pending2 = 2;\n", encoding="utf-8")
+    git(repo_root, "add", "pending2.ts")
+    git(repo_root, "commit", "-q", "-m", "chore: unrelated tip commit subject", at=1_700_000_310)
+    pending_tip_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    # Record Lens attribution ONLY for merged_child_oid (never for direct_oid).
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="commit",
+        to_ref=merged_child_oid,
+        agent_id="a_s_builder",
+        agent_name="Builder",
+    )
+
+    # Without an installed Lens build-manifest.json, inYourLens stays None even if a manual line is set.
+    missing_manifest = tmp_path / "no-manifest.json"
+    monkeypatch.setenv("LENS_BUILD_MANIFEST", str(missing_manifest))
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, ref="main")
+    detail = world.run("activity.commit_detail", projectId=project_id, oid=merged_child_oid[:8])
+    assert detail["oid"] == merged_child_oid
+    assert detail["title"] == "Update app"
+    assert detail["makers"] == ["Builder"]
+    assert [t["ref"] for t in detail["tickets"]] == [ticket.ref]
+    assert detail["partOf"]["oid"] == merge_oid
+    assert detail["partOf"]["inYourLens"] is None
+    # Non-test files come first, test file is sorted last, binary file marked binary.
+    assert [f["name"] for f in detail["files"]] == ["app.ts", "icon.bin", "app.test.ts"]
+    assert next(f for f in detail["files"] if f["name"] == "icon.bin")["binary"] is True
+
+    # Direct commit has NO partOf and NO guessed maker (even though git has a committer/author).
+    direct_detail = world.run("activity.commit_detail", projectId=project_id, oid=direct_oid)
+    assert direct_detail["partOf"] is None
+    assert direct_detail["makers"] == []
+    assert direct_detail["agents"] == []
+
+    # Unexplained branch uses the humanized branch name (no prefix, ticket, or trailing agent), NOT the tip subject.
+    pending_detail = world.run("activity.commit_detail", projectId=project_id, oid=pending_oid)
+    assert pending_detail["partOf"]["branch"] == "feat/t77-pending-work-builder"
+    assert pending_detail["partOf"]["merged"] is False
+    assert pending_detail["partOf"]["title"] == "Pending work"
+    assert pending_detail["partOf"]["inYourLens"] is None
+
+    # With a real build-manifest.json, inYourLens tracks the running Lens build commit automatically.
+    manifest_path = tmp_path / "build-manifest.json"
+    manifest_path.write_text(json.dumps({"lensCommit": merge_oid}), encoding="utf-8")
+    monkeypatch.setenv("LENS_BUILD_MANIFEST", str(manifest_path))
+
+    detail_installed = world.run("activity.commit_detail", projectId=project_id, oid=merged_child_oid)
+    assert detail_installed["partOf"]["inYourLens"] is True
+    pending_not_installed = world.run("activity.commit_detail", projectId=project_id, oid=pending_oid)
+    assert pending_not_installed["partOf"]["inYourLens"] is False
+
+    # After Lens upgrades to a build containing pending_tip_oid, inYourLens flips automatically without config.
+    manifest_path.write_text(json.dumps({"lensCommit": pending_tip_oid}), encoding="utf-8")
+    import os as _os
+    st = manifest_path.stat()
+    _os.utime(manifest_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    pending_now_installed = world.run("activity.commit_detail", projectId=project_id, oid=pending_oid)
+    assert pending_now_installed["partOf"]["inYourLens"] is True
+
+    # If build-manifest.json names a commit from another repo (not present here), inYourLens is None.
+    manifest_path.write_text(json.dumps({"lensCommit": "f" * 40}), encoding="utf-8")
+    st2 = manifest_path.stat()
+    _os.utime(manifest_path, ns=(st2.st_atime_ns, st2.st_mtime_ns + 2_000_000))
+    other_repo = world.run("activity.commit_detail", projectId=project_id, oid=merged_child_oid)
+    assert other_repo["partOf"]["inYourLens"] is None
+
+    # Unknown commit raises clearly.
+    with pytest.raises(Exception, match="Commit not found"):
+        world.run("activity.commit_detail", projectId=project_id, oid="deadbeef1234")
+
+
+def test_changed_spans_snap_to_whole_words():
+    from lens_activity.git_reader import _changed_spans
+
+    old_line = "      [contentWidth, turns, viewportHeight],"
+    new_line = "      [clampLongUser, contentWidth, turns, viewportHeight],"
+    old_span, new_span = _changed_spans(old_line, new_line)
+    assert old_span is None
+    assert new_span is not None
+    assert new_line[new_span[0]:new_span[1]] == "clampLongUser, "
+
+    old_call = "  return getValue(item);"
+    new_call = "  return setValue(item);"
+    o2, n2 = _changed_spans(old_call, new_call)
+    assert o2 is not None and old_call[o2[0]:o2[1]] == "getValue"
+    assert n2 is not None and new_call[n2[0]:n2[1]] == "setValue"
+
+    old_cond = "if (ready && flag)"
+    new_cond = "if (ready && flagNext)"
+    o3, n3 = _changed_spans(old_cond, new_cond)
+    assert o3 is not None and old_cond[o3[0]:o3[1]] == "flag"
+    assert n3 is not None and new_cond[n3[0]:n3[1]] == "flagNext"
+
+
+def test_commit_detail_inherits_ticket_from_enclosing_branch_and_merge(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "commit-ticket-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, _ = world.create_project_with_repo(repo_root, label="egregore-lens")
+    branch_ticket = world.create_ticket(project_id, title="Branch ticket", status="in_progress")
+    merge_ticket = world.create_ticket(project_id, title="Merge ticket", status="in_review")
+
+    # 1. Commit on an unmerged branch naming the ticket (commit message omits the ticket).
+    branch_name = f"fix/{branch_ticket.ref.lower().replace('-', '')}-chat-view-builder"
+    git(repo_root, "checkout", "-q", "-b", branch_name)
+    (repo_root / "branch.ts").write_text("export const b = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "branch.ts")
+    git(repo_root, "commit", "-q", "-m", "Estimate collapsed reasoning height", at=1_700_000_100)
+    branch_commit_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # 2. Commit merged into main where only the enclosing merge message names the ticket.
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "checkout", "-q", "-b", "temp-merge-work")
+    (repo_root / "merged.ts").write_text("export const m = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "merged.ts")
+    git(repo_root, "commit", "-q", "-m", "Keep list height stable", at=1_700_000_200)
+    merged_commit_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(
+        repo_root,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        f"Join: the chat keeps its place ({merge_ticket.ref})",
+        "temp-merge-work",
+        at=1_700_000_210,
+    )
+    git(repo_root, "branch", "-q", "-D", "temp-merge-work")
+
+    from_branch = world.run("activity.commit_detail", projectId=project_id, oid=branch_commit_oid)
+    assert [t["ref"] for t in from_branch["tickets"]] == [branch_ticket.ref]
+    assert from_branch["makers"] == []
+
+    from_merge = world.run("activity.commit_detail", projectId=project_id, oid=merged_commit_oid)
+    assert [t["ref"] for t in from_merge["tickets"]] == [merge_ticket.ref]
+    assert from_merge["makers"] == []
+
+
+def test_change_takes_reviewer_from_ticket_in_review_and_never_picks_one(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo = init_sample_repo(tmp_path / "reviewer-ticket-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Ship review link", status="in_progress")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="commit",
+        to_ref=repo["wip_oid"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+
+    # Entering in_review with nobody named leaves "No reviewer yet" and never invents one.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "in_review"}),
+            world.app,
+        )
+    )
+    unassigned = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert unassigned["reviewerId"] is None
+    assert unassigned["reviewerName"] is None
+    assert unassigned["gate"]["gateId"] == "review"
+    assert unassigned["gate"]["reason"] == "No reviewer yet"
+    assert unassigned["gate"]["turn"] == ""
+
+    # Naming an agent reviewer on the ticket makes the change show that reviewer.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "in_review", "reviewerId": "PeerReviewer"}),
+            world.app,
+        )
+    )
+    with_agent = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert with_agent["reviewerName"] == "PeerReviewer"
+    assert with_agent["gate"]["reason"] == "Waiting for PeerReviewer"
+    assert with_agent["gate"]["turn"] == "PeerReviewer"
+
+    # Reassigning the ticket reviewer to the person ("you") updates the change to operator.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"reviewerId": "you"}),
+            world.app,
+        )
+    )
+    with_person = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert with_person["reviewerId"] == "operator"
+    assert with_person["reviewerName"] == "You"
+    assert with_person["gate"]["turn"] == "You"
+
+    # Clearing the reviewer on the ticket returns to "No reviewer yet".
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"reviewerId": ""}),
+            world.app,
+        )
+    )
+    cleared = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert cleared["reviewerId"] is None
+    assert cleared["reviewerName"] is None
+    assert cleared["gate"]["reason"] == "No reviewer yet"
+
+
+def test_review_message_sends_one_enriched_notice_only_while_plugin_is_active(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo = init_sample_repo(tmp_path / "review-msg-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Notify reviewer once", status="in_progress")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket.id,
+                patch={"status": "in_review", "reviewerId": "PeerReviewer"},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+    # Process all staged board events (both item.status_changed and review.started).
+    staged = board_store.list_events(item_id=ticket.id)
+    now_ms = int(time.time() * 1000)
+    for ev in staged:
+        board_hooks.process_event(ev, now_ms=now_ms)
+
+    sent: list[dict[str, Any]] = []
+
+    def fake_send(recipient_id: str, body: str, **kwargs: Any) -> str:
+        sent.append({"recipient_id": recipient_id, "body": body, **kwargs})
+        return f"msg_{len(sent)}"
+
+    board_hooks.flush_due_intents(
+        sender=fake_send,
+        now_ms=now_ms + 60_000,
+        route_non_urgent_to_inbox=False,
+    )
+    reviewer_msgs = [m for m in sent if m["recipient_id"] == "PeerReviewer"]
+    assert len(reviewer_msgs) == 1
+    body = reviewer_msgs[0]["body"]
+    expected_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    expected_link = f"lens://project/{project_id}/change/{repo_id}/branch/{repo['wip_branch']}"
+    assert ticket.ref in body
+    assert expected_key in body
+    assert expected_link in body
+    assert "activity__change_explain" in body
+    assert "activity__change_verdict" in body
+    assert "action_board__request_attention" in body
+    # Coalesced once — the change link appears only once for the guidance line, not duplicated as two notices.
+    assert body.count(f"Ready for review: {ticket.ref}") == 1
+
+    # When Git Manager is off (unregistered), the review message carries none of its words.
+    board_hooks.unregister_review_message_enricher("lens.activity")
+    sent.clear()
+    ticket_off = world.create_ticket(project_id, title="Plain review without plugin", status="in_progress")
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket_off.id,
+                patch={"status": "in_review", "reviewerId": "PeerReviewer"},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+    for ev in board_store.list_events(item_id=ticket_off.id):
+        board_hooks.process_event(ev, now_ms=now_ms + 120_000)
+    board_hooks.flush_due_intents(
+        sender=fake_send,
+        now_ms=now_ms + 180_000,
+        route_non_urgent_to_inbox=False,
+    )
+    reviewer_msgs_off = [m for m in sent if m["recipient_id"] == "PeerReviewer"]
+    assert len(reviewer_msgs_off) == 1
+    assert "activity__change_explain" not in reviewer_msgs_off[0]["body"]
+    assert "lens://project/" not in reviewer_msgs_off[0]["body"]
+
+
+def test_reviewer_writes_summary_and_builder_cannot_explain_or_self_pass(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.plugin.tools import PluginToolError
+
+    repo = init_sample_repo(tmp_path / "authorship-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Authorship gate", status="in_review")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+
+    # Builder leaves a handover note (allowed); it does not fill reviewer fields.
+    handed = world.tool(
+        "activity__change_builder_note",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        note="Implemented draft flag and verified locally.",
+    )["note"]
+    assert handed["builderNote"] == "Implemented draft flag and verified locally."
+    assert handed["builderNoteByName"] == "Maker"
+    assert handed["explained"] is False
+
+    # Builder is refused when trying to write reviewer-owned fields.
+    with pytest.raises(PluginToolError, match="independent reviewer"):
+        world.tool(
+            "activity__change_explain",
+            MAKER,
+            projectId=project_id,
+            changeKey=change_key,
+            title="Self written",
+            summary="Should fail",
+            before="Old",
+            now="New",
+            importance="normal",
+            tags=["Draft"],
+        )
+
+    # Reviewer cannot pass while any of the six fields is missing; error names every missing field.
+    with pytest.raises(PluginToolError) as missing_all:
+        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+    for field_name in ("title", "summary", "before", "now", "importance", "tags"):
+        assert field_name in str(missing_all.value)
+
+    # Filling only title, summary, importance still refuses pass and names before, now, tags.
+    world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Add draft toggle",
+        summary="Adds a draft configuration toggle.",
+        importance="light",
+    )
+    with pytest.raises(PluginToolError) as missing_some:
+        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+    err_msg = str(missing_some.value)
+    assert "before" in err_msg and "now" in err_msg and "tags" in err_msg
+    assert "title" not in err_msg and "summary" not in err_msg and "importance" not in err_msg
+
+    # Fill the remaining fields; builder still cannot pass their own change.
+    world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        before="No draft flag existed.",
+        now="Draft flag controls draft mode.",
+        tags=["Config", "config", "Draft"],
+    )
+    with pytest.raises(PluginToolError, match="builder cannot pass"):
+        world.tool("activity__change_verdict", MAKER, projectId=project_id, changeKey=change_key, verdict="pass")
+
+    # Independent reviewer passes cleanly; builder note stays intact alongside reviewer fields.
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert detail["title"] == "Add draft toggle"
+    assert detail["summary"] == "Adds a draft configuration toggle."
+    assert detail["before"] == "No draft flag existed."
+    assert detail["now"] == "Draft flag controls draft mode."
+    assert detail["importance"] == "light"
+    assert detail["tags"] == ["Config", "Draft"]
+    assert detail["writtenByName"] == "Reviewer"
+    assert detail["builderNote"] == "Implemented draft flag and verified locally."
+    assert detail["builderNoteByName"] == "Maker"
+    assert detail["gate"]["gateId"] == "install"
+
+
+def test_build_tool_runs_on_branch_commit_stay_attached_to_branch_and_merge(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo = init_sample_repo(tmp_path / "build-runs-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Build tool results", status="in_review")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="commit",
+        to_ref=repo["wip_oid"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+
+    # Record a build run against the branch tip commit via activity__set (same path as bq).
+    world.tool(
+        "activity__set",
+        MAKER,
+        ticket=ticket.ref,
+        source="lens.ext.build-queue",
+        kind="build",
+        key="run-branch-1",
+        state="passed",
+        label="plugin-unit-tests",
+        commit=repo["wip_oid"][:12],
+        durationS=24,
+        logPath="/tmp/run-branch-1.log",
+    )
+
+    branch_detail = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"]
+    )
+    assert len(branch_detail["builds"]) == 1
+    assert branch_detail["builds"][0]["label"] == "plugin-unit-tests"
+    assert branch_detail["builds"][0]["state"] == "passed"
+    assert branch_detail["builds"][0]["byName"] == "Maker"
+    assert branch_detail["builds"][0]["durationS"] == 24
+    assert branch_detail["builds"][0]["logPath"] == "/tmp/run-branch-1.log"
+
+    # Merge the branch into main; the build run recorded on the branch commit stays attached to the merge.
+    git(repo["root"], "checkout", "-q", "main")
+    git(
+        repo["root"],
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        f"Merge build run branch ({ticket.ref})",
+        repo["wip_branch"],
+        at=1_700_000_900,
+    )
+    merge_oid = git(repo["root"], "rev-parse", "HEAD")
+    merge_detail = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, oid=merge_oid
+    )
+    assert len(merge_detail["builds"]) == 1
+    assert merge_detail["builds"][0]["key"] == "run-branch-1"
+
+
+def test_full_review_lifecycle_with_needs_you_and_single_store_answer(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import action_items
+    from lens.domains.projects.needs_you import needs_you_list_sync, needs_you_request_sync
+    from lens.schemas import ActionItemUpdateArgs, NeedsYouListArgs, NeedsYouRequestArgs
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo = init_sample_repo(tmp_path / "full-review-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # 1. Builder builds on branch and records a passing build tool run.
+    ticket = world.create_ticket(project_id, title="End to end review flow", status="in_progress")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="commit",
+        to_ref=repo["wip_oid"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+    world.tool(
+        "activity__set",
+        MAKER,
+        ticket=ticket.ref,
+        source="lens.ext.build-queue",
+        kind="build",
+        key="run-full-1",
+        state="passed",
+        label="review-flow-tests",
+        commit=repo["wip_oid"],
+        durationS=19,
+    )
+
+    # 2. PM moves ticket to in_review naming the reviewer.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket.id,
+                patch={"status": "in_review", "reviewerId": REVIEWER.name},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+    now_ms = int(time.time() * 1000)
+    for ev in board_store.list_events(item_id=ticket.id):
+        board_hooks.process_event(ev, now_ms=now_ms)
+    delivered: list[dict[str, Any]] = []
+    board_hooks.flush_due_intents(
+        sender=lambda recipient_id, body, **kw: delivered.append({"to": recipient_id, "body": body}) or "m_1",
+        now_ms=now_ms + 60_000,
+        route_non_urgent_to_inbox=False,
+    )
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    change_link = f"lens://project/{project_id}/change/{repo_id}/branch/{repo['wip_branch']}"
+    rev_msgs = [m for m in delivered if m["to"] == REVIEWER.name]
+    assert len(rev_msgs) == 1
+    assert change_link in rev_msgs[0]["body"]
+
+    # 3. Reviewer escalates a question via Needs you linked to the change (one store).
+    world.events.clear()
+    asked = needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="action",
+            action_kind="general",
+            project_id=project_id,
+            agent_id=REVIEWER.agent_id,
+            agent_name=REVIEWER.name,
+            reason="Try it on your phone",
+            detail="Turn off Wi-Fi and verify the draft screen opens quickly.",
+            link=change_link,
+        ),
+        world.app,
+    )
+    # Needs-you bus event refreshes Changes automatically.
+    assert any(ev.type == "changes.updated" for ev in world.events)
+
+    waiting = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"]
+    )
+    assert waiting["gate"]["gateId"] == "review"
+    assert waiting["gate"]["waitingForAnswer"] is True
+    assert waiting["gate"]["reason"] == "Waits for your answer"
+    assert waiting["gate"]["turn"] == "You"
+    assert len(waiting["needsYou"]) == 1
+    assert waiting["needsYou"][0]["id"] == asked.item.id
+    assert waiting["needsYou"][0]["reason"] == "Try it on your phone"
+
+    # 4. Operator answers once on the change -> clears the single Needs-you item.
+    answered = world.run(
+        "activity.change_answer_needs_you",
+        projectId=project_id,
+        changeKey=change_key,
+        needsYouId=asked.item.id,
+        outcome="good",
+    )
+    assert answered["cleared"] is True
+    open_after = needs_you_list_sync(NeedsYouListArgs(project_id=project_id, include_resolved=False))
+    assert open_after.counts.total == 0
+
+    after_answer = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"]
+    )
+    assert after_answer["needsYou"] == []
+    assert after_answer["gate"]["waitingForAnswer"] is False
+    assert after_answer["gate"]["turn"] == REVIEWER.name
+
+    # 5. Reviewer fills all six fields and passes -> every line filled from real data.
+    world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Draft mode toggle on branch",
+        summary="Enables the draft toggle cleanly for staged work.",
+        before="Draft mode could not be toggled from config.",
+        now="Draft mode is controlled by a single explicit flag.",
+        importance="normal",
+        tags=["Config", "Draft"],
+    )
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+
+    passed = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"]
+    )
+    assert passed["title"] == "Draft mode toggle on branch"
+    assert passed["makers"] == ["Maker"]
+    assert passed["writtenByName"] == "Reviewer"
+    assert passed["importance"] == "normal"
+    assert passed["tags"] == ["Config", "Draft"]
+    assert passed["builds"][0]["label"] == "review-flow-tests"
+    assert passed["builds"][0]["state"] == "passed"
+    assert passed["verdicts"][0]["verdict"] == "pass"
+    # Review AND Tests gates both passed -> stands at Merge (install) gate!
+    assert passed["gate"]["gateId"] == "install"
+    assert passed["gate"]["passedGateIds"] == ["review", "tests"]
+
+
+def test_builder_check_uses_own_commits_so_joined_branch_maker_may_pass(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.plugin.tools import PluginToolError
+
+    repo_root = tmp_path / "join-builder-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const base = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    # Branch A made by MAKER (a branch that gets joined into another branch).
+    git(repo_root, "checkout", "-q", "-b", "feat/joined-piece")
+    (repo_root / "joined.ts").write_text("export const joined = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "joined.ts")
+    git(repo_root, "commit", "-q", "-m", "Add joined piece", at=1_700_000_100)
+    joined_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # Branch B made by REVIEWER (the joiner): has an own commit and joins branch A.
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "checkout", "-q", "-b", "feat/join-branch")
+    (repo_root / "own.ts").write_text("export const own = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "own.ts")
+    git(repo_root, "commit", "-q", "-m", "Prepare join branch", at=1_700_000_200)
+    own_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", "Join piece into branch", "feat/joined-piece", at=1_700_000_250)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    ticket_a = world.create_ticket(project_id, title="Joined branch work", status="in_review")
+    ticket_b = world.create_ticket(project_id, title="Join branch work", status="in_review")
+    world.link_commit_attribution(
+        ticket_a.id, to_type="commit", to_ref=joined_oid, agent_id=MAKER.agent_id, agent_name=MAKER.name
+    )
+    world.link_commit_attribution(
+        ticket_b.id, to_type="commit", to_ref=own_oid, agent_id=REVIEWER.agent_id, agent_name=REVIEWER.name
+    )
+
+    change_key = f"{repo_id}:branch:feat/join-branch"
+
+    # Maker of the own commit on the join branch cannot explain or pass their own change.
+    with pytest.raises(PluginToolError, match="independent reviewer"):
+        world.tool(
+            "activity__change_explain",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            title="Self review",
+            summary="Should be refused.",
+            before="Old",
+            now="New",
+            importance="normal",
+            tags=["Join"],
+        )
+
+    # Maker of the joined branch IS allowed to explain and pass the join branch.
+    world.tool(
+        "activity__change_explain",
+        MAKER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Join branch with own commit",
+        summary="Brings the joined piece onto the branch with a local commit.",
+        before="Only the base module existed.",
+        now="Both the local commit and the joined piece are present.",
+        importance="normal",
+        tags=["Join"],
+    )
+    with pytest.raises(PluginToolError, match="cannot pass their own change"):
+        world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass")
+
+    verdict = world.tool(
+        "activity__change_verdict", MAKER, projectId=project_id, changeKey=change_key, verdict="pass"
+    )["verdict"]
+    assert verdict["verdict"] == "pass"
+    assert verdict["actorName"] == MAKER.name
+
+
+def test_decision_needs_you_returns_options_and_refuses_good_shortcut(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_decisions
+    from lens.schemas import ActionDecisionAsker, ActionDecisionCreateArgs, ActionDecisionOptionInput
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo = init_sample_repo(tmp_path / "decision-options-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    change_link = f"lens://project/{project_id}/change/{repo_id}/branch/{repo['wip_branch']}"
+
+    decision = asyncio.run(
+        action_decisions.action_decision_create_impl(
+            ActionDecisionCreateArgs(
+                project_id=project_id,
+                title="Which rollout cadence should this branch use?",
+                context=f"Needed before passing {change_link}.",
+                options=[
+                    ActionDecisionOptionInput(label="Ship tonight", description="Include in tonight's bundle."),
+                    ActionDecisionOptionInput(label="Wait until morning", description="Bundle with tomorrow's build."),
+                ],
+                recommended_key="a",
+                recommendation="Low risk to ship tonight.",
+                asker=ActionDecisionAsker(kind="agent", id=REVIEWER.agent_id),
+            ),
+            world.app,
+        )
+    )
+
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert len(detail["needsYou"]) == 1
+    ny = detail["needsYou"][0]
+    assert ny["type"] == "decision"
+    assert ny["decision"]["id"] == decision.id
+    assert ny["decision"]["ref"] == decision.ref
+    assert [opt["label"] for opt in ny["decision"]["options"]] == ["Ship tonight", "Wait until morning"]
+    assert ny["decision"]["options"][0]["recommended"] is True
+
+    # Never resolve a decision with the word "Good".
+    with pytest.raises(ValueError, match="decision"):
+        world.run(
+            "activity.change_answer_needs_you",
+            projectId=project_id,
+            changeKey=change_key,
+            needsYouId=ny["id"],
+            outcome="good",
+        )
+
+    delivered: list[dict[str, Any]] = []
+
+    async def _fake_deliver(_app: Any, recipient: str, message: str, **_kw: Any) -> dict[str, Any]:
+        delivered.append({"recipient": recipient, "message": message})
+        return {"ok": True}
+
+    monkeypatch.setattr("lens.domains.board.delivery.deliver_via_lens_nexus_async", _fake_deliver)
+
+    answered = world.run(
+        "activity.change_answer_decision",
+        projectId=project_id,
+        changeKey=change_key,
+        decisionId=decision.id,
+        expectedRevision=decision.revision,
+        optionKey="b",
+    )
+    assert answered["cleared"] is True
+    assert answered["decisionRef"] == decision.ref
+    assert answered["agentNotified"] is True
+    assert answered["agentNotifyError"] is None
+    assert len(delivered) == 1
+    assert "Wait until morning" in delivered[0]["message"]
+
+    after = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert after["needsYou"] == []
+
+
+def test_needs_you_delivery_failure_is_reported_and_read_error_keeps_last_state(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    from lens.domains.projects import needs_you as needs_you_mod
+    from lens.schemas import NeedsYouRequestArgs
+
+    repo = init_sample_repo(tmp_path / "notify-failure-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    change_link = f"lens://project/{project_id}/change/{repo_id}/branch/{repo['wip_branch']}"
+
+    asked = needs_you_mod.needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="conversation",
+            project_id=project_id,
+            agent_id=REVIEWER.agent_id,
+            agent_name=REVIEWER.name,
+            reason="Confirm mobile layout",
+            detail="Does the top bar stay legible at 390px?",
+            link=change_link,
+        ),
+        world.app,
+    )
+
+    first = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert len(first["needsYou"]) == 1
+
+    # A failing Needs-you read logs a warning and keeps the last known question rather than wiping it.
+    def _boom(_args: Any) -> Any:
+        raise RuntimeError("sqlite busy")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(needs_you_mod, "needs_you_list_sync", _boom)
+        with caplog.at_level("WARNING", logger="lens_activity.changes_service"):
+            kept = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert len(kept["needsYou"]) == 1
+    assert kept["needsYou"][0]["id"] == asked.item.id
+    assert any("keeping last known state" in rec.message for rec in caplog.records)
+
+    # A failed delivery is reported back (never swallowed), and retryNotifyOnly succeeds once reachable.
+    attempts = {"count": 0}
+
+    async def _flaky_deliver(_app: Any, recipient: str, message: str, **_kw: Any) -> dict[str, Any]:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("gateway offline")
+        return {"ok": True}
+
+    monkeypatch.setattr("lens.domains.board.delivery.deliver_via_lens_nexus_async", _flaky_deliver)
+
+    failed = world.run(
+        "activity.change_answer_needs_you",
+        projectId=project_id,
+        changeKey=change_key,
+        needsYouId=asked.item.id,
+        outcome="good",
+    )
+    assert failed["cleared"] is True
+    assert failed["agentNotified"] is False
+    assert "gateway offline" in (failed["agentNotifyError"] or "")
+
+    retried = world.run(
+        "activity.change_answer_needs_you",
+        projectId=project_id,
+        changeKey=change_key,
+        needsYouId=asked.item.id,
+        outcome="good",
+        retryNotifyOnly=True,
+    )
+    assert retried["cleared"] is True
+    assert retried["agentNotified"] is True
+    assert retried["agentNotifyError"] is None
+
+
+def test_unresolved_durable_agent_id_never_leaks_to_user_labels(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_items
+    from lens.domains.projects.needs_you import needs_you_request_sync
+    from lens.schemas import ActionItemUpdateArgs, NeedsYouRequestArgs
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo = init_sample_repo(tmp_path / "opaque-id-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    unknown_id = "a_s_99887766554433221100aabbccddeeff"
+    ticket = world.create_ticket(project_id, title="Opaque reviewer check", status="in_progress")
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "in_review", "reviewerId": unknown_id}),
+            world.app,
+        )
+    )
+    change_link = f"lens://project/{project_id}/change/{repo_id}/branch/{repo['wip_branch']}"
+    needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="action",
+            action_kind="general",
+            project_id=project_id,
+            agent_id=unknown_id,
+            agent_name=unknown_id,
+            reason="Check the dark theme",
+            link=change_link,
+        ),
+        world.app,
+    )
+
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert detail["reviewerName"] == "An agent"
+    assert detail["reviewerAvatarSeed"] in ("", None)
+    assert detail["needsYou"][0]["agentName"] == "An agent"
+    assert unknown_id not in (detail["reviewerName"] or "")
+    assert unknown_id not in (detail["gate"]["reason"] or "")
+    assert unknown_id not in (detail["needsYou"][0]["agentName"] or "")
+
+
+def _read_ticket_status_and_latest_author(item_id: str) -> tuple[str, str]:
+    from lens.domains.projects.action_items import _read_connection
+
+    with _read_connection() as conn:
+        row = conn.execute("SELECT status FROM action_items WHERE id = ?", (item_id,)).fetchone()
+        upd = conn.execute(
+            "SELECT author FROM action_item_updates WHERE item_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+    return (str(row[0]) if row else ""), (str(upd[0]) if upd else "")
+
+
+def test_pass_closes_core_and_child_tickets_ignores_related_and_reopens_cleanly_on_withdraw(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    repo_root = tmp_path / "pass-close-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    core = world.create_ticket(project_id, title="Core work item", status="in_review")
+    child_todo = world.create_ticket(project_id, title="First child task", status="todo", parent_id=core.id)
+    child_active = world.create_ticket(project_id, title="Second child task", status="in_progress", parent_id=core.id)
+    child_done = world.create_ticket(project_id, title="Already finished child", status="done", parent_id=core.id)
+    extra_ticket = world.create_ticket(project_id, title="Manually linked ticket", status="in_progress")
+    commit_only = world.create_ticket(project_id, title="Named only in commit message", status="in_progress")
+    related_ticket = world.create_ticket(project_id, title="Related board ticket", status="in_progress")
+
+    # Link related_ticket via Action Board's real ticket-to-ticket relation command (not parent/child).
+    from lens.domains.projects.action_item_associations import action_item_link_add_impl
+    from lens.schemas import ActionItemLinkAddArgs
+
+    asyncio.run(
+        action_item_link_add_impl(
+            ActionItemLinkAddArgs(
+                source_item_id=core.id,
+                target_item_id=related_ticket.id,
+                kind="relates_to",
+            ),
+            world.app,
+        )
+    )
+
+    branch_name = f"feat/{core.ref.lower().replace('-', '')}-close-core-builder"
+    git(repo_root, "checkout", "-q", "-b", branch_name)
+    (repo_root / "work.ts").write_text("export const done = true;\n", encoding="utf-8")
+    git(repo_root, "add", "work.ts")
+    git(repo_root, "commit", "-q", "-m", f"Implement feature ({commit_only.ref})", at=1_700_000_100)
+
+    change_key = f"{repo_id}:branch:{branch_name}"
+    world.run("activity.change_link_ticket", projectId=project_id, changeKey=change_key, ticketRef=extra_ticket.ref)
+
+    # Preview button says beforehand what passing will close.
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_name)
+    plan = detail["passPlan"]
+    assert plan["coreStatus"] == "clear"
+    assert plan["coreTicket"]["ref"] == core.ref
+    assert plan["buttonLabel"] == f"Pass and close {core.ref} and 2 child tickets"
+    assert [entry["ref"] for entry in plan["willClose"]] == [core.ref, child_todo.ref, child_active.ref]
+
+    # Operator passes -> core and its two open children close; related/manual/commit-only stay untouched.
+    passed = world.run(
+        "activity.change_verdict",
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="pass",
+    )["verdict"]
+    assert passed["verdict"] == "pass"
+    assert [entry["ref"] for entry in passed["ticketEffects"]["closed"]] == [core.ref, child_todo.ref, child_active.ref]
+
+    core_status, core_author = _read_ticket_status_and_latest_author(core.id)
+    c1_status, c1_author = _read_ticket_status_and_latest_author(child_todo.id)
+    c2_status, _ = _read_ticket_status_and_latest_author(child_active.id)
+    assert core_status == "done" and core_author == "user"
+    assert c1_status == "done" and c1_author == "user"
+    assert c2_status == "done"
+    assert _read_ticket_status_and_latest_author(child_done.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(extra_ticket.id)[0] == "in_progress"
+    assert _read_ticket_status_and_latest_author(commit_only.id)[0] == "in_progress"
+    assert _read_ticket_status_and_latest_author(related_ticket.id)[0] == "in_progress"
+
+    # Somebody changes child_active meanwhile -> withdrawing must NOT overwrite it.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=child_active.id, patch={"status": "blocked"}, update_author="Coordinator"),
+            world.app,
+        )
+    )
+
+    withdrawn = world.run(
+        "activity.change_verdict",
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="withdraw",
+    )["verdict"]
+    assert withdrawn["verdict"] == "withdrawn"
+    assert [entry["ref"] for entry in withdrawn["ticketEffects"]["reopened"]] == [core.ref, child_todo.ref]
+    assert [entry["ref"] for entry in withdrawn["ticketEffects"]["skipped"]] == [child_active.ref]
+
+    # Core and child_todo returned to their exact prior states; child_active stayed blocked; child_done stayed done.
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child_todo.id)[0] == "todo"
+    assert _read_ticket_status_and_latest_author(child_active.id)[0] == "blocked"
+    assert _read_ticket_status_and_latest_author(child_done.id)[0] == "done"
+
+
+def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refusal(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_items
+
+    repo_root = tmp_path / "multi-change-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    core = world.create_ticket(project_id, title="Two-branch story", status="in_review")
+    child_own_branch = world.create_ticket(project_id, title="Update mobile header", status="in_review", parent_id=core.id)
+    child_plain = world.create_ticket(project_id, title="Refresh cache metrics", status="todo", parent_id=core.id)
+
+    core_slug = core.ref.lower().replace("-", "")
+    child_slug = child_own_branch.ref.lower().replace("-", "")
+
+    # Branch 1 names core in branch name.
+    branch_one = f"feat/{core_slug}-part-one-builder"
+    git(repo_root, "checkout", "-q", "-b", branch_one)
+    (repo_root / "one.ts").write_text("export const one = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "one.ts")
+    git(repo_root, "commit", "-q", "-m", "Part one", at=1_700_000_100)
+
+    # Branch 2 has a plain branch name, checked out in a linked worktree whose folder names core,
+    # and is handed over for review so the Changes page classifies it as standing in Review.
+    git(repo_root, "checkout", "-q", "main")
+    wt_two = tmp_path / f"{core_slug}-part-two"
+    git(repo_root, "worktree", "add", "-q", "-b", "plain-second-part", str(wt_two), "main")
+    (wt_two / "two.ts").write_text("export const two = 2;\n", encoding="utf-8")
+    git(wt_two, "add", "two.ts")
+    git(wt_two, "commit", "-q", "-m", "Part two", at=1_700_000_200)
+    ck_two = f"{repo_id}:branch:plain-second-part"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_two, ready=True)
+
+    # Child's own unpassed branch.
+    branch_child = f"feat/{child_slug}-child-work-builder"
+    git(repo_root, "checkout", "-q", "-b", branch_child)
+    (repo_root / "child.ts").write_text("export const child = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "child.ts")
+    git(repo_root, "commit", "-q", "-m", "Child work", at=1_700_000_300)
+    git(repo_root, "checkout", "-q", "main")
+
+    # Passing branch 1 keeps core open because branch 2 (via worktree) is still unpassed.
+    detail_one = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_one)
+    assert detail_one["passPlan"]["buttonLabel"] == "Pass it"
+    assert detail_one["passPlan"]["keptOpen"] == [
+        {"ref": core.ref, "otherCount": 1, "message": f"{core.ref} stays open, one more change is in review"}
+    ]
+
+    ck_one = f"{repo_id}:branch:{branch_one}"
+    pass_one = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_one, verdict="pass")["verdict"]
+    assert pass_one["ticketEffects"]["closed"] == []
+    assert pass_one["ticketEffects"]["keptOpen"][0]["message"] == f"{core.ref} stays open, one more change is in review"
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child_plain.id)[0] == "todo"
+
+    # Now branch 2 is the LAST unpassed change for core -> preview says it closes core and child_plain,
+    # while child_own_branch stays open because of its own unpassed branch.
+    detail_two = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch="plain-second-part")
+    assert detail_two["passPlan"]["buttonLabel"] == f"Pass and close {core.ref} and 1 child ticket"
+    assert detail_two["passPlan"]["keptOpen"] == [
+        {
+            "ref": child_own_branch.ref,
+            "otherCount": 1,
+            "message": f"{child_own_branch.ref} stays open, one more change is in review",
+        }
+    ]
+
+    # Reviewing agent fills the six fields and passes branch 2 -> closes core & child_plain with REVIEWER as author.
+    world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck_two,
+        title="Finish second half",
+        summary="Completes the second half of the story.",
+        before="Only part one existed.",
+        now="Both parts are complete.",
+        importance="normal",
+        tags=["Core"],
+    )
+    agent_pass = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck_two,
+        verdict="pass",
+    )["verdict"]
+    assert [entry["ref"] for entry in agent_pass["ticketEffects"]["closed"]] == [core.ref, child_plain.ref]
+    assert agent_pass["ticketEffects"]["keptOpen"][0]["ref"] == child_own_branch.ref
+    core_status, core_author = _read_ticket_status_and_latest_author(core.id)
+    assert core_status == "done" and core_author == REVIEWER.name
+    assert _read_ticket_status_and_latest_author(child_plain.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(child_own_branch.id)[0] == "in_review"
+
+    # If Action Board refuses closing when child's own branch passes, the pass STILL counts and says what was not closed.
+    ck_child = f"{repo_id}:branch:{branch_child}"
+
+    async def _refuse_close(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("Done-check requires a recorded PASS and merge confirmation")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(action_items, "action_item_update_impl", _refuse_close)
+        refused_pass = world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=ck_child,
+            verdict="pass",
+        )["verdict"]
+    assert refused_pass["verdict"] == "pass"
+    assert refused_pass["ticketEffects"]["closed"] == []
+    assert refused_pass["ticketEffects"]["refused"] == [
+        {
+            "ref": child_own_branch.ref,
+            "message": f"{child_own_branch.ref} was not closed. The board refused it.",
+        }
+    ]
+    assert _read_ticket_status_and_latest_author(child_own_branch.id)[0] == "in_review"
+
+
+def test_stop_moves_only_core_ticket_to_in_progress_and_unclear_core_closes_nothing(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "stop-and-unclear-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    core = world.create_ticket(project_id, title="Reviewable ticket", status="in_review")
+    child = world.create_ticket(project_id, title="Child stays todo", status="todo", parent_id=core.id)
+    other = world.create_ticket(project_id, title="Second ticket", status="in_review")
+
+    core_slug = core.ref.lower().replace("-", "")
+    other_slug = other.ref.lower().replace("-", "")
+
+    # 1. Stopping moves ONLY core ticket back to in_progress; child stays todo.
+    br_core = f"feat/{core_slug}-stop-case-builder"
+    git(repo_root, "checkout", "-q", "-b", br_core)
+    (repo_root / "a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "a.ts")
+    git(repo_root, "commit", "-q", "-m", "Add a", at=1_700_000_100)
+
+    stopped = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_core}",
+        verdict="stop",
+        reason="Missing edge case check.",
+    )["verdict"]
+    assert stopped["verdict"] == "stop"
+    assert stopped["ticketEffects"]["reopened"][0]["ref"] == core.ref
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_progress"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "todo"
+
+    # 2. Branch with NO ticket closes nothing and says so.
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "checkout", "-q", "-b", "chore/plain-cleanup")
+    (repo_root / "b.ts").write_text("export const b = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "b.ts")
+    git(repo_root, "commit", "-q", "-m", "Cleanup", at=1_700_000_200)
+
+    none_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch="chore/plain-cleanup")
+    assert none_detail["passPlan"]["coreStatus"] == "none"
+    assert none_detail["passPlan"]["buttonLabel"] == "Pass it"
+    assert none_detail["passPlan"]["note"] == "No ticket belongs to this branch, so none closes."
+
+    # 3. Branch naming SEVERAL tickets closes nothing and says so.
+    git(repo_root, "checkout", "-q", "main")
+    br_ambig = f"feat/{core_slug}-{other_slug}-combined"
+    git(repo_root, "checkout", "-q", "-b", br_ambig)
+    (repo_root / "c.ts").write_text("export const c = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "c.ts")
+    git(repo_root, "commit", "-q", "-m", "Combined", at=1_700_000_300)
+
+    ambig_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_ambig)
+    assert ambig_detail["passPlan"]["coreStatus"] == "ambiguous"
+    assert ambig_detail["passPlan"]["buttonLabel"] == "Pass it"
+    assert ambig_detail["passPlan"]["note"] == f"Not clear which ticket this is for ({core.ref}, {other.ref}), so none closes."
+    ambig_pass = world.run(
+        "activity.change_verdict",
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_ambig}",
+        verdict="pass",
+    )["verdict"]
+    assert ambig_pass["ticketEffects"]["closed"] == []
+    assert _read_ticket_status_and_latest_author(other.id)[0] == "in_review"
+
+    # 4. Stopping a branch whose ticket is in To do or Backlog leaves it untouched.
+    todo_ticket = world.create_ticket(project_id, title="Not started ticket", status="todo")
+    todo_slug = todo_ticket.ref.lower().replace("-", "")
+    git(repo_root, "checkout", "-q", "main")
+    br_todo = f"feat/{todo_slug}-early-draft-builder"
+    git(repo_root, "checkout", "-q", "-b", br_todo)
+    (repo_root / "d.ts").write_text("export const d = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "d.ts")
+    git(repo_root, "commit", "-q", "-m", "Draft", at=1_700_000_400)
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_todo}",
+        verdict="stop",
+        reason="Wait until ready.",
+    )
+    assert _read_ticket_status_and_latest_author(todo_ticket.id)[0] == "todo"
+
+
+def test_older_and_in_progress_sibling_branches_do_not_block_pass_closing(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "sibling-stage-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_600_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_700_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Active feature ticket", status="in_progress")
+    slug = ticket.ref.lower().replace("-", "")
+
+    # Older branch from before enabledAt (no review activity).
+    git(repo_root, "checkout", "-q", "-b", f"feat/{slug}-old-attempt-builder")
+    (repo_root / "old.ts").write_text("export const old = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "old.ts")
+    git(repo_root, "commit", "-q", "-m", "Old attempt", at=1_650_000_000)
+
+    # Recent branch that is still In progress (not handed over / not in review).
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "checkout", "-q", "-b", f"feat/{slug}-wip-experiment-builder")
+    (repo_root / "wip.ts").write_text("export const wip = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "wip.ts")
+    git(repo_root, "commit", "-q", "-m", "Experiment", at=1_700_000_100)
+
+    # Ready branch being reviewed and passed.
+    git(repo_root, "checkout", "-q", "main")
+    br_ready = f"feat/{slug}-ready-fix-builder"
+    git(repo_root, "checkout", "-q", "-b", br_ready)
+    (repo_root / "ready.ts").write_text("export const ready = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "ready.ts")
+    git(repo_root, "commit", "-q", "-m", "Ready fix", at=1_700_000_200)
+    ck_ready = f"{repo_id}:branch:{br_ready}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_ready, ready=True)
+
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_ready)
+    assert detail["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+    assert detail["passPlan"]["keptOpen"] == []
+
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="pass")
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+
+def test_branch_name_overrides_reused_worktree_folder_ticket(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "reused-wt-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    old_ticket = world.create_ticket(project_id, title="Previous folder ticket", status="in_review")
+    new_ticket = world.create_ticket(project_id, title="Current branch ticket", status="in_review")
+    old_slug = old_ticket.ref.lower().replace("-", "")
+    new_slug = new_ticket.ref.lower().replace("-", "")
+
+    # Folder still carries old_ticket's number, while the checked-out branch is for new_ticket.
+    reused_wt = tmp_path / f"{old_slug}-reused-folder"
+    br_new = f"feat/{new_slug}-actual-work-builder"
+    git(repo_root, "worktree", "add", "-q", "-b", br_new, str(reused_wt), "main")
+    (reused_wt / "work.ts").write_text("export const ok = 1;\n", encoding="utf-8")
+    git(reused_wt, "add", "work.ts")
+    git(reused_wt, "commit", "-q", "-m", "New work", at=1_700_000_100)
+
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_new)
+    assert detail["passPlan"]["coreStatus"] == "clear"
+    assert detail["passPlan"]["coreTicket"]["ref"] == new_ticket.ref
+    assert detail["passPlan"]["buttonLabel"] == f"Pass and close {new_ticket.ref}"
+
+    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{br_new}", verdict="pass")
+    assert _read_ticket_status_and_latest_author(new_ticket.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(old_ticket.id)[0] == "in_review"
+
+
+def test_second_pass_and_pass_then_stop_preserve_and_restore_closed_tickets(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "repeat-pass-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    core = world.create_ticket(project_id, title="Story with child", status="in_review")
+    child = world.create_ticket(project_id, title="Followup child task", status="todo", parent_id=core.id)
+    slug = core.ref.lower().replace("-", "")
+    br = f"feat/{slug}-repeat-pass-builder"
+    git(repo_root, "checkout", "-q", "-b", br)
+    (repo_root / "work.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "work.ts")
+    git(repo_root, "commit", "-q", "-m", "Work", at=1_700_000_100)
+    ck = f"{repo_id}:branch:{br}"
+
+    # 1. First pass closes core and child; second pass by same reviewer keeps both in closed list.
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")
+    second = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")["verdict"]
+    assert [e["ref"] for e in second["ticketEffects"]["closed"]] == [core.ref, child.ref]
+
+    # Withdrawing after the second pass still reopens both.
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="withdraw")
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "todo"
+
+    # 2. Pass, then stop by the same reviewer: child is restored to todo and core moves to in_progress.
+    world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck,
+        title="Repeat pass check",
+        summary="Checks repeat pass and stop behavior.",
+        before="Old.",
+        now="New.",
+        importance="normal",
+        tags=["Review"],
+    )
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck, verdict="pass")
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
+
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck,
+        verdict="stop",
+        reason="Found a regression.",
+    )
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "todo"
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_progress"
+
+
+def test_two_reviewers_pass_transfer_on_withdraw_and_stop_blocks_pass_closing(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "two-reviewers-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    core = world.create_ticket(project_id, title="Two reviewer story", status="in_review")
+    child = world.create_ticket(project_id, title="Two reviewer child", status="todo", parent_id=core.id)
+    slug = core.ref.lower().replace("-", "")
+    br = f"feat/{slug}-two-reviewers-builder"
+    git(repo_root, "checkout", "-q", "-b", br)
+    (repo_root / "work.ts").write_text("export const ok = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "work.ts")
+    git(repo_root, "commit", "-q", "-m", "Work", at=1_700_000_100)
+    ck = f"{repo_id}:branch:{br}"
+
+    world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck,
+        title="Two reviewer change",
+        summary="Tests two reviewers passing and withdrawing.",
+        before="Old.",
+        now="New.",
+        importance="normal",
+        tags=["Review"],
+    )
+
+    # 1. Reviewer 1 passes (closes core + child), then operator also passes.
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck, verdict="pass")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
+
+    # Reviewer 1 withdraws while operator's pass still stands -> nothing reopens; closed list transfers to operator.
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck, verdict="withdraw")
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
+
+    # Operator withdraws last standing pass -> both reopen to their prior states!
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="withdraw")
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "todo"
+
+    # 2. Reviewer 1 stops -> operator sees "Pass it" (closes nothing) and passing closes nothing while stop stands.
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=ck,
+        verdict="stop",
+        reason="Needs another check.",
+    )
+    # Move core back to in_review so we can prove operator pass won't close it while stop stands.
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=core.id, patch={"status": "in_review"}, update_author="user"),
+            world.app,
+        )
+    )
+    blocked_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br)
+    assert blocked_detail["passPlan"]["buttonLabel"] == "Pass it"
+    assert blocked_detail["passPlan"]["note"] == "This change is still stopped, so no ticket closes."
+
+    blocked_pass = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")["verdict"]
+    assert blocked_pass["ticketEffects"]["closed"] == []
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "todo"
+
+
+def test_planning_failure_never_breaks_detail_page_or_verdict(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity import ticket_closing
+
+    repo_root = tmp_path / "plan-error-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Resilient ticket", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+    br = f"feat/{slug}-resilient-builder"
+    git(repo_root, "checkout", "-q", "-b", br)
+    (repo_root / "work.ts").write_text("export const ok = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "work.ts")
+    git(repo_root, "commit", "-q", "-m", "Work", at=1_700_000_100)
+    ck = f"{repo_id}:branch:{br}"
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("sqlite busy secret detail")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ticket_closing, "plan_pass_ticket_closing", _boom)
+        detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br)
+        assert detail["passPlan"] is None
+
+        passed = world.run("activity.change_verdict", projectId=project_id, changeKey=ck, verdict="pass")["verdict"]
+        assert passed["verdict"] == "pass"
+        assert passed["ticketEffects"]["closed"] == []
+        assert passed["ticketEffects"]["note"] == "No ticket was closed. The board could not be read."
+        assert "sqlite busy" not in (passed["ticketEffects"]["note"] or "")
+
+
+def test_named_reviewer_gate_restricts_other_agents_but_always_allows_person(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_items
+    from lens.plugin.tools import PluginToolError
+    from lens.schemas import ActionItemUpdateArgs
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    other_agent = PluginToolCaller(agent_id="a_s_other_agent", name="Observer")
+
+    repo = init_sample_repo(tmp_path / "named-reviewer-gate-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Named reviewer check", status="in_progress")
+    world.link_commit_attribution(
+        ticket.id, to_type="branch", to_ref=repo["wip_branch"], agent_id=MAKER.agent_id, agent_name=MAKER.name
+    )
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+
+    # 1. With a reviewer named on the ticket, another non-builder agent is refused on explain, pass, and stop.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "in_review", "reviewerId": REVIEWER.name}),
+            world.app,
+        )
+    )
+    with pytest.raises(PluginToolError, match="named to review"):
+        world.tool(
+            "activity__change_explain",
+            other_agent,
+            projectId=project_id,
+            changeKey=change_key,
+            title="Unauthorized",
+            summary="Should fail.",
+            before="Old",
+            now="New",
+            importance="normal",
+            tags=["Check"],
+        )
+    with pytest.raises(PluginToolError, match="named to review"):
+        world.tool(
+            "activity__change_verdict",
+            other_agent,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="stop",
+            reason="Not my review.",
+        )
+
+    # Named reviewer succeeds on explain; other_agent is still refused on pass.
+    world.tool(
+        "activity__change_explain",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Checked by named reviewer",
+        summary="Verified by the assigned reviewer.",
+        before="Old.",
+        now="New.",
+        importance="normal",
+        tags=["Review"],
+    )
+    with pytest.raises(PluginToolError, match="named to review"):
+        world.tool(
+            "activity__change_verdict",
+            other_agent,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+        )
+
+    # The person (operator) always may pass even while an agent reviewer is named.
+    op_pass = world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass")["verdict"]
+    assert op_pass["verdict"] == "pass"
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="withdraw")
+
+    # Named reviewer succeeds on pass.
+    rev_pass = world.tool(
+        "activity__change_verdict", REVIEWER, projectId=project_id, changeKey=change_key, verdict="pass"
+    )["verdict"]
+    assert rev_pass["verdict"] == "pass"
+
+    # 2. When nobody is named, any non-builder agent may explain and pass.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "in_review", "reviewerId": ""}),
+            world.app,
+        )
+    )
+    world.tool(
+        "activity__change_explain",
+        other_agent,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Unassigned review allowed",
+        summary="Any non-builder agent may review when no reviewer is named.",
+        before="Old.",
+        now="New.",
+        importance="light",
+        tags=["Open"],
+    )
+    open_pass = world.tool(
+        "activity__change_verdict", other_agent, projectId=project_id, changeKey=change_key, verdict="pass"
+    )["verdict"]
+    assert open_pass["verdict"] == "pass"
+
+
+def test_agent_stop_rejects_caller_comment_count_and_verifies_real_comment(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.domains.comments.threads import comment_entry_append_impl, comment_thread_open_impl
+    from lens.plugin.tools import PluginToolError
+    from lens.schemas import CommentEntryAppendArgs, CommentThreadOpenArgs
+
+    repo = init_sample_repo(tmp_path / "agent-stop-comment-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+
+    # 1. Supplying caller commentCount is rejected at the tool boundary, and empty stop is rejected by the service.
+    with pytest.raises(PluginToolError, match="undeclared property"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="stop",
+            commentCount=5,
+        )
+    with pytest.raises(PluginToolError, match="reason or cite an open comment"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="stop",
+        )
+    with pytest.raises(ValueError, match="comment"):
+        world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="stop",
+            commentCount=5,
+        )
+
+    # 2. Supplying a non-existent commentId is refused.
+    with pytest.raises(PluginToolError, match="existing open comment"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="stop",
+            commentId="th_does_not_exist",
+        )
+
+    # 2b. Supplying a real comment that belongs to ANOTHER change is refused.
+    wip_file = str(repo["root"] / "draft.py")
+    foreign_thread = asyncio.run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(
+                subject={
+                    "kind": "file",
+                    "v": 1,
+                    "path": wip_file,
+                    "startLine": 1,
+                    "endLine": 1,
+                    "block": "code",
+                    "anchor": "DRAFT = True",
+                    "projectId": project_id,
+                    "revision": {"commit": repo["outer_merge"], "branch": "feature-main"},
+                }
+            ),
+            world.app,
+        )
+    )
+    asyncio.run(
+        comment_entry_append_impl(
+            CommentEntryAppendArgs(
+                thread_id=foreign_thread.id,
+                kind="note",
+                body="Comment on an unrelated change.",
+            ),
+            world.app,
+        )
+    )
+    with pytest.raises(PluginToolError, match="another change"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="stop",
+            commentId=foreign_thread.id,
+        )
+
+    # 3. Supplying a real open comment written by the reviewer on this change succeeds with server-counted commentCount=1.
+    opened_thread = asyncio.run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(
+                subject={
+                    "kind": "file",
+                    "v": 1,
+                    "path": wip_file,
+                    "startLine": 1,
+                    "endLine": 1,
+                    "block": "code",
+                    "anchor": "DRAFT = True",
+                    "projectId": project_id,
+                    "revision": {"commit": repo["wip_oid"], "branch": repo["wip_branch"]},
+                }
+            ),
+            world.app,
+        )
+    )
+    asyncio.run(
+        comment_entry_append_impl(
+            CommentEntryAppendArgs(
+                thread_id=opened_thread.id,
+                kind="note",
+                body="This path drops errors silently.",
+                author={"id": REVIEWER.agent_id, "label": REVIEWER.name},
+            ),
+            world.app,
+        )
+    )
+    stopped_with_comment = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="stop",
+        commentId=opened_thread.id,
+    )["verdict"]
+    assert stopped_with_comment["verdict"] == "stop"
+    assert stopped_with_comment["commentId"] == opened_thread.id
+    assert stopped_with_comment["commentCount"] == 1
+
+    # 4. Supplying a reason succeeds with server-counted commentCount=0.
+    stopped_with_reason = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="stop",
+        reason="Missing guard on empty input.",
+    )["verdict"]
+    assert stopped_with_reason["verdict"] == "stop"
+    assert stopped_with_reason["commentId"] is None
+    assert stopped_with_reason["commentCount"] == 0
+
+
+def test_ticket_without_project_gets_review_message_link_and_shows_reviewer_on_change(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo_root = tmp_path / "projectless-ticket-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # Create a ticket with NO project (empty project_id).
+    ticket = world.create_ticket("", title="Unscoped board ticket", status="in_progress")
+    slug = ticket.ref.lower().replace("-", "")
+    branch_name = f"feat/{slug}-projectless-builder"
+    git(repo_root, "checkout", "-q", "-b", branch_name)
+    (repo_root / "work.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "work.ts")
+    git(repo_root, "commit", "-q", "-m", "Work on projectless ticket", at=1_700_000_100)
+
+    # Move the projectless ticket to in_review naming REVIEWER.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket.id,
+                patch={"status": "in_review", "reviewerId": REVIEWER.name},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+
+    now_ms = int(time.time() * 1000)
+    for ev in board_store.list_events(item_id=ticket.id):
+        board_hooks.process_event(ev, now_ms=now_ms)
+    delivered: list[dict[str, Any]] = []
+    board_hooks.flush_due_intents(
+        sender=lambda recipient_id, body, **kw: delivered.append({"to": recipient_id, "body": body}) or "m_1",
+        now_ms=now_ms + 60_000,
+        route_non_urgent_to_inbox=False,
+    )
+
+    expected_link = f"lens://project/{project_id}/change/{repo_id}/branch/{branch_name}"
+    rev_msgs = [m for m in delivered if m["to"] == REVIEWER.name]
+    assert len(rev_msgs) == 1
+    assert expected_link in rev_msgs[0]["body"]
+    assert "activity__change_explain" in rev_msgs[0]["body"]
+
+    # The change itself shows the named reviewer (NOT "No reviewer yet") and closes the ticket on pass.
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_name)
+    assert detail["reviewerName"] == REVIEWER.name
+    assert detail["gate"]["reason"] == f"Waiting for {REVIEWER.name}"
+    assert detail["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+
+    world.run(
+        "activity.change_verdict",
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{branch_name}",
+        verdict="pass",
+    )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+
+def test_named_reviewer_matches_only_by_id_when_id_known_and_refuses_ambiguous_name(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.plugin.tools import PluginToolCaller, PluginToolError
+
+    repo = init_sample_repo(tmp_path / "strict-reviewer-id-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    rev_one = PluginToolCaller(agent_id="a_s_auditor_one", name="Auditor")
+    rev_impostor = PluginToolCaller(agent_id="a_s_auditor_two", name="Auditor")
+
+    live_both = {
+        "a_s_auditor_one": ("Auditor", "seed-1"),
+        "a_s_auditor_two": ("Auditor", "seed-2"),
+    }
+
+    async def _fake_live_both(_app: object) -> dict[str, tuple[str, str]]:
+        return live_both
+
+    # 1. Reviewer named by explicit id: same name with a different id MUST be refused.
+    with monkeypatch.context() as mp:
+        mp.setattr("lens_activity.backend._live_nexus_agents", _fake_live_both)
+        world.run(
+            "activity.change_assign",
+            projectId=project_id,
+            changeKey=change_key,
+            role="reviewer",
+            agentId=rev_one.agent_id,
+        )
+        with pytest.raises(PluginToolError, match="named to review"):
+            world.tool(
+                "activity__change_explain",
+                rev_impostor,
+                projectId=project_id,
+                changeKey=change_key,
+                title="Impostor title",
+                summary="Impostor summary.",
+                before="Before.",
+                now="Now.",
+                importance="normal",
+                tags=["review"],
+            )
+        with pytest.raises(PluginToolError, match="named to review"):
+            world.tool(
+                "activity__change_verdict",
+                rev_impostor,
+                projectId=project_id,
+                changeKey=change_key,
+                verdict="stop",
+                reason="Impostor stop.",
+            )
+        # Real reviewer with matching id succeeds.
+        world.tool(
+            "activity__change_explain",
+            rev_one,
+            projectId=project_id,
+            changeKey=change_key,
+            title="Verified title",
+            summary="Verified summary.",
+            before="Before.",
+            now="Now.",
+            importance="normal",
+            tags=["review"],
+        )
+
+    # 2. Legacy plain-name reviewer (no id) when TWO live agents share that name: BOTH are refused.
+    from lens_activity.changes_store import ChangeNote, CHANGES_STORE, _record_key
+
+    rec_id = _record_key("note", project_id, change_key)
+    with world.data.transaction(store=CHANGES_STORE) as tx:
+        col = tx.collection(ChangeNote)
+        stored = col.get(rec_id)
+        assert stored is not None
+        col.update(rec_id, expected_revision=stored.revision, reviewer_id=None, reviewer_name="Auditor")
+    with monkeypatch.context() as mp:
+        mp.setattr("lens_activity.backend._live_nexus_agents", _fake_live_both)
+        for caller in (rev_one, rev_impostor):
+            with pytest.raises(PluginToolError, match="named to review"):
+                world.tool(
+                    "activity__change_verdict",
+                    caller,
+                    projectId=project_id,
+                    changeKey=change_key,
+                    verdict="pass",
+                )
+
+    # 3. Plain name only when EXACTLY ONE live agent has that name: that agent succeeds, other id refused.
+    async def _fake_live_one(_app: object) -> dict[str, tuple[str, str]]:
+        return {"a_s_auditor_one": ("Auditor", "seed-1")}
+
+    with monkeypatch.context() as mp:
+        mp.setattr("lens_activity.backend._live_nexus_agents", _fake_live_one)
+        with pytest.raises(PluginToolError, match="named to review"):
+            world.tool(
+                "activity__change_verdict",
+                rev_impostor,
+                projectId=project_id,
+                changeKey=change_key,
+                verdict="pass",
+            )
+        passed = world.tool(
+            "activity__change_verdict",
+            rev_one,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="pass",
+        )["verdict"]
+        assert passed["verdict"] == "pass"
+
+
+def test_reassigned_reviewer_invalidates_former_pass_and_stop_while_keeping_them_readable(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.plugin.tools import PluginToolCaller
+
+    repo = init_sample_repo(tmp_path / "reassigned-reviewer-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    change_key = f"{repo_id}:branch:{repo['wip_branch']}"
+    rev_a = PluginToolCaller(agent_id="a_s_rev_a", name="ReviewerA")
+    rev_b = PluginToolCaller(agent_id="a_s_rev_b", name="ReviewerB")
+    world.live_agents = {
+        rev_a.agent_id: (rev_a.name, "seed-a"),
+        rev_b.agent_id: (rev_b.name, "seed-b"),
+    }
+
+    # Reviewer A explains and passes the change -> gate passes Review.
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="reviewer",
+        agentId=rev_a.agent_id,
+    )
+    world.tool(
+        "activity__change_explain",
+        rev_a,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Draft change",
+        summary="Summary of draft.",
+        before="Before.",
+        now="Now.",
+        importance="normal",
+        tags=["draft"],
+    )
+    world.tool("activity__change_verdict", rev_a, projectId=project_id, changeKey=change_key, verdict="pass")
+    passed_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert "review" in passed_detail["gate"]["passedGateIds"]
+
+    # Naming Reviewer B invalidates Reviewer A's pass in the gate, but keeps it readable marked fromBefore.
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="reviewer",
+        agentId=rev_b.agent_id,
+    )
+    reassigned = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert reassigned["gate"]["gateId"] == "review"
+    assert "review" not in reassigned["gate"]["passedGateIds"]
+    assert reassigned["gate"]["reason"] == "Waiting for ReviewerB"
+    former_pass = next(v for v in reassigned["verdicts"] if v["actorId"] == rev_a.agent_id)
+    assert former_pass["verdict"] == "pass"
+    assert former_pass.get("fromBefore") is True
+
+    # Now switch back to A, let A stop the change, then switch to B -> A's stop no longer holds the change.
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="reviewer",
+        agentId=rev_a.agent_id,
+    )
+    world.tool(
+        "activity__change_verdict",
+        rev_a,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="stop",
+        reason="Missing edge test.",
+    )
+    stopped = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert stopped["gate"]["stopped"] is True
+
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="reviewer",
+        agentId=rev_b.agent_id,
+    )
+    unheld = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert unheld["gate"]["stopped"] is False
+    assert unheld["gate"]["gateId"] == "review"
+    assert unheld["gate"]["reason"] == "Waiting for ReviewerB"
+    assert "no longer holds" in (unheld["gate"].get("formerStopNote") or "").lower()
+    former_stop = next(v for v in unheld["verdicts"] if v["actorId"] == rev_a.agent_id)
+    assert former_stop["verdict"] == "stop"
+    assert former_stop.get("fromBefore") is True
+
+    # The operator's pass ALWAYS counts even while Reviewer B is named.
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass")
+    op_passed = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=repo["wip_branch"])
+    assert "review" in op_passed["gate"]["passedGateIds"]
+
+
+def test_ticket_closing_uses_same_review_pass_rule_on_reassigned_reviewer(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.plugin.tools import PluginToolCaller
+
+    repo_root = tmp_path / "closing-reassigned-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const base = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Dual branch ticket", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+    br_one = f"feat/{slug}-first-part-builder"
+    br_two = f"feat/{slug}-second-part-builder"
+    git(repo_root, "checkout", "-q", "-b", br_one)
+    (repo_root / "one.ts").write_text("export const one = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "one.ts")
+    git(repo_root, "commit", "-q", "-m", "Part one", at=1_700_000_100)
+
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "checkout", "-q", "-b", br_two)
+    (repo_root / "two.ts").write_text("export const two = 2;\n", encoding="utf-8")
+    git(repo_root, "add", "two.ts")
+    git(repo_root, "commit", "-q", "-m", "Part two", at=1_700_000_200)
+    git(repo_root, "checkout", "-q", "main")
+
+    ck_one = f"{repo_id}:branch:{br_one}"
+    ck_two = f"{repo_id}:branch:{br_two}"
+    rev_a = PluginToolCaller(agent_id="a_s_rev_a", name="ReviewerA")
+    rev_b = PluginToolCaller(agent_id="a_s_rev_b", name="ReviewerB")
+    world.live_agents = {
+        rev_a.agent_id: (rev_a.name, "seed-a"),
+        rev_b.agent_id: (rev_b.name, "seed-b"),
+    }
+
+    # Reviewer A passes branch 1 -> ticket stays open while branch 2 is still in review.
+    world.run("activity.change_assign", projectId=project_id, changeKey=ck_one, role="reviewer", agentId=rev_a.agent_id)
+    world.tool(
+        "activity__change_explain",
+        rev_a,
+        projectId=project_id,
+        changeKey=ck_one,
+        title="Part one",
+        summary="Part one summary.",
+        before="Before.",
+        now="Now.",
+        importance="normal",
+        tags=["part"],
+    )
+    world.tool("activity__change_verdict", rev_a, projectId=project_id, changeKey=ck_one, verdict="pass")
+
+    # Now reassign branch 1 to Reviewer B -> Reviewer A's pass no longer counts!
+    world.run("activity.change_assign", projectId=project_id, changeKey=ck_one, role="reviewer", agentId=rev_b.agent_id)
+
+    # Preview on branch 2 must report ticket stays open because branch 1 no longer stands passed.
+    detail_two = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_two)
+    assert detail_two["passPlan"]["buttonLabel"] == "Pass it"
+    assert any(item["ref"] == ticket.ref for item in detail_two["passPlan"]["keptOpen"])
+
+    # Passing branch 2 must NOT close the ticket while branch 1 awaits Reviewer B.
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_two, verdict="pass")
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+
+    # Once Reviewer B passes branch 1, the ticket closes cleanly.
+    world.tool("activity__change_verdict", rev_b, projectId=project_id, changeKey=ck_one, verdict="pass")
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+
+def test_other_unpassed_or_stopped_merge_keeps_ticket_open_in_preview_and_closing(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "merge-blocks-close-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const base = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    ticket = world.create_ticket(project_id, title="Merge and branch ticket", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+
+    # 1. Historical merge BEFORE enabledAt (should NOT block closing).
+    br_old = f"feat/{slug}-historical-part-builder"
+    git(repo_root, "checkout", "-q", "-b", br_old)
+    (repo_root / "old.ts").write_text("export const old = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "old.ts")
+    git(repo_root, "commit", "-q", "-m", "Historical part", at=1_700_000_050)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_old}'", br_old, at=1_700_000_060)
+    git(repo_root, "branch", "-D", "-q", br_old)
+
+    # Switch Changes on AFTER the historical merge.
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_700_000_100_000)
+
+    # 2. Active merge AFTER enabledAt standing in Review (unpassed).
+    br_active_merge = f"feat/{slug}-merged-part-builder"
+    git(repo_root, "checkout", "-q", "-b", br_active_merge)
+    (repo_root / "merged.ts").write_text("export const merged = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "merged.ts")
+    git(repo_root, "commit", "-q", "-m", "Active merged part", at=1_700_000_200)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_active_merge}'", br_active_merge, at=1_700_000_250)
+    merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_active_merge)
+    merge_ck = f"{repo_id}:merge:{merge_oid}"
+
+    # 3. Unmerged branch for the same ticket.
+    br_open = f"feat/{slug}-followup-part-builder"
+    git(repo_root, "checkout", "-q", "-b", br_open)
+    (repo_root / "followup.ts").write_text("export const followup = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "followup.ts")
+    git(repo_root, "commit", "-q", "-m", "Followup branch", at=1_700_000_300)
+    git(repo_root, "checkout", "-q", "main")
+    open_ck = f"{repo_id}:branch:{br_open}"
+
+    # A clean merge counts under Released (and does not block closing the open branch once it passes).
+    # Stopping the active merge keeps the ticket open in both preview and passing.
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=merge_ck,
+        verdict="stop",
+        reason="Regression in merged code.",
+    )
+    detail_stopped = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_open)
+    assert detail_stopped["passPlan"]["buttonLabel"] == "Pass it"
+    assert detail_stopped["passPlan"]["keptOpen"][0]["ref"] == ticket.ref
+    assert detail_stopped["passPlan"]["keptOpen"][0]["otherCount"] == 1
+
+    # Passing the open branch must keep the ticket open (stayed in_progress from the stop) while the stopped merge holds it.
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="withdraw")
+
+    # Passing the active merge while REVIEWER's stop still stands does not clear it; withdrawing the stop does.
+    world.run("activity.change_verdict", projectId=project_id, changeKey=merge_ck, verdict="pass")
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=merge_ck, verdict="withdraw")
+
+    detail_clear = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_open)
+    assert detail_clear["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+    assert detail_clear["passPlan"]["keptOpen"] == []
+
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+
+def test_merge_only_ticket_reference_preserves_reviewer_and_gate_enforcement(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_items
+    from lens.plugin.tools import PluginToolCaller, PluginToolError
+    from lens.schemas import ActionItemUpdateArgs
+
+    async def _no_live(_app: object) -> None:
+        return None
+
+    monkeypatch.setattr("lens.domains.projects._agent_identity.fetch_live_nexus_agents", _no_live)
+
+    repo_root = tmp_path / "merge-only-reviewer-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const base = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    other_project_id, _ = world.create_project_with_repo(tmp_path / "other-proj", name="Other Project", label="other")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    rev_a = PluginToolCaller(agent_id="a_s_merge_rev_a", name="MergeRevA")
+    rev_b = PluginToolCaller(agent_id="a_s_merge_rev_b", name="MergeRevB")
+
+    # Case 1: Ticket referenced ONLY through the merge subject (branch deleted, no board_links).
+    ticket_one = world.create_ticket(project_id, title="Merge subject only ticket", status="in_progress")
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket_one.id,
+                patch={"status": "in_review", "reviewerId": rev_a.agent_id},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+    slug_one = ticket_one.ref.lower().replace("-", "")
+    br_one = f"feat/{slug_one}-merge-only-builder"
+    git(repo_root, "checkout", "-q", "-b", br_one)
+    (repo_root / "m1.ts").write_text("export const m1 = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "m1.ts")
+    git(repo_root, "commit", "-q", "-m", "Work one", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_one}'", br_one, at=1_700_000_120)
+    merge_one_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_one)
+    merge_one_ck = f"{repo_id}:merge:{merge_one_oid}"
+
+    live_map = {
+        rev_a.agent_id: (rev_a.name, "seed-a"),
+        rev_b.agent_id: (rev_b.name, "seed-b"),
+    }
+
+    async def _fake_live(_app: object) -> dict[str, tuple[str, str]]:
+        return live_map
+
+    with monkeypatch.context() as mp:
+        mp.setattr("lens_activity.backend._live_nexus_agents", _fake_live)
+        detail_one = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=merge_one_oid)
+        assert detail_one["reviewerId"] == rev_a.agent_id
+        assert detail_one["reviewerName"] == rev_a.name
+        assert detail_one["gate"]["gateId"] == "done"
+        with pytest.raises(PluginToolError, match="named to review"):
+            world.tool(
+                "activity__change_explain",
+                rev_b,
+                projectId=project_id,
+                changeKey=merge_one_ck,
+                title="Wrong reviewer",
+                summary="Wrong.",
+                before="Before.",
+                now="Now.",
+                importance="normal",
+                tags=["review"],
+            )
+
+    # Case 2: Ticket in ANOTHER project linked ONLY through a merge_commit board_link.
+    ticket_two = world.create_ticket(other_project_id, title="Cross project merge link ticket", status="in_progress")
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket_two.id,
+                patch={"status": "in_review", "reviewerId": rev_a.agent_id},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+    git(repo_root, "checkout", "-q", "-b", "plain-merge-branch")
+    (repo_root / "m2.ts").write_text("export const m2 = 2;\n", encoding="utf-8")
+    git(repo_root, "add", "m2.ts")
+    git(repo_root, "commit", "-q", "-m", "Work two", at=1_700_000_200)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", "Merge plain work", "plain-merge-branch", at=1_700_000_220)
+    merge_two_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", "plain-merge-branch")
+    world.link_commit_attribution(
+        ticket_two.id,
+        to_type="merge_commit",
+        to_ref=merge_two_oid,
+        agent_id="a_s_maker",
+        agent_name="Maker",
+    )
+
+    with monkeypatch.context() as mp:
+        mp.setattr("lens_activity.backend._live_nexus_agents", _fake_live)
+        detail_two = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=merge_two_oid)
+        assert detail_two["reviewerId"] == rev_a.agent_id
+        assert detail_two["reviewerName"] == rev_a.name
+        assert detail_two["gate"]["gateId"] == "done"
+
+
+def test_stopped_merge_beyond_100_merges_still_blocks_ticket_closing(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "many-merges-stop-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const base = 0;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Long-running ticket", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+
+    # Create 102 merges for this ticket: the oldest one (102nd back, past 100!) is stopped;
+    # the newer 101 are passed.
+    oldest_merge_oid = ""
+    for idx in range(102):
+        br = f"feat/{slug}-part-{idx}-builder"
+        git(repo_root, "checkout", "-q", "-b", br)
+        git(repo_root, "commit", "-q", "--allow-empty", "-m", f"Part {idx}", at=1_700_001_000 + idx * 10)
+        git(repo_root, "checkout", "-q", "main")
+        git(
+            repo_root,
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            f"Merge branch '{br}'",
+            br,
+            at=1_700_001_005 + idx * 10,
+        )
+        m_oid = git(repo_root, "rev-parse", "HEAD")
+        git(repo_root, "branch", "-D", "-q", br)
+        m_ck = f"{repo_id}:merge:{m_oid}"
+        if idx == 0:
+            oldest_merge_oid = m_oid
+            world.tool(
+                "activity__change_verdict",
+                REVIEWER,
+                projectId=project_id,
+                changeKey=m_ck,
+                verdict="stop",
+                reason="Oldest merge still stopped.",
+            )
+        else:
+            world.run("activity.change_verdict", projectId=project_id, changeKey=m_ck, verdict="pass")
+
+    # Open branch for the same ticket.
+    br_open = f"feat/{slug}-final-branch-builder"
+    git(repo_root, "checkout", "-q", "-b", br_open)
+    git(repo_root, "commit", "-q", "--allow-empty", "-m", "Final branch", at=1_700_005_000)
+    git(repo_root, "checkout", "-q", "main")
+    open_ck = f"{repo_id}:branch:{br_open}"
+
+    # Preview and pass MUST find the stopped merge 102 merges deep and keep the ticket open.
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_open)
+    assert detail["passPlan"]["buttonLabel"] == "Pass it"
+    assert detail["passPlan"]["keptOpen"][0]["ref"] == ticket.ref
+    assert detail["passPlan"]["keptOpen"][0]["otherCount"] == 1
+
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
+    # Stopping merge #0 moved the ticket to in_progress, and passing open_ck must NOT close it.
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="withdraw")
+
+    # Clearing the stop and passing the 102nd merge unblocks closing.
+    oldest_ck = f"{repo_id}:merge:{oldest_merge_oid}"
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=oldest_ck, verdict="withdraw")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=oldest_ck, verdict="pass")
+
+    detail_clear = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_open)
+    assert detail_clear["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+    world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def test_a_change_says_what_runs_already_and_when_its_explanation_is_old(world: ChangesWorld, tmp_path: Path, monkeypatch):
+    import lens_activity.changes_service as service_module
+
+    repo_root = tmp_path / "words-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+
+    def commit(name: str, at: int) -> str:
+        (repo_root / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+        git(repo_root, "add", f"{name}.txt")
+        git(repo_root, "commit", "-q", "-m", f"Add {name}", at=at)
+        return git(repo_root, "rev-parse", "HEAD")
+
+    base = commit("base", 1_700_000_000)
+    git(repo_root, "checkout", "-q", "-b", "paint-the-pier")
+    first = commit("first", 1_700_000_100)
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="words-test")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    key = f"{repo_id}:branch:paint-the-pier"
+
+    def detail() -> dict[str, Any]:
+        return world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch="paint-the-pier")
+
+    def runs(oid: str | None) -> Any:
+        monkeypatch.setattr(service_module, "read_installed_lens_commit", lambda: oid)
+        return detail()["release"]
+
+    assert runs(None) is None
+    assert runs("f" * 40) is None  # The program that runs is another one.
+    assert runs(base) == {"state": "part", "newer": 1}
+    assert runs(first) == {"state": "all", "newer": 0}
+
+    world.tool("activity__change_explain", REVIEWER, projectId=project_id, changeKey=key, summary="The pier is blue.")
+    assert detail()["newerThanWords"] == 0
+    commit("second", 1_700_000_200)
+    assert detail()["newerThanWords"] == 1
+    # Another tag does not make the words new, other words do.
+    world.tool("activity__change_explain", REVIEWER, projectId=project_id, changeKey=key, tags=["pier"])
+    assert detail()["newerThanWords"] == 1
+    world.tool("activity__change_explain", REVIEWER, projectId=project_id, changeKey=key, summary="Pier and rail are blue.")
+    assert detail()["newerThanWords"] == 0
+
+
+def test_branch_without_recorded_commits_belongs_to_the_agent_it_names_else_to_the_owner_of_its_ticket(world: ChangesWorld, tmp_path: Path):
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    from lens_activity.attribution_read import load_project_attribution
+
+    repo = init_sample_repo(tmp_path / "owned-repo")
+    project_id, _repo_id = world.create_project_with_repo(repo["root"])
+    owned = world.create_ticket(project_id, title="Owned")
+    unowned = world.create_ticket(project_id, title="Unowned")
+    builder, helper = "a_s_" + "1" * 32, "a_s_" + "2" * 32
+    with _connect_ui_cache_db() as conn:
+        conn.execute(
+            "UPDATE action_items SET assignee_json = ? WHERE id = ?",
+            (json.dumps({"type": "agent", "id": builder}), owned.id),
+        )
+        conn.commit()
+    index = load_project_attribution(
+        project_id, live_agents={builder: ("Builder", "builder-seed"), helper: ("helper", "helper-seed")}
+    )
+
+    def makers(branch: str) -> list[str]:
+        return index.resolve(branch=branch)["makers"]
+
+    number = owned.ref.removeprefix("T-")
+    # Several work under one ticket: the name on the branch counts before the owner of the ticket.
+    assert makers(f"fix/t{number}-keep-words-helper") == ["helper"]
+    assert index.resolve(branch=f"fix/t{number}-keep-words")["agents"] == [
+        {"id": builder, "name": "Builder", "avatarSeed": "builder-seed"}
+    ]
+    assert makers(f"fix/t{unowned.ref.removeprefix('T-')}-keep-words-helper") == ["helper"]
+    assert makers(f"fix/t{unowned.ref.removeprefix('T-')}-keep-words") == ["?"]
+    assert makers("fix/keep-words-somebody") == ["?"]
+
+
+def test_reviewer_who_owns_the_ticket_is_not_its_builder_even_when_the_branch_ends_in_that_name(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.domains.board import store
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    from lens_activity.attribution_read import load_project_attribution
+
+    repo = init_sample_repo(tmp_path / "reviewed-repo")
+    project_id, _repo_id = world.create_project_with_repo(repo["root"])
+    ticket = world.create_ticket(project_id, title="Handed over")
+    reviewer, helper = "a_s_" + "1" * 32, "a_s_" + "2" * 32
+    with _connect_ui_cache_db() as conn:
+        conn.execute(
+            "UPDATE action_items SET assignee_json = ? WHERE id = ?",
+            (json.dumps({"type": "agent", "id": reviewer}), ticket.id),
+        )
+        conn.commit()
+    store.start_review_round(item_id=ticket.id, reviewer_id=reviewer, actor=helper, pin="abcd1234")
+    index = load_project_attribution(
+        project_id, live_agents={reviewer: ("Reviewer", "reviewer-seed"), helper: ("helper", "helper-seed")}
+    )
+    number = ticket.ref.removeprefix("T-")
+    assert index.tickets_by_ref[ticket.ref].reviewer_id == reviewer
+    assert index.resolve(branch=f"fix/t{number}-keep-words-reviewer")["makers"] == ["?"]
+    # The same where only a linked ticket, not the name of the branch, says who reviews.
+    assert index.resolve(branch="fix/windows-reviewer", extra_refs=[ticket.ref])["makers"] == ["?"]
+    assert index.resolve(branch="fix/windows-helper", extra_refs=[ticket.ref])["makers"] == ["helper"]
+    assert index.resolve(branch=f"fix/t{number}-keep-words-helper")["makers"] == ["helper"]
+
+
+def test_passed_review_clears_tests_unless_a_run_failed_or_goes_on():
+    from lens_activity.changes_store import DEFAULT_GATES, evaluate_gate
+
+    def stage(*builds: str, proofs: tuple[dict, ...] = ()) -> str:
+        return evaluate_gate(
+            [dict(gate) for gate in DEFAULT_GATES],
+            verdicts=[{"actorId": "a_s_peer", "actorName": "Peer", "verdict": "pass", "reason": None, "updatedAt": 1}],
+            builds=[{"state": state} for state in builds],
+            proofs=list(proofs),
+            gate_events={},
+            makers=["Builder"],
+        )["gateId"]
+
+    assert stage() == "install"
+    assert stage("passed") == "install"
+    assert stage("failed") == "tests"
+    assert stage("running") == "tests"
+
+    short = {"kind": "run", "label": "Regression suite", "passed": 9, "total": 10}
+    assert stage(proofs=(short,)) == "tests"
+    assert stage("passed", proofs=(short,)) == "tests"
+    assert stage(proofs=({"kind": "test_flip", "label": "Empty names", "before": "failed", "now": "failed"},)) == "tests"
+    # The newest run of the same suite counts, not another suite.
+    assert stage(proofs=(short, {**short, "passed": 10})) == "install"
+    assert stage(proofs=(short, {"kind": "run", "label": "Other suite", "passed": 3, "total": 3})) == "tests"
+
+def test_change_verdicts_sync_to_ticket_review_round_and_ticket_show(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    import argparse
+    import asyncio
+    from lens import cli as lens_cli
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import refs as project_refs
+    from lens.domains.projects import role_policies
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    repo = init_sample_repo(tmp_path / "verdict-sync-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    owner_id = "a_s_" + "a" * 32
+    builder_id = "a_s_" + "b" * 32
+    reviewer_id = "a_s_" + "c" * 32
+    pm_id = "a_s_" + "d" * 32
+    world.live_agents = {
+        owner_id: ("Owner", "owner-seed"),
+        builder_id: ("Builder", "builder-seed"),
+        reviewer_id: ("Reviewer", "reviewer-seed"),
+        pm_id: ("Coordinator", "pm-seed"),
+    }
+    role_policies.set_policy(
+        project_id,
+        {
+            "pm": pm_id,
+            "members": {
+                pm_id: {"roles": ["pm"]},
+                owner_id: {"roles": ["builder"]},
+                builder_id: {"roles": ["builder"]},
+                reviewer_id: {"roles": ["reviewer"]},
+            },
+            "coalesceWindowSec": 5,
+        },
+    )
+
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    ticket = world.create_ticket(project_id, title="Verdict sync target", status="in_review")
+    ticket_num = ticket.ref.removeprefix("T-")
+    asyncio.run(
+        action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket.id,
+                patch={"assignee": {"type": "user", "id": owner_id}},
+                expected_project_id=project_id,
+                expected_updated_at=ticket.updatedAt,
+                update_author="user",
+                update_source="ui",
+            ),
+            world.app,
+        )
+    )
+
+    branch = f"feat/t{ticket_num}-verdict-sync-builder"
+    git(repo["root"], "checkout", "-b", branch)
+    (repo["root"] / "sync_file.txt").write_text("hello\n", encoding="utf-8")
+    git(repo["root"], "add", "sync_file.txt")
+    git(repo["root"], "commit", "-m", f"Add file for {ticket.ref}")
+    tip = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip, agent_id=builder_id, agent_name="Builder"
+    )
+    change_key = f"{repo_id}:branch:{branch}"
+
+    # No review round exists on the ticket yet.
+    assert board_store.list_review_rounds(ticket.id) == []
+
+    # Reviewer stops the change -> opens a round on the ticket and records HOLD with reasons and link.
+    reviewer_caller = PluginToolCaller(agent_id=reviewer_id, name="Reviewer")
+    world.tool(
+        "activity__change_verdict",
+        reviewer_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="stop",
+        reason="Missing error check on empty input",
+    )
+
+    rounds = board_store.list_review_rounds(ticket.id)
+    assert len(rounds) == 1
+    assert rounds[0]["verdict"] == "HOLD"
+    assert rounds[0]["reviewerId"] == reviewer_id
+    assert "Missing error check on empty input" in rounds[0]["body"]
+    expected_link = f"lens://project/{project_id}/change/{repo_id}/branch/{branch}"
+    assert rounds[0]["changeLink"] == expected_link
+
+    # Processing the recorded review.verdict event notifies BOTH change builder and ticket owner.
+    events = [ev for ev in board_store.list_events(ticket.id) if ev["type"] == "review.verdict"]
+    assert len(events) == 1
+    sent: list[dict[str, Any]] = []
+    t0 = 1_700_000_000_000
+    board_hooks.process_event(events[-1], now_ms=t0)
+    board_hooks.flush_due_intents(
+        sender=lambda to, body, priority, idempotency_key: (
+            sent.append({"to": to, "body": body, "priority": priority}) or f"m_{len(sent)}"
+        ),
+        now_ms=t0 + 6_000,
+    )
+    assert {m["to"] for m in sent} == {builder_id, owner_id}
+    assert all(
+        m["priority"] == "urgent"
+        and "Missing error check on empty input" in m["body"]
+        and expected_link in m["body"]
+        for m in sent
+    )
+
+    # ticket show prints who, when, and the reasons.
+    looked_up = project_refs._ref_lookup_sync(ticket.ref, "T", int(ticket_num), None)
+    assert looked_up.task is not None
+    assert looked_up.task.activeReview is not None
+    assert looked_up.task.activeReview["lastVerdict"]["verdict"] == "HOLD"
+
+    class _FakeCliClient:
+        async def invoke(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
+            if method == "projects.ref_lookup":
+                return looked_up.model_dump(mode="json")
+            if method == "projects.action_item_updates_list":
+                return {"updates": [], "doneCheck": None}
+            if method == "comments.threads_list":
+                return {"threads": [], "threads_before": None}
+            raise AssertionError(f"unexpected CLI call: {method}")
+
+    import io
+
+    args = lens_cli.parser().parse_args(["projects", "ticket", "show", ticket.ref])
+    asyncio.run(lens_cli.execute(args, _FakeCliClient(), io.StringIO("")))
+    shown = capsys.readouterr().out
+    assert "last verdict: HOLD by Reviewer at " in shown
+    assert "Missing error check on empty input" in shown
+
+    # Withdrawing the verdict removes it from the ticket.
+    world.tool(
+        "activity__change_verdict",
+        reviewer_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="withdraw",
+    )
+    after_wd = board_store.get_item(ticket.id)
+    assert after_wd["activeReview"] is None or (
+        after_wd["activeReview"]["verdict"] is None
+        and after_wd["activeReview"]["lastVerdict"] is None
+    )
+
+    # Passing the change records PASS on the ticket and notifies builder, owner, and PM/merger.
+    world.tool(
+        "activity__change_explain",
+        reviewer_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Add sync file",
+        summary="Adds sync file with guard.",
+        before="No sync file existed.",
+        now="Sync file handles empty input.",
+        importance="normal",
+        tags=["sync"],
+    )
+    world.tool(
+        "activity__change_verdict",
+        reviewer_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="pass",
+    )
+    after_pass = board_store.get_item(ticket.id)
+    assert after_pass["activeReview"]["verdict"] == "PASS"
+    pass_events = [
+        ev
+        for ev in board_store.list_events(ticket.id)
+        if ev["type"] == "review.verdict" and ev["payload"].get("verdict") == "PASS"
+    ]
+    assert len(pass_events) == 1
+    sent.clear()
+    board_hooks.process_event(pass_events[-1], now_ms=t0 + 20_000)
+    board_hooks.flush_due_intents(
+        sender=lambda to, body, priority, idempotency_key: (
+            sent.append({"to": to, "body": body, "priority": priority}) or f"m_{len(sent)}"
+        ),
+        now_ms=t0 + 26_000,
+        route_non_urgent_to_inbox=False,
+    )
+    assert {m["to"] for m in sent} == {builder_id, owner_id, pm_id}
+    assert all("PASS" in m["body"] and expected_link in m["body"] for m in sent)
+
+    # Regression: when a cited stop comment thread ends with a builder reply, the ticket HOLD
+    # uses the reviewer's own comment rather than the builder's reply.
+    from lens_activity.ticket_closing import _extract_comment_reason
+
+    cited_thread = {
+        "entries": [
+            {
+                "author": {"type": "agent", "id": reviewer_id, "name": "Reviewer"},
+                "source": "agent",
+                "body": "Null dereference on empty list",
+            },
+            {
+                "author": {"type": "agent", "id": builder_id, "name": "Builder"},
+                "source": "agent",
+                "body": "Will check that shortly",
+            },
+        ]
+    }
+    assert (
+        _extract_comment_reason(cited_thread, actor_id=reviewer_id, actor_name="Reviewer")
+        == "Null dereference on empty list"
+    )
+    # And withdrawing an unrelated change never erases a ticket-only PASS on the same ticket.
+    t_only = world.create_ticket(project_id, title="Ticket only verdict", status="in_review")
+    t_only_num = t_only.ref.removeprefix("T-")
+    r_ticket_only = board_store.start_review_round(
+        item_id=t_only.id, reviewer_id=reviewer_id, pin=tip, actor=builder_id
+    )
+    board_store.record_review_verdict(
+        item_id=t_only.id,
+        round_ref=r_ticket_only["roundRef"],
+        verdict="PASS",
+        body="Approved directly on ticket",
+        actor=reviewer_id,
+    )
+    br_unrelated = f"feat/t{t_only_num}-unrelated-withdraw-builder"
+    git(repo["root"], "checkout", "-b", br_unrelated)
+    (repo["root"] / "unrelated.txt").write_text("x\n", encoding="utf-8")
+    git(repo["root"], "add", "unrelated.txt")
+    git(repo["root"], "commit", "-m", f"Unrelated work for {t_only.ref}")
+    git(repo["root"], "checkout", "main")
+    world.tool(
+        "activity__change_verdict",
+        reviewer_caller,
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_unrelated}",
+        verdict="withdraw",
+    )
+    assert board_store.get_item(t_only.id)["activeReview"]["verdict"] == "PASS"
+
+
+def test_change_assign_builder_and_reviewer_precedence_auth_sync_notices_and_cli(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    import asyncio
+    import io
+    from lens import cli as lens_cli
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import role_policies
+    from lens.plugin.tools import PluginToolError
+
+    repo = init_sample_repo(tmp_path / "assign-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+
+    pm_id = "a_s_" + "1" * 32
+    builder_a = "a_s_" + "2" * 32
+    builder_b = "a_s_" + "3" * 32
+    reviewer_a = "a_s_" + "4" * 32
+    reviewer_b = "a_s_" + "5" * 32
+    bystander = "a_s_" + "6" * 32
+    world.live_agents = {
+        pm_id: ("Coordinator", "pm-seed"),
+        builder_a: ("BuilderA", "ba-seed"),
+        builder_b: ("BuilderB", "bb-seed"),
+        reviewer_a: ("ReviewerA", "ra-seed"),
+        reviewer_b: ("ReviewerB", "rb-seed"),
+        bystander: ("Bystander", "by-seed"),
+    }
+    role_policies.set_policy(
+        project_id,
+        {
+            "pm": pm_id,
+            "members": {
+                pm_id: {"roles": ["pm"]},
+                builder_a: {"roles": ["builder"]},
+                builder_b: {"roles": ["builder"]},
+                reviewer_a: {"roles": ["reviewer"]},
+                reviewer_b: {"roles": ["reviewer"]},
+                bystander: {"roles": ["builder"]},
+            },
+            "coalesceWindowSec": 5,
+        },
+    )
+
+    direct_notices: list[dict[str, Any]] = []
+
+    async def _fake_deliver(
+        _app: Any,
+        recipient: str,
+        body: str,
+        *,
+        priority: str = "normal",
+        idempotency_key: str = "",
+        gateway_url: str | None = None,
+    ) -> str:
+        direct_notices.append({"to": recipient, "body": body, "priority": priority})
+        return f"m_{len(direct_notices)}"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", _fake_deliver)
+
+    ticket = world.create_ticket(project_id, title="Assign roles target", status="in_review")
+    ticket_num = ticket.ref.removeprefix("T-")
+    branch = f"feat/t{ticket_num}-assign-roles-buildera"
+    git(repo["root"], "checkout", "-b", branch)
+    (repo["root"] / "first.txt").write_text("one\n", encoding="utf-8")
+    git(repo["root"], "add", "first.txt")
+    git(repo["root"], "commit", "-m", f"Initial work for {ticket.ref}")
+    tip_1 = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip_1, agent_id=builder_a, agent_name="BuilderA"
+    )
+    change_key = f"{repo_id}:branch:{branch}"
+
+    # Before any manual choice: derived builder is BuilderA, builderChosen/reviewerChosen are False.
+    before = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert before["makers"] == ["BuilderA"]
+    assert before["builderChosen"] is False
+    assert before["reviewerChosen"] is False
+
+    # 1. Authorization: bystander and local-cli are refused.
+    bystander_caller = PluginToolCaller(agent_id=bystander, name="Bystander")
+    with pytest.raises(PluginToolError, match="PM|ticket owner"):
+        world.tool(
+            "activity__change_assign",
+            bystander_caller,
+            projectId=project_id,
+            changeKey=change_key,
+            role="reviewer",
+            agentId=reviewer_a,
+        )
+    with pytest.raises(PluginToolError, match="PM|ticket owner"):
+        world.tool(
+            "activity__change_assign",
+            NOBODY,
+            projectId=project_id,
+            changeKey=change_key,
+            role="reviewer",
+            agentId=reviewer_a,
+        )
+
+    # 2. Cannot assign the review to the builder.
+    pm_caller = PluginToolCaller(agent_id=pm_id, name="Coordinator")
+    with pytest.raises(PluginToolError, match="builder"):
+        world.tool(
+            "activity__change_assign",
+            pm_caller,
+            projectId=project_id,
+            changeKey=change_key,
+            role="reviewer",
+            agentId=builder_a,
+        )
+
+    # 3. Person assigns builder -> BuilderB (no open Stop -> NO message sent, core ticket owner updated).
+    res_builder = world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="builder",
+        agentId=builder_b,
+    )
+    assert res_builder["agentId"] == builder_b
+    assert res_builder["agentName"] == "BuilderB"
+    assert res_builder["builderChosen"] is True
+    assert res_builder["notified"] is False
+    assert direct_notices == []
+    assert board_store.get_item(ticket.id)["owner"] == builder_b
+
+    # Choice overrides derived commits AND stays after a new commit attributed to BuilderA!
+    git(repo["root"], "checkout", branch)
+    (repo["root"] / "second.txt").write_text("two\n", encoding="utf-8")
+    git(repo["root"], "add", "second.txt")
+    git(repo["root"], "commit", "-m", f"Followup work for {ticket.ref}")
+    tip_2 = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip_2, agent_id=builder_a, agent_name="BuilderA"
+    )
+
+    after_commit = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert after_commit["makers"] == ["BuilderB"]
+    assert [a["id"] for a in after_commit["agents"]] == [builder_b]
+    assert after_commit["builderChosen"] is True
+
+    # Chosen builder (BuilderB) cannot explain/pass; former commit maker (BuilderA) is no longer blocked.
+    builder_b_caller = PluginToolCaller(agent_id=builder_b, name="BuilderB")
+    with pytest.raises(PluginToolError, match="independent reviewer"):
+        world.tool(
+            "activity__change_explain",
+            builder_b_caller,
+            projectId=project_id,
+            changeKey=change_key,
+            title="Self explain",
+            summary="Should fail.",
+        )
+
+    # 4. Ticket owner (now BuilderB) MAY assign reviewer -> core ticket review round takes it over
+    #    and stages ONE review.started request for ReviewerA!
+    res_rev = world.tool(
+        "activity__change_assign",
+        builder_b_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        role="reviewer",
+        agentId=reviewer_a,
+    )
+    assert res_rev["agentId"] == reviewer_a
+    assert res_rev["agentName"] == "ReviewerA"
+    assert res_rev["reviewerChosen"] is True
+    assert res_rev["notified"] is True
+    assert direct_notices == []  # Handled by board review.started hook, not double-sent!
+    active_rev = board_store.get_item(ticket.id)["activeReview"]
+    assert active_rev is not None and active_rev["reviewerId"] == reviewer_a
+    started_events = [ev for ev in board_store.list_events(ticket.id) if ev["type"] == "review.started"]
+    assert len(started_events) == 1
+
+    # 5. ReviewerA stops the change -> chosen builder (BuilderB) hears of the Stop!
+    rev_a_caller = PluginToolCaller(agent_id=reviewer_a, name="ReviewerA")
+    world.tool(
+        "activity__change_verdict",
+        rev_a_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="stop",
+        reason="Check null handling before merge",
+    )
+    verdict_events = [ev for ev in board_store.list_events(ticket.id) if ev["type"] == "review.verdict"]
+    assert verdict_events[-1]["payload"]["changeBuilderId"] == builder_b
+
+    # 6. Reassigning builder to BuilderA while an open Stop exists sends ONE urgent Stop notice to BuilderA!
+    direct_notices.clear()
+    res_rebuilder = world.tool(
+        "activity__change_assign",
+        pm_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        role="builder",
+        agentId=builder_a,
+    )
+    assert res_rebuilder["notified"] is True
+    assert len(direct_notices) == 1
+    assert direct_notices[0]["to"] == builder_a
+    assert direct_notices[0]["priority"] == "urgent"
+    assert "Check null handling before merge" in direct_notices[0]["body"]
+
+    # 7. Branch with NO core ticket: assigns only the change and sends ONE direct review request to ReviewerB.
+    no_ticket_branch = "feat/orphan-helper-work"
+    git(repo["root"], "checkout", "-b", no_ticket_branch)
+    (repo["root"] / "orphan.txt").write_text("orphan\n", encoding="utf-8")
+    git(repo["root"], "add", "orphan.txt")
+    git(repo["root"], "commit", "-m", "Orphan change")
+    git(repo["root"], "checkout", "main")
+    orphan_key = f"{repo_id}:branch:{no_ticket_branch}"
+
+    direct_notices.clear()
+    res_orphan = world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=orphan_key,
+        role="reviewer",
+        agentId=reviewer_b,
+    )
+    assert res_orphan["coreTicketRef"] is None
+    assert res_orphan["notified"] is True
+    assert len(direct_notices) == 1
+    assert direct_notices[0]["to"] == reviewer_b
+    assert "Ready for review" in direct_notices[0]["body"]
+
+    # 8. CLI: lens-cmd activity change assign --builder none clears back to derived attribution.
+    class _CliToolClient:
+        async def invoke(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
+            assert method == "plugins.tool_invoke"
+            res = (
+                await world.tools.call_tool(
+                    payload["tool"], payload["arguments"], pm_caller, app_handle=world.app
+                )
+            )["structuredContent"]
+            return {"ok": True, "result": res}
+
+    args = lens_cli.parser().parse_args(
+        [
+            "activity",
+            "change",
+            "assign",
+            "--project",
+            project_id,
+            "--change",
+            change_key,
+            "--builder",
+            "none",
+        ]
+    )
+    asyncio.run(lens_cli.execute(args, _CliToolClient(), io.StringIO("")))
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["role"] == "builder"
+    assert cli_out.get("agentId") is None
+    assert cli_out["builderChosen"] is False
+
+    reverted = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert reverted["builderChosen"] is False
+    assert reverted["makers"] == ["BuilderA"]
+
+    # 9. Failed ticket sync keeps the choice on the change and returns a plain warning; retrying succeeds.
+    def _boom_sync(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("simulated ticket write failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(board_store, "_sync_canonical_action_item_conn", _boom_sync)
+        warned = world.run(
+            "activity.change_assign",
+            projectId=project_id,
+            changeKey=change_key,
+            role="builder",
+            agentId=builder_b,
+        )
+    assert warned["agentId"] == builder_b
+    assert warned["builderChosen"] is True
+    assert warned["ticketSyncWarning"] == "Assigned here. The ticket could not take it over: simulated ticket write failure"
+    kept = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert kept["builderChosen"] is True
+    assert kept["makers"] == ["BuilderB"]
+    # Choosing again repeats the ticket sync cleanly without warning.
+    retried = world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="builder",
+        agentId=builder_b,
+    )
+    assert retried["ticketSyncWarning"] is None
+    assert board_store.get_item(ticket.id)["owner"] == builder_b
+    # Revert back to derived builder for the next check.
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="builder",
+        agentId=None,
+    )
+
+    # 10. Comment-only Stop without a usable reviewer-authored comment is refused.
+    from lens.domains.comments.threads import comment_entry_append_impl, comment_thread_open_impl
+    from lens.schemas import CommentEntryAppendArgs, CommentThreadOpenArgs
+
+    builder_only_thread = asyncio.run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(
+                subject={
+                    "kind": "file",
+                    "v": 1,
+                    "path": str(repo["root"] / "second.txt"),
+                    "startLine": 1,
+                    "endLine": 1,
+                    "block": "code",
+                    "anchor": "two",
+                    "projectId": project_id,
+                    "revision": {"commit": tip_2, "branch": branch},
+                }
+            ),
+            world.app,
+        )
+    )
+    asyncio.run(
+        comment_entry_append_impl(
+            CommentEntryAppendArgs(
+                thread_id=builder_only_thread.id,
+                kind="note",
+                body="Builder note only",
+                author={"id": builder_a, "label": "BuilderA"},
+            ),
+            world.app,
+        )
+    )
+
+    with pytest.raises(PluginToolError, match="your own non-empty comment"):
+        world.tool(
+            "activity__change_verdict",
+            rev_a_caller,
+            projectId=project_id,
+            changeKey=change_key,
+            verdict="stop",
+            commentId=builder_only_thread.id,
+        )
+
+
+def test_assign_change_role_writes_change_first_warns_on_ticket_failure_and_preserves_handover_note(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from contextlib import contextmanager
+    from lens.domains.board import store as board_store
+    from lens.domains.projects import action_items
+    from lens_activity.changes_store import ChangesStore
+
+    repo = init_sample_repo(tmp_path / "change-first-assign-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+
+    builder_a = "a_s_" + "a" * 32
+    builder_b = "a_s_" + "b" * 32
+    world.live_agents = {
+        builder_a: ("BuilderA", "ba-seed"),
+        builder_b: ("BuilderB", "bb-seed"),
+    }
+
+    ticket = world.create_ticket(project_id, title="Change-first assign target", status="in_review")
+    ticket_num = ticket.ref.removeprefix("T-")
+    branch = f"feat/t{ticket_num}-change-first-buildera"
+    git(repo["root"], "checkout", "-b", branch)
+    (repo["root"] / "work.txt").write_text("one\n", encoding="utf-8")
+    git(repo["root"], "add", "work.txt")
+    git(repo["root"], "commit", "-m", f"Initial work for {ticket.ref}")
+    tip = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip, agent_id=builder_a, agent_name="BuilderA"
+    )
+    change_key = f"{repo_id}:branch:{branch}"
+
+    # 1. Failing set_assignment never touches the ticket DB.
+    before_owner = board_store.get_item(ticket.id)["owner"]
+
+    def _fail_set_assignment(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("assignment write failed")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ChangesStore, "set_assignment", _fail_set_assignment)
+        with pytest.raises(RuntimeError, match="assignment write failed"):
+            world.run(
+                "activity.change_assign",
+                projectId=project_id,
+                changeKey=change_key,
+                role="builder",
+                agentId=builder_b,
+            )
+    assert board_store.get_item(ticket.id)["owner"] == before_owner
+    after_fail_store = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert after_fail_store["builderChosen"] is False
+    assert after_fail_store["makers"] == ["BuilderA"]
+
+    # 2. Failing ticket sync keeps the change assignment AND any intervening handover note intact,
+    #    returns a plain warning, and choosing again repeats the ticket sync cleanly.
+    real_set_assignment = ChangesStore.set_assignment
+    real_write_tx = action_items._write_transaction
+    stores: list[ChangesStore] = []
+
+    def _interleaved_set_assignment(self: ChangesStore, *args: Any, **kwargs: Any) -> Any:
+        result = real_set_assignment(self, *args, **kwargs)
+        saved = self.set_builder_note(
+            project_id, change_key, by=builder_a, note="Saved during assignment"
+        )
+        assert saved.builder_note == "Saved during assignment"
+        stores.append(self)
+        return result
+
+    @contextmanager
+    def _failing_ticket_tx():
+        with real_write_tx() as conn:
+            yield conn
+            raise RuntimeError("ticket database busy")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ChangesStore, "set_assignment", _interleaved_set_assignment)
+        mp.setattr(action_items, "_write_transaction", _failing_ticket_tx)
+        res = world.run(
+            "activity.change_assign",
+            projectId=project_id,
+            changeKey=change_key,
+            role="builder",
+            agentId=builder_b,
+        )
+    assert res["agentId"] == builder_b
+    assert res["builderChosen"] is True
+    assert res["ticketSyncWarning"] == "Assigned here. The ticket could not take it over: ticket database busy"
+    assert board_store.get_item(ticket.id)["owner"] == before_owner
+    note = stores[0].get_note(project_id, change_key)
+    assert note is not None
+    assert note.builder_id == builder_b
+    assert note.builder_note == "Saved during assignment"
+
+    # Repeating the assignment syncs the ticket and clears the warning.
+    repeated = world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="builder",
+        agentId=builder_b,
+    )
+    assert repeated["ticketSyncWarning"] is None
+    assert board_store.get_item(ticket.id)["owner"] == builder_b
+
+
+def test_distinct_builder_and_reviewer_ids_sharing_display_label_can_assign_explain_and_pass(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lens.domains.board import delivery as board_delivery
+    from lens.plugin.tools import PluginToolCaller
+
+    repo = init_sample_repo(tmp_path / "shared-label-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+
+    builder_id = "a_s_" + "c" * 32
+    reviewer_id = "a_s_" + "d" * 32
+    world.live_agents = {
+        builder_id: ("SharedLabel", "seed-builder"),
+        reviewer_id: ("SharedLabel", "seed-reviewer"),
+    }
+
+    async def _fake_deliver(*_args: Any, **_kwargs: Any) -> str:
+        return "m_1"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", _fake_deliver)
+
+    ticket = world.create_ticket(project_id, title="Shared display label target", status="in_review")
+    ticket_num = ticket.ref.removeprefix("T-")
+    branch = f"feat/t{ticket_num}-shared-label-work"
+    git(repo["root"], "checkout", "-b", branch)
+    (repo["root"] / "work.txt").write_text("one\n", encoding="utf-8")
+    git(repo["root"], "add", "work.txt")
+    git(repo["root"], "commit", "-m", f"Initial work for {ticket.ref}")
+    tip = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip, agent_id=builder_id, agent_name="SharedLabel"
+    )
+    change_key = f"{repo_id}:branch:{branch}"
+
+    # Assigning by ambiguous display label alone must ask for the agent id instead of guessing.
+    with pytest.raises(ValueError, match="specify the agent id"):
+        world.run(
+            "activity.change_assign",
+            projectId=project_id,
+            changeKey=change_key,
+            role="reviewer",
+            agentId="SharedLabel",
+        )
+
+    # Assigning the distinct reviewer ID who happens to share the builder's label succeeds.
+    assigned = world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=change_key,
+        role="reviewer",
+        agentId=reviewer_id,
+    )
+    assert assigned["agentId"] == reviewer_id
+
+    # That distinct reviewer can also explain and pass the change (never mistaken for the builder).
+    reviewer_caller = PluginToolCaller(agent_id=reviewer_id, name="SharedLabel")
+    world.tool(
+        "activity__change_explain",
+        reviewer_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        title="Shared label change",
+        summary="Updated work file.",
+        before="File did not exist.",
+        now="File contains initial work.",
+        importance="light",
+        tags=["work"],
+    )
+    passed = world.tool(
+        "activity__change_verdict",
+        reviewer_caller,
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="pass",
+    )["verdict"]
+    assert passed["verdict"] == "pass"
+
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert detail["gate"]["gateId"] != "review"
+    assert "review" in detail["gate"]["passedGateIds"]
+
+
+def test_simultaneous_assignment_of_one_agent_to_builder_and_reviewer_refuses_second_call(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from lens_activity.changes_store import ChangesStore
+
+    repo = init_sample_repo(tmp_path / "simultaneous-roles-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+
+    builder_a = "a_s_" + "7" * 32
+    candidate = "a_s_" + "8" * 32
+    world.live_agents = {
+        builder_a: ("BuilderA", "ba-seed"),
+        candidate: ("Candidate", "cand-seed"),
+    }
+
+    ticket = world.create_ticket(project_id, title="Simultaneous roles target", status="in_review")
+    ticket_num = ticket.ref.removeprefix("T-")
+    branch = f"feat/t{ticket_num}-simultaneous-roles-buildera"
+    git(repo["root"], "checkout", "-b", branch)
+    (repo["root"] / "work.txt").write_text("one\n", encoding="utf-8")
+    git(repo["root"], "add", "work.txt")
+    git(repo["root"], "commit", "-m", f"Initial work for {ticket.ref}")
+    tip = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip, agent_id=builder_a, agent_name="BuilderA"
+    )
+    change_key = f"{repo_id}:branch:{branch}"
+
+    real_set_assignment = ChangesStore.set_assignment
+    barrier = Barrier(2, timeout=5)
+
+    def _simultaneous_set_assignment(self: ChangesStore, *args: Any, **kwargs: Any) -> Any:
+        barrier.wait()
+        return real_set_assignment(self, *args, **kwargs)
+
+    def _assign(role: str) -> str:
+        try:
+            return str(
+                world.run(
+                    "activity.change_assign",
+                    projectId=project_id,
+                    changeKey=change_key,
+                    role=role,
+                    agentId=candidate,
+                )["agentId"]
+            )
+        except Exception as exc:
+            return str(exc)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ChangesStore, "set_assignment", _simultaneous_set_assignment)
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(_assign, ["builder", "reviewer"]))
+
+    assert results.count(candidate) == 1, results
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert not (detail["builderChosen"] and detail["reviewerChosen"])
+
+
+def test_stale_paused_assignment_skips_ticket_overwrite_and_notices(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.board import store as board_store
+    from lens_activity.changes_store import ChangesStore
+
+    repo = init_sample_repo(tmp_path / "stale-assign-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+
+    builder_a = "a_s_" + "1" * 32
+    builder_b = "a_s_" + "2" * 32
+    reviewer = "a_s_" + "3" * 32
+    world.live_agents = {
+        builder_a: ("BuilderA", "ba-seed"),
+        builder_b: ("BuilderB", "bb-seed"),
+        reviewer: ("Reviewer", "rev-seed"),
+    }
+
+    sent: list[dict[str, Any]] = []
+
+    async def _capture_deliver(_app: Any, recipient: str, body: str, **_kw: Any) -> str:
+        sent.append({"to": recipient, "body": body})
+        return f"m_{len(sent)}"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", _capture_deliver)
+
+    ticket = world.create_ticket(project_id, title="Stale assign target", status="in_review")
+    ticket_num = ticket.ref.removeprefix("T-")
+    branch = f"feat/t{ticket_num}-stale-assign-work"
+    git(repo["root"], "checkout", "-b", branch)
+    (repo["root"] / "work.txt").write_text("one\n", encoding="utf-8")
+    git(repo["root"], "add", "work.txt")
+    git(repo["root"], "commit", "-m", f"Work for {ticket.ref}")
+    tip = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip, agent_id=builder_a, agent_name="BuilderA"
+    )
+    change_key = f"{repo_id}:branch:{branch}"
+    # Place an active Stop so a non-stale builder switch would trigger a direct notice.
+    world.tool(
+        "activity__change_verdict",
+        PluginToolCaller(agent_id=reviewer, name="Reviewer"),
+        projectId=project_id,
+        changeKey=change_key,
+        verdict="stop",
+        reason="Open stop for builder notice check.",
+    )
+
+    real_set_assignment = ChangesStore.set_assignment
+    b_saved = Event()
+    a_done = Event()
+
+    def _pause_b_after_store(self: ChangesStore, *args: Any, **kwargs: Any) -> Any:
+        result = real_set_assignment(self, *args, **kwargs)
+        if kwargs.get("agent_id") == builder_b:
+            b_saved.set()
+            assert a_done.wait(timeout=5)
+        return result
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ChangesStore, "set_assignment", _pause_b_after_store)
+        with ThreadPoolExecutor(1) as pool:
+            fut_b = pool.submit(
+                world.run,
+                "activity.change_assign",
+                projectId=project_id,
+                changeKey=change_key,
+                role="builder",
+                agentId=builder_b,
+            )
+            assert b_saved.wait(timeout=5)
+            # Complete A while B is paused before ticket sync.
+            res_a = world.run(
+                "activity.change_assign",
+                projectId=project_id,
+                changeKey=change_key,
+                role="builder",
+                agentId=builder_a,
+            )
+            a_done.set()
+            res_b = fut_b.result(timeout=5)
+
+    assert res_a["ticketSyncWarning"] is None
+    assert res_b["ticketSyncWarning"] is None
+    assert board_store.get_item(ticket.id)["owner"] == builder_a
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert detail["makers"] == ["BuilderA"]
+    # Superseded B must NOT have sent a stale HOLD notice.
+    assert not any(m["to"] == builder_b for m in sent)
+
+
+def test_failed_reviewer_ticket_commit_after_staging_falls_back_and_reports_honest_notified(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from contextlib import contextmanager
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.projects import action_items
+
+    repo = init_sample_repo(tmp_path / "reviewer-stage-fail-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+
+    builder = "a_s_" + "4" * 32
+    reviewer_one = "a_s_" + "5" * 32
+    reviewer_two = "a_s_" + "6" * 32
+    world.live_agents = {
+        builder: ("Builder", "b-seed"),
+        reviewer_one: ("ReviewerOne", "r1-seed"),
+        reviewer_two: ("ReviewerTwo", "r2-seed"),
+    }
+
+    ticket = world.create_ticket(project_id, title="Reviewer stage commit fail target", status="in_review")
+    ticket_num = ticket.ref.removeprefix("T-")
+    branch = f"feat/t{ticket_num}-reviewer-stage-fail-work"
+    git(repo["root"], "checkout", "-b", branch)
+    (repo["root"] / "work.txt").write_text("one\n", encoding="utf-8")
+    git(repo["root"], "add", "work.txt")
+    git(repo["root"], "commit", "-m", f"Work for {ticket.ref}")
+    tip = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip, agent_id=builder, agent_name="Builder"
+    )
+    change_key = f"{repo_id}:branch:{branch}"
+
+    real_tx = action_items._write_transaction
+
+    @contextmanager
+    def _fail_after_stage():
+        with real_tx() as conn:
+            yield conn
+            raise RuntimeError("commit failed after staging")
+
+    # 1. Ticket commit fails after start_review_round_conn staged -> falls back to direct delivery and succeeds.
+    direct_sent: list[dict[str, Any]] = []
+
+    async def _deliver_ok(_app: Any, recipient: str, body: str, **_kw: Any) -> str:
+        direct_sent.append({"to": recipient, "body": body})
+        return "m_fallback_1"
+
+    with monkeypatch.context() as mp:
+        mp.setattr(action_items, "_write_transaction", _fail_after_stage)
+        mp.setattr(board_delivery, "deliver_via_lens_nexus_async", _deliver_ok)
+        res_ok = world.run(
+            "activity.change_assign",
+            projectId=project_id,
+            changeKey=change_key,
+            role="reviewer",
+            agentId=reviewer_one,
+        )
+    assert res_ok["ticketSyncWarning"] == "Assigned here. The ticket could not take it over: commit failed after staging"
+    assert res_ok["notified"] is True
+    assert len(direct_sent) == 1
+    assert direct_sent[0]["to"] == reviewer_one
+
+    # 2. If fallback direct delivery ALSO fails, notified MUST be False (never falsely True from rolled-back staging).
+    async def _deliver_fail(_app: Any, _recipient: str, _body: str, **_kw: Any) -> str:
+        raise RuntimeError("nexus offline")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(action_items, "_write_transaction", _fail_after_stage)
+        mp.setattr(board_delivery, "deliver_via_lens_nexus_async", _deliver_fail)
+        res_fail = world.run(
+            "activity.change_assign",
+            projectId=project_id,
+            changeKey=change_key,
+            role="reviewer",
+            agentId=reviewer_two,
+        )
+    assert res_fail["ticketSyncWarning"] == "Assigned here. The ticket could not take it over: commit failed after staging"
+    assert res_fail["notified"] is False
+
+
+def test_superseded_assignment_failing_before_ticket_lock_suppresses_warning_and_notice(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    from threading import Event
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.projects import action_items
+    from lens_activity.changes_store import ChangesStore
+
+    repo = init_sample_repo(tmp_path / "superseded-busy-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+
+    builder = "a_s_" + "1" * 32
+    rev_b = "a_s_" + "2" * 32
+    rev_c = "a_s_" + "3" * 32
+    world.live_agents = {
+        builder: ("Builder", "b-seed"),
+        rev_b: ("ReviewerB", "rb-seed"),
+        rev_c: ("ReviewerC", "rc-seed"),
+    }
+
+    sent: list[dict[str, Any]] = []
+
+    async def _capture_deliver(_app: Any, recipient: str, body: str, **_kw: Any) -> str:
+        sent.append({"to": recipient, "body": body})
+        return f"m_{len(sent)}"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", _capture_deliver)
+
+    ticket = world.create_ticket(project_id, title="Superseded reviewer busy target", status="in_review")
+    ticket_num = ticket.ref.removeprefix("T-")
+    branch = f"feat/t{ticket_num}-superseded-busy-work"
+    git(repo["root"], "checkout", "-b", branch)
+    (repo["root"] / "work.txt").write_text("one\n", encoding="utf-8")
+    git(repo["root"], "add", "work.txt")
+    git(repo["root"], "commit", "-m", f"Work for {ticket.ref}")
+    tip = git(repo["root"], "rev-parse", "HEAD")
+    git(repo["root"], "checkout", "main")
+    world.link_commit_attribution(
+        ticket.id, to_type="commit", to_ref=tip, agent_id=builder, agent_name="Builder"
+    )
+    change_key = f"{repo_id}:branch:{branch}"
+
+    real_set_assignment = ChangesStore.set_assignment
+    real_tx = action_items._write_transaction
+    b_saved = Event()
+    c_done = Event()
+    fail_next_tx_for_b = False
+
+    def _pause_b(self: ChangesStore, *args: Any, **kwargs: Any) -> Any:
+        result = real_set_assignment(self, *args, **kwargs)
+        if kwargs.get("agent_id") == rev_b:
+            b_saved.set()
+            assert c_done.wait(timeout=5)
+        return result
+
+    @contextmanager
+    def _busy_for_b():
+        if fail_next_tx_for_b:
+            raise RuntimeError("ticket busy")
+        with real_tx() as conn:
+            yield conn
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ChangesStore, "set_assignment", _pause_b)
+        mp.setattr(action_items, "_write_transaction", _busy_for_b)
+        with ThreadPoolExecutor(1) as pool:
+            fut_b = pool.submit(
+                world.run,
+                "activity.change_assign",
+                projectId=project_id,
+                changeKey=change_key,
+                role="reviewer",
+                agentId=rev_b,
+            )
+            assert b_saved.wait(timeout=5)
+            # Fully assign C while B is paused before entering _write_transaction.
+            res_c = world.run(
+                "activity.change_assign",
+                projectId=project_id,
+                changeKey=change_key,
+                role="reviewer",
+                agentId=rev_c,
+            )
+            assert res_c["ticketSyncWarning"] is None
+            fail_next_tx_for_b = True
+            c_done.set()
+            res_b = fut_b.result(timeout=5)
+
+    # Superseded B must NOT receive a direct review request and must NOT emit an Assigned-here warning.
+    assert res_b["ticketSyncWarning"] is None
+    assert res_b["notified"] is False
+    assert not any(m["to"] == rev_b for m in sent)
+
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert detail["reviewerId"] == rev_c
+
+
+def test_agents_can_list_changes_with_a_finished_merge_in_them(world: ChangesWorld, tmp_path: Path):
+    repo = init_sample_repo(tmp_path / "listed-repo")
+    project_id, _repo_id = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    ticket = world.create_ticket(project_id, title="Listed", status="in_review")
+    world.link_commit_attribution(
+        ticket.id, to_type="merge_commit", to_ref=repo["outer_merge"], agent_id="a_s_maker", agent_name="Maker"
+    )
+    # What comes back is held against what the tool declares.
+    listed = world.tool("activity__changes_list", MAKER, projectId=project_id)
+    assert repo["outer_merge"] in {merge["oid"] for merge in listed["merges"]}
+
+
+def test_merge_ends_from_git_target_line_and_counts_under_released(
+    world: ChangesWorld,
+    tmp_path: Path,
+):
+    repo_root = tmp_path / "target-line-merge-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    # Create a separate configured target line branch (release-line) alongside main.
+    git(repo_root, "branch", "release-line", "main")
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="line-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    # 1. Default branch (main): unmerged branch stands at Review/Merge, then clears straight to Released on git merge.
+    branch_default = "feat/default-line-work"
+    git(repo_root, "checkout", "-q", "-b", branch_default, "main")
+    (repo_root / "default.txt").write_text("default\n", encoding="utf-8")
+    git(repo_root, "add", "default.txt")
+    git(repo_root, "commit", "-q", "-m", "Default line work", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{branch_default}", ready=True)
+    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{branch_default}", verdict="pass")
+
+    before_merge = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_default)
+    assert before_merge["merged"] is False
+    assert before_merge["gate"]["gateId"] == "install"
+
+    # Merge into main (default branch): no gate event needed; Merge ends by itself and counts under Released.
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{branch_default}'", branch_default, at=1_700_000_200)
+    merge_oid = git(repo_root, "rev-parse", "HEAD")
+
+    after_merge_branch = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_default)
+    assert after_merge_branch["merged"] is True
+    assert after_merge_branch["gate"]["gateId"] == "done"
+    assert after_merge_branch["gate"]["gateName"] == "Merged"
+    assert set(after_merge_branch["gate"]["passedGateIds"]) >= {"review", "tests", "install", "done"}
+
+    after_merge_commit = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=merge_oid)
+    assert after_merge_commit["merged"] is True
+    assert after_merge_commit["gate"]["gateId"] == "done"
+
+    # 2. Configured target line (release-line): merging into main does NOT mark it merged, merging into release-line DOES.
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, ref="release-line")
+    branch_custom = "feat/custom-line-work"
+    git(repo_root, "checkout", "-q", "-b", branch_custom, "release-line")
+    (repo_root / "custom.txt").write_text("custom\n", encoding="utf-8")
+    git(repo_root, "add", "custom.txt")
+    git(repo_root, "commit", "-q", "-m", "Custom line work", at=1_700_000_300)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{branch_custom}'", branch_custom, at=1_700_000_320)
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{branch_custom}", ready=True)
+
+    still_unmerged = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_custom)
+    assert still_unmerged["merged"] is False
+    assert still_unmerged["gate"]["gateId"] == "review"
+
+    git(repo_root, "checkout", "-q", "release-line")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{branch_custom}'", branch_custom, at=1_700_000_340)
+    git(repo_root, "checkout", "-q", "main")
+
+    now_merged = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_custom)
+    assert now_merged["merged"] is True
+    assert now_merged["gate"]["gateId"] == "done"
+
+
+def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_other_changes(
+    world: ChangesWorld,
+    tmp_path: Path,
+):
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    repo_root = tmp_path / "merge-autoclose-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="autoclose-demo")
+
+    # 1. Merge from BEFORE Changes was enabled must NEVER close its ticket.
+    pre_ticket = world.create_ticket(project_id, title="Pre-cutoff ticket", status="in_review")
+    pre_slug = pre_ticket.ref.lower().replace("-", "")
+    br_pre = f"feat/{pre_slug}-before-enable-builder"
+    git(repo_root, "checkout", "-q", "-b", br_pre)
+    (repo_root / "pre.txt").write_text("pre\n", encoding="utf-8")
+    git(repo_root, "add", "pre.txt")
+    git(repo_root, "commit", "-q", "-m", "Before enable", at=1_700_000_050)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_pre}'", br_pre, at=1_700_000_080)
+    git(repo_root, "branch", "-D", "-q", br_pre)
+
+    # Enable Changes and mergeCloseSince AFTER the pre-cutoff merge.
+    world.run(
+        "activity.change_config_set",
+        projectId=project_id,
+        enabledAt=1_700_000_100_000,
+        mergeCloseSince=1_700_000_100_000,
+    )
+
+    # 2. Offline merge AFTER enabledAt closes core + open child ONCE, never related/extraTickets.
+    core = world.create_ticket(project_id, title="Merge autoclose core", status="in_review")
+    child = world.create_ticket(project_id, title="Merge autoclose child", status="in_progress", parent_id=core.id)
+    related = world.create_ticket(project_id, title="Unrelated extra ticket", status="in_progress")
+    core_slug = core.ref.lower().replace("-", "")
+    br_core = f"feat/{core_slug}-autoclose-work-builder"
+    git(repo_root, "checkout", "-q", "-b", br_core)
+    (repo_root / "core.txt").write_text("core\n", encoding="utf-8")
+    git(repo_root, "add", "core.txt")
+    git(repo_root, "commit", "-q", "-m", f"Work for {core.ref}", at=1_700_000_200)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_core}'", br_core, at=1_700_000_250)
+    core_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_core)
+    world.run(
+        "activity.change_link_ticket",
+        projectId=project_id,
+        changeKey=f"{repo_id}:merge:{core_merge_oid}",
+        ticketRef=related.ref,
+    )
+
+    # First read (as when Lens starts after an offline merge) closes core + child, leaves pre_ticket and related open.
+    listing = world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(pre_ticket.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(related.id)[0] == "in_progress"
+    merged_entry = next(m for m in listing["merges"] if m["oid"] == core_merge_oid)
+    assert merged_entry["gate"]["gateId"] == "done"
+    assert {e["ref"] for e in merged_entry["mergeCloseEffects"]["closed"]} == {core.ref, child.ref}
+
+    # Reopen core manually -> subsequent reads must NOT re-close it (happens strictly once).
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=core.id, patch={"status": "in_progress"}, update_author="user"),
+            world.app,
+        )
+    )
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_progress"
+
+    # 3. A branch with an active Stop that is merged anyway closes NOTHING and says so.
+    stopped_ticket = world.create_ticket(project_id, title="Stopped before merge", status="in_review")
+    stopped_slug = stopped_ticket.ref.lower().replace("-", "")
+    br_stopped = f"feat/{stopped_slug}-stopped-branch-builder"
+    git(repo_root, "checkout", "-q", "-b", br_stopped)
+    (repo_root / "stopped.txt").write_text("stopped\n", encoding="utf-8")
+    git(repo_root, "add", "stopped.txt")
+    git(repo_root, "commit", "-q", "-m", "Stopped work", at=1_700_000_300)
+    git(repo_root, "checkout", "-q", "main")
+    world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_stopped}",
+        verdict="stop",
+        reason="Missing guard check.",
+    )
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_stopped}'", br_stopped, at=1_700_000_350)
+    stopped_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_stopped)
+
+    stopped_detail = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, oid=stopped_merge_oid
+    )
+    assert _read_ticket_status_and_latest_author(stopped_ticket.id)[0] != "done"
+    assert stopped_detail["mergeCloseEffects"]["stopped"] is True
+    assert stopped_detail["mergeCloseEffects"]["closed"] == []
+    assert "merged while stopped" in stopped_detail["mergeCloseEffects"]["note"].lower()
+    assert stopped_detail["gate"]["stopped"] is True
+
+    # 4. A merge when another branch for the same ticket is still in review keeps the ticket open.
+    shared_ticket = world.create_ticket(project_id, title="Two-branch ticket", status="in_review")
+    shared_slug = shared_ticket.ref.lower().replace("-", "")
+    br_first = f"feat/{shared_slug}-first-branch-builder"
+    br_second = f"feat/{shared_slug}-second-branch-builder"
+    git(repo_root, "checkout", "-q", "-b", br_first)
+    (repo_root / "first.txt").write_text("first\n", encoding="utf-8")
+    git(repo_root, "add", "first.txt")
+    git(repo_root, "commit", "-q", "-m", "First branch", at=1_700_000_400)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "checkout", "-q", "-b", br_second)
+    (repo_root / "second.txt").write_text("second\n", encoding="utf-8")
+    git(repo_root, "add", "second.txt")
+    git(repo_root, "commit", "-q", "-m", "Second branch", at=1_700_000_420)
+    git(repo_root, "checkout", "-q", "main")
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{br_second}", ready=True)
+
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_first}'", br_first, at=1_700_000_450)
+    first_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_first)
+
+    first_detail = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_id, oid=first_merge_oid
+    )
+    assert _read_ticket_status_and_latest_author(shared_ticket.id)[0] == "in_review"
+    assert first_detail["mergeCloseEffects"]["closed"] == []
+    assert first_detail["mergeCloseEffects"]["keptOpen"][0]["ref"] == shared_ticket.ref
+
+    # Once the second branch merges, the ticket closes automatically.
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_second}'", br_second, at=1_700_000_480)
+    git(repo_root, "branch", "-D", "-q", br_second)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(shared_ticket.id)[0] == "done"
+
+
+def test_manual_stage_moves_for_operator_with_undo_and_agent_refusal(
+    world: ChangesWorld,
+    tmp_path: Path,
+):
+    from lens.plugin.tools import PluginToolError
+
+    repo_root = tmp_path / "manual-stage-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="manual-stage")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Manual stage ticket", status="in_review")
+    child = world.create_ticket(project_id, title="Manual stage child", status="in_progress", parent_id=ticket.id)
+    slug = ticket.ref.lower().replace("-", "")
+    branch = f"feat/{slug}-manual-stage-builder"
+    git(repo_root, "checkout", "-q", "-b", branch)
+    (repo_root / "stage.txt").write_text("stage\n", encoding="utf-8")
+    git(repo_root, "add", "stage.txt")
+    git(repo_root, "commit", "-q", "-m", f"Work for {ticket.ref}", at=1_700_000_100)
+    tip_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    change_key = f"{repo_id}:branch:{branch}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=change_key, ready=True)
+
+    # 1. Agents have NO tool to move stages by hand.
+    with pytest.raises(PluginToolError):
+        world.tool(
+            "activity__change_gate_event",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=change_key,
+            gateId="tests",
+        )
+
+    # 2. Review stays with Pass and Stop; skipping ahead to Merge while at Review is refused.
+    with pytest.raises(ValueError, match="Pass and Stop"):
+        world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="review")
+    with pytest.raises(ValueError, match="next stage"):
+        world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="install")
+
+    # 3. Record a failing build and pass Review -> Tests is now next.
+    world.tool(
+        "activity__set",
+        MAKER,
+        ticket=ticket.ref,
+        source="lens.ext.build-queue",
+        kind="build",
+        key="manual-stage-run",
+        state="failed",
+        commit=tip_oid,
+    )
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass")
+    # Reopen ticket so we can verify manual "Mark as merged" closes it too.
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "in_review"}, update_author="user"),
+            world.app,
+        )
+    )
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=child.id, patch={"status": "in_progress"}, update_author="user"),
+            world.app,
+        )
+    )
+
+    at_tests = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert at_tests["gate"]["gateId"] == "tests"
+
+    # Operator marks Tests by hand -> moves to Merge (install) with who and when recorded.
+    world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="tests")
+    at_merge = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert at_merge["gate"]["gateId"] == "install"
+    assert at_merge["gateEvents"]["tests"]["by"] == "operator"
+    assert at_merge["gateEvents"]["tests"]["byName"] == "You"
+    assert at_merge["gateEvents"]["tests"]["at"] > 0
+
+    # Operator marks Merge by hand -> moves to Released (done) and closes ticket + child.
+    world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="install")
+    at_done = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert at_done["gate"]["gateId"] == "done"
+    assert at_done["gateEvents"]["install"]["byName"] == "You"
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
+
+    # Taking Merge back reopens the tickets it closed and returns to Merge.
+    world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="install", undo=True)
+    undone_merge = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert undone_merge["gate"]["gateId"] == "install"
+    assert "install" not in undone_merge["gateEvents"]
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "in_progress"
+
+    # Taking Tests back returns to Tests.
+    world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="tests", undo=True)
+    undone_tests = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert undone_tests["gate"]["gateId"] == "tests"
+    assert "tests" not in undone_tests["gateEvents"]
+
+
+def test_merge_close_since_skips_preexisting_merges_and_closes_only_arriving_outer_change(
+    world: ChangesWorld,
+    tmp_path: Path,
+):
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+    from lens_activity.changes_store import CHANGES_STORE, ProjectConfig, _record_key
+
+    repo_root = tmp_path / "merge-close-since-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="since-demo")
+
+    # Simulate an existing project upgraded from an earlier version: enabledAt is set in the past,
+    # while merge_close_since is still 0 (never noted yet).
+    rec_id = _record_key("config", project_id)
+    with world.data.transaction(store=CHANGES_STORE) as tx:
+        tx.collection(ProjectConfig).create(
+            ProjectConfig(
+                id=rec_id,
+                project_id=project_id,
+                enabled_at=1_700_000_000_000,
+                merge_close_since=0,
+                lines={},
+                updated_ms=1_700_000_000_000,
+            )
+        )
+
+    # 1. Existing merges already on main AFTER enabledAt (but BEFORE first read by this version).
+    old_ticket = world.create_ticket(project_id, title="Preexisting merged ticket", status="in_review")
+    old_slug = old_ticket.ref.lower().replace("-", "")
+    br_old = f"feat/{old_slug}-already-on-line-builder"
+    git(repo_root, "checkout", "-q", "-b", br_old)
+    (repo_root / "old.txt").write_text("old\n", encoding="utf-8")
+    git(repo_root, "add", "old.txt")
+    git(repo_root, "commit", "-q", "-m", "Already merged work", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_old}'", br_old, at=1_700_000_120)
+    old_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_old)
+
+    # First read notes mergeCloseSince once; old merge counts as Released, but its ticket stays untouched.
+    first_read = world.run("activity.changes_list", projectId=project_id)
+    noted_since = int(first_read["mergeCloseSince"])
+    assert noted_since > 1_700_000_120_000
+    assert _read_ticket_status_and_latest_author(old_ticket.id)[0] == "in_review"
+    old_entry = next(m for m in first_read["merges"] if m["oid"] == old_merge_oid)
+    assert old_entry["gate"]["gateId"] == "done"
+
+    # Subsequent reads keep the same mergeCloseSince and still never close old_ticket.
+    second_read = world.run("activity.changes_list", projectId=project_id)
+    assert second_read["mergeCloseSince"] == noted_since
+    assert _read_ticket_status_and_latest_author(old_ticket.id)[0] == "in_review"
+
+    # 2. A new merge arriving AFTER mergeCloseSince closes its ticket strictly once.
+    new_ts = (noted_since // 1000) + 60
+    new_ticket = world.create_ticket(project_id, title="New post-cutoff ticket", status="in_review")
+    new_slug = new_ticket.ref.lower().replace("-", "")
+    br_new = f"feat/{new_slug}-arrives-after-builder"
+    git(repo_root, "checkout", "-q", "-b", br_new)
+    (repo_root / "new.txt").write_text("new\n", encoding="utf-8")
+    git(repo_root, "add", "new.txt")
+    git(repo_root, "commit", "-q", "-m", "New work", at=new_ts - 10)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_new}'", br_new, at=new_ts)
+    git(repo_root, "branch", "-D", "-q", br_new)
+
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(new_ticket.id)[0] == "done"
+
+    # Reopen manually -> a later read does NOT close it again.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=new_ticket.id, patch={"status": "in_progress"}, update_author="user"),
+            world.app,
+        )
+    )
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(new_ticket.id)[0] == "in_progress"
+
+    # 3. A big branch carrying inner merges arrives on main: ONLY the outer arriving change closes its ticket;
+    #    inner merges (even with newer timestamps and tracked ChangeNotes) stay untouched.
+    outer_ticket = world.create_ticket(project_id, title="Outer arrival ticket", status="in_review")
+    inner_a = world.create_ticket(project_id, title="Inner merge alpha", status="in_review")
+    inner_b = world.create_ticket(project_id, title="Inner merge beta", status="in_review")
+    outer_slug = outer_ticket.ref.lower().replace("-", "")
+    inner_a_slug = inner_a.ref.lower().replace("-", "")
+    inner_b_slug = inner_b.ref.lower().replace("-", "")
+
+    br_outer = f"feat/{outer_slug}-integration-line-builder"
+    git(repo_root, "checkout", "-q", "-b", br_outer, "main")
+
+    br_inner_a = f"feat/{inner_a_slug}-inner-alpha-builder"
+    git(repo_root, "checkout", "-q", "-b", br_inner_a, br_outer)
+    (repo_root / "inner_a.txt").write_text("alpha\n", encoding="utf-8")
+    git(repo_root, "add", "inner_a.txt")
+    git(repo_root, "commit", "-q", "-m", "Inner alpha", at=new_ts + 100)
+    git(repo_root, "checkout", "-q", br_outer)
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_inner_a}'", br_inner_a, at=new_ts + 110)
+
+    br_inner_b = f"feat/{inner_b_slug}-inner-beta-builder"
+    git(repo_root, "checkout", "-q", "-b", br_inner_b, br_outer)
+    (repo_root / "inner_b.txt").write_text("beta\n", encoding="utf-8")
+    git(repo_root, "add", "inner_b.txt")
+    git(repo_root, "commit", "-q", "-m", "Inner beta", at=new_ts + 120)
+    # Give inner_b a tracked ChangeNote and keep its local branch ref around to prove tracked branches
+    # arriving inside an outer merge do NOT close their own tickets either.
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{br_inner_b}", ready=True)
+    git(repo_root, "checkout", "-q", br_outer)
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_inner_b}'", br_inner_b, at=new_ts + 130)
+
+    # Now merge the big integration branch onto main.
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_outer}'", br_outer, at=new_ts + 200)
+    outer_merge_oid = git(repo_root, "rev-parse", "HEAD")
+
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(outer_ticket.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(inner_a.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(inner_b.id)[0] == "in_review"
+    # Opening an inner merge detail also must NOT close its ticket.
+    outer_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=outer_merge_oid)
+    assert len(outer_detail["children"]) == 2
+    world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=outer_detail["children"][0]["oid"])
+    assert _read_ticket_status_and_latest_author(inner_a.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(inner_b.id)[0] == "in_review"
+
+
+def test_deleted_configured_merge_line_fails_closed_on_main_merges(
+    world: ChangesWorld,
+    tmp_path: Path,
+):
+    repo_root = tmp_path / "deleted-line-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+    git(repo_root, "branch", "release", "main")
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="strict-line")
+    world.run("activity.change_line_set", projectId=project_id, repoId=repo_id, ref="release")
+    # Seed initial state while release exists.
+    world.run("activity.changes_list", projectId=project_id)
+
+    # Delete the configured release branch, then merge a ticket branch onto main.
+    git(repo_root, "branch", "-D", "-q", "release")
+    ticket = world.create_ticket(project_id, title="Main merge while release missing", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+    branch = f"feat/{slug}-missing-line-work"
+    git(repo_root, "checkout", "-q", "-b", branch, "main")
+    (repo_root / "work.txt").write_text("work\n", encoding="utf-8")
+    git(repo_root, "add", "work.txt")
+    git(repo_root, "commit", "-q", "-m", f"Work for {ticket.ref}", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{branch}'", branch, at=1_700_000_200)
+    merge_oid = git(repo_root, "rev-parse", "HEAD")
+
+    listing = world.run("activity.changes_list", projectId=project_id)
+    assert listing["merges"] == []
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+
+    branch_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert branch_detail["merged"] is False
+    merge_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=merge_oid)
+    assert merge_detail["merged"] is False
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+
+
+def test_first_parent_arrival_tracking_skips_future_preexisting_catches_same_second_and_pages_past_two_hundred(
+    world: ChangesWorld,
+    tmp_path: Path,
+):
+    import time
+
+    repo_root = tmp_path / "arrival-tracking-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="arrival-demo")
+
+    # 1. Preexisting merge with a FUTURE committer timestamp already on main before first read.
+    now_sec = int(time.time())
+    future_sec = now_sec + 7200
+    pre_future_ticket = world.create_ticket(project_id, title="Preexisting future-dated merge", status="in_review")
+    pre_slug = pre_future_ticket.ref.lower().replace("-", "")
+    br_future = f"feat/{pre_slug}-preexisting-future-work"
+    git(repo_root, "checkout", "-q", "-b", br_future, "main")
+    (repo_root / "future.txt").write_text("future\n", encoding="utf-8")
+    git(repo_root, "add", "future.txt")
+    git(repo_root, "commit", "-q", "-m", "Future preexisting commit", at=future_sec - 10)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_future}'", br_future, at=future_sec)
+    git(repo_root, "branch", "-D", "-q", br_future)
+
+    # First read seeds the observed line tip and closes NOTHING, even the future-dated merge.
+    first_read = world.run("activity.changes_list", projectId=project_id)
+    first_read_sec = int(first_read["mergeCloseSince"]) // 1000
+    assert _read_ticket_status_and_latest_author(pre_future_ticket.id)[0] == "in_review"
+
+    # 2. A new merge arriving in the EXACT SAME second as first read closes immediately.
+    same_sec_ticket = world.create_ticket(project_id, title="Same-second arrival", status="in_review")
+    same_slug = same_sec_ticket.ref.lower().replace("-", "")
+    br_same = f"feat/{same_slug}-same-second-arrival"
+    git(repo_root, "checkout", "-q", "-b", br_same, "main")
+    (repo_root / "same.txt").write_text("same\n", encoding="utf-8")
+    git(repo_root, "add", "same.txt")
+    git(repo_root, "commit", "-q", "-m", "Same-second commit", at=first_read_sec)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_same}'", br_same, at=first_read_sec)
+    git(repo_root, "branch", "-D", "-q", br_same)
+
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(pre_future_ticket.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(same_sec_ticket.id)[0] == "done"
+
+    # 3. More than 200 offline merges arrive at once: the oldest (205th from tip) AND newest both close.
+    early_ticket = world.create_ticket(project_id, title="Rebuild search index", status="in_review")
+    late_ticket = world.create_ticket(project_id, title="Migrate cache storage", status="in_review")
+    early_slug = early_ticket.ref.lower().replace("-", "")
+    late_slug = late_ticket.ref.lower().replace("-", "")
+
+    main_tip = git(repo_root, "rev-parse", "main")
+    tree_oid = git(repo_root, "rev-parse", "main^{tree}")
+
+    def _plumb_merge(parent_main: str, subject: str, stamp: int) -> str:
+        side_oid = git(
+            repo_root,
+            "commit-tree",
+            tree_oid,
+            "-p",
+            parent_main,
+            "-m",
+            "Side commit",
+            at=stamp,
+        )
+        return git(
+            repo_root,
+            "commit-tree",
+            tree_oid,
+            "-p",
+            parent_main,
+            "-p",
+            side_oid,
+            "-m",
+            subject,
+            at=stamp,
+        )
+
+    base_stamp = first_read_sec + 10
+    cur_tip = _plumb_merge(main_tip, f"Merge branch 'feat/{early_slug}-batch-early'", base_stamp)
+    for idx in range(203):
+        cur_tip = _plumb_merge(cur_tip, f"Merge branch 'chore/filler-item-{idx}'", base_stamp + idx + 1)
+    cur_tip = _plumb_merge(cur_tip, f"Merge branch 'feat/{late_slug}-batch-late'", base_stamp + 205)
+    git(repo_root, "update-ref", "refs/heads/main", cur_tip)
+
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(early_ticket.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(late_ticket.id)[0] == "done"
+
+
+def test_manual_merge_validates_inputs_rejects_repo_mismatch_recovers_on_save_failure_and_orders_undo(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lens_activity.changes_store import ChangesStore
+
+    repo_a = tmp_path / "manual-guard-repo-a"
+    repo_a.mkdir()
+    git(repo_a, "init", "-q", "-b", "main")
+    (repo_a / "a.txt").write_text("a\n", encoding="utf-8")
+    git(repo_a, "add", "a.txt")
+    git(repo_a, "commit", "-q", "-m", "Base A", at=1_700_000_000)
+
+    repo_b = tmp_path / "manual-guard-repo-b"
+    repo_b.mkdir()
+    git(repo_b, "init", "-q", "-b", "main")
+    (repo_b / "b.txt").write_text("b\n", encoding="utf-8")
+    git(repo_b, "add", "b.txt")
+    git(repo_b, "commit", "-q", "-m", "Base B", at=1_700_000_000)
+
+    project_id, repo_a_id = world.create_project_with_repo(repo_a, label="repo-a")
+    repo_b_id = world.link_repo(project_id, repo_b, label="repo-b")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Manual guard ticket", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+    branch = f"feat/{slug}-manual-guards"
+
+    # Create the same branch name in repo_b and advance repo_b to Merge while repo_a is still at Review,
+    # proving repoId=repo_b with changeKey=repo_a cannot borrow repo_b's stage to mark repo_a merged.
+    for root in (repo_a, repo_b):
+        git(root, "checkout", "-q", "-b", branch, "main")
+        (root / "work.txt").write_text("work\n", encoding="utf-8")
+        git(root, "add", "work.txt")
+        git(root, "commit", "-q", "-m", f"Work for {ticket.ref}", at=1_700_000_100)
+        git(root, "checkout", "-q", "main")
+
+    tip_a = git(repo_a, "rev-parse", branch)
+    change_key_a = f"{repo_a_id}:branch:{branch}"
+    change_key_b = f"{repo_b_id}:branch:{branch}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=change_key_a, ready=True)
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=change_key_b, ready=True)
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key_b, verdict="pass")
+
+    # 1. Mismatched repoId vs changeKey is rejected before checking stage or touching any ticket.
+    with pytest.raises(ValueError, match="repoId does not match changeKey"):
+        world.run(
+            "activity.change_gate_event",
+            projectId=project_id,
+            changeKey=change_key_a,
+            repoId=repo_b_id,
+            gateId="install",
+        )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+
+    # Now remove the duplicate branch in repo_b so repo_a is the sole change for this ticket,
+    # and advance repo_a to Merge via Review pass + manual Tests.
+    git(repo_b, "branch", "-D", "-q", branch)
+    world.tool(
+        "activity__set",
+        MAKER,
+        ticket=ticket.ref,
+        source="lens.ext.build-queue",
+        kind="build",
+        key="guard-failing-run",
+        state="failed",
+        commit=tip_a,
+    )
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key_a, verdict="pass")
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "in_review"}, update_author="user"),
+            world.app,
+        )
+    )
+    world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key_a, gateId="tests")
+
+    # 2. Multiline note is rejected BEFORE closing the ticket (leaves no closed ticket without Undo).
+    with pytest.raises(ValueError, match="single line"):
+        world.run(
+            "activity.change_gate_event",
+            projectId=project_id,
+            changeKey=change_key_a,
+            gateId="install",
+            note="first line\nsecond line",
+        )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+    detail_after_bad_note = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_a_id, branch=branch
+    )
+    assert "install" not in detail_after_bad_note["gateEvents"]
+
+    # 3. Simulated save failure when storing ticket effects reopens the closed ticket and clears the stage.
+    saw_closed_before_save: list[str] = []
+
+    def _fail_effects(*_args: Any, **_kwargs: Any) -> Any:
+        saw_closed_before_save.append(_read_ticket_status_and_latest_author(ticket.id)[0])
+        raise RuntimeError("disk full while saving effects")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ChangesStore, "set_gate_event_ticket_effects", _fail_effects)
+        with pytest.raises(RuntimeError, match="disk full"):
+            world.run(
+                "activity.change_gate_event",
+                projectId=project_id,
+                changeKey=change_key_a,
+                gateId="install",
+                note="clean single line",
+            )
+    assert saw_closed_before_save == ["done"]
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+    detail_after_save_fail = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_a_id, branch=branch
+    )
+    assert "install" not in detail_after_save_fail["gateEvents"]
+
+    # 4. Valid manual Merge succeeds, closes the ticket, and blocks undoing Tests until Merge is undone first.
+    world.run(
+        "activity.change_gate_event",
+        projectId=project_id,
+        changeKey=change_key_a,
+        gateId="install",
+        note="verified manually",
+    )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+    with pytest.raises(ValueError, match="Take back Merge before taking back Tests"):
+        world.run(
+            "activity.change_gate_event",
+            projectId=project_id,
+            changeKey=change_key_a,
+            gateId="tests",
+            undo=True,
+        )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+    # Taking back Merge first reopens the ticket, then taking back Tests succeeds cleanly.
+    world.run(
+        "activity.change_gate_event",
+        projectId=project_id,
+        changeKey=change_key_a,
+        gateId="install",
+        undo=True,
+    )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+    world.run(
+        "activity.change_gate_event",
+        projectId=project_id,
+        changeKey=change_key_a,
+        gateId="tests",
+        undo=True,
+    )
+    final_detail = world.run(
+        "activity.change_detail", projectId=project_id, repoId=repo_a_id, branch=branch
+    )
+    assert final_detail["gate"]["gateId"] == "tests"
+    assert "tests" not in final_detail["gateEvents"]
+
+
+def test_incomplete_arrival_git_log_preserves_tip_for_retry(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lens_activity.git_reader import _Git
+
+    repo_root = tmp_path / "incomplete-log-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, _repo_id = world.create_project_with_repo(repo_root, label="retry-tip")
+    # First read seeds tip at base commit.
+    world.run("activity.changes_list", projectId=project_id)
+
+    ticket = world.create_ticket(project_id, title="Transient git log failure", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+    branch = f"feat/{slug}-transient-log"
+    git(repo_root, "checkout", "-q", "-b", branch, "main")
+    (repo_root / "work.txt").write_text("work\n", encoding="utf-8")
+    git(repo_root, "add", "work.txt")
+    git(repo_root, "commit", "-q", "-m", "Work commit", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{branch}'", branch, at=1_700_000_200)
+    git(repo_root, "branch", "-D", "-q", branch)
+
+    # Inject a single exit-128 failure from `git log --no-walk=unsorted`.
+    real_run = _Git.run
+    failed_once = {"done": False}
+
+    def _flaky_run(self: _Git, cwd: str, *args: str, ok: tuple[int, ...] = (0,)) -> tuple[int, bytes]:
+        if "--no-walk=unsorted" in args and not failed_once["done"]:
+            failed_once["done"] = True
+            return 128, b""
+        return real_run(self, cwd, *args, ok=ok)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_Git, "run", _flaky_run)
+        world.run("activity.changes_list", projectId=project_id)
+
+    assert failed_once["done"] is True
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+
+    # Once git recovers, rereading sees the preserved previous tip and closes the ticket.
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+
+def test_manual_merge_concurrency_planning_error_and_reopen_failure_preserve_recovery(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+    from lens_activity import ticket_closing
+    from lens_activity.changes_store import ChangesStore
+
+    repo_root = tmp_path / "manual-merge-recovery-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="recovery-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    core = world.create_ticket(project_id, title="Ship billing export", status="in_review")
+    child = world.create_ticket(project_id, title="Refresh invoice archive", status="in_progress", parent_id=core.id)
+    slug = core.ref.lower().replace("-", "")
+    branch = f"feat/{slug}-manual-recovery"
+    git(repo_root, "checkout", "-q", "-b", branch, "main")
+    (repo_root / "work.txt").write_text("work\n", encoding="utf-8")
+    git(repo_root, "add", "work.txt")
+    git(repo_root, "commit", "-q", "-m", f"Work for {core.ref}", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+    change_key = f"{repo_id}:branch:{branch}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=change_key, ready=True)
+    world.run("activity.change_verdict", projectId=project_id, changeKey=change_key, verdict="pass")
+
+    # Reopen core and child so manual Merge will close both.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=core.id, patch={"status": "in_review"}, update_author="user"),
+            world.app,
+        )
+    )
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=child.id, patch={"status": "in_progress"}, update_author="user"),
+            world.app,
+        )
+    )
+
+    # 1. Failed closure planning raises and does NOT record Merge.
+    def _boom_plan(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("board unavailable")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ticket_closing, "plan_pass_ticket_closing", _boom_plan)
+        with pytest.raises(ValueError, match="Could not check tickets to close"):
+            world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="install")
+    detail_after_plan_fail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert "install" not in detail_after_plan_fail["gateEvents"]
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+
+    # 2. Concurrent duplicate manual Merge: pause first before record_gate_event, complete second, resume first.
+    real_record = ChangesStore.record_gate_event
+    first_paused = Event()
+    second_done = Event()
+    calls = {"count": 0}
+
+    def _pause_first(self: ChangesStore, *args: Any, **kwargs: Any) -> Any:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            first_paused.set()
+            assert second_done.wait(timeout=5)
+        return real_record(self, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ChangesStore, "record_gate_event", _pause_first)
+        with ThreadPoolExecutor(1) as pool:
+            fut_first = pool.submit(
+                world.run,
+                "activity.change_gate_event",
+                projectId=project_id,
+                changeKey=change_key,
+                gateId="install",
+            )
+            assert first_paused.wait(timeout=5)
+            # Second completes while first is paused before record_gate_event.
+            world.run("activity.change_gate_event", projectId=project_id, changeKey=change_key, gateId="install")
+            second_done.set()
+            with pytest.raises(ValueError, match="already marked"):
+                fut_first.result(timeout=5)
+
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "done"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
+
+    # 3. Undo fails when reopening child is refused: surfaces error, keeps gate event with retry info for child.
+    real_update = action_items.action_item_update_impl
+
+    async def _refuse_child(args: Any, app_handle: Any) -> Any:
+        if args.id == child.id:
+            raise RuntimeError("child reopen blocked")
+        return await real_update(args, app_handle)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(action_items, "action_item_update_impl", _refuse_child)
+        with pytest.raises(ValueError, match="was not reopened"):
+            world.run(
+                "activity.change_gate_event",
+                projectId=project_id,
+                changeKey=change_key,
+                gateId="install",
+                undo=True,
+            )
+
+    # Core reopened, child is still Done, and Merge remains marked with child's retry entry intact.
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "done"
+    mid_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert "install" in mid_detail["gateEvents"]
+    remaining = mid_detail["gateEvents"]["install"]["ticketEffects"]["closed"]
+    assert [entry["ref"] for entry in remaining] == [child.ref]
+
+    # Retrying Undo once the board recovers reopens child and clears the Merge gate event.
+    world.run(
+        "activity.change_gate_event",
+        projectId=project_id,
+        changeKey=change_key,
+        gateId="install",
+        undo=True,
+    )
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "in_progress"
+    final_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
+    assert "install" not in final_detail["gateEvents"]

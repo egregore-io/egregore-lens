@@ -1,4 +1,4 @@
-import { NeedsYouGroupHeading, SubjectDiscussionProvider, WaitingAgentGroup } from "@/ui/extensions/host";
+import { NeedsYouGroupHeading, SubjectDiscussionProvider, useHeldControlPressGuard } from "@/ui/extensions/host";
 import {
   createContext,
   useContext,
@@ -8,20 +8,20 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Archive, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Clock3, PanelRightOpen } from "lucide-react";
-import { Chip, PanelSurface, SectionHeader, TicketPresenter } from "@/ui/design/patterns";
-import { Button, IconButton, Identicon } from "@/ui/design/primitives";
+import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { PanelSurface } from "@/ui/design/patterns";
+import { Button, Identicon } from "@/ui/design/primitives";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
-import { ProjectNeedActions, readyForReview } from "./ProjectNeedActions";
-import { ProjectNeedEmpty, ProjectNeedHeading, ProjectNeedReceipt, ProjectNeedRow } from "./ProjectNeedPresentation";
+import { AgentRequestCard, NeedsYouCard } from "./NeedsYouCard";
+import { readyForReview } from "./ProjectNeedActions";
+import { NeedDiscussions } from "./ProjectMatters";
+import { ProjectNeedEmpty, ProjectNeedHeading } from "./ProjectNeedPresentation";
 import {
   readNeedReceipts,
-  recordNeed,
   useNeedReceipts,
   type ProjectsHomeNeed,
 } from "./ProjectsHomeNeedsModel";
 import { ProjectsHomeProjectMark } from "./ProjectsHomeCards";
-import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import "./ProjectsHomeNeeds.css";
 
@@ -32,7 +32,7 @@ type Scope = "queue" | "card";
 
 const needLabels = {
   decision: "Open decisions", ready: "Needs oversight", ticket: "Tickets", install: "Install windows",
-  discussion: "Questions", archive: "Archive prompts",
+  discussion: "Questions", request: "Asked by agents", archive: "Archive prompts",
 } as const;
 function needKind({ body }: ProjectsHomeNeed): keyof typeof needLabels {
   return body.kind === "ticket" && readyForReview(body.ticket.status) ? "ready" : body.kind;
@@ -46,7 +46,7 @@ type NeedsContext = {
   side: (key: string) => void;
 };
 const Context = createContext<NeedsContext | null>(null);
-const useNeeds = () => {
+export const useNeeds = () => {
   const context = useContext(Context);
   if (!context) throw new Error("Projects Center needs its queue provider.");
   return context;
@@ -101,23 +101,12 @@ export function ProjectsHomeNeedsProvider({
 function ProjectMark({ row }: { row: ProjectsHomeNeed }) {
   return <ProjectsHomeProjectMark project={row.project} />;
 }
-function NeedReceipt({ receipt }: { receipt: NeedsContext["receipts"][number] }) {
-  return <ProjectNeedReceipt projectMark={<ProjectMark row={receipt.row}/>}
-    label={`${receipt.row.ref || receipt.row.title} · ${receipt.label}`} undo={receipt.undo ? () => void receipt.undo?.() : undefined}/>;
-}
 function NeedRow({ row, scope }: { row: ProjectsHomeNeed; scope: Scope }) {
   const ctx = useNeeds();
-  const receipt = ctx.receipts.find((entry) => entry.row.key === row.key);
   const key = scope + "/" + row.key;
-  if (receipt) return <li><NeedReceipt receipt={receipt}/></li>;
-  return <ProjectNeedRow row={row} open={ctx.open === key} now={Date.now()} toggle={() => ctx.toggle(key, scope)}
-    label={row.project.name + ", " + row.title} projectMark={<ProjectMark row={row}/>}
-    trailing={<IconButton className="ph-need-side" variant="ghost" size="icon-xs"
-      aria-label={`Open ${row.title} in the side panel`} title="Open in the side panel" onClick={() => ctx.side(row.key)}>
-      <PanelRightOpen aria-hidden="true"/>
-    </IconButton>}>
-    <Detail key={row.key} row={row}/>
-  </ProjectNeedRow>;
+  return <li><NeedsYouCard row={row} now={Date.now()} inProject={scope === "card"} label={row.project.name + ", " + row.title}
+    receipt={ctx.receipts.find((entry) => entry.row.key === row.key)} side={() => ctx.side(row.key)}
+    open={ctx.open === key} toggle={() => ctx.toggle(key, scope)} /></li>;
 }
 
 /**
@@ -183,6 +172,7 @@ export function ProjectsHomeNeeds({
   const [kind, setKind] = useState<keyof typeof needLabels | null>(null);
   const heading = useId();
   const [queueClosed, setQueueClosed] = useState(false);
+  const pressGuard = useHeldControlPressGuard();
   const requestPrefix = scope + "/request/";
   const entries = new Map(ctx.rows.map((row) => [row.key, row]));
   for (const receipt of ctx.receipts) if (!entries.has(receipt.row.key)) entries.set(receipt.row.key, receipt.row);
@@ -237,11 +227,15 @@ export function ProjectsHomeNeeds({
           }}>{collapsed || filter ? "See all" : "Show less"}</Button>} />}
       {/* Keep unanswered agent drafts mounted while the portfolio is folded. */}
       <div className="ph-agent-requests" hidden={closed}>
-        <WaitingAgentGroup
-          requests={requests}
-          openKey={ctx.open?.startsWith(requestPrefix) ? ctx.open.slice(requestPrefix.length) : null}
-          onOpenChange={(key) => ctx.setOpen(key ? requestPrefix + key : null, scope)}
-        />
+        {requests.length > 0 && <section aria-label="Agents waiting">
+          <NeedsYouGroupHeading kind="agents" count={requests.length} />
+          <ul className="needs-you-cards">
+            {[...requests].sort((a, b) => a.openedAtMs - b.openedAtMs).map((request) => <li key={request.key}>
+              <AgentRequestCard request={request} now={Date.now()} inProject={scope === "card"} pressGuard={pressGuard}
+                open={ctx.open === requestPrefix + request.key} toggle={() => ctx.toggle(requestPrefix + request.key, scope)} />
+            </li>)}
+          </ul>
+        </section>}
         <HealthRows alerts={alerts} heading={!requests.length && total > 0} />
       </div>
       {!portfolio && !!all.length && !collapsed && <NeedsYouGroupHeading kind="decisions" count={total} />}
@@ -251,13 +245,13 @@ export function ProjectsHomeNeeds({
           {needLabels[key]} · {count}
         </Button>)}
       </div>}
-      {!portfolio && !collapsed && (all.length > 0 || (!requests.length && !alerts.length)) && <PanelSurface className="project-need-panel">
+      {!portfolio && !collapsed && (all.length > 0 || (!requests.length && !alerts.length)) && <PanelSurface variant="flush" className="project-need-panel">
         {all.length ? (
-          <ul>
+          <NeedDiscussions rows={shown}><ul className="needs-you-cards">
             {shown.map((row) => (
               <NeedRow key={row.key} row={row} scope={scope} />
             ))}
-          </ul>
+          </ul></NeedDiscussions>
         ) : (
           <ProjectNeedEmpty clear={!unknown}>{unknown ? "Waiting for project activity" : "Nothing needs you"}</ProjectNeedEmpty>
         )}
@@ -311,67 +305,17 @@ function PortfolioQueue({ rows, count, unknown, heading, selected, closed, toggl
           <ChevronRight size={16}/>
         </button>)}
       </div>
-      <article key={current.key}>
-        <ProjectLandscape index={0} />
-        <div className="ph-request-copy">
-          <div className="ph-request-meta">
-            {current.askedBy && <span><Identicon seed={current.askedBy} />{current.askedBy}</span>}
-            {current.project.name} · {current.body.kind === "decision" ? "Decision" : needLabels[needKind(current)]}
-            <button type="button" aria-label={`Open ${current.title} in the side panel`} onClick={() => ctx.side(current.key)}>
-              <PanelRightOpen size={15}/>
-            </button>
-          </div>
-          <h2>{current.title}</h2>
-          <Detail row={current}/>
-        </div>
-      </article>
+      <NeedDiscussions rows={live}><NeedsYouCard key={current.key} row={current} now={Date.now()} side={() => ctx.side(current.key)} /></NeedDiscussions>
     </div>}
-    {ctx.receipts.map(receipt => <NeedReceipt key={receipt.row.key} receipt={receipt}/>)}
+    {!closed && ctx.receipts.length > 0 && <div className="needs-you-cards">{ctx.receipts.map(receipt => <NeedsYouCard key={receipt.row.key}
+      row={receipt.row} receipt={receipt} side={() => ctx.side(receipt.row.key)} now={Date.now()} open={false} />)}</div>}
   </div>;
 }
 
 export function ProjectsHomeNeedDetail({ itemKey }: { itemKey: string }) {
   const ctx = useNeeds();
   const receipt = ctx.receipts.find((entry) => entry.row.key === itemKey);
-  if (receipt) return <NeedReceipt receipt={receipt} />;
-  const row = ctx.rows.find((entry) => entry.key === itemKey);
+  const row = ctx.rows.find((entry) => entry.key === itemKey) ?? receipt?.row;
   if (!row) return <ProjectNeedEmpty>This item no longer needs you.</ProjectNeedEmpty>;
-  const content = (
-    <article className="ph-need-inspector">
-      <SectionHeader as="header">
-        <span className="ph-need-inspector-meta">
-          <ProjectMark row={row} />
-          <span>{row.project.name}</span>
-          {row.ref && <Chip>{row.ref}</Chip>}
-        </span>
-        <h2>{row.title}</h2>
-        {row.askedBy && (
-          <span className="ph-need-inspector-who">
-            <Identicon seed={row.askedBy} />
-            <span>{row.askedBy}</span>
-          </span>
-        )}
-      </SectionHeader>
-      <Detail key={row.key} row={row} />
-    </article>
-  );
-  return row.body.kind === "ticket" || row.body.kind === "install"
-    ? <TicketPresenter variant="card">{content}</TicketPresenter> : content;
-}
-
-function Detail({ row }: { row: ProjectsHomeNeed }) {
-  if (row.body.kind !== "archive") return <ProjectNeedActions row={row}/>;
-  const prompt = row.body.prompt;
-  return <div className="project-need-detail">
-    <p><Clock3/> Last activity {prompt.quietDays} days ago</p>
-    <div className="project-need-actions">
-      <Button variant="outline" size="sm" onClick={() => void recordNeed(row, "Archived", prompt.archive)}>
-        <Archive/>Archive
-      </Button>
-      <Button variant="outline" size="sm" title="Ask again in five days"
-        onClick={() => void recordNeed(row, "Kept · asks again in 5 days", prompt.keep)}>
-        <Clock3/>Keep
-      </Button>
-    </div>
-  </div>;
+  return <NeedDiscussions rows={[row]}><NeedsYouCard key={row.key} row={row} receipt={receipt} now={Date.now()} /></NeedDiscussions>;
 }

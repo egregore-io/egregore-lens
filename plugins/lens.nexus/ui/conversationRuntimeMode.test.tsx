@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { makeConversation } from "./components/Conversation";
 import type { PluginContext } from "./plugin-api";
+import { describeDesigns, plusRows } from "@/testing/composerDesigns";
 import { NexusUi } from "./runtime";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -178,33 +179,35 @@ async function mountConversation(options: {
   return { view, ui, invoke, watchIds, emitReadyRuntime, emitSnapshot, disconnect };
 }
 
-describe("Conversation chat bar headed/headless indicator", () => {
+describeDesigns("Conversation chat bar headed/headless indicator", (design) => {
+  /** The mark of the program: beside Send today, a word in the plus menu of the framed composer. */
+  const mark = async () => {
+    if (design === "today") return screen.queryByRole("img", { name: /^Head(ed|less)$/ })?.getAttribute("aria-label") ?? null;
+    return /Headed|Headless/.exec(await plusRows())?.[0] ?? null;
+  };
+
   it.each(["pty", "tmux", "raw", "codex-appserver"] as const)(
     "renders Headed icon without transport text for %s runtime",
     async (transport) => {
       const { view, emitReadyRuntime } = await mountConversation();
-      expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+      expect(await mark()).toBeNull();
       await emitReadyRuntime({ transport });
-      const indicator = screen.getByRole("img", { name: "Headed" });
-      expect(indicator).toBeTruthy();
-      expect(screen.queryByRole("img", { name: "Headless" })).toBeNull();
-      expect(view.container.querySelector(".lens-composer-chrome")?.textContent ?? "").not.toMatch(TRANSPORT_LEAK_RE);
+      expect(await mark()).toBe("Headed");
+      expect(view.container.querySelector(".lens-composer-auxbar")?.textContent ?? "").not.toMatch(TRANSPORT_LEAK_RE);
     },
   );
 
   it("renders Headless icon without ACP text for acp runtime", async () => {
     const { view, emitReadyRuntime } = await mountConversation();
     await emitReadyRuntime({ transport: "acp" });
-    const indicator = screen.getByRole("img", { name: "Headless" });
-    expect(indicator).toBeTruthy();
-    expect(screen.queryByRole("img", { name: "Headed" })).toBeNull();
-    expect(view.container.querySelector(".lens-composer-chrome")?.textContent ?? "").not.toMatch(TRANSPORT_LEAK_RE);
+    expect(await mark()).toBe("Headless");
+    expect(view.container.querySelector(".lens-composer-auxbar")?.textContent ?? "").not.toMatch(TRANSPORT_LEAK_RE);
   });
 
   it("omits the icon when runtime is missing, retired, unknown, disconnected, or on a thread", async () => {
     const { emitReadyRuntime, emitSnapshot } = await mountConversation();
     await emitReadyRuntime({ transport: "pty" });
-    expect(screen.getByRole("img", { name: "Headed" })).toBeTruthy();
+    expect(await mark()).toBe("Headed");
 
     await emitSnapshot({
       kind: "frame",
@@ -216,8 +219,7 @@ describe("Conversation chat bar headed/headless indicator", () => {
         runtimes: [],
       },
     });
-    expect(screen.queryByRole("img", { name: "Headed" })).toBeNull();
-    expect(screen.queryByRole("img", { name: "Headless" })).toBeNull();
+    expect(await mark()).toBeNull();
 
     await emitSnapshot({
       kind: "frame",
@@ -239,14 +241,14 @@ describe("Conversation chat bar headed/headless indicator", () => {
         ],
       },
     });
-    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+    expect(await mark()).toBeNull();
 
     await emitSnapshot({ kind: "disconnected" });
-    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+    expect(await mark()).toBeNull();
 
     cleanup();
     await mountConversation({ mode: "thread" });
-    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+    expect(await mark()).toBeNull();
   });
 
   it.each(["", "/"])("retires A at authority change and restores only on a B-owned snapshot (Gateway suffix %j)", async (gatewaySuffix) => {
@@ -255,13 +257,13 @@ describe("Conversation chat bar headed/headless indicator", () => {
     const watchA = watchIds[0]!;
 
     await emitReadyRuntime({ transport: "pty" }, watchA, "sub-a");
-    expect(screen.getByRole("img", { name: "Headed" })).toBeTruthy();
+    expect(await mark()).toBe("Headed");
 
     // Same-Gateway authority change A -> B while Gateway stays connected.
     await act(async () => {
       ui.store.noteAuthorityChange();
     });
-    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+    expect(await mark()).toBeNull();
     expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId: watchA }, { cleanup: expect.anything() });
     expect(watchIds).toHaveLength(2);
     const watchB = watchIds[1]!;
@@ -269,7 +271,7 @@ describe("Conversation chat bar headed/headless indicator", () => {
 
     // Late A-owned frame cannot resurrect A's mode.
     await emitReadyRuntime({ transport: "pty" }, watchA, "sub-a");
-    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+    expect(await mark()).toBeNull();
 
     // B's roster becomes ready on the same Gateway (still returning pty in fleet) before B's stream snapshot arrives:
     // icon must remain suppressed until a B-owned watch snapshot arrives.
@@ -277,11 +279,10 @@ describe("Conversation chat bar headed/headless indicator", () => {
       await ui.store.refresh();
     });
     expect(ui.store.getSnapshot().rosterEpoch).toBe(ui.store.getSnapshot().sourceEpoch);
-    expect(screen.queryByRole("img", { name: /Head/ })).toBeNull();
+    expect(await mark()).toBeNull();
 
     // Only a B-owned snapshot on watchB restores the indicator.
     await emitReadyRuntime({ transport: "acp" }, watchB, "sub-b");
-    expect(screen.getByRole("img", { name: "Headless" })).toBeTruthy();
-    expect(screen.queryByRole("img", { name: "Headed" })).toBeNull();
+    expect(await mark()).toBe("Headless");
   });
 });

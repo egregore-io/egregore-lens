@@ -10,14 +10,14 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { ChatProfileAddOnCapability } from "@/ui/workbench/contracts";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
 import type { UsageTransport } from "@/runtime/types/usage";
 import { UsageStore } from "@/stores/usage/usageStore";
 import { ChatContractProvider } from "../chatContractContext";
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInBar as ComposerInput, describeDesigns, openComposerMenu, press } from "@/testing/composerDesigns";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 
 const { providerPort, usageState } = vi.hoisted(() => ({
@@ -72,6 +72,7 @@ function contract(
         summary?: string;
       }[];
     };
+    subscribeAccountLabel?: (publish: (account: { label: string; unreported?: boolean; note?: string; warning?: string }) => void) => () => void;
     usageVendor?: "claude" | "codex" | "agy" | "opencode-go" | "glm";
   },
   profile = false,
@@ -119,7 +120,13 @@ function modelComposer(profile: Partial<ChatProfileAddOnCapability>, chatId = "m
   return <ChatContractProvider contract={chat}><ComposerInput value="Unsent draft" /></ChatContractProvider>;
 }
 
-describe("ComposerInput context and usage affordance", () => {
+describeDesigns("ComposerInput context and usage affordance", (design) => {
+  /** Opens the limits: from the ring of that name, or from the row that says how much is left. */
+  const openLimits = async (name: string) => {
+    if (design === "today") fireEvent.click(screen.getByRole("button", { name }));
+    else await press(design, "limits");
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -133,11 +140,17 @@ describe("ComposerInput context and usage affordance", () => {
     cleanup();
   });
 
-  it("places supplied context in the same trailing control group as native usage", () => {
+  it("places supplied context in the same trailing control group as native usage", async () => {
     const view = render(<ChatContractProvider contract={contract({
       context: { state: "Estimated", remainingPercent: 84 },
       usage: { state: "Live", windows: [] },
     })}><ComposerInput /></ChatContractProvider>);
+    if (design === "framed") {
+      // Enough room is left, so nothing under the box speaks of it.
+      expect(document.querySelector(".lens-composer-under [data-odd]")).toBeNull();
+      expect((await openComposerMenu()).getByText("≈84% left")).toBeTruthy();
+      return;
+    }
     const ring = screen.getByRole("button", { name: "Context remaining · 84% · Estimated" });
     const spacer = view.container.querySelector(".lens-composer-chrome > .u-flex-1")!;
     expect(spacer.compareDocumentPosition(ring) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -231,6 +244,7 @@ describe("ComposerInput context and usage affordance", () => {
     expect(screen.getByText("Current Model")).toBeTruthy();
     const warning = screen.getByRole("img", { name: /catalog/i });
     expect(warning.tabIndex).toBe(0);
+    expect(warning.querySelector("svg")?.style.color).toBe("var(--lens-warning)");
     if (interaction === "focus") {
       act(() => warning.focus());
       expect(document.activeElement).toBe(warning);
@@ -276,6 +290,11 @@ describe("ComposerInput context and usage affordance", () => {
         context: { state: "Estimated", remainingPercent },
         usage: { state: "Live", windows: [] },
       })}><ComposerInput /></ChatContractProvider>);
+      if (design === "framed") {
+        const words = screen.queryByRole("button", { name: `${remainingPercent}% left` });
+        expect(words?.getAttribute("data-level") ?? null).toBe(remainingPercent < 25 ? level : null);
+        return;
+      }
       expect(screen.getByRole("button", { name: `Context remaining · ${remainingPercent}% · Estimated` }).getAttribute("data-level")).toBe(level);
     },
   );
@@ -325,11 +344,11 @@ describe("ComposerInput context and usage affordance", () => {
           <ComposerInput />
         </ChatContractProvider>,
       );
-      const ring = screen.getByRole("button", {
-        name: "Context remaining · 84% · Estimated",
-      });
-      expect(ring.querySelectorAll("circle")).toHaveLength(2);
-      fireEvent.click(ring);
+      if (design === "today") {
+        const ring = screen.getByRole("button", { name: "Context remaining · 84% · Estimated" });
+        expect(ring.querySelectorAll("circle")).toHaveLength(2);
+      }
+      await openLimits("Context remaining · 84% · Estimated");
       expect(await screen.findByText("Usage limits")).toBeTruthy();
       expect(screen.getByTitle("Account · Codex")).toBeTruthy();
       expect(screen.getByText("57%")).toBeTruthy();
@@ -364,11 +383,16 @@ describe("ComposerInput context and usage affordance", () => {
           <ComposerInput />
         </ChatContractProvider>,
       );
-      const ring = screen.getByRole("button", {
-        name: `Context remaining · ${state}`,
-      });
-      expect(ring.querySelectorAll("circle")).toHaveLength(1);
-      fireEvent.click(ring);
+      if (design === "today") {
+        const ring = screen.getByRole("button", { name: `Context remaining · ${state}` });
+        expect(ring.querySelectorAll("circle")).toHaveLength(1);
+      } else {
+        const menu = await openComposerMenu();
+        expect(menu.getByRole("menuitem", { name: /Context and limits/ }).textContent).toContain(state);
+        fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      }
+      await openLimits(`Context remaining · ${state}`);
       await screen.findByText("Usage limits");
       expect(screen.getAllByText(state).length).toBeGreaterThan(0);
       expect(screen.getByText("No usage limits reported")).toBeTruthy();
@@ -389,7 +413,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not supported" }));
+    await openLimits("Context remaining · Not supported");
     await screen.findByText("Usage limits");
     expect(screen.getByText("Usage limits not supported by this harness")).toBeTruthy();
     expect(screen.queryByText("No usage limits reported")).toBeNull();
@@ -428,11 +452,7 @@ describe("ComposerInput context and usage affordance", () => {
           <ComposerInput />
         </ChatContractProvider>,
       );
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: "Context remaining · 89.5% · Estimated",
-        }),
-      );
+      await openLimits("Context remaining · 89.5% · Estimated");
       await screen.findByText("Usage limits");
       const bar = screen
         .getByText(window.label)
@@ -458,6 +478,11 @@ describe("ComposerInput context and usage affordance", () => {
         "codex:model",
       ),
     );
+    if (design === "framed") {
+      await press(design, "limits");
+      expect((await screen.findByRole("dialog")).textContent).toContain("Weekly");
+      return;
+    }
     expect(
       await screen.findByRole("button", {
         name: "Subscription utilization · 40%",
@@ -487,6 +512,67 @@ describe("ComposerInput context and usage affordance", () => {
     };
   }
 
+  it("subscribes to account context only in the open popover and clears it across session switches", async () => {
+    const close = vi.fn();
+    const subscribe = vi.fn((publish: (account: { label: string; unreported?: boolean; note?: string }) => void) => {
+      publish({ label: "Running account not reported", unreported: true, note: "Set to work · hello@example.org" });
+      return close;
+    });
+    const ring = (show: boolean) => (
+      <ChatContractProvider contract={contract({
+        context: { state: "Live" },
+        usage: { state: "Live", scopeLabel: "Account", windows: [{ id: "week", label: "Week" }] },
+        subscribeAccountLabel: show ? subscribe : undefined,
+      })}>
+        <ComposerInput />
+      </ChatContractProvider>
+    );
+    const view = render(ring(true));
+    expect(subscribe).not.toHaveBeenCalled();
+    await openLimits("Context remaining · Live");
+    expect(await screen.findByText("Set to work · hello@example.org")).toBeTruthy();
+    view.rerender(ring(false));
+    expect(screen.queryByText(/hello@example.org/)).toBeNull();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("names whose limits Lens's own sign-in shows beside a session that runs on another account", async () => {
+    usageState.accounts = [vendorAccount("codex")];
+    const name = usageState.accounts[0]!.label?.trim() || `Account ${usageState.accounts[0]!.slot}`;
+    render(
+      <ChatContractProvider contract={contract({
+        context: { state: "Live" },
+        usage: { state: "Not reported", windows: [] },
+        usageVendor: "codex",
+        subscribeAccountLabel: (publish) => {
+          publish({ label: "Running as someone@example.org", warning: "Set to work, running as someone@example.org" });
+          return () => {};
+        },
+      })}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    await openLimits("Context remaining · Live");
+    expect(await screen.findByText("Running as someone@example.org")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Set to work, running as someone@example.org");
+    expect(screen.getByText(name)).toBeTruthy();
+  });
+
+  it.each([["work", "work"], [null, "Account 1"]])("names a single fresh sign-in's limits (%s) even without an account line", async (label, shown) => {
+    usageState.accounts = [vendorAccount("claude", { label, stale: false })];
+    render(
+      <ChatContractProvider contract={contract({
+        context: { state: "Live" }, usage: { state: "Not reported", windows: [] }, usageVendor: "claude",
+      })}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    await openLimits("Context remaining · Live");
+    expect(await screen.findByText(shown)).toBeTruthy();
+    expect(screen.queryByTestId("composer-usage-login")).toBeNull();
+    expect(screen.queryByText("Last known")).toBeNull();
+  });
+
   it("prefers canonical telemetry.quota windows over account-wide vendor fallback", async () => {
     usageState.accounts = [vendorAccount("codex")];
     render(
@@ -504,7 +590,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · 84% · Estimated" }));
+    await openLimits("Context remaining · 84% · Estimated");
     await screen.findByText("Usage limits");
     expect(screen.getByText("5-hour")).toBeTruthy();
     expect(screen.getByText("72%")).toBeTruthy();
@@ -524,9 +610,10 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    const ring = screen.getByRole("button", { name: "Context remaining · Not reported" });
-    expect(ring.querySelectorAll("circle")).toHaveLength(1);
-    fireEvent.click(ring);
+    if (design === "today") {
+      expect(screen.getByRole("button", { name: "Context remaining · Not reported" }).querySelectorAll("circle")).toHaveLength(1);
+    }
+    await openLimits("Context remaining · Not reported");
     await screen.findByText("Usage limits");
     expect(screen.getByText("· Account-wide")).toBeTruthy();
     expect(screen.getByText("Account-wide · not per agent")).toBeTruthy();
@@ -560,7 +647,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     await screen.findByText("Usage limits");
     expect(screen.getByText("Account-wide · not per agent")).toBeTruthy();
     expect(screen.getByText("Account 1")).toBeTruthy();
@@ -593,7 +680,7 @@ describe("ComposerInput context and usage affordance", () => {
           <ComposerInput />
         </ChatContractProvider>,
       );
-      fireEvent.click(screen.getByRole("button", { name: `Context remaining · ${state}` }));
+      await openLimits(`Context remaining · ${state}`);
       await screen.findByText("Usage limits");
       expect(screen.queryByText(/Account-wide/)).toBeNull();
       expect(screen.queryByText("7-day limit")).toBeNull();
@@ -613,7 +700,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     await screen.findByText("Usage limits");
     expect(screen.getAllByText("Last known").length).toBeGreaterThan(0);
     expect(screen.getByText("5%")).toBeTruthy();
@@ -632,7 +719,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     await screen.findByText("Usage limits");
     expect(screen.getAllByText("Last known").length).toBeGreaterThan(0);
   });
@@ -670,7 +757,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     await screen.findByText("Usage limits");
     expect(screen.getAllByText("Last known").length).toBeGreaterThan(0);
 
@@ -730,7 +817,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     await screen.findByText("Usage limits");
     expect(screen.getByText("Remaining")).toBeTruthy();
     expect(screen.queryByText("Last known")).toBeNull();
@@ -765,7 +852,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     expect(screen.getByText("Usage limits")).toBeTruthy();
     expect(screen.getByText("5%")).toBeTruthy();
 
@@ -798,7 +885,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     await screen.findByText("Usage limits");
     expect(screen.getByText("Awaiting")).toBeTruthy();
     expect(screen.queryByText("5%")).toBeNull();
@@ -828,7 +915,7 @@ describe("ComposerInput context and usage affordance", () => {
         <ComposerInput />
       </ChatContractProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · 90% · Live" }));
+    await openLimits("Context remaining · 90% · Live");
     expect(screen.getByText("Usage limits")).toBeTruthy();
     const popover = document.querySelector(".lens-composer-telemetry")!;
     expect(popover).toBeTruthy();
@@ -960,7 +1047,7 @@ describe("ComposerInput context and usage affordance", () => {
       </ChatContractProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     const status = screen.getByText("Remaining");
     expect(status.getAttribute("title")).toBe("Updated just now (2026-12-01T12:00:00.000Z)");
 
@@ -1009,7 +1096,7 @@ describe("ComposerInput context and usage affordance", () => {
       </ChatContractProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · Not reported" }));
+    await openLimits("Context remaining · Not reported");
     const futureStatus = screen.getByText("Remaining");
     expect(futureStatus.getAttribute("title")).toBe("Observed 2026-12-01T12:05:00.000Z");
     expect(futureStatus.getAttribute("title")).not.toContain("just now");
@@ -1099,7 +1186,7 @@ describe("ComposerInput context and usage affordance", () => {
       </ChatContractProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Context remaining · 75% · Estimated" }));
+    await openLimits("Context remaining · 75% · Estimated");
     const popover = document.querySelector(".lens-composer-telemetry")!;
     expect(popover.querySelector("details, summary, [aria-expanded]")).toBeNull();
     expect(screen.queryByText("Details")).toBeNull();
@@ -1175,7 +1262,7 @@ describe("ComposerInput context and usage affordance", () => {
     ).toBe(true);
   });
 
-  it("paints keyboard-focused usage evidence tooltips above the usage popover via Radix Popper z-index", () => {
+  it("paints keyboard-focused usage evidence tooltips above the usage popover via Radix Popper z-index", async () => {
     const nowMs = new Date("2026-12-01T12:00:00.000Z").getTime();
     vi.useFakeTimers();
     vi.setSystemTime(nowMs);
@@ -1255,7 +1342,7 @@ describe("ComposerInput context and usage affordance", () => {
         </ChatContractProvider>,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Context remaining · 75% · Estimated" }));
+      await openLimits("Context remaining · 75% · Estimated");
       const popoverContent = document.querySelector(".lens-composer-usage-popover") as HTMLElement;
       expect(popoverContent).not.toBeNull();
       const popoverWrapper = popoverContent.closest<HTMLElement>("[data-radix-popper-content-wrapper]")!;

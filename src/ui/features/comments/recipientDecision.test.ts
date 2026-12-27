@@ -35,27 +35,39 @@ function delivery(overrides: Partial<CommentDelivery> = {}): CommentDelivery {
 // who comes first. The asker and the project manager are no defaults, nor is anyone on
 // the thread (registered or removed): no sticky membership. The composer's preview reads the
 // typed text; the send resolves it again from live data at the click.
-describe("recipientsDecision: the owner plus this comment's mentions, from its text", () => {
+describe("recipientsDecision: who the text goes to, by the threads' rule", () => {
   it("goes to the owner alone, never the asker or the PM; no owner and no mention: Save only", () => {
     expect(recipientsDecision(delivery(), "")).toEqual({ targets: [ASSIGNEE], note: null });
     expect(recipientsDecision(delivery({ ownerLinkId: null }), "")).toEqual(SAVE_ONLY);
     expect(recipientsDecision(delivery({ ownerLinkId: null, projectManagerLinkId: PM.linkId }), "hello")).toEqual(SAVE_ONLY);
-    // The asker and the PM get it only when mentioned; the owner leads, once.
-    expect(recipientsDecision(delivery(), "@ray @triage look")).toEqual({ targets: [ASSIGNEE, PM, ASKER], note: null });
+    // The asker and the PM get it only when mentioned; the owner leads, once, unless the text starts with a name.
+    expect(recipientsDecision(delivery(), "look @ray @triage")).toEqual({ targets: [ASSIGNEE, PM, ASKER], note: null });
+    expect(recipientsDecision(delivery(), "@ray @triage look")).toEqual({ targets: [PM, ASKER], note: null });
     expect(recipientsDecision(delivery(), "@bot @ray")).toEqual({ targets: [ASSIGNEE, PM], note: null });
     expect(recipientsDecision(delivery({ ownerLinkId: null }), "@triage")).toEqual({ targets: [ASKER], note: null });
   });
 
   it("shows only live agents: a mention or owner that is not live is not previewed as a recipient", () => {
     const gone = { ...OTHER, state: "unresolved" as const };
-    expect(recipientsDecision(delivery({ targets: [ASKER, PM, ASSIGNEE, gone] }), "@navigator @ghost")).toEqual({
+    expect(recipientsDecision(delivery({ targets: [ASKER, PM, ASSIGNEE, gone] }), "see @navigator @ghost")).toEqual({
       targets: [ASSIGNEE],
-      note: null,
+      note: "@navigator isn't a live agent. @ghost isn't a live agent.",
     });
     const ownerGone = { ...ASSIGNEE, state: "unavailable" as const };
     expect(recipientsDecision(delivery({ targets: [ASKER, PM, ownerGone, OTHER] }), "@navigator")).toEqual({
       targets: [OTHER],
       note: null,
+    });
+  });
+
+  it("explains why delivery is unavailable without hiding explicit mention failures", () => {
+    const reason = "This task has no project, so there is no agent to send it to.";
+    const unscoped = delivery({
+      targets: [], projectManagerLinkId: null, ownerLinkId: null, ownerId: "operator", unavailableReason: reason,
+    });
+    expect(recipientsDecision(unscoped, "")).toEqual({ targets: [], note: reason });
+    expect(recipientsDecision(unscoped, "ask @ghost")).toEqual({
+      targets: [], note: reason + " @ghost isn't a live agent.",
     });
   });
 

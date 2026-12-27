@@ -8,6 +8,7 @@ import { fileOwnerRecipient, type CommentFileOwnershipView } from "@/ports/comme
 import type { MockupCanvasProps } from "./MockupCanvas";
 import type { MockupHeaderState } from "./mockupHeader";
 import { MockupReviewHost } from "./MockupReviewHost";
+import { screenStandIn } from "./screenStandIn";
 import { addressingPort, nexusSend } from "../explorer/review/reviewSendTestKit";
 
 const fixture = vi.hoisted(() => {
@@ -178,6 +179,14 @@ it("serves the shown version's HTML from memory on the mock-up partition", async
   );
   expect(fixture.review.content).not.toHaveBeenCalled();
   expect(mockupOpen).toHaveBeenCalledWith({ filePath: PATH, review: { version: 1, sourceHash: "h1" } });
+});
+
+it("opens a version by the ID of its file once the store gives one", async () => {
+  fixture.review.open.mockResolvedValue({ ...doc(), file_id: "file_1", project_id: null });
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  expect(window.lensElectron!.mockupOpen).toHaveBeenCalledWith({ filePath: PATH,
+    review: { version: 1, sourceHash: "h1", fileId: "file_1", projectId: null } });
 });
 
 it("saves a picked element as a review note with its key, quote and rect", async () => {
@@ -484,6 +493,28 @@ it("inSurfaceFrame toggles Edit text and zoom via header callbacks while keeping
   });
   expect(header!.zoom).toBe(1);
   expect(header!.fitZoom).toBe(true);
+});
+
+it("a version made elsewhere is in the list at once, while the page someone notes on stays", async () => {
+  let header: MockupHeaderState | null = null;
+  render(<MockupReviewHost path={PATH} name="notify-settings" inSurfaceFrame initialCanvasMode="note" onHeaderChange={(h) => { header = h; }} />);
+  await screen.findByTestId("served");
+  const at = (number: number) => ({ number, hash: `h${number}`, source_hash: `s${number}`, author: "Agent", created_at: number, edits: [], texts: {} });
+  const comes = async (...numbers: number[]) => {
+    fixture.review.open.mockResolvedValue({ ...doc(), versions: [doc().versions[0]!, ...numbers.map(at)] });
+    await act(async () => { (fixture.port.subscribe.mock.calls.at(-1) as unknown as [(e: { subjectKind: null }) => void])[0]({ subjectKind: null }); });
+  };
+  await comes(2);
+  expect(header!.versions?.map((v) => v.number)).toEqual([1, 2]);
+  expect(header!.version).toBe(1);
+  await comes(2, 3);
+  expect(header!.versions).toHaveLength(3);
+  expect(header!.version).toBe(1);
+  // Chosen, a version is the newest again, and nothing holds the next one back while only looking.
+  act(() => header!.onVersionChange?.(3));
+  act(() => header!.onSelectLook?.());
+  await comes(2, 3, 4);
+  expect(header!.version).toBe(4);
 });
 
 it("header version change closes an open draft and Edit text from an older version jumps to latest", async () => {
@@ -929,7 +960,7 @@ it("offers @mention autocomplete in draft and reply, inserts @name + chip, keeps
   // r1.1 #5 (Operator: visual, not wordy): no hint line in the comment box; the field's tooltip says it.
   expect(screen.queryByText("Mention @agent to route this note; Send sends all waiting notes")).toBeNull();
   const draftField = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
-  expect(draftField.getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
+  expect(screen.getByRole("button", { name: "Save" }).getAttribute("title")).toBe("Mention @agent to route this note; Send sends all waiting notes");
   draftField.focus();
   fireEvent.change(draftField, { target: { value: "@tr", selectionStart: 3 } });
 
@@ -987,7 +1018,7 @@ it("s1: shows mention chips on @mentioned notes and Not sent yet on every saved 
   // Opening the mentioned note shows @translator chip + Not sent yet in the card too
   fireEvent.click(mentionRow);
   const mentionedPanel = within(rail).getByRole("region", { name: "Note 1" });
-  expect(within(mentionedPanel).getByText("@translator")).toBeTruthy();
+  expect(within(mentionedPanel).getByText(/Please ask @translator/)).toBeTruthy();
   expect(within(mentionedPanel).getByText("Not sent yet")).toBeTruthy();
 
   // Opening the plain note: no @mention chip, and it waits like any saved note.
@@ -997,9 +1028,9 @@ it("s1: shows mention chips on @mentioned notes and Not sent yet on every saved 
   expect(within(plainPanel).getByText("Not sent yet")).toBeTruthy();
 });
 
-it("keeps qualified namesake @worker.ops@agent-box as plain text without @worker.ops or Not sent yet promotion across delayed roster load", async () => {
+it("keeps qualified namesake @worker.ops@other-computer as plain text without @worker.ops or Not sent yet promotion across delayed roster load", async () => {
   const qualifiedMark = makeMark("t-qualified", 1, "open");
-  qualifiedMark.entries[0]!.body = "Ask @clerk.ops@agent-box about this";
+  qualifiedMark.entries[0]!.body = "Ask @clerk.ops@other-computer about this";
   fixture.review.open.mockResolvedValue(doc([qualifiedMark]));
   // Delayed roster: starts empty/loading
   fixture.delivery = {
@@ -1016,7 +1047,7 @@ it("keeps qualified namesake @worker.ops@agent-box as plain text without @worker
   await screen.findByTestId("served");
 
   const rail = screen.getByRole("complementary", { name: "Notes" });
-  const row = within(rail).getByRole("button", { name: /Ask @clerk\.ops@agent-box about this/ });
+  const row = within(rail).getByRole("button", { name: /Ask @clerk\.ops@other-computer about this/ });
   expect(within(row).queryByText("@clerk.ops")).toBeNull();
   expect(within(row).queryByText("Not sent yet")).toBeNull();
 
@@ -1040,13 +1071,13 @@ it("keeps qualified namesake @worker.ops@agent-box as plain text without @worker
   rerender(<MockupReviewHost name="notify-settings" path={PATH} />);
 
   const updatedRail = screen.getByRole("complementary", { name: "Notes" });
-  const updatedRow = within(updatedRail).getByRole("button", { name: /Ask @clerk\.ops@agent-box about this/ });
+  const updatedRow = within(updatedRail).getByRole("button", { name: /Ask @clerk\.ops@other-computer about this/ });
   expect(within(updatedRow).queryByText("@clerk.ops")).toBeNull();
   expect(within(updatedRow).queryByText("Not sent yet")).toBeNull();
 
   fireEvent.click(updatedRow);
   const card = within(updatedRail).getByRole("region", { name: "Note 1" });
-  expect(within(card).getByText("Ask @clerk.ops@agent-box about this")).toBeTruthy();
+  expect(within(card).getByText("Ask @clerk.ops@other-computer about this")).toBeTruthy();
   expect(within(card).queryByText("@clerk.ops")).toBeNull();
   // slice 1: every waiting note says Not sent yet; the qualified handle is still no mention.
   expect(card.querySelector(".review-note-mentions")).toBeNull();
@@ -1106,12 +1137,11 @@ it("displays operator name + human avatar for user notes when proved, falls back
 
   fireEvent.click(row);
   const threadCard = within(rail).getByRole("region", { name: "Note 1" });
-  expect(within(threadCard).getByText("Director")).toBeTruthy();
+  expect(within(threadCard).getByText("You")).toBeTruthy();
   expect(within(threadCard).queryByText("User")).toBeNull();
-  const articles = threadCard.querySelectorAll("article.review-entry");
-  expect(articles[0]!.querySelector('[data-avatar="human"]')?.textContent).toBe("D");
-  expect(articles[1]!.querySelector('[data-avatar="human"]')).toBeNull();
-  expect(articles[1]!.querySelector(".review-avatar svg")).toBeTruthy();
+  const comments = threadCard.querySelectorAll(".lens-comments-card-entry");
+  expect(comments[0]!.querySelector('[data-avatar="user"]')).toBeTruthy();
+  expect(comments[1]!.querySelector('[data-avatar="user"]')).toBeNull();
 
   // Creating a note does NOT stamp durable author label on write
   fireEvent.click(screen.getByText("Pick element"));
@@ -1416,7 +1446,7 @@ it("the Send island sends every waiting note to the owner, one Nexus send per no
   fireEvent.click(send);
   await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(2));
   expect(sendsOf(delivery)).toEqual([["translator", "@translator Tighten header"], ["translator", "@translator Bigger button"]]);
-  expect(fixture.review.sendEntry.mock.calls).toEqual([[PATH, "t1", 1], [PATH, "t2", 1]]);
+  expect(fixture.review.sendEntry.mock.calls).toEqual([[PATH, "t1", 1, "e-t1"], [PATH, "t2", 1, "e-t2"]]);
   expect(fixture.port.recordReceipt).toHaveBeenCalledWith("e-t1:translator", {
     state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m1",
   });
@@ -1474,7 +1504,7 @@ it.each(["desktop", "phone"])("%s: Save keeps the mentioned note and Send delive
   fireEvent.click(within(bar).getByRole("button", { name: "Send 1 to translator" }));
 
   await waitFor(() => expect(delivery.send).toHaveBeenCalledTimes(1));
-  expect(fixture.review.sendEntry).toHaveBeenCalledWith(PATH, "t-new", 1);
+  expect(fixture.review.sendEntry).toHaveBeenCalledWith(PATH, "t-new", 1, "e-t-new");
   expect(fixture.port.addressEntry).toHaveBeenCalledExactlyOnceWith("e-t-new", [
     expect.objectContaining({ label: "translator", agentId: "a_translator" }),
   ]);
@@ -1558,7 +1588,7 @@ async function openMockupCommentBox(layout: MockupLayout, pinRect?: DOMRect) {
   if (pinRect) pinsAt(pinRect);
   fireEvent.click(screen.getByText("Pick element"));
   const field = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
-  const box = field.closest("form")!;
+  const box = field.closest<HTMLElement>(".review-card-foot")!;
   if (layout === "floating card") {
     expect(within(screen.getByTestId("mockup-canvas-card")).getByRole("dialog", { name: "Note 1" })).toBeTruthy();
   }
@@ -1686,6 +1716,26 @@ it("Send sends a note to the owner then to the @worker it mentions, one Nexus se
   expect(capture).not.toHaveBeenCalled();
   for (const [, text] of sendsOf(delivery)) expect(text).not.toMatch(/Attachments|snapshot|\.png/i);
   expect(within(await sentIsland()).getByRole("status").textContent).toBe("Sent to @translator @clerk");
+});
+
+it("Send again keeps the note on today's version, sends it with that version, and shows Nexus's error", async () => {
+  const sent = { ...looseMark("t1", 1, "@translator tighten this"), sent: true, resend: true };
+  sent.entries = [{ ...sent.entries[0], recipients: [{ label: "translator", recipient: { kind: "nexus-agent", source: "test", target_id: "a_triage" },
+    delivery: { state: "accepted_by_bus" } }] }] as never;
+  const { coordinator, current } = initialFixture([sent]);
+  const nexus = nexusSend({ translator: "Gateway refused: session closed" });
+  fixture.crossDelivery = rosterDelivery([coordinator], nexus.send) as unknown as Record<string, unknown>;
+  wireSend([sent]);
+  fixture.review.keep.mockImplementation(async () => current());
+  const { container } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  showCanvas(container);
+  fireEvent.click(await screen.findByRole("button", { name: /tighten this/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
+  expect(await screen.findByText("Not sent to @translator: Gateway refused: session closed")).toBeTruthy();
+  expect(fixture.review.keep.mock.calls).toEqual([[PATH, "t1", 1]]);
+  expect(fixture.review.sendEntry.mock.calls).toEqual([[PATH, "t1", 1]]);
+  expect(nexus.send).toHaveBeenCalledTimes(1);
 });
 
 it("a Nexus error for one recipient is shown in Nexus's words, the other is still sent, and there is no Retry", async () => {
@@ -1994,3 +2044,51 @@ it.each(["accepted", "refused"] as const)(
     expect(held.send).toHaveBeenCalledOnce();
   },
 );
+
+it("two places with the same board share its requests, and neither asks while it cannot be seen", async () => {
+  vi.useFakeTimers();
+  try {
+    const screenOf = screenStandIn();
+    let current = doc();
+    fixture.review.open.mockImplementation(async () => current);
+    render(<>
+      <div data-testid="one"><MockupReviewHost name="notify-settings" path={PATH} /></div>
+      <div data-testid="two"><MockupReviewHost name="notify-settings" path={PATH} /></div>
+    </>);
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await pass(1000);
+    expect(fixture.review.open).toHaveBeenCalledTimes(1);
+    const askedIn = async (ms: number) => { fixture.review.open.mockClear(); await pass(ms); return fixture.review.open.mock.calls.length; };
+    expect(await askedIn(600_000)).toBe(0);
+    const comesBack = async () => { fixture.review.open.mockClear(); window.dispatchEvent(new Event("focus")); await pass(100); return fixture.review.open.mock.calls.length; };
+    expect(await comesBack()).toBe(1);
+    screenOf.show(screen.getByTestId("one"), false);
+    await pass(10);
+    expect(await comesBack()).toBe(1);
+    screenOf.show(screen.getByTestId("two"), false);
+    await pass(10);
+    expect(await comesBack()).toBe(0);
+    current = doc([makeMark("t1", 1, "open")]);
+    screenOf.show(screen.getByTestId("one"), true);
+    expect(await askedIn(100)).toBe(1);
+    expect(within(screen.getByTestId("one")).getAllByTestId("mockup-canvas-pins")[0]!.childElementCount).toBe(1);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a half-written note while its pane is hidden and shown again, also when an answer came meanwhile", async () => {
+  const screenOf = screenStandIn();
+  render(<div data-testid="pane"><MockupReviewHost name="notify-settings" path={PATH} /></div>);
+  fireEvent.click(await screen.findByText("Pick element"));
+  const field = () => screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  fireEvent.change(field(), { target: { value: "Half a tho" } });
+  await act(async () => { screenOf.show(screen.getByTestId("pane"), false); });
+  fixture.review.open.mockImplementation(async () => doc([makeMark("t1", 1, "open")]));
+  fixture.review.open.mockClear();
+  await act(async () => { screenOf.show(screen.getByTestId("pane"), true); });
+  await waitFor(() => expect(screen.getByTestId("mockup-canvas-pins").querySelector("[data-review-pin=t1]")).toBeTruthy());
+  expect(fixture.review.open).toHaveBeenCalledTimes(1);
+  expect(field().value).toBe("Half a tho");
+});

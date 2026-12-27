@@ -1,6 +1,6 @@
 # C45 · Offline guide releases
 
-T-1138 Phase 7. Projects owns a deterministic, local export function. It has
+ Phase 7. Projects owns a deterministic, local export function. It has
 no IPC entry point, startup hook, scheduler, project write or deployment.
 The operator's existing workflow owns source verification, access policy
 and approval. A successful [guide update](nerve-updates.md) or a page

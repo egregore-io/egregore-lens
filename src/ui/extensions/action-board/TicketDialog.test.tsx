@@ -5,7 +5,7 @@
 // dialog carries the story strip, the project and due date with the status,
 // Close (Done or Abandon, optional note) and Dock in right rail.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
@@ -49,6 +49,8 @@ function BoardCard() {
   );
 }
 
+// Lens has the dialog loaded long before anybody opens one.
+beforeAll(() => import("./ActionBoardTicketPopup"));
 afterEach(() => {
   cleanup();
   resetReferenceDataForTests();
@@ -138,7 +140,7 @@ it("click opens the ticket's tab in the right rail; double-click opens the dialo
     expect(within(dialog).getByText("Due").nextElementSibling?.textContent).toBe("2026-12-09");
 
     // Close: Done or Abandon, with an optional note (manager's gate 2).
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close ticket" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close task" }));
     const panel = within(dialog).getByRole("form", { name: /^Close T-31/ });
     expect(within(panel).getByRole("button", { name: "Done" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(panel).getByRole("button", { name: "Abandon" })).toBeTruthy();

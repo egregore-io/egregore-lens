@@ -25,6 +25,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from lens.platform_support import private_file_mode
+
 PROJECT_ROLES_SCHEMA_VERSION = 2
 GLOBAL_ROLE_DEFAULTS_FILENAME = "role-defaults.json"
 PROJECT_ROLES_FILENAME = "roles.json"
@@ -700,8 +702,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     tmp_path = Path(tmp_name)
     try:
-        if os.name == "posix":
-            os.fchmod(fd, 0o600)
+        private_file_mode(fd)
         with os.fdopen(fd, "wb") as handle:
             handle.write(encoded)
             handle.flush()

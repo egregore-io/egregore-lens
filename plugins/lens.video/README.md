@@ -1,4 +1,4 @@
-# Video · T-605 AI-assisted local video editor
+# Video ·  AI-assisted local video editor
 
 Choose **Video** in the pane picker or open the **Video** tab inside any Lens project.
 Projects, range comments, audio stems, and rendered outputs are stored per project in scoped

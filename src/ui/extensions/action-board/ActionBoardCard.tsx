@@ -1,3 +1,4 @@
+import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { memo, type ButtonHTMLAttributes, type HTMLAttributes } from "react";
 import { Clock } from "lucide-react";
 import { Identicon, identiconMark } from "@/ui/design/primitives";
@@ -17,6 +18,8 @@ import { descriptionPreviewText } from "./taskDescriptionText";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { BoardMarks, BoardProgress, LinkedReviewer } from "./BoardProgress";
 import { JiraChip } from "./jira/JiraChip";
+import { TicketCardSeats } from "./ticketSeats";
+import { wordOf, said } from "@/lib/boardWord";
 
 type TaskMetaProps = {
   item: ActionItem;
@@ -45,15 +48,16 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, libra
   const reviewer = item.activeReview?.reviewerId?.trim();
   // the owner reads by name; an unknown agent shows its id only on hover.
   const owner = useTicketOwnerDisplay()(item.egregoreProjectId, assignee);
+  const face = agentFaceSeed(owner.name, assignee);
   const progress = subtasks ? storyProgress(subtasks) : null;
   const updated = Date.now() - item.updatedAt;
   const people = (
     <>
       {assignee && (
-        <PeekFor openOnClick person={{ name: owner.unknown ? assignee : owner.name, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
+        <PeekFor openOnClick person={{ name: owner.unknown ? assignee : owner.name, role: said(item.egregoreProjectId, "Owner of this ticket"), projectId: item.egregoreProjectId || null }}>
           <span className="lens-project-action-avatar" title={owner.title}
-            style={variant === "card" || table ? { "--board-owner": identiconMark(assignee).color } as React.CSSProperties : undefined}>
-            <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
+            style={variant === "card" || table ? { "--board-owner": identiconMark(face).color } as React.CSSProperties : undefined}>
+            <Identicon seed={face} className="lens-project-action-avatar-mark" />
             <span id={ownerLabelId} className={variant === "card" || table ? "lens-board-card-owner" : "lens-project-action-sr"}>{owner.name}</span>
           </span>
         </PeekFor>
@@ -110,7 +114,7 @@ export const ActionCardFace = memo(function ActionCardFace({
       </button>
       <div className="lens-board-kanban-card-top">
         <ActionStatusChip status={item.status} scope={item.egregoreProjectId} target={item.id} cardTitle={title} onChange={onMove} />
-        {item.ref && <CopyAlias alias={item.ref} what="task" />}
+        {item.ref && <CopyAlias alias={item.ref} what={wordOf(item.egregoreProjectId)} />}
         <JiraChip sync={item.jira} compact />
         {library && (projectName || item.project) && <span className="lens-board-card-project">· {projectName || item.project}</span>}
         <BoardMarks item={item} withProgress />
@@ -120,6 +124,7 @@ export const ActionCardFace = memo(function ActionCardFace({
       <BoardProgress item={item} subtasks={subtasks} card />
       <div className="lens-project-action-card-meta">
         <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} subtasks={subtasks} library={library} variant="card" />
+        <TicketCardSeats item={item} />
       </div>
     </div>
   );

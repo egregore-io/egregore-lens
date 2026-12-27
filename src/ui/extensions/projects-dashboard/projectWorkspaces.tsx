@@ -1,3 +1,4 @@
+import { exampleFolder, fileNameOf, isAbsolutePath, samePlace, typedPath } from "@/files/paths";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Folder, FolderGit2, Plus, X } from "lucide-react";
 import { Button, Input, TooltipProvider } from "@/ui/design/primitives";
@@ -36,25 +37,13 @@ export function isWorkspaceResource(resource: WorkspaceResource): boolean {
  * are the host's (projects.link_project_folder).
  */
 export function folderPathProblem(raw: string): string | null {
-  const text = raw.trim();
-  if (!text) return "Enter a folder path.";
-  if (!text.startsWith("/")) return "Use a full path, starting with /.";
-  return null;
-}
-
-function comparablePath(path: string): string {
-  const trimmed = path.trim();
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
+  if (!raw.trim()) return "Enter a folder path.";
+  return isAbsolutePath(typedPath(raw)) ? null : `Use a full path, like ${exampleFolder()}.`;
 }
 
 /** The workspace already linked at `path` as typed (the host also matches by real path). */
 function linkedAt(workspaces: readonly WorkspaceResource[], path: string): WorkspaceResource | null {
-  const wanted = comparablePath(path);
-  return workspaces.find((workspace) => workspace.path && comparablePath(workspace.path) === wanted) ?? null;
-}
-
-function lastSegment(path: string): string {
-  return path.replace(/\/+$/, "").split("/").filter(Boolean).pop() ?? "";
+  return workspaces.find((workspace) => workspace.path && samePlace(workspace.path, path)) ?? null;
 }
 
 /** Only a read-only folder changes behaviour (Coding mode opens it read-only), so only it is marked. */
@@ -75,7 +64,7 @@ export function WorkspaceChip({
   onDetach(resourceId: string): void;
 }) {
   const path = workspace.path || workspace.uri;
-  const name = workspace.label || lastSegment(path) || "folder";
+  const name = workspace.label || fileNameOf(path) || "folder";
   const readOnly = isReadOnlyTrust(workspace.trust_level || "");
   const Icon = workspace.kind === "repo" ? FolderGit2 : Folder;
   return (
@@ -192,7 +181,8 @@ export function ProjectReposPanel({
       setProblem(local);
       return;
     }
-    const existing = linkedAt(workspaces, path);
+    const folder = typedPath(path)!;
+    const existing = linkedAt(workspaces, folder);
     if (existing) {
       setProblem(null);
       showExisting(existing.id);
@@ -201,7 +191,7 @@ export function ProjectReposPanel({
     setProblem(null);
     setBusy(true);
     try {
-      settle(await onLinkPath(path.trim()));
+      settle(await onLinkPath(folder));
     } finally {
       setBusy(false);
     }
@@ -289,7 +279,7 @@ export function ProjectReposPanel({
                 aria-label="Folder path"
                 aria-invalid={problem ? true : undefined}
                 aria-describedby={problem ? errorId : undefined}
-                placeholder="/absolute/path/to/folder"
+                placeholder={exampleFolder()}
                 spellCheck={false}
                 autoComplete="off"
                 value={path}

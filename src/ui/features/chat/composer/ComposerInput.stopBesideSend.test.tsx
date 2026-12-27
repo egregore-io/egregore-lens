@@ -6,7 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("@/runtime", () => ({
   useLensRuntimeOptional: () => null,
@@ -25,7 +25,7 @@ vi.mock("@/stores/userActions", () => ({
 
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatContractProvider } from "../chatContractContext";
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInBar as ComposerInput, describeDesigns } from "@/testing/composerDesigns";
 
 function deferred() {
   let resolve!: () => void;
@@ -68,7 +68,7 @@ function composerButtons() {
   ).map((button) => button.getAttribute("aria-label"));
 }
 
-describe("ComposerInput single Stop/Send button switches with draft", () => {
+describeDesigns("ComposerInput single Stop/Send button switches with draft", () => {
   afterEach(cleanup);
 
   // one button in the send slot — Stop while working with an empty box,

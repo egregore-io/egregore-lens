@@ -10,6 +10,7 @@ import { prepareOperatorSessionShellTab } from "@/ui/scaffolds/shell/prepareOper
 import { selectOperatorShellSession, selectedOperatorShellSession, useOperatorShellOpener } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 import { captureOperatorShellFocus, operatorShellAttachmentId } from "@/ui/terminal/terminalSessionRegistry";
+import { localShellsAvailable } from "@/ui/terminal/localShell";
 import { isShellTabShowing, sessionShellTitleFor } from "@/ui/terminal/shellTabs";
 import { LOCAL_SHELL_CWD_FAILED_REASON, LOCAL_SHELL_CWD_PENDING_REASON, useOperatorShellCwd, type OperatorShellCwd } from "@/ui/terminal/useLocalShellCwd";
 
@@ -325,7 +326,7 @@ export function OperatorCodeRunButton({
     transcript.frame, transcript.chatId, transcript.sessionKey, transcript.sourceKey,
   ]);
 
-  if (!bridge?.terminalPrepareSessionShell || !bridge.terminalFinishSessionShell ||
+  if (!localShellsAvailable() || !bridge?.terminalPrepareSessionShell || !bridge.terminalFinishSessionShell ||
     !bridge.terminalRunBlock || !layout?.getState) return null;
   const execute = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();

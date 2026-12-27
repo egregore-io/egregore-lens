@@ -23,7 +23,10 @@ import {
 } from "lucide-react";
 import { Button, Select } from "@/ui/design/primitives/controls";
 import { ModalDialog } from "@/ui/design/patterns/frames";
+import { attachPlainActionError, formatAgentActionError, type PlainAgentActionError } from "../lifecycleErrors";
+import { ErrorDetails } from "./ErrorDetails";
 import { useRoleAgentDriver, type RoleAgentConfigReadResult, type RoleAgentConfigSetScopeInput } from "@/stores/roles";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import type { NexusUi } from "../runtime";
 import { avatarForMember, type NexusAvatar, type NexusSnapshot } from "../store";
 import { harnessKind, isRemoteMember, memberIdentity, type NexusMember } from "../model";
@@ -133,9 +136,6 @@ function AvatarPicker({
       onClose={onClose}
       closeOnOverlayMouseDown
       returnFocusTo={returnFocusTo}
-      overlayClassName="nx-modal-overlay"
-      panelClassName="nx-ap-dialog"
-      footerClassName="nx-ap-dialog-buttons"
       footer={
         <>
           <Button variant="outline" onClick={onClose}>
@@ -1035,9 +1035,13 @@ export type AgentAccounts = Readonly<{
   current: AccountView | undefined;
   busy: boolean;
   attach: (accountId: string) => void;
+  /** Read the accounts again: one can be added outside this page. */
+  reload: () => void;
   onChanged?: () => void;
   /** The agent's harness, for signing in another account. */
   harness?: string;
+  switchError?: PlainAgentActionError | null;
+  retrySwitch?: () => void;
 }>;
 
 /** This harness's accounts and the one attached to the agent (identity_attach_account). */
@@ -1050,6 +1054,8 @@ export function useAgentAccounts(
   const client = useMemo(() => createNexusManagerClient(ui.ctx.backend), [ui]);
   const [accounts, setAccounts] = useState<AccountView[] | null>();
   const [busy, setBusy] = useState(false);
+  const read = useRef(() => {});
+  const reload = useCallback(() => read.current(), []);
   useEffect(() => {
     if (!agentId) {
       setAccounts(null);
@@ -1068,6 +1074,7 @@ export function useAgentAccounts(
         if (request === revision) setAccounts(null);
       });
     };
+    read.current = reload;
     reload();
     window.addEventListener(ACCOUNTS_CHANGED, reload);
     return () => {
@@ -1075,20 +1082,37 @@ export function useAgentAccounts(
       window.removeEventListener(ACCOUNTS_CHANGED, reload);
     };
   }, [client, harness, agentId]);
+  const [switchError, setSwitchError] = useState<PlainAgentActionError | null>(null);
+  const lastTargetRef = useRef<string | null>(null);
   const current = agentId ? accounts?.find((a) => a.attachedIdentities.some((i) => i.agentId === agentId)) : undefined;
   const attach = (id: string) => {
     if (!agentId || !id || id === current?.id) return;
+    lastTargetRef.current = id;
     setBusy(true);
+    setSwitchError(null);
+    const agentName = ui.store.getSnapshot().members.find((m) => m.agentId === agentId)?.name ?? null;
     void client
       .attachIdentityAccount(agentId, id, true)
       .then(() => {
+        setSwitchError(null);
         window.dispatchEvent(new Event(ACCOUNTS_CHANGED));
         onChanged?.();
       })
-      .catch((error) => ui.ctx.fail("nexus.identity_attach_account", error))
+      .catch((error) => {
+        const formatted = formatAgentActionError({
+          action: "account_switch",
+          agentName,
+          error,
+        });
+        setSwitchError(formatted);
+        ui.ctx.fail("nexus.identity_attach_account", attachPlainActionError(error, formatted));
+      })
       .finally(() => setBusy(false));
   };
-  return { accounts, current, busy, attach, harness, onChanged };
+  const retrySwitch = () => {
+    if (lastTargetRef.current) attach(lastTargetRef.current);
+  };
+  return { accounts, current, busy, attach, reload, harness, onChanged, switchError, retrySwitch };
 }
 
 const SIGN_IN_OPTION = "__nexus_sign_in__";
@@ -1097,7 +1121,7 @@ const SIGN_IN_OPTION = "__nexus_sign_in__";
 export function AccountField({
   ui,
   agentId,
-  accounts: { accounts, current, busy, attach, harness, onChanged },
+  accounts: { accounts, current, busy, attach, harness, onChanged, switchError, retrySwitch },
   label = "Account",
   className,
 }: {
@@ -1161,6 +1185,17 @@ export function AccountField({
         <option value={SIGN_IN_OPTION} disabled={!host}>Add account…</option>
       </Select>
     </label>
+    {switchError ? (
+      <div className="nx-error" role="alert">
+        <div>{switchError.message}</div>
+        {switchError.retryLabel ? (
+          <button type="button" className="nx-ghostbtn" disabled={busy} onClick={retrySwitch}>
+            {switchError.retryLabel}
+          </button>
+        ) : null}
+        <ErrorDetails detail={switchError.technicalDetail} />
+      </div>
+    ) : null}
     </>
   );
 }
@@ -1281,9 +1316,21 @@ export type AgentGrants = Readonly<{
   resetHubTools: HubToolsReset;
   nextBoot: boolean;
   markNextBoot: () => void;
+  /** Read the config scopes and the Hub again. */
+  reload: () => void;
+  /** Why the last Hub change did not land, until the next one. The Hub is read again after a failure. */
+  hubError: string | null;
   /** Granted skills and MCP servers, or null while the library loads. */
   granted: Readonly<{ skills: number; servers: number }> | null;
 }>;
+
+/** A stale revision asks for a review of what changed; anything else says what the Hub said. */
+export function hubChangeError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error ?? "");
+  return /revision|conflict|\b409\b/i.test(text)
+    ? "Access changed in the Hub since you opened this. Review the current state, then try again."
+    : `The Hub did not make this change. ${humanErrorMessage(error, "Try again.")}`;
+}
 
 /** The agent's library, config scopes (skills/custom MCP), and live MCP Hub grants. */
 export function useAgentGrants(
@@ -1371,6 +1418,7 @@ export function useAgentGrants(
   const [nextBoot, setNextBoot] = useState(false);
   const [busy, setBusy] = useState(false);
   const [hubBusy, setHubBusy] = useState(false);
+  const [hubError, setHubError] = useState<string | null>(null);
 
   // Only the newest read for this mounted agent may land; a slow earlier
   // read (or one from before a remount) is dropped.
@@ -1525,6 +1573,7 @@ export function useAgentGrants(
   const hubGrant: HubGrantWrite = (target, next) => {
     if (!agentId || !target || hubReadOnly) return;
     setHubBusy(true);
+    setHubError(null);
     const expectedRevision = hubEffective?.revision;
     const call =
       next === "allow"
@@ -1556,6 +1605,7 @@ export function useAgentGrants(
               : "nexus.mcp_grants_reset",
           error,
         );
+        if (mounted.current) setHubError(hubChangeError(error));
         void reloadHub();
       })
       .finally(() => {
@@ -1613,6 +1663,8 @@ export function useAgentGrants(
     resetHubTools,
     nextBoot,
     markNextBoot: () => setNextBoot(true),
+    reload: () => void Promise.all([reload(), reloadHub()]),
+    hubError,
     granted,
   };
 }

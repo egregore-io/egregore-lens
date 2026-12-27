@@ -32,14 +32,18 @@
 // `sendComment`: one ordinary Nexus send per recipient, with Nexus's own
 // answer recorded and kept per comment for its row. Nothing is retried,
 // frozen, admitted or retargeted here; delivery is Nexus's job.
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { reportRendererFailure } from "@/lib/rendererLog";
 import { humanErrorMessage } from "@/lib/humanErrors";
+import { sameFiles } from "./commentDrafts";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import {
   CommentsPortError,
+  type CommentAddressInput,
   type CommentCursor,
   type CommentEntryView,
+  type CommentFilePlacement,
   type CommentRecipientInput,
   type CommentRecipientView,
   type CommentReplierView,
@@ -47,10 +51,12 @@ import {
   type CommentSubjectInput,
   type CommentThreadPageView,
   type CommentThreadView,
+  type CommentFileView,
   type CommentThreadsPageView,
   type CommentsPort,
 } from "@/ports/comments/CommentsPort";
-import { resolveCommentRecipients, sendComment, type CommentSendOutcome } from "./sendComment";
+import { hostSend, newEntryOwnerPolicy, resolveCommentRecipients, sendComment, type CommentAddressing, type CommentSendOutcome } from "./sendComment";
+import { discussionName, sayUnseen, sayUnsent } from "./unseenResult";
 
 export const THREAD_PAGE_SIZE = 10;
 export const FILTERED_THREAD_PAGE_SIZE = 50;
@@ -67,7 +73,7 @@ const MAX_FILTERED_PAGES = 20;
  * comment store was refused (never matched from the backend's words), so the
  * panel can show the outcome without announcing the same refusal twice.
  */
-export type CommentNotice = { message: string; detail: string | null; code?: "store_unavailable" };
+export type CommentNotice = { message: string; detail: string | null; code?: "store_unavailable" | "unavailable" };
 
 export type CommentThreadState = {
   thread: CommentThreadView;
@@ -96,15 +102,23 @@ export type CommentThreadState = {
 };
 
 /**
- * A Send of a saved comment. Who it goes to is resolved when it is sent,
+ * A Send of a saved comment. Who it goes to is fixed at the click,
  * from the host's delivery at that moment: the owner (its exact id) then each agent the typed
  * text @mentions.
  */
 export type CommentSendIntent = {
-  /** The host's delivery, read AT SEND (a getter over the host's latest value, never a copy from typing). */
-  delivery: () => CommentDelivery | null;
+  /**
+   * The host's delivery as shown at the click. Who gets the comment is decided by it alone: while the comment is
+   * being saved the same panel can come to show another subject with another owner. The delivery itself refuses
+   * an agent that cannot be reached any more.
+   */
+  delivery: CommentDelivery | null;
   /** What the person typed (before withOwnerLead), parsed for @mentions at Send. */
   typed: string;
+  /** The specific entry selected with Reply, if any. */
+  answered?: CommentEntryView;
+  /** Whom the button named at the click. When nobody can be resolved any more, each is told to have got nothing. */
+  shownTo?: readonly string[];
   voiceContext?: import("./commentDrafts").CommentVoiceContext;
   /** Told the send's outcomes once the comment is saved and sent (or that nothing could be sent). */
   onSent?: (sent: Promise<CommentSendOutcome[]>) => void;
@@ -141,10 +155,12 @@ export type CommentPanelState = {
    * why no discussion may start or reopen on it now.
    */
   subjectClosed: string | null;
+  /** The file these discussions were read for, from a store that names files by ID. */
+  file: CommentFileView | null;
 };
 
 export type CommentWriteResult =
-  | { ok: true; threadId: string; entry: CommentEntryView | null }
+  | { ok: true; threadId: string; alias?: string; entry: CommentEntryView | null }
   | { ok: false; threadId: string | null; error: CommentNotice };
 
 type Controller = {
@@ -160,8 +176,14 @@ type Controller = {
   pendingRecipients: "missing" | "all";
   /** A new thread is being started (open plus its first comment). */
   starting: boolean;
+  /** Only this owner can retry the same unsaved first comment. */
+  pendingStart?: { body: string; files: readonly AttachmentRef[]; placement: string | null; requestId: string };
+  /** A standalone decision note uses this hook without a panel seat. */
+  pendingAppend?: { threadId: string; body: string; files: readonly AttachmentRef[]; parent?: string; requestId: string };
   /** Latched by a `store_unavailable` refusal of any of this owner's operations. */
   refused: boolean;
+  /** The last read found no such subject: one that finds it again opens it for writing. */
+  gone: boolean;
   /** Counts refusals, so a read knows whether one arrived after it started. */
   refusalSeq: number;
   localRevision: number;
@@ -206,6 +228,7 @@ function initialState(identity: string, port: CommentsPort | null): CommentPanel
     openingThread: false,
     lastSent: null,
     subjectClosed: null,
+    file: null,
   };
 }
 
@@ -215,6 +238,10 @@ const READ_ONLY: CommentNotice = {
   detail: null,
   code: "store_unavailable",
 };
+
+/** The text stays in its box, so the person can go back to it. */
+const unsaved = (controller: Controller, { detail }: CommentNotice) =>
+  `Your comment on ${discussionName(controller.subject)} was not saved. The text is still there. ${detail ?? ""}`.trim();
 
 function isStoreRefusal(problem: CommentsPortError): boolean {
   return problem.code === "store_unavailable";
@@ -295,32 +322,34 @@ function commitInlineRecipients(
 }
 
 /**
- * What one click authorised, carried unchanged from that click through open,
- * append and send: its owner and refusal epoch. Nothing
- * re-reads the current boolean or starts a fresh epoch later.
+ * A comment from the press on. What is saved, where, and who gets it is fixed in it, and saving and sending read
+ * nothing else: the panel can show something else by then, or be gone.
  */
-type Authority = {
-  /** The click's owner is still current, in the same refusal epoch: what may send. */
-  live: () => boolean;
-  /**
-   * No refusal since the click (even one followed by a recovery): what may
-   * still SAVE the comment, on the port it was started on, after the panel
-   * moved on (the person's text is kept; nothing is sent).
-   */
-  unrefused: () => boolean;
-};
+const NO_ATTACHMENTS: readonly AttachmentRef[] = Object.freeze([]);
 
-/** The click's owner and refusal epoch, taken BEFORE any await (a host's preflight check included). */
-export type CommentClickAuthority = { readonly live: () => boolean; readonly unrefused: () => boolean; readonly token: object };
+export type CommentPost = Readonly<{
+  controller: Controller;
+  subject: CommentSubjectInput;
+  body: string;
+  /** Its files, in order. */
+  files: readonly AttachmentRef[];
+  /** The same for every try, so that it is saved once. */
+  requestId: string;
+  send?: CommentSendIntent & { addressing: CommentAddressing };
+  /** Lens refused since the press, even if it allows again: nothing more is saved or sent. */
+  refused: () => boolean;
+  /** It may be sent: not refused, and still on the connection it was made on. */
+  allowed: () => boolean;
+}>;
 
-/** An operation whose owner or refusal epoch ended before its next step: it stops there. */
+/** It may not go on: it stops before its next step. */
 const STOPPED: CommentNotice = {
-  message: "Not saved: comments became read-only or this panel moved on. Try again.",
+  message: "Not saved: comments became read-only or belong to another connection now. Try again.",
   detail: null,
 };
 
-/** Why a saved comment was not handed to Nexus: the click's authority ended after the save. */
-const STOPPED_WORDS = "comments became read-only or this panel moved on.";
+/** Why a saved comment was not handed to Nexus. */
+const STOPPED_WORDS = "comments became read-only or belong to another connection now.";
 const NOT_SENT_STOPPED = `Not sent: ${STOPPED_WORDS}`;
 
 function without<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
@@ -337,8 +366,53 @@ export function sameRecipient(a: CommentRecipientInput, b: CommentRecipientInput
 }
 
 
+/** The file at this place is not the one the person wrote about. */
+const FILE_MOVED: CommentNotice = {
+  message: "Not saved yet: this file was moved or replaced. Your text is kept. Look at the place again, then save.",
+  detail: null,
+};
+
+const NOT_AVAILABLE: CommentNotice = { message: "Comments are not available.", detail: null };
+const placementOf = (subject: CommentSubjectInput) => subject.kind === "file" ? JSON.stringify(subject.placement ?? null) : null;
+const placeOf = (subject: CommentSubjectInput) => subject.kind === "file_range" ? JSON.stringify(subject.range) : placementOf(subject);
+
+/**
+ * Which file each path showed last, and at what place its comments were open.
+ * `replaced`: another file is there since, so the next save at that place asks
+ * to look first. It outlives a panel, as a draft does.
+ */
+type ShownFile = { file: CommentFileView; place: string | null; replaced: string | null };
+const shownFiles = new WeakMap<CommentsPort, Map<string, ShownFile>>();
+function shownFilesOf(port: CommentsPort): Map<string, ShownFile> {
+  let shown = shownFiles.get(port);
+  if (!shown) shownFiles.set(port, shown = new Map());
+  return shown;
+}
+
+/** The file that is shown now is another one than before, or in another project. No project is known too. */
+function otherFile(before: CommentFileView, now: CommentFileView): boolean {
+  return before.target !== now.target || before.renames !== now.renames || before.projectId !== now.projectId
+    || (before.fileId !== null && before.fileId !== now.fileId);
+}
+
+/** The margin can show a file before the panel's first read returns. A margin
+ * refresh must not clear the placement where someone has started typing. */
+export function rememberShownFile(port: CommentsPort, subject: CommentSubjectInput, file: CommentFileView, panel = false) {
+  const identity = subjectIdentity(port, subject);
+  const shown = shownFilesOf(port);
+  const before = shown.get(identity);
+  shown.set(identity, {
+    file, place: panel || !before ? placementOf(subject) : before.place,
+    replaced: before && otherFile(before.file, file) ? before.place : before?.replaced ?? null,
+  });
+}
+
 /** What a refused thread open says (the first comment of a new thread). */
 export function openFailureNotice(problem: CommentsPortError): CommentNotice {
+  if (problem.code === "file_moved") return FILE_MOVED;
+  if (problem.code === "selection_changed") {
+    return { message: "This file changed since you selected the text. Select it again; your comment is kept.", detail: null };
+  }
   return notice(
     problem.code === "not_found" ? "Not saved: this subject no longer exists." : "Could not start a comment thread.",
     problem,
@@ -421,6 +495,15 @@ export function useCommentThreads(
   if (owner && !owner.disposed && owner.port === port && owner.identity === identity) {
     owner.subject = subject;
   }
+
+  // A placement can be selected before the panel's first read completes.
+  // Bind it to the file already visible in the reader at the time of the pick.
+  const placement = placementOf(subject);
+  useEffect(() => {
+    if (!port || mode !== "panel" || placement === null || placement === "null") return;
+    const shown = shownFilesOf(port).get(identity);
+    if (shown) shown.place = placement;
+  }, [port, identity, placement, mode]);
 
   // Applies an update for the owner that is still current. True only when the
   // update itself was adopted (built without throwing, for that owner).
@@ -730,10 +813,13 @@ export function useCommentThreads(
               latch(controller, problem);
               continue;
             }
+            if (problem.code === "not_found") controller.gone = true;
             apply(controller, (state) => ({
               ...state,
               phase: "ready",
-              loadError: notice("Could not load comments.", problem),
+              // Nexus or its plugin is away. What was read before stays, and a quiet line says why nothing is new.
+              loadError: problem.code === "unavailable" && state.threads.length
+                ? { message: problem.message, detail: null, code: "unavailable" } : notice("Could not load comments.", problem),
               unavailable: state.unavailable || problem.code === "not_found",
             }));
             continue;
@@ -756,6 +842,9 @@ export function useCommentThreads(
           let recovers = false;
           const inlineApplied: string[] = [];
           const inlineSatisfied = new Set<string>();
+          if (result.file) rememberShownFile(controller.port, controller.subject, result.file, true);
+          const back = controller.gone;
+          controller.gone = false;
           const adopted = apply(controller, (state) => {
             inlineApplied.length = 0;
             inlineSatisfied.clear();
@@ -790,12 +879,14 @@ export function useCommentThreads(
               ...state,
               phase: "ready",
               loadError: null,
+              unavailable: back ? false : state.unavailable,
               storeUnavailable: recovers ? null : state.storeUnavailable,
               olderThreads: result.olderThreads,
               hasOlderMatch: nextHasOlderMatch,
               threads,
               lastSent: result.lastSent ?? null,
               subjectClosed: result.subjectClosed ?? null,
+              file: result.file ?? null,
             };
           });
           // Same synchronous step as the adoption: nothing can run between.
@@ -853,6 +944,7 @@ export function useCommentThreads(
       pendingRecipients: "missing",
       starting: false,
       refused: false,
+      gone: false,
       refusalSeq: 0,
       localRevision: 0,
       olderThreadsSeq: 0,
@@ -890,7 +982,7 @@ export function useCommentThreads(
         const recipientsChanged =
           membershipChanged || change.change === "reply" || change.change === "appended";
         void runRefresh(controller, recipientsChanged ? "all" : "missing");
-      });
+      }, controller.subject);
     } catch (error) {
       apply(controller, (state) => ({
         ...state,
@@ -1106,48 +1198,33 @@ export function useCommentThreads(
     [latch, updateThread],
   );
 
-  // An operation belongs to its owner AND its refusal epoch:
-  // it continues only while this owner is current, not refused, and no
-  // refusal arrived since it started. A refusal followed by a recovery is a
-  // new epoch: a held admission or provider answer never resumes into it,
-  // never reaches a second recipient and never writes a receipt; the person
-  // clicks again.
-  const epochOf = useCallback((controller: Controller) => {
-    const epoch = controller.refusalSeq;
-    return () => !controller.disposed && controllerRef.current === controller
-      && !controller.refused && controller.refusalSeq === epoch;
-  }, []);
-  const unrefusedOf = useCallback((controller: Controller) => {
-    const epoch = controller.refusalSeq;
-    return () => !controller.refused && controller.refusalSeq === epoch;
+  // The last port this panel had. It stays when the panel is gone.
+  const portNow = useRef(port);
+  portNow.current = port;
+  const prepare = useCallback((body: string, send?: CommentSendIntent, requestId?: string, files: readonly AttachmentRef[] = NO_ATTACHMENTS): CommentPost | null => {
+    const controller = controllerRef.current;
+    if (!controller || controller.disposed) return null;
+    const { subject, pendingStart: pending, refusalSeq } = controller;
+    const { file } = storeRef.current;
+    const refused = () => controller.refused || controller.refusalSeq !== refusalSeq;
+    return {
+      controller, body, files, refused,
+      subject: (subject.kind === "file" || subject.kind === "file_range") && file ? { ...subject, seen: file } : subject,
+      requestId: requestId ?? (pending?.body === body && sameFiles(pending.files, files) && pending.placement === placeOf(subject) ? pending.requestId
+        : crypto.randomUUID().replaceAll("-", "")),
+      ...(send ? { send: { ...send, addressing: resolveCommentRecipients(send.delivery, send.typed, send.answered, newEntryOwnerPolicy(subject.kind)) } } : {}),
+      allowed: () => !refused() && portNow.current === controller.port,
+    };
   }, []);
 
-  // The Send that follows a save: resolve who it goes to NOW, from the
-  // host's delivery at this moment (never a copy from typing), and hand the saved comment to
-  // Nexus through `sendComment`: one send per recipient, the outcomes kept for the row.
+  // The Send that follows a save: one send per recipient through `sendComment`, the outcomes kept for the row.
   const sendSaved = useCallback(
-    async (
-      controller: Controller,
-      threadId: string,
-      entryId: string,
-      send: CommentSendIntent,
-      authority: Authority,
-    ): Promise<CommentSendOutcome[]> => {
-      let delivery: CommentDelivery | null = null;
-      try {
-        delivery = send.delivery();
-      } catch (error) {
-        reportRendererFailure(
-          "comments.delivery.resolve_failed",
-          "lens.comments.threads",
-          "comment delivery resolver threw after save",
-          { level: "error", error, details: { threadId, entryId } },
-        );
-        delivery = null;
-      }
-      const addressing = resolveCommentRecipients(delivery, send.typed);
-      if (!delivery || (!addressing.recipients.length && !addressing.unreachable.length)) return [];
+    async (post: CommentPost, threadId: string, entryId: string): Promise<CommentSendOutcome[]> => {
+      const { controller, subject, send, allowed } = post;
+      if (!send) return [];
+      const { delivery, addressing, shownTo, voiceContext } = send;
       const keep = (outcomes: CommentSendOutcome[]) => {
+        if (controller.disposed) sayUnsent(discussionName(subject), outcomes);
         updateThread(controller, threadId, (state) => ({
           ...state,
           sending: without(state.sending, entryId),
@@ -1155,39 +1232,20 @@ export function useCommentThreads(
         }));
         return outcomes;
       };
-      if (!authority.live()) {
-        return keep([
-          ...addressing.recipients.map(({ target, role }) => ({ label: target.label, role, ok: false, error: NOT_SENT_STOPPED })),
-          ...addressing.unreachable.map(({ role, name, reason, title }) => ({ label: name, role, ok: false, error: reason, ...(title ? { title } : {}) })),
-        ]);
+      if (!delivery || (!addressing.recipients.length && !addressing.unreachable.length)) {
+        const error = `Not sent: ${delivery?.unavailableReason ?? "agents cannot be reached right now."}`;
+        return shownTo?.length ? keep(shownTo.map((label) => ({ label, role: "mention", ok: false, error }))) : [];
       }
       const names = addressing.recipients.map(({ target }) => target.label).join(", ");
       if (names) {
         updateThread(controller, threadId, (state) => ({ ...state, sending: { ...state.sending, [entryId]: names } }));
       }
-      // The click's owner and refusal epoch still gate every step of the send: after a refusal
-      // (even one followed by a recovery) or once the panel moved on, nothing more is
-      // addressed or handed to Nexus. Nexus's answers already given are still recorded.
-      const port = controller.port;
-      const gatedPort = {
-        addressEntry: (id: string, recipients: Parameters<NonNullable<CommentsPort["addressEntry"]>>[1]) =>
-          authority.live() ? port.addressEntry!(id, recipients) : Promise.reject(new Error(STOPPED_WORDS)),
-        recordReceipt: port.recordReceipt ? port.recordReceipt.bind(port) : undefined,
-      } as unknown as CommentsPort;
-      const host = delivery;
-      const gatedDelivery: CommentDelivery = {
-        ...host,
-        send: (target, message) =>
-          authority.live() ? host.send(target, send.voiceContext ? { ...message, voiceContext: send.voiceContext } : message)
-            : Promise.resolve({ status: "refused", reason: NOT_SENT_STOPPED }),
-      };
       let outcomes: CommentSendOutcome[];
       try {
         outcomes = await sendComment({
-          port: typeof port.addressEntry === "function" ? gatedPort : port,
-          delivery: gatedDelivery,
-          entryId,
-          addressing,
+          port: controller.port, delivery, entryId, addressing, voiceContext,
+          ticketId: subject.kind === "task" ? subject.taskId : undefined,
+          stopped: () => (allowed() ? null : NOT_SENT_STOPPED),
         });
       } catch (error) {
         const words = humanErrorMessage(error, "Lens could not send it.");
@@ -1201,32 +1259,43 @@ export function useCommentThreads(
     [runRefresh, updateThread],
   );
 
-  // One append, bound to `controller` from its call to its follow-up refresh,
-  // under the click's `authority`. A latched owner dispatches nothing (a
-  // retained callback included). With `send`, the saved comment is then sent
-  // under the SAME authority (the same owner and refusal epoch, never a fresh
-  // one). The save's result does not wait for the send, whose outcome shows on
-  // the comment's row.
-  const appendWith = useCallback(
-    async (
-      controller: Controller,
-      threadId: string,
-      body: string,
-      send: CommentSendIntent | undefined,
-      authority: Authority,
-    ): Promise<CommentWriteResult> => {
+  /** Send a stored comment to one that it did not reach. It goes out under the number it has. */
+  const sendAgain = useCallback(async (threadId: string, entryId: string, to: CommentAddressInput) => {
+    const controller = controllerRef.current;
+    const deliver = controller?.port.deliverEntry;
+    if (!controller || controller.disposed || !deliver) return;
+    updateThread(controller, threadId, (state) => ({ ...state, sending: { ...state.sending, [entryId]: to.label } }));
+    const outcome: CommentSendOutcome = await contained(() => deliver(entryId, { recipients: [to] })).then(([answer]) => ({
+      label: to.label, role: "mention", ok: answer?.state === "sent", error: answer?.state === "sent" ? null : answer?.detail ?? "",
+      ...(answer?.state === "refused" || answer?.state === "sent" ? {} : { pending: true as const }),
+    }), (error) => ({ label: to.label, role: "mention", ok: false, error: failure(error).message, ...(failure(error).code === "unavailable" ? { pending: true as const } : {}) }));
+    updateThread(controller, threadId, (state) => ({ ...state, sending: without(state.sending, entryId),
+      sendOutcomes: { ...state.sendOutcomes, [entryId]: [...(state.sendOutcomes[entryId] ?? []).filter(({ label }) => label !== to.label), outcome] } }));
+    controller.localRevision += 1;
+    void runRefresh(controller);
+  }, [runRefresh, updateThread]);
+
+  // The save's result does not wait for the send, whose outcome shows on the comment's row.
+  const appendPost = useCallback(
+    async (post: CommentPost, threadId: string, answers?: { address: string }): Promise<CommentWriteResult> => {
+      const { controller, body, files, send } = post;
       if (controller.refused) return { ok: false, threadId, error: READ_ONLY };
-      if (!authority.unrefused()) return { ok: false, threadId, error: STOPPED };
+      if (post.refused()) return { ok: false, threadId, error: STOPPED };
       const current = controller.port;
       updateThread(controller, threadId, (state) => ({ ...state, busy: "append", error: null }));
       try {
-        const entry = await contained(() => current.appendComment(threadId, body));
+        const goes = send && hostSend(current, send.addressing, send.voiceContext);
+        const entry = await contained(() => files.length
+          ? current.appendComment(threadId, body, answers, post.requestId, goes || undefined, files)
+          : current.openWithEntry
+          ? goes ? current.appendComment(threadId, body, answers, post.requestId, goes) : current.appendComment(threadId, body, answers, post.requestId)
+          : answers ? current.appendComment(threadId, body, answers) : current.appendComment(threadId, body));
         controller.localRevision += 1;
         updateThread(controller, threadId, (state) => ({ ...withEntry(state, entry), busy: null }));
         void runRefresh(controller);
         if (send) {
           // Always started (an optional `onSent` must never skip the send itself).
-          const sent = sendSaved(controller, threadId, entry.id, send, authority);
+          const sent = sendSaved(post, threadId, entry.id);
           send.onSent?.(sent);
         }
         return { ok: true, threadId, entry };
@@ -1234,6 +1303,7 @@ export function useCommentThreads(
         const problem = failure(error);
         const result = appendFailureNotice(problem);
         updateThread(controller, threadId, (state) => ({ ...state, busy: null, error: result }));
+        if (controller.disposed) sayUnseen(unsaved(controller, result));
         if (isStoreRefusal(problem)) latch(controller, problem);
         if (problem.code === "thread_closed" || problem.code === "not_found") {
           void runRefresh(controller);
@@ -1244,52 +1314,37 @@ export function useCommentThreads(
     [latch, runRefresh, sendSaved, updateThread],
   );
 
-
-  // A click's owner and refusal epoch, taken at the click BEFORE any await
-  // of the panel (a host's preflight check): handed to startThread, which
-  // refuses it once Lens refused (even after a recovery) or moved on.
-  const captureClick = useCallback((): CommentClickAuthority | null => {
-    const controller = controllerRef.current;
-    if (!controller || controller.disposed) return null;
-    return { live: epochOf(controller), unrefused: unrefusedOf(controller), token: controller };
-  }, [epochOf, unrefusedOf]);
-
-  // The click's authority is taken here, at the click: its owner and refusal epoch.
   const appendTo = useCallback(
-    (threadId: string, body: string, send?: CommentSendIntent): Promise<CommentWriteResult> => {
-      const controller = controllerRef.current;
-      if (!controller || controller.disposed) {
-        return Promise.resolve({
-          ok: false,
-          threadId,
-          error: { message: "Comments are not available.", detail: null },
-        });
-      }
-      return appendWith(controller, threadId, body, send, {
-        live: epochOf(controller),
-        unrefused: unrefusedOf(controller),
-      });
+    async (threadId: string, body: string, send?: CommentSendIntent, answers?: { address: string }, requestId?: string,
+      files: readonly AttachmentRef[] = NO_ATTACHMENTS): Promise<CommentWriteResult> => {
+      const pending = controllerRef.current?.pendingAppend;
+      const parent = answers?.address;
+      const retry = pending?.threadId === threadId && pending.body === body && pending.parent === parent
+        && sameFiles(pending.files, files);
+      const post = prepare(body, send, requestId ?? (retry ? pending.requestId : crypto.randomUUID().replaceAll("-", "")), files);
+      if (!post) return { ok: false, threadId, error: NOT_AVAILABLE };
+      if (!requestId) post.controller.pendingAppend = { threadId, body, files, parent, requestId: post.requestId };
+      const result = await appendPost(post, threadId, answers);
+      if (result.ok && post.controller.pendingAppend?.requestId === post.requestId) post.controller.pendingAppend = undefined;
+      return result;
     },
-    [appendWith, epochOf, unrefusedOf],
+    [appendPost, prepare],
   );
 
-  // Open plus first comment is one operation of one owner, under ONE
-  // authority taken at the click: it holds the owner's start lock and
-  // `openingThread` until the first append settles, and its append goes to
-  // the port that opened the thread. A refusal that arrived while the open
-  // was out ends that authority, even after a recovery: the thread stands,
-  // its first comment is not saved or sent, and the draft moves to it.
-  const startThread = useCallback(
-    async (body: string, send?: CommentSendIntent, click?: CommentClickAuthority | null): Promise<CommentWriteResult> => {
-      const controller = controllerRef.current;
-      if (!controller || controller.disposed) {
-        return { ok: false, threadId: null, error: { message: "Comments are not available.", detail: null } };
-      }
+  /** The person was told that another file is there. It is read now, and the next save is for that one. */
+  const lookAgain = useCallback(async (controller: Controller) => {
+    await runRefresh(controller);
+    const now = shownFilesOf(controller.port).get(controller.identity);
+    if (now) now.replaced = null;
+  }, [runRefresh]);
+
+  // Open plus first comment is one operation: it holds `openingThread` until the comment is saved. On older ports the
+  // comment is a step of its own. `movedTo`: where the text of the comment's place was found again.
+  const savePost = useCallback(
+    async (post: CommentPost, movedTo?: CommentFilePlacement | null): Promise<CommentWriteResult> => {
+      const { controller, body, files, requestId, send } = post;
       if (controller.refused) return { ok: false, threadId: null, error: READ_ONLY };
-      // The click's authority, taken BEFORE the host's preflight check: a
-      // refusal (recovered or not) or another owner since then ends it here,
-      // before any open, append, add or send.
-      if (click && (click.token !== controller || !click.live())) return { ok: false, threadId: null, error: STOPPED };
+      if (post.refused()) return { ok: false, threadId: null, error: STOPPED };
       if (controller.starting) {
         return {
           ok: false,
@@ -1297,16 +1352,34 @@ export function useCommentThreads(
           error: { message: "A comment thread is already being started.", detail: null },
         };
       }
-      const live = click?.live ?? epochOf(controller);
-      const unrefused = click?.unrefused ?? unrefusedOf(controller);
+      const shown = shownFilesOf(controller.port).get(controller.identity);
+      const replaced = shown?.replaced ?? null;
+      if (shown) shown.replaced = null;
+      if (replaced !== null && replaced === placementOf(post.subject)) {
+        apply(controller, (state) => ({ ...state, newThreadError: FILE_MOVED }));
+        await lookAgain(controller);
+        return { ok: false, threadId: null, error: FILE_MOVED };
+      }
       controller.starting = true;
       const current = controller.port;
-      const subjectAtStart = controller.subject;
+      const subject = movedTo && post.subject.kind === "file" ? { ...post.subject, placement: movedTo } : post.subject;
       apply(controller, (state) => ({ ...state, openingThread: true, newThreadError: null }));
       try {
         let opened: CommentThreadView;
+        let first: CommentEntryView | undefined;
         try {
-          opened = await contained(() => current.openThread(subjectAtStart));
+          if (current.openWithEntry) {
+            const goes = send && hostSend(current, send.addressing, send.voiceContext);
+            controller.pendingStart = { body, files, placement: placeOf(post.subject), requestId };
+            const saved = await (files.length
+              ? current.openWithEntry(subject, body, requestId, goes || undefined, files)
+              : current.openWithEntry(subject, body, requestId, ...(goes ? [goes] as const : [])));
+            opened = saved.thread;
+            first = saved.entry;
+            controller.pendingStart = undefined;
+          } else {
+            opened = await contained(() => current.openThread(subject));
+          }
         } catch (error) {
           const problem = failure(error);
           const result = openFailureNotice(problem);
@@ -1315,7 +1388,9 @@ export function useCommentThreads(
             newThreadError: result,
             unavailable: state.unavailable || problem.code === "not_found",
           }));
+          if (controller.disposed) sayUnseen(unsaved(controller, result));
           if (isStoreRefusal(problem)) latch(controller, problem);
+          if (problem.code === "file_moved") await lookAgain(controller);
           return { ok: false, threadId: null, error: result };
         }
         // The open was dispatched, so its result stands.
@@ -1323,27 +1398,40 @@ export function useCommentThreads(
         apply(controller, (state) => ({
           ...state,
           threads: [
-            freshThread(opened),
+            first ? withEntry(state.threads.find(row => row.thread.id === opened.id) ?? freshThread(opened), first)
+              : freshThread(opened),
             ...state.threads.filter((thread) => thread.thread.id !== opened.id),
           ],
         }));
+        if (first) {
+          // The note is already committed. A later refusal can only stop delivery.
+          void runRefresh(controller);
+          if (send) {
+            const sent = sendSaved(post, opened.id, first.id);
+            send.onSent?.(sent);
+          }
+          return { ok: true, threadId: opened.id, alias: opened.alias, entry: first };
+        }
         // Its recipient rows (display data) are read at once.
         loadRecipients(controller, [opened.id]);
-        // The chained append runs only under the click's authority: a refusal
-        // that arrived while the open was out (recovered or not) ends it.
-        if (!unrefused()) {
+        if (post.refused()) {
           const stopped = controller.refused ? READ_ONLY : STOPPED;
           updateThread(controller, opened.id, (state) => ({ ...state, error: stopped }));
+          if (controller.disposed) sayUnseen(unsaved(controller, stopped));
           return { ok: false, threadId: opened.id, error: stopped };
         }
-        return await appendWith(controller, opened.id, body, send, { live, unrefused });
+        return await appendPost(post, opened.id);
       } finally {
         controller.starting = false;
         apply(controller, (state) => ({ ...state, openingThread: false }));
       }
     },
-    [appendWith, apply, epochOf, latch, loadRecipients, unrefusedOf, updateThread],
+    [appendPost, apply, latch, loadRecipients, lookAgain, runRefresh, sendSaved, updateThread],
   );
+  const startThread = useCallback((body: string, send?: CommentSendIntent, files?: readonly AttachmentRef[]): Promise<CommentWriteResult> => {
+    const post = prepare(body, send, undefined, files);
+    return post ? savePost(post) : Promise.resolve({ ok: false, threadId: null, error: NOT_AVAILABLE });
+  }, [prepare, savePost]);
 
   const setThreadState = useCallback(
     async (threadId: string, next: "close" | "reopen"): Promise<boolean> => {
@@ -1366,6 +1454,9 @@ export function useCommentThreads(
           busy: null,
           error: notice(next === "close" ? "Could not close the comment thread." : "Could not reopen the comment thread.", problem),
         }));
+        if (controller.disposed) {
+          sayUnseen(`The discussion on ${discussionName(controller.subject)} could not be ${next === "close" ? "closed" : "reopened"}. ${problem.message}`);
+        }
         if (isStoreRefusal(problem)) latch(controller, problem);
         return false;
       }
@@ -1382,8 +1473,10 @@ export function useCommentThreads(
     loadOlderThreads,
     loadOlderEntries,
     appendTo,
+    sendAgain,
     startThread,
-    captureClick,
+    prepare,
+    savePost,
     closeThread: (threadId: string) => setThreadState(threadId, "close"),
     reopenThread: (threadId: string) => setThreadState(threadId, "reopen"),
   };

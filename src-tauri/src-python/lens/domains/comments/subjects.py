@@ -244,6 +244,21 @@ _ABSOLUTE_PATH_MAX = 4096
 _ANCHOR_MAX = 6000
 _FILE_QUOTE_MAX = 2000
 _FILE_CONTENT_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+_FILE_COMMIT = re.compile(r"[0-9a-fA-F]{7,64}")
+_FILE_BRANCH_MAX = 256
+
+
+def _parse_file_revision(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise RuntimeError("file revision must be an object")
+    _fields(raw, {"commit"}, {"branch"}, "file revision")
+    out: dict[str, str] = {"commit": _token(raw["commit"], _FILE_COMMIT, "file revision commit").lower()}
+    if "branch" in raw:
+        branch = single_line_text(raw["branch"], "file revision branch", max_len=_FILE_BRANCH_MAX, required=True)
+        if branch.startswith("-") or ".." in branch or "\\" in branch or any(ch.isspace() for ch in branch):
+            raise RuntimeError("invalid file revision branch")
+        out["branch"] = branch
+    return out
 
 
 def absolute_path(value: Any, label: str = "file path") -> str:
@@ -267,7 +282,7 @@ def absolute_path(value: Any, label: str = "file path") -> str:
 
 
 def _parse_file_subject(raw: dict[str, Any]) -> Subject:
-    optional = {"quote", "projectId"}
+    optional = {"quote", "projectId", "revision"}
     if raw.get("block") == "list_item":
         optional.add("contentHash")
     _fields(raw, {"kind", "v", "path", "startLine", "endLine", "block", "anchor"}, optional, "file")
@@ -282,6 +297,8 @@ def _parse_file_subject(raw: dict[str, Any]) -> Subject:
     value["block"] = raw["block"]
     if "contentHash" in raw:
         value["contentHash"] = _token(raw["contentHash"], _FILE_CONTENT_HASH, "file contentHash")
+    if "revision" in raw:
+        value["revision"] = _parse_file_revision(raw["revision"])
     anchor = multiline_text(raw["anchor"], "file anchor", max_len=_ANCHOR_MAX)
     if not anchor.strip():
         raise RuntimeError("file anchor cannot be empty")

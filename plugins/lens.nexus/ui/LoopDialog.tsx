@@ -1,31 +1,11 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent } from "react";
 import { LoopSchedule } from "./LoopSchedule";
-import { Dialog } from "radix-ui";
-import { Check, Repeat2, X } from "lucide-react";
-import { FormField } from "@/ui/design/patterns/forms";
-import { Button, Input, Select, Textarea } from "@/ui/design/primitives/controls";
+import { Check } from "lucide-react";
+import { FormField } from "@lens/plugin";
+import { Button, Input, Select, Textarea } from "@lens/plugin";
 import { DetailPage, KeyValueRow, PageHeader, Panel } from "./components/kit";
 import { RelatedLinks } from "./JobParts";
 import { humanKind, humanTarget, jobErrorText, loopSchedule, type LoopDraft, type LoopKind, type LoopRow, type LoopScheduler, type LoopsBackend } from "./loopsApi";
-
-export function LoopDialog({ title, close, busy, children, footer, submit }: {
-  title: string; close(): void; busy: boolean; children: ReactNode; footer: ReactNode; submit(event: FormEvent): void;
-}) {
-  return <Dialog.Root open onOpenChange={open => { if (!open && !busy) close(); }}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="nxl-overlay" />
-      <Dialog.Content className="nxl-dialog" aria-describedby={undefined}>
-        <form onSubmit={submit}>
-          <header><Dialog.Title><Repeat2 size={17} />{title}</Dialog.Title>
-            <Dialog.Close className="nxl-icon" aria-label="Close dialog" disabled={busy}><X size={16} /></Dialog.Close>
-          </header>
-          {children}
-          <footer>{footer}</footer>
-        </form>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>;
-}
 
 const schedules = [
   ["Every 15 minutes", "Every 15 minutes"],

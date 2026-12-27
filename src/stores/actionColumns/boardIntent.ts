@@ -10,6 +10,7 @@
 // intent is current (`reportBoardGesture`): never on another visit.
 import { lensRuntimeVisit } from "@/runtime";
 import { columnsFor, columnsState } from "./actionColumns";
+import { said } from "@/lib/boardWord";
 
 export type BoardIntent = {
   /** The runtime installation the control showed. */
@@ -107,6 +108,6 @@ export function reportBoardGesture(
   void pending.catch((error: unknown) => {
     if (error instanceof BoardGestureRefused && error.silent) return;
     if (!boardIntentCurrent(intent)) return;
-    show(error instanceof BoardGestureRefused ? error.message : words(error));
+    show(said(intent.scope, error instanceof BoardGestureRefused ? error.message : words(error)));
   });
 }

@@ -191,3 +191,80 @@ def test_subtask_progress_never_changes_the_story(events: Any) -> None:
 
     listed = {item.id: item for item in _run(action_items_list_impl(_FakeHandle())).items}
     assert (listed[story.id].status, listed[story.id].completedAt) == ("in_progress", None)
+
+
+@pytest.mark.parametrize("general_parent", [False, True])
+def test_cross_shape_parent_refused_inside_transaction(events, general_parent):
+    general = {"workShape": "general"}
+    parent = _create("Parent", metadata=general if general_parent else {})
+    child_shape = {} if general_parent else general
+    child = _create("Child", metadata=child_shape)
+    hint = "lens-cmd task-board" if general_parent else "lens-cmd projects ticket"
+    with pytest.raises(ValueError, match=hint):
+        _create("Another", parent_id=parent.id, metadata=child_shape)
+    with pytest.raises(ValueError, match=hint):
+        _update(child.id, {"parent_id": parent.id})
+
+
+def test_board_reads_reflect_detached_reparented_moved_and_grouped_subtasks(
+    tmp_path: Path, events: Any
+) -> None:
+    from lens.domains.board.service import (
+        _list_lens_items_direct_conn,
+        _project_single_lens_item,
+    )
+    from lens.domains.projects.action_items import action_items_group_into_story_impl
+    from lens.schemas import ActionItemsGroupIntoStoryArgs
+
+    def read_parent(item_id: str) -> str | None:
+        got = _project_single_lens_item(item_id)
+        conn = sqlite3.connect(tmp_path / "ui-cache.sqlite3")
+        try:
+            listed, _ = _list_lens_items_direct_conn(conn)
+        finally:
+            conn.close()
+        from_list = next(item for item in listed if item["id"] == item_id)
+        assert got["parent_id"] == from_list["parent_id"]
+        return got["parent_id"]
+
+    alpha = _project("Alpha")
+    beta = _project("Beta")
+    story_a = _create("Story A", egregoreProjectId=alpha)
+    story_b = _create("Story B", egregoreProjectId=alpha)
+    child = _create("Child task", egregoreProjectId=alpha, parent_id=story_a.id)
+    assert read_parent(child.id) == story_a.id
+
+    # Re-parent child from Story A -> Story B
+    _update(child.id, {"parent_id": story_b.id})
+    assert read_parent(child.id) == story_b.id
+
+    # Detach child completely
+    _update(child.id, {"parent_id": None})
+    assert read_parent(child.id) is None
+
+    # Attach to Story A, then move to project Beta (must stay detached on board read)
+    _update(child.id, {"parent_id": story_a.id})
+    assert read_parent(child.id) == story_a.id
+    _update(child.id, {"egregoreProjectId": beta})
+    assert read_parent(child.id) is None
+
+    # Move back to Alpha under Story A, then move to Ideas (must stay detached on board read)
+    _update(child.id, {"egregoreProjectId": alpha, "parent_id": story_a.id})
+    assert read_parent(child.id) == story_a.id
+    _update(child.id, {"idea": True})
+    assert read_parent(child.id) is None
+
+    # Group standalone ticket into a new story (board read must show the new story as parent)
+    solo = _create("Solo ticket", egregoreProjectId=alpha)
+    grouped = _run(
+        action_items_group_into_story_impl(
+            ActionItemsGroupIntoStoryArgs(
+                title="Grouped story",
+                item_ids=[solo.id],
+                project_id=alpha,
+                expected_updated_at={solo.id: solo.updatedAt},
+            ),
+            _FakeHandle(),
+        )
+    )
+    assert read_parent(solo.id) == grouped.story.id

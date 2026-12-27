@@ -1,6 +1,6 @@
 # Nerve Center documentation coverage
 
-T-1138 · Phase 3 · Projects owns documentation assessments under C45.
+Phase 3 · Projects owns documentation assessments under C45.
 C37 owns ticket facts and associations. C44 owns repository bindings.
 
 ## Recording an assessment

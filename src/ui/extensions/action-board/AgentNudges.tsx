@@ -3,11 +3,9 @@ import { useLensRuntimeOptional } from "../../../runtime";
 import { currentBoardVisit, isBoardVisitCurrent } from "./actionBoardStore";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 
-/** An agent preference, not a pause on the displayed ticket. */
-export function AgentNudges({ agentId, projectId }: { agentId: string; projectId?: string | null }) {
+/** Whether an agent is reminded when it is idle: its own preference, not a pause on one ticket. Null where that cannot be set. */
+export function useIdleReminders(agentId: string) {
   const board = useLensRuntimeOptional()?.actionItems;
-  const ownerDisplay = useTicketOwnerDisplay();
-  const displayName = ownerDisplay(projectId, agentId).name || agentId;
   const [refresh, retry] = useState(0);
   const [snapshot, set] = useState<{ paused: boolean; untilMs: number | null }>();
   const [pending, busy] = useState(false);
@@ -16,7 +14,7 @@ export function AgentNudges({ agentId, projectId }: { agentId: string; projectId
   const generation = useRef(0);
   const visit = currentBoardVisit();
   useEffect(() => {
-    if (!board?.getNudgePause || !board.setNudgePause) return;
+    if (!agentId || !board?.getNudgePause || !board.setNudgePause) return;
     set(undefined);
     fail(false);
     let live = true;
@@ -44,7 +42,7 @@ export function AgentNudges({ agentId, projectId }: { agentId: string; projectId
     const timer = setTimeout(() => retry(n => n + 1), Math.min(2147483647, Math.max(1000, snapshot.untilMs - Date.now())));
     return () => clearTimeout(timer);
   }, [snapshot, pending, failed]);
-  if (!board?.getNudgePause || !board.setNudgePause) return null;
+  if (!agentId || !board?.getNudgePause || !board.setNudgePause) return null;
   async function toggle() {
     if (lock.current || !snapshot || !visit || board !== visit.door || !isBoardVisitCurrent(visit)) return;
     lock.current = true;
@@ -62,8 +60,22 @@ export function AgentNudges({ agentId, projectId }: { agentId: string; projectId
       busy(false);
     }
   }
-  return failed ? <p role="alert">Could not confirm idle nudges. <button type="button"
-    onClick={() => { fail(false); set(undefined); retry(n => n + 1); }}>Retry</button></p>
-    : <button type="button" className="lens-task-chip lens-task-chip-action" disabled={!snapshot || pending}
-      onClick={() => void toggle()}>{snapshot?.paused ? "Resume" : "Pause"} idle nudges for {displayName}</button>;
+  return {
+    paused: snapshot?.paused,
+    ready: Boolean(snapshot) && !pending,
+    failed,
+    toggle: () => void toggle(),
+    again: () => { fail(false); set(undefined); retry(n => n + 1); },
+  };
+}
+
+export function AgentNudges({ agentId, projectId }: { agentId: string; projectId?: string | null }) {
+  const ownerDisplay = useTicketOwnerDisplay();
+  const displayName = ownerDisplay(projectId, agentId).name || agentId;
+  const reminders = useIdleReminders(agentId);
+  if (!reminders) return null;
+  const { paused, ready, failed, toggle, again } = reminders;
+  return failed ? <p role="alert">Could not confirm idle nudges. <button type="button" onClick={again}>Retry</button></p>
+    : <button type="button" className="lens-task-chip lens-task-chip-action" disabled={!ready}
+      onClick={toggle}>{paused ? "Resume" : "Pause"} idle nudges for {displayName}</button>;
 }

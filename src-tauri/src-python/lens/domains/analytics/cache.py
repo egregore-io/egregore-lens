@@ -116,11 +116,8 @@ def _ensure_private_file(path: Path) -> bool:
     if not _is_safe_path(path):
         return False
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(path.parent, 0o700)
-        except OSError:
-            pass
+        # The file is private itself; an existing folder may be shared on purpose.
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags = os.O_CREAT | os.O_RDWR
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW

@@ -1,0 +1,493 @@
+import { describe, expect, it, vi } from "vitest";
+import { BridgeLiveHub, type BridgeLiveHubEvent } from "./bridgeChatReader";
+import {
+  BridgeCommandsClient,
+  classifyBridgeCommandError,
+  parseBridgeCommandOutcome,
+} from "./bridgeCommands";
+import { HookRequestStore } from "./hookRequests";
+import { SessionOutgoingRows } from "./sessionOutgoing";
+import { NexusStore } from "./store";
+
+type MockBridge = {
+  hub: BridgeLiveHub;
+  requests: Array<{ method: string; params: Record<string, unknown> }>;
+  setAvailable: (caps: string[] | null) => void;
+  emit: (event: BridgeLiveHubEvent) => void;
+  setHandler: (fn: (method: string, params: Record<string, unknown>) => Promise<unknown>) => void;
+};
+
+function createMockBridgeHub(): MockBridge {
+  const listeners = new Set<(event: BridgeLiveHubEvent) => void>();
+  let available = false;
+  let caps: string[] = [];
+  const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let handler: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => ({
+    ok: true,
+    status: "done",
+    result: {},
+  });
+
+  const hub = {
+    isAvailable: () => available,
+    hasCapability: (cap: string) => caps.includes(cap),
+    onBridgeEvent: (listener: (event: BridgeLiveHubEvent) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    request: async (method: string, params: Record<string, unknown> = {}) => {
+      requests.push({ method, params });
+      return handler(method, params);
+    },
+  } as unknown as BridgeLiveHub;
+
+  return {
+    hub,
+    requests,
+    setAvailable(nextCaps: string[] | null) {
+      available = nextCaps !== null;
+      caps = nextCaps ?? [];
+      const status = available
+        ? ({ available: true, daemonBootId: "boot-1", capabilities: caps, liveStatus: "connected" } as const)
+        : ({ available: false, reason: "offline" } as const);
+      for (const l of listeners) l({ type: "status", status });
+    },
+    emit(event: BridgeLiveHubEvent) {
+      for (const l of listeners) l(event);
+    },
+    setHandler(fn) {
+      handler = fn;
+    },
+  };
+}
+
+describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
+  it("requires both send and operator_proof capabilities and refuses commands while offline without queueing", async () => {
+    const mock = createMockBridgeHub();
+    const client = new BridgeCommandsClient(mock.hub);
+
+    expect(client.isAvailable()).toBe(false);
+    mock.setAvailable(["live_wal", "send"]);
+    expect(client.isAvailable()).toBe(false);
+
+    const offline = await client.promptChat({
+      clientMessageId: "cm_off",
+      name: "worker",
+      text: "hello",
+      agentId: "a_1",
+      expectedSessionId: "s_1",
+    });
+    expect(offline.status).toBe("not_sent");
+    expect(mock.requests).toHaveLength(0);
+
+    mock.setAvailable(["live_wal", "send", "operator_proof"]);
+    expect(client.isAvailable()).toBe(true);
+    client.dispose();
+  });
+
+  it("sends chat.prompt, chat.send, chat.stop (turnId guard), chat.steer, and question.answer with exact Nexus shapes", async () => {
+    const mock = createMockBridgeHub();
+    mock.setAvailable(["live_wal", "send", "operator_proof"]);
+    const client = new BridgeCommandsClient(mock.hub);
+
+    // 1. Direct session prompt -> chat.prompt
+    mock.setHandler(async () => ({ ok: true, callId: "cm_p1", status: "done", result: { delivered: true } }));
+    const pRes = await client.promptChat({
+      clientMessageId: "cm_p1",
+      name: "worker",
+      text: "run tests",
+      agentId: "a_1",
+      expectedSessionId: "s_1",
+    });
+    expect(pRes).toMatchObject({ status: "done", callId: "cm_p1" });
+    expect(mock.requests[0]).toEqual({
+      method: "live.command",
+      params: {
+        callId: "cm_p1",
+        method: "chat.prompt",
+        params: {
+          name: "worker",
+          text: "run tests",
+          clientMessageId: "cm_p1",
+          agentId: "a_1",
+          expectedSessionId: "s_1",
+        },
+      },
+    });
+
+    // 2. Bus send -> chat.send returning "checking" + live.command.status lookup
+    mock.setHandler(async (method) => {
+      if (method === "live.command") {
+        return { ok: true, callId: "cm_s1", status: "checking", message: "being checked" };
+      }
+      return {
+        ok: true,
+        callId: "cm_s1",
+        found: true,
+        outcome: { ok: true, callId: "cm_s1", status: "done", result: { messageId: "m_1" } },
+      };
+    });
+    const sRes = await client.sendChat({
+      clientMessageId: "cm_s1",
+      text: "hello thread",
+      threadId: "t_general",
+    });
+    expect(sRes).toEqual({ status: "checking", callId: "cm_s1", message: "being checked" });
+    const statusRes = await client.commandStatus("cm_s1");
+    expect(statusRes).toMatchObject({ ok: true, found: true, outcome: { status: "done", callId: "cm_s1" } });
+
+    // 3. Stop with turnId guard -> turn_ended / turn_mismatch preserved cleanly
+    mock.setHandler(async () => ({
+      ok: false,
+      callId: "stop_1",
+      status: "turn_mismatch",
+      requestedTurnId: "turn_old",
+      activeTurnId: "turn_new",
+      message: "another turn is active",
+    }));
+    const stopRes = await client.stopChat({
+      callId: "stop_1",
+      sessionId: "s_1",
+      agentId: "a_1",
+      name: "worker",
+      turnId: "turn_old",
+    });
+    expect(stopRes).toMatchObject({
+      status: "turn_mismatch",
+      code: "turn_mismatch",
+      requestedTurnId: "turn_old",
+      activeTurnId: "turn_new",
+    });
+
+    // 4. Steer -> chat.steer
+    mock.setHandler(async () => ({ ok: true, callId: "st_1", status: "done", result: {} }));
+    const steerRes = await client.steerChat({
+      clientMessageId: "st_1",
+      name: "worker",
+      text: "focus on tests first",
+      agentId: "a_1",
+      expectedSessionId: "s_1",
+    });
+    expect(steerRes).toMatchObject({ status: "done", callId: "st_1" });
+
+    // 5. Question / permission answer -> exact Rust DecisionReplyPayload (`method` + `runtimeId` inside payload)
+    mock.setHandler(async () => ({
+      ok: true,
+      callId: "qa_perm_1",
+      status: "done",
+      result: { requestId: "req_p1", state: "answered", resolvedBy: "lens", selectedOptionId: "allow_once", settledAtMs: 1234 },
+    }));
+    const qaRes = await client.answerQuestion({
+      callId: "qa_perm_1",
+      sessionId: "s_1",
+      requestId: "req_p1",
+      method: "session/request_permission",
+      runtimeId: "rt_1",
+      payload: { outcome: { outcome: "selected", optionId: "allow_once" } },
+    });
+    expect(qaRes).toMatchObject({ status: "done", callId: "qa_perm_1" });
+    expect(mock.requests[mock.requests.length - 1]).toEqual({
+      method: "live.command",
+      params: {
+        callId: "qa_perm_1",
+        method: "question.answer",
+        params: {
+          sessionId: "s_1",
+          requestId: "req_p1",
+          payload: {
+            method: "session/request_permission",
+            runtimeId: "rt_1",
+            outcome: { outcome: "selected", optionId: "allow_once" },
+          },
+        },
+      },
+    });
+
+    client.dispose();
+  });
+
+  it("classifies transport timeout/close after send as unknown (never failed)", () => {
+    expect(classifyBridgeCommandError("c_1", Object.assign(new Error("timeout"), { kind: "unknown" }))).toEqual({
+      status: "unknown",
+      callId: "c_1",
+      message: "timeout",
+    });
+    expect(parseBridgeCommandOutcome("c_2", { ok: false, status: "already_settled", result: { requestId: "r_1" } })).toEqual({
+      status: "already_settled",
+      callId: "c_2",
+      result: { requestId: "r_1" },
+    });
+  });
+
+  it("drives HookRequestStore open + reply + settle for permissions and questions completely without Gateway", async () => {
+    const mock = createMockBridgeHub();
+    mock.setAvailable(["live_wal", "send", "operator_proof"]);
+    const client = new BridgeCommandsClient(mock.hub);
+
+    const backendInvoke = vi.fn().mockRejectedValue(new Error("Gateway is OFF — must not be called"));
+    const store = new HookRequestStore({
+      events: {
+        on: () => {
+          const fn = (() => {}) as (() => void) & { ready: Promise<void> };
+          fn.ready = Promise.resolve();
+          return fn;
+        },
+      },
+      backend: { invoke: backendInvoke },
+    });
+
+    const GW = "bridge://local";
+    store.setBridgeQuestionSource({
+      isActive: () => client.isAvailable(),
+      readPending: () => client.readPendingQuestions(),
+    });
+    store.setBridgeQuestionReply((row, body) =>
+      client
+        .answerQuestion({
+          callId: `qa-${row.requestId}-${row.offerSeq}`,
+          sessionId: row.sessionId,
+          requestId: row.requestId,
+          method: row.method,
+          runtimeId: row.runtimeId,
+          payload: body as unknown as Record<string, unknown>,
+        })
+        .then((outcome) => (outcome.status === "done" ? outcome.result : null)),
+    );
+    const offQ = client.onQuestionEvent((ev) => store.receiveBridgeOpen(GW, ev.item));
+    const offS = client.onSettledEvent((ev) =>
+      store.receiveBridgeSettled(GW, ev.sessionId, ev.agentId, ev.questionId, ev.payload),
+    );
+
+    const pendingPermission = {
+      requestId: "req_perm_1",
+      method: "session/request_permission",
+      agentId: "a_1",
+      sessionId: "s_1",
+      runtimeId: "s_1",
+      harness: "claude",
+      createdAtMs: 1_700_000_000_000,
+      params: {
+        sessionId: "s_1",
+        toolCall: { toolCallId: "tc_1", title: "Run cargo test" },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      },
+    };
+    mock.setHandler(async (method) => {
+      if (method === "core.query") return { ok: true, items: [pendingPermission] };
+      return {
+        ok: true,
+        callId: "qa-req_perm_1-0",
+        status: "done",
+        result: {
+          requestId: "req_perm_1",
+          state: "settled",
+          resolvedBy: "lens",
+          selectedOptionId: "allow_once",
+          settledAtMs: 1_700_000_001_000,
+        },
+      };
+    });
+
+    store.reconcile({
+      status: {
+        configured: true,
+        connected: true,
+        writeAuthenticated: true,
+        gatewayUrl: GW,
+        recordingMode: "bridge",
+      },
+      sourceEpoch: 1,
+      rosterEpoch: 1,
+      gatewayOffline: false,
+      hydratedFromCache: false,
+      members: [],
+      runtimes: [],
+    } as never);
+    await store.refreshPermissions();
+
+    // Hydrated without calling Gateway backend.invoke at all.
+    expect(backendInvoke).not.toHaveBeenCalled();
+    const lane = { gatewayUrl: GW, agentId: "a_1", sessionId: "s_1" };
+    expect(store.forLane(lane)).toHaveLength(1);
+    expect(store.forLane(lane)[0]!.requestId).toBe("req_perm_1");
+
+    // Live elicitation question arrives over `live.question`.
+    mock.emit({
+      type: "event",
+      event: "live.question",
+      data: {
+        agentId: "a_1",
+        sessionId: "s_1",
+        data: {
+          requestId: "req_q_2",
+          method: "elicitation/create",
+          agentId: "a_1",
+          sessionId: "s_1",
+          runtimeId: "s_1",
+          harness: "claude",
+          createdAtMs: 1_700_000_002_000,
+          params: {
+            mode: "form",
+            message: "Choose deployment environment",
+            requestedSchema: { type: "object", properties: { env: { type: "string" } } },
+          },
+        },
+      },
+    });
+    expect(store.forLane(lane).map((r) => r.requestId)).toEqual(["req_perm_1", "req_q_2"]);
+
+    // Operator clicks Allow once -> signed `question.answer` over bridge, zero Gateway calls!
+    const permRow = store.forLane(lane)[0]!;
+    const receipt = await store.reply(permRow, { outcome: { outcome: "selected", optionId: "allow_once" } });
+    expect(receipt).toMatchObject({ requestId: "req_perm_1", state: "settled", selectedOptionId: "allow_once" });
+    expect(backendInvoke).not.toHaveBeenCalled();
+    expect(store.forLane(lane).find((r) => r.requestId === "req_perm_1")?.state).toBe("settled");
+    expect(store.getPendingSnapshot().map((r) => r.requestId)).toEqual(["req_q_2"]);
+
+    // `live.settled` transitions the elicitation question to settled cleanly.
+    mock.emit({
+      type: "event",
+      event: "live.settled",
+      data: {
+        agentId: "a_1",
+        sessionId: "s_1",
+        data: {
+          questionId: "req_q_2",
+          settled: true,
+          payload: { requestId: "req_q_2", state: "settled", resolvedBy: "lens", settledAtMs: 1_700_000_003_000 },
+        },
+      },
+    });
+    expect(store.forLane(lane).find((r) => r.requestId === "req_q_2")?.state).toBe("settled");
+    expect(store.getPendingSnapshot()).toHaveLength(0);
+
+    offQ();
+    offS();
+    store.dispose();
+    client.dispose();
+  });
+
+  it("marks NexusStore writeAuthenticated=true when bridge send is ready so sign-in banner & modal stay closed", () => {
+    const store = new NexusStore({
+      backend: { invoke: vi.fn() },
+      events: { on: () => () => {} },
+    } as never);
+    let sendReady = false;
+    store.attachBridgeAgents({
+      isActive: () => true,
+      nodeId: () => "node-local-1",
+      refresh: async () => {},
+      isSendReady: () => sendReady,
+    });
+    store.applyBridgeRoster({
+      bootId: "boot-1",
+      liveSeq: 1,
+      viewer: { localOperatorName: "Owner", localOperatorProject: "default", nodeId: "node-local-1" },
+      members: [],
+      runtimes: [],
+      openQuestionsByAgent: {},
+    });
+    expect(store.getSnapshot().status?.connected).toBe(true);
+    expect(store.getSnapshot().status?.writeAuthenticated).toBeUndefined();
+
+    sendReady = true;
+    store.syncBridgeSendAuth();
+    expect(store.getSnapshot().status?.writeAuthenticated).toBe(true);
+
+    // A stray Gateway transport error never flips a local bridge viewer offline.
+    const held = store.reportGatewayFailure(
+      new Error("connection refused: bridge://local"),
+      store.getSnapshot().status?.gatewayUrl,
+      store.getSnapshot().sourceEpoch,
+    );
+    expect(held).toBe(false);
+    expect(store.getSnapshot().gatewayOffline).toBe(false);
+    expect(store.getSnapshot().status?.connected).toBe(true);
+    expect(store.getSnapshot().status?.writeAuthenticated).toBe(true);
+    store.dispose();
+  });
+
+  it("settles bridge-sent outgoing prompts on bridge reply and turn_recorded so 30s watchdog never shows Waiting or Not delivered", () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000, now: () => Date.now() });
+      const lane = "local::a_1";
+
+      outgoing.begin(lane, {
+        clientMessageId: "cm_bridge_1",
+        gateway: "bridge://local",
+        agentId: "a_1",
+        sessionId: "s_1",
+        text: "first prompt",
+        canonical: [],
+        isCurrent: () => true,
+        activityState: () => "idle",
+        retry: async () => {},
+      });
+      outgoing.confirmTier(lane, "cm_bridge_1", "hook");
+
+      // Live assistant/tool reply arrives over the bridge at +500ms while sessionStream.rows is empty.
+      vi.advanceTimersByTime(500);
+      outgoing.observeBridgeReply(lane, Date.now());
+
+      // Even after 35s (>30s watchdog), the row must never flip to failed/Not delivered or Waiting.
+      vi.advanceTimersByTime(35_000);
+      const projectedBeforeRecord = outgoing.project(lane, [], "operator");
+      expect(projectedBeforeRecord[0]?.outgoingStatus).toBe("sent");
+      expect(projectedBeforeRecord[0]?.outgoingWaiting).toBeUndefined();
+      expect(projectedBeforeRecord[0]?.outgoingReason).toBeUndefined();
+
+      // Core turn_recorded promotes replied outgoing rows to in_context permanently:
+      // without a canonical sessionStream echo (bridge mode), the local optimistic row
+      // retires cleanly so bridgeHistory owns the durable turn without duplicates;
+      // with a canonical echo, it projects outgoingStatus === "in_context".
+      outgoing.observeBridgeTurnRecorded(lane);
+      expect(outgoing.project(lane, [], "operator")).toEqual([]);
+      const projectedWithEcho = outgoing.project(
+        lane,
+        [{
+          key: "echo:cm_bridge_1",
+          author: "operator",
+          authorKind: "human",
+          sessionId: "s_1",
+          mine: true,
+          body: "first prompt",
+          when: now,
+          clientMessageId: "cm_bridge_1",
+        }],
+        "operator",
+      );
+      expect(projectedWithEcho[0]?.outgoingStatus).toBe("in_context");
+      expect(projectedWithEcho[0]?.outgoingWaiting).toBeUndefined();
+
+      // A genuinely unanswered prompt is NOT retired by a trailing turn_recorded from
+      // an earlier turn and still hits the 30s watchdog honestly.
+      outgoing.begin(lane, {
+        clientMessageId: "cm_bridge_lost",
+        gateway: "bridge://local",
+        agentId: "a_1",
+        sessionId: "s_1",
+        text: "lost prompt",
+        canonical: [],
+        isCurrent: () => true,
+        activityState: () => "idle",
+        retry: async () => {},
+      });
+      outgoing.confirmTier(lane, "cm_bridge_lost", "hook");
+      outgoing.observeBridgeTurnRecorded(lane);
+      vi.advanceTimersByTime(31_000);
+      const lostRow = outgoing.project(lane, [], "operator").find((r) => r.clientMessageId === "cm_bridge_lost");
+      expect(lostRow?.outgoingStatus).toBe("failed");
+      expect(lostRow?.outgoingReason).toContain("Not recorded in agent context after 30s");
+
+      outgoing.clear();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

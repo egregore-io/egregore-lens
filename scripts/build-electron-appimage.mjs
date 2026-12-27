@@ -25,11 +25,6 @@ const payloadDir = path.join(appDir, "usr", "lib", "egregore-lens");
 const desktopPath = path.join(appDir, "egregore-lens.desktop");
 const runtimePath = path.join(appImageWorkRoot, `runtime-${appImageArch}`);
 const squashfsPath = path.join(appImageWorkRoot, "egregore-lens.squashfs");
-const outputPath = path.join(
-  outRoot,
-  `Egregore_Lens-${packageJson.version}-prealpha-linux-${appImageArch}.AppImage`,
-);
-
 const skipPrealpha =
   process.argv.includes("--skip-prealpha") ||
   process.env.LENS_ELECTRON_APPIMAGE_SKIP_PREALPHA === "1";
@@ -44,6 +39,13 @@ if (skipPrealpha) {
   process.exit(2);
 }
 
+const { requireHistorySoak, requireSoakedPayload } = await import("./history-soak.mjs");
+const soak = requireHistorySoak(root);
+const outputPath = path.join(
+  outRoot,
+  `${soak.trial ? "TRIAL-NOT-FOR-DISTRIBUTION-" : ""}Egregore_Lens-${packageJson.version}-prealpha-linux-${appImageArch}.AppImage`,
+);
+
 if (!skipPrealpha) {
   await run(process.platform === "win32" ? "npm.cmd" : "npm", [
     "run",
@@ -52,6 +54,7 @@ if (!skipPrealpha) {
 }
 
 await assertDirectory(prealphaDir, "Electron prealpha bundle");
+requireSoakedPayload(prealphaDir, soak);
 await prepareAppDir();
 await ensureRuntime();
 await buildAppImage();
@@ -132,7 +135,7 @@ Exec=egregore-lens
 Icon=egregore-lens
 Categories=Development;Utility;
 Terminal=false
-StartupWMClass=Egregore Lens
+StartupWMClass=egregore-lens-electron-prealpha
 `,
   );
 

@@ -6,11 +6,14 @@
  *   Ctrl+K Ctrl+T move to center · Ctrl+K Ctrl+F pop out
  *   Ctrl+K Ctrl+L copy link · Ctrl+W close
  *
+ * Where panes do not split, the two split keys are left alone.
+ *
  * Ctrl+K alone still toggles the command palette; a chord key pressed within
  * 1.5 s closes the palette again and runs the frame action instead.
  */
 import { useEffect } from "react";
 import type { LayoutPort } from "@/ports";
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { paneTabStripAt } from "@/ui/design/patterns/navigation/tabShortcuts";
 import {
@@ -36,6 +39,7 @@ const CHORD_KEYS: Readonly<Record<string, SurfaceFrameActionId>> = {
 export function frameActionForKey(
   event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">,
   chordArmed: boolean,
+  splitting = paneSplittingEnabled,
 ): SurfaceFrameActionId | "arm-chord" | null {
   const mod = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
@@ -43,6 +47,7 @@ export function frameActionForKey(
   if (!mod || event.altKey) return null;
   if (key === "k" && !event.shiftKey) return "arm-chord";
   if (event.code === "Backslash" || key === "\\" || key === "|") {
+    if (!splitting) return null;
     return event.shiftKey ? "split-down" : "split-right";
   }
   if (key === "w" && !event.shiftKey) return "close";

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
+import { ProjectWidgetManagerContext } from "@lens/plugin";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import {
   createDefaultLayout,

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { lensRuntimeVisit, type LensRuntimeContract } from "@/runtime";
 import { actionDisplayTitle, statusLabel, type ActionItem } from "./actionBoardModel";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
+import { wordOf } from "@/lib/boardWord";
 import "./board-search-results.css";
 
 type Search = NonNullable<LensRuntimeContract["actionItems"]["searchBoardItems"]>;
@@ -28,6 +29,7 @@ export function BoardSearchResults({ query, scope, projectName, visible, items, 
   onOpen(id: string): void;
 }) {
   const ownerDisplay = useTicketOwnerDisplay();
+  const word = wordOf(scope);
   const [everything, setEverything] = useState(false);
   const [retry, setRetry] = useState(0);
   const visit = lensRuntimeVisit();
@@ -62,13 +64,13 @@ export function BoardSearchResults({ query, scope, projectName, visible, items, 
     return [{ item, match }];
   }) ?? [];
   return (
-    <section aria-label="Ticket search results" className="lens-board-search-results">
+    <section aria-label={`${word === "ticket" ? "Ticket" : "Task"} search results`} className="lens-board-search-results">
       <TicketOwnerNamesSource projectIds={rows.map(({ item }) => item.egregoreProjectId)} />
       <label><input type="checkbox" checked={everything} onChange={event => setEverything(event.currentTarget.checked)} />
         Search everything</label>
       {matches === undefined ? <p role="status">Searching…</p> : matches === null ? (
-        <p role="alert">Could not search tickets. <button type="button" onClick={() => setRetry(n => n + 1)}>Retry</button></p>
-      ) : !rows.length ? <p role="status">No matching tickets</p> : rows.map(({ item, match }) => {
+        <p role="alert">Could not search {word}s. <button type="button" onClick={() => setRetry(n => n + 1)}>Retry</button></p>
+      ) : !rows.length ? <p role="status">No matching {word}s</p> : rows.map(({ item, match }) => {
         const owner = ownerDisplay(item.egregoreProjectId, item.assignee.id);
         return (
           <button key={item.id} type="button" className="lens-board-search-result" onClick={() => onOpen(item.id)}>

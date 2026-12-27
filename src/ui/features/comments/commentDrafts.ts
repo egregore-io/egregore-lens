@@ -5,6 +5,8 @@
 // keyed by subject and thread, so text typed in one thread or subject never
 // shows in another.
 
+import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
+
 export type CommentVoiceContext = NonNullable<import("@/ports/chat/ChatPort").ChatInput["voiceContext"]>;
 export type CommentDrafts = Readonly<Record<string, string | { text: string; voiceContext: CommentVoiceContext }>>;
 
@@ -56,6 +58,45 @@ export function settleCommentDraft(
   if (!movedTo || movedTo === key || !current) return drafts;
   if (readCommentDraft(drafts, movedTo)) return drafts;
   return { ...withoutKey(drafts, key), [movedTo]: drafts[key]! };
+}
+
+/** The links to files that belong to each draft, kept beside its text under the same key. */
+export type CommentDraftFiles = Readonly<Record<string, readonly AttachmentRef[]>>;
+
+export const NO_FILES: CommentDraftFiles = Object.freeze({});
+const NONE: readonly AttachmentRef[] = Object.freeze([]);
+
+export function readDraftFiles(files: CommentDraftFiles, key: string): readonly AttachmentRef[] {
+  return files[key] ?? NONE;
+}
+
+export function writeDraftFiles(files: CommentDraftFiles, key: string, items: readonly AttachmentRef[]): CommentDraftFiles {
+  if (items.length) return { ...files, [key]: items };
+  if (!(key in files)) return files;
+  const { [key]: _gone, ...rest } = files;
+  return rest;
+}
+
+/** The outcome of a Send for the files of a draft, by the same rules as its text: what was added meanwhile stays. */
+export function settleDraftFiles(
+  files: CommentDraftFiles, key: string, sent: readonly AttachmentRef[], outcome: "saved" | "failed", movedTo?: string,
+): CommentDraftFiles {
+  const current = readDraftFiles(files, key);
+  if (outcome === "saved") {
+    const ids = new Set(sent.map(({ id }) => id));
+    return current.some(({ id }) => ids.has(id)) ? writeDraftFiles(files, key, current.filter(({ id }) => !ids.has(id))) : files;
+  }
+  if (!movedTo || movedTo === key || !current.length) return files;
+  return writeDraftFiles(writeDraftFiles(files, key, NONE), movedTo, [...readDraftFiles(files, movedTo), ...current]);
+}
+
+/** The same files in the same order: a retry is the same comment only then. */
+export const sameFiles = (one: readonly AttachmentRef[] | undefined, other: readonly AttachmentRef[] | undefined) =>
+  (one ?? NONE).length === (other ?? NONE).length && (one ?? NONE).every(({ id }, index) => id === other![index]!.id);
+
+/** A comment or a draft in words where only words fit: its text, else the names of its files. */
+export function inWords(text: string, files: readonly { name: string }[] | undefined): string {
+  return text.trim() ? text : (files ?? []).map(({ name }) => name).join(", ");
 }
 
 function withoutKey(drafts: CommentDrafts, key: string): CommentDrafts {

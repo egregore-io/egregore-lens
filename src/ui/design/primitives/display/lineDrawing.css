@@ -1,0 +1,9 @@
+@layer lens-primitives {
+  .lens-line-drawing {
+    display: block;
+    pointer-events: none;
+    animation: lens-line-drawing-in 0.9s ease-out;
+  }
+  @keyframes lens-line-drawing-in { from { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .lens-line-drawing { animation: none; } }
+}

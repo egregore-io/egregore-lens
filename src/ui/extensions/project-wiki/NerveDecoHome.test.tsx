@@ -1,0 +1,294 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProjectDocSummary } from "@/ui/extensions/host";
+import { publishTicketOwnerNames } from "@/lib/ticketOwnerNamesCache";
+import { ThemeScope } from "@/ui/design/ThemeScope";
+import { SEEDED_SECTIONS, type NervePageReadState } from "./nerveHomeApi";
+import type { ProjectNerveIndex } from "./nerveIndex";
+import type { NerveSearchState } from "./useNerveSearch";
+
+const { surfaceThreadsMock, searchStateMock } = vi.hoisted(() => ({
+  surfaceThreadsMock: { current: [] as unknown[] },
+  searchStateMock: { current: null as NerveSearchState | null },
+}));
+
+vi.mock("@/ui/extensions/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ui/extensions/host")>();
+  return {
+    ...actual,
+    TaskDiscussionSummaries: Object.assign(actual.TaskDiscussionSummaries, {
+      useProjectSurfaces: () => ({ rows: surfaceThreadsMock.current, failed: false, retry: vi.fn() }),
+    }),
+  };
+});
+
+vi.mock("./useNerveSearch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./useNerveSearch")>()),
+  useNerveSearch: () => searchStateMock.current ?? { results: [], status: "idle" },
+}));
+
+import { ProjectNerveHome } from "./ProjectWikiSurface";
+
+function makeDoc(patch: Partial<ProjectDocSummary> & { slug: string; title: string }): ProjectDocSummary {
+  const kind = patch.kind ?? "plans";
+  return {
+    project_id: "proj-1",
+    kind,
+    status: "active",
+    importance: "normal",
+    updated_at: Date.parse("2025-05-10T10:00:00Z"),
+    path: `/workspace/${kind}/${patch.slug}.md`,
+    wikilinks: [],
+    metadata: {},
+    ...patch,
+  };
+}
+
+const PLAN_NEW = makeDoc({
+  slug: "queue-plan",
+  kind: "plans",
+  section: "plans",
+  title: "Queue backpressure plan",
+  lead: "Keep every pending request bounded with explicit backpressure.",
+  word_count: 690,
+  checklist_done: 2,
+  checklist_total: 5,
+  owner: "reviewer",
+  contributors: ["reviewer"],
+  header: { ticket: "REF-10" },
+  updated_at: Date.parse("2025-05-12T10:00:00Z"),
+});
+
+const PLAN_READ = makeDoc({
+  slug: "older-plan",
+  kind: "plans",
+  section: "plans",
+  title: "Older completed plan",
+  lead: "Already reviewed and read earlier.",
+  word_count: 460,
+  owner: "builder",
+  contributors: ["builder"],
+  updated_at: Date.parse("2025-05-13T10:00:00Z"),
+});
+
+const REPORT_DOC = makeDoc({
+  slug: "audit-report",
+  kind: "reports",
+  section: "reports",
+  title: "Storage audit report",
+  word_count: 920,
+  owner: "builder",
+  contributors: ["builder"],
+  updated_at: Date.parse("2025-05-11T10:00:00Z"),
+});
+
+const DECISION_DOC = makeDoc({
+  slug: "legacy-decision",
+  kind: "docs",
+  section: "decisions",
+  title: "Legacy decision document",
+  updated_at: Date.parse("2025-05-14T10:00:00Z"),
+});
+
+const SAMPLE_INDEX: ProjectNerveIndex = {
+  total: 4,
+  kinds: [
+    { kind: "plans", label: "Plans", docs: [PLAN_READ, PLAN_NEW] },
+    { kind: "reports", label: "Reports", docs: [REPORT_DOC] },
+    { kind: "docs", label: "Docs", docs: [DECISION_DOC] },
+  ],
+};
+
+afterEach(() => {
+  cleanup();
+  surfaceThreadsMock.current = [];
+  searchStateMock.current = null;
+  publishTicketOwnerNames("__nexus_fleet__", []);
+});
+
+function renderDecoHome(options?: {
+  index?: ProjectNerveIndex;
+  readPages?: ReadonlyMap<string, NervePageReadState> | null;
+  layout?: "horizon" | "spotlight";
+  design?: "deco" | "starlight";
+  onOpenDocument?: (ref: { kind: string; slug: string; title?: string }) => void;
+  onOpenSection?: (id: string) => void;
+  onOpenTemplates?: () => void;
+  onNewBrief?: () => void;
+  onNewReport?: () => void;
+  onCreate?: () => void;
+}) {
+  const onOpenDocument = options?.onOpenDocument ?? vi.fn();
+  const onOpenSection = options?.onOpenSection ?? vi.fn();
+  const onOpenTemplates = options?.onOpenTemplates ?? vi.fn();
+  const onNewBrief = options?.onNewBrief ?? vi.fn();
+  const onNewReport = options?.onNewReport ?? vi.fn();
+  const onCreate = options?.onCreate ?? vi.fn();
+  render(
+    <ThemeScope value={{ "data-pc-design": options?.design ?? "deco" }}>
+      <ProjectNerveHome
+        projectId="proj-1"
+        projectName="Workspace"
+        layout={options?.layout ?? "horizon"}
+        heading={<h1>Nerve Center</h1>}
+        index={options?.index ?? SAMPLE_INDEX}
+        sections={SEEDED_SECTIONS}
+        readPages={options?.readPages}
+        onOpenTemplates={onOpenTemplates}
+        onOpenSection={onOpenSection}
+        onOpenDocument={onOpenDocument}
+        onNewBrief={onNewBrief}
+        onNewReport={onNewReport}
+        onCreate={onCreate}
+      />
+    </ThemeScope>,
+  );
+  return { onOpenDocument, onOpenSection, onOpenTemplates, onNewBrief, onNewReport, onCreate };
+}
+
+describe("Obsidian Deco Nerve Center first page", () => {
+  it("leads the hero with the newest unread page, cycles with Next new one, and opens on Read and comment", () => {
+    const readPages = new Map<string, NervePageReadState>([
+      [PLAN_READ.path, "read"],
+      [PLAN_NEW.path, "new"],
+      [REPORT_DOC.path, "read"],
+    ]);
+    const { onOpenDocument } = renderDecoHome({ readPages });
+
+    const hero = screen.getByRole("region", { name: "Featured page" });
+    expect(within(hero).getByText(/New: Plan by reviewer/)).toBeTruthy();
+    expect(within(hero).getByRole("button", { name: "Queue backpressure plan" })).toBeTruthy();
+    expect(within(hero).getByText(PLAN_NEW.lead!)).toBeTruthy();
+
+    fireEvent.click(within(hero).getByRole("button", { name: "Read and comment" }));
+    expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "queue-plan" }));
+
+    fireEvent.click(within(hero).getByRole("button", { name: /Next new one/ }));
+    expect(within(hero).getByRole("button", { name: "Older completed plan" })).toBeTruthy();
+    expect(within(hero).getByText(/Last changed: Plan by builder/)).toBeTruthy();
+  });
+
+  it("shows real comment answers in Also new and never invents one when absent", () => {
+    renderDecoHome();
+    const alsoEmpty = screen.getByRole("region", { name: "Also new" });
+    expect(within(alsoEmpty).queryByText(/answered your comment/)).toBeNull();
+    cleanup();
+
+    surfaceThreadsMock.current = [
+      {
+        threadId: "th-1",
+        projectId: "proj-1",
+        alias: "TH-1",
+        source: "page",
+        title: REPORT_DOC.title,
+        path: REPORT_DOC.path,
+        location: "",
+        state: "open",
+        count: 2,
+        createdAt: 1000,
+        latest: {
+          id: "e-2",
+          author: { kind: "agent", label: "peer" },
+          createdAt: 2000,
+          preview: "Updated the section.",
+        },
+        thread: {
+          id: "th-1",
+          alias: "TH-1",
+          state: "open",
+          entries: [{ author: { kind: "user", label: "operator" } }],
+        },
+        subject: null,
+      },
+    ];
+    const { onOpenDocument } = renderDecoHome();
+    const also = screen.getByRole("region", { name: "Also new" });
+    const answerBtn = within(also).getByRole("button", { name: /peer answered your comment/ });
+    fireEvent.click(answerBtn);
+    expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "audit-report" }));
+  });
+
+  it("renders interactive posters without Decisions, folds empty sections, and expands hovered poster", () => {
+    const { onOpenSection } = renderDecoHome();
+    const posters = screen.getByLabelText("Page collections");
+    expect(within(posters).queryByText("Decisions")).toBeNull();
+
+    const plansPoster = within(posters).getByRole("button", { name: "Open Plans, 2 pages" }).closest("section")!;
+    const reportsPoster = within(posters).getByRole("button", { name: "Open Reports, 1 page" }).closest("section")!;
+    expect(plansPoster.getAttribute("data-active")).toBe("true");
+    expect(reportsPoster.getAttribute("data-active")).toBe("false");
+
+    fireEvent.pointerEnter(reportsPoster);
+    expect(reportsPoster.getAttribute("data-active")).toBe("true");
+    expect(plansPoster.getAttribute("data-active")).toBe("false");
+
+    fireEvent.click(within(reportsPoster).getByRole("button", { name: "All reports" }));
+    expect(onOpenSection).toHaveBeenCalledWith("reports");
+
+    expect(screen.getByText(/Still empty:/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Briefs" }));
+    expect(onOpenSection).toHaveBeenCalledWith("briefs");
+  });
+
+  it("filters All pages by contributor and section pills without a details fold or placeholder columns", () => {
+    renderDecoHome();
+    expect(document.querySelector("details.lens-nerve-index")).toBeNull();
+
+    const list = screen.getByRole("list", { name: "All pages" });
+    expect(list.textContent).not.toContain("Author unlisted");
+    expect(list.textContent).toContain("2 of 5 done");
+    expect(list.textContent).toContain("REF-10");
+
+    const writers = screen.getByRole("region", { name: "Who writes here" });
+    const reviewerBtn = within(writers).getByRole("button", { name: /reviewer/ });
+    fireEvent.click(reviewerBtn);
+    expect(reviewerBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button")).toHaveLength(1);
+
+    fireEvent.click(reviewerBtn);
+    expect(within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("resolves differently cased written author names to one registered agent with one face and combined count", () => {
+    publishTicketOwnerNames("__nexus_fleet__", [
+      { id: "a_s_22222222222222222222222222222222", label: "Reviewer" },
+    ]);
+    const upperDoc = makeDoc({
+      slug: "upper-author",
+      kind: "plans",
+      section: "plans",
+      title: "Second plan by registered agent",
+      owner: "Reviewer",
+      contributors: ["Reviewer", "reviewer"],
+      updated_at: Date.parse("2025-05-15T10:00:00Z"),
+    });
+    const mixedIndex: ProjectNerveIndex = {
+      total: 2,
+      kinds: [
+        { kind: "plans", label: "Plans", docs: [upperDoc, PLAN_NEW] },
+        { kind: "reports", label: "Reports", docs: [] },
+        { kind: "docs", label: "Docs", docs: [] },
+      ],
+    };
+    renderDecoHome({ index: mixedIndex });
+    const writers = screen.getByRole("region", { name: "Who writes here" });
+    const buttons = within(writers).getAllByRole("button");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toBe("Reviewer2");
+
+    fireEvent.click(buttons[0]);
+    expect(within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("keeps classic NerveShowcase and details fold untouched for other themes and layouts", () => {
+    renderDecoHome({ design: "starlight", layout: "horizon" });
+    expect(document.querySelector("details.lens-nerve-index")).toBeTruthy();
+    expect(document.querySelector(".nerve-deco-home")).toBeNull();
+    cleanup();
+
+    renderDecoHome({ design: "deco", layout: "spotlight" });
+    expect(document.querySelector("details.lens-nerve-index")).toBeTruthy();
+    expect(document.querySelector(".nerve-deco-home")).toBeNull();
+  });
+});

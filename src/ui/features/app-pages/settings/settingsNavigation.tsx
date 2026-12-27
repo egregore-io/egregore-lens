@@ -16,6 +16,7 @@ import {
   type SettingsTarget,
 } from "./settingsLinks";
 import { settingsSearchEntries } from "./settingsSearch";
+import { settingsPageWords } from "./settingsWords";
 import { openPluginAccessArea } from "../plugin-access/pluginAccessStore";
 import { LEGACY_PLUGINS_SETTINGS_PAGE, showPluginsPage } from "../plugin-access/pluginsPageView";
 import {
@@ -42,7 +43,7 @@ export function resolveSettingsTarget(
   const contribution = getSettingsContributionByPageId(target.pageId);
   if (!contribution) return null;
   const row = target.row
-    ? contribution.rows?.find((item) => item.id === target.row)
+    ? [...(contribution.rows ?? []), ...(settingsPageWords(contribution.route.pageId)?.more ?? [])].find((item) => item.id === target.row)
     : undefined;
   const sectionKeys = new Set((contribution.sections ?? []).map((item) => item.key));
   const section =

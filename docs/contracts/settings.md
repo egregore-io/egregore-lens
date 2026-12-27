@@ -80,9 +80,8 @@ I8. Settings context is generic pane provenance, not chat identity. A settings
 page that is about a chat target may display that context, but it must not
 retarget chat execution through `paneContextBinding`.
 
-## Addendum: Sections, search and deep links (T-1768)
-
-Status: BUILT (T-1768 phase 1). Extends `SettingsContribution` above; every
+## Addendum: Sections, search and deep links
+Status: BUILT ( phase 1). Extends `SettingsContribution` above; every
 new field is optional, so v6-shaped pages keep working unchanged.
 
 ### Contribution fields
@@ -204,7 +203,7 @@ the runtime projects list; it defaults to the first project and remembers the
 last one). Plugin surfaces get `contract.params.projectId`; native pages get
 the `projectId` prop. The page keeps a separate last section per project.
 Team rules and Board sync stay global for now (manager's working default (b));
-job roles are per project since T-1769 (see below).
+job roles are per project since  (see below).
 
 A deep link that names a project (`?project=<id>`) selects that project before
 the target resolves. On a project-scoped page it keeps a row the registry does
@@ -220,8 +219,7 @@ today is the global Job roles page: `job-roles` -> `project-job-roles`
 (`job-roles` -> `roles`, `new-role` -> `add-role`, `reset-defaults` ->
 `reset-defaults`). A project-scoped target keeps the current (last) project.
 
-### Worked example: per-project Job roles (T-1768)
-
+### Worked example: per-project Job roles
 `core.project-job-roles` is a native Lens page (`owner: "core"`, rail "Job
 roles" under Lens, `scope: "project"`, page id `project-job-roles`). One
 section, `roles` ("Role library"), with rows `roles`, `add-role`,
@@ -229,16 +227,15 @@ section, `roles` ("Role library"), with rows `roles`, `add-role`,
 row list re-registers when the picked project or its roles change, reading
 only that project's cached roles. The page hydrates only the picked project
 (`hydrateProjectJobRoles`) and writes through the per-project role API from
-T-1769; `useJobRoles()` stays for non-project callers. Role assignment lives in
-the project's Team (T-1770): deleting a role retires its id in that project, so
+; `useJobRoles()` stays for non-project callers. Role assignment lives in
+the project's Team: deleting a role retires its id in that project, so
 members holding it show as Unassigned there and nowhere else.
 
 ```ts
 openSettingsLink(`lens://settings/project-job-roles/roles/role-designer?project=${projectId}`);
 ```
 
-### Manifest sections and rows (T-1788)
-
+### Manifest sections and rows
 A plugin may declare `sections`, `rows` and `sectionTabs` on a
 `contributes.settings` entry. The Python manifest gate and TypeScript loader
 validate unique section keys and row IDs, and each row must reference a
@@ -256,8 +253,7 @@ data access and writes. For example, Nexus exposes its memory limits at
 calling plugin. Unknown pages and undeclared sections return false. Older
 hosts can omit the function, so shortcuts may retain their local fallback.
 
-### Worked example: Projects preferences (T-1785)
-
+### Worked example: Projects preferences
 ```ts
 // src/ui/extensions/projects-dashboard/register.ts
 import { registerSettingsContribution } from "@/ui/extensions/host";
@@ -309,8 +305,7 @@ export function ProjectsPreferencesSurface({ contract }: ExtensionSurfaceRenderP
 // Palette entry: "Settings: Projects sync" (hint "Projects").
 ```
 
-### Worked example: Action Board and Jira routing (T-1768 phase 2)
-
+### Worked example: Action Board and Jira routing
 `lens.action-board` registers two pages from `register.ts`:
 
 - `plugin:lens.action-board:settings` ("Action Board", workspace scope,

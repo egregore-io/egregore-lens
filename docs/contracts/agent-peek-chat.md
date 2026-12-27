@@ -1,14 +1,12 @@
-# Agent Peek Card with Chat in Place (T-481)
-
-Status: DRAFT (T-481) · 2026-11-29 · Lens References & Nexus UI
+# Agent Peek Card with Chat in Place
+Status: DRAFT · 2026-11-29 · Lens References & Nexus UI
 Design authority: Operator's approved v4 mock-up (`index-v4.html` / `notes.md`: *"this is perfect"*)
 
 ## 0. Decision — One Card, Full Hover Peek, Direct Click Navigation
 
 Every `@agent` reference peek renders ONE card (`AgentPeekCard`) at a fixed width of `min(23.375rem, calc(100vw - 1rem))` (`374px` at `17px`/`16px` UI scale, clamped to small viewports), growing in place when collapsed/expanded rather than switching between separate peek and docked chat cards.
 
-### Phone visit (T-1300)
-
+### Phone visit
 Only in the mobile renderer (`html[data-lens-mobile]`) at 760px or narrower,
 the same reference chips and previewable rows use **tap to peek, double-tap
 to open, hold for the existing menu**. The first tap opens immediately; the
@@ -36,16 +34,16 @@ ordinary author names and unresolved people do not gain a new identity.
 
 - **Click on `@agent` or `#channel` chips** always navigates directly to the agent session / channel (never opens a peek instead of navigating).
 - **Hover or keyboard focus on `@agent` or `#channel` chips** opens the full interactive peek directly (`AgentPeekCard` expanded with transcript + composer; `ChannelPeekCard` with recent channel history + reply composer).
-- **Click on `T-<n>` ticket chips** follows T-510: outside Action Board, hovering or focusing previews the ticket in `ReferencePeek`. Clicking it dismisses any active hover peek and opens the real reading-width 2-column dimmed `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header (never pinning the compact `ReferencePeek` card); inside Action Board with a rail available, clicking opens the right rail directly.
+- **Click on `T-<n>` ticket chips** follows outside Action Board, hovering or focusing previews the ticket in `ReferencePeek`. Clicking it dismisses any active hover peek and opens the real reading-width 2-column dimmed `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header (never pinning the compact `ReferencePeek` card); inside Action Board with a rail available, clicking opens the right rail directly.
 - Non-agent/channel/ticket peeks (`decision`, `file`, `message`, `question`, `discussion`) and Fleet/board-row clicks keep their existing behavior unchanged.
-- **People and agents named by the app, not written as `@agent`** (T-959, Operator 2026-12-03) open **no hover peek at all**: Action Board owner avatars, Control Center Activity rows and actors, comment authors and recipients, channel message authors, and owner chips inside ticket and decision peeks (`PeekFor person`, `ProjectPersonPeek`, `PersonChip`). They show only the plain name as a tooltip; their clicks (lane button, chip open and menu) are unchanged. The only agent hover peek outside `@agent` chips is the rails' details-only peek (`AgentDetailsPeek`, T-638) on Nexus rail and Projects rail Fleet rows.
+- **People and agents named by the app, not written as `@agent`** (, Operator 2026-12-03) open **no hover peek at all**: Action Board owner avatars, Control Center Activity rows and actors, comment authors and recipients, channel message authors, and owner chips inside ticket and decision peeks (`PeekFor person`, `ProjectPersonPeek`, `PersonChip`). They show only the plain name as a tooltip; their clicks (lane button, chip open and menu) are unchanged. The only agent hover peek outside `@agent` chips is the rails' details-only peek (`AgentDetailsPeek`, ) on Nexus rail and Projects rail Fleet rows.
 
-A linked-node agent (T-1033) can be named with `@name@node` or a short
+A linked-node agent can be named with `@name@node` or a short
 `@name` only when the eligible local and peer roster does not make that short
-name ambiguous. The chip shows only the short name (T-1037), keeps the
+name ambiguous. The chip shows only the short name, keeps the
 canonical `name@node` as its written text, accessible name and tooltip, and
 the hover peek shows the node. Each peer connection (node) has one stable
-colour from the project palette (T-1057, `peerColour`: a hash of the
+colour from the project palette (, `peerColour`: a hash of the
 lower-cased node, `.local` ignored): the chip's fill and border, the ring
 around its avatar and the edge of the peek's node badge use it, so every
 agent on one node shares it. The hue is never the text colour: chip and badge
@@ -101,14 +99,13 @@ reference; the lookup never adds a comment recipient or changes its delivery.
 - `registerManifestPlugins.tsx` forwards both `openPeekSession` and `openChannelPeekSession` only while the plugin activation is current and enabled, scoping `scope` to the plugin's own links.
 - `plugins/lens.nexus/ui/nexusAgentPeek.ts` binds the real `NexusUi` session stream (`sessionStream`, `sessionConversationRows`, `retainSessionObserver`, `bootstrapSession`), live hook requests (`hookRequests.watchLane`, `forLane`, `reply`, `alwaysAllow`), exact-session `send("session", ...)` (`agentId`, `sessionId`, `gatewayUrl`), and `openAgentSession` (`openMain`).
 - `plugins/lens.nexus/ui/nexusChannelPeek.ts` binds real Gateway channel history (`threadHistory` refreshed on `conversationRevisions` updates with in-flight coalescing + live `channelLanes` updates when mounted) and exact-Gateway/sourceEpoch/membership-fenced `send("thread", ...)`.
-- Channel peek replies use [C13 authored mentions](./chat-pane-binding.md#authored-mentions-t-981); agent peeks submit to sessions and never fan out.
+- Channel peek replies use [C13 authored mentions](./chat-pane-binding.md#authored-mentions); agent peeks submit to sessions and never fan out.
 - `ChannelPeekCard` renders `#channel` peeks full on hover/focus with recent messages and an inline reply composer, while clicking the `#channel` chip navigates directly to the channel.
-- Ticket previews (T-1699) are suppressed inside `InActionBoardHost` on hover, focus and long press. The board’s copyable ticket ID also skips the preview in detached ticket details. Click, alternate click and context menus retain their destinations. Other reference types keep their own preview policies.
-- Ticket clicks (T-510): `InActionBoardHost` positively identifies Action Board surfaces (`ActionBoardDetail`, `ActionBoardViews`, `ActionBoardList`); inside Action Board with a rail available, clicking a ticket chip opens the right rail directly; outside Action Board (including ordinary docked `ChatPanel` chats), hovering/focusing shows the structured `ReferencePeek` preview while clicking dismisses any active hover peek and opens the real reading-width 2-column dimmed `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header (focus trapped inside the modal and restored to the surviving trigger on dismiss, without restoring focus on `"Go to Action Board"`).
+- Ticket previews are suppressed inside `InActionBoardHost` on hover, focus and long press. The board’s copyable ticket ID also skips the preview in detached ticket details. Click, alternate click and context menus retain their destinations. Other reference types keep their own preview policies.
+- Ticket clicks: `InActionBoardHost` positively identifies Action Board surfaces (`ActionBoardDetail`, `ActionBoardViews`, `ActionBoardList`); inside Action Board with a rail available, clicking a ticket chip opens the right rail directly; outside Action Board (including ordinary docked `ChatPanel` chats), hovering/focusing shows the structured `ReferencePeek` preview while clicking dismisses any active hover peek and opens the real reading-width 2-column dimmed `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header (focus trapped inside the modal and restored to the surviving trigger on dismiss, without restoring focus on `"Go to Action Board"`).
 - Providers that only implement `peek()` (non-Nexus or lightweight test providers) seamlessly render read-only peek cards without live streaming or send.
 
-## 4. Rich Peek Read & Reference Boundary (T-621)
-
+## 4. Rich Peek Read & Reference Boundary
 - **Single-boundary envelope decoding**: `nexusAgentPeek.ts` and `nexusChannelPeek.ts` filter recorder evidence rows (`row.evidence || row.authorKind === "evidence"`) and decode positively identified top-level `nexus.agent-hook/v1` envelopes once at the bridge boundary, stamping `decoded: true` so decoded text that mentions JSON examples or `nexus.agent-hook/v1` prose is never reclassified a second time.
 - **No unscoped local file reads on hover**: Text-derived `Attachments:` blocks in peek messages render strictly as inert filename labels (`PeekMessageBody.tsx`), never invoking automatic bridge thumbnail reads from untrusted message text (C30/C44).
 - **Isolated static quote citations**: Quotes inside peek messages render inside an inert `ChatQuoteNavigationContext` provider (`canReveal: () => false`) so a quote from another lane can never activate or jump the host transcript.

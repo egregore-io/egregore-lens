@@ -1,13 +1,19 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectDetail, ProjectRepoBranchesResult } from "@/runtime/types/projects";
 import { Chip } from "@/ui/design/patterns";
 import {
   actionColumnOf,
+  ensureProjectSurfaceLinks,
   FileChip,
+  getProjectLinksVersion,
+  getTicketByIdOrRef,
+  hasHydratedProjectSurfaceLinks,
   humanizeEnumToken,
   openFileInApp,
   shortPathLabel,
+  subscribeProjectLinks,
+  upsertTicketEntities,
   useTicketOwnerDisplay,
   type PersistedActionItem,
 } from "@/ui/extensions/host";
@@ -50,14 +56,31 @@ export function ProjectCodingFiles({ detail, tickets, openTicket, children }: {
   const current = folders.find(f => f.id === selected) ?? folders.find(f => f.kind === "repo") ?? folders[0];
   const id = current?.id;
   const projectId = detail?.project.id;
+  const hasLeanTickets = Boolean(tickets?.some((ticket) => ticket.lean));
+  const subscribeLinks = useCallback(
+    (listener: () => void) => (projectId ? subscribeProjectLinks(projectId, listener) : () => undefined),
+    [projectId],
+  );
+  const linksVersion = useSyncExternalStore(subscribeLinks, getProjectLinksVersion, getProjectLinksVersion);
+  useEffect(() => {
+    if (!projectId || !hasLeanTickets || !tickets?.length) return;
+    upsertTicketEntities(tickets);
+    void ensureProjectSurfaceLinks(projectId, "coding", ["implemented_in"], runtime?.actionItems ?? null);
+  }, [projectId, hasLeanTickets, tickets, runtime]);
+  const linksHydrated = Boolean(projectId && hasHydratedProjectSurfaceLinks(projectId, "coding"));
+  const hydratedTickets = useMemo(() => {
+    if (!tickets) return null;
+    void linksVersion;
+    return tickets.map((ticket) => getTicketByIdOrRef(ticket.id) ?? ticket);
+  }, [tickets, linksVersion]);
   const { state, read } = useRepoRead(runtime, current?.project_id === projectId ? current : undefined, repoWorkspaceKey(folders));
   const repo = state.result;
   const [foldersOpen, setFoldersOpen] = useState<boolean>();
   const visible = foldersOpen ?? (Boolean(detail) && !current);
   const quietDays = Number(detail && buildProfile(detail.project).quietDays) || 2;
-  const rows = repo ? codingRows(repo, tickets ?? [], quietDays, Date.now()) : [];
+  const rows = repo ? codingRows(repo, hydratedTickets ?? [], quietDays, Date.now()) : [];
   const warnings = rows.filter(row => row.issue);
-  const pruned = (tickets ?? []).filter(ticket => ticket.egregoreProjectId === projectId &&
+  const pruned = (hydratedTickets ?? []).filter(ticket => ticket.egregoreProjectId === projectId &&
     links(ticket).some(link => link.toType === "worktree" && link.metadata.state === "pruned"));
   return <div className="project-sections project-coding">
     {current && <header className="project-section-line"><div>
@@ -78,6 +101,7 @@ export function ProjectCodingFiles({ detail, tickets, openTicket, children }: {
     {repo && <div className="project-split"><section>
       <h2>Worktrees · {rows.length}</h2>
       {!tickets && <p>Ticket links unavailable.</p>}
+      {hasLeanTickets && !linksHydrated && <p>Only tickets with a branch name are shown here. Their other links are not loaded on the phone.</p>}
       {rows.map(({ tree, branch, matches }) => {
         const rawOwner = tree.assigned?.name ?? matches[0]?.ticket.assignee?.id;
         const resolvedOwner = rawOwner ? ownerDisplay(projectId, rawOwner) : null;

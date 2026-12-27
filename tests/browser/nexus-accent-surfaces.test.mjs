@@ -15,7 +15,7 @@ const STYLES = [
 
 const FIXTURE = `
   <body style="color: var(--lens-text-primary); background: var(--lens-bg-primary)">
-    <div class="nx-modal-panel lens-modal-panel">
+    <div class="lens-dialog-frame">
       <div class="nx-newagent-chips">
         <button type="button" class="nx-newagent-chip" data-on="true">Claude</button>
       </div>
@@ -38,10 +38,6 @@ const FIXTURE = `
         <button type="button" data-on="true">Active</button>
       </div>
       <button type="button" class="nx-chan-row" data-active="true">general</button>
-      <div class="nx-modal-actions">
-        <button type="submit" class="nx-btn nx-btn-primary">Create</button>
-        <button type="button" class="nx-hc-btn nx-hc-btn-primary">Continue</button>
-      </div>
     </div>
     <span class="nx-badge nx-badge-claude">Claude</span>
     <span class="nx-badge nx-badge-codex">Codex</span>
@@ -87,7 +83,6 @@ try {
 
       const style = (sel, prop) => page.$eval(sel, (el, p) => getComputedStyle(el)[p], prop);
       const accent = await style('#ref-accent', 'color');
-      const accentHover = await style('#ref-accent', 'backgroundColor');
       const onAccent = await style('#ref-on-accent', 'color');
       const chipBg = await style('#ref-chip-bg', 'backgroundColor');
       const modeBg = await style('#ref-mode-bg', 'backgroundColor');
@@ -113,14 +108,6 @@ try {
         (el) => getComputedStyle(el, '::after').borderRightColor,
       );
       assert.equal(checkAfterBorder, onAccent);
-
-      // Dialog primary buttons follow --lens-accent / --lens-accent-hover / --lens-text-on-accent
-      for (const btn of ['.nx-modal-panel button.nx-btn.nx-btn-primary', '.nx-modal-panel button.nx-hc-btn-primary']) {
-        assert.equal(await style(btn, 'backgroundColor'), accent, `${btn} resting bg`);
-        assert.equal(await style(btn, 'color'), onAccent, `${btn} text`);
-        await page.hover(btn);
-        assert.equal(await style(btn, 'backgroundColor'), accentHover, `${btn} hover bg`);
-      }
 
       // Active segment & channel row follow surface tokens (not undefined or dark-only white alpha)
       assert.equal(await style('.nx-seg button[data-on="true"]', 'backgroundColor'), raised);

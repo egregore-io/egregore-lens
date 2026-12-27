@@ -245,6 +245,7 @@ class CommentThreadsListArgs(BaseModel):
 
     subject: dict[str, Any] | None = None
     project_id: str | None = None
+    thread_id: str | None = None
     entry_limit: int = 20
     thread_limit: int = 20
     threads_before: int | None = None
@@ -360,15 +361,31 @@ class CommentEntryAppendArgs(BaseModel):
     metadata: dict[str, Any] | None = None
 
 
+THREAD_REF_PATTERN = r"^(?:[TD]-[1-9][0-9]*/)?TH-[1-9][0-9]*$"
+
+
 class CommentAgentReplyArgs(BaseModel):
-    """An attributed local-script reply on a ticket's exact discussion."""
+    """An attributed agent reply on a task, decision, or file discussion."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ref: StrictStr = Field(pattern=r"^T-[1-9][0-9]*/TH-[1-9][0-9]*$", max_length=64)
+    ref: StrictStr = Field(pattern=THREAD_REF_PATTERN, max_length=64)
     body: StrictStr = Field(max_length=8000)
     who: StrictStr = Field(min_length=1, max_length=120)
     expected_profile_binding: StrictStr = Field(pattern=r"^pb1:[0-9a-f]{64}$", min_length=68, max_length=68)
+
+
+class CommentThreadResolveArgs(BaseModel):
+    """Resolve one discussion by reference (T-n/TH-m, D-n/TH-m, or bare TH-m)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ref: StrictStr = Field(pattern=THREAD_REF_PATTERN, max_length=64)
+
+
+class CommentThreadResolveResult(BaseModel):
+    thread: CommentThread
+    location: dict[str, Any] | None = None
 
 
 class CommentThreadStateArgs(BaseModel):

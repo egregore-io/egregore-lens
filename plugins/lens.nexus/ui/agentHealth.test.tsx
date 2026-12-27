@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { createAgentHealthSource, healthKind } from "./agentHealth";
+import { createAgentHealthSource, healthKind, memberHealthKind, openAgentHealthLane } from "./agentHealth";
 import type { NexusMember } from "./model";
 import type { NexusUi } from "./runtime";
 
@@ -44,13 +44,48 @@ function fakeUi(members: NexusMember[], gatewayUrl = "http://gw", initialExtra: 
 }
 
 describe("agent health alerts", () => {
-  it("names setup and unreachable states, and never plain offline", () => {
+  it("names setup and unreachable states, suppresses remote unreachable, and never alerts plain offline", () => {
     expect(healthKind("needs_setup")).toBe("setup");
     expect(healthKind("NEEDS_LOGIN")).toBe("setup");
+    expect(healthKind("needs_setup", { remote: true })).toBe("setup");
     expect(healthKind("unreachable")).toBe("unreachable");
+    expect(healthKind("unreachable", { remote: false })).toBe("unreachable");
+    expect(healthKind("unreachable", { remote: true })).toBeNull();
+    expect(healthKind("not_responding", { remote: true })).toBeNull();
     expect(healthKind("offline")).toBeNull();
     expect(healthKind("online")).toBeNull();
     expect(healthKind(undefined)).toBeNull();
+  });
+
+  it("excludes remote unreachable agents from health alerts while keeping remote sign-in and local unreachable alerts", () => {
+    const remoteUnreachable: NexusMember = {
+      ...member("worker", "unreachable"),
+      name: "worker@other-computer",
+      node: "other-computer",
+      remote: true,
+    };
+    const remoteSignIn: NexusMember = {
+      ...member("builder", "needs_setup"),
+      name: "builder@build-host",
+      node: "build-host",
+      remote: true,
+    };
+    const localUnreachable = member("operator-helper", "unreachable");
+
+    expect(memberHealthKind(remoteUnreachable)).toBeNull();
+    expect(memberHealthKind(remoteSignIn)).toBe("setup");
+    expect(memberHealthKind(localUnreachable)).toBe("unreachable");
+
+    const { ui } = fakeUi([remoteUnreachable, remoteSignIn, localUnreachable]);
+    expect(openAgentHealthLane(ui, remoteUnreachable)).toBe(false);
+
+    const source = createAgentHealthSource(ui);
+    const alerts = source.getSnapshot();
+    expect(alerts.map((alert) => [alert.agent.name, alert.kind])).toEqual([
+      ["builder@build-host", "setup"],
+      ["operator-helper", "unreachable"],
+    ]);
+    source.dispose();
   });
 
   it("lists the agents that need the person and opens the agent's own lane", () => {
@@ -67,7 +102,7 @@ describe("agent health alerts", () => {
 
   it("opens the peer health alert on the exact peer, never a same-ID local lane", () => {
     const local = member("sender", "unreachable");
-    const peer = { ...local, name: "sender@box2", node: "box2", remote: true };
+    const peer = { ...member("sender", "needs_setup"), name: "sender@box2", node: "box2", remote: true };
     const { ui } = fakeUi([local, peer]);
     const source = createAgentHealthSource(ui);
     const alerts = source.getSnapshot();
@@ -85,7 +120,7 @@ describe("agent health alerts", () => {
   });
 
   it("refuses ambiguous same-namespace health rows and tracks sessionId updates", () => {
-    const peerA = { ...member("sender", "unreachable"), name: "sender@box2", node: "box2", remote: true };
+    const peerA = { ...member("sender", "needs_setup"), name: "sender@box2", node: "box2", remote: true };
     const peerDup = { ...peerA, name: "sender-copy@box2" };
     const { ui, set } = fakeUi([peerA, peerDup]);
     const source = createAgentHealthSource(ui);

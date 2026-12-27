@@ -1,5 +1,9 @@
 # Action Board decisions
 
+Use `actionItems.getDecision(id)` for an exact decision through
+`projects.action_decision_get`. A missing ID fails the read. A discussion
+must still validate the project, reference, revision and current Board visit.
+
 Status: The v4 Decisions page uses the same answer and discussion actions
 as Needs you. It presents the recommendation first and resolves ticket
 references from the project. Recording an answer and notifying an agent
@@ -297,8 +301,7 @@ not found: {id}`, nothing written) and the thread takes the decision's
 `project_id`; an optional expected project refuses another project's
 decision before any write. Threads show `D-<n>` as their subject reference
 and are named `D-<n>/TH-<m>` in the `action-board` message envelope (type
-`decision`) and by the agent script `lens_thread.py`, which reads history
-and appends replies on them. Cards read `comments.decision_summaries`
+`decision`) and by `lens-cmd thread history` and `lens-cmd thread reply`. Cards read `comments.decision_summaries`
 (count, state, latest entry, open threads). Since decisions have no delete
 verb, their threads are never deleted with them; a thread whose decision
 row is gone takes no comment and admits nothing. Answering, reopening or
@@ -391,8 +394,7 @@ the backend's validation errors.
   through the real path; `scripts/dev/seed-isolated-decisions.test.mjs`: the
   dev seeding refusals and its seeds against the fake.
 
-## Asking identity metadata and outcome delivery (T-389, T-392; Operator 2026-11-27)
-
+## Asking identity metadata and outcome delivery
 Trusted local IPC may accept `asker: {kind: person|agent|system, id}` and
 `linked_ticket_id` on create. These are bounded descriptive metadata, not
 caller authentication: `origin`, `asked_by` and history writer provenance stay
@@ -413,7 +415,7 @@ records its result independently of discussion openness; retries retain the
 same recorded answer and target. Notification failure is a quiet accessible
 mark with hover details and retry, never raw failure prose across the page.
 
-T-392 review correction: each answer transaction freezes its notification
+ review correction: each answer transaction freezes its notification
 recipient (or the absence of one), exact runtime-link row, asking identity,
 message and key. Preparing a send never reads the decision's later asker or
 PM. It locates the immutable answer event by its recorded revision (and may
@@ -422,8 +424,7 @@ cannot retarget the original outcome. Retry refuses a replaced link. Answers
 predating capture are not retroactively assigned a recipient. The Widget
 Actionables parent retains a failed outcome and Retry after its popup closes.
 
-## Document decision recipients (T-1428)
-
+## Document decision recipients
 When creating questions from a plan, resolve the file owner once for the batch.
 Prefer the assigned project agent, then the page owner when there is no assigned
 owner or explicit clear. Otherwise use the agent issuing the request. Resolve a

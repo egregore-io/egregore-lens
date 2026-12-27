@@ -1,12 +1,12 @@
 @layer lens-features {
+  .nerve-table-box:not(.lens-dialog-frame) { border-radius: 1em; }
   .nerve-table-box {
     --table-line: var(--lens-bg-hover);
-    --table-blue: color-mix(in srgb, var(--lens-project-blue) 64%, var(--lens-text-normal));
+    --table-blue: var(--lens-text-primary);
     box-sizing: border-box;
     max-width: 100%;
     min-width: 0;
     margin: 1.2em 0;
-    border-radius: 1em;
     overflow: hidden;
     color: var(--lens-text-normal);
     font-size: var(--lens-text-xs);
@@ -147,18 +147,10 @@
       & .nerve-table th { padding-right: 28px; }
     }
   }
-  .lens-dialog-frame-overlay.nerve-table-overlay {
-    align-items: start;
-    padding: 4dvh 3vw;
-    background: color-mix(in srgb, var(--lens-bg-primary) 82%, transparent);
-    & .nerve-table-expanded {
-      width: 94vw;
-      margin: 0;
-      max-height: 92dvh;
-      display: flex;
-      flex-direction: column;
-      padding: 1rem;
-      & .nerve-table-scroll { max-height: 75dvh; }
-    }
+  .nerve-table-expanded {
+    --dialog-width: 94vw;
+    margin: 0;
+    padding: 1rem;
+    & .nerve-table-scroll { flex: 0 1 auto; max-height: none; }
   }
 }

@@ -261,6 +261,7 @@ describe("nexusChannelPeek", () => {
 
     store.applyBusEvent({ kind: "message", thread: "Nexus" });
     store.applyBusEvent({ kind: "message", thread: "Nexus" });
+    await new Promise((r) => setTimeout(r, 65));
     expect(invoke.mock.calls.filter(([verb]) => verb === "thread_history").length).toBe(
       initialHistoryReads + 1,
     );

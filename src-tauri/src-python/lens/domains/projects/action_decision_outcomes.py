@@ -148,9 +148,175 @@ async def receipt_impl(body: DecisionOutcomeReceiptArgs, app_handle: Any) -> Dec
     return updated
 
 
-def append_system_outcome(conn: Any, decision_id: str, ref: str, text: str) -> None:
+def flush_pending_outcomes(
+    *,
+    sender: Any = None,
+    sender_for_source: Any = None,
+) -> dict[str, int]:
+    """Deliver every eligible pending or failed decision outcome in one pass.
+
+    Stale recipient links are marked ``unknown`` and excluded from future
+    passes so they can never block newer answers. Each eligible message is
+    routed through its captured Gateway ``source``.
+    """
+    from lens.domains.comments.threads import _current_link
+    from lens.domains.projects import board_lane
+
+    candidates: list[tuple[str, str, str, str, str, str, bool, list[Any] | None, str | None]] = []
+    stale = 0
+    with _write_transaction() as conn:
+        rows = conn.execute(
+            """SELECT id, decision_id, recipient_json, body, link_row_id
+               FROM action_decision_outcomes
+               WHERE status IN ('pending', 'failed') AND recipient_json != 'null'
+               ORDER BY rowid ASC"""
+        ).fetchall()
+        for outcome_id, decision_id, recipient_json, body, link_row_id in rows:
+            try:
+                recipient = json.loads(recipient_json)
+            except Exception:
+                conn.execute(
+                    "UPDATE action_decision_outcomes SET status = 'unknown', detail = 'invalid recipient payload' "
+                    "WHERE id = ? AND status IN ('pending', 'failed')",
+                    (outcome_id,),
+                )
+                stale += 1
+                continue
+            if not isinstance(recipient, dict):
+                conn.execute(
+                    "UPDATE action_decision_outcomes SET status = 'unknown', detail = 'invalid recipient payload' "
+                    "WHERE id = ? AND status IN ('pending', 'failed')",
+                    (outcome_id,),
+                )
+                stale += 1
+                continue
+            kind = str(recipient.get("kind") or "")
+            source = str(recipient.get("source") or "").strip()
+            target_id = str(recipient.get("target_id") or "")
+            is_direct = recipient.get("project_id") == "" and kind.startswith("direct-agent:")
+            identity: list[Any] | None = None
+            if not is_direct:
+                identity = [recipient.get("project_id"), kind, recipient.get("source"), target_id]
+                if not link_row_id or _current_link(conn, identity) != link_row_id:
+                    conn.execute(
+                        "UPDATE action_decision_outcomes SET status = 'unknown', "
+                        "detail = 'recipient link is no longer current' "
+                        "WHERE id = ? AND status IN ('pending', 'failed')",
+                        (outcome_id,),
+                    )
+                    stale += 1
+                    continue
+                delivery_target = target_id
+            else:
+                try:
+                    parsed = json.loads(target_id)
+                    delivery_target = str(parsed[0]) if isinstance(parsed, list) and parsed else ""
+                except Exception:
+                    delivery_target = ""
+            if not delivery_target:
+                conn.execute(
+                    "UPDATE action_decision_outcomes SET status = 'unknown', "
+                    "detail = 'recipient target is missing' "
+                    "WHERE id = ? AND status IN ('pending', 'failed')",
+                    (outcome_id,),
+                )
+                stale += 1
+                continue
+            candidates.append(
+                (
+                    outcome_id,
+                    decision_id,
+                    source,
+                    delivery_target,
+                    body,
+                    f"lens-decision-outcome:{outcome_id}",
+                    is_direct,
+                    identity,
+                    link_row_id,
+                )
+            )
+
+    sent = 0
+    failed = 0
+    for outcome_id, decision_id, source, delivery_target, body, delivery_key, is_direct, identity, link_row_id in candidates:
+        # Re-verify row status and link currency right before each send so an unlink
+        # that happened while an earlier outcome was in flight never delivers to it.
+        skip = False
+        with _write_transaction() as conn:
+            row = conn.execute(
+                "SELECT status FROM action_decision_outcomes WHERE id = ?",
+                (outcome_id,),
+            ).fetchone()
+            if row is None or row[0] not in ("pending", "failed"):
+                skip = True
+            elif not is_direct and (not link_row_id or identity is None or _current_link(conn, identity) != link_row_id):
+                conn.execute(
+                    "UPDATE action_decision_outcomes SET status = 'unknown', "
+                    "detail = 'recipient link is no longer current' "
+                    "WHERE id = ? AND status IN ('pending', 'failed')",
+                    (outcome_id,),
+                )
+                stale += 1
+                skip = True
+        if skip:
+            continue
+        try:
+            if sender_for_source is not None:
+                if not source:
+                    raise RuntimeError("decision outcome has no captured recipient source")
+                active_sender = sender_for_source(source)
+            else:
+                active_sender = sender
+            if active_sender is None:
+                raise RuntimeError("no outcome sender configured")
+            message_id = str(
+                active_sender(delivery_target, body, priority="normal", idempotency_key=delivery_key) or ""
+            ).strip()
+            if not message_id:
+                raise RuntimeError("empty message id from outcome sender")
+        except Exception as exc:
+            failed += 1
+            with _write_transaction() as conn:
+                conn.execute(
+                    "UPDATE action_decision_outcomes SET status = 'failed', detail = ? "
+                    "WHERE id = ? AND status IN ('pending', 'failed')",
+                    (str(exc)[:2000], outcome_id),
+                )
+            continue
+
+        with _write_transaction() as conn:
+            cur = conn.execute(
+                "UPDATE action_decision_outcomes SET status = 'accepted_by_bus', provider_id = 'lens.nexus', "
+                "message_id = ?, detail = '' WHERE id = ? AND status != 'accepted_by_bus'",
+                (message_id, outcome_id),
+            )
+            if cur.rowcount:
+                board_lane.stage(
+                    conn,
+                    "decision",
+                    decision_id,
+                    {
+                        "kind": "decision",
+                        "change": "outcome_receipt",
+                        "id": decision_id,
+                        "outcomeId": outcome_id,
+                        "outcomeStatus": "accepted_by_bus",
+                    },
+                )
+        sent += 1
+    return {"sent": sent, "failed": failed, "stale": stale}
+
+
+def append_system_outcome(conn: Any, decision: Any, text: str, event_id: str, now: float) -> None:
     """Within the answer transaction, before closing. No send and no new thread."""
     from lens.domains.comments.lifecycle import usable
+    from lens.stores.comments_moved import discussions_moved, remember_closing
+    decision_id, ref = decision.id, decision.ref
+    if discussions_moved(conn):
+        # The Board answer and the work owed to Nexus commit or roll back together.
+        remember_closing(conn, {"id": event_id, "kind": "decision", "key": decision_id, "projectId": decision.project_id,
+                                "ref": ref, "state": "decided", "body": f"Decided {ref}: {text}", "at": now})
+        return
     if not usable(conn):
         return
     for (thread_id,) in conn.execute("SELECT id FROM comment_threads WHERE subject_kind = 'decision' AND subject_key = ? AND state = 'open'", (decision_id,)).fetchall():

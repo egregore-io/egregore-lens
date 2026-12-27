@@ -70,6 +70,13 @@ export function subscribeBoardLane(): () => void {
     {
       pluginId: "lens.core",
       onGap: (reason) => {
+        if (reason === "delayed_subscribe") {
+          // Cold-start delayed subscription catch-up: allow delta-capable stores
+          // to catch up from their last known head instead of forcing a full list reload.
+          dispatch(LENS_ACTION_ITEMS_REFRESH_EVENT, { catchUp: true, reason });
+          dispatch(LENS_COMMENT_THREADS_REFRESH_EVENT, { catchUp: true, reason });
+          return;
+        }
         dispatch(LENS_ACTION_ITEMS_REFRESH_EVENT, { resync: true, reason });
         dispatch(LENS_COMMENT_THREADS_REFRESH_EVENT, { resync: true, reason });
       },

@@ -27,7 +27,10 @@ session selector, and `SurfaceInstance.params` are not state authority.
    conflicting tile to an available region. If all regions are full, that
    tile stays open as an extra popup with an explicit Close. A locked tile
    retains its slot and the returning popup takes the spare region instead.
-5. State exists before the first renderer mount.
+5. State exists before the first renderer mount. Publish the layout and
+   its records together. A replacement must never notify an old mounted
+   tab of its disposal while React still renders the previous layout.
+   Render failures stay inside the affected pane with an Open again action.
 6. Hide, remount, collapse, restore, move, float, and dock retain state while
    the same `SurfaceInstance.id` remains reachable.
 7. Explicit removal disposes and deletes exactly that instance's state once.
@@ -106,6 +109,17 @@ is outside this contract's initial enforcement slice.
 - A malformed or oversized patch leaves every state record unchanged.
 - A failing disposer is reported, but cannot retain state for a removed
   surface.
+
+## Press diagnostics
+
+On a primary pointer press the renderer reports an invisible hit, a
+transparent backdrop, a disabled body, or an active drag from a prior
+press. The passive capture listener never dismisses a layer or changes
+focus. A warning records only a predefined layer name, main or pop-out
+window, focus state, drag type and reason. It excludes IDs, DOM paths,
+classes supplied by content, labels, text and coordinates. Consecutive
+identical warnings are limited to one per second. A transparent backdrop
+may intentionally handle the press.
 
 ## Enforcement
 

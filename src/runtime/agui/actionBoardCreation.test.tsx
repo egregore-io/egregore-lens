@@ -76,12 +76,16 @@ it.each(["project tab", "Overview"])("opens + New from %s in the right rail, can
       <RightRail />
     </LayoutStoreProvider></WorkbenchEngineProvider>);
     await screen.findByText("Parent");
-    fireEvent.click(screen.getByRole("button", { name: "New ticket" }));
+    const newTicketButton = () => {
+      const buttons = screen.getAllByRole("button", { name: "New ticket" });
+      return buttons.find((button) => button.classList.contains("lens-board-new-btn")) ?? buttons[0]!;
+    };
+    fireEvent.click(newTicketButton());
     fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Canceled" } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByLabelText("Title")).toBeNull();
     expect(create).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "New ticket" }));
+    fireEvent.click(newTicketButton());
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Real ticket" } });
     fireEvent.change(screen.getByLabelText("Story"), { target: { value: "Evidence" } });
     fireEvent.change(screen.getByLabelText("Type"), { target: { value: "Bug" } });
@@ -121,7 +125,7 @@ it.each(["project tab", "Overview"])("opens + New from %s in the right rail, can
     expect([...backend.table.values()].find(item => item.title === "Real ticket")).toMatchObject({
       description: "Evidence", project: "Project One", egregoreProjectId: "p1", parent_id: "parent", assignee: { type: "user", id: "a-42" },
       status: "todo", priority: "high", trackId: "tr1", labels: ["type:bug", "board"],
-      acceptance_criteria: "Verified", metadata: { ui_part: "Both", steps_to_reproduce: "Open it" },
+      acceptance_criteria: "Verified", metadata: { ticketType: "bug", ui_part: "Both", steps_to_reproduce: "Open it" },
     });
     const rows = [...backend.table.values()].map(item => normalizeActionItem(item)!);
     expect(filterOptions(rows).assignees).toEqual(["a-42"]);
@@ -182,9 +186,9 @@ it("prepares a manual follow-up without filing until confirmation", async () => 
   }), [{ kind: "follow_up_of", toType: "item", toRef: "parent" }]));
 });
 
-function openForm() {
+function openForm(params: Record<string, string> = { projectId: "p1", project: "One" }) {
   const close = vi.fn();
-  const props = { contract: { params: { projectId: "p1", project: "One" }, actions: { close } } };
+  const props = { contract: { params, actions: { close } } };
   render(<ActionBoardNewSurface {...props as unknown as ExtensionSurfaceRenderProps} />);
   return close;
 }
@@ -218,13 +222,14 @@ it("requires UI scope, lint, duplicate reason and explicit No UI confirmation", 
 
 it("creates an idea without ticket-only fields", async () => {
   openForm();
+  await screen.findByRole("option", { name: "Project One" });
   fill("Type", "Idea");
   fill("Title", "Offline voice");
   fill("Operator’s words", "Transcribe while offline");
   expect(screen.queryByLabelText("Assignee")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Create item" }));
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-  expect(create.mock.calls[0]![0]).toMatchObject({ title: "Idea: Offline voice", idea: true, description: "Transcribe while offline" });
+  expect(create.mock.calls[0]![0]).toMatchObject({ title: "Idea: Offline voice", idea: true, metadata: { ticketType: "idea" }, description: "Transcribe while offline" });
 });
 
 it("requires an exact same-project ticket before writing a decision with the first option recommended", async () => {
@@ -259,7 +264,7 @@ it.each(["List", "Board"])("quick-add in %s uses the group's status and Escape c
   fireEvent.change(input, { target: { value: "Second" } });
   fireEvent.submit(input.closest("form")!);
   await waitFor(() => expect(input).toHaveProperty("value", ""));
-  expect([...backend.table.values()].find(item => item.title === "Second")).toMatchObject({ status: "todo", egregoreProjectId: "p1" });
+  expect([...backend.table.values()].find(item => item.title === "Second")).toMatchObject({ status: "todo", egregoreProjectId: "p1", metadata: { ticketType: "issue" } });
   fireEvent.keyDown(input, { key: "Escape" });
   expect(screen.queryByRole("textbox", { name: "New ticket title" })).toBeNull();
   expect(create).toHaveBeenCalledTimes(1);
@@ -289,5 +294,25 @@ it("keeps a quick-add title through a refusal and shares one write while Enter i
 it("renders project tickets in an embed without rail providers and disables its rail-only New button", async () => {
   render(<ActionBoardProjectView projectId="p1" projectName="One" />);
   await screen.findByText("Parent");
-  expect(screen.getByRole("button", { name: "New ticket" })).toHaveProperty("disabled", true);
+  const railNew = screen
+    .getAllByRole("button", { name: "New ticket" })
+    .find((button) => button.classList.contains("lens-board-new-btn"));
+  expect(railNew).toBeTruthy();
+  expect(railNew).toHaveProperty("disabled", true);
+});
+
+it.each(["Research", "Other"])("requires a named project for %s tickets", async type => {
+  openForm({});
+  await screen.findByRole("option", { name: "Project One" });
+  fill("Type", type);
+  fill("Title", "Investigate rendering");
+  fireEvent.click(screen.getByRole("button", { name: "Both" }));
+  const submit = screen.getByRole("button", { name: "Create item" }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fill("Project", "p1");
+  fireEvent.click(submit);
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create.mock.calls[0]![0]).toMatchObject({
+    project: "Project One", egregoreProjectId: "p1", metadata: { ticketType: type.toLowerCase() },
+  });
 });

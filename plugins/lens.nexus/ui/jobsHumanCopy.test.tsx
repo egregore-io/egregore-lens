@@ -61,6 +61,8 @@ describe("Jobs and scheduled loops humanization", () => {
     expect(humanTarget(null).label).toBe("No agent");
 
     expect(humanJobName({ name: "nexus-daily-backup.sh", origin: "cron", kind: "script", target: null })).toBe("Daily backup");
+    expect(humanJobName({ name: "erp-pr-watch", origin: "systemd", kind: "watcher", target: null })).toBe("ERP PR watch");
+    expect(humanJobName({ name: "linkedin-watch", origin: "systemd", kind: "watcher", target: null })).toBe("LinkedIn watch");
     expect(humanJobName({ name: "nexus-board-watcher", origin: "systemd", kind: "watcher", target: "agent:prober" })).toBe("Board");
   });
 
@@ -73,7 +75,7 @@ describe("Jobs and scheduled loops humanization", () => {
       delivery: "wake",
       schedule: "*/5 * * * *",
       command: "Check open tickets",
-      project: "a1e99d5f62ff425297dff6ae99a220c3",
+      project: "00000000000000000000000000000002",
       origin: "managed",
       scheduler: "systemd",
       unit: "lens-nexus-loop-0123456789abcdef0123456789abcdef.timer",
@@ -125,7 +127,7 @@ describe("Jobs and scheduled loops humanization", () => {
     render(
       <LoopsPage
         backend={{ invoke } as LoopsBackend}
-        projectId="a1e99d5f62ff425297dff6ae99a220c3"
+        projectId="00000000000000000000000000000002"
         projectName="Lens"
         targets={["agent:prober", "agent:a_s_prober123", "thread:ops"]}
         targetLabels={targetLabels}
@@ -166,6 +168,6 @@ describe("Jobs and scheduled loops humanization", () => {
     fireEvent.click(await screen.findByRole("button", { name: /New job/i }));
     const dialog = await screen.findByRole("form", { name: "New job" });
     expect(within(dialog).getByText("Lens")).toBeTruthy();
-    expect(within(dialog).queryByText("a1e99d5f62ff425297dff6ae99a220c3")).toBeNull();
+    expect(within(dialog).queryByText("00000000000000000000000000000002")).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import type { OwnedProjectIntegration } from "./projectDependencyState";
+import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 
 /**
  * Keep the action-board and roles route IDs for saved links and Back/Forward.
@@ -65,6 +65,12 @@ export function projectIntegrationTabs(
       label: owned.integration.projectTab!.label,
       owned,
     }));
+}
+
+/** The pages plugins bring into a project. Its agents and jobs have places of their own. */
+export function projectPluginPages(integrations: readonly OwnedProjectIntegration[]): ProjectIntegrationTabEntry[] {
+  const jobs = officialProjectIntegration(integrations, "nexus");
+  return projectIntegrationTabs(integrations).filter(({ owned }) => owned !== jobs && !owned.integration.projectManagerDeclaration);
 }
 
 export type ProjectDashboardStripItem =

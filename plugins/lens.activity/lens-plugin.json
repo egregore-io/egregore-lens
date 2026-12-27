@@ -1,0 +1,400 @@
+{
+  "id": "lens.activity",
+  "name": "Git Manager",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "description": "Changes, commits, reviews and builds across your project repositories and tickets.",
+  "kernel": ">=1 <2",
+  "requires": ["lens.action-board"],
+  "contributes": {
+    "surfaces": [
+      {
+        "id": "ticket-activity",
+        "label": "Activity",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false,
+        "seat": "ticket-tab",
+        "showsNotes": [
+          "Build started: * at * (routing; run *).",
+          "Build finished: * (*; exit *; duration *s*; run *). Log: *"
+        ]
+      },
+      {
+        "id": "ticket-activity-mark",
+        "label": "Activity",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false,
+        "seat": "ticket-mark"
+      },
+      {
+        "id": "ticket-activity-card",
+        "label": "Activity",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false,
+        "seat": "ticket-card"
+      },
+      {
+        "id": "change-detail",
+        "label": "Change",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false,
+        "restorableParams": ["projectId", "repoId", "oid", "branch", "mode", "childOid", "filePath"]
+      },
+      {
+        "id": "change-diff",
+        "label": "Diff",
+        "slot": "right",
+        "chrome": "main",
+        "listed": false,
+        "restorableParams": ["projectId", "repoId", "oid", "branch", "filePath", "changeKey"]
+      },
+      {
+        "id": "commit-window",
+        "label": "Commit",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false,
+        "seat": "commit-window"
+      }
+    ],
+    "projectIntegrations": [
+      {
+        "id": "changes",
+        "contract": "lens.project-changes",
+        "version": 1,
+        "title": "Changes",
+        "goToLabel": "Open Changes",
+        "projectTab": { "label": "Changes" }
+      }
+    ],
+    "agentTools": [
+      {
+        "id": "list",
+        "title": "List what was done on a ticket",
+        "description": "List what was done on a ticket, newest first: for example the builds run for it, with who ran them, how they ended and their log.",
+        "command": "activity.list",
+        "effect": "read",
+        "resourceScope": "mcp:activity/read",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ticket"],
+          "properties": {
+            "ticket": { "type": "string", "minLength": 3, "maxLength": 18 },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "cursor": { "type": "string", "maxLength": 300 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["entries", "total", "running"],
+          "properties": {
+            "entries": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+            "total": { "type": "integer", "minimum": 0 },
+            "running": { "type": "integer", "minimum": 0 },
+            "nextCursor": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "set",
+        "title": "Write down something done on a ticket",
+        "description": "Create or change the one entry a piece of work has on a ticket, found by its key (for a build, its run number). It answers with the entry as it is stored. An entry that has ended never runs again.",
+        "command": "activity.set",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ticket", "source", "kind", "key", "state"],
+          "properties": {
+            "ticket": { "type": "string", "minLength": 3, "maxLength": 18 },
+            "source": { "type": "string", "minLength": 3, "maxLength": 64 },
+            "kind": { "type": "string", "minLength": 1, "maxLength": 32 },
+            "key": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "state": { "type": "string", "enum": ["running", "passed", "failed", "not_run"] },
+            "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "logPath": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "commit": { "type": "string", "minLength": 7, "maxLength": 64 },
+            "durationS": { "type": "integer", "minimum": 0, "maximum": 10000000 },
+            "writeKey": { "type": "string", "minLength": 32, "maxLength": 128 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["entry"],
+          "properties": { "entry": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      {
+        "id": "changes_list",
+        "title": "List project changes and gate status",
+        "description": "Read a project's merges, unmerged branches, known makers and tickets, stored explanations, proofs, verdicts, and gate placement.",
+        "command": "activity.changes_list",
+        "effect": "read",
+        "resourceScope": "mcp:activity/read",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "repoId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "mergesCursor": { "type": "string", "maxLength": 300 },
+            "branchesCursor": { "type": "string", "maxLength": 300 },
+            "includeUnmerged": { "type": "boolean" },
+            "includeOlderBranches": { "type": "boolean" },
+            "olderBranchesCursor": { "type": "string", "maxLength": 300 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "enabledAt",
+            "live",
+            "gates",
+            "repos",
+            "merges",
+            "branches",
+            "totalBranches",
+            "olderBranchesCount"
+          ],
+          "properties": {
+            "projectId": { "type": "string" },
+            "enabledAt": { "type": "integer", "minimum": 0 },
+            "live": { "type": "boolean" },
+            "gates": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+            "repos": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+            "merges": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+            "totalMerges": { "type": "integer", "minimum": 0 },
+            "mergesNextCursor": { "type": "string" },
+            "branches": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+            "branchesNextCursor": { "type": "string" },
+            "totalBranches": { "type": "integer", "minimum": 0 },
+            "totalInProgress": { "type": "integer", "minimum": 0 },
+            "olderBranchesCount": { "type": "integer", "minimum": 0 },
+            "olderBranches": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+            "olderBranchesNextCursor": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "change_builder_note",
+        "title": "Leave a builder handover note on a change",
+        "description": "Builder tool: leave a short note explaining what was built and hand the change over for review without touching the reviewer's summary, importance, or tags.",
+        "command": "activity.change_builder_note",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "changeKey", "note"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "note": { "type": "string", "minLength": 1, "maxLength": 2000 },
+            "repoId": { "type": "string", "maxLength": 128 },
+            "oid": { "type": "string", "maxLength": 64 },
+            "branch": { "type": "string", "maxLength": 256 },
+            "readyForReview": { "type": "boolean" }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note"],
+          "properties": { "note": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      {
+        "id": "change_explain",
+        "title": "Write the reviewer title, summary, before/now, importance, and tags",
+        "description": "Reviewer tool (refused for the builder): write title, summary, before, now, importance (critical, normal, or light), and short topic tags for a merge or branch.",
+        "command": "activity.change_explain",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "changeKey"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "repoId": { "type": "string", "maxLength": 128 },
+            "oid": { "type": "string", "maxLength": 64 },
+            "branch": { "type": "string", "maxLength": 256 },
+            "title": { "type": "string", "maxLength": 200 },
+            "summary": { "type": "string", "maxLength": 4000 },
+            "explanation": { "type": "string", "maxLength": 4000 },
+            "before": { "type": "string", "maxLength": 2000 },
+            "now": { "type": "string", "maxLength": 2000 },
+            "implications": { "type": "object", "additionalProperties": true },
+            "steps": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+            "importance": { "type": "string", "enum": ["critical", "normal", "light"] },
+            "tag": { "type": "string", "enum": ["critical", "normal", "light"] },
+            "tagReason": { "type": "string", "maxLength": 600 },
+            "tags": {
+              "type": "array",
+              "maxItems": 12,
+              "items": { "type": "string", "minLength": 1, "maxLength": 24 }
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note"],
+          "properties": { "note": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      {
+        "id": "change_proof_add",
+        "title": "Attach tests or proof to a change",
+        "description": "Builder or reviewer tool: attach verified tests, measured numbers, runs, or pictures to a change.",
+        "command": "activity.change_proof_add",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "changeKey", "proof"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "proof": { "type": "object", "additionalProperties": true }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note"],
+          "properties": { "note": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      {
+        "id": "change_verdict",
+        "title": "Record a review verdict on a change",
+        "description": "Reviewer tool: pass, stop (requires a comment or reason), or withdraw a verdict. The builder cannot pass their own change, and passing requires title, summary, before, now, importance, and at least one tag.",
+        "command": "activity.change_verdict",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "changeKey", "verdict"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "verdict": { "type": "string", "enum": ["pass", "stop", "withdraw"] },
+            "reason": { "type": "string", "maxLength": 1000 },
+            "commentId": { "type": "string", "maxLength": 128 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verdict"],
+          "properties": { "verdict": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      {
+        "id": "change_assign",
+        "title": "Assign the builder or reviewer of a change",
+        "description": "Assign or clear (agentId: null) the builder or reviewer of a change. Only a person, the project PM, or the ticket owner may assign; nobody can assign the review to the builder.",
+        "command": "activity.change_assign",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "changeKey", "role"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "role": { "type": "string", "enum": ["builder", "reviewer"] },
+            "agentId": { "type": "string", "maxLength": 128 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note", "role", "builderChosen", "reviewerChosen", "notified"],
+          "properties": {
+            "note": { "type": "object", "additionalProperties": true },
+            "role": { "type": "string" },
+            "agentId": { "type": "string" },
+            "agentName": { "type": "string" },
+            "builderChosen": { "type": "boolean" },
+            "reviewerChosen": { "type": "boolean" },
+            "coreTicketRef": { "type": "string" },
+            "notified": { "type": "boolean" },
+            "ticketSyncWarning": { "type": "string" }
+          }
+        }
+      }
+    ]
+  },
+  "capabilities": ["storage:data", "mcp:tools"],
+  "activation": ["onSurface:ticket-activity", "onSurface:ticket-activity-mark", "onSurface:ticket-activity-card", "onSurface:change-detail", "onSurface:change-diff", "onSurface:commit-window"],
+  "backend": { "kind": "python", "module": "lens_activity.backend" },
+  "data": {
+    "stores": [
+      {
+        "slug": "entries",
+        "durability": "product",
+        "collections": [
+          { "name": "entries", "base": "LensRecord", "indexes": [["item_id", "started_at"]] },
+          { "name": "tickets", "base": "LensRecord" }
+        ]
+      },
+      {
+        "slug": "changes",
+        "durability": "product",
+        "collections": [
+          { "name": "change_notes", "base": "LensRecord", "indexes": [["project_id", "updated_ms"], ["project_id", "change_key"]] },
+          { "name": "change_verdicts", "base": "LensRecord", "indexes": [["project_id", "change_key"], ["project_id", "updated_ms"]] },
+          { "name": "project_gates", "base": "LensRecord", "indexes": [["project_id"]] },
+          { "name": "project_config", "base": "LensRecord", "indexes": [["project_id"]] }
+        ]
+      }
+    ]
+  },
+  "lanes": [
+    { "name": "entries", "kind": "event", "key": "itemId", "types": { "entry.changed": { "type": "object" } } },
+    {
+      "name": "changes",
+      "kind": "event",
+      "key": "projectId",
+      "types": {
+        "changes.updated": { "type": "object" },
+        "change.updated": { "type": "object" },
+        "gates.updated": { "type": "object" }
+      }
+    }
+  ],
+  "laneUses": [
+    { "lane": "lens.core/needs-you", "delivery": "live" }
+  ]
+}

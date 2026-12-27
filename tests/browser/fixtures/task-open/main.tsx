@@ -36,7 +36,7 @@ const DESCRIPTION = [
   "Approved by the operator. Hard rule: the relay passes messages on and does not store them. Events are written as part of the send; readers follow afterwards. Output is kept in a rolling 4 GB window; the recorder keeps the history; the server stays the store for messages; the relay and the server keep separate databases.",
   "Design: specs/example-event-log-design-document.md in the project documents.",
   "C2 is T-108 (disk space notice), filed in another project; the board does not allow a subtask in another project. C5 (T-112) depends on it.",
-  "Trace: /home/operator/.local/state/example/recordings/event-log-redesign-first-run/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl",
+  "Trace: /home/user/.local/state/example/recordings/event-log-redesign-first-run/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl",
 ].join("\n");
 // `?description=fourpart`: the board's four-part Markdown shape, a ticket and
 // an unbreakable path inside list items, and a ticket inside a code span. `?description=wall`: a long
@@ -53,7 +53,7 @@ const FOUR_PART = [
   "",
   "**Evidence:**",
   "- b1c2d3e4 on `example/empty-draft-false-positive-long-branch-name` (pass 1, held)",
-  "- /home/operator/Projects/example-project/example-service/documents/reviews/example-draft-check-review-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md",
+  "- /home/user/Projects/example-project/example-service/documents/reviews/example-draft-check-review-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md",
 ].join("\n");
 const WALL = "Example design at version 7. The reviewer found no remaining blocker in the earlier version; this one adds the interface notes and waits for a second look. Six decisions (D-11 to D-16 on the Decisions board (D-13 replaced by D-18)) still wait on the operator. Not approved to build; nothing written yet. The audit is a design document only, specs/example-service-interface-design-document.md plus specs/example-service-interface-appendix.md. Example design at version 7. The reviewer found no remaining blocker in the earlier version; this one adds the interface notes and waits for a second look. Six decisions (D-11 to D-16 on the Decisions board (D-13 replaced by D-18)) still wait on the operator. Not approved to build; nothing written yet. The audit is a design document only, specs/example-service-interface-design-document.md plus specs/example-service-interface-appendix.md. Example design at version 7. The reviewer found no remaining blocker in the earlier version; this one adds the interface notes and waits for a second look. Six decisions (D-11 to D-16 on the Decisions board (D-13 replaced by D-18)) still wait on the operator. Not approved to build; nothing written yet. The audit is a design document only, specs/example-service-interface-design-document.md plus specs/example-service-interface-appendix.md. ";
 const VARIANT = new URLSearchParams(window.location.search).get("description");

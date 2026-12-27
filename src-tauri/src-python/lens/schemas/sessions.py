@@ -164,6 +164,11 @@ class RespondControlArgs(BaseModel):
     reason: str | None = None
 
 
+class OpenControlsResult(BaseModel):
+    """Requests that wait for an answer, each as its ``control.request`` fact said it."""
+    requests: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class SetStepSimulatorModeArgs(BaseModel):
     session_id: str | None = None
     enabled: bool = False

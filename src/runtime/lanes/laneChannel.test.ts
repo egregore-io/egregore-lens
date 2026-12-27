@@ -190,4 +190,77 @@ describe("lane channel", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("retries initial undeclared_lane with bounded pauses until declared and notifies delayed_subscribe once", async () => {
+    vi.useFakeTimers();
+    try {
+      let native: ((event: { payload: unknown }) => void) | undefined;
+      const unlisten = vi.fn();
+      listen.mockImplementation(async (_channel: string, handler: typeof native) => {
+        native = handler;
+        return unlisten;
+      });
+      send
+        .mockResolvedValueOnce({ ok: false, refused: "undeclared_lane", detail: "warming" })
+        .mockResolvedValueOnce({ ok: false, refused: "undeclared_lane", detail: "still warming" })
+        .mockResolvedValueOnce({ ok: true, kind: "event", headSeq: 4, resync: false });
+
+      const events: number[] = [];
+      const gaps: string[] = [];
+      const subPromise = subscribeLane("lens.board/items", (e) => events.push(e.seq), {
+        pluginId: "lens.core",
+        onGap: (r) => gaps.push(r),
+        createChannelId: () => "c-cold-retry",
+      });
+
+      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(350);
+      const sub = await subPromise;
+
+      const subCalls = send.mock.calls.filter(([name]) => name === "lanes.subscribe");
+      expect(subCalls).toHaveLength(3);
+      expect(sub.ack.ok).toBe(true);
+      expect(unlisten).not.toHaveBeenCalled();
+      expect(gaps).toEqual(["delayed_subscribe"]);
+
+      native?.({ payload: encoded({ t: "event", event: envelope(5) }) });
+      expect(events).toEqual([5]);
+
+      sub.close();
+      expect(unlisten).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops initial undeclared_lane retries cleanly when aborted before the lane appears", async () => {
+    vi.useFakeTimers();
+    try {
+      const unlisten = vi.fn();
+      listen.mockResolvedValue(unlisten);
+      send.mockResolvedValue({ ok: false, refused: "undeclared_lane", detail: "warming" });
+
+      const controller = new AbortController();
+      const gaps: string[] = [];
+      const subPromise = subscribeLane("lens.board/items", () => undefined, {
+        pluginId: "lens.core",
+        signal: controller.signal,
+        onGap: (r) => gaps.push(r),
+        createChannelId: () => "c-cold-abort",
+      });
+
+      await vi.advanceTimersByTimeAsync(50);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(5_000);
+      const sub = await subPromise;
+
+      const subCalls = send.mock.calls.filter(([name]) => name === "lanes.subscribe");
+      expect(subCalls).toHaveLength(1);
+      expect(sub.ack.ok).toBe(false);
+      expect(gaps).toEqual([]);
+      expect(unlisten).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

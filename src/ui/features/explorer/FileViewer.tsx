@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FileCode2, FileImage, FilePlus, FileText, FolderTree, Presentation, Folders, History, List, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
@@ -22,6 +22,7 @@ import {
   clearSurfacePreserving,
   isSurfacePreserving,
   useFileEditing,
+  withoutBom,
   type ChatSide,
   type FileEditWriter,
   type FileVersionPreview,
@@ -45,7 +46,7 @@ import {
 import { PreviewPlacementMenu } from "./PreviewPlacementMenu";
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
-import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { madeForTwoSizes, useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { usePhoneDrawerClose } from "@/ui/workbench/layout/PhoneDrawerContext";
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
@@ -70,12 +71,36 @@ import {
 } from "@/ui/features/comments/fileReader";
 import {
   ReviewFileDraftContext,
+  ReviewNoteDraftContext,
   type ReviewFileDraftStore,
   type ReviewTextDraft,
 } from "./review/reviewDraftContext";
+import { useReviewNoteDrafts } from "./review/reviewNoteDrafts";
+import { detectLineBreaks, MIXED_LINE_ENDINGS_REASON } from "@/ui/features/editor/core/serialize";
+import type { ReviewTools } from "./review/reviewTypes";
+import { PageDock, ReviewDock } from "./FileDock";
+import { ListPane } from "@/ui/workbench/listPane/ListPane";
+import { useHeldLine } from "@/ui/workbench/listPane/useHeldLine";
+import type { ListPaneState } from "@/ui/workbench/listPane/useListPane";
+import { FileBar, MenuRow, type EditStep } from "./list/FileBar";
+import { OpenFilesContext, type OpenFiles } from "./list/fileListContext";
+import { FilesStart } from "./list/FilesStart";
+import { TypedTextStrip } from "./markdown/TypedTextStrip";
+import { useMarkdownDoors } from "./markdown/useMarkdownDoors";
+import { goToPlaceOnPage, placeOnPage } from "./markdown/readingPlace";
+import type { EditorSeat } from "@/ui/features/editor/place";
+import { useMarkdownWays, useWayChord, WAY_KEYS, type MarkdownWay } from "./markdown/useMarkdownWays";
+import { ReadingChecksContext, useReadingChecks } from "./markdown/useReadingChecks";
+import { readingTables, ReadingTablesContext } from "./markdown/readingTables";
+import { WayButton } from "./markdown/WayButton";
+import { isAbsolutePath, typedPath } from "@/files/paths";
+import { isTablePath } from "./table/delimitedText";
+import { TableView } from "./table/TableView";
+import { useDelimitedTable } from "./table/useDelimitedTable";
 import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
+const MarkdownEditor = lazy(() => import("@/ui/features/editor/markdown/MarkdownEditor"));
 const PdfFileViewer = lazy(() => import("./PdfFileViewer").then(m => ({ default: m.PdfFileViewer })));
 
 type FileViewMode = "preview" | "source";
@@ -118,8 +143,20 @@ export type FilesRailControls = Readonly<{
   /** The folder the strip shows while All files is highlighted. */
   folderPath: string | null;
   onSubmitFolderPath: (path: string) => void;
-  /** All files toggles the pane-local desktop drawer. */
-  treeDrawerOpen?: boolean;
+  /** On a computer: the one bar, in place of the tabs and the path strip. */
+  bar?: FilesBarControls;
+}>;
+
+export type FilesBarControls = Readonly<{
+  /** Where the list is, and whether there is room for the words, the folder and the comments button. */
+  pane: ListPaneState;
+  list: ReactNode;
+  onFind: () => void;
+  /** Absent where Lens cannot make files. The argument asks for a place in the desktop's own dialog. */
+  onNew?: (elsewhere?: () => void) => void;
+  onRename?: (path: string) => void;
+  onOpenPath: (path: string) => void;
+  upload?: ReactNode;
 }>;
 
 function withoutIdentityInFilesRail(
@@ -131,6 +168,13 @@ function withoutIdentityInFilesRail(
   return rest;
 }
 
+/** The pane has its own bar; the frame only draws the general header, with the size in sight. */
+const TWO_SIZES = madeForTwoSizes();
+
+/** What a reader sees as a line: one of these stays at the top through every width. The text editor holds its own. */
+const READING_LINES = ".markdown-body :is(p, li, h1, h2, h3, h4, h5, h6, pre, tr, img, hr)";
+
+const PLACEMENT_WORDS: Record<string, string> = { auto: "Auto", left: "Left", right: "Right", pinned: "Pinned" };
 const PATH_STRIP_PIN_KEY = "lens.files.pathStripPinned";
 
 function readPathStripPinned(): boolean {
@@ -153,11 +197,13 @@ export function FileViewer({
   treePane,
   treeResizeHandle,
   visible = true,
+  onScreen = true,
   filesRail,
   onBrowseFiles,
   onBrowsingBlockedChange,
   commentsPane,
   commentsResizeHandle,
+  commentsFoot,
   commentsOpen = false,
   commentCount = 0,
   onToggleComments,
@@ -214,11 +260,17 @@ export function FileViewer({
   requestedThreadFocus = null,
   requestedLineFocus = null,
   ownerControl,
+  ownerPickerOpen = false,
   standaloneAgent,
   ownershipBar,
   renderReview,
 }: {
-  renderReview?: (file: WorkspaceFileReadResult, kind: "pdf" | "image" | "html") => ReactNode;
+  renderReview?: (
+    file: WorkspaceFileReadResult,
+    kind: "pdf" | "image" | "html",
+    /** Draws the review's tools in place of its toolbar. */
+    renderTools?: (tools: ReviewTools) => ReactNode,
+  ) => ReactNode;
   file: WorkspaceFileReadResult | null;
   projectRoot?: string | null;
   projectId?: string | null;
@@ -234,12 +286,16 @@ export function FileViewer({
   treeResizeHandle?: ReactNode;
   /** The same pane can show the browser without unmounting its editor draft. */
   visible?: boolean;
+  /** The person can see it: no hidden tab, no hidden window. */
+  onScreen?: boolean;
   /** files-v5a: the viewer is the body of the one Files rail element. */
   filesRail?: FilesRailControls;
   onBrowseFiles?: () => void;
   onBrowsingBlockedChange?: (blocked: boolean) => void;
   commentsPane?: ReactNode;
   commentsResizeHandle?: ReactNode;
+  /** Under the comments, above Send. */
+  commentsFoot?: ReactNode;
   commentsOpen?: boolean;
   commentCount?: number;
   onToggleComments?: () => void;
@@ -306,6 +362,8 @@ export function FileViewer({
   requestedLineFocus?: { path: string; line: number; nonce: number } | null;
   /** Optional one-click File Owner chip in the file header. */
   ownerControl?: ReactNode;
+  /** The owner chip's picker was asked for from elsewhere, so the chip must be in sight. */
+  ownerPickerOpen?: boolean;
   standaloneAgent?: StandaloneFileAgent | null;
   /** Optional Batch Send Bar shown below the file header when drafts are pending. */
   ownershipBar?: ReactNode;
@@ -316,6 +374,17 @@ export function FileViewer({
   const [addressResetCount, setAddressResetCount] = useState(0);
   const closeDrawer = usePhoneDrawerClose();
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const bar = filesRail?.bar;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editingPath, setEditingPath] = useState(false);
+  useEffect(() => {
+    setMenuOpen(false);
+    setEditingPath(false);
+  }, [activePath]);
+  useEffect(() => {
+    if (bar && ownerPickerOpen) setMenuOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownerPickerOpen]);
   const [pathStripPinned, setPathStripPinned] = useState(readPathStripPinned);
   const [paneHeadHovered, setPaneHeadHovered] = useState(false);
   const [frameRowHovered, setFrameRowHovered] = useState(false);
@@ -393,8 +462,21 @@ export function FileViewer({
   const reviewDraftListenersRef = useRef(new Map<string, Set<() => void>>());
   const reviewKind = fileType === "image" || fileType === "html" ? fileType : null;
   const hasPreviewMode = !seatedEditor && (fileType === "markdown" || fileType === "html");
+  // On a computer a Markdown file is written in without pressing Edit first.
+  const markdownHere = Boolean(bar && displayedFile && fileType === "markdown" && !seatedEditor);
+  const mixedBreaks = useMemo(
+    () => markdownHere && detectLineBreaks(displayedFile!.contents) === "mixed",
+    [displayedFile, markdownHere],
+  );
+  const markdownWritable = Boolean(
+    markdownHere && canEditFile && onSaveFile && onOpenFileEdit && file && !versionPreview && !file.binary && !file.truncated && !mixedBreaks,
+  );
+  const ways = useMarkdownWays(displayedFile?.path ?? null, markdownWritable);
+  const way = markdownHere ? ways.way : null;
+  const direct = markdownWritable && way !== "read";
+  const { doors, links } = useMarkdownDoors(displayedFile?.path ?? "", projectRoot);
   const activeMode: FileViewMode =
-    displayedFile && hasPreviewMode
+    way ? (way === "read" ? "preview" : "source") : displayedFile && hasPreviewMode
       ? viewModesByPath[displayedFile.path] ?? "preview"
       : "source";
   const isPdfFile = fileType === "pdf";
@@ -449,14 +531,17 @@ export function FileViewer({
   }, [surfaceId]);
   const activeEditor = isBinarySeated ? binaryEditing : isPdfFile ? pdfEditing : fileEditing;
   const activeEditing = activeEditor.editing;
-  const activeDirty = activeEditor.dirty;
+  // Typed before its edit was open: unsaved all the same.
+  const typed = markdownHere ? fileEditing.typed : null;
+  const activeDirty = activeEditor.dirty || typed !== null;
   const activeOpening = activeEditor.opening;
   const activeSavePending = activeEditor.savePending;
   const activeValidating = isBinarySeated && binaryEditing.validating;
+  const [ticking, setTicking] = useState(false);
   const activeConfirmingSave = activeEditor.confirmingSave;
   const browsingBlocked = Boolean(
     activeOpening || activeSavePending || activeValidating || activeConfirmingSave ||
-    pendingLeave || versionRestoreConfirmation || versionRestorePending || choosingFile
+    pendingLeave || versionRestoreConfirmation || versionRestorePending || choosingFile || ticking
   );
   useLayoutEffect(() => {
     onBrowsingBlockedChange?.(browsingBlocked);
@@ -467,8 +552,16 @@ export function FileViewer({
   // Locked from Save file until the save settles.
   const editorWritable = fileEditing.editing && !fileEditing.savePending;
   const showingPreview = Boolean(
-    displayedFile && hasPreviewMode && !activeEditing && activeMode === "preview",
+    displayedFile && hasPreviewMode && (way ? way === "read" : !activeEditing && activeMode === "preview"),
   );
+  const shownText = typed ?? (fileEditing.editing ? fileEditing.draft : displayedFile?.contents ?? "");
+  // A table is another view of the same text: both write the one draft.
+  const tableFile = Boolean(bar && displayedFile && fileType === "code" && isTablePath(displayedFile.path) && !displayedFile.binary);
+  const { table, problem: tableProblem, change: changeTable } = useDelimitedTable(
+    tableFile && !displayedFile!.truncated ? (fileEditing.editing ? fileEditing.draft : displayedFile!.contents) : null,
+    displayedFile?.path ?? "",
+  );
+  const showingTable = Boolean(table && viewModesByPath[displayedFile!.path] !== "source");
   const reviewAvailable = Boolean(renderReview && reviewKind && !versionPreview && !activeEditing && !seatedEditor);
   const reviewLabel = reviewKind === "html" ? "Review elements" : "Review file";
   const reviewing = Boolean(
@@ -477,9 +570,12 @@ export function FileViewer({
   useCleanFilePreviewRefresh(
     file,
     onRefreshCleanPreview,
-    visible && !loading && !error && !newFileTabActive && !versionPreview && !reviewing &&
+    visible && onScreen && !loading && !error && !newFileTabActive && !versionPreview && !reviewing && typed === null &&
       !fileEditing.hasPendingEdit && !activeEditing && !activeDirty && !activeOpening && !activeSavePending && !activeValidating,
   );
+  // A note that is half written stays while the file is only looked at, and through a restart.
+  const noteDraftStore = useReviewNoteDrafts(displayedFile?.path);
+  const [pageAsPhone, setPageAsPhone] = useState(false);
   const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
     const targetPath = displayedFile?.path;
     if (!targetPath) return null;
@@ -533,8 +629,13 @@ export function FileViewer({
         : null,
     [loading, error, reviewing, showingPreview, fileType, displayedFile, projectRoot, htmlAllowRemote],
   );
+  const [takeFocus, setTakeFocus] = useState({ path: "", count: 0 });
+  const [discards, setDiscards] = useState(0);
+  const directRef = useRef(direct);
+  directRef.current = direct;
   const mountedRef = useRef(true);
   const viewerRef = useRef<HTMLDivElement | null>(null);
+  useHeldLine(viewerRef, ".markdown-file-preview", READING_LINES);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const editModeButton = useRef<HTMLButtonElement | null>(null);
@@ -572,6 +673,11 @@ export function FileViewer({
   isBinarySeatedRef.current = isBinarySeated;
   const savingLeaveRef = useRef(false);
 
+  const tablesRead = useMemo(
+    () => (showingPreview && way ? readingTables(displayedFile!.path, withoutBom(shownText)) : null),
+    [displayedFile?.path, showingPreview, shownText, way],
+  );
+
   // Comments on lines of the code view: the same file threads as the
   // rendered Markdown margin, on the current file only (never a past version).
   const lineCommentHost =
@@ -583,10 +689,10 @@ export function FileViewer({
   // disk under an open edit) turns starting one off; marks still follow the
   // draft and open their threads where those are in the saved file.
   const hostMarks = lineCommentHost?.marks;
-  const shownIsSaved = !fileEditing.editing || !displayedFile || fileEditing.draft === displayedFile.contents;
+  const shownIsSaved = !displayedFile || shownText === displayedFile.contents;
   const sourceBlock = shownIsSaved
     ? null
-    : fileEditing.dirty ? CODE_LINE_REFUSALS.unsaved : CODE_LINE_REFUSALS.changedOnDisk;
+    : activeDirty ? CODE_LINE_REFUSALS.unsaved : CODE_LINE_REFUSALS.changedOnDisk;
   const lineComments = useMemo(
     () => (hostMarks ? { threads: codeLineThreads(hostMarks, displayedFile?.content_hash), blocked: sourceBlock } : undefined),
     [displayedFile?.content_hash, hostMarks, sourceBlock],
@@ -624,7 +730,7 @@ export function FileViewer({
   }, [hostOnSourceBlock, sourceBlock]);
   // In the code view (source mode or active edit), a thread asked for elsewhere
   // (the change log) opens at its lines, and an open thread's panel follows its thread.
-  const sourceShown = fileEditing.editing || activeMode === "source";
+  const sourceShown = way ? way === "text" : fileEditing.editing || activeMode === "source";
   const hostFocus = lineCommentHost?.focus ?? null;
   const hostPath = lineCommentHost?.path ?? null;
   const hostOnFocus = lineCommentHost?.onFocus;
@@ -642,6 +748,12 @@ export function FileViewer({
     if (!displayedFile) return;
     setViewModesByPath((current) => ({ ...current, [displayedFile.path]: mode }));
   };
+
+  const tableLine = requestedLineFocus && requestedLineFocus.path === displayedFile?.path && !versionPreview
+    ? requestedLineFocus
+    : hostFocus?.kind === "place"
+      ? { line: hostFocus.block.start, nonce: `${hostFocus.threadAlias ?? ""}:${hostFocus.block.start}` }
+      : null;
 
   // Clear any pending leave prompt as soon as the edit it belongs to is no
   // longer active, dirty, or owned by the same file/visit/pane-owner/attempt.
@@ -752,7 +864,74 @@ export function FileViewer({
     };
   }, [leaveGuardRef, requestLeave]);
 
+  /** The line at the top, and the cursor, on the way from one view of the file to another. */
+  const seat = useRef<EditorSeat>({ path: "", top: null, cursor: null, read: null });
+  const seatPath = displayedFile?.path ?? "";
+  if (seat.current.path !== seatPath) seat.current = { path: seatPath, top: null, cursor: null, read: null };
+  const readingPage = () => viewerRef.current?.querySelector<HTMLElement>(".markdown-file-preview") ?? null;
+  const [lineReached, setLineReached] = useState<number | null>(null);
+  const keepPlace = () => {
+    const page = way === "read" ? readingPage() : null;
+    const editor = seat.current.read?.();
+    if (page) seat.current.top = placeOnPage(page);
+    else if (editor) Object.assign(seat.current, editor);
+    // A line that was asked for once is not asked for again by the next view.
+    setLineReached(requestedLineFocus?.nonce ?? null);
+  };
+  useLayoutEffect(() => {
+    const page = way === "read" ? readingPage() : null;
+    if (!page || seat.current.top === null) return;
+    goToPlaceOnPage(page, seat.current.top);
+    seat.current.top = null;
+  }, [seatPath, way]);
+
+  const chooseWay = (next: MarkdownWay, only = false) => {
+    if (fileEditing.savePending) return;
+    if (next !== way) keepPlace();
+    // Nothing was changed: an open edit ends, and the page follows the disk again.
+    if (next === "read" && fileEditing.editing && !fileEditing.dirty) fileEditing.cancel("switched-to-preview");
+    (only ? ways.show : ways.choose)(next);
+  };
+  /** Chosen by hand: where one can write, the keyboard goes into the text. */
+  const turnTo = (next: MarkdownWay) => {
+    chooseWay(next);
+    if (next !== "read") setTakeFocus((last) => ({ path: displayedFile!.path, count: last.count + 1 }));
+  };
+  useWayChord(viewerRef, way && visible ? () => turnTo(ways.next) : null);
+  /** Comments stand beside the saved text, read. The way there from wherever one is. */
+  const leadToComments = (then: () => void) => {
+    const go = () => {
+      keepPlace();
+      ways.show("read");
+      then();
+    };
+    if (typed !== null) {
+      fileEditing.setTypedAside();
+      go();
+    } else {
+      requestLeave({
+        cancelReason: "switched-to-preview",
+        targetLabel: "showing the comments",
+        discardLabel: "Discard & show comments",
+        saveLabel: "Save & show comments",
+        run: go,
+      });
+    }
+  };
+  const ledFocus = useRef(hostFocus);
+  useEffect(() => {
+    const before = ledFocus.current;
+    ledFocus.current = hostFocus;
+    if (!hostFocus || hostFocus === before || hostFocus.kind === "changes") return;
+    if (way === "write" || (way === "read" && activeDirty)) leadToComments(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hostFocus, way]);
+
   const beginEditing = () => {
+    if (markdownWritable) {
+      turnTo("write");
+      return;
+    }
     if (isBinarySeated) {
       void binaryEditing.begin();
       return;
@@ -793,6 +972,28 @@ export function FileViewer({
     if (!target || !onOpenDefault) return;
     void onOpenDefault(target);
   }, [onOpenDefault]);
+
+  const toggleReview = () => {
+    if (!displayedFile) return;
+    setReviewOpenByPath((current) => ({ ...current, [displayedFile.path]: !reviewing }));
+  };
+
+  // One press on Save writes: the bar names the file. The phone's own bar still asks.
+  const savePressed = (contents?: string) => {
+    if (markdownHere) void fileEditing.saveWritten(contents);
+    else if (!bar) fileEditing.requestSave(contents);
+    else if (isBinarySeated) void binaryEditing.savePressed();
+    else if (isPdfFile) void pdfEditing.confirmSave();
+    else void fileEditing.savePressed(contents);
+  };
+
+  const discardEdits = () => {
+    if (typed !== null) fileEditing.dropTyped();
+    else if (isBinarySeated) void binaryEditing.discard();
+    else if (isPdfFile) pdfEditing.cancel();
+    else fileEditing.cancel();
+    setDiscards((count) => count + 1);
+  };
 
   const closeReviewForCurrentFile = () => {
     if (!displayedFile) return;
@@ -898,6 +1099,7 @@ export function FileViewer({
 
   const focusPath = () => {
     if (closeDrawer) setOptionsOpen(true);
+    else if (bar) setEditingPath(true);
     else viewerRef.current?.querySelector<HTMLInputElement>(".file-path-bar input")?.focus();
   };
   const chooseFile = async () => {
@@ -933,6 +1135,7 @@ export function FileViewer({
     }
   };
 
+  const createElsewhere = onCreateFile && onOpenPath ? () => void createFile() : undefined;
   const createFile = async () => {
     if (!onCreateFile || !onOpenPath || choosingFileRef.current) return;
     const visit = fileVisitRef.current;
@@ -982,7 +1185,7 @@ export function FileViewer({
     : undefined;
 
   const focusEditor = useCallback(() => {
-    if (!mountedRef.current || !editingRef.current) return;
+    if (!mountedRef.current || !(editingRef.current || directRef.current)) return;
     if (typeof document !== "undefined" && typeof document.hasFocus === "function" && !document.hasFocus()) {
       return;
     }
@@ -991,6 +1194,13 @@ export function FileViewer({
       cmContent.focus();
     }
   }, []);
+
+  // Save is disabled while it writes and so loses the focus: the text takes it back.
+  const wasSaving = useRef(false);
+  useEffect(() => {
+    if (bar && wasSaving.current && !activeSavePending && document.activeElement === document.body) focusEditor();
+    wasSaving.current = activeSavePending;
+  }, [activeSavePending, Boolean(bar), focusEditor]);
 
   const handleKeepEditing = () => {
     if (savingLeaveRef.current || savePendingRef.current) return;
@@ -1109,9 +1319,20 @@ export function FileViewer({
     editBlockReason = "File is truncated (too large) — only complete text files can be edited";
   } else if (stubFile) {
     editBlockReason = "Preview-only file type";
+  } else if (mixedBreaks) {
+    editBlockReason = MIXED_LINE_ENDINGS_REASON;
   } else if (anotherFilePending) {
     editBlockReason = `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`;
   }
+  const checks = useReadingChecks({
+    file: markdownHere && !versionPreview ? file : null,
+    reason: editBlockReason ?? (fileEditing.savePending ? "The file is being saved" : null),
+    open: onOpenFileEdit,
+    save: onSaveFile,
+    refresh: onRefreshCleanPreview && ((shown) => onRefreshCleanPreview(shown, () => mountedRef.current)),
+    unsaved: activeDirty ? { text: shownText, write: fileEditing.write } : null,
+  });
+  useLayoutEffect(() => setTicking(checks.pending), [checks.pending]);
   const editDisabled = Boolean(editBlockReason || !file || activeOpening || activeValidating);
   const staticReadOnlyReason = displayedFile && !activeEditing ? editBlockReason : null;
   const editTitle = activeEditing
@@ -1135,6 +1356,9 @@ export function FileViewer({
     if (loading || activePath !== pending.path || file?.path !== pending.path) return;
     autoEditCreated.current = null;
     if (visible && !editDisabled && !isBinarySeated && !isPdfFile && !activeEditing) {
+      // A new file is ready to type in: the editor takes the focus from its button.
+      if (bar) editModeButton.current?.focus();
+      // In a Markdown file the edit begins with the first letter.
       beginEditingRef.current();
     }
   }, [activeEditing, activePath, editDisabled, error, file?.path, fileEditOwner,
@@ -1175,6 +1399,17 @@ export function FileViewer({
   const headerDirty = activeDirty;
   const [openFind, setOpenFind] = useState<(() => void) | null>(null);
   const onFindReady = useCallback((find: (() => void) | null) => setOpenFind(() => find), []);
+  // Find works in the text: a table gives way to it.
+  const [findNext, setFindNext] = useState(false);
+  useEffect(() => {
+    if (!findNext || !openFind) return;
+    setFindNext(false);
+    openFind();
+  }, [findNext, openFind]);
+  const findInText = showingTable ? () => {
+    setFindNext(true);
+    setActiveViewMode("source");
+  } : openFind;
   const onExportPdfAction = useMemo(
     () => (exportPdfHandler ? () => void exportPdfHandler() : null),
     [exportPdfHandler],
@@ -1269,20 +1504,22 @@ export function FileViewer({
       inFilesRail,
     ],
   );
-  const hasFrameHeader = useSurfaceHeader(visible && !closeDrawer ? frameDecl : null);
+  const barDecl = useMemo<SurfaceHeaderDeclaration>(() => headerPath ? { ...TWO_SIZES, link: headerPath } : TWO_SIZES, [headerPath]);
+  const hasFrameHeader = useSurfaceHeader(bar ? barDecl : visible && !closeDrawer ? frameDecl : null);
 
   const inlineMode = Boolean(filesRail && hasFrameHeader && !closeDrawer);
   const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null);
   // The editor owns its trigger. Only placement crosses the contribution boundary.
-  const EditorTools = useMemo(() => toolsHost && inlineMode
+  const EditorTools = useMemo(() => toolsHost && (inlineMode || bar)
     ? function FileEditorTools({ children }: { children: ReactNode }) {
         return createPortal(children, toolsHost);
       }
-    : undefined, [inlineMode, toolsHost]);
+    : undefined, [inlineMode, Boolean(bar), toolsHost]);
 
   let mainContent: ReactNode;
   let status: ReactNode = null;
 
+  const TextEditor = (way ? MarkdownEditor : CodeMirrorViewer) as typeof MarkdownEditor;
   if (loading) {
     mainContent = (
       <div role="status" aria-busy="true" aria-label="Loading file" className="lens-skeleton-doc">
@@ -1351,7 +1588,9 @@ export function FileViewer({
     mainContent =
       reviewing && renderReview && reviewKind ? (
         <ReviewFileDraftContext.Provider value={reviewDraftStore}>
-          {renderReview(displayedFile, reviewKind)}
+          <ReviewNoteDraftContext.Provider value={noteDraftStore}>
+            {renderReview(displayedFile, reviewKind, bar ? (tools) => <ReviewDock tools={tools} onLook={toggleReview} /> : undefined)}
+          </ReviewNoteDraftContext.Provider>
         </ReviewFileDraftContext.Provider>
       ) : SeatedEditorComponent ? (
         <div className="file-seated-editor-host" data-seated-editor={seatedEditor?.id}>
@@ -1383,6 +1622,7 @@ export function FileViewer({
         <Suspense fallback={<LoadingPlaceholder className="code-editor-loading" label="Opening PDF…" />}>
         <PdfFileViewer
           EditorTools={EditorTools}
+          docked={Boolean(bar)}
           surfaceId={surfaceId}
           sessionId={sessionId}
           file={displayedFile}
@@ -1414,27 +1654,52 @@ export function FileViewer({
         />
         </Suspense>
       ) : fileType === "image" ? (
-        <ImageFileViewer file={displayedFile} />
+        <ImageFileViewer file={displayedFile} dock={bar ? { onNote: reviewAvailable ? toggleReview : undefined } : undefined} />
       ) : isStubPreviewType(fileType) ? (
         <RoutedPreviewStub fileType={fileType} />
       ) : showingPreview ? (
         fileType === "html" && htmlPreviewPlan ? (
+          bar ? (
+            <div className="file-page-stage" data-phone-width={pageAsPhone ? "" : undefined}>
+              <HtmlFilePreview plan={htmlPreviewPlan} path={displayedFile.path} projectRoot={projectRoot} />
+              <PageDock phone={pageAsPhone} onPhone={setPageAsPhone} onNote={reviewAvailable ? toggleReview : undefined} />
+            </div>
+          ) : (
           <HtmlFilePreview
             plan={htmlPreviewPlan}
             path={displayedFile.path}
             projectRoot={projectRoot}
           />
+          )
         ) : (
+          <ReadingChecksContext.Provider value={markdownHere && !versionPreview ? checks : null}>
+          <ReadingTablesContext.Provider value={markdownHere ? tablesRead : null}>
           <MarkdownFilePreview
-            contents={displayedFile.contents}
+            contents={way ? shownText : displayedFile.contents}
             contentHash={displayedFile.content_hash}
             documentPath={displayedFile.path}
             projectRoot={projectRoot}
             comments={
-              !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
+              !versionPreview && fileComments?.path === displayedFile.path && !(way && activeDirty) ? fileComments : null
             }
           />
+          </ReadingTablesContext.Provider>
+          </ReadingChecksContext.Provider>
         )
+      ) : showingTable && table ? (
+        <TableView
+          key={displayedFile.path}
+          name={fileName(displayedFile.path)}
+          table={table}
+          compact={!bar?.pane.wide}
+          onChange={editorWritable ? (next) => fileEditing.setDraft(changeTable(next)) : undefined}
+          onUndoReady={onUndoReady}
+          onFind={findInText ?? undefined}
+          focusFrom={editModeButton}
+          comments={lineComments?.threads.filter((thread) => thread.state === "open")}
+          onComment={codeLineComments.onLineRangeComment && !sourceBlock ? (lines) => codeLineComments.onLineRangeComment?.(lines) : undefined}
+          showLine={tableLine}
+        />
       ) : (
         <Suspense
           fallback={
@@ -1444,31 +1709,43 @@ export function FileViewer({
             />
           }
         >
-          <CodeMirrorViewer
-            contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-            editable={fileEditing.editing}
+          <TextEditor
+            inPlace={way === "write"}
+            doors={doors}
+            takeFocus={takeFocus.path === displayedFile.path ? takeFocus.count : 0}
+            freshHistory={way ? discards : 0}
+            seat={way ? seat : undefined}
+            contents={way ? withoutBom(shownText) : shownText}
+            editable={fileEditing.editing || direct}
             focusFrom={editModeButton}
             focusLine={
               !versionPreview &&
               requestedLineFocus &&
-              requestedLineFocus.path === displayedFile.path
+              requestedLineFocus.path === displayedFile.path &&
+              requestedLineFocus.nonce !== lineReached
                 ? { line: requestedLineFocus.line, nonce: requestedLineFocus.nonce }
                 : null
             }
-            savePending={fileEditing.savePending}
+            savePending={fileEditing.savePending && !direct}
             onCursorChange={setCursorPosition}
             onFindReady={onFindReady}
             onUndoReady={onUndoReady}
-            dirty={fileEditing.dirty}
-            onChange={editorWritable ? fileEditing.setDraft : undefined}
+            dirty={activeDirty}
+            onChange={direct ? fileEditing.write : editorWritable ? fileEditing.setDraft : undefined}
             onClose={(force) => {
               if (fileEditing.opening || fileEditing.savePending) return;
               if (force) {
+                fileEditing.dropTyped();
                 fileEditing.cancel("discarded");
                 onCloseFile(displayedFile.path);
               } else handleCloseFile(displayedFile.path);
             }}
             onVimWrite={async (contents, closeAfter) => {
+              if (direct) {
+                const outcome = activeDirty ? await fileEditing.saveWritten(contents) : "saved";
+                if (outcome === "saved" && closeAfter) onCloseFile(displayedFile.path);
+                return;
+              }
               if (!editorWritable || fileEditing.opening) return;
               if (!fileEditing.dirty && contents === fileEditing.draft) {
                 if (closeAfter) handleCloseFile(displayedFile.path);
@@ -1477,9 +1754,9 @@ export function FileViewer({
               const outcome = await fileEditing.saveAndConfirm(contents, !closeAfter);
               if (outcome === "saved" && closeAfter) onCloseFile(displayedFile.path);
             }}
-            onSave={editorWritable ? fileEditing.requestSave : undefined}
+            onSave={editorWritable || direct ? savePressed : undefined}
             path={displayedFile.path}
-            {...codeLineComments}
+            {...(way === "write" ? {} : codeLineComments)}
           />
         </Suspense>
       );
@@ -1490,6 +1767,16 @@ export function FileViewer({
         cursor={showingPreview ? null : cursorPosition}
         editing={activeEditing}
         override={seatedEditor ? seatedStatus : null}
+      />
+    );
+  } else if (bar) {
+    mainContent = (
+      <FilesStart
+        onOpenPath={bar.onOpenPath}
+        onFind={bar.onFind}
+        onNew={bar.onNew ? () => bar.onNew?.(createElsewhere) : undefined}
+        upload={bar.upload}
+        problem={chooserUnavailable ? "The file chooser is unavailable. Type the full path above." : null}
       />
     );
   } else {
@@ -1609,6 +1896,11 @@ export function FileViewer({
       </div>
     ) : null;
 
+  // A strip under the bar only when there is something to answer or to read.
+  const needsAnswer = Boolean(
+    pendingLeave || activeConfirmingSave || activeError || (isBinarySeated && binaryEditing.validationError) ||
+    (!isPdfFile && !isBinarySeated && fileEditing.canChooseWorkspaceSave),
+  );
   const modeSwitch = !isPdfFile ? (
     <div className="file-mode-switch" role="group" aria-label="File mode" data-no-drag="">
       <button
@@ -1656,7 +1948,7 @@ export function FileViewer({
   // Hovering the enclosing pane header row also reveals the Files address bar,
   // and Ctrl/Cmd+L from anywhere in the visible Files pane (or its frame header) jumps to it.
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || bar) return;
     const viewer = viewerRef.current;
     if (!viewer) return;
     const frame = viewer.closest<HTMLElement>(".lens-surface-frame");
@@ -1698,13 +1990,207 @@ export function FileViewer({
       frameRow?.removeEventListener("mouseleave", onFrameRowLeave);
       keyScope.removeEventListener("keydown", onScopeKeyDown);
     };
-  }, [closeDrawer, showHoverAddressBar, visible]);
+  }, [Boolean(bar), closeDrawer, showHoverAddressBar, visible]);
+
+  // The bar's keys work from anywhere in the pane and its frame.
+  const barKeys = useRef<{ path(): void; find(): void; rename(): boolean } | null>(null);
+  barKeys.current = bar ? {
+    path: () => (activePath && !newFileTabActive ? setEditingPath(true) : bar.onFind()),
+    find: bar.onFind,
+    rename: () => {
+      if (!activePath || !renameFile || browsingBlocked) return false;
+      renameFile(activePath);
+      return true;
+    },
+  } : null;
+  useEffect(() => {
+    if (!visible || !bar) return;
+    const viewer = viewerRef.current;
+    const scope = viewer?.closest<HTMLElement>(".lens-surface-frame") ?? viewer;
+    if (!scope) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const keys = barKeys.current;
+      if (!keys || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+      const command = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (command && key === "l") keys.path();
+      else if (command && key === "p") keys.find();
+      else if (command || event.key !== "F2" || (event.target as Element).closest?.("input, textarea") || !keys.rename()) return;
+      event.preventDefault();
+    };
+    scope.addEventListener("keydown", onKeyDown);
+    return () => scope.removeEventListener("keydown", onKeyDown);
+  }, [Boolean(bar), visible]);
   const railBrowsing = Boolean(filesRail?.browsing);
   const pathStripPath = filesRail
     ? railBrowsing ? filesRail.folderPath ?? "" : activePath ?? file?.path ?? ""
     : "";
   const drawerPath = (railBrowsing ? filesRail?.folderPath : activePath ?? file?.path) ?? "";
-  const fileTabs = (
+  const unsavedPaths = useMemo(() => {
+    const paths = new Set<string>();
+    if (activeDirty && file) paths.add(file.path);
+    if (fileEditing.hasPendingEdit && fileEditing.pendingPath && fileEditing.pendingPath !== file?.path) {
+      paths.add(fileEditing.pendingPath);
+    }
+    return paths;
+  }, [activeDirty, file, fileEditing.hasPendingEdit, fileEditing.pendingPath]);
+  const openFiles: OpenFiles = {
+    paths: openPaths,
+    activePath: newFileTabActive ? null : activePath,
+    unsaved: unsavedPaths,
+    pinned: previewPlacement === "pinned",
+    busy: choosingFile || activeSavePending || Boolean(pendingLeave),
+    select: handleSelectFile,
+    close: handleCloseFile,
+    release: (path, _action, run) => {
+      const name = fileName(path);
+      if (isCurrentPath(path)) {
+        requestLeave({
+          cancelReason: "renamed-file",
+          targetLabel: `renaming ${name}`,
+          discardLabel: "Discard & rename",
+          saveLabel: "Save & rename",
+          run,
+        });
+      } else if (unsavedPaths.has(path)) setCreateError(`${name} has unsaved changes. Save or discard them first.`);
+      else run();
+    },
+    openCreated: (path) => handleOpenPath(path, true),
+    choose: bar && onChooseFile && !bar.upload ? () => void chooseFile() : undefined,
+    createElsewhere,
+  };
+  const renameFile = bar?.onRename
+    ? (path: string) => openFiles.release(path, "rename", () => bar.onRename?.(path))
+    : undefined;
+  const chosen = (run: () => void) => () => {
+    setMenuOpen(false);
+    run();
+  };
+  const barEdit: EditStep | null = !displayedFile || loading || error || versionPreview || (isPdfFile && !activeDirty) ||
+    (fileType === "image" && !seatedEditor) ? null : {
+    editing: activeEditing,
+    dirty: activeDirty,
+    opening: activeOpening,
+    saving: activeSavePending || activeValidating,
+    asking: activeConfirmingSave,
+    disabled: editDisabled,
+    title: editTitle,
+    readOnly: staticReadOnlyReason,
+    chosenBeside: way !== null,
+    direct: direct || (markdownHere && activeDirty),
+    onEdit: beginEditing,
+    onDone: requestReadMode,
+    onSave: () => savePressed(),
+    onDiscard: discardEdits,
+  };
+  const barComments = displayedFile && !versionPreview && !loading && !error
+    ? reviewAvailable
+      ? { label: reviewLabel, count: 0, shown: reviewing, toggle: toggleReview }
+      : file && onToggleComments
+        ? {
+            // The column may stand open from another file: while writing, a press leads to where one can comment.
+            label: "Comments", count: commentCount, shown: commentsOpen && way !== "write",
+            toggle: way === "write" || (way === "read" && !commentsOpen)
+              ? () => leadToComments(commentsOpen ? () => undefined : onToggleComments)
+              : onToggleComments,
+          }
+        : null
+    : null;
+  // Send stays in sight as long as a comment waits: under the comments, or above the file while they are shut.
+  const sendBar = !loading && !error && !versionPreview && displayedFile ? ownershipBar : null;
+  const barMenu = bar ? (
+    <>
+      {activeDirty ? (
+        <>
+          <MenuRow onSelect={chosen(discardEdits)} disabled={activeSavePending || activeValidating}>Discard the changes</MenuRow>
+          {!isPdfFile && !isBinarySeated && editorUndoRef.current ? (
+            <MenuRow onSelect={() => editorUndoRef.current?.undo()} note="Ctrl Z">Undo the last change</MenuRow>
+          ) : null}
+          <hr />
+        </>
+      ) : null}
+      {displayedFile && !loading && !error ? (
+        <>
+          {way ? (
+            <MenuRow onSelect={chosen(() => turnTo(way !== "text" ? "text" : markdownWritable ? "write" : "read"))}
+              disabled={fileEditing.savePending} note={way === "write" ? WAY_KEYS : null}>
+              {way === "text" ? "Back to the page" : markdownWritable ? "Edit as plain text" : "Show as plain text"}
+            </MenuRow>
+          ) : null}
+          {hasPreviewMode && !way ? showingPreview && !reviewing
+            ? <MenuRow onSelect={chosen(requestSourceView)}>Show the text</MenuRow>
+            : <MenuRow onSelect={chosen(requestPreviewView)} disabled={fileEditing.savePending || fileEditing.opening}>Show the page</MenuRow>
+            : null}
+          {tableFile ? (
+            <MenuRow onSelect={chosen(() => setActiveViewMode(showingTable ? "source" : "preview"))} disabled={!table}
+              title={table ? undefined : tableProblem ?? "The file is too large for a table."}>
+              {showingTable ? "Show the text" : "Show the table"}
+            </MenuRow>
+          ) : null}
+          {barComments && !bar.pane.wide ? (
+            <MenuRow onSelect={chosen(barComments.toggle)} pressed={barComments.shown} note={barComments.count || ""}>{barComments.label}</MenuRow>
+          ) : null}
+          {!versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
+            <MenuRow onSelect={chosen(() => fileComments.onFocus({ kind: "changes", path: file.path }))}>Changes to this commented file</MenuRow>
+          ) : null}
+          {!versionPreview && file && onOpenFileVersions && hasFileVersions?.(file.path) ? (
+            <MenuRow onSelect={chosen(() => onOpenFileVersions(file.path))} pressed={versionHistoryOpen}>Earlier versions</MenuRow>
+          ) : null}
+          <MenuRow onSelect={chosen(() => findInText?.())} disabled={!findInText} note="Ctrl F"
+            title={findInText ? undefined : "Find works in the text of a file"}>Find in the file</MenuRow>
+          <hr />
+        </>
+      ) : null}
+      {activePath && renameFile ? (
+        <MenuRow onSelect={chosen(() => renameFile(activePath))} disabled={browsingBlocked} note="F2">Rename</MenuRow>
+      ) : null}
+      <MenuRow onSelect={chosen(() => barKeys.current?.path())} note="Ctrl L">Full path</MenuRow>
+      {activePath ? (
+        <>
+          <MenuRow onSelect={chosen(() => void navigator.clipboard?.writeText(activePath).catch(() => undefined))}>Copy the path</MenuRow>
+          <MenuRow onSelect={chosen(filesRail.onUp)} disabled={browsingBlocked}>Show in the list</MenuRow>
+          {onOpenDefault ? <MenuRow onSelect={chosen(() => void onOpenDefault(activePath))}>Open in another program</MenuRow> : null}
+        </>
+      ) : null}
+      {onOpenInMockupsAction ? <MenuRow onSelect={chosen(onOpenInMockupsAction)}>Open in Mock-ups</MenuRow> : null}
+      {onExportPdfAction ? <MenuRow onSelect={chosen(onExportPdfAction)}>Export as PDF</MenuRow> : null}
+      {createElsewhere ? (
+        <MenuRow onSelect={chosen(createElsewhere)} disabled={openFiles.busy}>New file in another folder…</MenuRow>
+      ) : null}
+      {displayedFile && !versionPreview && ownerControl ? (
+        <><hr /><div className="files-menu-owner"><span>Owner</span>{ownerControl}</div></>
+      ) : null}
+      {activePath && syncedPaths?.has(activePath) && onRemoveFromContext ? (
+        <MenuRow onSelect={chosen(() => void onRemoveFromContext(activePath))}>Remove from the agent's files</MenuRow>
+      ) : null}
+      {placementOptions ? (
+        <>
+          <hr />
+          <div className="files-menu-choice" role="radiogroup" aria-label="Where files open">
+            <span>Where files open</span>
+            {placementOptions.map((option) => (
+              <button key={option.id} type="button" role="radio" aria-checked={option.selected} aria-label={option.label}
+                title={option.label} onClick={option.onSelect}>{PLACEMENT_WORDS[option.id] ?? option.label}</button>
+            ))}
+          </div>
+        </>
+      ) : null}
+      {activePath ? (
+        <><hr /><MenuRow onSelect={chosen(() => handleCloseFile(activePath))} note="Ctrl W">Close the file</MenuRow></>
+      ) : null}
+      {displayedFile && !loading && !error ? (
+        <p>
+          {displayedFile.binary ? null : `${displayedFile.lines} lines, ${displayedFile.tokens} tokens. `}
+          {displayedFile.truncated ? "Only the beginning is shown. " : null}
+          {cursorPosition && !showingPreview && !showingTable ? `Line ${cursorPosition.line}, column ${cursorPosition.column}. ` : null}
+          {activeEditing && !isPdfFile
+            ? !isBinarySeated && fileEditing.writer === "session" ? "Saves through this chat." : "Saves to the file on disk."
+            : staticReadOnlyReason ? `Read-only: ${staticReadOnlyReason}` : null}
+        </p>
+      ) : null}
+    </>
+  ) : null;
+  const fileTabs = bar ? null : (
       <OpenFileTabs
         compact={Boolean(closeDrawer)}
         paths={openPaths}
@@ -1736,12 +2222,45 @@ export function FileViewer({
       />
   );
 
-  return (
+  const fileBar = bar ? (
+      <FileBar
+        path={newFileTabActive ? null : activePath}
+        wide={bar.pane.wide}
+        listShown={bar.pane.shown}
+        listIsPage={bar.pane.place === "page"}
+        blocked={browsingBlocked}
+        onToggleList={filesRail!.onShowAllFiles}
+        onFind={bar.onFind}
+        onNew={bar.onNew ? () => bar.onNew?.(createElsewhere) : undefined}
+        onOpenPath={bar.onOpenPath}
+        onSubmitPath={(path) => {
+          const typed = typedPath(path);
+          if (!typed) return "Enter an absolute path.";
+          filesRail!.onSubmitFolderPath(typed);
+          return null;
+        }}
+        editingPath={editingPath}
+        onEditingPath={setEditingPath}
+        ways={way ? (
+          <WayButton way={way} next={ways.next} locked={editBlockReason} disabled={fileEditing.savePending} onChoose={turnTo} />
+        ) : null}
+        edit={barEdit}
+        editButton={editModeButton}
+        comments={barComments}
+        toolsSeat={setToolsHost}
+        menu={barMenu}
+        menuOpen={menuOpen}
+        onMenuOpen={setMenuOpen}
+      />
+  ) : null;
+
+  const viewer = (
     <div
       className="file-viewer file-preview"
       data-version-preview={versionPreview ? "true" : "false"}
       data-file-editing={activeEditing ? "true" : "false"}
-      data-files-rail={filesRail ? "true" : undefined}
+      data-files-rail={filesRail && !bar ? "true" : undefined}
+      data-files-bar={bar ? "" : undefined}
       data-files-browsing={railBrowsing ? "true" : undefined}
       ref={viewerRef}
     >
@@ -1809,7 +2328,7 @@ export function FileViewer({
           </div>
           {fileTabs}
         </div>
-      ) : filesRail ? (
+      ) : bar ? null : filesRail ? (
         <div className="files-rail-head" data-pinned={pathStripPinned ? "true" : "false"}>
           {fileTabs}
           <div className="files-path-strip" data-pinned={pathStripPinned ? "true" : "false"}>
@@ -1935,7 +2454,7 @@ export function FileViewer({
           validate={isAbsolutePath}
         />
       ) : null}
-      {!closeDrawer && !loading &&
+      {!closeDrawer && !bar && !loading &&
       !error &&
       displayedFile &&
       ((!inlineMode && !isPdfFile) || Boolean(staticReadOnlyReason) || (!hasFrameHeader && Boolean(placementControl))) ? (
@@ -2070,7 +2589,7 @@ export function FileViewer({
           </div>
         </div>
       ) : null}
-      {!loading && !error && !versionPreview && displayedFile ? ownershipBar : null}
+      {bar && commentsPane ? null : sendBar}
       {versionPreview && onBackToCurrentVersion && onToggleVersionCompare && onBeginVersionRestore && onCancelVersionRestore && onConfirmVersionRestore ? (
         <FileVersionPreviewBar
           preview={versionPreview}
@@ -2117,7 +2636,11 @@ export function FileViewer({
           </div>
         </div>
       ))}
-      {!versionPreview && !activeEditing && activeOpenError && file ? (
+      {typed !== null && fileEditing.typedRefused && !fileEditing.diskChoice ? (
+        <TypedTextStrip reason={activeOpenError} text={typed} onDiscard={discardEdits} onRetry={fileEditing.retryTyped} />
+      ) : null}
+      {links}
+      {!versionPreview && !activeEditing && activeOpenError && typed === null && file ? (
         <div className="file-readonly-banner" role="alert">
           <div className="file-readonly-banner-label">
             <Lock aria-hidden="true" size={13} />
@@ -2154,7 +2677,7 @@ export function FileViewer({
           </div>
         </div>
       ) : null}
-      {isBinarySeated && binaryEditing.editing && file ? (
+      {isBinarySeated && binaryEditing.editing && file && (!bar || needsAnswer) ? (
         <FileEditBar
           confirmingSave={binaryEditing.confirmingSave}
           confirmSubtitle={binaryEditing.confirmSubtitle}
@@ -2177,9 +2700,10 @@ export function FileViewer({
           onRequestSave={() => void binaryEditing.requestSave()}
           onRetryValidate={() => void binaryEditing.retryValidate()}
         />
-      ) : activeEditing && file && (!isPdfFile || Boolean(pendingLeave) || activeConfirmingSave || Boolean(activeError)) ? (
+      ) : activeEditing && file && !isBinarySeated && ((!isPdfFile && !bar) || needsAnswer) ? (
         <FileEditBar
           confirmingSave={activeConfirmingSave}
+          confirmSubtitle={!isPdfFile && fileEditing.changedOnDisk ? "It changed on disk since you opened it." : null}
           dirty={activeDirty}
           error={activeError}
           fileName={fileName(file.path)}
@@ -2253,21 +2777,34 @@ export function FileViewer({
       <div
         className="file-preview-body"
         data-file-tree-open={sidePaneOpen ? "true" : "false"}
-        data-left-pane-open={treePane && !filesRail?.treeDrawerOpen ? "true" : "false"}
-        data-comments-pane-open={Boolean(commentsPane) ? "true" : "false"}
+        data-left-pane-open={treePane ? "true" : "false"}
+        data-comments-pane-open={!bar && Boolean(commentsPane) ? "true" : "false"}
         data-version-history-open={versionHistoryOpen ? "true" : "false"}
       >
         {treePane}
         {treeResizeHandle}
         <div className="file-preview-main">
           {mainContent}
+          {bar?.pane.wide && activeEditing && cursorPosition && (!way || way === "text") ? (
+            <span className="files-cursor">Line {cursorPosition.line}, column {cursorPosition.column}</span>
+          ) : null}
         </div>
-        {commentsResizeHandle}
-        {commentsPane}
+        {bar ? null : commentsResizeHandle}
+        {bar ? null : commentsPane}
       </div>
       <LocalhostTracker entries={localhostEntries} />
-      {!closeDrawer && status}
+      {!closeDrawer && (!bar || (seatedEditor && seatedStatus)) && status}
     </div>
+  );
+  return (
+    <OpenFilesContext.Provider value={openFiles}>
+      {bar ? (
+        <ListPane pane={bar.pane} bar={fileBar} list={bar.list} listName="file tree"
+          aside={commentsPane ? <div className="files-comments">{commentsPane}{commentsFoot}{sendBar}</div> : null} asideName="Comments" onAsideClose={onToggleComments}>
+          {viewer}
+        </ListPane>
+      ) : viewer}
+    </OpenFilesContext.Provider>
   );
 }
 
@@ -2578,8 +3115,7 @@ function OpenFileTabs({
             </IconButton>
             <Button
               aria-label="All files"
-              aria-expanded={filesRail.treeDrawerOpen}
-              aria-pressed={filesRail.treeDrawerOpen == null ? filesRail.browsing : undefined}
+              aria-pressed={filesRail.browsing}
               className="files-rail-all-files"
               data-active={filesRail.browsing ? "true" : "false"}
               disabled={browsingBlocked && !filesRail.browsing}
@@ -2707,6 +3243,7 @@ function MarkdownFilePreview({
   projectRoot: string | null;
   comments?: FileReaderComments | null;
 }) {
+  const tables = useContext(ReadingTablesContext);
   if (comments) {
     return (
       <FileCommentMarks
@@ -2730,13 +3267,17 @@ function MarkdownFilePreview({
   }
   return (
     <div className="markdown-file-preview markdown-body">
-      <StreamdownMarkdown
-        content={contents}
-        documentPath={documentPath}
-        workspaceRoot={projectRoot}
-        webLinkTarget="external"
-        plugins={{ math: katexMathPlugin }}
-      />
+      {tables ? (
+        <SourceMappedMarkdown markdown={contents} documentPath={documentPath} workspaceRoot={projectRoot} webLinkTarget="external" />
+      ) : (
+        <StreamdownMarkdown
+          content={contents}
+          documentPath={documentPath}
+          workspaceRoot={projectRoot}
+          webLinkTarget="external"
+          plugins={{ math: katexMathPlugin }}
+        />
+      )}
     </div>
   );
 }
@@ -2888,10 +3429,6 @@ function stubCopy(fileType: FileDomainType): { title: string; body: string } {
     default:
       return { title: "Preview", body: "preview pending" };
   }
-}
-
-function isAbsolutePath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
 }
 
 function fileName(path: string): string {

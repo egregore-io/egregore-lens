@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
+import { DialogFrame } from "@/ui/design/patterns/frames";
 import { statisticsQuery } from "./projectStatisticsCache";
 import { ProjectModelUsage, ProjectWorkUsage, type ProjectStatisticsSnapshot as Snapshot } from "@/ui/extensions/host";
 import "./project-statistics.css";
@@ -34,7 +36,6 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
   }, [day]);
   const [failed, setFailed] = useState(false);
   const [sheet, setSheet] = useState<{ title: string; content: ReactNode }>();
-  const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     let active = true;
     setFailed(false);
@@ -46,9 +47,6 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
     }).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
   }, [query, revision, day, attempt]);
-  useEffect(() => {
-    if (sheet) dialog.current?.showModal();
-  }, [sheet]);
   const show: Detail = (title, content) => setSheet({ title, content });
   const sources = () => show("Data sources", <>
     <p><b>Action Board · {timezone}</b></p>
@@ -93,10 +91,9 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
       {snapshot && <footer><span>{snapshot.total} eligible {snapshot.total === 1 ? "ticket" : "tickets"} · {snapshot.missing} closed without a date excluded from trends</span>
         <span>{timezone} · Today is partial</span></footer>}
     </main>
-    {sheet && <dialog ref={dialog} aria-label={sheet.title} onClose={() => setSheet(undefined)}>
-      <div className="row"><h2>{sheet.title}</h2><button className="info" onClick={() => dialog.current?.close()}>Close</button></div>
+    {sheet && createPortal(<DialogFrame title={sheet.title} bodyClassName="project-statistics statistics-details" onClose={() => setSheet(undefined)}>
       <div className="data">{sheet.content}</div>
-    </dialog>}
+    </DialogFrame>, document.body)}
   </div>;
 }
 

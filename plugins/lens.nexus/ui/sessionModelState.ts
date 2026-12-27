@@ -1,4 +1,4 @@
-import { parseAcpModelCatalog, type AcpModelCatalog, type NativeChoice } from "./acpModelCatalog";
+import { parseAcpModelCatalog, resolveHeadedActiveChoice, type AcpModelCatalog, type NativeChoice } from "./acpModelCatalog";
 
 export type SessionModelBinding = Readonly<{
   gateway: string;
@@ -106,14 +106,17 @@ export type NativeModelSwitchRequest = Readonly<{
   modelLabel?: string;
   wait?: import("./acpModelCatalog").NativeSwitchWait;
   nativeSendObserved?: true;
+  feedbackDismissed?: true;
+  reportBaseline?: number;
+  firstMismatchAt?: number;
   failureReason?: "catalog_changed" | "model_not_found";
   nativeRequestId?: number; nativeBindingId?: string; offerBindingId?: string; afterNativeRequestId: number;
-  observedAfter: number; status: "sending" | "pending" | "unknown" | "not-sent" | "rejected";
+  observedAfter: number; status: "unchanged" | "sending" | "pending" | "unknown" | "not-sent" | "rejected";
 }>;
 
 /** Only a proven terminal outcome allows another explicit choice. */
 export function nativeSwitchSettled(status?: NativeModelSwitchRequest["status"]): boolean {
-  return status === "not-sent" || status === "rejected";
+  return status === "not-sent" || status === "rejected" || status === "unchanged";
 }
 
 export type SessionModelSnapshot = Readonly<{
@@ -290,12 +293,19 @@ export class NexusSessionModelState {
       id: ++this.nativeSwitchSequence, runtimeId: catalog.runtimeId, revision: catalog.revision,
       modelId: choice.id, modelLabel: offered.label,
       ...(catalog.nativeBindingId ? { offerBindingId: catalog.nativeBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
+      reportBaseline: catalog.reported?.observedAt,
       afterNativeRequestId: Math.max(0, ...switchObservations(catalog).map(fact => fact.requestId ?? 0)),
       observedAfter: Math.max(-Infinity, ...switchObservations(catalog).map(fact => fact.observedAt)),
       status: "sending",
     };
     this.commit(binding, { ...snapshot, nativeSwitch: request });
     return request;
+  }
+
+  dismissSelectionError(binding: SessionModelBinding, id: number): void {
+    const current = this.getSnapshot(binding);
+    if (current.nativeSwitch?.id !== id || current.nativeSwitch.feedbackDismissed) return;
+    this.commit(binding, { ...current, nativeSwitch: { ...current.nativeSwitch, feedbackDismissed: true } });
   }
 
   bindNativeMutationReceipt(binding: SessionModelBinding, id: number, value: unknown): void {
@@ -620,6 +630,32 @@ export class NexusSessionModelState {
     binding: SessionModelBinding,
     snapshot: SessionModelSnapshot,
   ): void {
+    // Reports may arrive before or after the RPC outcome. Compare against
+    // the previous observation on this runtime, never the client clock.
+    const request = snapshot.nativeSwitch;
+    const catalog = snapshot.acpCatalog;
+    const report = catalog?.reported;
+    if (request && (request.status === "unknown" || request.status === "unchanged") &&
+        catalog?.backend === "headed" && report && request.runtimeId === catalog.runtimeId &&
+        report.observedAt > (request.reportBaseline ?? -Infinity)) {
+      const active = resolveHeadedActiveChoice(catalog, report.modelId);
+      const model = report.choiceId ?? active?.choice.id ?? report.modelId;
+      const effort = report.effort ?? (active && report.modelId === active.choice.id + "-" + active.effort
+        ? active.effort : undefined);
+      if (model === request.modelId && (!request.effort || request.effort === effort)) {
+        const { nativeSwitch: _done, ...rest } = snapshot;
+        snapshot = rest;
+      } else if (request.status === "unknown" && !request.nativeSendObserved && active &&
+          (model !== request.modelId || effort)) {
+        // The first report read after a timeout may predate the pick. Only
+        // a subsequent observation can reopen the picker for an explicit try.
+        if (request.firstMismatchAt === undefined) {
+          snapshot = { ...snapshot, nativeSwitch: { ...request, firstMismatchAt: report.observedAt } };
+        } else if (report.observedAt > request.firstMismatchAt) {
+          snapshot = { ...snapshot, nativeSwitch: { ...request, status: "unchanged", feedbackDismissed: undefined } };
+        }
+      }
+    }
     this.ensure(binding);
     this.records.delete(bindingKey(binding));
     this.records.set(bindingKey(binding), deepFreeze(snapshot));

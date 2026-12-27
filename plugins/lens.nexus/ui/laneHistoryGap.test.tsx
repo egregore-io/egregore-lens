@@ -11,13 +11,13 @@
 // and new rows read as one run. A real gap now carries one quiet divider; a
 // page that fills it removes the divider.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
 import { NexusSessionStreamStore, type NexusStreamRow } from "./sessionStreamStore";
-import { HistoryGapDivider, NEXUS_HISTORY_GAP_KIND } from "./recordingEvidence";
+import { HistoryGap, HistoryGaps, NEXUS_HISTORY_GAP_KIND } from "./recordingEvidence";
 
 afterEach(cleanup);
 
@@ -223,8 +223,38 @@ describe("the divider in a conversation", () => {
     expect(transcript.rows.some((row) => "renderKind" in row && row.renderKind === NEXUS_HISTORY_GAP_KIND)).toBe(false);
   });
 
-  it("reads as one quiet separator", () => {
-    render(<HistoryGapDivider role="system" content="" />);
-    expect(screen.getByRole("separator").textContent).toBe("Earlier history not loaded here");
+  it("reads what is missing once it is seen, part by part, and says nothing", async () => {
+    let see = (_seen: boolean) => {};
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(told: (entries: { isIntersecting: boolean }[]) => void) { see = (seen) => told([{ isIntersecting: seen }]); }
+      observe() {}
+      disconnect() {}
+    });
+    const more = [true, false];
+    const fill = vi.fn(async () => more.shift() ?? false);
+    const { container } = render(<HistoryGaps.Provider value={{ fill, failed: false }}><HistoryGap role="system" content="" metadata={{ side: "below" }} /></HistoryGaps.Provider>);
+    expect(fill).not.toHaveBeenCalled();
+    await act(async () => see(true));
+    expect(fill.mock.calls).toEqual([["below"], ["below"]]);
+    expect(container.textContent).toBe("");
+    vi.unstubAllGlobals();
+  });
+
+  it("is read two screens before it comes, as far as its own chat scrolls", () => {
+    const asked: unknown[] = [];
+    vi.stubGlobal("IntersectionObserver", class { constructor(_: unknown, options: unknown) { asked.push(options); } observe() {} disconnect() {} });
+    const { container } = render(<div data-chat="" style={{ overflowY: "auto" }}><div><HistoryGaps.Provider value={{ fill: async () => false, failed: false }}><HistoryGap role="system" content="" /></HistoryGaps.Provider></div></div>);
+    expect(asked).toEqual([{ root: container.querySelector("[data-chat]"), rootMargin: "200% 0px" }]);
+    vi.unstubAllGlobals();
+  });
+
+  it("says so when a read failed, and reads again only when it is asked", async () => {
+    const fill = vi.fn(async () => false);
+    render(<HistoryGaps.Provider value={{ fill, failed: true }}><HistoryGap role="system" content="" /></HistoryGaps.Provider>);
+    await act(async () => {});
+    expect(fill).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toBe("Some messages could not be loadedTry again");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(fill.mock.calls).toEqual([["above"]]);
   });
 });

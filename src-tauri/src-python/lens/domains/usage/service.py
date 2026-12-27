@@ -3,8 +3,7 @@
 Direct vendor OAuth flows, direct vendor quota scrapers, direct Gemini credential reads,
 and local account SQLite writes have been retired. Lens leaves any legacy
 ``subscriptions.sqlite3`` untouched on disk (performing only a one-time read-only
-migration of ``warn``/``alert`` thresholds into ``usage-ui-prefs.json``) and keeps
-``credential_store.py`` / ``provider_key.py`` intact until migration.
+migration of ``warn``/``alert`` thresholds into ``usage-ui-prefs.json``).
 """
 from __future__ import annotations
 

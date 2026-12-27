@@ -6,10 +6,11 @@
   color: var(--lens-text-primary);
   font-size: var(--lens-text-sm);
 }
+.lens-set .lens-board-settings { color: inherit; font-size: inherit; }
 .lens-jira-board, .lens-jira-routing, .lens-jira-detail { display: grid; gap: var(--lens-space-3); min-width: 0; }
 .lens-jira-top { display: flex; align-items: center; justify-content: space-between; gap: var(--lens-space-3); flex-wrap: wrap; margin-top: var(--lens-space-3); }
 .lens-board-settings .lens-jira-top h2,
-.lens-board-settings .lens-jira > h2 { margin: 0; font-size: var(--lens-text-lg); font-weight: 600; color: var(--lens-text-primary); }
+.lens-board-settings .lens-jira > h2 { margin: 0; font-size: var(--lens-text-heading); font-weight: 600; color: var(--lens-text-primary); }
 .lens-jira-box, .lens-board-settings .lens-jira {
   border: var(--lens-border-width, 1px) solid var(--lens-border-subtle);
   border-radius: var(--lens-radius-lg);

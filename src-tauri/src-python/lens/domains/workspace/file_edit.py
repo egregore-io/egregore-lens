@@ -73,6 +73,7 @@ from dataclasses import dataclass, field
 from contextlib import closing
 from pathlib import Path
 
+from . import windows_file_edit
 from lens.appspace import resolve_lens_data_home
 from lens.json_safety import count_transport_truncation_markers
 from lens.schemas import (
@@ -102,6 +103,7 @@ _MAX_GRANTS = 256
 _MAX_LEDGER = 1024
 _MAX_VISITS = 64
 _MAX_VISIT_PATHS = 512
+_WINDOWS = os.name == "nt"
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
@@ -497,6 +499,8 @@ def _line_ending(text: str) -> str:
 def _xattr_names(target: int | str) -> list[str]:
     """The target's extended attribute names. Fails closed: only a filesystem
     without attribute support counts as none."""
+    if _WINDOWS:
+        return []
     try:
         # A path here is always the canonical target, already checked not to be a link.
         return list(os.listxattr(target))
@@ -515,6 +519,10 @@ def _unkeepable_xattrs(names: list[str]) -> list[str]:
 
 
 def _metadata_reason(st: os.stat_result, folder: str, xattrs: list[str]) -> str | None:
+    if _WINDOWS:
+        if st.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+            return "The file is read-only."
+        return None
     euid = os.geteuid()
     if euid != 0 and st.st_uid != euid:
         return "It belongs to another user; Lens could not keep its owner."
@@ -542,6 +550,9 @@ def _text_policy_reason(grant: _Grant, content: str) -> str | None:
 
 
 def _sync_directory(folder: str) -> None:
+    if _WINDOWS:
+        # Windows flushes the staged file. There is no directory fsync.
+        return
     fd = os.open(folder, os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
     try:
         os.fsync(fd)
@@ -552,7 +563,7 @@ def _sync_directory(folder: str) -> None:
 def _confirm_durable(path: str) -> bool:
     """Positively confirm that a file already in place is durable: sync it and its folder."""
     try:
-        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+        fd = windows_file_edit.open_source(path, writable=True) if _WINDOWS else _open_source(path)
         try:
             os.fsync(fd)
         finally:
@@ -565,6 +576,28 @@ def _confirm_durable(path: str) -> bool:
 
 def _after_staging(_grant: _Grant | _BinaryGrant) -> None:
     """Test seam: runs after the staged file is synced, before the final re-check."""
+
+
+_EDIT_UNAVAILABLE = "Lens cannot preserve file permissions on this system. Open the file in another editor."
+
+
+def _can_preserve_metadata() -> bool:
+    return _WINDOWS or all(hasattr(os, name) for name in (
+        "geteuid", "getegid", "getgroups", "fchown", "fchmod", "listxattr", "getxattr", "setxattr", "removexattr",
+    ))
+
+
+def _open_source(path: str) -> int:
+    if _WINDOWS:
+        return windows_file_edit.open_source(path)
+    return os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+
+
+def _publish(staged: str, path: str, identity: os.stat_result, expected: os.stat_result) -> None:
+    if _WINDOWS:
+        windows_file_edit.replace(staged, path, identity, expected)
+    else:
+        os.replace(staged, path)
 
 
 # --- begin ---------------------------------------------------------------------
@@ -583,6 +616,8 @@ def begin_file_edit(
     admitted: bool = False,
 ) -> WorkspaceFileEditBeginResult:
     requested = _absolute(raw_path, cwd, default_cwd)
+    if not _can_preserve_metadata():
+        return _declined(requested, _EDIT_UNAVAILABLE)
     try:
         link = os.lstat(requested)
     except FileNotFoundError:
@@ -591,7 +626,7 @@ def begin_file_edit(
         return _declined(requested, "Permission denied.")
     except OSError as error:
         return _declined(requested, f"It could not be accessed ({error.strerror or error}).")
-    if stat.S_ISLNK(link.st_mode):
+    if stat.S_ISLNK(link.st_mode) or (_WINDOWS and link.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         return _declined(requested, "It is a link. Open the file it points to and edit that.")
     if not stat.S_ISREG(link.st_mode):
         return _declined(requested, "It is not a regular file.")
@@ -599,10 +634,10 @@ def begin_file_edit(
         return _declined(requested, "It has other hard links; saving here would separate them.")
     canonical = os.path.realpath(requested)
     try:
-        fd = os.open(canonical, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
-    except PermissionError:
-        return _declined(canonical, "Permission denied.")
-    except OSError:
+        fd = _open_source(canonical)
+    except OSError as error:
+        if _WINDOWS or isinstance(error, PermissionError):
+            return _declined(canonical, _os_error_reason(error) + ".")
         return _declined(canonical, "It could not be opened.")
     try:
         opened = os.fstat(fd)
@@ -623,7 +658,7 @@ def begin_file_edit(
     if len(data) > MAX_EDIT_BYTES:
         return _declined(canonical, "It is too large to edit here.")
     if not os.access(canonical, os.W_OK):
-        if os.geteuid() != 0 and opened.st_uid != os.geteuid():
+        if not _WINDOWS and os.geteuid() != 0 and opened.st_uid != os.geteuid():
             return _declined(canonical, "Permission denied: it belongs to another user and is not writable.")
         return _declined(canonical, "Permission denied: it is read-only.")
     metadata = _metadata_reason(opened, os.path.dirname(canonical), xattrs)
@@ -684,6 +719,8 @@ def _refused(path: str, refusal: str, message: str) -> WorkspaceFileEditSaveResu
 
 
 def _os_error_reason(error: OSError) -> str:
+    if getattr(error, "winerror", None) in (32, 33, 1224):
+        return "Another program has locked the file. Close it there and try again"
     if error.errno == errno.EACCES:
         return "Permission denied"
     if error.errno == errno.EPERM:
@@ -727,7 +764,7 @@ def _current_state(
     never judged by its prefix. An I/O error propagates (the caller fails closed).
     """
     try:
-        fd = os.open(grant.path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+        fd = _open_source(grant.path)
     except FileNotFoundError:
         return "missing", None
     except OSError as error:
@@ -820,6 +857,7 @@ def _publication_refusal(
             return _refused(grant.path, "metadata", f"{reason} {_unchanged(name)}"), "refused", st
         if staged_from is not None and (
             st.st_ctime_ns != staged_from.st_ctime_ns
+            or (_WINDOWS and st.st_file_attributes != staged_from.st_file_attributes)
             or (st.st_mode, st.st_uid, st.st_gid) != (staged_from.st_mode, staged_from.st_uid, staged_from.st_gid)
         ):
             return _refused(
@@ -839,9 +877,15 @@ def _stage(grant: _Grant | _BinaryGrant, source_stat: os.stat_result, new_bytes:
     for I/O, _MetadataNotKept when metadata cannot be read or kept.
     """
     folder = os.path.dirname(grant.path)
-    fd, staged = tempfile.mkstemp(prefix=_STAGING_PREFIX, dir=folder)
+    if _WINDOWS:
+        fd, staged = windows_file_edit.sibling(grant.path, _STAGING_PREFIX, source_stat)
+    else:
+        fd, staged = tempfile.mkstemp(prefix=_STAGING_PREFIX, dir=folder)
     try:
         _write_all(fd, new_bytes)
+        if _WINDOWS:
+            os.fsync(fd)
+            return staged, fd
         try:
             # The staged file may have inherited attributes the target does not
             # have (a folder's default ACL becomes its access ACL): reconcile to
@@ -880,11 +924,13 @@ def _stage(grant: _Grant | _BinaryGrant, source_stat: os.stat_result, new_bytes:
     return staged, fd
 
 
-def _discard(staged: str | None) -> None:
+def _discard(staged: str | None, identity: os.stat_result | None = None) -> None:
     """Remove a staging file. Best effort: cleanup never raises over a result."""
     if staged is None:
         return
     try:
+        if identity is not None and not os.path.samestat(identity, os.lstat(staged)):
+            return
         os.unlink(staged)
     except OSError:
         pass
@@ -974,7 +1020,7 @@ def save_file_edit(
             # save stops here: the stage is discarded and nothing is published.
             closing, staged_fd = staged_fd, None
             os.close(closing)
-            os.replace(staged, grant.path)
+            _publish(staged, grant.path, identity, source_stat)
             published = True
             _state.file_generations[grant.path] = _state.file_generations.get(grant.path, 0) + 1
         except _MetadataNotKept:
@@ -1020,8 +1066,9 @@ def _record(action_id: str, request_key: str, result: WorkspaceFileEditSaveResul
 def _binary_staging_root() -> Path:
     candidates = [
         resolve_lens_data_home() / "tmp" / "binary-edit-staging",
-        Path(tempfile.gettempdir()) / f"lens-binary-edit-{os.geteuid()}",
     ]
+    if not _WINDOWS:
+        candidates.append(Path(tempfile.gettempdir()) / f"lens-binary-edit-{os.geteuid()}")
     for root in candidates:
         try:
             root.mkdir(parents=True, exist_ok=True)
@@ -1187,7 +1234,8 @@ def atomic_replace_binary_staged_file(
             if written <= 0:
                 raise OSError("Short write while updating staged file.")
             view = view[written:]
-        os.fchmod(fd, 0o600)
+        if not _WINDOWS:
+            os.fchmod(fd, 0o600)
         os.fsync(fd)
         closed = True
         os.close(fd)
@@ -1242,6 +1290,8 @@ def begin_binary_file_edit(
     """Validate all C30 invariants on a binary regular file (<= 50 MiB) and copy
     its exact bytes into a private host-owned staging file (0o600)."""
     requested = _absolute(raw_path, cwd, default_cwd)
+    if not _can_preserve_metadata():
+        return _binary_declined(requested, _EDIT_UNAVAILABLE)
     try:
         link = os.lstat(requested)
     except FileNotFoundError:
@@ -1250,7 +1300,7 @@ def begin_binary_file_edit(
         return _binary_declined(requested, "Permission denied.")
     except OSError as error:
         return _binary_declined(requested, f"It could not be accessed ({error.strerror or error}).")
-    if stat.S_ISLNK(link.st_mode):
+    if stat.S_ISLNK(link.st_mode) or (_WINDOWS and link.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         return _binary_declined(requested, "It is a link. Open the file it points to and edit that.")
     if not stat.S_ISREG(link.st_mode):
         return _binary_declined(requested, "It is not a regular file.")
@@ -1260,10 +1310,10 @@ def begin_binary_file_edit(
     with _lock:
         gen_before = _state.file_generations.get(canonical, 0)
     try:
-        fd = os.open(canonical, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
-    except PermissionError:
-        return _binary_declined(canonical, "Permission denied.")
-    except OSError:
+        fd = _open_source(canonical)
+    except OSError as error:
+        if _WINDOWS or isinstance(error, PermissionError):
+            return _binary_declined(canonical, _os_error_reason(error) + ".")
         return _binary_declined(canonical, "It could not be opened.")
     try:
         opened = os.fstat(fd)
@@ -1298,7 +1348,7 @@ def begin_binary_file_edit(
             size_bytes=len(data),
         )
     if not os.access(canonical, os.W_OK):
-        if os.geteuid() != 0 and opened.st_uid != os.geteuid():
+        if not _WINDOWS and os.geteuid() != 0 and opened.st_uid != os.geteuid():
             return _binary_declined(
                 canonical,
                 "Permission denied: it belongs to another user and is not writable.",
@@ -1329,7 +1379,8 @@ def begin_binary_file_edit(
         )
         try:
             _write_all(sfd, data)
-            os.fchmod(sfd, 0o600)
+            if not _WINDOWS:
+                os.fchmod(sfd, 0o600)
             os.fsync(sfd)
         finally:
             os.close(sfd)
@@ -1509,7 +1560,7 @@ def save_binary_file_edit(
                 f"The staged file does not belong to this edit session. {_unchanged(name)}",
             )
         try:
-            sfd = os.open(expected_staged, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+            sfd = _open_source(expected_staged)
         except OSError:
             return _refused(
                 grant.path,
@@ -1632,7 +1683,7 @@ def save_binary_file_edit(
                 identity = os.fstat(staged_fd)
                 closing, staged_fd = staged_fd, None
                 os.close(closing)
-                os.replace(staged_tmp, grant.path)
+                _publish(staged_tmp, grant.path, identity, source_stat)
                 published = True
                 _state.file_generations[grant.path] = (
                     _state.file_generations.get(grant.path, 0) + 1
@@ -1810,6 +1861,8 @@ def begin_uploaded_binary_file_edit(
 ) -> WorkspaceBinaryFileEditBeginResult:
     """Open an existing regular binary file (<= 50 MiB) under the exact C30 checks."""
     requested = _absolute(raw_path, cwd, default_cwd)
+    if not _can_preserve_metadata():
+        return _uploaded_binary_declined(requested, _EDIT_UNAVAILABLE)
     try:
         link = os.lstat(requested)
     except FileNotFoundError:
@@ -1818,7 +1871,7 @@ def begin_uploaded_binary_file_edit(
         return _uploaded_binary_declined(requested, "Permission denied.")
     except OSError as error:
         return _uploaded_binary_declined(requested, f"It could not be accessed ({error.strerror or error}).")
-    if stat.S_ISLNK(link.st_mode):
+    if stat.S_ISLNK(link.st_mode) or (_WINDOWS and link.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         return _uploaded_binary_declined(requested, "It is a link. Open the file it points to and edit that.")
     if not stat.S_ISREG(link.st_mode):
         return _uploaded_binary_declined(requested, "It is not a regular file.")
@@ -1826,10 +1879,10 @@ def begin_uploaded_binary_file_edit(
         return _uploaded_binary_declined(requested, "It has other hard links; saving here would separate them.")
     canonical = os.path.realpath(requested)
     try:
-        fd = os.open(canonical, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
-    except PermissionError:
-        return _uploaded_binary_declined(canonical, "Permission denied.")
-    except OSError:
+        fd = _open_source(canonical)
+    except OSError as error:
+        if _WINDOWS or isinstance(error, PermissionError):
+            return _uploaded_binary_declined(canonical, _os_error_reason(error) + ".")
         return _uploaded_binary_declined(canonical, "It could not be opened.")
     try:
         opened = os.fstat(fd)
@@ -1852,7 +1905,7 @@ def begin_uploaded_binary_file_edit(
     if digest is None:
         return _uploaded_binary_declined(canonical, "File exceeds the 50 MiB binary edit limit.")
     if not os.access(canonical, os.W_OK):
-        if os.geteuid() != 0 and opened.st_uid != os.geteuid():
+        if not _WINDOWS and os.geteuid() != 0 and opened.st_uid != os.geteuid():
             return _uploaded_binary_declined(canonical, "Permission denied: it belongs to another user and is not writable.")
         return _uploaded_binary_declined(canonical, "Permission denied: it is read-only.")
     metadata = _metadata_reason(opened, os.path.dirname(canonical), xattrs)
@@ -1900,7 +1953,7 @@ def read_binary_file_chunk(
     read_len = max(1, min(int(length), MAX_BINARY_CHUNK_BYTES))
     requested = _absolute(raw_path, cwd, default_cwd)
     canonical = os.path.realpath(requested)
-    fd = os.open(canonical, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+    fd = _open_source(canonical)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -2190,7 +2243,7 @@ def save_uploaded_binary_file_edit(
             identity = os.fstat(staged_fd)
             closing, staged_fd = staged_fd, None
             os.close(closing)
-            os.replace(staged, grant.path)
+            _publish(staged, grant.path, identity, source_stat)
             published = True
             _state.file_generations[grant.path] = _state.file_generations.get(grant.path, 0) + 1
         except _MetadataNotKept:
@@ -2304,6 +2357,10 @@ def save_binary_file_copy(
         raise ValueError("saving a copy requires an action id")
     requested_src = _absolute(source_path, cwd, default_cwd)
     src_canonical = os.path.realpath(requested_src)
+    if not _WINDOWS and not hasattr(os, "fchmod"):
+        return WorkspaceBinaryFileCopyResult(
+            path=src_canonical, status="refused", refusal="read_only", message=_EDIT_UNAVAILABLE,
+        )
     folder = os.path.dirname(src_canonical)
     dest_spec = _absolute(copy_path, folder, default_cwd) if copy_path else ""
     meta_key = _binary_copy_meta_key(requested_src, src_canonical, dest_spec)
@@ -2351,6 +2408,8 @@ def save_binary_file_copy(
             )
         try:
             src_stat = os.lstat(src_canonical)
+            if _WINDOWS:
+                selected = os.lstat(requested_src)
         except FileNotFoundError:
             return WorkspaceBinaryFileCopyResult(
                 path=src_canonical, status="refused", refusal="target_missing",
@@ -2361,7 +2420,10 @@ def save_binary_file_copy(
                 path=src_canonical, status="failed",
                 message=f"Could not inspect {_name(src_canonical)}: {_os_error_reason(error)}.",
             )
-        if not stat.S_ISREG(src_stat.st_mode):
+        if not stat.S_ISREG(src_stat.st_mode) or (_WINDOWS and (
+            selected.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or src_stat.st_nlink != 1
+            or not os.path.samestat(selected, src_stat)
+        )):
             return WorkspaceBinaryFileCopyResult(
                 path=src_canonical, status="refused", refusal="target_changed",
                 message=f"{_name(src_canonical)} is not a regular file.",
@@ -2399,9 +2461,26 @@ def save_binary_file_copy(
                 )
 
         # Never widen permissions beyond the source file or process umask (and never add execute/special bits).
-        target_mode = (stat.S_IMODE(src_stat.st_mode) & 0o666) & ~_process_umask()
         try:
-            _publish_private_copy(folder, dest, new_bytes, target_mode)
+            if _WINDOWS:
+                fd, staged = windows_file_edit.sibling(src_canonical, _STAGING_PREFIX, src_stat)
+                identity = None
+                try:
+                    try:
+                        identity = os.fstat(fd)
+                        _write_all(fd, new_bytes)
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    windows_file_edit.publish_copy(staged, dest, identity, requested_src, src_stat)
+                except BaseException:
+                    # Never unlink somebody else's replacement on a failed check.
+                    if identity is not None:
+                        _discard(staged, identity)
+                    raise
+            else:
+                target_mode = (stat.S_IMODE(src_stat.st_mode) & 0o666) & ~_process_umask()
+                _publish_private_copy(folder, dest, new_bytes, target_mode)
         except FileExistsError:
             return WorkspaceBinaryFileCopyResult(
                 path=dest, status="refused", refusal="target_changed",

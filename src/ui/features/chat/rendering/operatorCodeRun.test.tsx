@@ -100,7 +100,9 @@ it("does not arm streaming, incomplete, non-shell or raw HTML content", async ()
       <ChatTurn role="assistant" content={other} metadata={{ markdownSettled: true }} />
     </OperatorChatTranscript.Provider>,
   );
-  await screen.findByText("not closed");
+  await screen.findByText(
+    (_, el) => el?.classList.contains("lens-chat-code-linebody") === true && el.textContent?.trim() === "not closed",
+  );
   expect(screen.getAllByRole("button", { name: "Copy" }).length).toBeGreaterThan(1);
   expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
 });
@@ -111,6 +113,17 @@ it("plain Markdown and assistant rendering outside the chat transcript do not ex
     <ChatTurn role="assistant" content={FENCE} metadata={{ markdownSettled: true }} />
   </>);
   await screen.findAllByRole("button", { name: "Copy" });
+  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+});
+
+it("keeps Copy and offers no Run where Lens cannot start a shell", async () => {
+  Object.assign(window.lensElectron!, { localShells: false });
+  render(
+    <OperatorChatTranscript.Provider value={RUN_SCOPE}>
+      <ChatTurn role="assistant" content={FENCE} metadata={{ markdownSettled: true }} />
+    </OperatorChatTranscript.Provider>,
+  );
+  expect(await screen.findByRole("button", { name: "Copy" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
 });
 

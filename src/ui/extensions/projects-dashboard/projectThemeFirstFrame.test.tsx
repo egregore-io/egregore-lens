@@ -15,7 +15,7 @@ import {
 vi.mock("@/ports/usage/UsagePort", () => ({
   useUsage: () => ({ accounts: [], warn: 40, alert: 15, loading: false, error: null }),
 }));
-vi.mock("@/lib/buildFeatures", () => ({ egregoreChatEnabled: true }));
+vi.mock("@/lib/buildFeatures", () => ({ egregoreChatEnabled: true, paneSplittingEnabled: true }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => null }));
 
 const { mockGetProjectGlobal, mockOpenSurface, mockUpdateParams, mockRecord, mockTo } = vi.hoisted(() => ({

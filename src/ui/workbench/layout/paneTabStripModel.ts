@@ -1,3 +1,4 @@
+import { paneSplittingEnabled } from "@/lib/buildFeatures";
 import type { PaneEdge } from "@/ui/workbench/protocol/paneTabs";
 import { currentWindowId } from "@/stores/workbench/windows/osWindows";
 
@@ -100,13 +101,16 @@ export const TAB_DROP_DWELL_MS = 600;
 /**
  * Where over a pane a dragged tab would land: within `edgeFraction` of an
  * edge it splits the pane that way, otherwise it joins the pane's tabs.
+ * Where panes do not split, an edge counts as the centre.
  */
 export function paneDropZoneAt(
   rect: { left: number; top: number; width: number; height: number },
   clientX: number,
   clientY: number,
   edgeFraction = 0.25,
+  splitting = paneSplittingEnabled,
 ): PaneDropZone {
+  if (!splitting) return "center";
   if (rect.width <= 0 || rect.height <= 0) return "center";
   const x = (clientX - rect.left) / rect.width;
   const y = (clientY - rect.top) / rect.height;
@@ -140,16 +144,18 @@ function setTabDragActive(active: boolean): void {
   for (const listener of tabDragListeners) listener();
 }
 
+/** Also for a drag whose end never came: its tab left the page while it ran. */
+export function endPaneTabDrag(): void {
+  window.removeEventListener("dragend", endPaneTabDrag, true);
+  window.removeEventListener("drop", endPaneTabDrag, true);
+  setTabDragActive(false);
+}
+
 /** A pane tab drag started; it ends at the window's next dragend or drop. */
 export function beginPaneTabDrag(): void {
   if (tabDragActive) return;
-  const end = () => {
-    window.removeEventListener("dragend", end, true);
-    window.removeEventListener("drop", end, true);
-    setTabDragActive(false);
-  };
-  window.addEventListener("dragend", end, true);
-  window.addEventListener("drop", end, true);
+  window.addEventListener("dragend", endPaneTabDrag, true);
+  window.addEventListener("drop", endPaneTabDrag, true);
   setTabDragActive(true);
 }
 

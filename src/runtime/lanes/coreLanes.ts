@@ -23,9 +23,11 @@ import {
 import {
   ingestControlRequest,
   ingestControlResolved,
+  rereadControlRequests,
 } from "@/stores/controlRequests/controlRequests";
 import type { LensChannel } from "../implementations/tauriDomains";
 import { subscribeLane } from "./laneChannel";
+import { invokeBackend } from "../transports/nativeBackend";
 import { reportRendererFailure } from "@/lib/rendererLog";
 
 export const SETTINGS_LANE = "lens.core/settings";
@@ -129,6 +131,23 @@ function subscribeOne(lane: string): () => void {
   };
 }
 
+/** A request says itself only once. What this window missed is read from the agents that wait. */
+async function readOpenControls(): Promise<void> {
+  try {
+    await rereadControlRequests(async () => {
+      const { requests } = await invokeBackend<{ requests: Record<string, unknown>[] }>("sessions.open_controls", {});
+      return requests;
+    });
+  } catch (error) {
+    reportRendererFailure(
+      "runtime.lane.resync_failed",
+      "lens.runtime.lanes",
+      `open control requests could not be read (${CONTROLS_LANE})`,
+      { level: "error", error, details: { lane: CONTROLS_LANE } },
+    );
+  }
+}
+
 function subscribeControlsLane(): () => void {
   let stopped = false;
   let subscription: { close(): void } | undefined;
@@ -149,13 +168,18 @@ function subscribeControlsLane(): () => void {
     {
       pluginId: "lens.core",
       onGap: () => {
-        /* controls are transient decision cards; active sessions emit fresh requests */
+        if (!stopped) void readOpenControls();
       },
     },
   )
     .then((opened) => {
-      if (stopped) opened.close();
-      else subscription = opened;
+      if (stopped) {
+        opened.close();
+        return;
+      }
+      subscription = opened;
+      // A window that was reloaded has missed every request raised before it.
+      if (opened.ack.ok) void readOpenControls();
     })
     .catch((error: unknown) => {
       /* a host without the bus (tests, previews) */

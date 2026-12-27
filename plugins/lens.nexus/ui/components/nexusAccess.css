@@ -1,15 +1,10 @@
 /* Nexus access surfaces use the current Lens palette, including custom themes. */
 .nx-settings,
 .nx-links-page,
-.nx-dev-embedded,
-.nx-wizard-backdrop {
+.nx-dev-embedded {
   --nx-access-panel:
-    linear-gradient(
-      145deg,
-      color-mix(in srgb, var(--lens-text-primary) 4%, transparent),
-      transparent 13rem
-    ),
-    var(--lens-bg-surface);
+    linear-gradient(145deg, color-mix(in srgb, var(--lens-text-primary) 4%, transparent), transparent 13rem),
+    var(--lens-surface-raised);
   --nx-access-rule: 1px solid var(--lens-border-subtle);
 }
 .nx-access-caption {
@@ -20,8 +15,7 @@
 }
 .nx-links-page .nx-links-title-row h3,
 .nx-links-page .nx-dev-head h2,
-.nx-settings .nx-hero h1,
-.nx-wizard-backdrop .nx-wizard h2 {
+.nx-settings .nx-hero h1 {
   font-size: var(--lens-text-xl);
   letter-spacing: -0.035em;
   line-height: 1.18;
@@ -29,8 +23,7 @@
 }
 .nx-settings .nx-settings-panel,
 .nx-dev-page .nx-dev-card,
-.nx-links-page .nx-machines-list,
-.nx-wizard-backdrop .nx-wizard {
+.nx-links-page .nx-machines-list {
   border: var(--nx-access-rule);
   border-radius: var(--lens-radius-xl);
   background: var(--nx-access-panel);
@@ -38,20 +31,6 @@
 .nx-links-page .nx-links-header-actions,
 .nx-links-page .nx-dev-head {
   flex-wrap: wrap;
-}
-.nx-wizard-backdrop .nx-wizard {
-  max-width: calc(100% - 28px);
-  max-height: calc(100dvh - 28px);
-  overflow: auto;
-}
-.nx-wizard-backdrop .nx-wizard input {
-  border-radius: var(--lens-radius-lg);
-  min-width: 0;
-}
-.nx-wizard-backdrop .nx-wizard .nx-send {
-  border-radius: var(--lens-radius-full);
-  background: var(--lens-text-primary);
-  color: var(--lens-bg-primary);
 }
 .nx-mgr-feature {
   display: grid;

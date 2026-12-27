@@ -100,6 +100,267 @@ def _backend(monkeypatch):
     return backend
 
 
+def _harness_read(monkeypatch, status, payload):
+    backend = _backend(monkeypatch)
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(status, json=payload)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(
+        transport=httpx.MockTransport(respond), **kwargs
+    ))
+    try:
+        return _run(backend.harness_availability(NexusEmptyArgs(), None))
+    finally:
+        assert len(calls) == 1
+        request = calls[0]
+        assert request.method == "GET"
+        assert str(request.url) == "http://localhost:19999/api/v1/harnesses/availability"
+        assert request.headers["authorization"] == "Bearer tok_routes"
+
+
+def _availability_row(**changes):
+    return {
+        "kind": "codex", "installed": True, "version": "1.2.3",
+        "launchable": {"headed": True, "headless": False}, "signedInState": "unknown",
+        **changes,
+    }
+
+
+def test_harness_availability_reads_only_public_fields(monkeypatch):
+    rows = [
+        _availability_row(signedInState="signed_in"),
+        _availability_row(kind="claude", signedInState="signed_out"),
+        _availability_row(kind="agy", installed=False, version=None, launchable={"headed": False, "headless": False}),
+        _availability_row(kind="opencode"),
+        _availability_row(kind="hermes"),
+    ]
+    result = _harness_read(monkeypatch, 200, {
+        "checkedAtMs": 123456, "harnesses": [dict(row, signedIn=False) for row in rows],
+    })
+    assert result.model_dump() == {"checkedAtMs": 123456, "harnesses": rows}
+
+
+def test_harness_install_ignores_future_programs_without_hiding_known_ones(monkeypatch):
+    future = {"kind": "future"}
+    result = _harness_read(monkeypatch, 200, {
+        "checkedAtMs": 123456, "harnesses": [future, _availability_row()],
+    })
+    assert [row.kind for row in result.harnesses] == ["codex"]
+    jobs = backend_module.NexusHarnessInstallationsResult.model_validate({
+        "harnesses": [future, {"kind": "claude", "supported": True}], "jobs": [future],
+    })
+    assert [row.kind for row in jobs.harnesses] == ["claude"]
+    assert jobs.jobs == []
+
+
+def test_harness_availability_missing_route_on_older_gateway(monkeypatch):
+    assert _harness_read(monkeypatch, 404, {"error": "not found"}) is None
+
+
+def test_harness_availability_does_not_hide_an_auth_route_404(monkeypatch):
+    backend = _backend(monkeypatch)
+
+    async def unavailable_auth(*args):
+        raise backend_module._gateway_http_error("/api/v1/whoami", httpx.Response(404, text="Not found"))
+
+    monkeypatch.setattr(backend, "_ensure_local_operator_auth", unavailable_auth)
+    with pytest.raises(backend_module.PluginCommandError, match="whoami"):
+        _run(backend.harness_availability(NexusEmptyArgs(), None))
+
+
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_harness_availability_propagates_failures(monkeypatch, status):
+    with pytest.raises(backend_module.PluginCommandError):
+        _harness_read(monkeypatch, status, {"error": "unavailable"})
+
+
+@pytest.mark.parametrize("payload", [
+    {},
+    {"checkedAtMs": 1, "harnesses": [_availability_row(installed="true")]},
+    {"checkedAtMs": 1, "harnesses": [_availability_row(signedInState=False)]},
+    {"checkedAtMs": 1, "harnesses": [_availability_row(launchable={"headed": True})]},
+    {"checkedAtMs": 1, "harnesses": [dict(
+        {k: v for k, v in _availability_row().items() if k != "signedInState"}, signedIn=True,
+    )]},
+])
+def test_harness_availability_rejects_malformed_success(monkeypatch, payload):
+    with pytest.raises(backend_module.PluginCommandError):
+        _harness_read(monkeypatch, 200, payload)
+
+
+def _models_read(monkeypatch, status, payload, **args):
+    backend = _backend(monkeypatch)
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(status, json=payload)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(
+        transport=httpx.MockTransport(respond), **kwargs
+    ))
+    result = _run(backend.harness_models(backend_module.NexusHarnessModelsArgs(kind="opencode", **args), None))
+    return result, [str(call.url) for call in calls]
+
+
+def test_harness_models_reads_the_list_before_any_agent_runs(monkeypatch):
+    model = {"id": "opencode/big-pickle", "name": "Big Pickle", "provider": "opencode", "free": True,
+             "requiresSignIn": False, "efforts": [], "defaultEffort": None}
+    result, urls = _models_read(monkeypatch, 200, {
+        "kind": "opencode", "version": "2.6.7", "status": "ok", "refreshing": False, "checkedAtMs": 1, "cachedAtMs": 1,
+        "defaultModel": None, "suggestedModel": model["id"], "models": [dict(model, contextWindow=1)],
+    })
+    assert urls == ["http://localhost:19999/api/v1/harnesses/opencode/models"]
+    assert result.model_dump() == {
+        "kind": "opencode", "status": "ok", "refreshing": False,
+        "defaultModel": None, "defaultEffort": None, "suggestedModel": model["id"], "models": [model],
+    }
+
+
+def test_harness_models_passes_on_what_to_start_with_after_connecting(monkeypatch):
+    result, _ = _models_read(monkeypatch, 200, {
+        "kind": "opencode", "status": "ok", "suggestedByProvider": {"openai": "openai/one"}, "models": [],
+    })
+    assert result.model_dump()["suggestedByProvider"] == {"openai": "openai/one"}
+
+
+def test_harness_models_asks_for_a_fresh_list_and_tolerates_an_older_gateway(monkeypatch):
+    result, urls = _models_read(monkeypatch, 404, {"error": "not found"}, refresh=True)
+    assert result is None
+    assert urls == ["http://localhost:19999/api/v1/harnesses/opencode/models?refresh=1"]
+
+
+@pytest.mark.parametrize("payload", [{}, {"kind": "opencode", "status": "new"}, {"kind": "opencode", "status": "ok", "models": [{"id": ""}]}])
+def test_harness_models_rejects_a_malformed_list(monkeypatch, payload):
+    with pytest.raises(backend_module.PluginCommandError):
+        _models_read(monkeypatch, 200, payload)
+
+
+def _installation_backend(monkeypatch, *, status=200, change=None, **job_changes):
+    backend = _backend(monkeypatch)
+    calls = []
+    scope = dict(expectedGatewayUrl="http://localhost:19999",
+                 expectedSourceGeneration=backend._session_source_generation)
+    job = {
+        "jobId": "j1", "kind": "codex", "revision": 4, "state": "signing_in",
+        "doneBytes": 12, "totalBytes": None,
+        "signIn": {"url": "https://example.org/login", "code": "private-code"}, **job_changes,
+    }
+
+    def respond(request):
+        calls.append(request)
+        if change:
+            change(backend)
+        data = job if request.method == "POST" else {
+            "harnesses": [{"kind": "codex", "supported": True}], "jobs": [job],
+        }
+        return httpx.Response(status, json=data)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(
+        transport=httpx.MockTransport(respond), **kwargs
+    ))
+    monkeypatch.setattr(backend, "_is_local_operator_control_authorized", lambda *a, **kw: True)
+    return backend, calls, scope
+
+
+@pytest.mark.parametrize("action,body", [
+    ("start", {}), ("cancel", {"jobId": "j1"}), ("retry", {"jobId": "j1"}),
+    ("code", {"jobId": "j1", "code": "input-code"}),
+])
+def test_harness_install_action(monkeypatch, action, body):
+    backend, calls, scope = _installation_backend(monkeypatch)
+    args = bridge_models_module.NexusHarnessInstallActionArgs(**scope, kind="codex", action=action, **body)
+    job = _run(backend.harness_install_action(args, None))
+    assert job.model_dump()["signIn"]["code"] == "private-code"
+    assert "private-code" not in repr(job) and "input-code" not in repr(args)
+    request, = calls
+    assert request.method == "POST"
+    assert request.url.path == f"/api/v1/harnesses/installations/codex/{action}"
+    assert json.loads(request.content) == body
+
+
+@pytest.mark.parametrize("status", [200, 404, 401, 403, 500])
+def test_harness_installations_read(monkeypatch, status):
+    backend, calls, scope = _installation_backend(monkeypatch, status=status)
+    args = bridge_models_module.NexusHarnessInstallationsArgs(**scope)
+    if status == 200:
+        result = _run(backend.harness_installations(args, None))
+        assert result.harnesses[0].supported
+        assert result.jobs[0].model_dump()["jobId"] == "j1"
+        assert result.jobs[0].model_dump()["totalBytes"] is None
+    elif status == 404:
+        assert _run(backend.harness_installations(args, None)) is None
+    else:
+        with pytest.raises(backend_module.PluginCommandError) as error:
+            _run(backend.harness_installations(args, None))
+        assert "private-code" not in str(error.value)
+    request, = calls
+    assert request.method == "GET"
+    assert request.url.path == "/api/v1/harnesses/installations"
+
+
+def test_harness_installations_rejects_unrelated_404(monkeypatch):
+    backend, calls, scope = _installation_backend(monkeypatch)
+
+    async def missing_auth(*args, **kwargs):
+        raise backend_module._gateway_http_error("/api/v1/whoami", httpx.Response(404, text="missing"))
+
+    monkeypatch.setattr(backend, "_get", missing_auth)
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(backend.harness_installations(bridge_models_module.NexusHarnessInstallationsArgs(**scope), None))
+    assert not calls
+
+
+@pytest.mark.parametrize("body", [
+    {"action": "retry"}, {"action": "start", "jobId": "j1"},
+    {"action": "code", "jobId": "j1"}, {"action": "cancel", "jobId": "j1", "code": "private-code"},
+])
+def test_harness_install_rejects_invalid_action_body(monkeypatch, body):
+    _, calls, scope = _installation_backend(monkeypatch)
+    with pytest.raises(ValueError) as error:
+        bridge_models_module.NexusHarnessInstallActionArgs(**scope, kind="codex", **body)
+    assert "private-code" not in str(error.value)
+    assert not calls
+
+
+@pytest.mark.parametrize("changes", [
+    {"status": 500}, {"kind": "claude"}, {"jobId": "changed"}, {"revision": "1"},
+    {"change": lambda backend: setattr(backend, "_session_source_generation", "new")},
+    {"change": lambda backend: setattr(backend, "_login_in_progress", 1)},
+    {"change": lambda backend: setattr(backend, "_is_local_operator_control_authorized", lambda *a, **kw: False)},
+])
+def test_harness_install_drops_stale_or_invalid_result_without_replay(monkeypatch, changes):
+    backend, calls, scope = _installation_backend(monkeypatch, **changes)
+    args = bridge_models_module.NexusHarnessInstallActionArgs(
+        **scope, kind="codex", action="code", jobId="j1", code="input-code",
+    )
+    with pytest.raises(backend_module.PluginCommandError) as error:
+        _run(backend.harness_install_action(args, None))
+    assert "private-code" not in str(error.value) and "input-code" not in str(error.value)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("condition", ["login", "stale", "unauthorized"])
+def test_harness_install_refuses_before_dispatch(monkeypatch, condition):
+    backend, calls, scope = _installation_backend(monkeypatch)
+    if condition == "login":
+        backend._login_in_progress = 1
+    elif condition == "stale":
+        scope["expectedSourceGeneration"] = "old"
+    else:
+        monkeypatch.setattr(backend, "_is_local_operator_control_authorized", lambda *a, **kw: False)
+    args = bridge_models_module.NexusHarnessInstallActionArgs(**scope, kind="codex", action="start")
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(backend.harness_install_action(args, None))
+    assert not calls
+
+
 @pytest.mark.parametrize("terminal_branch", ["terminal_uncertain", "completed_before_ack", "failed_before_ack"])
 @pytest.mark.parametrize("ordering", ["lost_ack", "terminal_before_ack", "ack_before_terminal"])
 def test_real_backend_bound_stream_lost_ack_retains_original_disposition(monkeypatch, terminal_branch, ordering):
@@ -7901,3 +8162,112 @@ def test_compact_slow_68s_succeeds_and_disposition_ttl_covers_late_completion(mo
     )
     assert late.ok is True
     assert late.status == "done"
+
+
+def test_local_opencode_install_once_and_recover_without_gateway_route(monkeypatch, tmp_path):
+    monkeypatch.setenv("LENS_BUNDLED_NEXUS_DIR", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    backend, calls, scope = _installation_backend(monkeypatch, status=404)
+    args = bridge_models_module.NexusHarnessInstallationsArgs(**scope)
+
+    async def check():
+        inventory = await backend.harness_installations(args, None)
+        assert [row.kind for row in inventory.harnesses if row.supported] == [
+            "agy", "claude", "codex", "opencode",
+        ]
+        runner = backend._local_installer
+        attempts = []
+
+        async def fake_install():
+            attempts.append(1)
+            runner.update(phase="downloading", percent=37)
+            await asyncio.sleep(0)
+            if len(attempts) == 1:
+                raise OSError("private-output")
+
+        monkeypatch.setattr(runner, "install", fake_install)
+
+        async def action(action, **kwargs):
+            body = bridge_models_module.NexusHarnessInstallActionArgs(
+                **scope, kind="opencode", action=action, **kwargs
+            )
+            return await backend.harness_install_action(body, None)
+
+        first = await action("start")
+        assert (await action("start")).job_id == first.job_id
+        await runner.task
+        failed, = (await backend.harness_installations(args, None)).jobs
+        assert failed.state == "failed" and "private-output" not in failed.reason
+        assert len(attempts) == 1
+        with pytest.raises(backend_module.PluginCommandError):
+            await action("retry", jobId="wrong")
+        retry = await action("retry", jobId=first.job_id)
+        assert retry.revision > failed.revision
+        await runner.task
+        done, = (await backend.harness_installations(args, None)).jobs
+        assert done.state == "ready" and len(attempts) == 2
+        assert not calls
+
+    _run(check())
+
+
+def test_local_opencode_rejects_stale_source(monkeypatch, tmp_path):
+    monkeypatch.setenv("LENS_BUNDLED_NEXUS_DIR", str(tmp_path))
+    backend, calls, scope = _installation_backend(monkeypatch)
+    backend._session_source_generation = "new"
+    args = bridge_models_module.NexusHarnessInstallActionArgs(**scope, kind="opencode", action="start")
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(backend.harness_install_action(args, None))
+    assert not calls
+
+
+def test_local_opencode_pty_version_and_checksum(tmp_path):
+    from lens_nexus_plugin.local_install import _verify, _version
+    import base64
+    import hashlib
+
+    assert _version("\x1b[1mopencode\x1b[0m \x1b[2mv\x1b[0m\x1b[1m2.6.7\x1b[0m") == "2.6.7"
+    with pytest.raises(ValueError):
+        _version("unavailable 2.6.7")
+    archive = tmp_path / "archive"
+    archive.write_bytes(b"payload")
+    integrity = "sha512-" + base64.b64encode(hashlib.sha512(b"payload").digest()).decode()
+    _verify(archive, integrity)
+    archive.write_bytes(b"different")
+    with pytest.raises(ValueError):
+        _verify(archive, integrity)
+
+
+def test_local_opencode_cancel_reaps_hidden_command(monkeypatch, tmp_path):
+    from lens_nexus_plugin.local_install import LocalInstaller
+    monkeypatch.setenv("HOME", str(tmp_path))
+    runner = LocalInstaller()
+    marker = tmp_path / "started"
+
+    async def command():
+        await runner._command("/bin/sh", "-c", "echo $$ > started; exec sleep 60")
+
+    async def check():
+        import os
+        monkeypatch.setattr(runner, "install", command)
+        first = await runner.action(SimpleNamespace(kind="opencode", action="start"), "source")
+        for _ in range(100):
+            if marker.exists():
+                break
+            await asyncio.sleep(0.01)
+        pid = int(marker.read_text())
+        result = await runner.action(SimpleNamespace(kind="opencode", action="cancel", job_id=first.job_id), "source")
+        assert result.state == "cancelled"
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    _run(check())
+
+
+def test_local_opencode_captive_portal_is_a_network_error():
+    from lens_nexus_plugin.local_install import _reason
+    with pytest.raises(json.JSONDecodeError) as portal:
+        json.loads("<html>Sign in</html>")
+    assert "internet connection" in _reason(portal.value, "preparing")
+    assert "maker" in _reason(ValueError("Unsupported CPU"), "preparing")

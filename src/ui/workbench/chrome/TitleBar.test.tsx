@@ -149,7 +149,7 @@ describe("TitleBar File menu", () => {
         closePolicy: "close-leaf",
         regionAffinity: "main",
       },
-      cwd: "/home/operator/Projects/egregore-lens",
+      cwd: "/home/user/Projects/egregore-lens",
       leftOpen: true,
       rightOpen: true,
       session: {

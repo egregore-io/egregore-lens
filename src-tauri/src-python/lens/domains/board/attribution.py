@@ -724,6 +724,11 @@ def _resolve_dir(base_cwd: str, target: str) -> str:
     return os.path.normpath(expanded)
 
 
+_BRANCH_CREATE_FLAGS = frozenset(
+    {"-f", "--force", "-t", "--track", "--no-track", "-q", "--quiet", "--create-reflog", "--recurse-submodules"}
+)
+
+
 def _parse_single_git_segment(
     segment: str,
     *,
@@ -855,20 +860,22 @@ def _parse_single_git_segment(
             if tok in (flag, flag.upper()) and j + 1 < len(rest):
                 branch = rest[j + 1]
                 break
-        if branch:
+        if branch and not _has_unexpanded_shell_var(branch):
             return {"kind": "git.branch", "branch": branch, "worktree": eff_cwd}
         return None
 
     if sub == "branch":
-        if any(t in ("-m", "-M") for t in rest):
-            positional = [t for t in rest if not t.startswith("-")]
-            if positional:
-                return {"kind": "git.branch", "branch": positional[-1], "worktree": eff_cwd}
-            return None
+        # Most options of `git branch` ask, delete or configure (--contains, --merged, -d, -u ...).
+        # Only a plain name, a rename or a copy makes a branch.
+        flags = {t.split("=", 1)[0] for t in rest if t.startswith("-")}
         positional = [t for t in rest if not t.startswith("-")]
-        if positional and not any(t in ("-d", "-D", "-a", "-r", "--list", "--show-current") for t in rest):
-            return {"kind": "git.branch", "branch": positional[0], "worktree": eff_cwd}
-        return None
+        moves = flags & {"-m", "-M", "--move", "-c", "-C", "--copy"}
+        if not positional or flags - moves - _BRANCH_CREATE_FLAGS:
+            return None
+        name = positional[-1] if moves else positional[0]
+        if _has_unexpanded_shell_var(name):
+            return None
+        return {"kind": "git.branch", "branch": name, "worktree": eff_cwd}
 
     if sub == "commit":
         subject = ""
@@ -1050,7 +1057,7 @@ def _check_and_mark_reminder_rate_limit_conn(
     return True
 
 
-def evaluate_r1_branch_naming_conn(
+def evaluate_branch_naming_conn(
     conn: Any,
     *,
     branch: str,
@@ -1127,7 +1134,7 @@ def evaluate_r1_branch_naming_conn(
     }
 
 
-def evaluate_r2_missing_link_at_handoff(
+def evaluate_missing_link_at_handoff(
     *,
     item_id: str,
     session_id: str = "_",
@@ -1172,7 +1179,7 @@ def evaluate_r2_missing_link_at_handoff(
             "tier": "annotate",
             "itemId": item_id,
             "ref": ref,
-            "text": f"Reminder ({ref}): no branch, worktree, or doc is linked yet. Name your branch <type>/t{num}-<slug>-<agent> or run 'lens-cli projects ticket link {ref} ...' so reviewers can find your work.",
+            "text": f"Reminder ({ref}): no branch, worktree, or doc is linked yet. Name your branch <type>/t{num}-<slug>-<agent> or run 'lens-cmd projects ticket link-work {ref} branch <branch-name> --who <agent>' so reviewers can find your work.",
         }
     except Exception:
         conn.rollback()
@@ -1181,7 +1188,7 @@ def evaluate_r2_missing_link_at_handoff(
         conn.close()
 
 
-def evaluate_r3_unlinked_work_on_idle(
+def evaluate_unlinked_work_on_idle(
     *,
     agent_id: str,
     session_id: str,
@@ -1230,7 +1237,7 @@ def evaluate_r3_unlinked_work_on_idle(
             "tier": "annotate",
             "itemId": item_id,
             "ref": ref,
-            "text": f"Reminder ({ref}): recent edits/commits were not auto-linked to a branch or doc. Use <type>/t{num}-<slug>-<agent> or link manually with 'lens-cli projects ticket link {ref} ...'.",
+            "text": f"Reminder ({ref}): recent edits/commits were not auto-linked to a branch or doc. Use <type>/t{num}-<slug>-<agent> or link manually with 'lens-cmd projects ticket link-work {ref} branch <branch-name> --who <agent>'.",
         }
     except Exception:
         conn.rollback()
@@ -1857,7 +1864,7 @@ def _ingest_single_envelope(
         ):
             target_tid = resolution["targets"][0][0] if resolution["targets"] else "_"
             target_ref = resolution["targets"][0][1] if resolution["targets"] else ""
-            r1 = evaluate_r1_branch_naming_conn(
+            branch_reminder = evaluate_branch_naming_conn(
                 conn,
                 branch=str(payload["branch"]),
                 session_id=str(env.get("sessionId") or "_"),
@@ -1867,8 +1874,8 @@ def _ingest_single_envelope(
                 agent_name=str(env.get("agentName") or payload.get("agentName") or ""),
                 now_ms=ts_ms,
             )
-            if r1 is not None:
-                reminders.append(r1)
+            if branch_reminder is not None:
+                reminders.append(branch_reminder)
 
         if not resolution["targets"]:
             if not skip_unattributed:
@@ -2132,6 +2139,16 @@ def reattribute_link(
 ) -> dict[str, Any]:
     """Move an active ``implemented_in`` link (e.g. a commit made inside another ticket's worktree)
     atomically to ``target_item_ref``, tombstoning the old ticket so re-reads never revert it."""
+    from lens.domains.projects.ticket_rules import require_shape
+
+    def require_ticket(item_id: str) -> None:
+        row = conn.execute(
+            "SELECT type, metadata_json FROM board_items WHERE id=?", (item_id,)
+        ).fetchone()
+        if not row or row[0] != "ticket":
+            raise ValueError("Only ticket work can be reattributed")
+        require_shape({"metadata": json.loads(row[1] or "{}")}, ticket=True)
+
     conn = _connect_ui_cache_db()
     try:
         ensure_board_schema(conn)
@@ -2141,12 +2158,14 @@ def reattribute_link(
             conn.rollback()
             raise ValueError(f"Unknown target ticket: {target_item_ref}")
 
+        require_ticket(target_item_id)
         from_item_id: str | None = None
-        if from_item_ref and str(from_item_ref).strip():
+        if from_item_ref is not None:
             from_item_id = board_store.resolve_item_id_by_ref_conn(conn, str(from_item_ref).strip())
             if from_item_id is None:
                 conn.rollback()
                 raise ValueError(f"Unknown source ticket: {from_item_ref}")
+            require_ticket(from_item_id)
 
         rows: list[Any] = []
         clean_link_id = str(link_id or "").strip()
@@ -2207,6 +2226,11 @@ def reattribute_link(
 
         lid, old_item_id, lkind, to_type, ref_val, to_ver, meta_raw = rows[0]
         old_item_id = str(old_item_id)
+        require_ticket(old_item_id)
+        if from_item_id is not None and from_item_id != old_item_id:
+            raise ValueError("Link does not belong to the specified source ticket")
+        if lkind != "implemented_in":
+            raise ValueError("Only implemented_in links can be reattributed")
         if old_item_id == target_item_id:
             conn.rollback()
             return {

@@ -148,6 +148,7 @@ export type {
   ActionTrackState,
   ActionTrackUpdateInput,
   PersistedActionItem,
+  ProjectItemLinksResult,
   NeedsYouItemType,
   NeedsYouItemStatus,
   NeedsYouActionKind,

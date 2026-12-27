@@ -2,6 +2,11 @@
 
 const { createHash } = require("node:crypto");
 const reads = new Set(require("./mobileReplica.json"));
+// The live tail of a chat, too. It is no ordinary read (it starts the observer), so it is not in that list. Its
+// arguments change with every mount; what the peer holds is a tail of the same chat all the same.
+const TAIL = "nexus.observe_tail";
+const scopeOf = (command, args) => JSON.stringify([command, command === TAIL
+  ? [args?.agentId ?? args?.name, args?.sessionId ?? null, args?.node ?? null, args?.gateway ?? args?.expectedGatewayUrl ?? null] : args]);
 const sha = text => createHash("sha256").update(text).digest("hex");
 
 // One cache per mobile server, not per connection. Reconnects can reuse a
@@ -91,12 +96,12 @@ function collect(old, next, value, path, ops) {
 // bytes the peer already has; all outgoing values come from this response.
 function replicaResult(server, request, frame) {
   const { command, args, replica } = request;
-  if (request.type !== "invoke" || !reads.has(command) || replica?.v !== 1 ||
+  if (request.type !== "invoke" || !(reads.has(command) || command === TAIL) || replica?.v !== 1 ||
       !(replica.base === null || (typeof replica.base === "string" && /^[0-9a-f]{64}$/.test(replica.base))) ||
       !frame.envelope.__lensInvokeResult) return frame;
   try {
     const { value } = frame.envelope;
-    const scope = JSON.stringify([command, args]);
+    const scope = scopeOf(command, args);
     if (scope.length > 16384 || value?.ok === false) return frame;
     const text = JSON.stringify(value);
     if (text.length > MAX_BYTES) return frame;
@@ -135,4 +140,4 @@ function replicaResult(server, request, frame) {
   }
 }
 
-module.exports = { replicaResult };
+module.exports = { replicaResult, scopeOf };

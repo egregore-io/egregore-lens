@@ -7,7 +7,7 @@ import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
 import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
 import { isShellTabOpen, openMainShellTab, sessionShellTitleFor } from "@/ui/terminal/shellTabs";
-import { MAIN_SHELL_TITLE } from "@/ui/terminal/localShell";
+import { localShellsAvailable, MAIN_SHELL_TITLE } from "@/ui/terminal/localShell";
 import { openChatOperatorShell, operatorSessionShellKey } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { ChatPanel } from "./ChatPanel";
@@ -56,7 +56,7 @@ export function ChatSurface({
       : shellCwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON : null;
   const ownDoor = lensChatContract.core.composer.terminalDoor;
   const contract = useMemo(() => {
-    if (!layout || ownDoor) return lensChatContract;
+    if (!layout || ownDoor || !localShellsAvailable()) return lensChatContract;
     const terminalDoor = {
       kind: "shell" as const,
       label: shellOpen ? `Go to ${shellTitle}` : `Open ${shellTitle}`,

@@ -51,6 +51,7 @@ function loadMainInSimulatedBundle({
   }
 
   const modules = {
+    "./mainWindowPlacement.cjs": { mainWindowPlacement: () => ({ options: {}, attach() {} }) },
     electron: {
       app,
       BrowserWindow,
@@ -81,10 +82,18 @@ function loadMainInSimulatedBundle({
     },
     "node:crypto": require("node:crypto"),
     "./imageAttachmentTemp.cjs": {},
+    "./attachmentRetention.cjs": require("./attachmentRetention.cjs"),
+    "./mobileDesktop.cjs": { getActiveUploadPaths: () => [], ensurePrivateSubdir() {} },
+    "./rendererWatchdog.cjs": { installRendererWatchdog() {} },
+    "./rendererWatch.cjs": { watchRenderer() {} },
     "./imageDataUrl.cjs": {},
     "./artifactServer.cjs": { createArtifactServerRegistry: () => ({}) },
     "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
+    "./browserGuestDownloads.cjs": { noteTypedAddress() {} },
+    "./browserGuestShortcuts.cjs": { installBrowserGuestShortcuts() {} },
+    "./vendorView.cjs": { registerVendorView() {} },
+    "./firstPrograms.cjs": { firstPrograms: async () => null },
     "./terminalIpc.cjs": { createTerminalIpc: () => ({ install() {}, trackWindow() {}, dispose() {} }) },
     "./mobileServer.cjs": { startMobileServer: async () => null },
     "./externalLinks.cjs": { installExternalLinkHandler() {} },
@@ -110,6 +119,12 @@ function loadMainInSimulatedBundle({
         beginQuit() {},
       }),
     },
+    "./sharedDiscussions.cjs": require("./__tests__/quietDiscussions.cjs"),
+    "./sharedProjects.cjs": require("./__tests__/quietProjects.cjs"),
+    "./coreSettings.cjs": require("./__tests__/quietSettings.cjs"),
+    "./commentFileService.cjs": { createCommentFileService: () => ({ limits: {}, fromWindow: async () => null, stop: async () => {} }) },
+    "./dataHome.cjs": { ...require("./dataHome.cjs"), prepareDataHome() {} },
+    "./closingLens.cjs": { ...require("./closingLens.cjs"), profileOf: () => ({ take: () => "ours", markClosing() {} }) },
     "./nexusSupervisor.cjs": {
       createNexusSupervisor: () => ({
         start: async () => ({ state: "disabled", ownership: "none" }),
@@ -170,6 +185,15 @@ test("packaged Electron prefers bundled resources/python over host VIRTUAL_ENV a
       "/opt/egregore-lens/resources/app/src-tauri/src-python",
     ),
   );
+});
+
+test("the bridge finds the bundled CLI on a bare PATH and leaves unbundled runs alone", async () => {
+  for (const present of [true, false]) {
+    const bin = "/opt/egregore-lens/resources/nexus/bin";
+    const main = loadMainInSimulatedBundle({ existingPaths: new Set(present ? [bin + "/nexus"] : []) });
+    await main.ready();
+    assert.equal(main.spawns[0].options.env.PATH, present ? bin + ":/usr/bin:/bin" : "/usr/bin:/bin");
+  }
 });
 
 test("explicit LENS_PYTHON override still takes precedence over bundled Python", async () => {

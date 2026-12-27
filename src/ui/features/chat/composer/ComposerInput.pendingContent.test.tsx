@@ -5,9 +5,12 @@
 // it was: custom submit, readiness, read-only, duplicate submits, Stop, and
 // the queue and steer policy.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
-vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null }));
+vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null, useLensRuntime: () => ({}) }));
+vi.mock("@/stores/session/sessions", () => ({ useChatPort: () => ({ inFlight: false, pendingMessages: [], toolCalls: [], stop: vi.fn() }) }));
+vi.mock("@/stores/ai/scaffolds", () => ({ useScaffoldPort: () => ({ getScaffold: () => undefined }) }));
+vi.mock("@/stores/controlRequests/controlRequests", () => ({ useControlRequests: () => [], respondToControlRequest: vi.fn() }));
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: vi.fn().mockResolvedValue({ groups: [] }) }),
 }));
@@ -23,7 +26,7 @@ import {
   type ChatContract,
 } from "@/ui/workbench/contracts";
 import { ChatContractProvider } from "../chatContractContext";
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInBar as ComposerInput, describeDesigns } from "@/testing/composerDesigns";
 
 afterEach(cleanup);
 
@@ -60,7 +63,7 @@ function send(): HTMLButtonElement {
   return screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
 }
 
-describe("Send with an empty box while answers wait", () => {
+describeDesigns("Send with an empty box while answers wait", () => {
   it("offers Send for answered blocks during a submit-by-default turn", async () => {
     const { contract, submit } = conversation({ inFlight: true });
     const running = withPending(contract, () => true);

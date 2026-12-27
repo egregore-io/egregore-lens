@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
 import { browserTabFromSource } from "@/ui/features/explorer/browserTabs";
 import {
@@ -13,7 +13,7 @@ import {
   createIdFactory,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
-import { BrowserSurface } from "./BrowserSurface";
+import { BrowserSurface } from "./BrowserSurfaceView";
 import { browserSurfaceState } from "./browserSurfaceState";
 
 function createBrowserContract(
@@ -46,6 +46,13 @@ function createBrowserContract(
     surface,
   });
 }
+
+function siteRow(name: string): HTMLElement {
+  if (!document.querySelector('.list-pane[data-list="drawer"]')) fireEvent.click(screen.getByRole("button", { name: "Sites" }));
+  return within(screen.getByRole("region", { name: "Open sites" })).getByRole("button", { name });
+}
+
+const sleeps = (name: string) => siteRow(name).closest(".list-row")?.hasAttribute("data-asleep");
 
 describe("BrowserSurface explicit tab suspension", () => {
   beforeEach(() => {
@@ -87,15 +94,16 @@ describe("BrowserSurface explicit tab suspension", () => {
     expect(window.lensElectron!.browserDisposeGuest).not.toHaveBeenCalled();
 
     // Explicit user suspension releases inactive guests and marks suspended tabs clearly.
-    fireEvent.click(screen.getByRole("button", { name: "Suspend inactive tabs" }));
+    siteRow(tabs[2]!.title);
+    fireEvent.click(screen.getByRole("button", { name: "Put the other sites to sleep" }));
     await waitFor(() =>
       expect(view.container.querySelectorAll("webview")).toHaveLength(1),
     );
     expect(window.lensElectron!.browserDisposeGuest).toHaveBeenCalledTimes(4);
 
-    const suspendedTab = screen.getByRole("tab", { name: tabs[2]!.title });
-    expect(suspendedTab.className).toContain("browser-web-tab-suspended");
-    expect(suspendedTab.getAttribute("title")).toContain("suspended — click to reload");
+    const suspendedTab = siteRow(tabs[2]!.title);
+    expect(sleeps(tabs[2]!.title)).toBe(true);
+    expect(suspendedTab.title).toContain("Asleep. It loads again when you open it");
 
     // Clicking a suspended tab clears suspension and remounts its guest.
     fireEvent.click(suspendedTab);
@@ -106,9 +114,7 @@ describe("BrowserSurface explicit tab suspension", () => {
       );
       expect(srcs).toContain("https://three.example.test/");
     });
-    expect(screen.getByRole("tab", { name: tabs[2]!.title }).className).not.toContain(
-      "browser-web-tab-suspended",
-    );
+    expect(sleeps(tabs[2]!.title)).toBe(false);
   });
 
   it("retires the suspension flag when closing an active neighbor automatically activates a suspended tab", async () => {
@@ -129,14 +135,15 @@ describe("BrowserSurface explicit tab suspension", () => {
     );
 
     // Explicitly suspend inactive tabs (alpha and beta).
-    fireEvent.click(screen.getByRole("button", { name: "Suspend inactive tabs" }));
+    siteRow(tabs[2]!.title);
+    fireEvent.click(screen.getByRole("button", { name: "Put the other sites to sleep" }));
     await waitFor(() =>
       expect(view.container.querySelectorAll("webview")).toHaveLength(1),
     );
     (window.lensElectron!.browserDisposeGuest as ReturnType<typeof vi.fn>).mockClear();
 
     // Close active tab (gamma): beta is automatically activated and must resume permanently.
-    const gammaTab = screen.getByRole("tab", { name: tabs[2]!.title });
+    const gammaTab = siteRow(tabs[2]!.title);
     gammaTab.focus();
     fireEvent.keyDown(gammaTab, { key: "w", ctrlKey: true });
     view.rerender(<BrowserSurface contract={contract} />);
@@ -149,7 +156,7 @@ describe("BrowserSurface explicit tab suspension", () => {
     });
 
     // Switch away from beta to alpha: beta must stay live (never silently re-suspend!).
-    fireEvent.click(screen.getByRole("tab", { name: tabs[0]!.title }));
+    fireEvent.click(siteRow(tabs[0]!.title));
     view.rerender(<BrowserSurface contract={contract} />);
 
     await waitFor(() => {
@@ -159,8 +166,6 @@ describe("BrowserSurface explicit tab suspension", () => {
       expect(srcs).toContain("https://alpha.example.test/");
       expect(srcs).toContain("https://beta.example.test/");
     });
-    expect(screen.getByRole("tab", { name: tabs[1]!.title }).className).not.toContain(
-      "browser-web-tab-suspended",
-    );
+    expect(sleeps(tabs[1]!.title)).toBe(false);
   });
 });

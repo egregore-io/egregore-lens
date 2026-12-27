@@ -33,7 +33,7 @@ from lens_nexus.models.sessions import (
     QueueTurnObservation,
     TerminalCommandReceipt,
 )
-from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity
+from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity, item_aliases
 
 
 def _occurrence_source_tuple(
@@ -46,6 +46,7 @@ def _occurrence_source_tuple(
     if isinstance(expected_node, str) and expected_node.strip():
         return (f"{base_url}#node={expected_node.strip().lower()}", agent_id, session_id)
     return (base_url, agent_id, session_id)
+from lens_nexus_plugin.key_text import without_keys
 from lens_nexus_plugin.pact.recording_gap import receipt_identity, validate_recording_gap
 
 from lens_nexus_plugin.pact.payload_bounds import (
@@ -615,6 +616,11 @@ class _InputDeque:
                     target["name"] = current
 
 
+def _is_preview(event: Any) -> bool:
+    return (isinstance(event, dict) and event.get("type") == "CUSTOM"
+            and event.get("name") in ("nexus.text_preview", "nexus.text_preview_clear"))
+
+
 class ObserveReader:
     """One reader per target; thread-safe tail reads."""
 
@@ -635,6 +641,12 @@ class ObserveReader:
         on_auth_error: Callable[[str | None], None] | None = None,
     ):
         self._base_url = base_url
+        self._local_observe_start_ms = (
+            int(time.time() * 1000)
+            if expected_agent_id and expected_session_id and not expected_node
+            and urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1")
+            else None
+        )
         self._headers = headers
         # WS subprotocols (Sec-WebSocket-Protocol). The gateway's cookie-auth
         # write lane requires the CSRF twin echoed as "nexus-csrf.<token>" —
@@ -646,6 +658,7 @@ class ObserveReader:
         self.expected_agent_id = expected_agent_id
         self.expected_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         self.observed_session_id: str | None = None
+        self._preview_progress: tuple[str, int, int] | None = None
         self._on_mutation = on_mutation
         self._on_auth_error = on_auth_error
         self._last_connect_bearer: str | None = None
@@ -664,6 +677,11 @@ class ObserveReader:
         # never drops events against a retained high cursor from a prior reader.
         self._delivery_epoch: str = f"de_{uuid.uuid4().hex[:12]}"
         self._delivery_events: deque[tuple[int, dict[str, Any]]] = deque(maxlen=128)
+        # Why the last turn ended without an answer, until another turn starts or ends well.
+        # The Gateway replays a failed turn to a late reader, but not its delivery event.
+        self.last_turn_error: str | None = None
+        # When it ended, by the same clock as the line that says so in the chat.
+        self.last_turn_error_at: int | None = None
         self._delivery_event_seq: int = 0
         # Open tool calls by toolCallId — rows are mutated IN PLACE as
         # ARGS/RESULT events land (the deque holds the same dict objects).
@@ -820,6 +838,8 @@ class ObserveReader:
         # Stamped native observation owns activity; otherwise run brackets do.
         # Text/tool row boundaries never prove that the whole turn is idle.
         self.turn_active = False
+        # The run of the open turn, and whether it finished. See _turn_over_locked.
+        self._turn_run: tuple[str, bool] | None = None
         self._seen_turn_active_keys: set[str] = set()
         self._active_compaction: dict[str, Any] | None = None
         self._compaction_rows: dict[str, dict[str, Any]] = {}
@@ -881,6 +901,8 @@ class ObserveReader:
             if isinstance(open_row, dict)
         }
         for raw_row in rows:
+            if isinstance(raw_row, dict) and raw_row.get("turnFailed") and not self._events:
+                self.last_turn_error, self.last_turn_error_at = raw_row.get("text"), raw_row.get("when")
             if not isinstance(raw_row, dict) or raw_row.get("role") != "tool":
                 continue
             occ_id = raw_row.get("occurrenceId")
@@ -1783,6 +1805,7 @@ class ObserveReader:
                     container.clear()
             self._clear_unprojectable_fence_locked()
             self._latest_run_started_cursor = None
+            self._turn_run = None
             self._activity_witnessed_on_socket = False
             self._queue_snapshot_fresh_on_socket = False
             self._accepted_native_observation_owner = None
@@ -2982,6 +3005,7 @@ class ObserveReader:
                             self._activity_witnessed_on_socket = False
                             self._queue_snapshot_fresh_on_socket = False
                             self._accepted_native_observation_owner = None
+                        self._clear_preview()
                         self._clear_live_compaction("disconnect")
                         for task in tasks:
                             task.cancel()
@@ -3334,7 +3358,7 @@ class ObserveReader:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
-        if not isinstance(event, dict) or self._recording_stalled:
+        if not isinstance(event, dict) or self._recording_stalled or _is_preview(event):
             return
         if "t" in event:
             if event.get("t") == "session.bound":
@@ -3781,7 +3805,7 @@ class ObserveReader:
 
     def _display_ws_url(self) -> str:
         if not getattr(self, "_separate_recording", False):
-            return self._ws_url()
+            return self._ws_url(display=True)
         base = httpx.URL(self._base_url)
         params = {"session": self.name}
         if self.expected_agent_id:
@@ -3791,6 +3815,8 @@ class ObserveReader:
         expected_node = getattr(self, "expected_node", None)
         if expected_node:
             params["node"] = expected_node
+        if self.expected_agent_id and self.expected_session_id and not expected_node:
+            params["preview"] = "1"
         resume_cursor = self._handshake_resume_cursor_locked()
         legacy_after_id = self._handshake_legacy_after_id_locked()
         if resume_cursor:
@@ -3804,7 +3830,7 @@ class ObserveReader:
             path="/api/agui/ws", query=urlencode(params).encode("ascii"),
         ))
 
-    def _ws_url(self, *, checkpoint: Any = _CHECKPOINT_UNREAD) -> str:
+    def _ws_url(self, *, checkpoint: Any = _CHECKPOINT_UNREAD, display: bool = False) -> str:
         """Recording replay URL; only its owner may reset recording projection."""
         base = httpx.URL(self._base_url)
         scheme = "wss" if base.scheme == "https" else "ws"
@@ -3823,6 +3849,8 @@ class ObserveReader:
         self._recording_source_ready = False
         if self._retained_recording_requested:
             params["replay"] = "retained"
+        elif display and expected_agent_id and expected_session_id and not expected_node:
+            params["preview"] = "1"
         if recorder is not None and not self._recording_stalled:
             self._bind_recording_source()
         if recorder is not None and not self._recording_stalled:
@@ -4015,12 +4043,99 @@ class ObserveReader:
                 "reply operation does not match the retained command operation"
             )
 
+    def _clear_preview(self) -> None:
+        progress = getattr(self, "_preview_progress", None)
+        self._preview_progress = None
+        if progress and progress[1] >= 0:
+            self._emit_mutation({"op": "text_preview", "preview": None})
+
+    def _consume_preview(self, event: dict[str, Any]) -> None:
+        # Never retain text here. Only the mounted display assembles deltas.
+        value = event.get("value")
+        if (not isinstance(value, dict) or not self.expected_agent_id
+                or not self.expected_session_id or getattr(self, "expected_node", None)
+                or value.get("agentId") != self.expected_agent_id
+                or value.get("sessionId") != self.expected_session_id
+                or not self._has_verified_captured_binding()):
+            return
+        key = value.get("previewId")
+        progress = getattr(self, "_preview_progress", None)
+        if event["name"] == "nexus.text_preview_clear":
+            reason = value.get("reason")
+            if not progress or progress[1] < 0 or (key != progress[0] and not (
+                    key is None and reason in ("turn_end", "runtime_stopped"))):
+                return
+            if reason == "canonical_text":
+                # A clear is a handoff hint. Only a painted answer can replace text.
+                message = value.get("messageId")
+                if isinstance(message, str) and message and len(message) <= 1024:
+                    self._emit_mutation({"op": "text_preview", "preview": {
+                        "id": key, "messageId": message,
+                    }})
+            elif reason in ("tool_call", "turn_end", "stream_abort", "runtime_stopped"):
+                self._clear_preview()
+            return
+        if not isinstance(key, str) or not key or len(key) > 512:
+            return
+        if progress and progress[0] != key:
+            self._clear_preview()
+            progress = None
+        offset, seq, delta = value.get("offset"), value.get("seq"), value.get("delta")
+        length, last = progress[1:] if progress else (0, -1)
+        if length < 0:
+            return
+        if (type(offset) is not int or offset != length or type(seq) is not int or seq <= last
+                or not isinstance(delta, str) or len(delta) > 65536
+                or len(delta) + length > TEXT_PREVIEW_CHARS
+                or type(value.get("done")) is not bool
+                or any(k in source for source in (event, value)
+                       for k in ("cursor", "epoch", "streamEventId"))):
+            self._clear_preview()
+            self._preview_progress = (key, -1, -1)
+            return
+        self._preview_progress = (key, length + len(delta), seq)
+        self._emit_mutation({"op": "text_preview", "preview": {
+            "id": key, "offset": length, "delta": delta,
+        }})
+
     def _consume_message(self, payload: str) -> None:
         if getattr(self, "_stop", None) and self._stop.is_set():
             return
         try:
             event = json.loads(payload)
         except json.JSONDecodeError:
+            return
+        was = getattr(self, "turn_active", None)
+        try:
+            self._consume_frame(event)
+        finally:
+            self._log_turn(event, was)
+
+    def _log_turn(self, event: Any, was: Any) -> None:
+        """One line for each time this turn opens or ends and what did it, and for what the queue says just after an
+        end. Only states, counts and short ids: no text, name or key."""
+        if not isinstance(event, dict):
+            return
+        now, on = time.monotonic(), getattr(self, "turn_active", None)
+        kind = event.get("t") or event.get("type")
+        if kind in ("RUN_FINISHED", "RUN_ERROR"):
+            self._turn_ended_mono = now
+        after = now - getattr(self, "_turn_ended_mono", float("-inf"))
+        if on == was and not (kind == "queue.snapshot" and after < 5):
+            return
+        observed = event.get("observation") if isinstance(event.get("observation"), dict) else {}
+        said = {
+            "session": str(getattr(self, "expected_session_id", None) or "")[-8:],
+            "working": on is True, "changed": on != was, "cause": kind,
+            "run": str(event.get("runId") or "")[-12:] or None,
+            "state": observed.get("state"), "count": observed.get("revision"),
+            "afterEndMs": round(after * 1000) if after < 5 else None,
+        }
+        logger.info("nexus_turn %s", json.dumps({k: v for k, v in said.items() if v is not None}))
+
+    def _consume_frame(self, event: Any) -> None:
+        if _is_preview(event):
+            self._consume_preview(event)
             return
         if isinstance(event, dict) and event.get("t") in HOOK_FRAMES:
             return  # Never publish ACP request bodies to provenance or recording.
@@ -4044,6 +4159,7 @@ class ObserveReader:
             and event.get("type") == "CUSTOM"
             and event.get("name") == "nexus.session.resync"
         ):
+            self._clear_preview()
             value = event.get("value")
             reason = value.get("reason") if isinstance(value, dict) else None
             if reason not in {
@@ -4088,6 +4204,8 @@ class ObserveReader:
             value = event.get("value")
             if isinstance(value, dict):
                 record = dict(value)
+                if isinstance(record.get("reason"), str):
+                    record["reason"] = without_keys(record["reason"])
                 with self._lock:
                     raw_seq = record.get("deliveredSeq")
                     prev_seq = getattr(self, "_delivery_event_seq", 0)
@@ -4513,6 +4631,8 @@ class ObserveReader:
                     and bool(snapshot["sessionId"])
                 )
                 seq_present = _is_valid_nonneg_wire_int(event.get("seq"))
+                clear_replayed_start = False
+                turn_over = False
                 emit_full_snapshot = False
                 emit_observation_only = False
                 emit_native_queue_revoked = False
@@ -4669,14 +4789,35 @@ class ObserveReader:
                                 self._accepted_native_observation_owner = str(accepted["owner"])
                             self._mark_socket_activity_witnessed_locked()
                         elif accepted["state"] == "nativeOpen":
-                            self.turn_active = True
+                            if (previous or {}).get("state") != "nativeOpen" or any(
+                                    (previous or {}).get(key) != accepted.get(key) for key in ("owner", "revision")):
+                                # This may be another turn: no run from before may end it.
+                                self._turn_run = None
+                            if not self._failure_stands_locked():
+                                if not self.turn_active:
+                                    self.last_turn_error = None
+                                self.turn_active = True
                             if not getattr(self, "live", False) or self._has_verified_captured_binding():
                                 self._accepted_native_observation_owner = str(accepted["owner"])
                             self._mark_socket_activity_witnessed_locked()
                         elif accepted["state"] in ("unknown", "unavailable"):
+                            # A reconnect can retain a bare bracket from the old
+                            # socket. Drop that hint before publishing the new
+                            # owner, without ending a witnessed native turn.
+                            if (
+                                membership_accepted and self.turn_active
+                                and event.get("turnActive") is False
+                                and getattr(self, "_local_observe_start_ms", None) is not None
+                                and self.live and self._has_verified_captured_binding()
+                                and not self._activity_witnessed_on_socket
+                                and not self._accepted_native_observation_owner
+                            ):
+                                self.turn_active = False
+                                clear_replayed_start = True
                             if not getattr(self, "live", False) or self._has_verified_captured_binding():
                                 self._accepted_native_observation_owner = str(accepted["owner"])
                             self._activity_witnessed_on_socket = False
+                            turn_over = self._turn_over_locked()
                     elif (
                         membership_accepted
                         and not (accepted is not None and accepted.get("owner"))
@@ -4688,6 +4829,11 @@ class ObserveReader:
                         self._accepted_native_observation_owner = None
                         self.turn_active = event["turnActive"]
                         self._mark_socket_activity_witnessed_locked()
+                if clear_replayed_start:
+                    self._emit_mutation({
+                        "op": "turn_active", "turnActive": False,
+                        "turnEndObserved": False, "liveTurnObserved": False,
+                    })
                 if emit_full_snapshot:
                     self._emit_mutation(
                         {
@@ -4719,6 +4865,8 @@ class ObserveReader:
                             "runtimeSessionId": snapshot["sessionId"],
                         }
                     )
+                if turn_over:
+                    self._emit_mutation({"op": "turn_active", "turnActive": False, "turnOver": True})
                 self._emit_stop_verified_idle_diag(snapshot, accepted)
                 return
             if frame_t == "queue.state":
@@ -5500,6 +5648,8 @@ class ObserveReader:
         with self._lock:
             self._last_closed_item_cursor = None
         projection_status = self._project_event(event, event_key)
+        if isinstance(event, dict) and event_type in ("RUN_FINISHED", "RUN_ERROR"):
+            self._clear_preview()
         if projection_status == "unprojectable":
             with self._lock:
                 if event_key is not None:
@@ -5705,6 +5855,80 @@ class ObserveReader:
                 high.pop(next(iter(high)))
         return False
 
+    def _failure_stands_locked(self) -> bool:
+        """Whether the last turn failed and no other has started since (caller holds _lock). Nexus goes on calling a
+        failed turn "open" for a moment, also with a higher count and after an "unknown": that opens nothing."""
+        return getattr(self, "last_turn_error", None) is not None and not getattr(self, "_started_after_failure", False)
+
+    @staticmethod
+    def _run_name(event: dict[str, Any]) -> tuple[Any, str] | None:
+        """A restarted Nexus counts its runs from the start again: the epoch belongs to the name."""
+        run = event.get("runId")
+        return (event.get("epoch"), run) if isinstance(run, str) and run else None
+
+    def _run_has_ended_locked(self, event: dict[str, Any]) -> bool:
+        """Whether this start is told after the end of its own run. Remembers the run of an end (caller holds _lock)."""
+        ended = getattr(self, "_ended_runs", None)
+        if ended is None:
+            ended = self._ended_runs = set()
+        run = self._run_name(event)
+        if event.get("type") == "RUN_STARTED":
+            return run in ended
+        if run is not None:
+            _bounded_add(ended, run, _SEEN_EVENT_LIMIT)
+        return False
+
+    def _note_turn_started(self, event: dict[str, Any]) -> None:
+        """A run has started. One not seen before is another turn; its "open" may have come before, or comes yet.
+        The Gateway names every run. One without a name counts as another."""
+        with self._lock:
+            seen = getattr(self, "_seen_runs", None)
+            if seen is None:
+                seen = self._seen_runs = set()
+            run = self._run_name(event)
+            if run in seen:
+                return
+            if run is not None:
+                _bounded_add(seen, run, _SEEN_EVENT_LIMIT)
+            self._started_after_failure = True
+            open_now = (self._queue_snapshot.get("observation") or {}).get("state") == "nativeOpen"
+            error = getattr(self, "last_turn_error", None)
+        if open_now:
+            self._note_turn_failure(None)
+        elif error is not None:
+            self._emit_mutation({"op": "turn_failure", "turnError": error})
+
+    def _turn_over_locked(self) -> bool:
+        """End a turn whose own run finished once its owner no longer vouches for it (caller holds _lock).
+
+        "unknown" alone ends nothing, and neither does the finish of another run: with
+        no idle to follow, the two together are the only word that the turn is over.
+        """
+        run = getattr(self, "_turn_run", None)
+        if not getattr(self, "turn_active", False) or run is None or not run[1]:
+            return False
+        snapshot = getattr(self, "_queue_snapshot", None) or {}
+        if (snapshot.get("observation") or {}).get("state") not in ("unknown", "unavailable"):
+            return False
+        self.turn_active = False
+        return True
+
+    def _note_turn_failure(self, error: str | None) -> None:
+        """Why a turn Nexus owns failed, or None once that no longer stands.
+
+        The failure ends the turn: no word of idle follows it, only an "unknown".
+        """
+        with self._lock:
+            if error is None and getattr(self, "last_turn_error", None) is None:
+                return
+            self.last_turn_error = error
+            if error is not None:
+                self._started_after_failure = False
+                self.turn_active = False
+            elif (self._queue_snapshot.get("observation") or {}).get("state") == "nativeOpen":
+                self.turn_active = True
+        self._emit_mutation({"op": "turn_failure", "turnError": error, **({"turnGoesOn": True} if error is not None else {})})
+
     def _project_event(self, event: Any, event_key: str | None) -> str | None:
         """Project one accepted AG-UI event into rows, turn state and mutations."""
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
@@ -5722,6 +5946,20 @@ class ObserveReader:
         mark_turn_end = False
         if event_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"):
             next_turn_active = event_type == "RUN_STARTED"
+            with self._lock:
+                if self._run_has_ended_locked(event):
+                    return "projected"
+            # Gateway also wraps runtime_revived in RUN_STARTED with no finish.
+            # A fresh queue snapshot alone (notably unknown, turnActive=false)
+            # is not live activity. Do not publish a speculative working mutation
+            # before the first snapshot or let a late bracket resurrect idle.
+            started = getattr(self, "_local_observe_start_ms", None)
+            if next_turn_active and started is not None:
+                created = _agui_event_created_at_ms(event)
+                if (created is not None and created < started) or not self.activity_live:
+                    # This bracket opens nothing. But where a turn is open, no failure before it stands.
+                    self._note_turn_started(event)
+                    return "projected"
             replay_id = event_key
             if replay_id is None and isinstance(event, dict):
                 raw_id = event.get("sourceEventId")
@@ -5730,6 +5968,14 @@ class ObserveReader:
                 if isinstance(raw_id, (int, str)) and str(raw_id):
                     replay_id = f"{raw_id}:{event_type}"
             should_emit_turn_active = False
+            turn_error = (
+                without_keys(str(event.get("message") or event.get("error") or ""))[:1000]
+                if event_type == "RUN_ERROR"
+                else None
+            )
+            owned_failure = False
+            lifted = False
+            turn_over = False
             with self._lock:
                 advanced_run_started = False
                 if event_type == "RUN_STARTED":
@@ -5766,13 +6012,38 @@ class ObserveReader:
                     getattr(self, "_current_turn_rows", {}).clear()
                 if event_type == "RUN_FINISHED" and not newer_run_started and not already_seen:
                     mark_turn_end = True
-                if not native_owned and not newer_run_started and not already_seen:
-                    self.turn_active = next_turn_active
-                    should_emit_turn_active = True
+                run = event.get("runId")
+                if not already_seen and isinstance(run, str) and run:
+                    if event_type == "RUN_STARTED":
+                        if advanced_run_started:
+                            self._turn_run = (run, False)
+                    elif (getattr(self, "_turn_run", None) or (None,))[0] == run:
+                        self._turn_run = (run, True)
+                        turn_over = self._turn_over_locked()
+                if not newer_run_started and not already_seen:
+                    # Who owns the turn decides who says that it runs, not why it failed.
+                    if native_owned:
+                        owned_failure = True
+                    else:
+                        lifted = next_turn_active and getattr(self, "last_turn_error", None) is not None
+                        self.last_turn_error = turn_error
+                        self._started_after_failure = False
+                        self.turn_active = next_turn_active
+                        should_emit_turn_active = True
+            if owned_failure:
+                if event_type == "RUN_STARTED":
+                    self._note_turn_started(event)
+                else:
+                    self._note_turn_failure(turn_error)
+            if lifted:
+                self._emit_mutation({"op": "turn_failure", "turnError": None})
+            if turn_over and not should_emit_turn_active:
+                self._emit_mutation({"op": "turn_active", "turnActive": False, "turnOver": True})
             if should_emit_turn_active:
                 turn_mutation: dict[str, Any] = {
                     "op": "turn_active",
                     "turnActive": next_turn_active,
+                    **({"turnOver": True} if turn_over else {}),
                 }
                 if event_type == "RUN_ERROR":
                     turn_mutation["turnFailed"] = True
@@ -5782,7 +6053,7 @@ class ObserveReader:
                         else None
                     )
                     if isinstance(raw_err, str) and raw_err.strip():
-                        turn_mutation["turnError"] = raw_err.strip()
+                        turn_mutation["turnError"] = without_keys(raw_err.strip())
                 self._emit_mutation(turn_mutation)
         if event_type in ("RUN_FINISHED", "RUN_ERROR"):
             self._settle_terminal_rows(
@@ -5793,6 +6064,9 @@ class ObserveReader:
             if event_type == "RUN_FINISHED":
                 return "projected"
         normalized = _normalize(event)
+        if normalized is not None and event_type == "RUN_ERROR":
+            normalized.update(text=turn_error, turnFailed=True)
+            self.last_turn_error_at = normalized["when"]
         if normalized is not None:
             event_cursor_identity = (
                 _recording_cursor_identity(event.get("cursor"))
@@ -6635,10 +6909,13 @@ class ObserveReader:
                     }
                     if occurrence is not None:
                         row["occurrenceId"] = occurrence
+                    if aliases := item_aliases(event):
+                        row["aliases"] = aliases
                     if channel == "reasoning":
                         row["channel"] = "reasoning"
                     if _event_is_api_error_message(event):
                         row["isApiErrorMessage"] = True
+                    _copy_row_origin_marks(row, event)
                     if len(self._open_messages) > 64:
                         self._open_messages.clear()
                         getattr(self, "_open_message_open_cursors", {}).clear()
@@ -7244,6 +7521,8 @@ class ObserveReader:
                             },
                             "sourceSeq": stream_event_id,
                         }
+                        if aliases := item_aliases(event):
+                            row["aliases"] = aliases
                         if len(self._open_tools) > 256:
                             self._open_tools.clear()
                             self._open_tool_arg_chunks.clear()
@@ -8449,6 +8728,20 @@ def _event_is_api_error_message(event: Any) -> bool:
     )
 
 
+def _copy_row_origin_marks(row: dict[str, Any], event: Any) -> None:
+    """Pass through Claude's own row origin marks (`turnOrigin`, `isMeta`, `wakeupSource`)."""
+    if not isinstance(event, dict):
+        return
+    turn_origin = event.get("turnOrigin") or event.get("turn_origin")
+    if isinstance(turn_origin, str) and turn_origin.strip():
+        row["turnOrigin"] = turn_origin.strip()
+    if event.get("isMeta") is True or event.get("is_meta") is True:
+        row["isMeta"] = True
+    wakeup_source = event.get("wakeupSource") or event.get("wakeup_source")
+    if isinstance(wakeup_source, str) and wakeup_source.strip():
+        row["wakeupSource"] = wakeup_source.strip()
+
+
 def _normalize(event: Any) -> dict[str, Any] | None:
     """AG-UI event → row: operator-injected input vs agent output text.
     Defensive: anything with readable text survives as an opaque row."""
@@ -8482,6 +8775,7 @@ def _normalize(event: Any) -> dict[str, Any] | None:
     }
     if _event_is_api_error_message(event):
         row["isApiErrorMessage"] = True
+    _copy_row_origin_marks(row, event)
     return row
 
 
@@ -9637,6 +9931,9 @@ class TopicEventReader:
                                         if keys:
                                             await self._emit({"kind": "roster_changed", "keys": keys,
                                                               "gatewayUrl": self.base_url})
+                                    elif kind == "harness.installation":
+                                        await self._emit({"kind": kind, "gatewayUrl": self.base_url,
+                                                          "job": frame.get("job", frame)})
                                     elif kind == "mcp_hub.changed":
                                         scope = frame.get("scope") if isinstance(frame.get("scope"), str) and frame.get("scope") else "grants"
                                         event_payload: dict[str, Any] = {

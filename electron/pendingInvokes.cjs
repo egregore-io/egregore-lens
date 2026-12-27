@@ -33,22 +33,24 @@ class PendingInvokeRegistry {
       );
       return false;
     }
+    // The Python scheduler allows 105s for a cold agent launch.
+    const timeoutMs = command === "nexus.agent_launch" ? Math.max(this.timeoutMs, 110_000) : this.timeoutMs;
     const timer = setTimeout(() => {
       const pending = this.entries.get(id);
       if (!pending) return;
       this.entries.delete(id);
       const label = command || "Python bridge invoke";
       process.stderr.write(
-        `[lens:bridge] ${label} timed out after ${this.timeoutMs}ms (remaining pending=${this.entries.size})\n`,
+        `[lens:bridge] ${label} timed out after ${timeoutMs}ms (remaining pending=${this.entries.size})\n`,
       );
       const timeoutError = new Error(
-        `${label} timed out after ${this.timeoutMs}ms`,
+        `${label} timed out after ${timeoutMs}ms`,
       );
       timeoutError.code = "BACKEND_TIMEOUT";
       timeoutError.label = label;
-      timeoutError.timeoutMs = this.timeoutMs;
+      timeoutError.timeoutMs = timeoutMs;
       pending.reject(timeoutError);
-    }, this.timeoutMs);
+    }, timeoutMs);
     timer.unref?.();
     this.entries.set(id, { resolve, reject, timer, command: command || "unknown" });
     return true;

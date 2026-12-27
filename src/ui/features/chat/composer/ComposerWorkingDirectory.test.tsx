@@ -25,10 +25,12 @@ function mount(directory?: { path: string | null; status: "reported" | "unavaila
 
 describe("shared composer working folder row", () => {
   it.each([
-    ["/home/user/projects/egregore-lens", "../../egregore-lens"],
-    ["/home/user/projects/a folder/", "../../a folder"],
-    ["C:\\work\\nexus\\", "../../nexus"],
-    ["\\\\server\\share\\nexus", "../../nexus"],
+    ["/home/user/projects/egregore-lens", "…/projects/egregore-lens"],
+    ["/home/user/projects/a folder/", "…/projects/a folder"],
+    ["C:\\Users\\user", "C:\\Users\\user"],
+    ["C:\\work\\nexus\\", "C:\\work\\nexus"],
+    ["C:\\Users\\Ana\\Projects\\shop", "…\\Projects\\shop"],
+    ["\\\\server\\share\\nexus", "\\\\server\\share\\nexus"],
     ["/", "/"],
     ["C:\\", "C:\\"],
   ])("shows %s below the input with its full path on hover", (path, label) => {
@@ -45,7 +47,7 @@ describe("shared composer working folder row", () => {
   it.each([null, "", "   ", "/stale/private/path"])("does not show unavailable path %s as current", path => {
     mount({ path, status: "unavailable" });
     expect(screen.getByText("Folder unavailable")).toBeTruthy();
-    expect(screen.queryByText("../../path")).toBeNull();
+    expect(screen.queryByText("/stale/private/path")).toBeNull();
   });
 
   it("does not invent a folder when a reported path is blank", () => {

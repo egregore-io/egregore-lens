@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { NexusUi } from "../runtime";
+import { SettingsLookContext } from "@/ui/design/patterns/settingRows";
 import { VoiceSettings } from "./VoiceSettings";
 import { loadReadAloudPrefs } from "../readAloudPrefs";
 
@@ -146,4 +147,20 @@ it("switches a stored model on and off with voice_model_set_enabled", async () =
     expect(ui.ctx.backend.invoke).toHaveBeenCalledWith("voice_model_set_enabled", { id: "whisper", type: "speech-to-text", enabled: false }),
   );
   await waitFor(() => expect(box.checked).toBe(false));
+});
+
+it("in the rows of Settings a choice counts at once, and a changed model waits for Save", async () => {
+  const listen = { type: "speech-to-text", name: "whisper", endpoint: "https://node.test/v1" };
+  const speak = { type: "text-to-speech", name: "kokoro", endpoint: "https://node.test/v1" };
+  const { ui } = makeUi(async (cmd, data) => cmd === "voice_models" ? { models: [listen, speak], cleanupModel: "codex" }
+    : cmd === "model_registry" ? registry([]) : data);
+  render(<SettingsLookContext.Provider value={{ rows: {} }}><VoiceSettings ui={ui} /></SettingsLookContext.Provider>);
+  fireEvent.click(screen.getByRole("switch", { name: "Skip code" }));
+  expect(loadReadAloudPrefs().skipCode).toBe(false);
+  fireEvent.click(await screen.findByRole("button", { name: /Kokoro/ }));
+  expect(screen.queryByText("Not saved yet")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Address"), { target: { value: "https://other.test/v1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(ui.ctx.backend.invoke).toHaveBeenCalledWith("voice_configure",
+    { cleanupModel: "codex", models: [listen, { ...speak, endpoint: "https://other.test/v1" }] }));
 });

@@ -4,6 +4,8 @@ export type VideoSkill = {
   summary: string;
   source: string;
   defaultCurated: boolean;
+  /** The same in the plain words of the settings rows. */
+  plain: readonly [name: string, says: string];
 };
 
 export const VIDEO_SKILLS: readonly VideoSkill[] = [
@@ -13,6 +15,7 @@ export const VIDEO_SKILLS: readonly VideoSkill[] = [
     summary: "Direct timeline range proposals, render paths and project-space media rules.",
     source: "plugins/lens.video/skills/lens-video/SKILL.md",
     defaultCurated: true,
+    plain: ["Cut by time", "Change a part of the timeline, and keep the files in the right place."],
   },
   {
     id: "hyperframes",
@@ -20,6 +23,7 @@ export const VIDEO_SKILLS: readonly VideoSkill[] = [
     summary: "Programmable HTML video scenes, transitions, motion and MP4 rendering.",
     source: "~/.agents/skills/hyperframes/SKILL.md",
     defaultCurated: true,
+    plain: ["Scenes made in code", "Scenes, transitions and motion, made into a film."],
   },
   {
     id: "embedded-captions",
@@ -27,6 +31,7 @@ export const VIDEO_SKILLS: readonly VideoSkill[] = [
     summary: "Styled talking-head captions with visual identity presets.",
     source: "~/.agents/skills/embedded-captions/SKILL.md",
     defaultCurated: true,
+    plain: ["Captions", "Styled words with the speaker."],
   },
   {
     id: "graphic-overlays",
@@ -34,6 +39,7 @@ export const VIDEO_SKILLS: readonly VideoSkill[] = [
     summary: "Timed lower-thirds, data callouts and title cards over footage.",
     source: "~/.agents/skills/graphic-overlays/SKILL.md",
     defaultCurated: true,
+    plain: ["Graphics over the picture", "Names, numbers and title cards."],
   },
   {
     id: "motion-graphics",
@@ -41,6 +47,7 @@ export const VIDEO_SKILLS: readonly VideoSkill[] = [
     summary: "Kinetic typography, stat hits and short title stings.",
     source: "~/.agents/skills/motion-graphics/SKILL.md",
     defaultCurated: false,
+    plain: ["Motion graphics", "Moving type and short titles."],
   },
   {
     id: "faceless-explainer",
@@ -48,6 +55,7 @@ export const VIDEO_SKILLS: readonly VideoSkill[] = [
     summary: "Narration, diagrams and music beds for topic explainers.",
     source: "~/.agents/skills/faceless-explainer/SKILL.md",
     defaultCurated: false,
+    plain: ["Explainer without a face", "A voice, drawings and music."],
   },
 ];
 

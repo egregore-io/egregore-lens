@@ -1,9 +1,6 @@
 @layer lens-features {
-  .lens-coverage-dialog.lens-nerve-dialog {
-    width: min(48rem, calc(100vw - 2 * var(--lens-space-4)));
-    max-width: 100%;
-    overflow: hidden;
-  }
+  .lens-coverage-dialog { --dialog-width: 48rem; }
+  .lens-coverage-dialog .nc-coverage { padding: 0; overflow: visible; }
   .nc-coverage {
     min-height: 0;
     overflow: auto;

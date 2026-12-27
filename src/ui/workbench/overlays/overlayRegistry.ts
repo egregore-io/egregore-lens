@@ -29,7 +29,7 @@ export type OverlayBandMeta = {
   /** Extra CSS class applied to the `.lens-overlay-band` backdrop wrapper. */
   bandClassName?: string;
   /** Optional `data-placement` attribute applied to `.lens-overlay-band`. */
-  bandPlacement?: "center" | "sheet";
+  bandPlacement?: "center" | "top" | "sheet";
 };
 
 type RegistryEntry = {

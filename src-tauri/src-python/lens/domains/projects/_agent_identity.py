@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,6 +40,158 @@ def is_durable_agent_id(value: str | None) -> bool:
     if not (value.startswith("agt_") or value.startswith("a_s_")):
         return False
     return not any(ch.isspace() for ch in value)
+
+
+def _is_opaque_agent_id(value: str) -> bool:
+    return bool(
+        is_durable_agent_id(value)
+        or (len(value) > 2 and value.startswith(("a_", "s_")) and not any(ch.isspace() for ch in value))
+    )
+
+
+def resolve_unique_live_agent(
+    raw: str,
+    live_agents: Mapping[str, tuple[str, str]] | None,
+) -> tuple[str, str]:
+    """Resolve an agent ID (or unique live display name) to ``(agent_id, display_name)``.
+
+    Exact ID match wins. A durable/opaque ID never matches by display name.
+    A plain display name resolves ONLY when exactly one live agent carries it;
+    if multiple live agents share that name, raises ValueError asking for the ID.
+    """
+    clean = (raw or "").strip()
+    if not clean:
+        raise ValueError("Agent identity is required.")
+    live_map = live_agents or {}
+    if clean in live_map:
+        name = str(live_map[clean][0] or "").strip() or "An agent"
+        return clean, name
+    if _is_opaque_agent_id(clean):
+        raise ValueError("Unknown agent: choose a live agent from this Lens.")
+    matches = [
+        (aid, str(name or "").strip())
+        for aid, (name, _seed) in live_map.items()
+        if str(name or "").strip().casefold() == clean.casefold()
+    ]
+    if len(matches) == 1:
+        return matches[0][0], matches[0][1]
+    if len(matches) > 1:
+        raise ValueError("More than one live agent has that name; specify the agent id.")
+    raise ValueError("Unknown agent: choose a live agent from this Lens.")
+
+
+def _canonical_agent_ref(
+    raw_id: str | None,
+    raw_name: str | None = None,
+    *,
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+    conn: Any = None,
+    project_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Resolve one person/agent reference to ``(concrete_id, unresolved_label)``.
+
+    - Concrete IDs (``operator``, durable/opaque IDs, keys in ``live_agents``, or
+      explicit IDs distinct from ``raw_name``) return ``(id, None)`` so display
+      labels are never compared when IDs are present.
+    - Legacy label-only references resolve to a concrete ID only when uniquely
+      identified in ``live_agents`` or ``project_runtime_links``; ambiguous
+      labels fail closed to ``(None, None)``.
+    """
+    clean_id = (raw_id or "").strip()
+    if clean_id.casefold() == "unassigned":
+        clean_id = ""
+    clean_name = (raw_name or "").strip()
+    live_map = live_agents or {}
+
+    if clean_id:
+        if clean_id == "operator" or _is_opaque_agent_id(clean_id) or clean_id in live_map:
+            return clean_id, None
+        if clean_name and not _is_opaque_agent_id(clean_name) and clean_id.casefold() != clean_name.casefold():
+            return clean_id, None
+
+    label = clean_name if (clean_name and clean_name != "An agent" and not _is_opaque_agent_id(clean_name)) else ""
+    if not label and clean_id and clean_id != "An agent" and not _is_opaque_agent_id(clean_id):
+        label = clean_id
+
+    if live_map:
+        if label:
+            folded = label.casefold()
+            matches = [
+                aid
+                for aid, (name, _seed) in live_map.items()
+                if isinstance(name, str) and name.strip().casefold() == folded
+            ]
+            if len(matches) == 1:
+                return matches[0], None
+            if len(matches) > 1:
+                return None, None
+        # Non-empty explicit id that does not collide with any live display name.
+        if clean_id and clean_id != "An agent" and not clean_name:
+            return clean_id, None
+        return None, None
+
+    if conn is not None and label:
+        resolved = resolve_stored_agent_id(conn, label, project_id=project_id)
+        if is_durable_agent_id(resolved):
+            return resolved, None
+        if _table_exists(conn, "project_runtime_links"):
+            rows = conn.execute(
+                "SELECT target_id, metadata_json FROM project_runtime_links WHERE kind = 'nexus-agent'"
+            ).fetchall()
+            matched_targets = {
+                str(r[0])
+                for r in rows
+                if _label_of_metadata(r[1]).casefold() == label.casefold()
+            }
+            if len(matched_targets) > 1:
+                return None, None
+            if len(matched_targets) == 1:
+                return next(iter(matched_targets)), None
+        if clean_id:
+            return clean_id, None
+        return None, label
+
+    if clean_id:
+        return None, clean_id
+    return None, (label or None)
+
+
+def same_agent_identity(
+    left_id: str | None,
+    right_id: str | None,
+    *,
+    left_name: str | None = None,
+    right_name: str | None = None,
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+    conn: Any = None,
+    project_id: str | None = None,
+) -> bool:
+    """Compare two person/agent references by ID only.
+
+    A display label is only for showing, never for equating two distinct IDs.
+    Where only a label is stored (legacy record without ID), it resolves to an
+    ID only when a single unique agent in ``live_agents`` (or ``conn``) carries
+    that label; ambiguous labels fail closed (return False).
+    """
+    lid, llabel = _canonical_agent_ref(
+        left_id, left_name, live_agents=live_agents, conn=conn, project_id=project_id
+    )
+    rid, rlabel = _canonical_agent_ref(
+        right_id, right_name, live_agents=live_agents, conn=conn, project_id=project_id
+    )
+    if lid and rid:
+        return lid == rid
+    if live_agents or conn is not None:
+        return False
+    if lid and rlabel:
+        lname = (left_name or "").strip()
+        return bool(lname and lname != "An agent" and not _is_opaque_agent_id(lname) and lname.casefold() == rlabel.casefold())
+    if rid and llabel:
+        rname = (right_name or "").strip()
+        return bool(rname and rname != "An agent" and not _is_opaque_agent_id(rname) and rname.casefold() == llabel.casefold())
+    if llabel and rlabel:
+        return llabel.casefold() == rlabel.casefold()
+    return False
 
 
 def _is_human_member(member: dict[str, Any]) -> bool:

@@ -4,6 +4,8 @@ import { Button } from "@/ui/design/primitives";
 import { TabStrip } from "@/ui/design/patterns";
 import { isCoreModuleId, listBundledExtensions } from "@/stores/extensions";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { useDecoTheme } from "@/lib/lensTheme";
+import { PluginPages } from "./plugin-access/PluginPages";
 import { PluginAccess } from "./plugin-access/PluginAccess";
 import {
   clearPluginAccessReview,
@@ -20,6 +22,7 @@ const PLUGINS_PAGE_TABS = [
 
 export function ExtensionsPage() {
   const navigation = useNavigation();
+  const quiet = useDecoTheme();
   const extensions = listBundledExtensions().filter((extension) => !isCoreModuleId(extension.id));
   const { tab, review } = usePluginAccessState();
 
@@ -30,6 +33,7 @@ export function ExtensionsPage() {
     if (fromRequest && request?.returnOnBack && navigation.canGoBack) navigation.back();
   };
 
+  if (quiet) return <PluginPages onReviewBack={onReviewBack} />;
   return (
     <div className="lens-extpage-root" data-plugin-access-scroll="">
       <div className="lens-extpage-well">
@@ -39,15 +43,15 @@ export function ExtensionsPage() {
           </div>
           <div className="u-min-w-0 u-flex-1">
             <div className="lens-extpage-hero-label">
-              Extensions
+              Plugins
             </div>
             <h1 className="lens-extpage-hero-h1">
-              {tab === "access" ? "Plugin access" : "Bundled extensions"}
+              {tab === "access" ? "Plugin access" : "Bundled plugins"}
             </h1>
             <p className="lens-extpage-hero-desc">
               {tab === "access"
                 ? "Installed plugins, the interfaces they use from one another, and the access you allow."
-                : "Bundled extensions expose real Lens workspace substrate: project dashboards, ticketing, runtime context, and eventually connected source sync behind the same surface contract."}
+                : "Bundled plugins expose real Lens workspace substrate: project dashboards, ticketing, runtime context, and eventually connected source sync behind the same surface contract."}
             </p>
           </div>
         </section>
@@ -89,8 +93,8 @@ export function ExtensionsPage() {
                         </h2>
                         <span className="lens-extpage-status-pill">
                           {extension.status === "installed"
-                            ? "bundled extension"
-                            : "planned extension"}
+                            ? "bundled plugin"
+                            : "planned plugin"}
                         </span>
                       </div>
                       <p className="lens-extpage-article-desc">
@@ -137,7 +141,7 @@ export function ExtensionsPage() {
             <ul className="lens-extpage-sidebar-list">
               <li>Action items persist outside component state.</li>
               <li>Project surfaces consume backend project detail.</li>
-              <li>Extension panes open through the workbench surface path.</li>
+              <li>Plugin panes open through the workbench surface path.</li>
               <li>Agent execution uses explicit runtime handoff points.</li>
             </ul>
           </aside>

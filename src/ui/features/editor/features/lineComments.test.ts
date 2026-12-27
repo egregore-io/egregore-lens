@@ -109,6 +109,51 @@ describe("choosing lines", () => {
   });
 });
 
+describe("one press beside a line", () => {
+  const press = (view: EditorView, line: number, more: MouseEventInit = {}) => {
+    numberCell(view, line).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...more }));
+    document.dispatchEvent(new MouseEvent("mouseup"));
+  };
+
+  it("starts a comment on that line; more lines are still chosen first", () => {
+    const { view, onLineRangeComment } = mount();
+    press(view, 4);
+    expect(onLineRangeComment.mock.calls).toEqual([[{ start: 4, end: 4 }]]);
+    press(view, 6, { shiftKey: true });
+    press(view, 6);
+    press(view, 6);
+    // Shift made a range, then 6 alone was chosen and let go again.
+    expect(onLineRangeComment.mock.calls).toEqual([[{ start: 4, end: 4 }], [{ start: 6, end: 6 }]]);
+    numberCell(view, 7).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { clientY: middleOf(view, 9), buttons: 1 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { clientY: middleOf(view, 7), buttons: 1 }));
+    document.dispatchEvent(new MouseEvent("mouseup"));
+    expect(onLineRangeComment).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts nothing where the host refuses, where a comment is already, or when the press is broken off", () => {
+    const { view, onLineRangeComment } = mount();
+    view.dispatch({ effects: setLineComments.of({ threads: [thread({})], blocked: null }) });
+    press(view, 2);
+    expect(chosenLines(view.state)).toEqual({ start: 2, end: 2 });
+    numberCell(view, 5).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    document.dispatchEvent(new MouseEvent("mouseup"));
+    view.dispatch({ effects: setLineComments.of({ threads: [], blocked: "Save the file first" }) });
+    press(view, 7);
+    expect(onLineRangeComment).not.toHaveBeenCalled();
+  });
+
+  it("marks the lines an open comment is on", () => {
+    const { view } = mount();
+    const lines = () => [...view.dom.querySelectorAll(".cm-lens-commented-line")].map((line) => line.textContent);
+    view.dispatch({ effects: setLineComments.of({ threads: [thread({}), thread({ alias: "TH-2", start: 6, end: 6, state: "resolved" })], blocked: null }) });
+    expect(lines()).toEqual(["line 2", "line 3"]);
+    view.dispatch({ effects: setLineComments.of(null) });
+    expect(lines()).toEqual([]);
+  });
+});
+
 describe("the comment control and thread marks", () => {
   it("offers a comment beside the last chosen line and reports the range", () => {
     const { view, onLineRangeComment } = mount();

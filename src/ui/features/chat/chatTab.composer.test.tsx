@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ControlRequestEntry } from "@/stores/controlRequests/controlRequests";
 import type { SessionMeta } from "@/ports";
 
@@ -153,6 +153,7 @@ vi.mock("./lens-copilot", () => ({
 }));
 
 import { ChatSurface } from "./ChatSurface";
+import { describeDesigns, openComposerMenu, press } from "@/testing/composerDesigns";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 // story 2: a chat tab bound to a native session (the scaffold "chat"
@@ -243,7 +244,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
+describeDesigns("a native chat tab with the real useEgregoreSessionChatPane", (design) => {
+  const working = design === "framed" ? /^Working, / : /Working for /;
   it("renders the Working row and Stop for a running session without borrowing main queue/profile", async () => {
     rosterRunning();
     const { container } = render(<ChatTab sessionId={TARGET.id} />);
@@ -251,7 +253,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     const auxbar = container.querySelector(".lens-composer-auxbar");
     expect(auxbar).not.toBeNull();
     expect(auxbar?.querySelector("textarea")).not.toBeNull();
-    expect(await screen.findByText(/Working for /)).toBeTruthy();
+    expect(await screen.findByText(working)).toBeTruthy();
     // the one Stop sits beside Send.
     expect(screen.getAllByRole("button", { name: "Stop" }).length).toBe(1);
 
@@ -280,7 +282,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
 
     render(<ChatTab sessionId={TARGET.id} />);
 
-    expect(await screen.findByText(/Working for /)).toBeTruthy();
+    expect(await screen.findByText(working)).toBeTruthy();
 
     // Unrelated session becoming idle must not affect this tab's session.
     act(() => {
@@ -288,7 +290,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
         handler({ id: "sess-main", running: false }),
       );
     });
-    expect(screen.getByText(/Working for /)).toBeTruthy();
+    expect(screen.getByText(working)).toBeTruthy();
 
     // Exact bound session finishing clears the Working row.
     act(() => {
@@ -297,7 +299,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
       );
     });
     await waitFor(() => {
-      expect(screen.queryByText(/Working for /)).toBeNull();
+      expect(screen.queryByText(working)).toBeNull();
     });
   });
 
@@ -337,7 +339,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     rosterRunning();
     render(<ChatTab sessionId={TARGET.id} />);
 
-    expect(await screen.findByText(/Working for /)).toBeTruthy();
+    expect(await screen.findByText(working)).toBeTruthy();
     const stopButtons = screen.getAllByRole("button", {
       name: "Stop",
     }) as HTMLButtonElement[];
@@ -346,38 +348,47 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     expect(stopButton.closest(".lens-composer-send-slot")).not.toBeNull();
 
     // Click Stop twice synchronously while the first stop is still pending.
-    fireEvent.click(stopButton);
-    fireEvent.click(stopButton);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(stopButton);
+      fireEvent.click(stopButton);
 
-    expect(mockState.runtime.chat.stopSend).toHaveBeenCalledTimes(1);
-    expect(mockState.runtime.chat.stopSend).toHaveBeenCalledWith(TARGET.id);
-    expect(stopButton.disabled).toBe(true);
+      expect(mockState.runtime.chat.stopSend).toHaveBeenCalledTimes(1);
+      expect(mockState.runtime.chat.stopSend).toHaveBeenCalledWith(TARGET.id);
+      expect(stopButton.disabled).toBe(true);
 
-    await act(async () => {
-      resolveStop?.();
-    });
-    await waitFor(() => {
+      await act(async () => {
+        resolveStop?.();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_050);
+      });
       expect(
         (screen.getByRole("button", { name: "Stop" }) as HTMLButtonElement).disabled,
       ).toBe(false);
-    });
 
-    // A typed draft keeps the draft and switches the single slot from Stop to busy Send.
-    const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: "follow up note" } });
-    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Wait for current turn to finish" })).toBeTruthy();
-    expect(textarea.value).toBe("follow up note");
+      // A typed draft keeps the draft and switches the single slot from Stop to busy Send.
+      const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
+      fireEvent.change(textarea, { target: { value: "follow up note" } });
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Wait for current turn to finish" })).toBeTruthy();
+      expect(textarea.value).toBe("follow up note");
 
-    // Clearing the draft restores Stop; a rejected stop reports the error rather than failing silently.
-    fireEvent.change(textarea, { target: { value: "" } });
-    const restoredStopButtons = screen.getAllByRole("button", { name: "Stop" });
-    expect(restoredStopButtons).toHaveLength(1);
-    const stopError = new Error("stop transport down");
-    mockState.runtime.chat.stopSend.mockRejectedValueOnce(stopError);
-    fireEvent.click(restoredStopButtons[0]!);
-
-    await waitFor(() => {
+      // Clearing the draft restores Stop; a rejected stop reports the error after the confirmation window rather than failing silently.
+      fireEvent.change(textarea, { target: { value: "" } });
+      const restoredStopButtons = screen.getAllByRole("button", { name: "Stop" });
+      expect(restoredStopButtons).toHaveLength(1);
+      const stopError = new Error("stop transport down");
+      mockState.runtime.chat.stopSend.mockRejectedValueOnce(stopError);
+      fireEvent.click(restoredStopButtons[0]!);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockState.surfaceUserActionError).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_050);
+      });
       expect(mockState.surfaceUserActionError).toHaveBeenCalledWith(
         stopError,
         expect.objectContaining({
@@ -385,7 +396,9 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
           area: "composer",
         }),
       );
-    });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never implies queuing or fires sendMessage on a busy chat tab with a draft, while keeping Working and Stop functional", async () => {
@@ -395,7 +408,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
 
     rosterRunning();
     render(<ChatTab sessionId={TARGET.id} />);
-    expect(await screen.findByText(/Working for /)).toBeTruthy();
+    expect(await screen.findByText(working)).toBeTruthy();
 
     const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "draft while busy" } });
@@ -416,7 +429,7 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
 
     // Working row stays intact with no second Stop while draft text occupies the slot;
     // clearing the draft restores the single Stop in the send slot and dispatches stopSend.
-    expect(screen.getByText(/Working for /)).toBeTruthy();
+    expect(screen.getByText(working)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     fireEvent.change(textarea, { target: { value: "" } });
     const stopButtons = screen.getAllByRole("button", { name: "Stop" });
@@ -433,9 +446,9 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
     mockState.runtime.projects.setSessionProject.mockClear();
     render(<ChatTab sessionId={TARGET.id} />);
 
-    expect(document.querySelector(".lens-composer-chrome")).not.toBeNull();
+    expect(document.querySelector(design === "framed" ? ".lens-composer-frame" : ".lens-composer-chrome")).not.toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Session brief" }));
+    await press(design, "brief");
     expect(mockState.layout.openSurface).toHaveBeenCalledWith(
       expect.objectContaining({
         presentation: "inspector",
@@ -475,6 +488,18 @@ describe("a native chat tab with the real useEgregoreSessionChatPane", () => {
       );
     try {
       render(<ChatTab sessionId={TARGET.id} />);
+      if (design === "framed") {
+        // The project stays in view at every width; the rest is in the plus menu.
+        expect(screen.getByTestId("composer-project-picker")).toBeTruthy();
+        const menu = await openComposerMenu();
+        expect(menu.getByTestId("composer-brief-button")).toBeTruthy();
+        expect(menu.getByTestId("composer-terminal-door").textContent).toMatch(/Shell/);
+        fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        await press(design, "limits");
+        expect(await screen.findByRole("dialog", { name: "Usage limits and context" })).toBeTruthy();
+        return;
+      }
       expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
       expect(screen.getByRole("button", { name: "Session brief" })).toBeTruthy();
       const ring = screen.getByRole("button", { name: "Context remaining · Not reported" });

@@ -1,0 +1,1628 @@
+"""Host-data store for everything git does not know about a change.
+
+Holds plain-language explanation, code reading steps, before/now summaries,
+attached proof, tags, verdicts, manual ticket links, recorded gate events, and
+customisable gates per project. Never invents words, proof, or verdicts.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import time
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
+
+from pydantic import Field
+
+from lens.plugin.data import Filter, LensRecord
+
+CHANGES_LANE = "lens.activity/changes"
+CHANGES_STORE = "changes"
+
+VALID_TAGS = frozenset({"critical", "normal", "light"})
+VALID_VERDICTS = frozenset({"pass", "stop", "withdrawn"})
+VALID_PROOF_KINDS = frozenset({"test_flip", "metric", "run", "picture"})
+VALID_GATE_KINDS = frozenset({"review", "tests", "install", "done", "custom"})
+
+_GATE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
+_TICKET_REF_RE = re.compile(r"^T-[1-9][0-9]{0,15}$")
+_OPAQUE_ID_RE = re.compile(r"^(?:a_|agt_|s_)[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+
+def _safe_actor_name(name: str | None, actor_id: str | None) -> str:
+    """Return a human-readable actor label; never expose internal opaque IDs."""
+    clean_name = (name or "").strip()
+    if clean_name and not _OPAQUE_ID_RE.fullmatch(clean_name):
+        return clean_name
+    clean_id = (actor_id or "").strip()
+    if clean_id == "operator":
+        return "You"
+    if clean_id and not _OPAQUE_ID_RE.fullmatch(clean_id):
+        return clean_id
+    return "An agent"
+
+DEFAULT_GATES: tuple[dict[str, str], ...] = (
+    {"id": "review", "name": "Review", "hint": "An agent reads it", "kind": "review"},
+    {"id": "tests", "name": "Tests", "hint": "All tests pass, and it runs", "kind": "tests"},
+    {"id": "install", "name": "Merge", "hint": "", "kind": "install"},
+    {"id": "done", "name": "Merged", "hint": "", "kind": "done"},
+)
+
+
+class ChangeNote(LensRecord):
+    __store__ = CHANGES_STORE
+    __collection__ = "change_notes"
+
+    project_id: str
+    change_key: str
+    repo_id: str = ""
+    oid: str | None = None
+    branch: str | None = None
+    title: str | None = None
+    explanation: str | None = None
+    before_text: str | None = None
+    now_text: str | None = None
+    implications: dict[str, str] = Field(default_factory=dict)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    proofs: list[dict[str, Any]] = Field(default_factory=list)
+    tag: str | None = None
+    tag_reason: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    builder_note: str | None = None
+    builder_note_by: str | None = None
+    builder_note_by_name: str | None = None
+    extra_tickets: list[str] = Field(default_factory=list)
+    gate_events: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    merge_close_effects: dict[str, Any] = Field(default_factory=dict)
+    ready_for_review: bool = False
+    builder_id: str | None = None
+    builder_name: str | None = None
+    reviewer_id: str | None = None
+    reviewer_name: str | None = None
+    written_by: str | None = None
+    written_by_name: str | None = None
+    #: The newest commit when the words were written. Empty for those written before this was kept.
+    explained_head: str = ""
+    updated_ms: int = 0
+
+
+# Reviews of one reviewer kept behind the current one.
+EARLIER_REVIEWS_KEPT = 30
+
+
+class ChangeVerdict(LensRecord):
+    __store__ = CHANGES_STORE
+    __collection__ = "change_verdicts"
+
+    project_id: str
+    change_key: str
+    actor_id: str
+    actor_name: str
+    verdict: str
+    reason: str | None = None
+    comment_id: str | None = None
+    comment_count: int = 0
+    ticket_effects: dict[str, Any] = Field(default_factory=dict)
+    # What this reviewer said before, oldest first.
+    earlier: list[dict[str, Any]] = Field(default_factory=list)
+    updated_ms: int = 0
+
+
+class ProjectGates(LensRecord):
+    __store__ = CHANGES_STORE
+    __collection__ = "project_gates"
+
+    project_id: str
+    gates: list[dict[str, str]] = Field(default_factory=list)
+    updated_ms: int = 0
+
+
+class ProjectConfig(LensRecord):
+    """Per-project Changes settings: when Changes was enabled and which line each repo follows."""
+
+    __store__ = CHANGES_STORE
+    __collection__ = "project_config"
+
+    project_id: str
+    enabled_at: int = 0
+    merge_close_since: int = 0
+    merge_close_tips: dict[str, str] = Field(default_factory=dict)
+    lines: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    updated_ms: int = 0
+
+
+def _record_key(*parts: str) -> str:
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:32]
+
+
+def _clean_line(value: str | None, *, name: str, limit: int = 240, required: bool = False) -> str | None:
+    if value is None:
+        if required:
+            raise ValueError(f"{name} is required")
+        return None
+    text = value.strip()
+    if not text:
+        if required:
+            raise ValueError(f"{name} cannot be empty")
+        return None
+    if "\n" in text or "\r" in text or not text.isprintable():
+        raise ValueError(f"{name} must be a single line of text")
+    return text[:limit]
+
+
+def _clean_block(value: str | None, *, limit: int = 4000) -> str | None:
+    if value is None:
+        return None
+    cleaned = "".join(ch if ch.isprintable() or ch == "\n" else " " for ch in value).strip()
+    return cleaned[:limit] if cleaned else None
+
+
+def _normalize_steps(raw_steps: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    for item in list(raw_steps)[:40]:
+        if not isinstance(item, dict):
+            raise ValueError("each step must be an object")
+        title = _clean_line(str(item.get("title") or ""), name="step title", limit=160, required=True)
+        text = _clean_block(item.get("text"), limit=1200) or ""
+        raw_files = item.get("files")
+        files: list[str] = []
+        if isinstance(raw_files, list):
+            for entry in raw_files[:30]:
+                clean_path = _clean_line(str(entry), name="step file", limit=400, required=True)
+                if clean_path and clean_path not in files:
+                    files.append(clean_path)
+        diagram = _clean_line(item.get("diagram"), name="diagram", limit=64) if item.get("diagram") else None
+        step_obj: dict[str, Any] = {"title": title, "text": text, "files": files}
+        if diagram:
+            step_obj["diagram"] = diagram
+        steps.append(step_obj)
+    return steps
+
+
+def _normalize_implications(raw: dict[str, Any] | None) -> dict[str, str]:
+    if not raw:
+        return {}
+    allowed = ("easier", "harder", "canBreak", "wayBack")
+    out: dict[str, str] = {}
+    for key in allowed:
+        val = _clean_block(raw.get(key), limit=600)
+        if val:
+            out[key] = val
+    return out
+
+
+def _normalize_proof(
+    proof: dict[str, Any],
+    *,
+    by: str,
+    by_name: str,
+    now_ms: int,
+) -> dict[str, Any]:
+    kind = str(proof.get("kind") or "").strip()
+    if kind not in VALID_PROOF_KINDS:
+        raise ValueError("proof kind must be test_flip, metric, run, or picture")
+    label = _clean_line(str(proof.get("label") or ""), name="proof label", limit=240, required=True)
+    entry: dict[str, Any] = {
+        "id": _record_key(kind, label or "", str(now_ms), by)[:16],
+        "kind": kind,
+        "label": label,
+        "by": by,
+        "byName": _safe_actor_name(by_name, by),
+        "attachedAt": now_ms,
+    }
+    if kind == "test_flip":
+        entry["before"] = _clean_line(str(proof.get("before") or "failed"), name="before", limit=64, required=True)
+        entry["now"] = _clean_line(str(proof.get("now") or "passed"), name="now", limit=64, required=True)
+        if proof.get("runKey"):
+            entry["runKey"] = _clean_line(str(proof["runKey"]), name="runKey", limit=80)
+    elif kind == "metric":
+        entry["before"] = _clean_line(str(proof.get("before") or ""), name="before", limit=80, required=True)
+        entry["now"] = _clean_line(str(proof.get("now") or ""), name="now", limit=80, required=True)
+    elif kind == "run":
+        passed = proof.get("passed")
+        total = proof.get("total")
+        if type(passed) is not int or type(total) is not int or passed < 0 or total < 1 or passed > total:
+            raise ValueError("run proof requires integer passed and total with 0 <= passed <= total")
+        entry["passed"] = passed
+        entry["total"] = total
+        if proof.get("logPath"):
+            entry["logPath"] = _clean_line(str(proof["logPath"]), name="logPath", limit=1000)
+    elif kind == "picture":
+        entry["path"] = _clean_line(str(proof.get("path") or ""), name="path", limit=1000, required=True)
+        entry["tall"] = bool(proof.get("tall", False))
+    return entry
+
+
+def normalize_gates(raw_gates: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
+    gates: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in list(raw_gates)[:12]:
+        if not isinstance(item, dict):
+            raise ValueError("each gate must be an object")
+        gate_id = str(item.get("id") or "").strip().lower()
+        if not _GATE_ID_RE.fullmatch(gate_id):
+            raise ValueError("gate id is not valid")
+        if gate_id in seen:
+            raise ValueError(f"duplicate gate id {gate_id}")
+        seen.add(gate_id)
+        name = _clean_line(str(item.get("name") or ""), name="gate name", limit=60, required=True)
+        hint = _clean_line(str(item.get("hint") or ""), name="gate hint", limit=140) or ""
+        kind = str(item.get("kind") or ("custom" if gate_id not in VALID_GATE_KINDS else gate_id)).strip().lower()
+        if kind not in VALID_GATE_KINDS:
+            raise ValueError("gate kind is not valid")
+        gates.append({"id": gate_id, "name": name or gate_id, "hint": hint, "kind": kind})
+    if not gates:
+        raise ValueError("at least one gate is required")
+    return gates
+
+
+def _normalize_tags(raw_tags: Iterable[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in list(raw_tags)[:12]:
+        if not isinstance(item, str):
+            raise ValueError("each tag must be a short word")
+        cleaned = _clean_line(item, name="tag", limit=24)
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(cleaned)
+    return out
+
+
+def missing_pass_fields(note: ChangeNote | None) -> list[str]:
+    """Return reviewer fields required before passing a change (title, summary, before, now, importance, tags)."""
+    missing: list[str] = []
+    if note is None or not (note.title and note.title.strip()):
+        missing.append("title")
+    if note is None or not (note.explanation and note.explanation.strip()):
+        missing.append("summary")
+    if note is None or not (note.before_text and note.before_text.strip()):
+        missing.append("before")
+    if note is None or not (note.now_text and note.now_text.strip()):
+        missing.append("now")
+    if note is None or note.tag not in VALID_TAGS:
+        missing.append("importance")
+    if note is None or not note.tags:
+        missing.append("tags")
+    return missing
+
+
+def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
+    """Serialise stored change note; absent fields stay None (never invented)."""
+    if note is None:
+        return {
+            "explained": False,
+            "title": None,
+            "summary": None,
+            "explanation": None,
+            "before": None,
+            "now": None,
+            "implications": {},
+            "steps": [],
+            "proofs": [],
+            "importance": None,
+            "tag": None,
+            "tagReason": None,
+            "tags": [],
+            "builderNote": None,
+            "builderNoteBy": None,
+            "builderNoteByName": None,
+            "extraTickets": [],
+            "gateEvents": {},
+            "mergeCloseEffects": None,
+            "readyForReview": False,
+            "builderId": None,
+            "builderName": None,
+            "builderChosen": False,
+            "reviewerId": None,
+            "reviewerName": None,
+            "reviewerChosen": False,
+            "writtenBy": None,
+            "writtenByName": None,
+            "updatedAt": None,
+        }
+    explained = bool(note.explanation or note.before_text or note.now_text or note.steps)
+    return {
+        "explained": explained,
+        "title": note.title,
+        "summary": note.explanation,
+        "explanation": note.explanation,
+        "before": note.before_text,
+        "now": note.now_text,
+        "implications": dict(note.implications),
+        "steps": list(note.steps),
+        "proofs": list(note.proofs),
+        "importance": note.tag,
+        "tag": note.tag,
+        "tagReason": note.tag_reason,
+        "tags": list(note.tags),
+        "builderNote": note.builder_note,
+        "builderNoteBy": note.builder_note_by,
+        "builderNoteByName": note.builder_note_by_name,
+        "extraTickets": list(note.extra_tickets),
+        "gateEvents": dict(note.gate_events),
+        "mergeCloseEffects": dict(note.merge_close_effects) if note.merge_close_effects else None,
+        "readyForReview": bool(note.ready_for_review),
+        "builderId": note.builder_id,
+        "builderName": note.builder_name,
+        "builderChosen": bool(note.builder_id),
+        "reviewerId": note.reviewer_id,
+        "reviewerName": note.reviewer_name,
+        "reviewerChosen": bool(note.reviewer_id),
+        "writtenBy": note.written_by,
+        "writtenByName": note.written_by_name,
+        "updatedAt": note.updated_ms or None,
+    }
+
+
+def verdict_to_wire(verdict: ChangeVerdict) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "actorId": verdict.actor_id,
+        "actorName": verdict.actor_name,
+        "verdict": verdict.verdict,
+        "reason": verdict.reason,
+        "commentId": verdict.comment_id,
+        "commentCount": verdict.comment_count,
+        "updatedAt": verdict.updated_ms,
+    }
+    if verdict.earlier:
+        out["earlier"] = [dict(item) for item in verdict.earlier]
+    if verdict.ticket_effects:
+        out["ticketEffects"] = dict(verdict.ticket_effects)
+    return out
+
+
+def _verdict_field(verdict: Any, attr: str, key: str) -> Any:
+    if isinstance(verdict, Mapping):
+        return verdict.get(key)
+    return getattr(verdict, attr, None)
+
+
+def reviewer_has_known_id(
+    reviewer_id: str | None,
+    reviewer_name: str | None = None,
+    *,
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> bool:
+    """True when the named reviewer carries a concrete identity rather than a plain display name."""
+    clean_id = (reviewer_id or "").strip()
+    if not clean_id:
+        return False
+    if clean_id == "operator":
+        return True
+    if live_agents and clean_id in live_agents:
+        return True
+    if _OPAQUE_ID_RE.fullmatch(clean_id):
+        return True
+    clean_name = (reviewer_name or "").strip()
+    if clean_name and clean_id.lower() != clean_name.lower():
+        return True
+    return False
+
+
+def matches_named_reviewer(
+    actor_id: str | None,
+    actor_name: str | None = None,
+    *,
+    reviewer_id: str | None = None,
+    reviewer_name: str | None = None,
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> bool:
+    """Return True when ``(actor_id, actor_name)`` is the named reviewer (ID-only via shared comparison)."""
+    from lens.domains.projects._agent_identity import same_agent_identity
+
+    return same_agent_identity(
+        actor_id,
+        reviewer_id,
+        left_name=actor_name,
+        right_name=reviewer_name,
+        live_agents=live_agents,
+    )
+
+
+def verdict_counts_for_review(
+    verdict: Any,
+    *,
+    reviewer_id: str | None = None,
+    reviewer_name: str | None = None,
+    builder_ids: Iterable[str] = (),
+    builder_names: Iterable[str] = (),
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> bool:
+    """True when a pass/stop verdict counts toward the current review state.
+
+    - The person (``operator``) always counts.
+    - When a reviewer is named, only that reviewer's verdict counts.
+    - Without a named reviewer, any non-builder agent's verdict counts.
+    """
+    from lens.domains.projects._agent_identity import same_agent_identity
+
+    kind = str(_verdict_field(verdict, "verdict", "verdict") or "")
+    if kind not in ("pass", "stop"):
+        return False
+    actor_id = str(_verdict_field(verdict, "actor_id", "actorId") or "").strip()
+    actor_name = str(_verdict_field(verdict, "actor_name", "actorName") or "").strip()
+    if actor_id == "operator":
+        return True
+    if (reviewer_id or "").strip() or (reviewer_name or "").strip():
+        return matches_named_reviewer(
+            actor_id,
+            actor_name,
+            reviewer_id=reviewer_id,
+            reviewer_name=reviewer_name,
+            live_agents=live_agents,
+        )
+    for bid in builder_ids:
+        if same_agent_identity(actor_id, bid, left_name=actor_name, live_agents=live_agents):
+            return False
+    for bname in builder_names:
+        if same_agent_identity(actor_id, "", left_name=actor_name, right_name=bname, live_agents=live_agents):
+            return False
+    return True
+
+
+def has_blocking_stop(
+    verdicts: Iterable[Any],
+    *,
+    excluding_actor_id: str | None = None,
+    reviewer_id: str | None = None,
+    reviewer_name: str | None = None,
+    builder_ids: Iterable[str] = (),
+    builder_names: Iterable[str] = (),
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> bool:
+    """True when a standing stop (from the operator or current reviewer) holds the change."""
+    for v in verdicts:
+        if str(_verdict_field(v, "verdict", "verdict") or "") != "stop":
+            continue
+        actor_id = str(_verdict_field(v, "actor_id", "actorId") or "").strip()
+        if excluding_actor_id and actor_id == excluding_actor_id:
+            continue
+        if verdict_counts_for_review(
+            v,
+            reviewer_id=reviewer_id,
+            reviewer_name=reviewer_name,
+            builder_ids=builder_ids,
+            builder_names=builder_names,
+            live_agents=live_agents,
+        ):
+            return True
+    return False
+
+
+def is_review_passed(
+    verdicts: Iterable[Any],
+    *,
+    gate_events: Mapping[str, Any] | None = None,
+    reviewer_id: str | None = None,
+    reviewer_name: str | None = None,
+    builder_ids: Iterable[str] = (),
+    builder_names: Iterable[str] = (),
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> bool:
+    """Single source of truth for whether a change currently stands passed at Review."""
+    counting = [
+        v
+        for v in verdicts
+        if verdict_counts_for_review(
+            v,
+            reviewer_id=reviewer_id,
+            reviewer_name=reviewer_name,
+            builder_ids=builder_ids,
+            builder_names=builder_names,
+            live_agents=live_agents,
+        )
+    ]
+    if any(str(_verdict_field(v, "verdict", "verdict") or "") == "stop" for v in counting):
+        return False
+    if any(str(_verdict_field(v, "verdict", "verdict") or "") == "pass" for v in counting):
+        return True
+    if isinstance(gate_events, Mapping) and "review" in gate_events:
+        return True
+    return False
+
+
+def evaluate_gate(
+    gates: list[dict[str, str]],
+    *,
+    verdicts: list[dict[str, Any]],
+    builds: list[dict[str, Any]],
+    proofs: list[dict[str, Any]],
+    gate_events: dict[str, dict[str, Any]],
+    makers: list[str],
+    merged: bool = False,
+    merged_while_stopped: bool = False,
+    reviewer_id: str | None = None,
+    reviewer_name: str | None = None,
+    needs_you: list[dict[str, Any]] | None = None,
+    builder_ids: Iterable[str] = (),
+    builder_names: Iterable[str] = (),
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Place a change at the first gate it has not passed yet, purely from events and git state."""
+    active_verdicts = [v for v in verdicts if v["verdict"] in ("pass", "stop")]
+    counting_verdicts = [
+        v
+        for v in active_verdicts
+        if verdict_counts_for_review(
+            v,
+            reviewer_id=reviewer_id,
+            reviewer_name=reviewer_name,
+            builder_ids=builder_ids,
+            builder_names=builder_names,
+            live_agents=live_agents,
+        )
+    ]
+    former_verdicts = [v for v in active_verdicts if v not in counting_verdicts]
+    stops = [v for v in counting_verdicts if v["verdict"] == "stop"]
+    former_stops = [v for v in former_verdicts if v["verdict"] == "stop"]
+    former_stop_note: str | None = None
+    if former_stops:
+        latest_former_stop = max(former_stops, key=lambda v: v["updatedAt"])
+        former_who = _safe_actor_name(latest_former_stop.get("actorName"), latest_former_stop.get("actorId"))
+        former_stop_note = f"Stopped by {former_who} before; no longer holds this change."
+
+    # Any active stop from the operator or current reviewer holds the change at Review.
+    if stops:
+        latest_stop = max(stops, key=lambda v: v["updatedAt"])
+        review_gate = next((g for g in gates if g["kind"] == "review"), gates[0])
+        maker = next((name for name in makers if name != "?"), "")
+        stopped_by = _safe_actor_name(latest_stop.get("actorName"), latest_stop.get("actorId"))
+        return {
+            "gateId": review_gate["id"],
+            "gateName": review_gate["name"],
+            "stopped": True,
+            "stoppedBy": stopped_by,
+            "reason": latest_stop.get("reason") or f"Stopped by {stopped_by}",
+            "turn": maker,
+            "waitingForAnswer": False,
+            "formerStopNote": None,
+            "passedGateIds": [],
+        }
+
+    review_passed = is_review_passed(
+        active_verdicts,
+        gate_events=gate_events,
+        reviewer_id=reviewer_id,
+        reviewer_name=reviewer_name,
+        builder_ids=builder_ids,
+        builder_names=builder_names,
+        live_agents=live_agents,
+    )
+
+    if merged_while_stopped and not review_passed:
+        review_gate = next((g for g in gates if g["kind"] == "review"), gates[0])
+        maker = next((name for name in makers if name != "?"), "")
+        return {
+            "gateId": review_gate["id"],
+            "gateName": review_gate["name"],
+            "stopped": True,
+            "stoppedBy": None,
+            "reason": "This change was merged while stopped, so no ticket was closed.",
+            "turn": maker,
+            "waitingForAnswer": False,
+            "formerStopNote": None,
+            "passedGateIds": [],
+        }
+
+    passed_ids: list[str] = []
+    for idx, gate in enumerate(gates):
+        gid = gate["id"]
+        kind = gate["kind"]
+        event = gate_events.get(gid)
+        is_last = idx == len(gates) - 1
+
+        if kind == "review":
+            if review_passed or merged:
+                passed_ids.append(gid)
+                continue
+            if needs_you:
+                return {
+                    "gateId": gid,
+                    "gateName": gate["name"],
+                    "stopped": False,
+                    "stoppedBy": None,
+                    "reason": "Waits for your answer",
+                    "turn": "You",
+                    "waitingForAnswer": True,
+                    "formerStopNote": former_stop_note,
+                    "passedGateIds": passed_ids,
+                }
+            if reviewer_id == "operator":
+                return {
+                    "gateId": gid,
+                    "gateName": gate["name"],
+                    "stopped": False,
+                    "stoppedBy": None,
+                    "reason": "Waiting for your review",
+                    "turn": "You",
+                    "waitingForAnswer": False,
+                    "formerStopNote": former_stop_note,
+                    "passedGateIds": passed_ids,
+                }
+            if reviewer_name:
+                safe_rev = _safe_actor_name(reviewer_name, reviewer_id)
+                wait_label = "Waiting for an agent" if safe_rev == "An agent" else f"Waiting for {safe_rev}"
+                return {
+                    "gateId": gid,
+                    "gateName": gate["name"],
+                    "stopped": False,
+                    "stoppedBy": None,
+                    "reason": wait_label,
+                    "turn": safe_rev,
+                    "waitingForAnswer": False,
+                    "formerStopNote": former_stop_note,
+                    "passedGateIds": passed_ids,
+                }
+            return {
+                "gateId": gid,
+                "gateName": gate["name"],
+                "stopped": False,
+                "stoppedBy": None,
+                "reason": "No reviewer yet",
+                "turn": "",
+                "waitingForAnswer": False,
+                "formerStopNote": former_stop_note,
+                "passedGateIds": passed_ids,
+            }
+
+        if kind == "tests":
+            running = sum(1 for b in builds if b.get("state") == "running")
+            failed = sum(1 for b in builds if b.get("state") == "failed")
+            passed_builds = sum(1 for b in builds if b.get("state") == "passed")
+            has_passing_proof = any(
+                (p.get("kind") == "test_flip" and p.get("now") == "passed")
+                or (p.get("kind") == "run" and p.get("passed") == p.get("total"))
+                for p in proofs
+            )
+            if event is not None or merged:
+                passed_ids.append(gid)
+                continue
+            if failed > 0:
+                maker = next((name for name in makers if name != "?"), "")
+                return {
+                    "gateId": gid,
+                    "gateName": gate["name"],
+                    "stopped": True,
+                    "stoppedBy": None,
+                    "reason": f"{failed} test run failed" if failed == 1 else f"{failed} test runs failed",
+                    "turn": maker,
+                    "passedGateIds": passed_ids,
+                }
+            if running > 0:
+                return {
+                    "gateId": gid,
+                    "gateName": gate["name"],
+                    "stopped": False,
+                    "stoppedBy": None,
+                    "reason": f"{passed_builds} of {passed_builds + running} done",
+                    "turn": "",
+                    "passedGateIds": passed_ids,
+                }
+            # The newest word on each suite counts: what did not pass in full holds the change.
+            newest = {(p.get("kind"), p.get("label")): p for p in proofs if p.get("kind") in ("run", "test_flip")}
+            short_run = next((p for p in newest.values() if p["kind"] == "run" and p.get("passed") != p.get("total")), None)
+            red_flip = next((p for p in newest.values() if p["kind"] == "test_flip" and p.get("now") == "failed"), None)
+            if short_run or red_flip:
+                return {
+                    "gateId": gid,
+                    "gateName": gate["name"],
+                    "stopped": True,
+                    "stoppedBy": None,
+                    "reason": f"{short_run.get('passed')} of {short_run.get('total')} tests passed" if short_run else "A test fails",
+                    "turn": next((name for name in makers if name != "?"), ""),
+                    "passedGateIds": passed_ids,
+                }
+            # Who reviews also tests: a passed review waits for no run of its own.
+            if passed_builds > 0 or has_passing_proof or review_passed:
+                passed_ids.append(gid)
+                continue
+            return {
+                "gateId": gid,
+                "gateName": gate["name"],
+                "stopped": False,
+                "stoppedBy": None,
+                "reason": "Waiting for tests",
+                "turn": "",
+                "passedGateIds": passed_ids,
+            }
+
+        if kind == "done" or is_last:
+            note = str(event.get("note") or "") if isinstance(event, dict) else ""
+            return {
+                "gateId": gid,
+                "gateName": gate["name"],
+                "stopped": False,
+                "stoppedBy": None,
+                "reason": note,
+                "turn": "",
+                "passedGateIds": passed_ids + ([gid] if event is not None or kind == "done" else []),
+            }
+
+        if kind == "install":
+            # Merge ends by itself when git says the change is in the target line, or when marked by hand.
+            if event is not None or merged:
+                passed_ids.append(gid)
+                continue
+            return {
+                "gateId": gid,
+                "gateName": gate["name"],
+                "stopped": False,
+                "stoppedBy": None,
+                "reason": gate["hint"] or f"Waiting at {gate['name']}",
+                "turn": "",
+                "passedGateIds": passed_ids,
+            }
+
+        # Custom intermediate gate: moves forward only when its event is recorded.
+        if event is not None:
+            passed_ids.append(gid)
+            continue
+        return {
+            "gateId": gid,
+            "gateName": gate["name"],
+            "stopped": False,
+            "stoppedBy": None,
+            "reason": gate["hint"] or f"Waiting at {gate['name']}",
+            "turn": "",
+            "passedGateIds": passed_ids,
+        }
+
+    last = gates[-1]
+    return {
+        "gateId": last["id"],
+        "gateName": last["name"],
+        "stopped": False,
+        "stoppedBy": None,
+        "reason": "",
+        "turn": "",
+        "passedGateIds": passed_ids,
+    }
+
+
+class ChangesStore:
+    """Host-data-backed persistence for change annotations, verdicts, and project gates."""
+
+    def __init__(self, data: Any, lanes: Any, *, clock: Callable[[], float] = time.time) -> None:
+        self._data = data
+        self._lanes = lanes
+        self._clock = clock
+
+    def now_ms(self) -> int:
+        return int(self._clock() * 1000)
+
+    def ensure_config(self, project_id: str, *, enabled_at: int | None = None) -> ProjectConfig:
+        """Return project config, noting enabledAt and mergeCloseSince once per project."""
+        rec_id = _record_key("config", project_id)
+        existing = self._data.collection(ProjectConfig).get(rec_id)
+        if existing is not None and int(existing.merge_close_since or 0) > 0:
+            return existing
+        now = self.now_ms()
+        stamp = int(enabled_at) if enabled_at is not None else now
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ProjectConfig)
+            stored = col.get(rec_id)
+            if stored is not None:
+                if int(stored.merge_close_since or 0) > 0:
+                    return stored
+                return col.update(
+                    rec_id,
+                    expected_revision=stored.revision,
+                    merge_close_since=now,
+                    updated_ms=now,
+                )
+            return col.create(
+                ProjectConfig(
+                    id=rec_id,
+                    project_id=project_id,
+                    enabled_at=stamp,
+                    merge_close_since=now,
+                    lines={},
+                    updated_ms=now,
+                )
+            )
+
+    def set_enabled_at(
+        self,
+        project_id: str,
+        enabled_at: int,
+        *,
+        merge_close_since: int | None = None,
+    ) -> ProjectConfig:
+        """Update the cutoff timestamp when Changes began tracking this project."""
+        now = self.now_ms()
+        rec_id = _record_key("config", project_id)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ProjectConfig)
+            stored = col.get(rec_id)
+            if stored is None:
+                mcs = int(merge_close_since) if merge_close_since is not None else now
+                stored = col.create(
+                    ProjectConfig(
+                        id=rec_id,
+                        project_id=project_id,
+                        enabled_at=int(enabled_at),
+                        merge_close_since=mcs,
+                        lines={},
+                        updated_ms=now,
+                    )
+                )
+            else:
+                patch: dict[str, Any] = {
+                    "enabled_at": int(enabled_at),
+                    "updated_ms": now,
+                }
+                if merge_close_since is not None:
+                    patch["merge_close_since"] = int(merge_close_since)
+                elif int(stored.merge_close_since or 0) <= 0:
+                    patch["merge_close_since"] = now
+                stored = col.update(
+                    rec_id,
+                    expected_revision=stored.revision,
+                    **patch,
+                )
+        self.publish_repo_refresh(project_id, "")
+        return stored
+
+    def set_line(
+        self,
+        project_id: str,
+        repo_id: str,
+        *,
+        ref: str | None = None,
+        oid: str | None = None,
+    ) -> dict[str, Any]:
+        """Set or clear the branch/commit line a project follows for a repository."""
+        clean_ref = _clean_line(ref, name="line ref", limit=256) if ref is not None else None
+        clean_oid: str | None = None
+        if oid is not None:
+            cand = oid.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{7,64}", cand):
+                raise ValueError("line commit is not valid")
+            clean_oid = cand
+        if clean_ref and clean_oid:
+            raise ValueError("set either a branch or a commit for the line, not both")
+
+        now = self.now_ms()
+        rec_id = _record_key("config", project_id)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ProjectConfig)
+            stored = col.get(rec_id)
+            if stored is None:
+                lines: dict[str, dict[str, Any]] = {}
+                if clean_ref or clean_oid:
+                    lines[repo_id] = {"ref": clean_ref, "oid": clean_oid, "updatedAt": now}
+                stored = col.create(
+                    ProjectConfig(
+                        id=rec_id,
+                        project_id=project_id,
+                        enabled_at=now,
+                        lines=lines,
+                        updated_ms=now,
+                    )
+                )
+            else:
+                lines = dict(stored.lines)
+                if clean_ref or clean_oid:
+                    lines[repo_id] = {"ref": clean_ref, "oid": clean_oid, "updatedAt": now}
+                else:
+                    lines.pop(repo_id, None)
+                stored = col.update(
+                    rec_id,
+                    expected_revision=stored.revision,
+                    lines=lines,
+                    updated_ms=now,
+                )
+        self.publish_repo_refresh(project_id, "")
+        return dict(stored.lines.get(repo_id, {"ref": None, "oid": None}))
+
+    def set_merge_close_tips(
+        self,
+        project_id: str,
+        tips: Mapping[str, str],
+        *,
+        only_missing: bool = False,
+    ) -> ProjectConfig:
+        """Persist the latest observed first-parent tip OID per ``(repo_id, line_key)``."""
+        clean_updates: dict[str, str] = {}
+        for raw_key, raw_oid in tips.items():
+            key = str(raw_key or "").strip()
+            oid = str(raw_oid or "").strip().lower()
+            if key and re.fullmatch(r"[0-9a-f]{40}", oid):
+                clean_updates[key] = oid
+        if not clean_updates:
+            return self.ensure_config(project_id)
+        now = self.now_ms()
+        rec_id = _record_key("config", project_id)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ProjectConfig)
+            stored = col.get(rec_id)
+            if stored is None:
+                return col.create(
+                    ProjectConfig(
+                        id=rec_id,
+                        project_id=project_id,
+                        enabled_at=now,
+                        merge_close_since=now,
+                        merge_close_tips=dict(clean_updates),
+                        lines={},
+                        updated_ms=now,
+                    )
+                )
+            merged = dict(stored.merge_close_tips)
+            changed = False
+            for key, oid in clean_updates.items():
+                if only_missing and merged.get(key):
+                    continue
+                if merged.get(key) != oid:
+                    merged[key] = oid
+                    changed = True
+            if not changed:
+                return stored
+            patch: dict[str, Any] = {"merge_close_tips": merged, "updated_ms": now}
+            if int(stored.merge_close_since or 0) <= 0:
+                patch["merge_close_since"] = now
+            return col.update(rec_id, expected_revision=stored.revision, **patch)
+
+    def get_gates(self, project_id: str) -> list[dict[str, str]]:
+        record = self._data.collection(ProjectGates).get(_record_key("gates", project_id))
+        if record is None or not record.gates:
+            return [dict(gate) for gate in DEFAULT_GATES]
+        return [dict(gate) for gate in record.gates]
+
+    def set_gates(self, project_id: str, raw_gates: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
+        gates = normalize_gates(raw_gates)
+        now = self.now_ms()
+        rec_id = _record_key("gates", project_id)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ProjectGates)
+            existing = col.get(rec_id)
+            if existing is None:
+                col.create(ProjectGates(id=rec_id, project_id=project_id, gates=gates, updated_ms=now))
+            else:
+                col.update(rec_id, expected_revision=existing.revision, gates=gates, updated_ms=now)
+        self._lanes.publish(
+            CHANGES_LANE,
+            "gates.updated",
+            {"projectId": project_id, "gates": gates},
+            key=project_id,
+        )
+        return gates
+
+    def get_note(self, project_id: str, change_key: str) -> ChangeNote | None:
+        return self._data.collection(ChangeNote).get(_record_key("note", project_id, change_key))
+
+    def list_notes(self, project_id: str) -> dict[str, ChangeNote]:
+        rows = self._data.collection(ChangeNote).query(filters=[Filter("project_id", "eq", project_id)])
+        return {row.change_key: row for row in rows}
+
+    def list_verdicts(self, project_id: str, change_key: str | None = None) -> dict[str, list[ChangeVerdict]]:
+        filters = [Filter("project_id", "eq", project_id)]
+        if change_key is not None:
+            filters.append(Filter("change_key", "eq", change_key))
+        rows = self._data.collection(ChangeVerdict).query(filters=filters)
+        grouped: dict[str, list[ChangeVerdict]] = {}
+        for row in rows:
+            grouped.setdefault(row.change_key, []).append(row)
+        for items in grouped.values():
+            items.sort(key=lambda item: item.updated_ms)
+        return grouped
+
+    def set_builder_note(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        by: str,
+        by_name: str = "",
+        note: str,
+        repo_id: str = "",
+        oid: str | None = None,
+        branch: str | None = None,
+        ready_for_review: bool = True,
+    ) -> ChangeNote:
+        """Record a builder's handover note without touching reviewer-owned fields."""
+        if not by.strip():
+            raise ValueError("writer identity is required")
+        clean_note = _clean_block(note, limit=2000)
+        if not clean_note:
+            raise ValueError("builder note cannot be empty")
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        safe_by_name = _safe_actor_name(by_name, by)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                stored = col.create(ChangeNote(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    repo_id=repo_id,
+                    oid=oid,
+                    branch=branch,
+                    builder_note=clean_note,
+                    builder_note_by=by,
+                    builder_note_by_name=safe_by_name,
+                    ready_for_review=bool(ready_for_review),
+                    updated_ms=now,
+                ))
+            else:
+                patch: dict[str, Any] = {
+                    "builder_note": clean_note,
+                    "builder_note_by": by,
+                    "builder_note_by_name": safe_by_name,
+                    "ready_for_review": bool(ready_for_review) or stored.ready_for_review,
+                    "updated_ms": now,
+                }
+                if repo_id and not stored.repo_id:
+                    patch["repo_id"] = repo_id
+                if oid is not None and not stored.oid:
+                    patch["oid"] = oid
+                if branch is not None and not stored.branch:
+                    patch["branch"] = branch
+                stored = col.update(rec_id, expected_revision=stored.revision, **patch)
+        self.publish_change(project_id, change_key, "builder_note")
+        return stored
+
+    def set_explanation(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        by: str,
+        by_name: str = "",
+        repo_id: str = "",
+        oid: str | None = None,
+        branch: str | None = None,
+        title: str | None = None,
+        summary: str | None = None,
+        explanation: str | None = None,
+        before_text: str | None = None,
+        now_text: str | None = None,
+        implications: dict[str, Any] | None = None,
+        steps: list[dict[str, Any]] | None = None,
+        importance: str | None = None,
+        tag: str | None = None,
+        tag_reason: str | None = None,
+        tags: Iterable[str] | None = None,
+        explained_head: str = "",
+    ) -> ChangeNote:
+        if not by.strip():
+            raise ValueError("writer identity is required")
+        resolved_importance = importance if importance is not None else tag
+        if resolved_importance is not None and resolved_importance not in VALID_TAGS:
+            raise ValueError("importance must be critical, normal, or light")
+        resolved_summary = summary if summary is not None else explanation
+        clean_title = _clean_line(title, name="title", limit=200) if title is not None else None
+        clean_explanation = _clean_block(resolved_summary, limit=4000) if resolved_summary is not None else None
+        clean_before = _clean_block(before_text, limit=2000) if before_text is not None else None
+        clean_now = _clean_block(now_text, limit=2000) if now_text is not None else None
+        clean_tag_reason = _clean_block(tag_reason, limit=600) if tag_reason is not None else None
+        clean_steps = _normalize_steps(steps) if steps is not None else None
+        clean_impl = _normalize_implications(implications) if implications is not None else None
+        clean_tags = _normalize_tags(tags) if tags is not None else None
+
+        safe_by_name = _safe_actor_name(by_name, by)
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                stored = col.create(ChangeNote(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    repo_id=repo_id,
+                    oid=oid,
+                    branch=branch,
+                    title=clean_title,
+                    explanation=clean_explanation,
+                    before_text=clean_before,
+                    now_text=clean_now,
+                    implications=clean_impl or {},
+                    steps=clean_steps or [],
+                    tag=resolved_importance,
+                    tag_reason=clean_tag_reason,
+                    tags=clean_tags or [],
+                    written_by=by,
+                    written_by_name=safe_by_name,
+                    explained_head=explained_head,
+                    updated_ms=now,
+                ))
+            else:
+                patch: dict[str, Any] = {
+                    "written_by": by,
+                    "written_by_name": safe_by_name,
+                    "updated_ms": now,
+                }
+                if repo_id:
+                    patch["repo_id"] = repo_id
+                if oid is not None:
+                    patch["oid"] = oid
+                if branch is not None:
+                    patch["branch"] = branch
+                # Other tags or another importance do not make old words new.
+                if resolved_summary is not None or before_text is not None or now_text is not None:
+                    patch["explained_head"] = explained_head
+                if title is not None:
+                    patch["title"] = clean_title
+                if resolved_summary is not None:
+                    patch["explanation"] = clean_explanation
+                if before_text is not None:
+                    patch["before_text"] = clean_before
+                if now_text is not None:
+                    patch["now_text"] = clean_now
+                if implications is not None:
+                    patch["implications"] = clean_impl
+                if steps is not None:
+                    patch["steps"] = clean_steps
+                if resolved_importance is not None:
+                    patch["tag"] = resolved_importance
+                if tag_reason is not None:
+                    patch["tag_reason"] = clean_tag_reason
+                if clean_tags is not None:
+                    patch["tags"] = clean_tags
+                stored = col.update(rec_id, expected_revision=stored.revision, **patch)
+        self.publish_change(project_id, change_key, "explained")
+        return stored
+
+    def add_proof(
+        self,
+        project_id: str,
+        change_key: str,
+        proof: dict[str, Any],
+        *,
+        by: str,
+        by_name: str = "",
+    ) -> ChangeNote:
+        if not by.strip():
+            raise ValueError("writer identity is required")
+        now = self.now_ms()
+        clean_proof = _normalize_proof(proof, by=by, by_name=by_name, now_ms=now)
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                stored = col.create(ChangeNote(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    proofs=[clean_proof],
+                    updated_ms=now,
+                ))
+            else:
+                proofs = [*stored.proofs, clean_proof][-40:]
+                stored = col.update(rec_id, expected_revision=stored.revision, proofs=proofs, updated_ms=now)
+        self.publish_change(project_id, change_key, "proof_added")
+        return stored
+
+    def link_ticket(
+        self,
+        project_id: str,
+        change_key: str,
+        ticket_ref: str,
+        *,
+        unlink: bool = False,
+    ) -> ChangeNote:
+        ref = ticket_ref.strip().upper()
+        if not _TICKET_REF_RE.fullmatch(ref):
+            raise ValueError("Name a ticket like T-12")
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                tickets = [] if unlink else [ref]
+                stored = col.create(ChangeNote(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    extra_tickets=tickets,
+                    updated_ms=now,
+                ))
+            else:
+                current = list(stored.extra_tickets)
+                if unlink:
+                    current = [item for item in current if item != ref]
+                elif ref not in current:
+                    current.append(ref)
+                stored = col.update(rec_id, expected_revision=stored.revision, extra_tickets=current, updated_ms=now)
+        self.publish_change(project_id, change_key, "ticket_unlinked" if unlink else "ticket_linked")
+        return stored
+
+    def set_ready_for_review(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        ready: bool = True,
+    ) -> ChangeNote:
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                stored = col.create(ChangeNote(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    ready_for_review=bool(ready),
+                    updated_ms=now,
+                ))
+            else:
+                stored = col.update(
+                    rec_id,
+                    expected_revision=stored.revision,
+                    ready_for_review=bool(ready),
+                    updated_ms=now,
+                )
+        self.publish_change(project_id, change_key, "ready_for_review")
+        return stored
+
+    def set_assignment(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        role: str,
+        agent_id: str | None = None,
+        agent_name: str | None = None,
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+    ) -> ChangeNote:
+        from lens.domains.projects._agent_identity import same_agent_identity
+
+        clean_role = (role or "").strip().lower()
+        if clean_role not in ("builder", "reviewer"):
+            raise ValueError("role must be builder or reviewer")
+        clean_id = _clean_line(agent_id, name="agentId", limit=128) if agent_id is not None else None
+        clean_name = _clean_line(agent_name, name="agentName", limit=128) if (clean_id and agent_name) else None
+        if clean_id == "operator" and not clean_name:
+            clean_name = "You"
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            final_builder_id = clean_id if clean_role == "builder" else (stored.builder_id if stored else None)
+            final_builder_name = clean_name if clean_role == "builder" else (stored.builder_name if stored else None)
+            final_reviewer_id = clean_id if clean_role == "reviewer" else (stored.reviewer_id if stored else None)
+            final_reviewer_name = clean_name if clean_role == "reviewer" else (stored.reviewer_name if stored else None)
+            if (
+                final_builder_id
+                and final_reviewer_id
+                and same_agent_identity(
+                    final_builder_id,
+                    final_reviewer_id,
+                    left_name=final_builder_name,
+                    right_name=final_reviewer_name,
+                    live_agents=live_agents,
+                )
+            ):
+                if clean_role == "reviewer":
+                    raise ValueError("The builder cannot be assigned as the reviewer of their own change.")
+                raise ValueError(
+                    "Cannot assign the current reviewer as the builder; change or clear the reviewer first."
+                )
+            if stored is None:
+                kwargs: dict[str, Any] = {
+                    "id": rec_id,
+                    "project_id": project_id,
+                    "change_key": change_key,
+                    "updated_ms": now,
+                }
+                if clean_role == "builder":
+                    kwargs["builder_id"] = clean_id
+                    kwargs["builder_name"] = clean_name
+                else:
+                    kwargs["reviewer_id"] = clean_id
+                    kwargs["reviewer_name"] = clean_name
+                    kwargs["ready_for_review"] = bool(clean_id)
+                stored = col.create(ChangeNote(**kwargs))
+            else:
+                patch: dict[str, Any] = {"updated_ms": now}
+                if clean_role == "builder":
+                    patch["builder_id"] = clean_id
+                    patch["builder_name"] = clean_name
+                else:
+                    patch["reviewer_id"] = clean_id
+                    patch["reviewer_name"] = clean_name
+                    if clean_id:
+                        patch["ready_for_review"] = True
+                stored = col.update(rec_id, expected_revision=stored.revision, **patch)
+        self.publish_change(project_id, change_key, f"{clean_role}_assigned")
+        return stored
+
+    def record_gate_event(
+        self,
+        project_id: str,
+        change_key: str,
+        gate_id: str,
+        *,
+        by: str,
+        by_name: str = "",
+        note: str | None = None,
+        repo_id: str | None = None,
+        oid: str | None = None,
+        manual: bool = False,
+        ticket_effects: dict[str, Any] | None = None,
+        publish: bool = True,
+        require_absent: bool = False,
+    ) -> ChangeNote:
+        gates = self.get_gates(project_id)
+        gate_idx = next((idx for idx, gate in enumerate(gates) if gate["id"] == gate_id), None)
+        if gate_idx is None:
+            raise ValueError(f"Unknown gate {gate_id}")
+        gate = gates[gate_idx]
+        clean_note = _clean_line(note, name="note", limit=200) if note is not None else None
+        clean_oid: str | None = None
+        if oid is not None:
+            cand = oid.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{7,64}", cand):
+                raise ValueError("commit identifier is not valid")
+            clean_oid = cand
+        now = self.now_ms()
+        event_data: dict[str, Any] = {
+            "at": now,
+            "by": by,
+            "byName": _safe_actor_name(by_name, by),
+            "note": clean_note or "",
+        }
+        if manual:
+            event_data["manual"] = True
+        if clean_oid:
+            event_data["oid"] = clean_oid
+        if ticket_effects:
+            event_data["ticketEffects"] = dict(ticket_effects)
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if require_absent and stored is not None and gate_id in stored.gate_events:
+                raise ValueError(f"{gate['name']} is already marked.")
+            if stored is None:
+                stored = col.create(ChangeNote(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    repo_id=repo_id or "",
+                    oid=clean_oid,
+                    gate_events={gate_id: event_data},
+                    updated_ms=now,
+                ))
+            else:
+                events = dict(stored.gate_events)
+                events[gate_id] = event_data
+                patch: dict[str, Any] = {"gate_events": events, "updated_ms": now}
+                if repo_id and not stored.repo_id:
+                    patch["repo_id"] = repo_id
+                if clean_oid and not stored.oid:
+                    patch["oid"] = clean_oid
+                stored = col.update(rec_id, expected_revision=stored.revision, **patch)
+
+        # When the last gate (or the install gate advancing into it) is recorded with a commit,
+        # that commit becomes the project's line for this repository.
+        is_last_gate = gate_idx == len(gates) - 1 or gate["kind"] in ("install", "done")
+        effective_repo = repo_id or stored.repo_id or (change_key.split(":", 1)[0] if ":" in change_key else "")
+        if is_last_gate and clean_oid and effective_repo:
+            self.set_line(project_id, effective_repo, oid=clean_oid)
+        if publish:
+            self.publish_change(project_id, change_key, "gate_event")
+        return stored
+
+    def set_gate_event_ticket_effects(
+        self,
+        project_id: str,
+        change_key: str,
+        gate_id: str,
+        ticket_effects: dict[str, Any],
+        *,
+        repo_id: str = "",
+        publish: bool = True,
+    ) -> ChangeNote:
+        """Atomically attach ticket-closing effects to a recorded gate event and merge_close_effects."""
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None or gate_id not in stored.gate_events:
+                raise ValueError(f"Gate event {gate_id} is not recorded for {change_key}")
+            events = dict(stored.gate_events)
+            entry = dict(events[gate_id])
+            entry["ticketEffects"] = dict(ticket_effects)
+            events[gate_id] = entry
+            patch: dict[str, Any] = {
+                "gate_events": events,
+                "merge_close_effects": dict(ticket_effects),
+                "updated_ms": now,
+            }
+            if repo_id and not stored.repo_id:
+                patch["repo_id"] = repo_id
+            stored = col.update(rec_id, expected_revision=stored.revision, **patch)
+        if publish:
+            self.publish_change(project_id, change_key, "gate_event")
+        return stored
+
+    def clear_gate_event(
+        self,
+        project_id: str,
+        change_key: str,
+        gate_id: str,
+    ) -> ChangeNote | None:
+        """Remove a manually recorded gate event so the change returns to that stage."""
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None or gate_id not in stored.gate_events:
+                return stored
+            events = dict(stored.gate_events)
+            events.pop(gate_id, None)
+            stored = col.update(
+                rec_id,
+                expected_revision=stored.revision,
+                gate_events=events,
+                updated_ms=now,
+            )
+        self.publish_change(project_id, change_key, "gate_event_undone")
+        return stored
+
+    def set_merge_close_effects(
+        self,
+        project_id: str,
+        change_key: str,
+        effects: dict[str, Any],
+        *,
+        repo_id: str = "",
+        oid: str | None = None,
+        branch: str | None = None,
+        publish: bool = True,
+    ) -> ChangeNote:
+        """Record once-only merge ticket-closing effects on a change note."""
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                stored = col.create(ChangeNote(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    repo_id=repo_id,
+                    oid=oid,
+                    branch=branch,
+                    merge_close_effects=dict(effects),
+                    updated_ms=now,
+                ))
+            else:
+                patch: dict[str, Any] = {
+                    "merge_close_effects": dict(effects),
+                    "updated_ms": now,
+                }
+                if repo_id and not stored.repo_id:
+                    patch["repo_id"] = repo_id
+                if oid and not stored.oid:
+                    patch["oid"] = oid
+                if branch and not stored.branch:
+                    patch["branch"] = branch
+                stored = col.update(rec_id, expected_revision=stored.revision, **patch)
+        if publish:
+            self.publish_change(project_id, change_key, "merge_ticket_effects")
+        return stored
+
+    def get_verdict(self, project_id: str, change_key: str, actor_id: str) -> ChangeVerdict | None:
+        return self._data.collection(ChangeVerdict).get(_record_key("verdict", project_id, change_key, actor_id))
+
+    def set_verdict_ticket_effects(
+        self,
+        project_id: str,
+        change_key: str,
+        actor_id: str,
+        ticket_effects: dict[str, Any],
+    ) -> ChangeVerdict | None:
+        rec_id = _record_key("verdict", project_id, change_key, actor_id)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeVerdict)
+            stored = col.get(rec_id)
+            if stored is None:
+                return None
+            updated = col.update(
+                rec_id,
+                expected_revision=stored.revision,
+                ticket_effects=dict(ticket_effects),
+            )
+        self.publish_change(project_id, change_key, "verdict:ticket_effects")
+        return updated
+
+    def set_verdict(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        actor_id: str,
+        actor_name: str,
+        verdict: str,
+        reason: str | None = None,
+        comment_id: str | None = None,
+        comment_count: int = 0,
+    ) -> ChangeVerdict:
+        if not actor_id.strip():
+            raise ValueError("reviewer identity is required")
+        normalized = "withdrawn" if verdict == "withdraw" else verdict
+        if normalized not in VALID_VERDICTS:
+            raise ValueError("verdict must be pass, stop, or withdraw")
+        clean_reason = _clean_block(reason, limit=1000)
+        clean_comment_id = _clean_line(comment_id, name="commentId", limit=128) if comment_id else None
+        if normalized == "stop" and not (clean_reason or clean_comment_id):
+            raise ValueError("To stop a change, give a reason or cite an open comment on this change")
+        safe_actor = _safe_actor_name(actor_name, actor_id)
+        now = self.now_ms()
+        rec_id = _record_key("verdict", project_id, change_key, actor_id)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeVerdict)
+            stored = col.get(rec_id)
+            if stored is None:
+                stored = col.create(ChangeVerdict(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    actor_id=actor_id,
+                    actor_name=safe_actor,
+                    verdict=normalized,
+                    reason=clean_reason,
+                    comment_id=clean_comment_id,
+                    comment_count=max(0, int(comment_count)),
+                    ticket_effects={},
+                    updated_ms=now,
+                ))
+            else:
+                earlier = list(stored.earlier)
+                said_before = (stored.verdict, stored.reason, stored.comment_id)
+                if stored.verdict != "withdrawn" and said_before != (normalized, clean_reason, clean_comment_id):
+                    earlier.append({
+                        "verdict": stored.verdict,
+                        "reason": stored.reason,
+                        "commentId": stored.comment_id,
+                        "commentCount": stored.comment_count,
+                        "updatedAt": stored.updated_ms,
+                    })
+                stored = col.update(
+                    rec_id,
+                    expected_revision=stored.revision,
+                    earlier=earlier[-EARLIER_REVIEWS_KEPT:],
+                    actor_name=safe_actor if (actor_name and not _OPAQUE_ID_RE.fullmatch(actor_name.strip())) else _safe_actor_name(stored.actor_name, actor_id),
+                    verdict=normalized,
+                    reason=clean_reason,
+                    comment_id=clean_comment_id,
+                    comment_count=max(0, int(comment_count)),
+                    ticket_effects={},
+                    updated_ms=now,
+                )
+        self.publish_change(project_id, change_key, f"verdict:{normalized}")
+        return stored
+
+    def publish_change(self, project_id: str, change_key: str, reason: str) -> None:
+        self._lanes.publish(
+            CHANGES_LANE,
+            "change.updated",
+            {"projectId": project_id, "changeKey": change_key, "reason": reason},
+            key=project_id,
+        )
+
+    def publish_repo_refresh(self, project_id: str, repo_real: str) -> None:
+        self._lanes.publish(
+            CHANGES_LANE,
+            "changes.updated",
+            {"projectId": project_id, "reason": "git_refs_changed"},
+            key=project_id,
+        )

@@ -1,6 +1,8 @@
 import { type ComponentProps, type ComponentType, createElement, useCallback, useContext, useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Root } from "hast";
+import type { Root as MdastRoot } from "mdast";
 import { visit } from "unist-util-visit";
+import { isAbsolutePath } from "@/files/paths";
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
 import { useLensRuntimeOptional } from "@/runtime";
 import {
@@ -21,6 +23,8 @@ import {
   subscribeReferenceKinds,
   subscribeScopedReferences,
 } from "@/ui/features/references/references";
+import { isHtmlTag } from "./htmlTags";
+import { rehypeHighlights } from "./rehypeHighlights";
 import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
 import { lazy, Suspense } from "react";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
@@ -39,7 +43,7 @@ const HighlightedCode = lazy(() => import("./ChatCodeBlock").then(m => ({ defaul
 function ChatCodeBlock(props: Omit<ComponentProps<typeof HighlightedCode>, "ref">) {
   const isBlock = Boolean(props["data-block"] || /\blanguage-/.test(props.className ?? ""));
   const fallback = isBlock
-    ? <pre className="lens-chat-code-block"><code className={props.className}>{props.children}</code></pre>
+    ? <pre data-markdown-pending className="lens-chat-code-block"><code className={props.className}>{props.children}</code></pre>
     : <code className={props.className}>{props.children}</code>;
   return <Suspense fallback={fallback}><HighlightedCode {...props} /></Suspense>;
 }
@@ -168,12 +172,18 @@ export type StreamdownMarkdownProps = {
   referencePathsInCode?: boolean;
   /** Display raw HTML literally. Discussions can also admit a plain <br> as a line break. */
   htmlAsText?: boolean | "allow-br";
+  /** A tag that is no HTML (and an HTML comment) is shown as written, also while it is still arriving. */
+  unknownTagsAsText?: boolean;
   /** Relative destinations have no document base on this surface. */
   relativeLinksAsText?: boolean;
+  /** Words of somebody outside: a path or a number in them is no file or ticket of this computer. */
+  referencesAsText?: boolean;
   /** Absolute path of the Markdown file being previewed, for resolving relative file links and images. */
   documentPath?: string | null;
   /** Workspace/repo root confining relative images inside the previewed Markdown file. */
   workspaceRoot?: string | null;
+  /** Draw `==words==` as highlighted: a file's Markdown, never a message's. */
+  highlights?: boolean;
   /** Where http(s) links open on click ("in-app" for chat, "external" for Markdown file preview). */
   webLinkTarget?: MarkdownWebLinkTarget;
 };
@@ -200,7 +210,7 @@ function rehypeResolveDocumentLinks(options?: {
   const documentPath = options?.documentPath;
   const workspaceRoot = options?.workspaceRoot ?? null;
   return (tree: Root) => {
-    if (!documentPath || !documentPath.startsWith("/")) return;
+    if (!isAbsolutePath(documentPath)) return;
     visit(tree, "element", (node) => {
       if (node.tagName === "a") {
         const href = node.properties?.href;
@@ -284,9 +294,25 @@ const PLAIN_LINKS_HTML_AS_TEXT_REHYPE = [plainRelativeLinks, ...HTML_AS_TEXT_REH
 // code spans only, so the source bytes of URLs, links and code never change.
 // A stable list, so Streamdown's per-block memo holds. The cap is not here:
 // it is the row's budget, at the output (ReferenceBudget).
+const PLUGINS_WITHOUT_REFERENCES = Object.values(defaultRemarkPlugins) as RemarkPlugins;
 const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true, barePaths: true }]] as RemarkPlugins;
 
+/** Raw HTML that holds a tag the sanitizer would drop is drawn as its text. */
+function remarkUnknownTagsAsText() {
+  return (tree: MdastRoot) => visit(tree, "html", (node, index, parent) => {
+    if (!parent || index === undefined || holdsOnlyHtml(node.value)) return;
+    const text = { type: "text" as const, value: node.value, position: node.position };
+    parent.children[index] = parent.type === "root" ? { type: "paragraph", children: [text], position: node.position } : text;
+  });
+}
+
+function holdsOnlyHtml(html: string): boolean {
+  if (/<[!?]/.test(html)) return false;
+  return Array.from(html.matchAll(/<\/?([a-z][^\s/>]*)/gi), (match) => match[1]!).every(isHtmlTag);
+}
+
 const DISCUSSION_PLUGINS: RemarkPlugins = [remarkDiscussionBreaks, ...REMARK_PLUGINS];
+const UNKNOWN_TAG_PLUGINS: RemarkPlugins = [remarkUnknownTagsAsText, ...REMARK_PLUGINS];
 
 // While a message streams, the repair step closes an open inline code span,
 // so a half-written `` is drawn as the code span `T-24`. Around its
@@ -311,6 +337,8 @@ const REMEND_OPTIONS = {
     },
   ],
 } satisfies ComponentProps<typeof Streamdown>["remend"];
+
+const REMEND_KEEPING_TAGS = { ...REMEND_OPTIONS, htmlTags: false };
 
 type ImageProps = ComponentProps<"img"> & {
   node?: unknown;
@@ -420,7 +448,7 @@ const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
 
 const PLAIN_TEXT_MARKDOWN_OR_REF_SPECIAL_RE = /[*_`#[\]<>~|!\\/@:$=&^]/;
 const PLAIN_TEXT_REF_OR_LIST_OR_FILE_RE =
-  /(?:\b(?:[A-Z]{1,4}-\d+|https?:|www\.|[0-9a-f]{7,40})\b|[A-Za-z0-9_-]\.[A-Za-z0-9_-]|^\s*(?:[-+*>]|(?:\d+[.)]))\s| {2,}$)/m;
+  /(?:\b(?:[A-Z]{1,4}-\d+|https?:|www\.|[0-9a-f]{7,40})\b|[A-Za-z0-9_-]\.[A-Za-z0-9_-]|^(?: {4}|\t)|^\s*(?:[-+*>]|(?:\d+[.)]))\s| {2,}$)/m;
 
 function canRenderAsPlainStaticParagraph(
   text: string,
@@ -457,10 +485,13 @@ export default function StreamdownMarkdown({
   operatorCodeRun,
   BlockComponent,
   htmlAsText,
+  unknownTagsAsText,
   relativeLinksAsText,
+  referencesAsText,
   documentPath,
   workspaceRoot,
   webLinkTarget,
+  highlights,
 }: StreamdownMarkdownProps) {
   const deferredContent = useDeferredValue(content);
   const effectiveContent = mode === "static" ? content : deferredContent;
@@ -476,7 +507,7 @@ export default function StreamdownMarkdown({
     if (relativeLinksAsText) {
       return htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE;
     }
-    if (documentPath && documentPath.startsWith("/")) {
+    if (isAbsolutePath(documentPath)) {
       const resolvePlugin: RehypePlugins[number] = [
         rehypeResolveDocumentLinks,
         { documentPath, workspaceRoot: workspaceRoot ?? null },
@@ -489,10 +520,11 @@ export default function StreamdownMarkdown({
             SANITIZE_PLUGIN,
             defaultRehypePlugins.harden,
             preserveSameDocumentHashLinks,
+            ...(highlights ? [rehypeHighlights] : []),
           ];
     }
     return htmlAsText ? HTML_AS_TEXT_REHYPE : DEFAULT_REHYPE_PLUGINS;
-  }, [documentPath, htmlAsText, relativeLinksAsText, workspaceRoot]);
+  }, [documentPath, highlights, htmlAsText, relativeLinksAsText, workspaceRoot]);
   const linkOptions = useMemo(
     () => ({
       documentPath: documentPath ?? null,
@@ -502,10 +534,10 @@ export default function StreamdownMarkdown({
   );
   const markdownContent = useMemo(
     () =>
-      isPlainStaticParagraph
+      isPlainStaticParagraph || referencesAsText
         ? effectiveContent
         : linkifyBareLocalFilePaths(effectiveContent, { provenance: true }),
-    [effectiveContent, isPlainStaticParagraph],
+    [effectiveContent, isPlainStaticParagraph, referencesAsText],
   );
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
@@ -528,9 +560,11 @@ export default function StreamdownMarkdown({
     ? { nonce: runNonce, transcript: operatorCodeRun }
     : null, [runNonce, operatorCodeRun]);
   const remarkPlugins = useMemo<RemarkPlugins>(() => {
+    if (referencesAsText) return PLUGINS_WITHOUT_REFERENCES;
     const original = htmlAsText === "allow-br" ? DISCUSSION_PLUGINS : REMARK_PLUGINS;
-    return runNonce ? [...original, [remarkOperatorShellFences, runNonce]] : original;
-  }, [htmlAsText, runNonce]);
+    const tagged = unknownTagsAsText ? UNKNOWN_TAG_PLUGINS : original;
+    return runNonce ? [...tagged, [remarkOperatorShellFences, runNonce]] : tagged;
+  }, [htmlAsText, referencesAsText, runNonce, unknownTagsAsText]);
   if (isPlainStaticParagraph) {
     return <p>{effectiveContent}</p>;
   }
@@ -545,7 +579,7 @@ export default function StreamdownMarkdown({
         controls={false}
         plugins={plugins}
         remarkPlugins={remarkPlugins}
-        remend={REMEND_OPTIONS}
+        remend={unknownTagsAsText ? REMEND_KEEPING_TAGS : REMEND_OPTIONS}
         {...(rehypePlugins ? { rehypePlugins } : {})}
         {...(mode === undefined ? {} : { mode })}
         {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}

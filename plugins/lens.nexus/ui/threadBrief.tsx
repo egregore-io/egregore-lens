@@ -15,6 +15,7 @@ import { harnessKind, isHumanMember, isLivePresence, memberIdentity } from "./mo
 import type { NexusUi } from "./runtime";
 import { isThreadsCurrentForAuthority } from "./store";
 import { useNexusSnapshot } from "./hooks";
+import { readableMessage } from "./messageThread";
 
 export const THREAD_BRIEF_HISTORY_LIMIT = 200;
 
@@ -426,7 +427,7 @@ export function buildThreadBriefContract({
         if (!needle) return [];
         return orderedHistory
           .filter((entry) =>
-            `${entry.from} ${entry.summary ?? ""} ${entry.body}`
+            `${entry.from} ${readableMessage(entry.summary ?? "")} ${readableMessage(entry.body)}`
               .toLowerCase()
               .includes(needle),
           )
@@ -502,7 +503,7 @@ function historyArtifact(
     kind: "post",
     recency,
     createdAt: entry.when,
-    sub: entry.summary ?? entry.body,
+    sub: readableMessage(entry.summary ?? entry.body),
     actions: { primary: "view", view: openThread },
   };
 }

@@ -18,10 +18,40 @@ function frames(stack) {
 const { isLensAppDocumentUrl } = require("./terminalIpc.cjs");
 
 function watchRenderer(win, bridge, {
-  appEntry, getContents, quitting = () => false,
+  appEntry, getContents, internal = false, quitting = () => false, gpuRecovery = null,
   now = () => performance.now(), schedule = setInterval,
 }) {
+  const panes = new Set(["chat", "mockups", "projects", "project", "board", "action-board",
+    "terminal", "browser", "explorer", "settings", "agents", "extension", "page", "native", "file", "logs"]);
+  const kib = n => Number.isSafeInteger(n) && n >= 0 && n <= 2 ** 32 ? n : null;
+  let sample = null, sampledAt = 0, navigatedAt = 0, warned = false;
+  const diagnostics = () => sample && ({ ...sample, sampleAgeMs: Math.round(now() - sampledAt),
+    navigationAgeMs: Math.round(now() - navigatedAt) });
+  diagnostics.hasUnsafeDraft = () => unsafe.size > 0 || durableUnsafe;
+  diagnostics.hasRestartVeto = () => unsafe.size > 0 || durableUnsafe;
+  function observe(value) {
+    const activePane = panes.has(value.pane) ? value.pane : "other";
+    sampledAt = now();
+    const changed = activePane !== sample?.activePane;
+    if (changed) navigatedAt = sampledAt;
+    sample = {
+      activePane, previousPane: (changed ? sample?.activePane : sample?.previousPane) ?? null,
+      usedHeapKiB: kib(value.usedHeapSize), totalHeapKiB: kib(value.totalHeapSize),
+      heapLimitKiB: kib(value.heapSizeLimit),
+    };
+    if (!internal || warned || !(sample.usedHeapKiB > 512 * 1024)) return;
+    warned = true;
+    const entry = {
+      event: "lens.renderer.heap_budget", component: "lens.electron", level: "warn",
+      summary: "Renderer heap exceeded the 512 MiB development budget", data: diagnostics(),
+    };
+    process.stderr.write("[lens:heap-budget] " + JSON.stringify(entry) + "\n");
+    if (bridge.child && !bridge.shuttingDown) {
+      Promise.resolve().then(() => bridge.invoke("logs.append_nexus_events", { entries: [entry] })).catch(() => {});
+    }
+  }
   const unsafe = new Set();
+  let durableUnsafe = false;
   let admitted = false;
   // Keep the breaker across document changes. Only sustained, healthy beats
   // allow a second recovery, so a bad startup cannot create a reload loop.
@@ -48,6 +78,8 @@ function watchRenderer(win, bridge, {
   }
   wc.on("did-start-navigation", (_, url, inPlace, main) => {
     if (!main || inPlace) return;
+    sample = null;
+    warned = false;
     if (stalled) report("navigation_during_stall", now() - beat);
     admitted = false;
     generation++;
@@ -57,6 +89,7 @@ function watchRenderer(win, bridge, {
   wc.on("did-navigate", (_, url) => {
     admitted = isLensAppDocumentUrl(url, appEntry);
     unsafe.clear();
+    durableUnsafe = false;
   });
   wc.on("render-process-gone", () => {
     admitted = false;
@@ -64,7 +97,11 @@ function watchRenderer(win, bridge, {
     reset();
   });
   wc.on("ipc-message", (event, channel, value, flag) => {
-    if (channel !== "lens:renderer-heartbeat" && channel !== "lens:draft-unsafe") return;
+    if (
+      channel !== "lens:renderer-heartbeat" &&
+      channel !== "lens:draft-unsafe" &&
+      channel !== "lens:durable-draft-unsafe"
+    ) return;
     if (!admitted || !event.senderFrame || event.senderFrame !== wc.mainFrame ||
         !isLensAppDocumentUrl(event.senderFrame.url, appEntry)) return;
     if (channel === "lens:draft-unsafe") {
@@ -74,6 +111,13 @@ function watchRenderer(win, bridge, {
       }
       return;
     }
+    if (channel === "lens:durable-draft-unsafe") {
+      if (typeof value === "boolean") durableUnsafe = value;
+      return;
+    }
+    if (flag && typeof flag === "object") observe(flag);
+    // Any admitted heartbeat proves the renderer is alive, even while covered or on another workspace.
+    gpuRecovery?.noteHeartbeat?.(wc.id);
     if (value !== true) return reset();
     const t = now();
     if (stalled || awaitingBeat) report("recovered", beat === null ? 0 : t - beat);
@@ -85,7 +129,7 @@ function watchRenderer(win, bridge, {
   function recover(elapsed) {
     attempted = true;
     if (locked) return report("loop_suppressed", elapsed);
-    if (unsafe.size) return report("draft_at_risk", elapsed);
+    if (unsafe.size || durableUnsafe) return report("draft_at_risk", elapsed);
     if (wc.isDevToolsOpened?.()) return report("debugger_open", elapsed);
     if (!isLensAppDocumentUrl(wc.mainFrame?.url, appEntry)) return report("document_changed", elapsed);
     locked = awaitingBeat = true;
@@ -117,6 +161,7 @@ function watchRenderer(win, bridge, {
       beat = t;
       return;
     }
+    if (gpuRecovery?.isRecovering?.()) return;
     if (stalled) {
       if (!attempted && t - beat >= 8000) recover(t - beat);
       return;
@@ -141,5 +186,6 @@ function watchRenderer(win, bridge, {
   }, 500);
   timer.unref();
   wc.once("destroyed", () => clearInterval(timer));
+  return diagnostics;
 }
 module.exports = { watchRenderer, frames };

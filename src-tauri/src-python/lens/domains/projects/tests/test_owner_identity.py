@@ -131,7 +131,7 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
         action_item_create_impl(
             ActionItemCreateArgs(
                 item=ActionItem(
-                    id="task-t1438-1",
+                    id="task-owner-1",
                     title="Resolve owner identity for headed agents",
                     egregoreProjectId=p.id,
                     assignee=ActionItemAssignee(type="user", id="researcher"),

@@ -14,11 +14,9 @@ const worker = rosterAgent("bot-id", "bot");
 function run({
   bodies,
   delivery,
-  deliveryNow,
 }: {
   bodies: Record<string, string>;
   delivery?: CommentDelivery;
-  deliveryNow?: (note: WaitingReviewNote) => CommentDelivery | null;
 }) {
   const port = addressingPort((entryId) => bodies[entryId.replace("entry-", "")] ?? "");
   const entryFor = vi.fn(async ({ threadId }: WaitingReviewNote) =>
@@ -30,7 +28,7 @@ function run({
     result: sendWaitingReviewNotes({
       port: port as unknown as CommentsPort,
       notes,
-      deliveryNow: deliveryNow ?? (() => delivery ?? null),
+      delivery,
       entryFor,
     }),
   };
@@ -95,26 +93,14 @@ it("an owner stored by id with no target at all is unreachable; it is never foun
   ]);
 });
 
-it("resolves each note at Send from the delivery current then, not one captured earlier", async () => {
-  const nexus = nexusSend();
-  const before = kitDelivery([], { rosterTargets: [owner, worker], owner, send: nexus.send });
-  const newWorker = rosterAgent("bot-2", "bot");
-  const after = kitDelivery([], { rosterTargets: [owner, newWorker], owner, send: nexus.send });
-  let current = before;
-  const port = addressingPort();
-  // The roster changes while the first note's entry is being picked: both notes go to the live reviewer.
-  const entryFor = vi.fn(async ({ threadId }: WaitingReviewNote) => {
-    current = after;
-    return { id: `entry-${threadId}`, body: "@bot note" } as CommentEntry;
+it("sends every note to whom the delivery named at the press, also when its agent is gone by then", async () => {
+  const nexus = nexusSend({ bot: "This agent is no longer available on the connected Gateway." });
+  const delivery = kitDelivery([], { rosterTargets: [owner, worker], owner, send: nexus.send });
+  const report = await run({ bodies: { t1: "@bot note", t2: "@bot another" }, delivery }).result;
+  expect(nexus.send.mock.calls.map(([target]) => target.direct?.agentId)).toEqual(["triage-id", "bot-id", "triage-id", "bot-id"]);
+  expect(reviewSendReportLines(report)).toEqual({
+    sent: "Sent to @triage", problems: ["Not sent to @bot: This agent is no longer available on the connected Gateway."],
   });
-  await sendWaitingReviewNotes({
-    port: port as unknown as CommentsPort,
-    notes: [{ threadId: "t1", number: 1 }, { threadId: "t2", number: 2 }],
-    deliveryNow: () => current,
-    entryFor,
-  });
-  const sentTo = nexus.send.mock.calls.map(([target]) => target.direct?.agentId);
-  expect(sentTo).toEqual(["triage-id", "bot-2", "triage-id", "bot-2"]);
 });
 
 it("a note with no owner and no mention is not sent and says why", async () => {
@@ -123,4 +109,20 @@ it("a note with no owner and no mention is not sent and says why", async () => {
   const report = await run({ bodies: { t1: "tighten this" }, delivery }).result;
   expect(nexus.send).not.toHaveBeenCalled();
   expect(report.notices).toEqual(["Note 1 has no owner and mentions no agent, so it was not sent."]);
+});
+
+it("sends several comments of one note one by one, keeps what failed and says so, and never repeats one that is taken", async () => {
+  const nexus = nexusSend();
+  nexus.send.mockResolvedValueOnce({ status: "refused", reason: "not reachable" });
+  const delivery = kitDelivery([], { rosterTargets: [owner], owner, send: nexus.send });
+  const port = addressingPort((id) => id);
+  const report = await sendWaitingReviewNotes({
+    port: port as unknown as CommentsPort, delivery,
+    notes: ["e1", "e2", "e3"].map((entryId) => ({ threadId: "t", number: 1, entryId })),
+    entryFor: async ({ entryId }) => ({ id: entryId, body: entryId, recipients: entryId === "e3" ? [{ delivery: { state: "unknown" } }] : [] }) as unknown as CommentEntry,
+  });
+  expect(port.addressEntry.mock.calls.map(([id]) => id)).toEqual(["e1", "e2"]);
+  expect(report.untaken).toEqual(["e1"]);
+  expect(reviewSendReportLines(report)).toEqual({ sent: "Sent to @triage",
+    problems: ["Not sent to @triage: not reachable", "1 of 3 comments was not sent and is still here."] });
 });

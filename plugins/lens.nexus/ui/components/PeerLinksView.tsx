@@ -26,6 +26,7 @@ import {
   remoteNodeOf,
   visibleMembers,
 } from "../model";
+import { formatSinceTimestamp } from "../machinesDevicesModel";
 import {
   classifyAcceptError,
   cleanNexusVersion,
@@ -213,6 +214,16 @@ export function PeerLinksView({
   const channels = snapshot.threads;
 
   const [selectedNode, setSelectedNode] = useState<string | null>(initialNode);
+  const appliedInitialNodeRef = useRef<string | null>(
+    initialNode?.trim().toLowerCase() || null,
+  );
+  useEffect(() => {
+    const trimmed = initialNode?.trim() ?? "";
+    const normalized = trimmed.toLowerCase() || null;
+    if (normalized === appliedInitialNodeRef.current) return;
+    appliedInitialNodeRef.current = normalized;
+    if (trimmed) setSelectedNode(trimmed);
+  }, [initialNode]);
   const [modal, setModal] = useState<
     | null
     | { kind: "add"; tab: "create" | "accept" }
@@ -277,10 +288,17 @@ export function PeerLinksView({
       setCreatedInvite(null);
       setShareDraft(null);
       setBusy(false);
-    } else if (scopeReady && selectedNode && !links.some((l) => l.node === selectedNode)) {
+    } else if (
+      scopeReady &&
+      selectedNode &&
+      !links.some((l) => l.node.toLowerCase() === selectedNode.toLowerCase())
+    ) {
       setSelectedNode(null);
       setModal((prev) =>
-        prev?.kind === "remove" && prev.node === selectedNode ? null : prev,
+        prev?.kind === "remove" &&
+        prev.node.toLowerCase() === selectedNode.toLowerCase()
+          ? null
+          : prev,
       );
     }
   }, [error, loading, scopeReady, selectedNode, links]);
@@ -389,7 +407,9 @@ export function PeerLinksView({
   const selectedLink = useMemo(
     () =>
       scopeReady && selectedNode && visibleLinks.length > 0
-        ? visibleLinks.find((l) => l.node === selectedNode) ?? null
+        ? visibleLinks.find(
+            (l) => l.node.toLowerCase() === selectedNode.toLowerCase(),
+          ) ?? null
         : null,
     [scopeReady, selectedNode, visibleLinks],
   );
@@ -991,6 +1011,12 @@ export function PeerLinksView({
     const waitingFor = selectedLink.ownerName?.trim()
       ? `${selectedLink.ownerName.trim()}'s machine`
       : node;
+    const unreachableSince = isUnreachable
+      ? formatSinceTimestamp(
+          selectedLink.lastDisconnectedAt ?? selectedLink.lastConnectedAt,
+          Date.now(),
+        )
+      : null;
     return frame(
       <>
         <PageHeader
@@ -1002,8 +1028,10 @@ export function PeerLinksView({
         {isUnreachable ? (
           <InsetBox role="status" testId="nexus-machine-unreachable-note">
             <p>
-              Can&apos;t reach {node}. Lens keeps trying. What you share stays as set and
-              applies again when it is back.
+              {unreachableSince
+                ? `Can't be reached since ${unreachableSince}.`
+                : `Can't reach ${node}.`}{" "}
+              Lens keeps trying. What you share stays as set and applies again when it is back.
               {detailQueued > 0
                 ? ` ${detailQueued === 1 ? "One message is" : `${detailQueued} messages are`} waiting for ${waitingFor} and will send when it reconnects.`
                 : ""}

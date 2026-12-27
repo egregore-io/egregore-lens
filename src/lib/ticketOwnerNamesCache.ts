@@ -1,6 +1,11 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { lensRuntimeVisit } from "@/runtime";
-import { ticketOwnerDisplay, type TicketOwnerChoice, type TicketOwnerDisplay } from "./ticketOwnerDisplay";
+import {
+  resolveRegisteredOwnerLabel,
+  ticketOwnerDisplay,
+  type TicketOwnerChoice,
+  type TicketOwnerDisplay,
+} from "./ticketOwnerDisplay";
 
 const names = new Map<string, readonly TicketOwnerChoice[]>();
 const listeners = new Set<() => void>();
@@ -45,9 +50,15 @@ export function useTicketOwnerDisplay(): (projectId: string | null | undefined, 
     () => (projectId, id) => {
       if (projectId) {
         const scoped = names.get(keyOf(projectId)) ?? null;
+        if (resolveRegisteredOwnerLabel(scoped, id)) {
+          return ticketOwnerDisplay(scoped, id);
+        }
+        const fallback = allVisitOwners();
+        if (fallback && resolveRegisteredOwnerLabel(fallback, id)) {
+          return ticketOwnerDisplay(fallback, id);
+        }
         const primary = ticketOwnerDisplay(scoped, id);
         if (!primary.unknown) return primary;
-        const fallback = allVisitOwners();
         if (fallback) {
           const crossProject = ticketOwnerDisplay(fallback, id);
           if (!crossProject.unknown) return crossProject;

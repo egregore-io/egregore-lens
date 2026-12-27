@@ -411,7 +411,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     fireEvent.change(reply, { target: { value: "@bot please check the redirect" } });
     fireEvent.click(plainSend("Send comment on TH-1 to bot"));
     await within(await screen.findByRole("listitem", { name: "Comment TH-1#2" })).findByText(/Sent to @bot/);
-    expect(host.send).toHaveBeenCalledWith(WORKER, expect.objectContaining({ key: expect.stringMatching(/^lens-comment:snap-/) }));
+    expect(host.send).toHaveBeenCalledWith(WORKER, expect.objectContaining({ key: expect.stringMatching(/^lens-comment:\S+$/) }));
   });
 
   it("offers nothing to send to, quietly, when the project has no linked agent", async () => {
@@ -743,7 +743,7 @@ describe("CommentThreads: sending to an agent", () => {
     for (const [, message] of host.send.mock.calls) {
       // The comment's text in its message-thread envelope; nothing else is attached.
       expect(Object.keys(message).sort()).toEqual(["key", "text"]);
-      expect(message.key).toMatch(/^lens-comment:snap-\d+:/);
+      expect(message.key).toMatch(/^lens-comment:\S+$/);
       expect(JSON.parse(message.text)).toMatchObject({
         type: "message-thread",
         source: "action-board",
@@ -774,7 +774,7 @@ describe("CommentThreads: sending to an agent", () => {
             : { status: "accepted", providerId: "lens.nexus", messageId: "m_t" },
       });
       const { rerender } = render(<CommentThreads subject={subject} delivery={host} />);
-      await startThread("@bot ping", "Send first comment of a new comment thread to triage and bot");
+      await startThread("ping @bot", "Send first comment of a new comment thread to triage and bot");
       const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
       await within(record).findByText("Not sent to @bot: agent not found");
       expect(within(record).getByText(/Sent to @triage/)).toBeTruthy();
@@ -796,7 +796,7 @@ describe("CommentThreads: sending to an agent", () => {
   it("an @name with no live agent says it isn't a live agent; the others are still sent", async () => {
     const host = delivery(COORDINATOR_OWNER);
     render(<CommentThreads subject={subject} delivery={host} />);
-    await startThread("@ghost and @bot please look", "Send first comment of a new comment thread to triage and bot");
+    await startThread("please look, @ghost and @bot", "Send first comment of a new comment thread to triage and bot");
     const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
     await within(record).findByText("Not sent to @ghost: @ghost isn't a live agent.");
     expect(within(record).getByText(/Sent to @triage @bot/)).toBeTruthy();
@@ -852,8 +852,10 @@ describe("CommentThreads: sending to an agent", () => {
       { recipient: COORDINATOR.recipient, label: "triage" },
       { recipient: WORKER.recipient, label: "bot" },
     ]);
-    await port.recordReceipt(addressed.recipients[0]!.snapshotId, { state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_1" });
-    await port.recordReceipt(addressed.recipients[1]!.snapshotId, { state: "failed", detail: "agent not found" });
+    // A receipt goes back with the key its send was given, where the store gives one.
+    const [accepted, failed] = addressed.recipients.map(({ snapshotId, dispatchKey }) => ({ snapshotId, key: dispatchKey === undefined ? {} : { dispatchKey } }));
+    await port.recordReceipt(accepted.snapshotId, { ...accepted.key, state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_1" });
+    await port.recordReceipt(failed.snapshotId, { ...failed.key, state: "failed", detail: "agent not found" });
     const host = delivery(COORDINATOR_OWNER);
     render(<CommentThreads subject={subject} delivery={host} port={port} />);
     const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
@@ -901,8 +903,10 @@ describe("CommentThreads: sending to an agent", () => {
   it("sends nothing once the comment store is refused: the panel goes read-only", async () => {
     const host = delivery(COORDINATOR_OWNER);
     render(<Bridge><CommentThreads subject={subject} delivery={host} /></Bridge>);
+    const box = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    await act(async () => { fireEvent.change(box, { target: { value: "Ping" } }); });
     backend.comments.refuse("unknown comment schema");
-    await startThread("Ping", "Send first comment of a new comment thread to triage");
+    fireEvent.click(plainSend("Send first comment of a new comment thread to triage"));
     await screen.findByText(STORE_READ_ONLY_TEXT);
     expect(host.send).not.toHaveBeenCalled();
     expect(wire("comments.entry_address")).toEqual([]);

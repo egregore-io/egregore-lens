@@ -11,6 +11,7 @@
 // not; without that file the seeded six stand in.
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT, LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { listProjectDocs, type ProjectDocSummary } from "@/ui/extensions/host";
 import {
   PROJECT_WIKI_KINDS,
@@ -176,7 +177,7 @@ function changed(event: Event) {
   const id = detail.id ?? detail.project_id;
   const kinds = PROJECT_WIKI_KINDS.filter(kind => kind === detail.doc_kind || kind === detail.source_kind);
   const foldersChanged = detail.resource_added || detail.resource_removed || detail.resource_updated;
-  const fullRefresh = Boolean(detail.resync || detail.sections);
+  const fullRefresh = Boolean(missedEvents(detail) || detail.sections);
   if (!kinds.length && !foldersChanged && !fullRefresh && !detail.commit && !detail.page_saved &&
       Object.keys(detail).some(key => key !== "id" && key !== "project_id")) return;
   for (const key of projects.keys()) {

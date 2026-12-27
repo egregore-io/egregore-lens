@@ -57,6 +57,38 @@ function hover(trigger: HTMLElement) {
 }
 
 describe("discussion references as chips", () => {
+  it("opens a file's discussion without a preview", async () => {
+    read.mockResolvedValue({ ownerKind: "file", ownerId: "file-1", ownerRef: "/work/plan.md", threadId: "thread-5", threadRef: "TH-42" });
+    render(<LensRuntimeProvider runtime={installedRuntime}><p><ReferenceText text="See TH-42" /></p></LensRuntimeProvider>);
+    const chip = await screen.findByRole("button", { name: "TH-42" });
+    hover(chip);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(latest).not.toHaveBeenCalled();
+    fireEvent.click(chip);
+    await waitFor(() => expect(open).toHaveBeenCalledWith("TH-42", layout, expect.objectContaining({ ownerKind: "file" }), installedRuntime));
+  });
+
+  it.each([["found", "TH-42:003:001"], ["unknown", "TH-99:003:001"]])("shows one message as its discussion, and copies what was written: %s", async (_which, written) => {
+    read.mockImplementation(async (asked: string) => asked === "TH-42:003:001" ? { ...task, entryId: "comment-9" } : null);
+    const shown = written.slice(0, 5);
+    const { container } = render(<LensRuntimeProvider runtime={installedRuntime}><p><ReferenceText text={`See ${written} now`} /></p></LensRuntimeProvider>);
+    await act(async () => {});
+    if (written === "TH-42:003:001") {
+      const chip = await screen.findByRole("button", { name: "TH-42" });
+      fireEvent.click(chip);
+      await waitFor(() => expect(open).toHaveBeenCalledWith(written, layout, expect.objectContaining({ entryId: "comment-9" }), installedRuntime));
+    }
+    // The full text is there to copy, without a size and unnamed to a screen reader.
+    expect(container.textContent).toContain(written);
+    const seen = container.cloneNode(true) as HTMLElement;
+    seen.querySelectorAll(".lens-refchip-written").forEach(node => node.remove());
+    expect(seen.textContent).not.toContain(":003");
+    for (const node of [seen, ...seen.querySelectorAll("*")]) {
+      for (const { name, value } of node.attributes) expect([name, value]).not.toEqual([name, expect.stringContaining(":003")]);
+    }
+    expect(container.querySelector(`[aria-label="${shown}"]`)).toBeTruthy();
+  });
+
   it("opens verified typed or backticked references without activating their surrounding row", async () => {
     const row = vi.fn();
     render(<div onClick={row}><ReferenceText code text={"T-7/TH-42, `D-2/TH-43` and TH-42."} /></div>);

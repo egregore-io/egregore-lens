@@ -4,17 +4,48 @@
 
 import { isOpaqueAgentId } from "./humanLabels";
 
+/**
+ * What an agent's face is drawn from, everywhere in Lens: its name. Only one
+ * whose name is not known keeps its stored id.
+ */
+export function agentFaceSeed(name: string, id?: string | null): string {
+  return !name || name === "Agent" || name === "Unknown agent" ? id || name : name;
+}
+
 export type TicketOwnerChoice = Readonly<{ id: string; label: string }>;
 export type TicketOwnerDisplay = Readonly<{ name: string; title: string; unknown: boolean }>;
 
 /**
- * A known agent's exact id reads as its name; a plain stored name reads as itself; an agent
- * id that no known agent has reads "Unknown agent" (or "Agent" while the agents are still
- * read, `owners` null), with the id only in the hover text.
+ * Resolves either an exact registered owner id or an unambiguous
+ * case-insensitive match against a registered agent's label.
+ */
+export function resolveRegisteredOwnerLabel(
+  owners: readonly TicketOwnerChoice[] | null,
+  raw: string,
+): string | null {
+  if (!raw || !owners?.length) return null;
+  const exact = owners.find((owner) => owner.id === raw)?.label;
+  if (exact) return exact;
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return null;
+  const matchedLabels = new Set<string>();
+  for (const owner of owners) {
+    if (owner.label.trim().toLowerCase() === lower) {
+      matchedLabels.add(owner.label.trim());
+    }
+  }
+  return matchedLabels.size === 1 ? [...matchedLabels][0] : null;
+}
+
+/**
+ * A known agent's exact id or written name reads as its registered name; an
+ * unregistered plain stored name reads as itself; an agent id that no known
+ * agent has reads "Unknown agent" (or "Agent" while the agents are still read,
+ * `owners` null), with the id only in the hover text.
  */
 export function ticketOwnerDisplay(owners: readonly TicketOwnerChoice[] | null, id: string): TicketOwnerDisplay {
   if (!id) return { name: "", title: "", unknown: false };
-  const label = owners?.find((owner) => owner.id === id)?.label;
+  const label = resolveRegisteredOwnerLabel(owners, id);
   if (label) return { name: label, title: label, unknown: false };
   if (!isOpaqueAgentId(id)) return { name: id, title: id, unknown: false };
   return { name: owners ? "Unknown agent" : "Agent", title: id, unknown: true };

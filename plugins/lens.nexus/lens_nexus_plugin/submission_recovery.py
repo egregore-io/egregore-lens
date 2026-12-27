@@ -12,6 +12,13 @@ import sqlite3
 from lens_nexus.config import NexusAuth, normalize_gateway_url
 
 
+#: Nexus's code for a redirect it refused because no turn was running. Nothing was written.
+NO_TURN_RUNNING = -32006
+
+#: Ends the ID under which a refused redirect goes out as a prompt (refusedSteer.ts makes it).
+_PROMPT_SUFFIX = ":prompt"
+
+
 class SubmissionConflict(ValueError):
     """An existing original ID cannot be treated as a fresh failed attempt."""
 
@@ -156,7 +163,7 @@ class SubmissionJournal:
         finally:
             connection.close()
 
-    def capture(self, scope, gateway, agent, session, name, client, operation, text, *, now, allow_retry=False):
+    def capture(self, scope, gateway, agent, session, name, client, operation, text, *, now, allow_retry=False, viewer=None):
         if operation not in ("prompt", "steer") or len(text.encode()) > 1_048_576:
             raise ValueError("submission inspection exceeds supported limits")
         values = (scope, client, gateway, agent, session, name, operation, text)
@@ -168,17 +175,19 @@ class SubmissionJournal:
                 if allow_retry and operation == "prompt":
                     return True
                 return False
-            if db.execute("SELECT count(*) FROM inspections WHERE scope=?", (scope,)).fetchone()[0] >= self.capacity:
+            if db.execute("SELECT count(*) FROM inspections WHERE scope=? AND command IS NULL", (scope,)).fetchone()[0] >= self.capacity:
                 raise ValueError("submission inspection capacity reached; resolve retained submissions first")
+            if operation == "prompt" and client.endswith(_PROMPT_SUFFIX):
+                self._replace_refused(db, scope, agent, session, client.removesuffix(_PROMPT_SUFFIX), viewer, now)
             total = db.execute("SELECT count(*) FROM inspections").fetchone()[0]
             overflow = total - self.capacity + 1
             if overflow > 0:
-                # Evict the oldest rows from other (stale/rotated) scopes instead
-                # of letting orphaned scopes starve the active scope.
+                # Evict what has arrived, then the oldest rows from other (stale/rotated)
+                # scopes. A message of this scope without a known arrival always stays.
                 db.execute(
                     """DELETE FROM inspections WHERE rowid IN (
-                        SELECT rowid FROM inspections WHERE scope != ?
-                        ORDER BY created ASC, rowid ASC LIMIT ?
+                        SELECT rowid FROM inspections WHERE scope != ? OR command IS NOT NULL
+                        ORDER BY (command IS NULL), created ASC, rowid ASC LIMIT ?
                     )""",
                     (scope, overflow),
                 )
@@ -193,6 +202,16 @@ class SubmissionJournal:
                 )
             db.execute("INSERT INTO inspections VALUES (?,?,?,?,?,?,?,?,?,NULL)", (*values, now))
             return True
+
+    def _replace_refused(self, db, scope, agent, session, client, viewer, now):
+        """The prompt takes the refused redirect's place: one message, also after a restart."""
+        refused = db.execute("SELECT command FROM inspections WHERE scope=? AND client=? AND agent=? AND session=?"
+                             " AND operation='steer'", (scope, client, agent, session)).fetchone()
+        if refused is None:
+            return
+        if viewer is not None and refused[0] is not None:
+            self._keep_dismissal(db, viewer, agent, session, refused[0], client, "other", now)
+        db.execute("DELETE FROM inspections WHERE scope=? AND client=? AND operation='steer'", (scope, client))
 
     def pending(self, scope, agent, session):
         with self._db() as db:
@@ -210,8 +229,10 @@ class SubmissionJournal:
                 raise ValueError("original command mapping changed")
             db.execute("UPDATE inspections SET command=? WHERE scope=? AND client=?", (command, scope, client))
 
-    def inspection_order(self, scope, agent, session):
-        records = self.pending(scope, agent, session)
+    def inspection_order(self, scope, agent, session, named=()):
+        """The messages without a known arrival, the longest unasked first, and every one that the chat names."""
+        records = [record for record in self.pending(scope, agent, session)
+                   if record["commandId"] is None or record["clientMessageId"] in named]
         with self._db() as db:
             cursor = db.execute("SELECT created, client FROM inspection_cursors WHERE scope=? AND agent=? AND session=?", (scope, agent, session)).fetchone()
         if cursor is None:
@@ -227,12 +248,25 @@ class SubmissionJournal:
             db.execute("INSERT OR REPLACE INTO inspection_cursors VALUES (?,?,?,?,?)",
                        (scope, agent, session, record["createdAt"], record["clientMessageId"]))
 
-    def reconciled(self, scope, agent, session, client, command):
-        # Only a consumer acknowledgement of the exact proved mapping retires
-        # an inspection. Missing upstream state never enters this path.
+    def settle(self, scope, known):
+        """These messages have arrived: {client id: Nexus's command id}. They stay here, so that the same request is
+        never a second send, but nobody looks for them again."""
         with self._db() as db:
-            db.execute("DELETE FROM inspections WHERE scope=? AND agent=? AND session=? AND client=? AND command=?", (scope, agent, session, client, command))
-            db.execute("DELETE FROM inspection_cursors WHERE scope=? AND agent=? AND session=? AND NOT EXISTS (SELECT 1 FROM inspections WHERE scope=? AND agent=? AND session=?)", (scope, agent, session, scope, agent, session))
+            db.executemany("UPDATE inspections SET command=? WHERE scope=? AND client=? AND command IS NULL",
+                           [(command, scope, client) for client, command in known.items()])
+
+    def left_open(self, scope, viewer, agent, session, known):
+        """How many messages of this session have no known arrival, and every row that was dismissed in it."""
+        with self._db() as db:
+            waiting = [row[0] for row in db.execute(
+                "SELECT client FROM inspections WHERE scope=? AND agent=? AND session=? AND command IS NULL", (scope, agent, session))]
+            dismissed = db.execute("""SELECT command, client, evidence FROM queue_dismissal_acks
+                WHERE viewer=? AND agent=? AND session=? ORDER BY created DESC, rowid DESC LIMIT 128""", (viewer, agent, session)).fetchall()
+        heard = {client: known[client] for client in waiting if client in known}
+        if heard:
+            self.settle(scope, heard)
+        return len(waiting) - len(heard), [
+            {"commandId": row[0], "evidence": row[2], **({"clientMessageId": row[1]} if row[1] else {})} for row in reversed(dismissed)]
 
     def dismiss(self, viewer, agent, session, command, client, evidence, *, now):
         # The user's acknowledgement, a display preference: not cancellation
@@ -241,17 +275,21 @@ class SubmissionJournal:
         if evidence not in DISMISSAL_EVIDENCE:
             raise ValueError("dismissal evidence must be unconfirmed or other")
         with self._db() as db:
-            # Another submission reusing this command id with another client
-            # id takes the row over: the earlier one then shows again (a
-            # dismissal never hides a submission it was not made on).
-            db.execute("""INSERT INTO queue_dismissal_acks VALUES (?,?,?,?,?,?,?)
-                ON CONFLICT(viewer, agent, session, command) DO UPDATE
-                SET client=COALESCE(excluded.client, queue_dismissal_acks.client),
-                    evidence=excluded.evidence, created=excluded.created""",
-                (viewer, agent, session, command, client, evidence, now))
-            db.execute("""DELETE FROM queue_dismissal_acks WHERE viewer=? AND rowid NOT IN (
-                SELECT rowid FROM queue_dismissal_acks WHERE viewer=?
-                ORDER BY created DESC, rowid DESC LIMIT ?)""", (viewer, viewer, DISMISSAL_CAPACITY))
+            self._keep_dismissal(db, viewer, agent, session, command, client, evidence, now)
+
+    @staticmethod
+    def _keep_dismissal(db, viewer, agent, session, command, client, evidence, now):
+        # Another submission reusing this command id with another client
+        # id takes the row over: the earlier one then shows again (a
+        # dismissal never hides a submission it was not made on).
+        db.execute("""INSERT INTO queue_dismissal_acks VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(viewer, agent, session, command) DO UPDATE
+            SET client=COALESCE(excluded.client, queue_dismissal_acks.client),
+                evidence=excluded.evidence, created=excluded.created""",
+            (viewer, agent, session, command, client, evidence, now))
+        db.execute("""DELETE FROM queue_dismissal_acks WHERE viewer=? AND rowid NOT IN (
+            SELECT rowid FROM queue_dismissal_acks WHERE viewer=?
+            ORDER BY created DESC, rowid DESC LIMIT ?)""", (viewer, viewer, DISMISSAL_CAPACITY))
 
     def dismissed(self, viewer, agent, session, selectors):
         # Query only this bounded viewport and retained inspections, rather

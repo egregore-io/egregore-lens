@@ -34,7 +34,7 @@
 }
 .ticket-project-audit .audit-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lens-space-2); }
 .ticket-project-audit time, .ticket-project-audit .audit-line > button:first-of-type { margin-inline-start: auto; }
-.ticket-project-audit button:not(.lens-refchip), .ticket-audit-picker button {
+.ticket-project-audit button:not(.lens-refchip) {
   display: inline-flex;
   align-items: center;
   justify-self: start;
@@ -46,9 +46,7 @@
   background: transparent;
   font-size: var(--lens-text-sm);
 }
-.ticket-audit-picker { display: grid; gap: var(--lens-space-2); }
-.ticket-audit-picker button { width: 100%; text-align: start; min-height: 2.75rem; color: inherit; }
-.ticket-project-audit button:not(.lens-refchip):hover, .ticket-audit-picker button:hover {
+.ticket-project-audit button:not(.lens-refchip):hover {
   color: var(--lens-text-primary);
   background: var(--lens-bg-hover);
 }

@@ -1,5 +1,5 @@
+import { missingHarnessHint } from "../harnesses";
 import { useState } from "react";
-import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   suggestAgentName,
   visibleMembers,
@@ -8,6 +8,8 @@ import {
   type NexusAgentLaunchResult,
 } from "../model";
 import type { NexusUi } from "../runtime";
+import { attachPlainActionError, formatAgentActionError } from "../lifecycleErrors";
+import { ErrorDetails } from "./ErrorDetails";
 import { launchBootLine } from "../roleDriver";
 
 /**
@@ -40,10 +42,14 @@ export function LaunchAgentForm({
   const [cwd, setCwd] = useState("");
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [errorUncertain, setErrorUncertain] = useState(false);
 
   async function launchAgent() {
     setLaunching(true);
     setError(null);
+    setErrorDetail(null);
+    setErrorUncertain(false);
     const body = {
       kind,
       ...(name.trim() ? { name: name.trim() } : {}),
@@ -52,16 +58,22 @@ export function LaunchAgentForm({
       initialPrompt: launchBootLine(null),
     } satisfies NexusAgentLaunchArgs;
     try {
-      const result = await ui.ctx.backend.invoke<NexusAgentLaunchResult>(
-        "agent_launch",
-        body,
-      );
+      const result = typeof ui.launchAgent === "function"
+        ? await ui.launchAgent(body)
+        : await ui.ctx.backend.invoke<NexusAgentLaunchResult>("agent_launch", body);
       await ui.store.refresh();
       onLaunched(result);
     } catch (err) {
-      const message = humanErrorMessage(err, "Could not launch agent.");
-      setError(message);
-      ui.ctx.fail("nexus.agent_launch", err);
+      const formatted = formatAgentActionError({
+        action: "start",
+        agentName: name.trim() || undefined,
+        error: err,
+      });
+      setError(missingHarnessHint(err, kind) ?? formatted.message);
+      setErrorDetail(formatted.technicalDetail);
+      setErrorUncertain(formatted.uncertain);
+      // Retry lives in the form itself so a toast never replays stale form values.
+      ui.ctx.fail("nexus.agent_launch", attachPlainActionError(err, formatted));
     } finally {
       setLaunching(false);
     }
@@ -81,6 +93,7 @@ export function LaunchAgentForm({
           >
             <option value="claude">claude</option>
             <option value="codex">codex</option>
+            <option value="agy">Antigravity</option>
             <option value="opencode">opencode</option>
             <option value="hermes">hermes</option>
           </select>
@@ -110,15 +123,16 @@ export function LaunchAgentForm({
         <button
           type="button"
           className="nx-ghostbtn"
-          disabled={launching}
+          disabled={launching || errorUncertain}
           onClick={() => void launchAgent()}
         >
-          {launching ? "Launching…" : submitLabel}
+          {launching ? "Launching…" : error && !errorUncertain ? "Start again" : submitLabel}
         </button>
       </div>
       {error ? (
         <div className="nx-error" role="alert">
-          {error}
+          <div>{error}</div>
+          <ErrorDetails detail={errorDetail} />
         </div>
       ) : null}
     </>

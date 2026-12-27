@@ -486,6 +486,7 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
                 _AnyArgs(
                     projection="lens",
                     item={
+                        "metadata": {"ticketType": "issue"},
                         "id": "item-jira-demo-1",
                         "title": "Build Action Board Jira sync demo",
                         "description": "Line one\n\nLine two with details",
@@ -632,6 +633,7 @@ def test_jira_e2e_connect_push_poll_error_and_disconnect(
                 _AnyArgs(
                     projection="lens",
                     item={
+                        "metadata": {"ticketType": "issue"},
                         "id": "item-other-project-1",
                         "title": "Other project ticket",
                         "description": "Should not sync under proj-demo-1",
@@ -742,7 +744,7 @@ def test_jira_status_mapping_counts_and_stale_ids(
     isolated_board_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    secret_token = "ATATT3x_T1754_MAP_TOKEN_999"
+    secret_token = "ATATT3x_MAP_TOKEN_999"
     state = MockJiraState(valid_email="operator@example.com", valid_token=secret_token)
     state.workflow_statuses = [
         ("11", "Intake Queue", "new"),
@@ -753,7 +755,7 @@ def test_jira_status_mapping_counts_and_stale_ids(
     ]
     server, base_url = _start_mock_jira(state)
     svc = BoardService()
-    project_id = "proj-t1754-map"
+    project_id = "proj-jira-map"
     _seed_test_projects(project_id)
 
     staged_events: list[tuple[str, str, dict[str, Any]]] = []
@@ -836,6 +838,7 @@ def test_jira_status_mapping_counts_and_stale_ids(
                 _AnyArgs(
                     projection="lens",
                     item={
+                        "metadata": {"ticketType": "issue"},
                         "id": "item-map-1",
                         "title": "Mapped workflow ticket",
                         "description": "Tests ID-keyed status mapping",
@@ -907,12 +910,12 @@ def test_jira_token_rejected_state_and_pause_switch(
     isolated_board_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    initial_token = "ATATT3x_T1754_INITIAL_111"
-    rotated_token = "ATATT3x_T1754_ROTATED_222"
+    initial_token = "ATATT3x_INITIAL_111"
+    rotated_token = "ATATT3x_ROTATED_222"
     state = MockJiraState(valid_email="operator@example.com", valid_token=initial_token)
     server, base_url = _start_mock_jira(state)
     svc = BoardService()
-    project_id = "proj-t1754-auth"
+    project_id = "proj-jira-auth"
     _seed_test_projects(project_id)
 
     try:
@@ -933,6 +936,7 @@ def test_jira_token_rejected_state_and_pause_switch(
                 _AnyArgs(
                     projection="lens",
                     item={
+                        "metadata": {"ticketType": "issue"},
                         "id": "item-auth-1",
                         "title": "Auth test ticket",
                         "description": "Verify 401 token_rejected state",
@@ -1005,11 +1009,11 @@ def test_jira_polish_retry_null_key_error_count_and_events(
     isolated_board_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    secret_token = "ATATT3x_T1754_POLISH_777"
+    secret_token = "ATATT3x_POLISH_777"
     state = MockJiraState(valid_email="operator@example.com", valid_token=secret_token)
     server, base_url = _start_mock_jira(state)
     svc = BoardService()
-    project_id = "proj-t1754-polish"
+    project_id = "proj-jira-polish"
     _seed_test_projects(project_id)
 
     staged_events: list[tuple[str, str, dict[str, Any]]] = []
@@ -1043,6 +1047,7 @@ def test_jira_polish_retry_null_key_error_count_and_events(
                 _AnyArgs(
                     projection="lens",
                     item={
+                        "metadata": {"ticketType": "issue"},
                         "id": "item-first-create-fail",
                         "title": "Fails first create then auto-retries",
                         "description": "Verifies background retry + null issueKey",
@@ -1105,7 +1110,7 @@ async def test_cli_jira_live_unix_socket_bridge(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Real `lens projects jira ...` CLI subprocess -> 0600 reply.sock -> ReplyIngress -> BoardService."""
+    """Real `lens-cmd projects jira ...` CLI subprocess -> 0600 reply.sock -> ReplyIngress -> BoardService."""
     import sys
 
     import lens.appspace as appspace
@@ -1237,6 +1242,7 @@ async def test_cli_jira_live_unix_socket_bridge(
             _AnyArgs(
                 projection="lens",
                 item={
+                    "metadata": {"ticketType": "issue"},
                     "id": "item-cli-socket-sync",
                     "title": "CLI live socket sync test",
                     "description": "Created to test projects jira sync over reply.sock",
@@ -1449,6 +1455,7 @@ def test_jira_multi_connection_routing_shared_project_and_disconnect_impact(
                     _AnyArgs(
                         projection="lens",
                         item={
+                            "metadata": {"ticketType": "issue"},
                             "id": iid,
                             "title": title,
                             "description": "Multi-conn test",
@@ -1609,6 +1616,7 @@ def test_jira_lossless_legacy_migration_from_jira_connections(
             _AnyArgs(
                 projection="lens",
                 item={
+                    "metadata": {"ticketType": "issue"},
                     "id": "item-legacy-1",
                     "title": "Legacy ticket updated after migration",
                     "description": "Must update DEMO-1, never create DEMO-2",
@@ -1925,6 +1933,7 @@ def test_jira_sync_no_noop_churn_explicit_kind_60s_poll_and_board_open_pull(
                 _AnyArgs(
                     projection="lens",
                     item={
+                        "metadata": {"ticketType": "issue"},
                         "id": "item-churn-1",
                         "title": "Linked ticket",
                         "description": "Tracks pull churn",
@@ -2012,6 +2021,7 @@ def test_jira_sync_no_noop_churn_explicit_kind_60s_poll_and_board_open_pull(
                 _AnyArgs(
                     projection="lens",
                     item={
+                        "metadata": {"ticketType": "issue"},
                         "id": "item-unlinked-on-open",
                         "title": "Unlinked ticket must not push on board open",
                         "description": "",

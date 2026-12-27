@@ -24,7 +24,7 @@ from lens.domains.workspace.files import (
     workspace_image_thumbnail,
     resolve_workspace_file_target,
 )
-from lens.domains.workspace import file_edit
+from lens.domains.workspace import file_edit, file_names
 from lens.domains.workspace.tree import workspace_tree_payload
 from lens.runtime.command import CommandService, register_command
 from lens.stores.blocking import run_blocking
@@ -32,6 +32,7 @@ from lens.schemas import (
     BeginBinaryWorkspaceFileEditArgs,
     BeginWorkspaceBinaryFileEditArgs,
     BeginWorkspaceFileEditArgs,
+    CreateWorkspaceFileArgs,
     DiscardBinaryWorkspaceFileEditArgs,
     ExportConversationArgs,
     ExportConversationResult,
@@ -39,7 +40,9 @@ from lens.schemas import (
     OpenExternalEditorResult,
     ReadWorkspaceBinaryChunkArgs,
     ReadWorkspaceFileArgs,
+    ReadWorkspaceFileRecordsArgs,
     ReadWorkspaceTreeArgs,
+    RenameWorkspaceFileArgs,
     SaveBinaryWorkspaceFileEditArgs,
     SaveWorkspaceBinaryFileCopyArgs,
     SaveWorkspaceBinaryFileEditArgs,
@@ -53,6 +56,8 @@ from lens.schemas import (
     WorkspaceBinaryStageResult,
     WorkspaceFileEditBeginResult,
     WorkspaceFileEditSaveResult,
+    WorkspaceFileNameResult,
+    WorkspaceFileRecordsResult,
     WorkspaceFileReadResult,
     WorkspaceImageThumbnailArgs,
     WorkspaceImageThumbnailResult,
@@ -225,6 +230,27 @@ class WorkspaceService(CommandService):
                     **({"sha256": result.sha256} if result.sha256 else {}),
                 })
         return result
+
+    @register_command
+    async def create_workspace_file(
+        self, body: CreateWorkspaceFileArgs, app_handle: "AppHandle",
+    ) -> WorkspaceFileNameResult:
+        """Create one empty file, never over an existing one.  wire: workspace.create_workspace_file"""
+        return await run_blocking(file_names.create_workspace_file, body.folder, body.name)
+
+    @register_command
+    async def rename_workspace_file(
+        self, body: RenameWorkspaceFileArgs, app_handle: "AppHandle",
+    ) -> WorkspaceFileNameResult:
+        """Rename one regular file inside its folder.  wire: workspace.rename_workspace_file"""
+        return await run_blocking(file_names.rename_workspace_file, body.path, body.name)
+
+    @register_command
+    async def read_file_records(
+        self, body: ReadWorkspaceFileRecordsArgs, app_handle: "AppHandle",
+    ) -> WorkspaceFileRecordsResult:
+        """What a rename would leave with the old name.  wire: workspace.read_file_records"""
+        return await run_blocking(file_names.read_file_records, body.path)
 
     @register_command
     async def begin_binary_file_edit(

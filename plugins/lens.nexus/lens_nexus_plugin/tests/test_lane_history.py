@@ -2702,6 +2702,61 @@ async def test_cold_open_reads_pact_directly_without_reading_or_splicing_sqlite(
 
 
 @pytest.mark.asyncio
+async def test_a_newly_opened_chat_brings_every_failed_turn_that_only_lens_kept(tmp_path, monkeypatch):
+    """No recording holds why a turn failed, and a new reader knows nothing of it. The page brings it, each with the
+    message it belongs to, and never among the recorded rows."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.channel_history import channel_viewer
+
+    gateway, identity = "http://127.0.0.1:4100", ("overseer", "default")
+    auth, recording = NexusAuth(gateway=gateway, bearer="test"), Recording(3)
+    store = lanes.LaneHistoryStore(tmp_path, gateway)
+    lane = (channel_viewer(gateway, *identity), LANE[1], LANE[2])
+    kept = [row for turn in (1, 2, 3) for row in (
+        {"id": f"message_{turn}", "messageId": f"message_{turn}", "role": "operator", "when": turn * 10, "text": "Please"},
+        {"id": f"event:{turn}", "messageId": None, "role": "agent", "when": turn * 10 + 1, "text": f"Refused {turn}", "turnFailed": True})]
+    lanes.keep_live(store, lane, kept, None, lambda: True, writer_id="before", write_epoch=1)
+    # What the new reader has after the start: nothing.
+    assert lanes.keep_live(store, lane, [], None, lambda: True, writer_id="after", write_epoch=1)[0] == []
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+    monkeypatch.setattr(instance, "_captured_source", lambda _expected: asyncio.sleep(0, result=(None, gateway, auth)))
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(instance, "_gateway_session_transcript", lambda body: recording.read(body.anchor_row_id, body.limit))
+    args = NexusSessionTranscriptArgs(name="coordinator", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway,
+                                      syncLatest=True, direction="before", limit=3)
+    page = await instance.session_transcript(args, None)
+    assert [(turn["after"], turn["row"]["text"]) for turn in page["failedTurns"]] == [
+        ("message_1", "Refused 1"), ("message_2", "Refused 2"), ("message_3", "Refused 3")]
+    assert [row["id"] for row in page["events"]] == ["first-file-1", "first-file-2", "first-file-3"]
+    # An earlier page brings them too, with its own cursors.
+    monkeypatch.setattr(instance, "_channel_history_viewer", lambda _gateway: lane[0])
+    monkeypatch.setattr(instance, "_resolve_gateway", lambda: asyncio.sleep(0, result=(gateway, "test")))
+    earlier = await instance.session_transcript(args.model_copy(update={
+        "sync_latest": False, "anchor_row_id": "3:3", "anchor_seq": 3}), None)
+    assert [row["id"] for row in earlier["events"]] == ["first-file-1", "first-file-2"]
+    assert earlier["failedTurns"] == page["failedTurns"] and earlier["cursors"]["before"] == page["cursors"]["before"]
+    await instance.flush_lane_mirrors()
+    assert "failedTurns" not in store.read(lane, "saved")
+
+    # A copy that cannot be read costs only itself.
+    def broken(*_args):
+        raise ValueError("invalid observed lane copy")
+
+    monkeypatch.setattr(lanes.LaneHistoryStore, "live_copy", broken)
+    page = await instance.session_transcript(args, None)
+    assert "failedTurns" not in page and len(page["events"]) == 3
+
+
+@pytest.mark.asyncio
 async def test_warm_sync_with_anchor_root_id_reads_pact_without_sqlite(tmp_path, monkeypatch):
     """warm incremental sync carrying anchorRootId catches up directly
     against Gateway PACT with zero SQLite reads even when SQLite is empty."""
@@ -2916,3 +2971,43 @@ async def test_session_transcript_returns_without_blocking_on_sqlite_mirror(
     mirrored = store.read(lane, "saved")
     assert mirrored is not None
     assert [r["id"] for r in mirrored["events"]] == [f"first-file-{i}" for i in range(1, 21)]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_on_a_slow_line_gets_the_newest_page_and_a_way_back_instead_of_a_long_catchup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    recording = Recording(275)
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    be = NexusBackend.__new__(NexusBackend)
+    be._host = SimpleNamespace(storage_dir=tmp_path)
+    be._session_source_generation = "g"
+    be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    be._control_auth = SimpleNamespace(identity=lambda _scope: ("overseer", "default"))
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+
+    async def captured(_expected):
+        return None, gateway, auth
+
+    monkeypatch.setattr(be, "_captured_source", captured)
+    monkeypatch.setattr(be, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(be, "_gateway_session_transcript", lambda body, **_: recording.read(body.anchor_row_id, body.limit))
+    held = NexusSessionTranscriptArgs(
+        name="maintainer", agentId=LANE[1], sessionId=LANE[2], expectedGatewayUrl=gateway, syncLatest=True,
+        direction="after", anchorRowId="275:275", anchorSeq=275, anchorRootId="first-file", limit=20, maxCatchup=20)
+
+    recording.n = 400
+    newest = await be.session_transcript(held, None)
+    assert newest["mode"] == "replace"
+    assert [r["id"] for r in newest["events"]] == [f"first-file-{i}" for i in range(381, 401)]
+    # What lies between is not skipped without a word: the page says where it goes on.
+    assert newest["has_before"] is True and newest["cursors"]["before"] == {"row_id": "400:381"}
+
+    recording.n = 410
+    few = await be.session_transcript(held.model_copy(update={"anchor_row_id": "400:400", "anchor_seq": 400}), None)
+    assert few["mode"] == "append"
+    assert [r["id"] for r in few["events"]] == [f"first-file-{i}" for i in range(401, 411)]

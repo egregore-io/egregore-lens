@@ -96,7 +96,7 @@
 .ticket-brief .lens-comments-reply-row:focus-within {
   border-color: var(--lens-text-secondary);
 }
-.ticket-brief .lens-comments-reply-row > .lens-comments-mention-field {
+.ticket-brief .lens-comments-reply-row > .lens-comments-field > .lens-comments-mention-field {
   flex: 1 1 var(--lens-space-8);
 }
 .ticket-brief .lens-comments-reply-row .lens-comments-reply-input {

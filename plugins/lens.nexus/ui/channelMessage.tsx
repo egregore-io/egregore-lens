@@ -1,5 +1,5 @@
 import { ConversationTools } from "./components/ConversationReplies";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/design/primitives/overlays";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@lens/plugin";
 import { useRef, useContext, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, Copy, CornerUpLeft, Quote } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
@@ -35,6 +35,16 @@ import {
   ListItemReplyScope,
 } from "@/ui/features/chat/quotes/ListItemReply";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
+import { classifyDeliveryFailure } from "./deliveryFailureReason";
+import {
+  beginDeliveryResend,
+  collectResendIds,
+  completeDeliveryResend,
+  isCertainResendRefusal,
+  markDeliveryResendUncertain,
+  rollbackDeliveryResend,
+  useDeliveryResendState,
+} from "./resentDeliveryStore";
 import { Identicon } from "./identicon";
 import type { ConversationMode } from "./runtime";
 
@@ -80,29 +90,22 @@ export function ChannelMessageTurn({
   const outgoingTier = typeof metadata?.outgoingTier === "string" ? metadata.outgoingTier : undefined;
   // Grey checkmarks: single check (✓) = sent, one overlapping double check = in context (PACT recorded).
   const rawReason = notDelivered ? metadata?.deliveryReason : metadata?.outgoingReason;
+  const rawErrorCode = notDelivered && typeof metadata?.deliveryErrorCode === "string"
+    ? metadata.deliveryErrorCode
+    : null;
+  const deliveryRecipient = typeof metadata?.deliveryRecipient === "string"
+    ? metadata.deliveryRecipient.trim() || null
+    : null;
+  const failureInfo = notDelivered
+    ? classifyDeliveryFailure({
+        error: rawErrorCode,
+        reason: typeof rawReason === "string" ? rawReason : null,
+        recipient: deliveryRecipient,
+      })
+    : null;
   const peerWaitingLabel = peerWaiting
     ? sentenceCase((typeof rawReason === "string" && rawReason.trim()) || "Waiting for the remote machine")
     : null;
-  const outgoingLabel = peerWaitingLabel ?? (outgoingStatus === "sending" ? "Sending…"
-    : outgoingStatus === "delivered" ? "Delivered"
-      : outgoingStatus === "unconfirmed" ? "Unconfirmed"
-        : outgoingStatus === "failed" ? "Failed"
-          : outgoingStatus === "not_delivered" ? notDeliveredLabel(metadata?.deliveryRecipient) : null);
-  const outgoingIsCheckmark = !peerWaiting && (outgoingStatus === "sent" || outgoingStatus === "in_context");
-  const outgoingCheckGlyph = outgoingStatus === "in_context" ? <DeliveryDoubleCheck /> : "✓";
-  const outgoingCheckAriaLabel = outgoingStatus === "in_context"
-    ? "In context"
-    : outgoingTier === "proxy" ? "Model received" : "Sent";
-  const outgoingReason = !peerWaiting && typeof rawReason === "string" && rawReason.trim() ? rawReason : undefined;
-  const outgoingTooltip = outgoingReason
-    ?? peerWaitingLabel
-    ?? (outgoingStatus === "in_context"
-      ? `In context${outgoingTier ? ` · confirmed by ${outgoingTier}` : ""}`
-      : outgoingTier
-        ? `Confirmed by ${outgoingTier}`
-        : outgoingStatus === "sent"
-          ? "Sent"
-          : undefined);
   const author = chatItemAuthorFromMetadata(metadata);
   // A-171: at rest channel rows show avatar, name, and time only; kind,
   // harness, and session id live in the agent hover card.
@@ -119,6 +122,126 @@ export function ChannelMessageTurn({
   const controls = useMessageAccessory(visibleContent,
     !streaming && role === "assistant" && author?.kind === "agent", role, author?.kind);
   const accessory = controls?.action;
+  const rawNexusMeta = metadata?.nexus && typeof metadata.nexus === "object"
+    ? (metadata.nexus as Record<string, unknown>)
+    : null;
+  const resendIds = collectResendIds([
+    nexus.producerMessageId,
+    typeof rawNexusMeta?.producerMessageId === "string" ? rawNexusMeta.producerMessageId : null,
+    nexus.messageId,
+    outgoingRowId,
+    typeof metadata?.messageId === "string" ? metadata.messageId : null,
+  ]);
+  const sharedResendState = useDeliveryResendState(resendIds);
+  const [localResendState, setLocalResendState] = useState<"idle" | "sending" | "sent" | "uncertain">("idle");
+  const resendState = resendIds.length > 0 ? sharedResendState : localResendState;
+  const sentAgain = resendState === "sent";
+  const sendingAgain = resendState === "sending";
+  const resendUncertain = resendState === "uncertain";
+  const hasRichContent =
+    attachmentRefs.length > 0 ||
+    reply !== null ||
+    segments.some((segment) => segment.kind === "quote") ||
+    (Array.isArray(metadata?.mediaRefs) && metadata.mediaRefs.length > 0) ||
+    (Array.isArray(metadata?.attachments) && metadata.attachments.length > 0);
+  const effectiveLabelKind = resendUncertain ? "uncertain" : (failureInfo?.labelKind ?? "not_delivered");
+  const outgoingLabel = sentAgain && notDelivered
+    ? "Sent again"
+    : sendingAgain && notDelivered
+      ? "Sending…"
+      : peerWaitingLabel ?? (outgoingStatus === "sending" ? "Sending…"
+        : outgoingStatus === "delivered" ? "Delivered"
+          : outgoingStatus === "unconfirmed" ? "Unconfirmed"
+            : outgoingStatus === "failed" ? "Failed"
+              : outgoingStatus === "not_delivered"
+                ? (effectiveLabelKind === "uncertain"
+                    ? "Not sure that it arrived"
+                    : effectiveLabelKind === "waiting"
+                      ? "Waiting to deliver"
+                      : notDeliveredLabel(metadata?.deliveryRecipient))
+                : null);
+  const outgoingIsCheckmark = !peerWaiting && (outgoingStatus === "sent" || outgoingStatus === "in_context");
+  const outgoingCheckGlyph = outgoingStatus === "in_context" ? <DeliveryDoubleCheck /> : "✓";
+  const outgoingCheckAriaLabel = outgoingStatus === "in_context"
+    ? "In context"
+    : outgoingTier === "proxy" ? "Model received" : "Sent";
+  const outgoingReason = (sentAgain || sendingAgain) && notDelivered
+    ? undefined
+    : resendUncertain && notDelivered
+      ? (deliveryRecipient
+          ? `we couldn't confirm whether ${deliveryRecipient} got this`
+          : "we couldn't confirm whether it was delivered")
+      : !peerWaiting && failureInfo
+        ? failureInfo.reason
+        : !peerWaiting && typeof rawReason === "string" && rawReason.trim()
+          ? rawReason.trim()
+          : undefined;
+  const [confirmingResend, setConfirmingResend] = useState(false);
+  const [sendAgainError, setSendAgainError] = useState<string | null>(null);
+  const resendPolicy = resendUncertain ? "confirm_resend" : (failureInfo?.resendPolicy ?? "none");
+  const canSendAgain =
+    !readOnly &&
+    !sentAgain &&
+    !sendingAgain &&
+    !hasRichContent &&
+    outgoingStatus === "not_delivered" &&
+    resendPolicy !== "none" &&
+    Boolean(rowActions.resendMessage);
+  const runSendAgain = async () => {
+    if (sendingAgain || sentAgain) return;
+    setConfirmingResend(false);
+    setSendAgainError(null);
+    if (resendIds.length > 0) {
+      beginDeliveryResend(resendIds);
+    } else {
+      setLocalResendState("sending");
+    }
+    try {
+      await rowActions.resendMessage?.(content);
+      if (resendIds.length > 0) {
+        completeDeliveryResend(resendIds);
+      } else {
+        setLocalResendState("sent");
+      }
+    } catch (error) {
+      if (isCertainResendRefusal(error)) {
+        if (resendIds.length > 0) {
+          rollbackDeliveryResend(resendIds);
+        } else {
+          setLocalResendState("idle");
+        }
+        setSendAgainError(
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : "Could not send message again.",
+        );
+      } else {
+        if (resendIds.length > 0) {
+          markDeliveryResendUncertain(resendIds);
+        } else {
+          setLocalResendState("uncertain");
+        }
+      }
+    }
+  };
+  const handleSendAgainClick = canSendAgain
+    ? () => {
+        if (resendPolicy === "confirm_resend" && !confirmingResend) {
+          setConfirmingResend(true);
+          return;
+        }
+        void runSendAgain();
+      }
+    : undefined;
+  const outgoingTooltip = outgoingReason
+    ?? peerWaitingLabel
+    ?? (outgoingStatus === "in_context"
+      ? `In context${outgoingTier ? ` · confirmed by ${outgoingTier}` : ""}`
+      : outgoingTier
+        ? `Confirmed by ${outgoingTier}`
+        : outgoingStatus === "sent"
+          ? "Sent"
+          : undefined);
   // An agent's whole post in a channel or a DM may offer a reply per list
   // item; anything unproved renders as before. A post that may become
   // answerable always draws through the reply overrides, which show buttons
@@ -203,6 +326,39 @@ export function ChannelMessageTurn({
                 {outgoingLabel}{outgoingReason ? ` · ${outgoingReason}` : ""}
               </span>
             )}
+            {handleSendAgainClick && !confirmingResend ? (
+              <button
+                type="button"
+                className="lens-chat-user-resend-btn"
+                disabled={sendingAgain}
+                onClick={handleSendAgainClick}
+              >
+                {sendingAgain ? "Sending…" : "Send again"}
+              </button>
+            ) : null}
+            {handleSendAgainClick && confirmingResend ? (
+              <>
+                <span className="lens-chat-user-delivery-label">
+                  {deliveryRecipient ? `${deliveryRecipient} may have it already. Send it anyway?` : "They may have it already. Send it anyway?"}
+                </span>
+                <button
+                  type="button"
+                  className="lens-chat-user-resend-btn"
+                  disabled={sendingAgain}
+                  onClick={() => void runSendAgain()}
+                >
+                  {sendingAgain ? "Sending…" : "Send anyway"}
+                </button>
+                <button
+                  type="button"
+                  className="lens-chat-user-resend-btn"
+                  disabled={sendingAgain}
+                  onClick={() => setConfirmingResend(false)}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : null}
             {!readOnly && outgoingStatus === "failed" && metadata?.outgoingRetryable === true && outgoingRowId && rowActions.retryOutgoing ? (
               <button type="button" className="lens-chat-user-resend-btn" onClick={() => void rowActions.retryOutgoing?.(outgoingRowId)}>
                 Retry
@@ -213,6 +369,11 @@ export function ChannelMessageTurn({
                 Dismiss
               </button>
             ) : null}
+          </div>
+        ) : null}
+        {sendAgainError ? (
+          <div className="lens-chat-user-delivery-error" role="alert">
+            {sendAgainError}
           </div>
         ) : null}
       </ChatMessageItem>

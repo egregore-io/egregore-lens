@@ -1,4 +1,3 @@
-import { ProjectThemeScope } from "../projects-dashboard/ProjectThemeScope";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 // The right-panel tab a decision's comment opens (C40 decision host, C43 S4):
 // the decision named by its `D-<n>` alias, read fresh from the store, with
@@ -9,7 +8,11 @@ import { useLensRuntimeOptional } from "@/runtime";
 import type { ActionDecision } from "@/runtime/types/projects";
 import {
   CommentThreads,
+  ProjectThemeScope,
+  upsertDecisionEntity,
+  useBoardDecisionEntity,
   useProjectCommentDelivery,
+  type BoardEntityDoor,
   type CommentSubjectInput,
   type ExtensionSurfaceRenderProps,
 } from "@/ui/extensions/host";
@@ -45,16 +48,35 @@ export function ActionBoardDecisionSurface({ contract }: ExtensionSurfaceRenderP
   );
 }
 
-/** The decision as read for this alias: undefined while reading, null when it cannot be had. */
+/** The decision as read for this alias from the unified entity store: undefined while reading, null when it cannot be had. */
 function useDecisionByRef(decisionRef: string): ActionDecision | null | undefined {
   const runtime = useLensRuntimeOptional();
-  const [read, setRead] = useState<{ runtime: typeof runtime; ref: string; decision: ActionDecision | null }>();
+  const door = useMemo<BoardEntityDoor | null>(() => {
+    if (!runtime) return null;
+    const ai = runtime.actionItems;
+    const lookupRef = runtime.projects?.lookupRef;
+    if (!ai && !lookupRef) return null;
+    return {
+      getDecision: ai?.getDecision,
+      getDecisionsBatch: ai?.getDecisionsBatch,
+      lookupRef,
+    };
+  }, [runtime]);
+  const { decision: liveDecision, missing } = useBoardDecisionEntity(decisionRef, door);
+  const [read, setRead] = useState<{ runtime: typeof runtime; ref: string; settled: boolean }>();
   useEffect(() => {
+    if (liveDecision || missing) return;
     let active = true;
     const lookup = runtime?.projects?.lookupRef;
     const settle = (decision: ActionDecision | null) => {
-      if (active) setRead({ runtime, ref: decisionRef, decision });
+      if (!active) return;
+      if (decision) upsertDecisionEntity(decision);
+      setRead({ runtime, ref: decisionRef, settled: true });
     };
+    if (door?.getDecisionsBatch) {
+      // useBoardDecisionEntity already triggered ensureDecision via getDecisionsBatch.
+      return () => { active = false; };
+    }
     if (typeof lookup !== "function") {
       settle(null);
     } else {
@@ -70,8 +92,10 @@ function useDecisionByRef(decisionRef: string): ActionDecision | null | undefine
     return () => {
       active = false;
     };
-  }, [runtime, decisionRef]);
-  return read?.runtime === runtime && read.ref === decisionRef ? read.decision : undefined;
+  }, [runtime, decisionRef, door, liveDecision, missing]);
+  if (liveDecision) return liveDecision;
+  if (missing) return null;
+  return read?.runtime === runtime && read.ref === decisionRef && read.settled ? null : undefined;
 }
 
 function BoundDecisionDiscussion({ decisionRef, threadRef, contract }: {
@@ -95,7 +119,7 @@ function BoundDecisionDiscussion({ decisionRef, threadRef, contract }: {
     if (title && title !== contract.title) updateParams({}, { title });
   }, [title, contract.title, updateParams]);
 
-  if (decision === undefined) return <p role="status">Loading decision</p>;
+  if (decision === undefined) return <p role="status" data-lens-opening-pending="">Loading decision</p>;
   if (!decision || !subject) return <p role="status">{`Decision ${decisionRef} is unavailable.`}</p>;
   return (
     <ProjectThemeScope projectId={projectId}>

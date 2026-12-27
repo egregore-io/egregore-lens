@@ -335,7 +335,7 @@
 }
 
 .lens-file-batch-outcome-alias {
-  color: var(--lens-text-tertiary, var(--lens-text-secondary));
+  color: var(--lens-text-muted);
   font-variant-numeric: tabular-nums;
 }
 

@@ -2,6 +2,7 @@ import { forgetDraft } from "./draftRecovery";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import {
+  ATTACHMENT_NOTICE_MS,
   revokeAttachmentPreview,
   type ComposerImageAttachment,
 } from "../attachments/useImageAttachment";
@@ -36,6 +37,7 @@ export class ComposerDraft {
   private sendsOut = 0;
   private listeners = new Set<() => void>();
   private retired = false;
+  private attachmentTimer?: ReturnType<typeof setTimeout>;
   voiceContext?: ChatInput["voiceContext"];
   private state = {
     text: "",
@@ -60,6 +62,14 @@ export class ComposerDraft {
     return () => { this.listeners.delete(listener); };
   };
 
+  private modelAsks = new Set<() => void>();
+  /** The composer that shows this draft opens its model picker when asked. */
+  onModelAsk = (open: () => void) => {
+    this.modelAsks.add(open);
+    return () => { this.modelAsks.delete(open); };
+  };
+  askForModels = () => { for (const open of this.modelAsks) open(); };
+
   private update(patch: Partial<typeof this.state>) {
     if (this.retired) return;
     this.state = { ...this.state, ...patch };
@@ -83,10 +93,16 @@ export class ComposerDraft {
     const attachment = this.state.attachments.find(item => item.id === id);
     if (!attachment) return;
     revokeAttachmentPreview(attachment);
+    this.setAttachmentError(null);
     this.update({ attachments: this.state.attachments.filter(item => item !== attachment) });
   }
 
   setAttachmentError(attachmentError: string | null) {
+    if (this.retired) return;
+    clearTimeout(this.attachmentTimer);
+    if (attachmentError) {
+      this.attachmentTimer = setTimeout(() => this.setAttachmentError(null), ATTACHMENT_NOTICE_MS);
+    }
     if (this.state.attachmentError === attachmentError) return;
     this.update({ attachmentError });
   }
@@ -177,6 +193,7 @@ export class ComposerDraft {
   }
 
   dispose() {
+    clearTimeout(this.attachmentTimer);
     this.voiceContext = undefined;
     this.retired = true;
     this.sendsOut = 0;

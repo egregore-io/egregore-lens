@@ -317,7 +317,7 @@ export function useProjectCommentDelivery({
         return { status: "unknown", reason: LOST_REASON };
       }
     },
-    [],
+    [latest],
   );
 
   return useMemo<CommentDelivery | null>(() => {

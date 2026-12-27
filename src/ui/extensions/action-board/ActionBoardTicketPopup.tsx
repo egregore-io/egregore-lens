@@ -5,6 +5,7 @@
 // and close. Close, Esc or a click outside puts a ticket back in the pane it
 // came from; Dock puts it in the right rail. Hosted by the single centralized OverlayHost
 // (Step 6: no separate createPortal or competing host registry).
+import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import {
@@ -31,7 +32,9 @@ import { TicketFrameControls } from "./actionBoardTicketHeader";
 import "./action-board-list.css";
 
 const ActionBoardTicketDetail = lazy(() =>
-  import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardTicketDetail })),
+  // With what draws its text: the ticket is whole in its first picture.
+  Promise.all([import("./ActionBoardSurface"), import("./ActionBoardTaskOpen").then((m) => m.ticketTextReady)])
+    .then(([m]) => ({ default: m.ActionBoardTicketDetail })),
 );
 
 const MODAL_FOCUSABLE = [
@@ -66,7 +69,7 @@ export function ActionBoardTicketModal({ overlayId }: OverlayRenderProps<"ticket
   const popup = useTicketPopup();
   if (!popup) return null;
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<SurfacePending />}>
       <TicketPopup popup={popup} overlayId={overlayId} />
     </Suspense>
   );
@@ -211,16 +214,16 @@ function TicketPopup({
       className="lens-ticket-popup"
       role="dialog"
       aria-modal="true"
-      aria-label={popup.taskRef ?? "Ticket"}
+      aria-label={popup.taskRef ?? "Task"}
       tabIndex={-1}
       data-ticket-popup={popup.taskId}
     >
       <SurfaceFrame
         frameKey={`ticket-popup:${popup.taskId}`}
         placement="overlay"
-        title={popup.taskRef ?? "Ticket"}
+        title={popup.taskRef ?? "Task"}
         generalAlwaysVisible
-        policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Ticket", handlers: { close } })}
+        policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Task", handlers: { close } })}
         className="lens-ticket-popup-frame"
         data-frame-owns-identity="true"
       >

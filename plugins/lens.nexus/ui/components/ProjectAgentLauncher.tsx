@@ -1,3 +1,4 @@
+import { missingHarnessHint } from "../harnesses";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Plus } from "lucide-react";
@@ -93,6 +94,34 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<LaunchableHarness>("claude");
   const [headless, setHeadless] = useState(false);
+  const [opencodeHeadedAllowed, setOpencodeHeadedAllowed] = useState<boolean>(true);
+  useLayoutEffect(() => {
+    if (kind !== "opencode") return;
+    let cancelled = false;
+    type AvailabilityPayload = {
+      harnesses?: Array<{ kind: string; launchable?: { headed?: boolean; headless?: boolean } }>;
+    };
+    const maybeReader = (ui as { readHarnessAvailability?: () => Promise<AvailabilityPayload> }).readHarnessAvailability;
+    const readAvail: Promise<AvailabilityPayload> | undefined =
+      typeof maybeReader === "function"
+        ? maybeReader.call(ui)
+        : source.gatewayUrl !== "bridge://local"
+          ? ui.ctx?.backend?.invoke<AvailabilityPayload>("harness_availability", {})
+          : undefined;
+    if (!readAvail) return;
+    void readAvail
+      .then((res: AvailabilityPayload) => {
+        if (cancelled) return;
+        const oc = res?.harnesses?.find((h) => h.kind === "opencode");
+        if (oc?.launchable?.headed === false) {
+          setOpencodeHeadedAllowed(false);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [ui, kind, source.gatewayUrl]);
+  const opencodeHeadedBlocked = kind === "opencode" && !opencodeHeadedAllowed;
+  const effectiveHeadless = opencodeHeadedBlocked ? true : headless;
   const [folder, setFolder] = useState<Project["folders"][number] | undefined>(project.folders[0]);
   const [prompt, setPrompt] = useState(source.initialPrompt);
   const [link, setLink] = useState(Boolean(actions));
@@ -152,7 +181,12 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
     const matches = ui.store.getSnapshot().members.filter(member =>
       !isRemoteMember(member) && !isHumanMember(member) && sameName(member.name, clean));
     const only = matches.length === 1 ? matches[0] : null;
-    return only?.sessionId === receipt.sessionId ? only.agentId?.trim() : null;
+    if (only?.sessionId === receipt.sessionId && only.agentId?.trim()) {
+      return only.agentId.trim();
+    }
+    return receipt.state === "starting" && receipt.agentId?.trim()
+      ? receipt.agentId.trim()
+      : null;
   }
 
   async function finish(receipt: NexusAgentLaunchResult, steps: Followup[]) {
@@ -192,18 +226,40 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
     try {
       let receipt = result;
       if (!launched.current) {
+        const returnWhenStarting =
+          effectiveHeadless &&
+          ui.store.getSnapshot().status?.returnWhenStartingAvailable === true;
         const body: NexusAgentLaunchArgs = {
-          kind, name: clean, headless, project: source.projectName,
+          kind, name: clean, headless: effectiveHeadless, project: source.projectName,
           ...(folder && { cwd: folder.path }),
           initialPrompt: launchFirstPrompt(boot, prompt),
           expectedGatewayUrl: source.gatewayUrl,
           ...(source.generation && { expectedSourceGeneration: source.generation }),
+          ...(returnWhenStarting ? { returnWhenStarting: true } : {}),
         };
         launched.current = true;
         setStep("result");
-        receipt = await ui.ctx!.backend.invoke<NexusAgentLaunchResult>("agent_launch", body);
+        receipt =
+          typeof ui.launchAgent === "function"
+            ? await ui.launchAgent(body)
+            : await ui.ctx!.backend.invoke<NexusAgentLaunchResult>("agent_launch", body);
         if (!receipt?.sessionId || receipt.name !== clean) throw new Error("Unexpected launch receipt.");
         setResult(receipt);
+        if (receipt.state === "starting" && receipt.agentId && receipt.sessionId && current()) {
+          ui.store.seedStartingMember?.({
+            name: receipt.name,
+            agentId: receipt.agentId,
+            sessionId: receipt.sessionId,
+            agent: kind,
+            project: source.projectName,
+            gatewayUrl: source.gatewayUrl,
+          });
+          ui.openAgentSession?.(receipt.name, {
+            agentId: receipt.agentId,
+            sessionId: receipt.sessionId,
+            gatewayUrl: source.gatewayUrl,
+          });
+        }
       }
       if (!current()) {
         setError("The Gateway changed. Check the agent on the original Gateway.");
@@ -221,8 +277,8 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
         return;
       }
       await finish(receipt, op ? [op] : followups.filter(item => !outcomes[operationKey(item)]));
-    } catch {
-      setError("The Gateway did not confirm the result. Check the runtime before continuing.");
+    } catch (err) {
+      setError(missingHarnessHint(err, kind) ?? "The Gateway did not confirm the result. Check the runtime before continuing.");
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -230,16 +286,38 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
   }
 
   return <ModalDialog title={step === "edit" ? "Launch agent" : step === "review" ? "Review launch" : "Launch results"}
-    onClose={close} closeDisabled={busy} overlayClassName="nx-modal-overlay" panelClassName="nx-modal-panel nx-project-launch"
-    titlebarClassName="nx-modal-titlebar">
+    onClose={close} closeDisabled={busy} bodyClassName="nx-dialog-form nx-project-launch"
+    footer={<>
+      {step === "edit" ? <>
+        <Button variant="ghost" onClick={close}>Cancel</Button>
+        <Button variant="primary" disabled={!clean || duplicate(snapshot) || props.pending} onClick={() => {
+          if (!canLaunch()) return;
+          setError("");
+          setBoot(launchBootLine(projectId));
+          setStep("review");
+        }}>Review launch</Button>
+      </> : step === "review" ? <>
+        <Button variant="ghost" onClick={() => setStep("edit")}>Edit</Button>
+        <Button variant="primary" disabled={busy || props.pending} onClick={() => void run()}>Launch agent</Button>
+      </> : <>
+        {error && <Button disabled={busy} onClick={() => void run()}>Check runtime</Button>}
+        <Button variant="primary" disabled={busy} onClick={close}>Done</Button>
+      </>}
+    </>}>
     <strong>{step !== "edit" && "@" + clean + " · "}{source.projectName}</strong>
     {step === "edit" ? <>
       <label>Name<Input autoFocus value={name} placeholder="e.g. Rowan" onChange={e => setName(e.target.value)} /></label>
       {clean && duplicate(snapshot) && <small role="alert">This name is in use. Link the existing agent or choose another name.</small>}
-      <HarnessChoices kind={kind} setKind={setKind} />
-      <label>Mode<select value={headless ? "headless" : "headed"} onChange={e => setHeadless(e.target.value === "headless")}>
-        <option value="headed">Headed</option><option value="headless">Headless</option>
+      <HarnessChoices kind={kind} setKind={next => {
+        setKind(next);
+        if (next === "opencode" && !opencodeHeadedAllowed) setHeadless(true);
+      }} />
+      <label>Mode<select value={effectiveHeadless ? "headless" : "headed"} onChange={e => setHeadless(e.target.value === "headless")}>
+        <option value="headed" disabled={opencodeHeadedBlocked}>Headed</option><option value="headless">Headless</option>
       </select></label>
+      {opencodeHeadedBlocked && (
+        <small role="status">OpenCode 2 cannot run in a terminal here yet. Start it without a terminal.</small>
+      )}
       <label>Working folder<select value={folder?.id ?? ""} onChange={e => setFolder(project.folders.find(f => f.id === e.target.value))}>
         {project.folders.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}
         <option value="">Agent home</option>
@@ -256,7 +334,7 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
       </fieldset>}
     </> : step === "review" ? <>
       <dl>
-        <dt>Harness</dt><dd>{kind} · {headless ? "Headless" : "Headed"}</dd>
+        <dt>Harness</dt><dd>{kind} · {effectiveHeadless ? "Headless" : "Headed"}</dd>
         <dt>Working folder</dt><dd>{folder?.path || "Agent home"}</dd>
         <dt>Project link</dt><dd>{link ? "Link after launch" : "Do not link"}</dd>
         <dt>Channels</dt><dd>{channels.map(c => "#" + c.name).join(", ") || "None"}</dd>
@@ -278,22 +356,5 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
       })}
     </>}
     {error && <div role="alert">{error}</div>}
-    <div className="nx-modal-actions">
-      {step === "edit" ? <>
-        <Button variant="ghost" onClick={close}>Cancel</Button>
-        <Button variant="primary" disabled={!clean || duplicate(snapshot) || props.pending} onClick={() => {
-          if (!canLaunch()) return;
-          setError("");
-          setBoot(launchBootLine(projectId));
-          setStep("review");
-        }}>Review launch</Button>
-      </> : step === "review" ? <>
-        <Button variant="ghost" onClick={() => setStep("edit")}>Edit</Button>
-        <Button variant="primary" disabled={busy || props.pending} onClick={() => void run()}>Launch agent</Button>
-      </> : <>
-        {error && <Button disabled={busy} onClick={() => void run()}>Check runtime</Button>}
-        <Button variant="primary" disabled={busy} onClick={close}>Done</Button>
-      </>}
-    </div>
   </ModalDialog>;
 }

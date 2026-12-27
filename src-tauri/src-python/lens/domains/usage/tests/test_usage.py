@@ -67,12 +67,15 @@ def test_legacy_oauth_and_account_store_commands_are_retired():
         assert not hasattr(svc, name), f"retired command {name} should not be exposed on UsageService"
 
 
-def test_credential_store_and_provider_key_remain_intact():
-    import lens.domains.usage.credential_store as cs
-    import lens.domains.usage.provider_key as pk
+def test_dead_usage_modules_are_removed():
+    import importlib
 
-    assert hasattr(cs, "save_api_key")
-    assert pk is not None
+    for module_name in (
+        "lens.domains.usage.monitor",
+        "lens.domains.usage.credential_store",
+    ):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(module_name)
 
 
 @pytest.mark.asyncio

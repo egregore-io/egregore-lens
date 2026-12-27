@@ -3,10 +3,11 @@
  * as optional plugins in the Plugin Store, and never user-disableable.
  *
  * Nexus runs as Lens's event transport and is shipped/supervised with the Lens
- * release rather than installed from the plugin store.
+ * release rather than installed from the plugin store. The chat registers what
+ * its composer shows the same way a plugin would.
  */
 
-export const CORE_MODULE_IDS: ReadonlySet<string> = new Set(["lens.nexus"]);
+export const CORE_MODULE_IDS: ReadonlySet<string> = new Set(["lens.nexus", "lens.chat"]);
 
 export function isCoreModuleId(extensionId: string | null | undefined): boolean {
   return typeof extensionId === "string" && CORE_MODULE_IDS.has(extensionId);

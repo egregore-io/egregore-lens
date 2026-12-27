@@ -12,7 +12,7 @@
 // (Step 6: zero separate createPortal or ReferenceOverlayRoot).
 import { loadPeekCardsModule } from "./peekCardsLoader";
 import { AgentLaneOpened, ReferenceRailAvailable } from "@/ui/features/references/ReferenceScope";
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowUpRight, Copy, X } from "lucide-react";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -25,8 +25,9 @@ import {
   type CloseOverlayOptions,
 } from "@/stores/workbench/overlays/overlayStore";
 import { useLensRuntimeOptional } from "@/runtime";
-import type { ProjectCommitPreview } from "@/runtime/types/projects";
-import { formatCommitLink, shortCommitLabel, type CommitLinkTarget } from "@/ui/features/projects/commitUri";
+import type { ProjectCommit, ProjectCommitPreview } from "@/runtime/types/projects";
+import { useSeatedSurfaces } from "@/stores/extensions/seatedSurfaces";
+import { formatCommitLink, parseCommitUri, shortCommitLabel, type CommitLinkTarget } from "@/ui/features/projects/commitUri";
 import {
   bindModalEscapeDismissal,
   isTopModalLayer,
@@ -49,12 +50,12 @@ import {
 import { CommitMark, DecisionMark, MessageMark, TicketMark } from "./ReferenceChip";
 import { refreshReferenceData } from "./referenceData";
 import { aliasKey, commitKey, useAliasData, useCommitData } from "./referenceLoaders";
-import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
+import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
   | { kind: "ticket"; alias: string; threadRef?: string; board?: boolean; from?: Element | null }
   | { kind: "decision"; alias: string; from?: Element | null }
-  | { kind: "commit"; target: CommitLinkTarget; projectId?: string | null; from?: Element | null }
+  | { kind: "commit"; target: CommitLinkTarget; projectId?: string | null; commits?: readonly ProjectCommit[]; from?: Element | null }
   | { kind: "message"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null; from?: Element | null };
 
 type TicketErrorState = {
@@ -110,7 +111,7 @@ export function ensureReferenceOverlayRegistered(): void {
     "reference-overlay",
     ReferenceOverlayModal,
     { escape: true, backdrop: true },
-    { bandClassName: "lens-refoverlay-layer" },
+    { bandClassName: "lens-dialog-frame-overlay lens-refoverlay-layer", bandPlacement: "top" },
   );
 }
 
@@ -240,6 +241,7 @@ export function ReferenceOverlayModal({
         key={overlayRef.seq}
         target={target.target}
         projectId={target.projectId ?? target.target.projectId ?? null}
+        commits={target.commits}
         overlayId={overlayId}
         close={close}
       />
@@ -728,10 +730,9 @@ export function ReferenceOverlayShell({
     ...(runtime ? { runtime } : {}),
   };
   return (
-    <div ref={dialog} className="lens-refoverlay" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
-      <header className="lens-refoverlay-head">
-        <span className="lens-refoverlay-mark" aria-hidden="true">{mark}</span>
-        <span className="lens-refoverlay-title">{title}</span>
+    <div ref={dialog} className="lens-dialog-frame lens-refoverlay" data-size="large" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
+      <header className="lens-dialog-frame-head lens-refoverlay-head">
+        <h2><span className="lens-refoverlay-mark" aria-hidden="true">{mark}</span>{title}</h2>
         {source ? (
           <IconButton type="button" variant="ghost" size="icon" aria-label={sourceLabel(source)} title={sourceLabel(source)}
             onClick={() => { closeStackForNavigation(); void goToSource(source, context); }}>
@@ -742,11 +743,11 @@ export function ReferenceOverlayShell({
           onClick={() => void navigator.clipboard?.writeText(copy).catch((error: unknown) => toast({ kind: "error", message: `Could not copy ${copy}. ${String(error)}` }))}>
           <Copy className="lens-refoverlay-glyph" />
         </IconButton>
-        <IconButton type="button" variant="ghost" size="icon" aria-label="Close" title="Close (Esc)" onClick={handleClose}>
+        <IconButton type="button" className="lens-dialog-frame-close" variant="ghost" size="icon" aria-label="Close" title="Close (Esc)" onClick={handleClose}>
           <X className="lens-refoverlay-glyph" />
         </IconButton>
       </header>
-      <div className="lens-refoverlay-body">
+      <div className="lens-dialog-frame-body lens-refoverlay-body">
         <OverlayNavigationCloseContext.Provider value={closeStackForNavigation}>
           <AgentLaneOpened.Provider value={closeStackForNavigation}>{children}</AgentLaneOpened.Provider>
         </OverlayNavigationCloseContext.Provider>
@@ -905,27 +906,92 @@ function MessageGoToConversationButton({
   );
 }
 
+function openCommitSeatTarget(target: string, from?: Element | null): boolean {
+  const commit = parseCommitUri(target);
+  if (commit) {
+    return openReferenceOverlay({
+      kind: "commit",
+      target: commit,
+      projectId: commit.projectId ?? null,
+      ...(from ? { from } : {}),
+    });
+  }
+  if (!/^(?:\/|[A-Za-z]:[\\/])/.test(target)) return false;
+  openFileInApp(target);
+  return true;
+}
+
 function CommitOverlay({
   target,
   projectId,
+  commits,
   overlayId,
   close,
 }: {
   target: CommitLinkTarget;
   projectId: string | null;
+  commits?: readonly ProjectCommit[];
+  overlayId?: string;
+  close?: (options?: CloseOverlayOptions) => void;
+}) {
+  const commitSeats = useSeatedSurfaces("commit-window");
+  const effectiveProjectId = target.projectId ?? projectId ?? "";
+  const seat = commitSeats[0];
+  if (seat) {
+    const closeFn = close ?? closeReferenceOverlay;
+    return (
+      <seat.Render
+        params={{
+          projectId: effectiveProjectId,
+          target,
+          ...(commits ? { commits } : {}),
+          ...(overlayId ? { overlayId } : {}),
+          close: closeFn,
+          open: openCommitSeatTarget,
+        }}
+      />
+    );
+  }
+  return (
+    <PlainCommitOverlay
+      target={target}
+      projectId={projectId}
+      commits={commits}
+      overlayId={overlayId}
+      close={close}
+    />
+  );
+}
+
+function PlainCommitOverlay({
+  target,
+  projectId,
+  commits,
+  overlayId,
+  close,
+}: {
+  target: CommitLinkTarget;
+  projectId: string | null;
+  commits?: readonly ProjectCommit[];
   overlayId?: string;
   close?: (options?: CloseOverlayOptions) => void;
 }) {
   const runtime = useLensRuntimeOptional();
   const effectiveProjectId = target.projectId ?? projectId ?? "";
-  const resolved = useCommitData(target, effectiveProjectId, { priority: "high" });
-  const commit = resolved?.status === "ready" ? resolved.data : null;
+  const multi = commits && commits.length > 1 ? commits : null;
+  const [picked, setPicked] = useState<ProjectCommit | null>(() => (multi ? null : commits?.[0] ?? null));
+  const activeTarget = useMemo<CommitLinkTarget>(
+    () => (picked ? { projectId: effectiveProjectId || undefined, repo: picked.repo, sha: picked.oid } : target),
+    [picked, effectiveProjectId, target],
+  );
+  const resolved = useCommitData(activeTarget, effectiveProjectId, { priority: "high" });
+  const commit = picked ?? (resolved?.status === "ready" ? resolved.data : null);
   const [preview, setPreview] = useState<ProjectCommitPreview | null>(null);
   const [diffError, setDiffError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
-    if (!commit || !effectiveProjectId || !runtime?.projects?.readCommit) {
+    if ((multi && !picked) || !commit || !effectiveProjectId || !runtime?.projects?.readCommit) {
       setPreview(null);
       setDiffError(false);
       return;
@@ -944,10 +1010,38 @@ function CommitOverlay({
     return () => {
       live = false;
     };
-  }, [commit, effectiveProjectId, runtime, retryCount]);
+  }, [multi, picked, commit, effectiveProjectId, runtime, retryCount]);
 
-  const title = commit ? `Commit ${shortCommitLabel({ repo: commit.repo, sha: commit.oid })}` : `Commit ${shortCommitLabel(target)}`;
-  const copyValue = commit ? commit.oid : formatCommitLink({ ...target, ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}) });
+  if (multi && !picked) {
+    return (
+      <ReferenceOverlayShell
+        label={`${multi.length} referenced commits`}
+        mark={<CommitMark />}
+        title={`${multi.length} referenced commits`}
+        source={null}
+        copy={multi.map((row) => row.oid).join("\n")}
+        overlayId={overlayId}
+        close={close}
+      >
+        <div className="lens-refoverlay-commit-files">
+          {multi.map((row) => (
+            <button
+              key={row.oid}
+              type="button"
+              className="lens-dialog-row"
+              onClick={() => setPicked(row)}
+            >
+              <span className="u-flex-1">{row.subject}</span>
+              <code>{row.prefix}</code>
+            </button>
+          ))}
+        </div>
+      </ReferenceOverlayShell>
+    );
+  }
+
+  const title = commit ? `Commit ${shortCommitLabel({ repo: commit.repo, sha: commit.oid })}` : `Commit ${shortCommitLabel(activeTarget)}`;
+  const copyValue = commit ? commit.oid : formatCommitLink({ ...activeTarget, ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}) });
   const additions = preview ? preview.files.reduce((sum, file) => sum + (file.additions ?? 0), 0) : 0;
   const deletions = preview ? preview.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0) : 0;
 
@@ -961,6 +1055,11 @@ function CommitOverlay({
       overlayId={overlayId}
       close={close}
     >
+      {multi ? (
+        <Button variant="quiet" size="sm" onClick={() => setPicked(null)}>
+          All {multi.length} commits
+        </Button>
+      ) : null}
       {!effectiveProjectId ? (
         <p className="lens-refoverlay-note">
           No project context for commit {shortCommitLabel(target)}. Use a project commit link to open it anywhere.

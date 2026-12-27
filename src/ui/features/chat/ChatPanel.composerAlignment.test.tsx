@@ -36,6 +36,19 @@ describe("composer baseline across chat adapters", () => {
     const view = mount(placement);
     expect(view.container.querySelector("[data-reserve-status-space='true']")).toBeNull();
   });
+  it("makes room for a line more in the message box before the next picture", () => {
+    const watchers: { node: Element; changed: ResizeObserverCallback }[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private changed: ResizeObserverCallback) {}
+      observe(node: Element) { watchers.push({ node, changed: this.changed }); }
+      disconnect() {}
+    });
+    const { container } = mount();
+    const chrome = watchers.find(({ node }) => node.classList.contains("lens-chat-shell-bottom-chrome"))!;
+    const room = () => container.querySelector<HTMLElement>(".lens-chat-shell-occlusion-bottom")!.style.height;
+    chrome.changed([{ borderBoxSize: [{ blockSize: 171.2, inlineSize: 600 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    expect(room()).toBe("172px");
+  });
   it("does not reserve space without a composer", () => {
     const view = mount(undefined, false);
     expect(view.container.querySelector("[data-reserve-status-space='true']")).toBeNull();

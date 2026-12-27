@@ -17,7 +17,7 @@ import { EmptyState } from "@/ui/design/patterns";
 export const PREVIEW_TICKET_LIMIT = 4;
 
 const KIND_ORDER: Record<string, number> = { active: 0, review: 1, waiting: 2, not_started: 3 };
-const KIND_LABEL: Record<string, string> = { active: "In progress", review: "In review", waiting: "Waiting", not_started: "Not started" };
+export const KIND_LABEL: Record<string, string> = { active: "In progress", review: "In review", waiting: "Waiting", not_started: "Not started" };
 
 /** The project's open tickets (stories and standalone tickets), most active first. */
 export function previewTickets(projectId: string, items: readonly PersistedActionItem[]): PersistedActionItem[] {
@@ -32,7 +32,7 @@ export function previewTickets(projectId: string, items: readonly PersistedActio
 
 type OpenTicket = (taskRef: string) => void;
 
-function useOpenTicket(): OpenTicket | null {
+export function useOpenTicket(): OpenTicket | null {
   const layout = useLayoutPortOptional();
   if (!layout) return null;
   return (taskRef) => {

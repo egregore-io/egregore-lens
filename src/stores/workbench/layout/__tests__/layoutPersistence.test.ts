@@ -149,6 +149,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
       "extensionId",
       "extensionSurfaceId",
       "headerInset",
+      "homeRegion",
       "id",
       "kind",
       "ownsHeader",

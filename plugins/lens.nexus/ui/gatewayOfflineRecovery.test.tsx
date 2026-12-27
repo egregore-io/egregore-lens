@@ -280,7 +280,15 @@ it.each(["unchanged", "text", "add image", "remove image"])("a late refusal pres
   server.offline = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
   if (edit === "text") fireEvent.change(box(), { target: { value: "newer draft" } });
-  if (edit === "remove image") fireEvent.click(channel.dom.getByRole("button", { name: "Remove channel.png" }));
+  if (edit === "remove image") {
+    // Send already took channel.png with the in-flight post; verify a draft image added and removed while pending stays removed.
+    expect(channel.dom.queryByRole("button", { name: "Remove channel.png" })).toBeNull();
+    await act(async () => {
+      fireEvent.paste(box(), { clipboardData: { files: [new File(["temp"], "temp.png", { type: "image/png" })] } });
+      await vi.advanceTimersByTimeAsync(25);
+    });
+    fireEvent.click(channel.dom.getByRole("button", { name: "Remove temp.png" }));
+  }
   if (edit === "add image") {
     await act(async () => {
       fireEvent.paste(box(), { clipboardData: { files: [new File(["new"], "new.png", { type: "image/png" })] } });
@@ -288,13 +296,14 @@ it.each(["unchanged", "text", "add image", "remove image"])("a late refusal pres
     });
   }
   await act(async () => { refuse(new Error("refused")); await vi.advanceTimersByTimeAsync(30); });
-  const expected = edit === "text" ? "newer draft" : "channel unsent draft";
+  const expected = edit === "text" ? "channel unsent draft\n\nnewer draft" : "channel unsent draft";
   expect(box()).toHaveProperty("value", expected);
   await goOffline();
   server.offline = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
   expect(box()).toHaveProperty("value", expected);
-  expect(!!channel.dom.queryByRole("button", { name: "Remove channel.png" })).toBe(edit !== "remove image");
+  expect(!!channel.dom.queryByRole("button", { name: "Remove channel.png" })).toBe(true);
+  expect(!!channel.dom.queryByRole("button", { name: "Remove temp.png" })).toBe(false);
   expect(!!channel.dom.queryByRole("button", { name: "Remove new.png" })).toBe(edit === "add image");
   expect(invoke.mock.calls.filter(([verb]) => verb === "post")).toHaveLength(1);
 });
@@ -318,7 +327,6 @@ it("settles only the attachments of the pending send after the composer remounts
     const image = new File([new Uint8Array([137, 80, 78, 71])], "new.png", { type: "image/png" });
     fireEvent.paste(box(), { clipboardData: { files: [image] } });
     await vi.advanceTimersByTimeAsync(25);
-    fireEvent.keyDown(box(), { key: "Enter" });
     pending.resolve({ messageId: "m_settled" });
     await vi.advanceTimersByTimeAsync(25);
   });

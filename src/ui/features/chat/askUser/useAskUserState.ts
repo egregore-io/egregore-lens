@@ -15,6 +15,7 @@ export type AskUserResolution = {
 export type AskUserElementPayload = {
   set: AskUserSet;
   agentName: string;
+  system?: boolean;
   threads?: Record<string, AskUserThreadEntry[]>;
   /** Read back from the transcript (the answers or declined message). */
   resolution: AskUserResolution | null;

@@ -147,7 +147,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
       name: "Drafter",
       harness: "claude",
       state: "online",
-      work: "T-958",
+      work: "T-58",
       liveTool: null,
       messages: [],
       canSend: true,

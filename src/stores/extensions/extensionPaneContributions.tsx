@@ -1,4 +1,4 @@
-import { Blocks } from "lucide-react";
+import { Blocks, Repeat2, Users } from "lucide-react";
 import {
   buildSurfaceContractFromInstance,
   type SurfaceContract,
@@ -82,7 +82,12 @@ function resolveExtensionPaneContribution(
     },
     subscribe: subscribeRegisteredExtensions,
   });
-  const Icon = match.extension.Icon ?? Blocks;
+  const Icon =
+    match.extension.id === "lens.nexus" && match.surface.id === "nexus-agents"
+      ? Users
+      : match.extension.id === "lens.nexus" && match.surface.id === "nexus-jobs"
+        ? Repeat2
+        : (match.extension.Icon ?? Blocks);
   const label = match.surface.label ?? match.extension.name ?? "Extension";
 
   const contribution: PaneContribution = {
@@ -161,6 +166,7 @@ function resolveExtensionPaneContribution(
           },
         }
       : {}),
+    headerOnlyNames: match.surface.headerInPage || chooseExtensionTitleSeat({ HeaderControls: SurfaceHeaderControls, headerFactory: SurfaceHeaderFactory }) === "fallback",
     HeaderControls({
       contract,
       pane: activePane,

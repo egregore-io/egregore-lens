@@ -1,5 +1,5 @@
 #!/bin/sh
-# run the phone stability gate in a private user, network and mount
+# run a phone gate (phone-stability.mjs, or the script named as argument) in a private user, network and mount
 # namespace: loopback only, a fresh HOME/NEXUS_HOME, nothing from ~/.nexus.
 # tc netem on that loopback is how the gate drops and slows real packets.
 set -eu
@@ -14,5 +14,5 @@ exec unshare --user --map-root-user --net --mount sh -c '
   trap "rm -rf \"$home\"" EXIT INT TERM
   export HOME="$home" NEXUS_HOME="$home/.nexus" XDG_CONFIG_HOME="$home/.config" \
     XDG_CACHE_HOME="$home/.cache" XDG_STATE_HOME="$home/.local/state"
-  node "$1/phone-stability.mjs"
-' sh "$here"
+  node "$1/$2"
+' sh "$here" "${1:-phone-stability.mjs}"

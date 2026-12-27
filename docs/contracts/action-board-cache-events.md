@@ -5,21 +5,13 @@ Tickets without a project show the missing-PM notice before and after review.
 Link to project opens the existing Details editor; it does not assign a PM.
 Phone Board and List holds preview the ticket with actions in the same
 ephemeral sheet. Neither tapping nor holding a row adds a history entry.
-Review reads rounds and links. Activity projects board events and legacy updates,
+Review reads rounds and links. Updates projects board events and legacy updates,
 never comment text or a composer. These reads follow board refresh and focus.
-Visible Activity also polls board.activity_list with bounded cursor pages;
-late responses cannot cross tickets. An optional unlisted `ticket-builds`
-surface may supply Builds via the extension host. Only one enabled provider
-may occupy the slot. It receives the ticket reference, never a filesystem path.
-Local bq receipts are read-only observations, not review or completion authority.
-Outside the Builds tab, the same slot may receive `compact: true` to render
-the latest build label (or nothing when absent). The ticket page owns the
-button that opens Builds. Only one projection is mounted at a time; no
-returned command string is executed.
+Visible Updates also polls board.activity_list with bounded cursor pages;
+late responses cannot cross tickets. Other plugins may add a tab, a mark and a
+card strip: [places on a ticket](./ticket-seats.md).
 
-The Builds slot accepts only canonical ticket references with 1–16 digits.
-Losing the slot while selected returns to Brief; reinstalling never reopens
-it automatically. Work links show their target type, document state and
+Work links show their target type, document state and
 automatic provenance from top-level link fields (metadata fallback). Only
 explicitly removable outgoing automatic links offer one-tap suppression via
 `board.link_remove` with the ticket ID, link ID and `suppressAuto: true`.
@@ -270,7 +262,9 @@ explicit and never inferred from equal values.
   edit. Cancel discards the local edits and returns to read-only mode.
   Changing status from the read-only chip writes only the status patch.
 - Leaving a task or unmounting its detail retains unsaved edits and in-flight
-  saves in memory for that board instance and task. Reopening the task shows
+  saves in memory for that task and Lens runtime (not through a restart). Every
+  open view of the task (its window, its tab, a card on a board) edits that one
+  draft, and a comment or an update being written is kept the same way. Reopening the task shows
   the stored title and description. The Unsaved indicator identifies a draft
   that Edit resumes. A retained draft reconciles with the latest stored values
   using the same per-field rules. An item deleted elsewhere empties the panel.

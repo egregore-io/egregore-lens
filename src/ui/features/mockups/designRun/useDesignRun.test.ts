@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_EXPERIMENTAL_SETTINGS,
@@ -13,6 +13,7 @@ const runtime = { comments: { review: { run } } };
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => runtime }));
 
 afterEach(() => {
+  cleanup();
   writeExperimentalSettings(DEFAULT_EXPERIMENTAL_SETTINGS);
   window.localStorage.clear();
   run.mockClear();

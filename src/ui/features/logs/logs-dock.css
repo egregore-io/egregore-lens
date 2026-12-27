@@ -154,8 +154,8 @@
 }
 
 .lens-logs-status-pill[data-state="ready"] {
-  border-color: color-mix(in srgb, var(--lens-status-good, var(--lens-good, #23c483)) 45%, var(--lens-border-subtle));
-  color: var(--lens-status-good, var(--lens-good, #23c483));
+  border-color: color-mix(in srgb, var(--lens-good) 45%, var(--lens-border-subtle));
+  color: var(--lens-good);
 }
 
 .lens-logs-status-pill[data-state="offline"],
@@ -417,11 +417,11 @@
 }
 
 .lens-logs-line[data-level="warn"] .lens-logs-line-level {
-  color: var(--lens-status-warning, var(--lens-warning, #f59e0b));
+  color: var(--lens-warning);
 }
 
 .lens-logs-line[data-level="info"] .lens-logs-line-level {
-  color: var(--lens-status-info, var(--lens-accent, var(--lens-text-secondary)));
+  color: var(--lens-accent);
 }
 
 .lens-logs-line[data-level="debug"] .lens-logs-line-level {

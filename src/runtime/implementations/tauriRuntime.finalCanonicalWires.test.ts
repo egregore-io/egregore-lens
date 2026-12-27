@@ -37,6 +37,9 @@ import {
   recordLayoutMeasurements,
   saveBinaryWorkspaceFileEdit,
   saveWorkspaceFileEdit,
+  createWorkspaceFile,
+  renameWorkspaceFile,
+  readFileRecords,
 } from "./tauriCommands";
 import {
   getSubscriptionUsage,
@@ -87,6 +90,18 @@ describe("final runtime canonical wire names", () => {
           visit_id: "visit-1",
         },
       ],
+    ]);
+  });
+
+  it("creates and renames a file through the workspace doors", async () => {
+    await createWorkspaceFile("/notes", "new.md");
+    await readFileRecords("/notes/new.md");
+    await renameWorkspaceFile("/notes/new.md", "plan.md");
+
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      ["workspace.create_workspace_file", { folder: "/notes", name: "new.md" }],
+      ["workspace.read_file_records", { path: "/notes/new.md" }],
+      ["workspace.rename_workspace_file", { path: "/notes/new.md", name: "plan.md" }],
     ]);
   });
 

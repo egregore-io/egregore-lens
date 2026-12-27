@@ -14,6 +14,7 @@ import type { ActionDedupeSweepResult, ActionDedupeSweepSchedule } from "@/runti
 import { normalizeActionItem, type ActionItem } from "./actionBoardModel";
 import { backendRefusalText, refreshActionBoardItems } from "./actionBoardStore";
 import { openTicket } from "./actionBoardTicketOpen";
+import { wordOf } from "@/lib/boardWord";
 
 export function ActionBoardArchived({
   scope,
@@ -22,6 +23,7 @@ export function ActionBoardArchived({
   scope: string | null;
   projectName?: string;
 }) {
+  const word = wordOf(scope);
   const [items, setItems] = useState<ActionItem[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -107,14 +109,14 @@ export function ActionBoardArchived({
       });
       if (result.decisions_created > 0) {
         setSweepNotice(
-          `Scanned ${result.scanned_count} open tickets: found ${result.clusters_found} cluster${result.clusters_found === 1 ? "" : "s"}, opened ${result.decisions_created} Decision card${result.decisions_created === 1 ? "" : "s"} in Decisions (${result.mode === "hybrid" ? "semantic + lexical" : "lexical fallback"}).`,
+          `Scanned ${result.scanned_count} open ${word}s: found ${result.clusters_found} cluster${result.clusters_found === 1 ? "" : "s"}, opened ${result.decisions_created} Decision card${result.decisions_created === 1 ? "" : "s"} in Decisions (${result.mode === "hybrid" ? "semantic + lexical" : "lexical fallback"}).`,
         );
       } else if (result.clusters_found > 0) {
         setSweepNotice(
-          `Scanned ${result.scanned_count} open tickets: ${result.clusters_found} cluster${result.clusters_found === 1 ? "" : "s"} already tracked or capped (${result.open_dedupe_decisions} open in Decisions).`,
+          `Scanned ${result.scanned_count} open ${word}s: ${result.clusters_found} cluster${result.clusters_found === 1 ? "" : "s"} already tracked or capped (${result.open_dedupe_decisions} open in Decisions).`,
         );
       } else {
-        setSweepNotice(`Scanned ${result.scanned_count} open tickets: no likely duplicate clusters found.`);
+        setSweepNotice(`Scanned ${result.scanned_count} open ${word}s: no likely duplicate clusters found.`);
       }
       await loadSchedule();
     } catch (err) {
@@ -153,19 +155,19 @@ export function ActionBoardArchived({
   };
 
   return (
-    <section className="lens-board-archived" aria-label="Archived tickets" style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
+    <section className="lens-board-archived" aria-label={`Archived ${word}s`} style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
       <header style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Archive size={16} aria-hidden="true" />
           <strong>Archived{projectName ? ` · ${projectName}` : ""}</strong>
           <span style={{ opacity: 0.7, fontSize: 12 }}>
-            {items.length} ticket{items.length === 1 ? "" : "s"} · hidden from active columns, full history preserved
+            {items.length} {word}{items.length === 1 ? "" : "s"} · hidden from active columns, full history preserved
           </span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <Input
-            aria-label="Search archived tickets"
-            placeholder="Search archived tickets…"
+            aria-label={`Search archived ${word}s`}
+            placeholder={`Search archived ${word}s…`}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             style={{ width: 220 }}
@@ -216,10 +218,10 @@ export function ActionBoardArchived({
       )}
 
       {loading && items.length === 0 ? (
-        <p style={{ opacity: 0.7, fontSize: 13 }}>Loading archived tickets…</p>
+        <p style={{ opacity: 0.7, fontSize: 13 }}>Loading archived {word}s…</p>
       ) : items.length === 0 ? (
         <p style={{ opacity: 0.7, fontSize: 13 }}>
-          {query.trim() ? "No archived tickets match your search." : "No archived tickets yet. Merged or superseded tickets appear here with full history intact."}
+          {query.trim() ? `No archived ${word}s match your search.` : `No archived ${word}s yet. Merged or superseded ${word}s appear here with full history intact.`}
         </p>
       ) : (
         <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -252,7 +254,7 @@ export function ActionBoardArchived({
                     <button
                       type="button"
                       onClick={() => openRefOrId(item.canonicalItemId!, item.canonicalItemRef)}
-                      title="Open canonical ticket"
+                      title={`Open canonical ${word}`}
                       style={{
                         display: "inline-flex",
                         alignItems: "center",

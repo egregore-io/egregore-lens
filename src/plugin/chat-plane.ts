@@ -45,9 +45,20 @@ export type ChatPlaneBuildConversationInput = {
       hasBefore: boolean;
       hasAfter?: boolean;
       canAutoFillBefore?: boolean;
+      /** Goes to the newest messages, however often the way is cut off. The result gives that up. */
+      returnToLatest?(byHand?: boolean): (() => void) | void;
+      /** This view's reader is further up, until the result is called. All views of a chat share its rows. */
+      readFurtherUp?(): () => void;
+      /** Another view's reader is further up: the newest messages come only when this one's reader asks. */
+      heldByReader?: boolean;
+      /** So many new messages wait for the way back to the end, and are not among the rows. */
+      waitingMessages?: number;
       loadingBefore: boolean;
       loadBefore(): Promise<void> | void;
+      loadBeforeError?: string | null;
+      retryLoadBefore?(): Promise<void> | void;
     };
+    loadFullBlock?(blockId: string): Promise<boolean>;
   };
   composer: {
     placeholder?: string;
@@ -68,7 +79,8 @@ export type ChatPlaneBuildConversationInput = {
     steer?(input: ChatInput): Promise<void> | void;
     retryOutgoing?(rowId: string): Promise<void> | void;
     dismissOutgoing?(rowId: string): Promise<void> | void;
-    stop?(): Promise<void | { alreadyIdle?: boolean }> | void;
+    /** `stopped`: confirmed. What the agent does after it is new work. */
+    stop?(): Promise<void | { alreadyIdle?: boolean; stopped?: boolean }> | void;
     redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   };
   lifecycle?: {
@@ -170,6 +182,9 @@ export function createChatPlaneContract(
             snapshot: null,
             ...(input.transcript.pagination
               ? { pagination: input.transcript.pagination }
+              : {}),
+            ...(input.transcript.loadFullBlock
+              ? { loadFullBlock: input.transcript.loadFullBlock }
               : {}),
           },
           composer: {

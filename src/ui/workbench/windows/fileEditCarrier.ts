@@ -1,6 +1,6 @@
 /**
  * a Files tab moving to another OS window keeps its unsaved edits. Closing a
- * pop-out (its ×, Esc or the OS close) returns its tabs to the main window, so this is
+ * pop-out (its × or the OS close) returns its tabs to the main window, so this is
  * the close guard for edits: nothing typed is lost on the way.
  *
  * An edit's writer grant belongs to the window (and visit) that opened it, so only the
@@ -9,6 +9,7 @@
  * new window reopens the file for a fresh, admitted edit.
  */
 import {
+  deliverCarriedTextDrafts,
   markSurfaceSuspended,
   peekRelocatedTextEditSnapshot,
   saveRelocatedTextEditSnapshot,
@@ -63,8 +64,20 @@ registerTabStateCarrier({
     );
     if (edits.length === 0) return;
     const existing = peekRelocatedTextEditSnapshot(surface.id);
-    // Kept as recovery drafts until the person copies or discards them.
-    markSurfaceSuspended(surface.id);
+    const carried = edits.slice(0, MAX_CARRIED_EDITS).map((edit) => ({
+      id: `moved-${Date.now().toString(36)}-${(nextKeptId += 1)}`,
+      path: edit.path,
+      name: typeof edit.name === "string" && edit.name ? edit.name : nameOf(edit.path),
+      text: edit.text,
+      pending: false,
+    }));
+    // Notify any mounted editor directly (without marking it suspended, so
+    // closing it later still clears its snapshot normally). When no editor is
+    // mounted yet, keep the snapshot suspended for the next mount.
+    const deliveredToMounted = deliverCarriedTextDrafts(surface.id, carried);
+    if (!deliveredToMounted) {
+      markSurfaceSuspended(surface.id);
+    }
     saveRelocatedTextEditSnapshot(surface.id, {
       editingPath: existing?.editingPath ?? null,
       binding: existing?.binding ?? null,
@@ -72,16 +85,8 @@ registerTabStateCarrier({
       confirmingSave: false,
       error: existing?.error ?? null,
       actionId: null,
-      keptDrafts: [
-        ...(existing?.keptDrafts ?? []),
-        ...edits.slice(0, MAX_CARRIED_EDITS).map((edit) => ({
-          id: `moved-${Date.now().toString(36)}-${(nextKeptId += 1)}`,
-          path: edit.path,
-          name: typeof edit.name === "string" && edit.name ? edit.name : nameOf(edit.path),
-          text: edit.text,
-          pending: false,
-        })),
-      ],
+      keptDrafts: [...(existing?.keptDrafts ?? []), ...carried],
+      ...(existing?.sessionId !== undefined ? { sessionId: existing.sessionId } : {}),
     });
   },
   release: () => undefined,

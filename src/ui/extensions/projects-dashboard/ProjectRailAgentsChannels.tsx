@@ -9,6 +9,7 @@ import {
   subscribeRegisteredExtensions,
   useNavigation,
 } from "@/ui/extensions/host";
+import { WaitingDiscussions } from "@/ui/features/comments";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 import { ProjectManagerControl } from "./ProjectManagerControl";
 import { officialProjectIntegration } from "./projectDependencyState";
@@ -124,6 +125,7 @@ export function useProjectRailAgentsChannels({
   );
   const body = (
     <div className="lens-rail-agents-channels" data-testid="project-rail-agents-channels">
+      <WaitingDiscussions projectId={projectId} />
       {home ? (
         <ProjectWidgetManagerContext.Provider value={{ linkId: home.managerLinkId, menuItems: new Map(), status: null, compactRows: true }}>
           {view}

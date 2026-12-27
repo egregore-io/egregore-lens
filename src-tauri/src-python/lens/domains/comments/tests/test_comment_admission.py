@@ -211,7 +211,7 @@ def admit(db: Path, entry_id: str, defaults: list[dict[str, Any]] | None = None,
     caps.reconcile_once()
     written: list[str] = []
     try:
-        with threads._comment_write() as conn:
+        with threads._comment_write(after_move="refused") as conn:
             if conn.execute("SELECT 1 FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)).fetchone():
                 return caps.admission_result(conn, entry_id, replayed=True)
             check_authority(conn, authority)

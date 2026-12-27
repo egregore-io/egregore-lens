@@ -205,7 +205,7 @@
 }
 
 .mockups-tool-button[aria-pressed="true"] {
-  background: var(--lens-bg-active);
+  background: var(--lens-surface-current, var(--lens-bg-active));
   color: var(--lens-text-primary);
 }
 
@@ -332,6 +332,12 @@
   white-space: nowrap;
 }
 
+.mockups-list-lean {
+  margin: 0;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-sm);
+}
+
 .mockups-list-toggle,
 .mockups-switcher-trigger {
   appearance: none;
@@ -356,7 +362,7 @@
 }
 
 .mockups-list-toggle[aria-pressed="true"] {
-  background: var(--lens-bg-active);
+  background: var(--lens-surface-current, var(--lens-bg-active));
   color: var(--lens-text-primary);
 }
 
@@ -704,7 +710,7 @@
 }
 
 .mockups-list-tab[aria-selected="true"] {
-  background: var(--lens-bg-active);
+  background: var(--lens-surface-current, var(--lens-bg-active));
   color: var(--lens-text-primary);
 }
 

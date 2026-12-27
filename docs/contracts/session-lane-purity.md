@@ -22,7 +22,7 @@ renderKind inside a `presentation: "conversation"` lane. The LAW is amended:
 
 I1 below is superseded accordingly; I2 stands. Ratifier (editor) notified.
 
-## 0.b Amendment — the lane inbox (Operator, 2026-11-25, card T-248)
+## 0.b Amendment — the lane inbox (Operator, 2026-11-25, card )
 
 Operator: "nexus comments come as tool chips; I don't want it to look like a
 tool chip, instead we put it in something like an inbox". This supersedes
@@ -67,7 +67,7 @@ tool chip, instead we put it in something like an inbox". This supersedes
   the rail unread marks (`rail-read-marks.sqlite3`; commands
   `nexus.inbox_marks`, `nexus.inbox_seen`) and survives a restart.
 
-Pins: /home/operator/Projects/egregore-project/egregore-lens-inbox/plugins/lens.nexus/ui/laneInbox.test.ts
+Pins: /home/user/Projects/projects/egregore-lens-inbox/plugins/lens.nexus/ui/laneInbox.test.ts
 (classification, counts, read state, held and failed),
 laneInboxLandings.test.ts (a delivery draws no row; where it arrived),
 LaneInbox.test.tsx (tab, peek, panel, focus, narrow, the gutter mark),

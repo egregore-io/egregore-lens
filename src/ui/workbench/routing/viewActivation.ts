@@ -32,6 +32,11 @@ import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import type { LayoutPort } from "@/ports";
 import { regionHoldsExclusiveSurface } from "@/ui/workbench/protocol/layoutReducer";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
+import {
+  currentWindowId,
+  isPopoutWindowId,
+  windowViewRestoreStorageKey,
+} from "@/stores/workbench/windows/osWindows";
 
 // ---------------------------------------------------------------------------
 // Workbench view activation — THE contract for full-workspace takeovers
@@ -51,7 +56,6 @@ const DEACTIVATE_VIEW_EVENT = "lens:deactivate-workbench-view";
  * here instead of trusting its own exit affordance to be the only path out. */
 export const WORKBENCH_VIEW_DEACTIVATED_EVENT =
   "lens:workbench-view-deactivated";
-const VIEW_RESTORE_KEY = "lens.view-restore.v1";
 
 // ---------------------------------------------------------------------------
 // Augment-mode activation — opens surfaces additively, records ONLY newly-
@@ -292,9 +296,10 @@ export function deactivateAugmentView(
 
 /** The view id a reload would restore — i.e. the takeover active right now.
  * Null when no view takeover is up. */
-export function activeWorkbenchViewIdFromSnapshot(): string | null {
+export function activeWorkbenchViewIdFromSnapshot(windowId?: string): string | null {
   if (typeof window === "undefined") return null;
-  return readRestoreSnapshot()?.viewId ?? null;
+  const resolvedWindowId = windowId ?? currentWindowId();
+  return readRestoreSnapshot(resolvedWindowId)?.viewId ?? null;
 }
 
 type ViewRestoreSnapshot = {
@@ -307,17 +312,25 @@ export type WorkbenchViewActivationOptions = {
   params?: Record<string, unknown>;
 };
 
-// Session-local copy of the restore snapshot. localStorage only carries it
-// across launches: a write can fail (quota, access denied) or a clear can
-// leave an older takeover's snapshot behind, so once this session has
-// recorded a value it wins over whatever storage holds. `undefined` means
-// nothing recorded yet this session (fresh launch or reload) — read storage.
-let sessionRestoreSnapshot: ViewRestoreSnapshot | null | undefined;
+// Session-local copy of each window's restore snapshot. localStorage only
+// carries it across launches: a write can fail (quota, access denied) or a
+// clear can leave an older takeover's snapshot behind, so once this session
+// has recorded a value for a window it wins over whatever storage holds.
+// Keying per window prevents pop-outs from reading or clearing another
+// window's takeover snapshot.
+const sessionRestoreSnapshots = new Map<string, ViewRestoreSnapshot | null>();
 
-function readRestoreSnapshot(): ViewRestoreSnapshot | null {
-  if (sessionRestoreSnapshot !== undefined) return sessionRestoreSnapshot;
+/** Tests only. */
+export function resetViewRestoreSnapshotsForTests(): void {
+  sessionRestoreSnapshots.clear();
+}
+
+function readRestoreSnapshot(windowId: string = currentWindowId()): ViewRestoreSnapshot | null {
+  if (sessionRestoreSnapshots.has(windowId)) {
+    return sessionRestoreSnapshots.get(windowId) ?? null;
+  }
   try {
-    const raw = window.localStorage.getItem(VIEW_RESTORE_KEY);
+    const raw = window.localStorage.getItem(windowViewRestoreStorageKey(windowId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ViewRestoreSnapshot>;
     if (typeof parsed.viewId !== "string" || typeof parsed.layout !== "string") {
@@ -337,14 +350,18 @@ function readRestoreSnapshot(): ViewRestoreSnapshot | null {
   }
 }
 
-function writeRestoreSnapshot(snapshot: ViewRestoreSnapshot | null): void {
-  sessionRestoreSnapshot = snapshot;
+function writeRestoreSnapshot(
+  snapshot: ViewRestoreSnapshot | null,
+  windowId: string = currentWindowId(),
+): void {
+  sessionRestoreSnapshots.set(windowId, snapshot);
+  const key = windowViewRestoreStorageKey(windowId);
   try {
-    if (snapshot === null) window.localStorage.removeItem(VIEW_RESTORE_KEY);
-    else window.localStorage.setItem(VIEW_RESTORE_KEY, JSON.stringify(snapshot));
+    if (snapshot === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(snapshot));
   } catch {
     // persistence is best-effort; in-session restore uses
-    // sessionRestoreSnapshot
+    // sessionRestoreSnapshots
   }
 }
 
@@ -379,11 +396,15 @@ export function useWorkbenchViewActivationEvents(): void {
   // snapshot only exists while a view is active, so its presence at mount
   // means we reloaded mid-takeover: re-establish the view's locks/policies.
   useEffect(() => {
-    const snapshot = readRestoreSnapshot();
+    const windowId = layout.windowId ?? currentWindowId();
+    // Pop-outs never own full-workspace takeovers and must never clean up
+    // markers, slot locks, or rail state belonging to another window.
+    if (isPopoutWindowId(windowId)) return;
+    const snapshot = readRestoreSnapshot(windowId);
     if (!snapshot) return;
     const view = getWorkbenchView(snapshot.viewId);
     if (!view) {
-      writeRestoreSnapshot(null);
+      writeRestoreSnapshot(null, windowId);
       return;
     }
     // Trust, but verify: the marker can outlive the takeover (a crash, an
@@ -398,7 +419,7 @@ export function useWorkbenchViewActivationEvents(): void {
         "view-activation",
         `stale view marker "${snapshot.viewId}" (main does not hold the view) — discarding`,
       );
-      writeRestoreSnapshot(null);
+      writeRestoreSnapshot(null, windowId);
       setActiveViewSlotLocks({});
       const leftPanes = layout.state.regions.left.leftPanes ?? [];
       if (leftPanes.length === 0) {
@@ -419,6 +440,9 @@ export function useWorkbenchViewActivationEvents(): void {
       );
       return;
     }
+    // Cache the verified boot snapshot in session memory so later storage
+    // errors cannot lose it before the takeover exits.
+    sessionRestoreSnapshots.set(windowId, snapshot);
     uiDebug(
       "view-activation",
       `reload with view "${snapshot.viewId}" active — restoring slot locks`,
@@ -460,19 +484,35 @@ export function useWorkbenchViewActivationEvents(): void {
       // Takeover path continues below.
 
       // Snapshot the workspace being displaced — once. Re-activating a view
-      // that's already up must not overwrite the real workspace snapshot.
+      // that's already up must not overwrite the real workspace snapshot, while
+      // switching directly between takeover views (e.g. Coding Mode -> Settings)
+      // keeps the saved workspace and updates `viewId` to the active takeover view.
+      const windowId = layout.windowId ?? currentWindowId();
       const currentState = readState();
       const currentLeftPanes = currentState.regions.left.leftPanes ?? [];
-      if (readRestoreSnapshot() === null) {
+      const existingSnapshot = readRestoreSnapshot(windowId);
+      if (existingSnapshot === null) {
         uiDebug("view-activation", "workspace snapshot saved");
-        writeRestoreSnapshot({
-          viewId,
-          layout: serializeLayout(currentState),
-          leftPaneContributions: leftPaneContributionIdsForRestoreSnapshot(
-            { left: currentLeftPanes },
-            composition,
-          ),
-        });
+        writeRestoreSnapshot(
+          {
+            viewId,
+            layout: serializeLayout(currentState),
+            leftPaneContributions: leftPaneContributionIdsForRestoreSnapshot(
+              { left: currentLeftPanes },
+              composition,
+            ),
+          },
+          windowId,
+        );
+      } else if (existingSnapshot.viewId !== viewId) {
+        uiDebug("view-activation", `switching takeover view "${existingSnapshot.viewId}" -> "${viewId}"`);
+        writeRestoreSnapshot(
+          {
+            ...existingSnapshot,
+            viewId,
+          },
+          windowId,
+        );
       }
 
       const closeIds = new Set(view.closeContributionIds ?? []);
@@ -540,13 +580,13 @@ export function useWorkbenchViewActivationEvents(): void {
         return;
       }
       // Takeover deactivation continues below.
-
-      const snapshot = readRestoreSnapshot();
+      const windowId = layout.windowId ?? currentWindowId();
+      const snapshot = readRestoreSnapshot(windowId);
       uiDebug(
         "view-activation",
         `deactivating view "${viewId}" (snapshot ${snapshot ? "found" : "missing"})`,
       );
-      writeRestoreSnapshot(null);
+      writeRestoreSnapshot(null, windowId);
       setActiveViewSlotLocks({});
 
       const viewPanesToClose = leftPaneIdsForComposition(

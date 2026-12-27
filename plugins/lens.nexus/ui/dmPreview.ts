@@ -5,17 +5,17 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { NexusUi } from "./runtime";
 import { peerDeliveryFailureLine, peerDeliveryFailureOf } from "./peerDeliveryFailure";
-import { readActionBoardComment, type ActionBoardComment } from "./actionBoardRelay";
+import { readRelayedComment, type RelayedComment } from "./actionBoardRelay";
 import { orderConversationRows } from "./deliveryOrder";
 import type { NexusConversationRow } from "./chatContract";
 
-/** `comment`: the body is an Action Board comment relay, drawn as a card. */
+/** `comment`: the body is a comment made in Lens and relayed, drawn as a card. */
 export type DmPreviewMessage = Readonly<{
   key: string;
   from: string;
   when: number;
   body: string;
-  comment: ActionBoardComment | null;
+  comment: RelayedComment | null;
 }>;
 
 export type DmPreview =
@@ -45,7 +45,7 @@ export function recentDmMessages(entries: readonly WireEntry[], count = DM_PREVI
     const key = entry.messageId || JSON.stringify([entry.from, entry.when, body]);
     if (seen.has(key)) continue;
     seen.add(key);
-    rows.push({ key, from: entry.from, when: entry.when, body, comment: readActionBoardComment(body) });
+    rows.push({ key, from: entry.from, when: entry.when, body, comment: readRelayedComment(body) });
   }
   const byKey = new Map(rows.map((row) => [row.key, row]));
   const ordered = orderConversationRows(
@@ -117,7 +117,8 @@ export function useDmPreview(
     setPreview(cacheHit ? { state: "ready", messages: cacheHit.messages } : { state: "loading" });
   }
   useEffect(() => {
-    if (!enabled || !gatewayUrl || typeof ui.ctx.backend?.invoke !== "function") {
+    const hasBridgeRead = typeof ui.readDmHistoryPreview === "function";
+    if (!enabled || !gatewayUrl || (!hasBridgeRead && typeof ui.ctx.backend?.invoke !== "function")) {
       setPreview({ state: "unavailable" });
       return;
     }
@@ -132,11 +133,13 @@ export function useDmPreview(
     }
     let live = true;
     Promise.resolve(
-      ui.ctx.backend.invoke<{ entries?: WireEntry[] }>(
-        "dm_history",
-        { name, limit: READ_LIMIT, expectedGatewayUrl: gatewayUrl },
-        { read: true },
-      ),
+      hasBridgeRead
+        ? ui.readDmHistoryPreview({ name, limit: READ_LIMIT, expectedGatewayUrl: gatewayUrl })
+        : ui.ctx.backend.invoke<{ entries?: WireEntry[] }>(
+            "dm_history",
+            { name, limit: READ_LIMIT, expectedGatewayUrl: gatewayUrl },
+            { read: true },
+          ),
     ).then(
       (result) => {
         if (!live) return;

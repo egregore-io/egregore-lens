@@ -10,6 +10,7 @@ import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { makeConversation } from "./components/Conversation";
 import { makeFramedConversation } from "./laneHeader";
 import type { PluginContext, SurfaceRenderProps } from "./plugin-api";
+import { describeDesigns, plusRows, type Design } from "@/testing/composerDesigns";
 import { NexusUi } from "./runtime";
 import {
   COMPACTION_STALE_TIMEOUT_MS,
@@ -86,18 +87,24 @@ async function mountAgentLane() {
   return { ui, key, apply };
 }
 
-const ring = () => document.querySelector(".lens-composer-usage-ring");
-const door = () => screen.queryByTestId("composer-terminal-door");
+/** The limits and the terminal are in reach: on the bar today, in the plus menu of the framed composer. */
+async function expectControls(design: Design) {
+  if (design === "framed") {
+    await waitFor(async () => expect(await plusRows()).toMatch(/Context and limits.*terminal/i));
+    return;
+  }
+  await waitFor(() => expect(screen.queryByTestId("composer-terminal-door")).not.toBeNull());
+  expect(document.querySelector(".lens-composer-usage-ring")).not.toBeNull();
+}
 const compactingChips = () => [
   ...screen.queryAllByTestId("nexus-compacting-composer-cue"),
   ...screen.queryAllByTestId("nexus-compacting-strip").filter((el) => el.getAttribute("data-state") === "active"),
 ];
 
-describe("the lane after an idle auto compaction", () => {
+describeDesigns("the lane after an idle auto compaction", (design) => {
   it("an idle auto compaction start then its completion: the chip is gone, the ring and terminal door are shown", async () => {
     const { apply } = await mountAgentLane();
-    await waitFor(() => expect(door()).not.toBeNull());
-    expect(ring()).not.toBeNull();
+    await expectControls(design);
 
     apply({ op: "compaction_state", state: "active", compaction: { ...autoEpisode, phase: "started" } });
     expect(compactingChips().length).toBeGreaterThan(0);
@@ -105,8 +112,7 @@ describe("the lane after an idle auto compaction", () => {
     apply({ op: "compaction_state", state: "completed", compaction: { ...autoEpisode, phase: "ended" } });
     expect(compactingChips()).toHaveLength(0);
     expect(screen.queryByText("Compacting context")).toBeNull();
-    expect(ring()).not.toBeNull();
-    expect(door()).not.toBeNull();
+    await expectControls(design);
   });
 
   it("an ended idle episode replayed by a reattach snapshot does not bring the chip back", async () => {
@@ -117,7 +123,7 @@ describe("the lane after an idle auto compaction", () => {
     apply({ op: "compaction_state", state: "cleared", reason: "cleared", compaction: { ...autoEpisode, phase: "cleared" } });
     apply({ op: "compaction_state", state: "active", compactionStartObserved: false, compaction: { ...autoEpisode, phase: "started" } });
     expect(compactingChips()).toHaveLength(0);
-    expect(ring()).not.toBeNull();
+    await expectControls(design);
   });
 
   it("an auto trigger is never labelled manual", async () => {

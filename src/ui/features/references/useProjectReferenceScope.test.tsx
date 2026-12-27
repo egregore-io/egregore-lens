@@ -6,6 +6,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { followedProjectDetail } from "@/stores/projects/projectReadCache";
 import * as module from "./useProjectReferenceScope";
 
 type Scope = { projectId?: string; links?: readonly unknown[] };
@@ -59,4 +60,21 @@ it("reads the decision peek's project name from the same scoped observation as i
   const { result } = renderHook(() => module.useReferenceProjectName("p1"));
   await waitFor(() => expect(result.current).toBe("Lens"));
   expect(get).toHaveBeenCalledTimes(1);
+});
+
+it("shares its read with everything else that follows the same project, until the project changes", async () => {
+  const get = vi.fn(async () => ({ project: { id: "p1", name: "Lens" }, runtime_links: [] }));
+  const runtime = createTestRuntime({ projects: { get } } as never);
+  installLensRuntime(runtime);
+  const first = renderHook(() => useScope("p1"));
+  await act(async () => undefined);
+  await followedProjectDetail(runtime.projects, "p1");
+  expect(get).toHaveBeenCalledTimes(1);
+  act(() => { window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "p1" } })); });
+  await followedProjectDetail(runtime.projects, "p1");
+  expect(get).toHaveBeenCalledTimes(2);
+  // Nobody hears of its changes any more: read again.
+  first.unmount();
+  await followedProjectDetail(runtime.projects, "p1");
+  expect(get).toHaveBeenCalledTimes(3);
 });

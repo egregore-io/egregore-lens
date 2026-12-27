@@ -212,9 +212,13 @@ def _document_model(row: Any) -> ActionItemDocument:
     )
 
 
-def _require_item_exists(conn: Any, item_id: str) -> None:
-    if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item_id,)).fetchone() is None:
+def _require_item_shape(conn: Any, item_id: str, *, ticket: bool = True) -> None:
+    from lens.domains.projects.ticket_rules import require_shape
+
+    row = conn.execute("SELECT item_json FROM action_items WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
         raise RuntimeError(f"action item not found: {item_id}")
+    require_shape(json.loads(row[0]), ticket=ticket)
 
 
 def _link_pair_exists(conn: Any, a: str, b: str, exclude_id: str | None = None) -> bool:
@@ -318,6 +322,7 @@ def add_item_link_in_tx(
     created_by: str = "",
     *,
     allow_existing: bool = False,
+    ticket: bool = True,
 ) -> ActionItemLink | None:
     """Insert a canonical item-to-item link inside the caller's open write transaction.
 
@@ -328,8 +333,8 @@ def add_item_link_in_tx(
     perspective_id = str(source_item_id or "").strip()
     stored_src, stored_tgt, stored_kind = canonicalize_link(source_item_id, target_item_id, kind)
     actor = _clean_actor(created_by)
-    _require_item_exists(conn, stored_src)
-    _require_item_exists(conn, stored_tgt)
+    _require_item_shape(conn, stored_src, ticket=ticket)
+    _require_item_shape(conn, stored_tgt, ticket=ticket)
     if _link_pair_exists(conn, stored_src, stored_tgt):
         if allow_existing:
             return None
@@ -727,9 +732,9 @@ def attach_item_association_summaries(
 # ---------------------------------------------------------------------------
 
 
-def _action_item_associations_list_sync(item_id: str) -> ActionItemAssociationsResult:
+def _action_item_associations_list_sync(item_id: str, ticket: bool = True) -> ActionItemAssociationsResult:
     with _read_connection() as conn, _snapshot(conn):
-        _require_item_exists(conn, item_id)
+        _require_item_shape(conn, item_id, ticket=ticket)
         columns = ColumnsCache(conn)
         doc_rows = conn.execute(
             """
@@ -779,18 +784,22 @@ def _action_item_associations_list_sync(item_id: str) -> ActionItemAssociationsR
 async def action_item_associations_list_impl(
     body: ActionItemAssociationsListArgs,
     app_handle: "AppHandle",
+    *,
+    ticket: bool = True,
 ) -> ActionItemAssociationsResult:
     from lens.stores.blocking import run_blocking
 
     item_id = str(body.item_id or "").strip()
     if not item_id:
         raise RuntimeError("item_id cannot be empty")
-    return await run_blocking(_action_item_associations_list_sync, item_id)
+    return await run_blocking(_action_item_associations_list_sync, item_id, ticket)
 
 
 async def action_item_document_add_impl(
     body: ActionItemDocumentAddArgs,
     app_handle: "AppHandle",
+    *,
+    ticket: bool = True,
 ) -> ActionItemDocument:
     item_id = str(body.item_id or "").strip()
     if not item_id:
@@ -801,7 +810,7 @@ async def action_item_document_add_impl(
     doc_id = f"doc_{uuid.uuid4().hex[:12]}"
     now = time.time()
     with _write_transaction() as conn:
-        _require_item_exists(conn, item_id)
+        _require_item_shape(conn, item_id, ticket=ticket)
         if body.expected_project_id is not None:
             row = conn.execute(
                 "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
@@ -856,6 +865,7 @@ async def action_item_document_remove_impl(
         if row is None:
             raise RuntimeError(f"linked document not found: {doc_id}")
         item_id = str(row[0])
+        _require_item_shape(conn, item_id)
         conn.execute("DELETE FROM action_item_documents WHERE id = ?", (doc_id,))
         _mirror_document_link_remove(conn, doc_id=doc_id, item_id=item_id, now=now)
         board_lane.stage(conn, "document", doc_id,
@@ -989,7 +999,7 @@ async def action_item_document_read_image_impl(
         if row is None:
             raise RuntimeError(f"linked document not found: {doc_id}")
         item_id, kind, target = str(row[0]), str(row[1]), str(row[2])
-        _require_item_exists(conn, item_id)
+        _require_item_shape(conn, item_id)
 
     if kind != "file":
         raise RuntimeError("Image preview is only available for local file documents.")
@@ -1044,6 +1054,8 @@ async def action_item_document_read_image_impl(
 async def action_item_link_add_impl(
     body: ActionItemLinkAddArgs,
     app_handle: "AppHandle",
+    *,
+    ticket: bool = True,
 ) -> ActionItemLink:
     with _write_transaction() as conn:
         if body.expected_source_project_id is not None:
@@ -1066,6 +1078,7 @@ async def action_item_link_add_impl(
             body.target_item_id,
             body.kind,
             body.created_by,
+            ticket=ticket,
         )
         assert projected is not None
     return projected
@@ -1115,6 +1128,8 @@ async def action_item_link_update_impl(
             raise RuntimeError(f"ticket link not found: {link_id}")
         _, old_src, old_tgt, _old_kind, created_at, created_by = row
         old_src_s, old_tgt_s = str(old_src), str(old_tgt)
+        _require_item_shape(conn, old_src_s)
+        _require_item_shape(conn, old_tgt_s)
         perspective_id = str(body.item_id or "").strip() or old_src_s
         if perspective_id == old_src_s:
             other_id = old_tgt_s
@@ -1211,6 +1226,8 @@ async def action_item_link_remove_impl(
         ).fetchone()
         if row is not None:
             src_id, tgt_id = str(row[0]), str(row[1])
+            _require_item_shape(conn, src_id)
+            _require_item_shape(conn, tgt_id)
             conn.execute("DELETE FROM action_item_links WHERE id = ?", (link_id,))
         elif _board_links_table_exists(conn):
             ext_kinds = tuple(sorted(EXTENDED_LINK_KINDS))
@@ -1225,6 +1242,8 @@ async def action_item_link_remove_impl(
             if erow is None:
                 raise RuntimeError(f"ticket link not found: {link_id}")
             src_id, tgt_id = str(erow[0]), str(erow[1])
+            _require_item_shape(conn, src_id)
+            _require_item_shape(conn, tgt_id)
             conn.execute(
                 "UPDATE board_links SET state = 'pruned', revision = revision + 1, updated_at = ? WHERE id = ?",
                 (time.time(), link_id),

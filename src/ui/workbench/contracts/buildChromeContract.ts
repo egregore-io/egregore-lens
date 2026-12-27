@@ -184,7 +184,7 @@ function regionInlineSize(
 ): string | undefined {
   if (regionId === "left") {
     return region.mode === "open"
-      ? "var(--rail-panel-width-px, var(--lens-workbench-left-width, 18vw))"
+      ? "var(--rail-panel-width-px, 18vw)"
       : "var(--lens-header-rail-closed-width)";
   }
   if (regionId === "right") {

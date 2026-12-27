@@ -433,4 +433,121 @@ describe("createNexusTerminalProvider", () => {
     await conn.close();
   });
 
+  it("routes local agent terminals over bridgeLive when enabled and bridge advertises terminal capability, with zero Python backend calls", async () => {
+    const storageMap = new Map<string, string>([["lens.bridge.agents", "1"]]);
+    const mockStorage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storageMap.set(k, v),
+      removeItem: (k: string) => storageMap.delete(k),
+    };
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: mockStorage,
+    });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { ...(typeof prevWindow === "object" && prevWindow ? prevWindow : {}), localStorage: mockStorage },
+    });
+    try {
+      const bridgeCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+      let onBridgeEv: ((ev: unknown) => void) | undefined;
+      const fakeBridge = {
+        isAvailable: () => true,
+        hasCapability: (cap: string) => cap === "terminal" || cap === "operator_proof",
+        async request(method: string, params: Record<string, unknown> = {}) {
+          bridgeCalls.push({ method, params });
+          if (method === "terminal.attach") {
+            return { attachId: "bterm_1", sessionId: "s_hd", agentId: "a_hd", name: "claude-hd" };
+          }
+          if (method === "terminal.start") {
+            onBridgeEv?.({
+              type: "event",
+              event: "terminal.event",
+              data: { attachId: "bterm_1", seq: 1, kind: "resize", cols: 110, rows: 32 },
+            });
+            onBridgeEv?.({
+              type: "event",
+              event: "terminal.event",
+              data: { attachId: "bterm_1", seq: 2, kind: "output", chunk: btoa("BRIDGE_PTY_READY") },
+            });
+            return { ok: true };
+          }
+          return { ok: true };
+        },
+        onBridgeEvent(fn: (ev: unknown) => void) {
+          onBridgeEv = fn;
+          return () => {
+            if (onBridgeEv === fn) onBridgeEv = undefined;
+          };
+        },
+      };
+      const pythonInvoke = vi.fn(async () => {
+        throw new Error("Python backend must not be called for local bridge terminal");
+      });
+
+      const provider = createNexusTerminalProvider({
+        backend: { invoke: pythonInvoke },
+        events: { on: vi.fn(() => vi.fn()) },
+        bridgeLive: fakeBridge as unknown as NexusTerminalDeps["bridgeLive"],
+      });
+
+      const conn = await provider.connect({
+        providerId: "lens.plugins.nexus.terminal",
+        endpointId: `session:${JSON.stringify(["bridge://local", "a_hd", "s_hd"])}`,
+      });
+      const seen: string[] = [];
+      conn.onSize?.((s) => seen.push(`size:${s.cols}x${s.rows}`));
+      conn.onOutput((d) => seen.push(new TextDecoder().decode(d as Uint8Array)));
+      await conn.start?.();
+      conn.write("echo ok\r");
+      await conn.resize?.(120, 40);
+      await conn.close();
+
+      expect(pythonInvoke).not.toHaveBeenCalled();
+      expect(seen).toEqual(["size:110x32", "BRIDGE_PTY_READY"]);
+      expect(bridgeCalls.map((c) => c.method)).toEqual([
+        "terminal.attach",
+        "terminal.start",
+        "terminal.input",
+        "terminal.resize",
+        "terminal.detach",
+      ]);
+      expect(bridgeCalls[0]?.params).toEqual({ sessionId: "s_hd", agentId: "a_hd" });
+      expect(bridgeCalls[2]?.params).toEqual({ attachId: "bterm_1", data: btoa("echo ok\r") });
+      expect(bridgeCalls[3]?.params).toEqual({ attachId: "bterm_1", cols: 120, rows: 40 });
+
+      // Remote linked-node terminals stay on the Gateway/backend path even with bridge enabled.
+      const remoteInvoke = vi.fn(async (verb: string) =>
+        verb === "terminal_attach" ? { attachId: "rem_1" } : { ok: true },
+      );
+      const remoteProvider = createNexusTerminalProvider({
+        backend: { invoke: remoteInvoke as NexusTerminalDeps["backend"]["invoke"] },
+        events: { on: vi.fn(() => vi.fn()) },
+        bridgeLive: fakeBridge as unknown as NexusTerminalDeps["bridgeLive"],
+      });
+      const remoteConn = await remoteProvider.connect({
+        providerId: "lens.plugins.nexus.terminal",
+        endpointId: `session:${JSON.stringify(["https://gw.example", "a_rem", "s_rem", "peer-b"])}`,
+      });
+      expect(remoteInvoke).toHaveBeenCalledWith(
+        "terminal_attach",
+        expect.objectContaining({ node: "peer-b", agentId: "a_rem", sessionId: "s_rem" }),
+      );
+      await remoteConn.close();
+    } finally {
+      if (prevStorage !== undefined) {
+        Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
+      } else {
+        delete (globalThis as Record<string, unknown>).localStorage;
+      }
+      if (prevWindow !== undefined) {
+        Object.defineProperty(globalThis, "window", { configurable: true, value: prevWindow });
+      } else {
+        delete (globalThis as Record<string, unknown>).window;
+      }
+    }
+  });
+
 });

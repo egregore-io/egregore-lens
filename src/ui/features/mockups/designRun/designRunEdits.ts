@@ -1,6 +1,7 @@
 // 5.3: Edit text, Undo and Redo in a design run. Every step is an ordinary review edit
 // (comments.review_edit) on the board's file, so it becomes a new review version and the source
 // HTML is never rewritten. Undo saves the inverse edit; nothing is deleted from history.
+import { shownFile } from "@/ui/features/explorer/review/shownFile";
 import type { ReviewAnchor, ReviewTextEdit } from "@/ui/features/explorer/review/reviewTypes";
 import type { DesignRunSelection } from "./designRunModel";
 
@@ -45,8 +46,8 @@ export function takeRedo(history: EditHistory): { change: TextChange; history: E
 }
 
 type EditApi = {
-  open(path: string): Promise<{ versions: { number: number }[] }>;
-  edit(input: { path: string; version: number; edits: ReviewTextEdit[] }): Promise<unknown>;
+  open(path: string): Promise<{ versions: { number: number }[]; file_id?: string }>;
+  edit(input: { path: string; version: number; edits: ReviewTextEdit[]; file_id?: string }): Promise<unknown>;
 };
 
 /** Save one step on the board's newest review version. */
@@ -54,5 +55,5 @@ export async function saveChange(api: EditApi, change: TextChange, back: boolean
   const file = await api.open(change.path);
   const version = file.versions.at(-1)?.number;
   if (!version) throw new Error("This board has no review version yet.");
-  await api.edit({ path: change.path, version, edits: [editFor(change, back)] });
+  await api.edit({ path: change.path, ...shownFile(file), version, edits: [editFor(change, back)] });
 }

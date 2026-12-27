@@ -311,4 +311,31 @@ describe("Nerve Center live refresh on agent page saves", () => {
     await waitFor(() => expect(screen.getByText("Version 2 from agent.")).toBeTruthy());
     expect(readProjectDocMock).toHaveBeenCalledTimes(2);
   });
+
+  it("refreshes an open ProjectDocumentPane on a delayed-subscribe catchUp event", async () => {
+    let current = fullDoc("catchup-report", "Catchup report", "# Catchup report\n\nInitial body.", "sha_initial");
+    readProjectDocMock.mockImplementation(async () => current);
+    listProjectDocsMock.mockResolvedValue({ project_id: "p1", kind: "reports", docs: [] });
+
+    render(
+      <PageDraftsProvider>
+        <Bridge />
+        <ProjectDocumentPane
+          documentRef={{ projectId: "p1", kind: "reports", slug: "catchup-report" }}
+          onOpenDocument={vi.fn()}
+        />
+      </PageDraftsProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("Initial body.")).toBeTruthy());
+    expect(readProjectDocMock).toHaveBeenCalledTimes(1);
+
+    current = fullDoc("catchup-report", "Catchup report", "# Catchup report\n\nRecovered after catchUp.", "sha_recovered");
+    emitBackendChange("projects_changed", {
+      catchUp: true,
+      reason: "delayed_subscribe",
+    });
+    await waitFor(() => expect(screen.getByText("Recovered after catchUp.")).toBeTruthy());
+    expect(readProjectDocMock).toHaveBeenCalledTimes(2);
+  });
 });

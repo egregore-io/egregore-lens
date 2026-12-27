@@ -372,16 +372,10 @@ export function ActionSheet({
   return createPortal(
     <ModalDialog
       ariaLabel={`${title} · ${subtitle}`}
+      title={title}
+      note={subtitle}
       onClose={onClose}
       closeOnOverlayMouseDown
-      overlayClassName="nx-modal-overlay"
-      panelClassName="nx-home nx-sheet"
-      header={
-        <div className="nx-sheet-head">
-          <h1>{title}</h1>
-          <p>{subtitle}</p>
-        </div>
-      }
     >
       {body}
     </ModalDialog>,

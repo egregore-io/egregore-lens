@@ -26,7 +26,7 @@ export function applyTextsScript(texts: readonly { key: string; text: string }[]
   } return true; })()`;
 }
 
-type CaptureImage = { resize(opts: { width: number }): CaptureImage; toDataURL(): string; isEmpty?(): boolean };
+type CaptureImage = { resize(opts: { width: number }): CaptureImage; toDataURL(): string; toJPEG?(quality: number): Uint8Array; isEmpty?(): boolean };
 type CaptureWebview = HTMLElement & {
   executeJavaScript?: (code: string) => Promise<unknown>;
   capturePage?: () => Promise<CaptureImage>;
@@ -35,6 +35,12 @@ type CaptureWebview = HTMLElement & {
 };
 
 const PREVIEW_WIDTH = 760;
+const PREVIEW_QUALITY = 82;
+/** A picture shorter than this, as a data URL, is one flat colour and little else. */
+const EMPTY_PICTURE = 9000;
+const OPENING_MS = 2400;
+/** One page that never finishes must not hold up the others. */
+const PICTURE_LIMIT_MS = 20_000;
 const MAX_CACHED = 400;
 const pictures = new Map<string, string>();
 /** Each captured page's full height in CSS px, so page-fraction pins land on the picture. */
@@ -63,7 +69,7 @@ export function previewKey(path: string, review: PreviewRequest["review"], width
 }
 
 /** The picture of one board, queued on first use. Null until it has been captured. */
-export function useBoardPreview(request: PreviewRequest | null): {
+export function useBoardPreview(request: PreviewRequest | null, wanted = true): {
   src: string | null;
   failed: boolean;
   pageHeight: number | null;
@@ -72,7 +78,7 @@ export function useBoardPreview(request: PreviewRequest | null): {
 } {
   useSyncExternalStore(subscribe, () => version, () => version);
   useEffect(() => {
-    if (!request || pictures.has(request.key) || documents.has(request.key) || failed.has(request.key)) return;
+    if (!request || !wanted || pictures.has(request.key) || documents.has(request.key) || failed.has(request.key)) return;
     if (!queue.some((item) => item.key === request.key)) {
       queue.push(request);
       notify();
@@ -81,7 +87,7 @@ export function useBoardPreview(request: PreviewRequest | null): {
       // Off-screen boards leave the queue; captured pictures stay.
       queue = queue.filter((item) => item.key !== request.key);
     };
-  }, [request?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [request?.key, wanted]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!request) return { src: null, failed: false, pageHeight: null, html: null };
   return {
     src: pictures.get(request.key) ?? null,
@@ -105,11 +111,20 @@ export function rememberPreview(key: string, src: string) {
   notify();
 }
 
+function base64(bytes: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
+}
+
 export async function captureGuest(element: CaptureWebview | null): Promise<string | null> {
   try {
     const image = await element?.capturePage?.();
     if (!image || image.isEmpty?.()) return null;
-    return image.resize({ width: PREVIEW_WIDTH }).toDataURL();
+    const small = image.resize({ width: PREVIEW_WIDTH });
+    // A run can hold dozens of pictures at once; a JPEG is a small part of the same PNG.
+    const bytes = small.toJPEG?.(PREVIEW_QUALITY);
+    return bytes?.length ? `data:image/jpeg;base64,${base64(bytes)}` : small.toDataURL();
   } catch {
     return null;
   }
@@ -182,21 +197,44 @@ export function BoardPreviewRenderer() {
   useEffect(() => {
     const element = webview.current;
     if (!element || !served || !next || served.key !== next.key) return;
+    let live = true;
     let done = false;
-    const finish = async () => {
-      if (done) return;
-      done = true;
-      // Fonts and images settle after load; a short wait keeps pictures stable.
-      await new Promise((resolve) => window.setTimeout(resolve, 350));
-      if (next.texts?.length) await element.executeJavaScript?.(applyTextsScript(next.texts)).catch(() => null);
-      const src = await captureGuest(element);
-      const height = await element.executeJavaScript?.("document.documentElement.scrollHeight").catch(() => null);
-      if (typeof height === "number" && height > 0) heights.set(next.key, height);
+    const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    const settle = (src: string | null) => {
+      // Gone from view or replaced meanwhile: the version asks again when it is back.
+      if (!live) return;
+      live = false;
       if (src) rememberPreview(next.key, src);
       else failed.add(next.key);
       queue = queue.filter((item) => item.key !== next.key);
       notify();
     };
+    const finish = async () => {
+      if (done) return;
+      done = true;
+      // Fonts and images settle after load; a short wait keeps pictures stable.
+      await wait(350);
+      if (!live) return;
+      if (next.texts?.length) await element.executeJavaScript?.(applyTextsScript(next.texts)).catch(() => null);
+      let src = await captureGuest(element);
+      // A page that opens with an animation is still empty now: one more picture once it has shown something.
+      if (live && src && src.length < EMPTY_PICTURE) {
+        await wait(OPENING_MS);
+        if (live) src = await captureGuest(element) ?? src;
+      }
+      if (!live) return;
+      const height = await element.executeJavaScript?.("document.documentElement.scrollHeight").catch(() => null);
+      if (live && typeof height === "number" && height > 0) heights.set(next.key, height);
+      settle(src);
+    };
+    const giveUp = (event?: Event) => {
+      const detail = event as (Event & { isMainFrame?: boolean; errorCode?: number }) | undefined;
+      // A missing picture inside the page, or a load the page itself replaced (-3), is not its failure.
+      if (detail?.isMainFrame === false || detail?.errorCode === -3) return;
+      done = true;
+      settle(null);
+    };
+    const limit = window.setTimeout(() => giveUp(), PICTURE_LIMIT_MS);
     const ready = () => {
       try {
         element.setZoomFactor?.(1);
@@ -207,9 +245,15 @@ export function BoardPreviewRenderer() {
     };
     element.addEventListener("dom-ready", ready);
     element.addEventListener("did-finish-load", finish);
+    element.addEventListener("did-fail-load", giveUp);
+    element.addEventListener("render-process-gone", giveUp);
     return () => {
+      live = false;
+      window.clearTimeout(limit);
       element.removeEventListener("dom-ready", ready);
       element.removeEventListener("did-finish-load", finish);
+      element.removeEventListener("did-fail-load", giveUp);
+      element.removeEventListener("render-process-gone", giveUp);
     };
   }, [served, next]);
 

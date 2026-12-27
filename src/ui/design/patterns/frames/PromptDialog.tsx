@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Input, Textarea } from "../../primitives";
 import { FormField } from "../forms";
 import { ModalDialog } from "./ModalDialog";
@@ -57,29 +57,14 @@ export function PromptDialog({
 
   return (
     <ModalDialog
-      ariaLabel={title}
-      overlayClassName="lens-prompt-dialog-overlay"
-      panelClassName="lens-prompt-dialog-panel"
-      footerClassName="lens-prompt-dialog-footer"
-      overlayProps={{
-        onMouseDown: onCancel,
-        onKeyDown: (event) => {
-          if (event.key === "Escape") {
-            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
-            event.preventDefault();
-            event.stopPropagation();
-            onCancel();
-          }
-        },
-      }}
-      panelProps={{
-        onMouseDown: (event) => event.stopPropagation(),
-      }}
+      title={title}
+      note={description}
+      onClose={onCancel}
+      closeOnOverlayMouseDown
       footer={
         <>
           <Button
             type="button"
-            size="sm"
             variant="secondary"
             disabled={busy}
             onClick={onCancel}
@@ -88,7 +73,6 @@ export function PromptDialog({
           </Button>
           <Button
             type="button"
-            size="sm"
             variant="primary"
             disabled={busy}
             onClick={submit}
@@ -98,18 +82,11 @@ export function PromptDialog({
         </>
       }
     >
-      <h2 className="lens-prompt-dialog-title">{title}</h2>
-      {description ? (
-        <p className="lens-prompt-dialog-description">
-          {description}
-        </p>
-      ) : null}
       <FormField
-        className="lens-prompt-dialog-field"
+        className="lens-dialog-field"
         label={label}
-        labelClassName="lens-prompt-dialog-label-text"
         error={error}
-        errorClassName="lens-prompt-dialog-error"
+        errorClassName="lens-dialog-error"
       >
         {multiline ? (
           <Textarea
@@ -118,7 +95,6 @@ export function PromptDialog({
             placeholder={placeholder}
             rows={8}
             spellCheck={false}
-            className="lens-prompt-dialog-textarea"
             onChange={(event) => setDraft(event.target.value)}
           />
         ) : (
@@ -126,7 +102,6 @@ export function PromptDialog({
             ref={inputRef}
             value={draft}
             placeholder={placeholder}
-            className="lens-prompt-dialog-input"
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
@@ -149,14 +124,6 @@ export function ConfirmDialog({
   destructive = false,
   busy = false,
   error,
-  overlayClassName = "lens-prompt-dialog-overlay",
-  overlayStyle,
-  panelClassName = "lens-prompt-dialog-panel",
-  titleClassName = "lens-prompt-dialog-title",
-  descriptionClassName = "lens-prompt-dialog-description",
-  footerClassName = "lens-prompt-dialog-footer",
-  confirmButtonClassName,
-  errorClassName = "lens-prompt-dialog-error",
   confirmContent,
   onConfirm,
   onCancel,
@@ -168,14 +135,6 @@ export function ConfirmDialog({
   destructive?: boolean;
   busy?: boolean;
   error?: string | null;
-  overlayClassName?: string;
-  overlayStyle?: CSSProperties;
-  panelClassName?: string;
-  titleClassName?: string;
-  descriptionClassName?: string;
-  footerClassName?: string;
-  confirmButtonClassName?: string;
-  errorClassName?: string;
   confirmContent?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
@@ -192,31 +151,16 @@ export function ConfirmDialog({
   if (!open) return null;
   return (
     <ModalDialog
-      ariaLabel={title}
-      overlayClassName={overlayClassName}
-      panelClassName={panelClassName}
-      footerClassName={footerClassName}
-      overlayProps={{
-        style: overlayStyle,
-        onMouseDown: onCancel,
-        onKeyDown: (event) => {
-          if (event.key === "Escape") {
-            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
-            event.preventDefault();
-            event.stopPropagation();
-            onCancel();
-          }
-        },
-      }}
-      panelProps={{
-        onMouseDown: (event) => event.stopPropagation(),
-      }}
+      title={title}
+      note={description}
+      onClose={onCancel}
+      closeDisabled={busy}
+      closeOnOverlayMouseDown
       footer={
         <>
           <Button
             ref={cancelRef}
             type="button"
-            size="sm"
             variant="secondary"
             disabled={busy}
             autoFocus={destructive}
@@ -226,10 +170,8 @@ export function ConfirmDialog({
           </Button>
           <Button
             type="button"
-            size="sm"
             variant={destructive ? "destructive" : "primary"}
             disabled={busy}
-            className={confirmButtonClassName}
             onClick={onConfirm}
           >
             {confirmContent ?? confirmLabel}
@@ -237,12 +179,8 @@ export function ConfirmDialog({
         </>
       }
     >
-      <h2 className={titleClassName}>{title}</h2>
-      {description ? (
-        <p className={descriptionClassName}>{description}</p>
-      ) : null}
       {error ? (
-        <p className={errorClassName} role="alert">
+        <p className="lens-dialog-error" role="alert">
           {error}
         </p>
       ) : null}

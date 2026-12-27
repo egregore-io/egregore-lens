@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("@/runtime", () => ({
   useLensRuntimeOptional: () => null,
@@ -29,7 +29,7 @@ import {
   createUnavailableChatAddOns,
 } from "@/ui/workbench/contracts";
 import { ChatContractProvider } from "../chatContractContext";
-import { ComposerInput } from "./ComposerInput";
+import { ComposerInBar as ComposerInput, describeDesigns } from "@/testing/composerDesigns";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { surfaceUserActionError } from "@/stores/userActions";
 
@@ -43,7 +43,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-describe("ComposerInput submit boundary", () => {
+describeDesigns("ComposerInput submit boundary", () => {
   afterEach(cleanup);
 
   // story 2: one composer for every chat (the slim variant retired).
@@ -89,6 +89,7 @@ describe("ComposerInput submit boundary", () => {
 
   it("deduplicates pending Stop, defers rejection until stop window expires, and permits retry only if still running", async () => {
     vi.useFakeTimers();
+    vi.mocked(surfaceUserActionError).mockClear();
     try {
       const pending = deferred();
       const stop = vi

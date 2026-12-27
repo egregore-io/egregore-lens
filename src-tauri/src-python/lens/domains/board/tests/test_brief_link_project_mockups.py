@@ -51,30 +51,30 @@ def test_default_roots_put_the_project_folder_first_and_keep_legacy_roots(homes:
 
 
 def test_relative_link_prefers_the_project_folder(homes: dict[str, Path]) -> None:
-    in_project = _page(homes["project"], "t1747-mockups/page.html")
-    _page(homes["downloads"], "t1747-mockups/page.html")
-    parsed = brief_links.extract_brief_links("Mock-up: t1747-mockups/page.html", project_id="proj1747")
+    in_project = _page(homes["project"], "sample-mockups/page.html")
+    _page(homes["downloads"], "sample-mockups/page.html")
+    parsed = brief_links.extract_brief_links("Mock-up: sample-mockups/page.html", project_id="proj1747")
     assert [link.to_ref for link in parsed if link.to_type == "mockup"] == [str(in_project)]
 
 
 def test_legacy_roots_still_resolve_old_links(homes: dict[str, Path]) -> None:
-    old_downloads = _page(homes["downloads"], "t1500-mockups/a.html")
-    old_internal = _page(homes["internal"], "t1600-mockups/b.html")
+    old_downloads = _page(homes["downloads"], "downloads-mockups/a.html")
+    old_internal = _page(homes["internal"], "internal-mockups/b.html")
     parsed = brief_links.extract_brief_links(
-        "Old: t1500-mockups/a.html\nOlder: t1600-mockups/b.html", project_id="proj1747"
+        "Old: downloads-mockups/a.html\nOlder: internal-mockups/b.html", project_id="proj1747"
     )
     assert [link.to_ref for link in parsed if link.to_type == "mockup"] == [str(old_downloads), str(old_internal)]
     # Read-only: the legacy files stay where they are.
     assert old_downloads.is_file() and old_internal.is_file()
-    assert not (homes["project"] / "t1500-mockups").exists()
+    assert not (homes["project"] / "downloads-mockups").exists()
 
 
 def test_ticket_sync_uses_the_ticket_project(homes: dict[str, Path]) -> None:
-    in_project = _page(homes["project"], "t1747-mockups/page.html")
-    _page(homes["downloads"], "t1747-mockups/page.html")
+    in_project = _page(homes["project"], "sample-mockups/page.html")
+    _page(homes["downloads"], "sample-mockups/page.html")
     ticket = board_store.create_item(
         title="Project mock-ups",
-        description="Mock-up: t1747-mockups/page.html",
+        description="Mock-up: sample-mockups/page.html",
         actor="orator",
         project_id="proj1747",
     )

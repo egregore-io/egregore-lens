@@ -16,6 +16,8 @@ function installRendererWatchdog(win, options = {}) {
       : (line) => process.stdout.write(`${line}\n`);
   const now = typeof options.now === "function" ? options.now : Date.now;
 
+  // Taken now: a window that is gone no longer gives them.
+  const contents = win?.webContents;
   let disposed = false;
   let unresponsiveSinceMs = 0;
 
@@ -68,8 +70,8 @@ function installRendererWatchdog(win, options = {}) {
       win.removeListener("responsive", onResponsive);
       win.removeListener("closed", dispose);
     }
-    if (typeof win?.webContents?.removeListener === "function") {
-      win.webContents.removeListener("destroyed", dispose);
+    if (typeof contents?.removeListener === "function") {
+      contents.removeListener("destroyed", dispose);
     }
   };
 
@@ -78,8 +80,8 @@ function installRendererWatchdog(win, options = {}) {
     win.on("responsive", onResponsive);
     win.on("closed", dispose);
   }
-  if (typeof win?.webContents?.on === "function") {
-    win.webContents.on("destroyed", dispose);
+  if (typeof contents?.on === "function") {
+    contents.on("destroyed", dispose);
   }
 
   return { dispose };

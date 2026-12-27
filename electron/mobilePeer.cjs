@@ -134,7 +134,17 @@ function recoveryReport(previous) {
   return report;
 }
 
-function createMobilePeer(ws, options, budget) {
+// Only mobileServer passes the fourth argument after its private Gateway upgrade.
+// Nexus 0.3.1 verifies an owner passkey session again for every forwarded frame.
+function createMobilePeer(ws, options, budget, bindOwnerDiscussions) {
+  const changed = "lens:phone-discussions";
+  let discussions;
+  let unwatch;
+  function watchDiscussions() {
+    if (!closed && discussions && subscriptions.has(changed) && !unwatch) {
+      unwatch = discussions.watch(() => publish(changed, null));
+    }
+  }
   // Keep 16 sends and 16 desktop slots outside the global read ceiling.
   const local = { count: 0, bytes: 0 };
   const inFlightReads = new Set();
@@ -249,6 +259,26 @@ function createMobilePeer(ws, options, budget) {
   }
 
   async function invoke(command, args, signal) {
+    if (command === "comments.capabilities") {
+      if (!bindOwnerDiscussions) throw new Error("Owner connection required.");
+      discussions = await bindOwnerDiscussions(() => closed);
+      watchDiscussions();
+      return discussions?.capabilities ?? null;
+    }
+    if (command === "comments.discussion") {
+      if (!discussions || closed) throw new Error("Owner connection required.");
+      return discussions.invoke(args);
+    }
+    if (command === "comments.board_changed") {
+      if (discussions && !closed) discussions.boardChanged(args.id);
+      return null;
+    }
+    // The local operator's installation response can include a browser URL and device code,
+    // and a phone must not use the operator's authority over OpenCode's keys.
+    if (command === "nexus.harness_installations" || command === "nexus.harness_install_action" ||
+        command.startsWith("nexus.opencode_key")) {
+      throw new Error("Finish this on your computer.");
+    }
     if (command === "nexus.voice_configure") throw new Error("Manage voice settings on desktop.");
     if (command === "nexus.observe_release_client") throw new Error("Observer client release is host-managed.");
     if (command === "nexus.voice_models") {
@@ -425,11 +455,13 @@ function createMobilePeer(ws, options, budget) {
       if (!validName(event)) return refuse();
       if (type === "unsubscribe") {
         subscriptions.delete(event);
+        if (event === changed) { unwatch?.(); unwatch = undefined; }
         if (channels.has(event)) void release(event).catch(() => {});
       } else {
         if (!subscribed) connectionLog("first_subscription", {});
         subscribed = true;
         subscriptions.add(event);
+        if (event === changed) watchDiscussions();
       }
       if (subscriptions.size > 128) refuse();
       return;
@@ -450,6 +482,7 @@ function createMobilePeer(ws, options, budget) {
     for (const resume of waitingReads.splice(0)) resume();
     for (const read of inFlightReads) read.abort();
     inFlightReads.clear();
+    unwatch?.();
     subscriptions.clear();
     for (const event of channels.keys()) void release(event).catch(() => {});
     if (observedSessions) {

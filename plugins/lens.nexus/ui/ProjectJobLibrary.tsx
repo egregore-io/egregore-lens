@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from "react";
-import { useThemeScopeProps } from "@/ui/design/ThemeScope";
+import { useThemeScopeProps } from "@lens/plugin";
 import { ProjectJobSplit } from "./ProjectJobSplit";
 import type { LoopRow } from "./loopsApi";
 import { Plus } from "lucide-react";
-import { Button } from "@/ui/design/primitives/controls";
+import { Button } from "@lens/plugin";
 import { PageHeader, StatePanel } from "./components/kit";
 import { JobFilterBar, JobTable, filterJobs, noFilters, type Job, type JobFilters } from "./JobParts";
 

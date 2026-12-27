@@ -1,0 +1,17 @@
+@layer lens-patterns {
+  .lens-list-entry {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 12px;
+    width: 100%; min-height: 56px; padding: 6px 12px 6px 9px; text-align: start; color: var(--lens-text-faint);
+    border-radius: var(--lens-radius-xl); cursor: pointer;
+  }
+  .lens-list-entry:hover { background: var(--lens-bg-active); }
+  .lens-list-entry[aria-current] {
+    background: var(--lens-plate-top-light, none), var(--lens-surface-current, var(--lens-surface-raised));
+    box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-default)), 0 1px 2px color-mix(in srgb, black 20%, transparent);
+  }
+  .lens-list-entry-mark { display: grid; place-items: center; min-width: 38px; }
+  .lens-list-entry-words { min-width: 0; }
+  .lens-list-entry-words > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lens-list-entry-words b { color: var(--lens-text-primary); font-size: var(--lens-text-sm); font-weight: 540; }
+  .lens-list-entry-words small { font-size: var(--lens-text-note); }
+}

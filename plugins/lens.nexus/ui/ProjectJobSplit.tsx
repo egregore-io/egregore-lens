@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { AlarmClock, ArrowUpRight, Bell, CalendarClock, ChevronRight, Clock3, Pause, Play, Radio, Terminal } from "lucide-react";
-import { Button } from "@/ui/design/primitives/controls";
+import { Button } from "@lens/plugin";
 import { JobFilterBar, JobPill, jobCadence, type Job, type JobFilters } from "./JobParts";
 import { Target } from "./LoopInspector";
 import { humanJobName, humanKind, humanResult, humanTarget, loopTime, type LoopRow } from "./loopsApi";

@@ -90,12 +90,18 @@
     & b { color: var(--tint); font-size: clamp(1em,1.34cqi,1.76em); font-weight: 520; letter-spacing: -.02em; margin: auto .9em .93em 0; }
     & i { position: absolute; top: .75em; right: .75em; padding: .3em; background: var(--tint); color: var(--lens-bg-primary); border-radius: 50%; display: flex; }
   }
+  /* The pictures are dark in the light design too, and so is what their titles stand on. */
+  [data-theme="light"] & .ab-mast:not([data-phone]) button[data-stage] {
+    --ab-panel: #121316; /* lens-style-allow: the pictures' own night */
+    --ab-ink: #f5f5f1; /* lens-style-allow: words on the pictures' night */
+    color: var(--ab-ink);
+  }
   & .ab-command { margin-top: 1.65em; gap: .7em; min-inline-size: 0; }
   & .ab-views {
     margin-inline-end: auto; background: var(--ab-panel); border-radius: .87em; gap: .12em; padding: .24em;
     & .lens-board-view-toggle-group { display: flex; padding: 0; gap: .12em; border: 0; background: transparent; }
     & button { color: var(--ab-muted); font-size: .95em; }
-    & button[aria-pressed=true] { color: var(--ab-ink); background: var(--lens-bg-active); }
+    & button[aria-pressed=true] { color: var(--ab-ink); background: var(--lens-surface-current, var(--lens-bg-active)); }
     & .ab-calendar button[aria-label]::after { content: "Calendar"; }
   }
   & .ab-command .ab-options, & .lens-board-search-wrap {

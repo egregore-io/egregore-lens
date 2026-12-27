@@ -565,6 +565,8 @@ export function useAgentMenuActions(
 /** Shared agent context menu content (exact action labels and order across all Nexus rails). */
 export function AgentContextMenuContent({
   remote = false,
+  remoteMachineNode,
+  onOpenMachineInSettings,
   allowRemoteLifecycle = false,
   openMode,
   onOpenInMain,
@@ -587,9 +589,14 @@ export function AgentContextMenuContent({
   onRename,
   onKill,
   onDelete,
+  pinned = false,
+  onPin,
+  onNudgePin,
   onHideFromRail,
 }: {
   remote?: boolean;
+  remoteMachineNode?: string | null;
+  onOpenMachineInSettings?: (node: string) => void;
   allowRemoteLifecycle?: boolean;
   openMode?: "session" | "dm";
   onOpenInMain?: () => void;
@@ -613,6 +620,10 @@ export function AgentContextMenuContent({
   onRename?: () => void;
   onKill?: () => void;
   onDelete?: () => void;
+  pinned?: boolean;
+  /** Keep this agent at the top of the Workspace, or let it go. */
+  onPin?: () => void;
+  onNudgePin?: (by: -1 | 1) => void;
   /** hide this (remote) agent from the rail list only. */
   onHideFromRail?: () => void;
 }) {
@@ -625,6 +636,7 @@ export function AgentContextMenuContent({
     allowLifecycle &&
       (onRestart || onStop || onResume || (onSwitchMode && currentRuntimeMode)),
   );
+  const machineNode = remote ? remoteMachineNode?.trim() || null : null;
   return (
     <ContextMenuContent>
       {onOpenInMain ? (
@@ -650,8 +662,26 @@ export function AgentContextMenuContent({
       {onOpenDetails ? (
         <ContextMenuItem onSelect={onOpenDetails}>Details</ContextMenuItem>
       ) : null}
-      {onOpenInMain || onOpenAsTabInMain || onOpenInRail || onOpenDetails ? (
+      {machineNode && onOpenMachineInSettings ? (
+        <ContextMenuItem onSelect={() => onOpenMachineInSettings(machineNode)}>
+          {`Open ${machineNode} in Settings`}
+        </ContextMenuItem>
+      ) : null}
+      {onOpenInMain ||
+      onOpenAsTabInMain ||
+      onOpenInRail ||
+      onOpenDetails ||
+      (machineNode && onOpenMachineInSettings) ? (
         <ContextMenuSeparator />
+      ) : null}
+      {onPin ? (
+        <ContextMenuItem onSelect={onPin}>{pinned ? "Unpin" : "Pin to the top"}</ContextMenuItem>
+      ) : null}
+      {onNudgePin ? (
+        <>
+          <ContextMenuItem onSelect={() => onNudgePin(-1)}>Move up</ContextMenuItem>
+          <ContextMenuItem onSelect={() => onNudgePin(1)}>Move down</ContextMenuItem>
+        </>
       ) : null}
       {!remote && onSetJobRole ? (
         <ContextMenuSub>

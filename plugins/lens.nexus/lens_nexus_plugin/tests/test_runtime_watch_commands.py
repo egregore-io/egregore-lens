@@ -61,6 +61,7 @@ def test_actual_command_registry_and_portable_socket_preserve_canonical_report(t
 
     async def scenario():
         row = json.loads((Path(__file__).parents[2] / "tests/fixtures/runtime.telemetry.json").read_text())
+        row["accountLoginHandle"] = "personal@example.org"
         agent_id = row["agentId"]
         unsubscribed = asyncio.Event()
         async def socket(request):
@@ -100,6 +101,7 @@ def test_actual_command_registry_and_portable_socket_preserve_canonical_report(t
             await asyncio.wait_for(received.wait(), 3)
             frame = next(event for event in emitted if event["kind"] == "frame")
             assert frame["watchId"] == "composed" and frame["gatewayUrl"] == gateway
+            assert frame["frame"]["runtimes"][0]["accountLoginHandle"] == "personal@example.org"
             assert frame["frame"]["runtimes"][0]["modelReport"] == row["modelReport"]
             await value.runtime_unwatch(RuntimeUnwatchArgs(watchId="composed"), handle)
             await asyncio.wait_for(unsubscribed.wait(), 3)

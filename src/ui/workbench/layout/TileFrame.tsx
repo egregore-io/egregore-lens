@@ -16,6 +16,9 @@ import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
 import { surfaceFramePolicyFor } from "@/ui/workbench/frame/surfaceFrameLayout";
 import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { cn } from "@/lib/utils";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
+import { useDecoTheme } from "@/lib/lensTheme";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { CompanionControls } from "@/ui/workbench/frame/CompanionControls";
 import { useTileRowExtras } from "@/ui/workbench/frame/tileRowExtras";
 import { isPaneTabDrag, paneDropZoneAt, PANE_TAB_MIME, TAB_DROP_DWELL_MS, type PaneDropZone } from "./paneTabStripModel";
@@ -64,6 +67,11 @@ export function TileFrame({
 }) {
   const rowExtras = useTileRowExtras();
   const paneRow = seat === "tile" && dropLeafId !== undefined;
+  // Without a chat of its own, Lens shows its first page in the chat's place.
+  const chat = surface.presentation === "chat" || (surface.kind === "chat" && egregoreChatEnabled);
+  const deco = useDecoTheme();
+  const phone = usePhoneLayout();
+  const quietRow = deco && !phone && paneRow && placement === "main" && !chat;
   const [dropZone, setDropZone] = useState<PaneDropZone | null>(null);
   // the body takes a tab only with intent. The pointer must rest
   // over the body (the centre zone) for TAB_DROP_DWELL_MS before its preview
@@ -156,12 +164,10 @@ export function TileFrame({
   // Alone in main (header seat) the body keeps the surface's declared inset.
   const bodyOffset =
     seat === "header" && regionId === "main" && mainSurfaceHeaderInset(surface) === "offset";
-  // The expand layer draws its own row under the app header and must clear
-  // it. A pane of a split in main no longer does (gate 1 fix 3): the app
-  // header draws nothing over a split centre (its title slot is empty and the
-  // window controls live in the title bar), so the tile's row starts at the
-  // top of the plate instead of under an empty band.
-  const frameOffset = seat === "tile" && expanded === true;
+  // A pane that draws a row of its own starts at the top of its plate: the app
+  // header draws nothing over it. That holds for a split centre (its title slot is
+  // empty, the window controls live in the title bar) and for every large pane:
+  // a large side pane has its row in the rail's strip, or there is no strip.
   // Only the lone under-header body in main sits beneath the floating app header.
   const underAppHeader =
     seat === "header" && regionId === "main" && !bodyOffset;
@@ -186,6 +192,7 @@ export function TileFrame({
       // Work-area panes only: the rail keeps today's rows until story 5.
       identityFallback={paneRow ? rowExtras?.identityFallback?.(surface) : undefined}
       extraTools={paneRow ? rowExtras?.extraTools?.(surface) : undefined}
+      quietRow={quietRow}
       beforeCapsule={paneRow ? rowExtras?.beforeCapsule?.(surface) : undefined}
       frameOverlay={
         dropZone ? (
@@ -200,9 +207,6 @@ export function TileFrame({
       className={cn(
         "lens-tile-frame",
         active && "lens-tile-frame-active",
-        // A pane of a split in main draws its own row: the whole frame sits
-        // under the app header, so the row stays visible.
-        frameOffset && "lens-header-offset",
       )}
       data-region-controls={chrome?.controls}
       data-surface-kind={surface.kind}

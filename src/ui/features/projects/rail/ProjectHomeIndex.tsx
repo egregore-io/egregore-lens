@@ -1,5 +1,5 @@
 import { PROJECTS_CENTER_TITLE } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, ExternalLink, House, MessageSquareWarning, Search, SquarePlus } from "lucide-react";
 import type { ProjectMeta } from "@/ports";
 import {
@@ -7,10 +7,14 @@ import {
 } from "@/ui/design/primitives";
 import { Chip, EmptyState, Row, SectionHeader, StyledRow } from "@/ui/design/patterns";
 import { Identicon } from "@/ui/design/primitives/display/Identicon";
+import { useLensDesign } from "@/ui/extensions/projects-dashboard/projectDesign";
+import { ListLoading, ProjectsRoomList } from "@/ui/extensions/projects-dashboard/ProjectsRoomList";
+import { useProjectsRoom, useShowsProjectsRoom } from "@/ui/extensions/projects-dashboard/projectsRoomStore";
 import { useProjectsHomeRail } from "@/ui/extensions/projects-dashboard/projectsHomeCounts";
 import {
   ProjectsFleetCompactingBadge,
   ProjectsHomeManagerAvatar,
+  useProjectsHomeFleet,
   type ProjectsHomeFleet,
 } from "@/ui/extensions/projects-dashboard/ProjectsHomeFleet";
 import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
@@ -64,10 +68,91 @@ function ProjectHomeFleetGroup({ fleet, projectId }: { fleet: ProjectsHomeFleet;
   </>;
 }
 
-function ProjectHomeRow({ project, count, fleet, onOpen }: {
+function ProjectMenu({ project, fleet, expanded, setExpanded, onOpen }: {
+  project: ProjectMeta; fleet: ProjectsHomeFleet | undefined; expanded: boolean; setExpanded(open: boolean): void; onOpen: OpenProject;
+}) {
+  return <ContextMenuContent>
+    <ContextMenuItem onSelect={() => onOpen(project.id, document.activeElement instanceof HTMLElement ? document.activeElement : undefined)}>
+      <ExternalLink size={15} /> Go to project
+    </ContextMenuItem>
+    {fleet?.manager?.openable && (fleet.manager.state === "online" || fleet.manager.state === "offline") &&
+      <ContextMenuItem onSelect={() => fleet.open(fleet.manager!)}>Chat with {fleet.manager.label}</ContextMenuItem>}
+    <ContextMenuItem onSelect={() => setExpanded(!expanded)}>{expanded ? "Collapse" : "Expand"}</ContextMenuItem>
+  </ContextMenuContent>;
+}
+
+function StandaloneProjectAgents({ project }: { project: ProjectMeta }) {
+  const fleet = useProjectsHomeFleet(project.id);
+  if (fleet.failed) {
+    return <EmptyState className="lens-home-rail-empty" role="alert">Could not load Fleet.</EmptyState>;
+  }
+  if (!fleet.loaded && !fleet.links.length) {
+    return <EmptyState className="lens-home-rail-empty">Loading Fleet…</EmptyState>;
+  }
+  return <ProjectHomeFleetGroup projectId={project.id} fleet={fleet} />;
+}
+
+function ProjectAgents({ id, project, fleet, standalone = false }: {
+  id: string; project: ProjectMeta; fleet: ProjectsHomeFleet | undefined; standalone?: boolean;
+}) {
+  return <div className="lens-home-rail-fleet" role="group" aria-label={`${project.name} Fleet`} id={id}>
+    {fleet ? (
+      fleet.failed
+        ? <EmptyState className="lens-home-rail-empty" role="alert">Could not load Fleet.</EmptyState>
+        : <ProjectHomeFleetGroup projectId={project.id} fleet={fleet} />
+    ) : standalone ? (
+      <StandaloneProjectAgents project={project} />
+    ) : (
+      <EmptyState className="lens-home-rail-empty">Loading Fleet…</EmptyState>
+    )}
+  </div>;
+}
+
+/** What the rail adds to a project's line in the list: its menu, who leads it, and its agents. */
+function ProjectInRail({ project, fleet, onOpen, children }: {
+  project: ProjectMeta; fleet: ProjectsHomeFleet | undefined; onOpen: OpenProject; children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const detailId = useId();
+  const say = `${expanded ? "Hide" : "Show"} the agents of ${project.name}`;
+  return <>
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div className="projects-rail-row">
+          {children}
+          <span className="projects-rail-more">
+            {fleet && <ProjectsHomeManagerAvatar fleet={fleet} projectName={project.name} compact />}
+            <IconButton variant="ghost" size="icon-sm" aria-expanded={expanded} aria-controls={expanded ? detailId : undefined}
+              aria-label={say} title={say} onClick={() => setExpanded(!expanded)}>
+              {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            </IconButton>
+          </span>
+        </div>
+      </ContextMenuTrigger>
+      <ProjectMenu {...{ project, fleet, expanded, setExpanded, onOpen }} />
+    </ContextMenu>
+    {expanded && <ProjectAgents id={detailId} project={project} fleet={fleet} standalone />}
+  </>;
+}
+
+/** The open Projects Center's list, in the rail. */
+export function ProjectsCenterList({ paneId, onOpen, onChosen }: { paneId: string; onOpen: OpenProject; onChosen?(): void }) {
+  const room = useProjectsRoom(paneId);
+  const { fleets } = useProjectsHomeRail(paneId);
+  useShowsProjectsRoom(room ? paneId : null);
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (list.current) room?.drawn(list.current); }, [room]);
+  return <div ref={list} className="lens-projects-home-rail-index projects-rail" data-rail-band="projects" data-projects-rail={paneId}>
+    {room ? <ProjectsRoomList room={room} chosen={onChosen} arrowsChoose entry={(row, drawn) =>
+      <ProjectInRail project={row.project} fleet={fleets.get(row.project.id)} onOpen={onOpen}>{drawn}</ProjectInRail>} /> : <ListLoading />}
+  </div>;
+}
+
+function ProjectHomeRow({ project, count, fleet, standalone, onOpen }: {
   project: ProjectMeta;
   count: number;
   fleet: ProjectsHomeFleet | undefined;
+  standalone: boolean;
   onOpen: OpenProject;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -93,30 +178,35 @@ function ProjectHomeRow({ project, count, fleet, onOpen }: {
             <NeedsCount count={count} />
           </Row>
         </ContextMenuTrigger>
-        <ContextMenuContent>
-          <ContextMenuItem onSelect={() => onOpen(project.id, document.activeElement instanceof HTMLElement ? document.activeElement : undefined)}>
-            <ExternalLink size={15} /> Go to project
-          </ContextMenuItem>
-          {fleet?.manager?.openable && (fleet.manager.state === "online" || fleet.manager.state === "offline") &&
-            <ContextMenuItem onSelect={() => fleet.open(fleet.manager!)}>Chat with {fleet.manager.label}</ContextMenuItem>}
-          <ContextMenuItem onSelect={() => setExpanded(!expanded)}>{expanded ? "Collapse" : "Expand"}</ContextMenuItem>
-        </ContextMenuContent>
+        <ProjectMenu {...{ project, fleet, expanded, setExpanded, onOpen }} />
       </ContextMenu>
-      {expanded && <div className="lens-home-rail-fleet" role="group" aria-label={`${project.name} Fleet`} id={detailId}>
-        {fleet ? <ProjectHomeFleetGroup projectId={project.id} fleet={fleet} /> : <EmptyState className="lens-home-rail-empty">Loading Fleet…</EmptyState>}
-      </div>}
+      {expanded && <ProjectAgents id={detailId} project={project} fleet={fleet} standalone={standalone} />}
     </div>
   );
 }
 
-export function ProjectHomeIndex({ homePaneId, groups, error, loading = false, onOpenProjectDashboard, onCreateProject }: {
+type IndexProps = {
   homePaneId: string | null;
+  /** The Projects Center is what main shows. */
+  open?: boolean;
   groups: readonly { project: ProjectMeta }[];
   error: string | null;
   loading?: boolean;
   onOpenProjectDashboard: OpenProject;
   onCreateProject(): void;
-}) {
+  /** After a project was chosen for the page. */
+  onChosen?(): void;
+};
+
+/** The projects of the rail. In Obsidian Deco they are the open Projects Center's own list. */
+export function ProjectHomeIndex({ open = false, onChosen, ...props }: IndexProps) {
+  const deco = useLensDesign() === "deco";
+  return deco && open && props.homePaneId && !props.error
+    ? <ProjectsCenterList paneId={props.homePaneId} onOpen={props.onOpenProjectDashboard} onChosen={onChosen} />
+    : <AllProjects {...props} />;
+}
+
+function AllProjects({ homePaneId, groups, error, loading = false, onOpenProjectDashboard, onCreateProject }: Omit<IndexProps, "open" | "onChosen">) {
   const [query, setQuery] = useState("");
   const { counts, fleets, total } = useProjectsHomeRail(homePaneId);
   const live = groups.filter(({ project }) => project.status !== "archived");
@@ -139,7 +229,7 @@ export function ProjectHomeIndex({ homePaneId, groups, error, loading = false, o
           <IconButton variant="ghost" size="icon-xs" title="Create project" aria-label="Create project" onClick={onCreateProject}><SquarePlus size={13} /></IconButton>
         </SectionHeader>
         {error && <div role="alert" className="lens-rail-meta lens-rail-error">{error}</div>}
-        {visible.map(({ project }) => <ProjectHomeRow key={project.id} project={project} fleet={fleets.get(project.id)} count={counts[project.id] ?? 0} onOpen={onOpenProjectDashboard} />)}
+        {visible.map(({ project }) => <ProjectHomeRow key={project.id} project={project} fleet={fleets.get(project.id)} standalone={homePaneId === null} count={counts[project.id] ?? 0} onOpen={onOpenProjectDashboard} />)}
         {!visible.length && !error && <EmptyState className="lens-home-rail-empty">{loading ? "Loading projects…" : live.length ? "No projects match." : "No projects yet."}</EmptyState>}
       </div>
     </div>

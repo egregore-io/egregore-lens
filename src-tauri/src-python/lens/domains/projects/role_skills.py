@@ -36,10 +36,10 @@ DEFAULT_TEAM_RULES = (
     "Changes load on each agent's next boot (launch, resume, or restart).\n\n"
     "## When blocked on the operator\n\n"
     "When you need the operator to act or answer (a decision, an install, a sign-in, or a question "
-    "only they can answer), call `action_board__request_attention` (or `lens attention request`) "
+    "only they can answer), call `action_board__request_attention` (or `lens-cmd attention request`) "
     "with the right `type` (`decision`, `conversation`, or `action`), a short `reason`, and a `link` "
     "(or `command` / `signInUrl`) instead of only writing it in chat. "
-    "Call `action_board__resolve_attention` (or `lens attention resolve`) once unblocked.\n"
+    "Call `action_board__resolve_attention` (or `lens-cmd attention resolve`) once unblocked.\n"
 )
 _VERSIONS = ".versions"
 _LOG = "log.jsonl"

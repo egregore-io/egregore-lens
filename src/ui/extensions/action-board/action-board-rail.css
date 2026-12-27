@@ -65,7 +65,7 @@
   }
 
   .lens-board-rail-item[data-active="true"] {
-    background: var(--lens-bg-hover);
+    background: var(--lens-surface-current, var(--lens-bg-hover));
     color: var(--lens-text-primary);
   }
 
@@ -151,7 +151,7 @@
   }
 
   .lens-board-rail-project-row[data-active="true"] {
-    background: var(--lens-bg-hover);
+    background: var(--lens-surface-current, var(--lens-bg-hover));
     color: var(--lens-text-primary);
   }
 

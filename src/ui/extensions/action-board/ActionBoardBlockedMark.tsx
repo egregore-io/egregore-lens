@@ -1,9 +1,10 @@
 import "./ActionBoardAssociations.css";
 import { Ban, Link2, Paperclip } from "lucide-react";
 import type { ActionItem } from "./actionBoardModel";
+import { said } from "@/lib/boardWord";
 
-type BlockedSummary = Pick<ActionItem, "blocked" | "blockedByRefs">;
-type AssociationMetaSummary = Pick<ActionItem, "blocked" | "blockedByRefs" | "documentCount" | "linkCount">;
+type BlockedSummary = Pick<ActionItem, "egregoreProjectId" | "blocked" | "blockedByRefs">;
+type AssociationMetaSummary = Pick<ActionItem, "egregoreProjectId" | "blocked" | "blockedByRefs" | "documentCount" | "linkCount">;
 
 function blockedRefsText(refs?: readonly string[]): string {
   const clean = (refs ?? []).filter(Boolean);
@@ -12,9 +13,9 @@ function blockedRefsText(refs?: readonly string[]): string {
   return `${clean[0]} +${clean.length - 1}`;
 }
 
-export function blockedTitle(refs?: readonly string[]): string {
+export function blockedTitle(refs?: readonly string[], projectId?: string | null): string {
   const clean = (refs ?? []).filter(Boolean);
-  if (clean.length === 0) return "Blocked by an unfinished ticket";
+  if (clean.length === 0) return said(projectId, "Blocked by an unfinished ticket");
   return `Blocked by ${clean.join(", ")}. Clears when done.`;
 }
 
@@ -33,7 +34,7 @@ export function ActionItemBlockedChip({
     <span
       className="lens-assoc-blocked-chip"
       data-blocked-chip="true"
-      title={blockedTitle(item.blockedByRefs)}
+      title={blockedTitle(item.blockedByRefs, item.egregoreProjectId)}
     >
       <Ban aria-hidden="true" className="lens-assoc-blocked-chip-icon" />
       <span>Blocked</span>
@@ -58,8 +59,8 @@ export function ActionItemCardBlockedMark({
       className="lens-assoc-card-blocked"
       data-assoc-blocked="true"
       role="img"
-      aria-label={blockedTitle(item.blockedByRefs)}
-      title={blockedTitle(item.blockedByRefs)}
+      aria-label={blockedTitle(item.blockedByRefs, item.egregoreProjectId)}
+      title={blockedTitle(item.blockedByRefs, item.egregoreProjectId)}
     >
       <Ban aria-hidden="true" className="lens-assoc-mark-icon" />
       <span>{firstRef || "Blocked"}</span>
@@ -103,8 +104,8 @@ export function ActionItemAssociationMeta({
           className="lens-assoc-mark"
           data-assoc-links={String(links)}
           role="img"
-          aria-label={`${links} related ${links === 1 ? "ticket" : "tickets"}`}
-          title={`${links} related ${links === 1 ? "ticket" : "tickets"}`}
+          aria-label={`${links} related ${said(item.egregoreProjectId, links === 1 ? "ticket" : "tickets")}`}
+          title={`${links} related ${said(item.egregoreProjectId, links === 1 ? "ticket" : "tickets")}`}
         >
           <Link2 aria-hidden="true" className="lens-assoc-mark-icon" />
           <span aria-hidden="true">{links}</span>
@@ -115,8 +116,8 @@ export function ActionItemAssociationMeta({
           className="lens-assoc-row-blocked"
           data-assoc-blocked="true"
           role="img"
-          aria-label={blockedTitle(item.blockedByRefs)}
-          title={blockedTitle(item.blockedByRefs)}
+          aria-label={blockedTitle(item.blockedByRefs, item.egregoreProjectId)}
+          title={blockedTitle(item.blockedByRefs, item.egregoreProjectId)}
         >
           <Ban aria-hidden="true" className="lens-assoc-mark-icon" />
         </span>

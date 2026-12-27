@@ -621,19 +621,26 @@ export function RestartAgentDialog({
   if (typeof document === "undefined") return null;
   return createPortal(
     <ModalDialog
-      ariaLabel={`Restart ${m.name}?`}
+      title={`Restart ${m.name}?`}
+      note="This interrupts the running process. Review the current task before restarting."
       onClose={onClose}
       closeOnOverlayMouseDown
-      overlayClassName="nx-modal-overlay"
-      panelClassName="nx-home nx-restart-dialog"
-      closeButtonClassName="nx-restart-close"
+      closeOnEscape={!busy}
+      panelProps={{ "data-testid": "nexus-restart-dialog" }}
+      footer={<>
+        <Button variant="outline" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          variant="primary"
+          disabled={busy || !life.canRestart}
+          onClick={() => void confirm()}
+        >
+          {busy ? "Restarting…" : "Confirm restart"}
+        </Button>
+      </>}
     >
-      <div className="nx-restart-body" data-testid="nexus-restart-dialog">
-        <span className="nx-restart-icon" aria-hidden="true">
-          <RotateCw size={22} />
-        </span>
-        <h1>Restart {m.name}?</h1>
-        <p>This interrupts the running process. Review the current task before restarting.</p>
+      <div className="nx-restart-body">
         <ListRow
           leading={<Avatar m={m} snapshot={snapshot} />}
           title={m.name}
@@ -654,18 +661,6 @@ export function RestartAgentDialog({
             {error}
           </p>
         ) : null}
-        <div className="nx-page-actions nx-restart-actions">
-          <Button variant="outline" disabled={busy} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            disabled={busy || !life.canRestart}
-            onClick={() => void confirm()}
-          >
-            {busy ? "Restarting…" : "Confirm restart"}
-          </Button>
-        </div>
       </div>
     </ModalDialog>,
     document.body,

@@ -8,6 +8,8 @@
 // Composer until step 2 makes it contract-fed) arrives through slots from the
 // caller. ChatSurface (sessions) and the nexus conversation both compose this
 // one panel — same shell, same virtualization, same classes.
+import { flushSync } from "react-dom";
+import { useTranscriptOpening, useTranscriptReveal } from "./useTranscriptReveal";
 import {
   useCallback,
   useContext,
@@ -17,6 +19,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   isPanelDragActive,
@@ -44,6 +47,7 @@ import {
   createComposerInstanceId,
   isComposerElementDisplayed,
 } from "./composer/composerRouting";
+import { TranscriptStill, type ChatStill } from "./TranscriptStill";
 import { FooterStatusBar } from "./FooterStatusBar";
 import { ChatQuoteMenu } from "./quotes/ChatQuoteMenu";
 import {
@@ -86,6 +90,9 @@ export type ChatPanelProps = {
   className?: string;
   style?: CSSProperties;
   "data-chat-empty"?: string;
+  /** A chat that was opened by its first message. That message stays where it is
+   * while the answer comes in below it. */
+  "data-opening-exchange"?: "awaiting" | "drawn";
   /** Optional panel-top chrome supplied by the surface. */
   header?: ReactNode;
   /**
@@ -96,6 +103,14 @@ export type ChatPanelProps = {
   topChromeInsetPx?: number;
   /** Render the transcript (false while a pane awaits its session binding). */
   transcriptReady?: boolean;
+  /** Changes only on whole transcript replacement. */
+  transcriptPaintKey?: string;
+  /** Gather already drew this transcript. Only the first mount is exempt. */
+  transcriptAlreadyVisible?: boolean;
+  /** The picture of a chat with the same rows that this one replaces. */
+  transcriptStill?: RefObject<ChatStill | null>;
+  /** Measure cached rows while waiting for this visit's history read. */
+  transcriptRefreshPending?: boolean;
   /** Shown in the transcript slot while `transcriptReady` is false. */
   transcriptFallback?: ReactNode;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
@@ -116,6 +131,10 @@ export function ChatPanel({
   header,
   topChromeInsetPx,
   transcriptReady = true,
+  transcriptPaintKey,
+  transcriptAlreadyVisible = false,
+  transcriptRefreshPending = false,
+  transcriptStill,
   transcriptFallback,
   assistantMarkdownComponents,
   assistantMarkdownTransform,
@@ -401,7 +420,9 @@ export function ChatPanel({
       const entry = entries?.[0];
       const boxHeight = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height;
       if (typeof boxHeight === "number" && Number.isFinite(boxHeight) && boxHeight > 0) {
-        applyHeight(boxHeight);
+        // In the same picture: a line more in the message box and the text that makes room
+        // for it are one movement, not two.
+        flushSync(() => applyHeight(boxHeight));
         return;
       }
       schedule();
@@ -424,56 +445,16 @@ export function ChatPanel({
     };
   }, []);
 
-  // Track skeleton -> real transcript transition per chatId so uncached chats
-  // crossfade softly (~150ms, opacity-only) while warm cached switches paint
-  // immediately with zero animation.
-  const [revealState, setRevealState] = useState<{ chatId: string; active: boolean }>({
-    chatId,
-    active: false,
-  });
-  const prevReadyRef = useRef<{ chatId: string; ready: boolean; hadFallback: boolean }>({
-    chatId,
-    ready: transcriptReady,
-    hadFallback: !transcriptReady && transcriptFallback != null,
-  });
-  let revealActive = revealState.active && revealState.chatId === chatId;
-  if (prevReadyRef.current.chatId !== chatId) {
-    prevReadyRef.current = {
-      chatId,
-      ready: transcriptReady,
-      hadFallback: !transcriptReady && transcriptFallback != null,
-    };
-    revealActive = false;
-  } else if (!transcriptReady) {
-    prevReadyRef.current.ready = false;
-    prevReadyRef.current.hadFallback = transcriptFallback != null;
-    revealActive = false;
-  } else if (!prevReadyRef.current.ready) {
-    const shouldReveal = prevReadyRef.current.hadFallback;
-    prevReadyRef.current.ready = true;
-    prevReadyRef.current.hadFallback = false;
-    if (shouldReveal) {
-      revealActive = true;
-    }
-  }
-  useLayoutEffect(() => {
-    if (!transcriptReady) {
-      setRevealState((prev) => (prev.active ? { chatId, active: false } : prev));
-      return;
-    }
-    if (!revealActive) {
-      setRevealState((prev) => (prev.active && prev.chatId !== chatId ? { chatId, active: false } : prev));
-      return;
-    }
-    setRevealState((prev) =>
-      prev.active && prev.chatId === chatId ? prev : { chatId, active: true },
-    );
-    const timer = window.setTimeout(() => {
-      setRevealState((prev) => (prev.chatId === chatId && prev.active ? { chatId, active: false } : prev));
-    }, 170);
-    return () => window.clearTimeout(timer);
-  }, [chatId, revealActive, transcriptReady]);
-
+  const { phase, soon } = useTranscriptReveal(bottomChromeRef, chatId, transcriptPaintKey, transcriptReady, transcriptFallback != null, transcriptAlreadyVisible, transcriptRefreshPending);
+  const rows = contract.core.transcript.rows;
+  useTranscriptOpening(bottomChromeRef, chatId, transcriptPaintKey,
+    // A settled error withholds the empty transcript and has no loader left to paint.
+    transcriptReady ? !transcriptRefreshPending && phase === "shown" : transcriptFallback == null,
+    rows.length, rows.at(-1)?.id);
+  // Only for the change from that chat to this one, never for a later one.
+  const replaces = useRef(Boolean(transcriptStill));
+  if (phase === "shown") replaces.current = false;
+  const revealActive = phase === "revealing" && !replaces.current;
   const prefersReducedMotion =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -548,9 +529,11 @@ export function ChatPanel({
                   className="lens-chat-shell-history"
                   contract={contract}
                   exitingFallback={
-                    revealActive && !prefersReducedMotion ? (
+                    phase === "covered" && replaces.current && transcriptStill ? <TranscriptStill still={transcriptStill} />
+                    : phase === "covered" || (revealActive && !prefersReducedMotion) ? (
                       <ChatTranscriptSkeleton
-                        exiting
+                        exiting={revealActive}
+                        late={soon}
                         topOcclusionPx={topOcclusionPx}
                         bottomOcclusionPx={bottomOcclusionPx}
                       />

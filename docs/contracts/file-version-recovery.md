@@ -56,8 +56,20 @@ checkpoint record id.
 6. Successful restore returns to current view, preserves every earlier
    checkpoint, and creates a new current checkpoint.
 7. Editing is opt-in. The user enters edit mode, keeps a local draft, requests
-   save, and confirms the named file. An explicit Vim write command supplies
-   that confirmation itself. The writer is fixed when edit mode
+   save, and confirms the named file. On a computer one press on Save (or
+   Ctrl+S) is that confirmation: it stands beside the file's name in the bar,
+   and the edit goes on after it. (In a Markdown file on a computer the edit
+   begins with the first change and ends with the save, C42.) There a press on
+   a check box in the reading view is a confirmed edit of its one character
+   too: its own grant, compare-and-set save and `file.edit` fact, through the
+   same writers and into the same versions. Presses are written one after the
+   other. If the file changed, the same item is found by proof or the press is
+   refused in one sentence; unsaved text of the file takes the tick instead of
+   the disk. An explicit Vim write command supplies it
+   too. Lens still asks where a press cannot carry the answer: the file is
+   known to have changed on disk, a writer or grant has to be chosen, a signed
+   PDF would be written over, or unsaved text is about to be left. The phone
+   asks every time. The writer is fixed when edit mode
    begins, against the backend's answer for the bound session (C30 "File
    editor application"). A session with a live native `file_manager` seals
    one exact-content `edit`, which is a version this recovery surface can show.

@@ -1,12 +1,22 @@
+/* Written from tokenRegistry.ts by `npm run tokens`. Change it there. */
 @layer base {
   :root {
-    --lens-duration-fast: 120ms;
-    --lens-duration-standard: 180ms;
-    --lens-duration-slow: 240ms;
-    --lens-easing-standard: cubic-bezier(0.2, 0, 0, 1);
-    --lens-easing-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+    --lens-duration-fast: 120ms; /* Something answers the hand. */
+    --lens-duration-standard: 180ms; /* Something opens. */
+    --lens-duration-slow: 240ms; /* A whole view comes in. */
+    --lens-easing-standard: cubic-bezier(0.2, 0, 0, 1); /* How movement slows down. */
+    --lens-easing-emphasized: cubic-bezier(0.16, 1, 0.3, 1); /* The same, for something that arrives. */
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --lens-duration-fast: 1ms;
+    --lens-duration-standard: 1ms;
+    --lens-duration-slow: 1ms;
+  }
+}
+/* End of what is written. */
 
 /* View/page/surface transition: a directional slide + fade when a view mounts
    or swaps. Applied via the <ViewTransition> wrapper, re-triggered on swap by a
@@ -115,12 +125,6 @@
    land instantly instead of animating. Near-zero (not 0) keeps transitionend
    and animation-driven logic firing. */
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    --lens-duration-fast: 1ms;
-    --lens-duration-standard: 1ms;
-    --lens-duration-slow: 1ms;
-  }
-
   .lens-button,
   .lens-input,
   .lens-select {

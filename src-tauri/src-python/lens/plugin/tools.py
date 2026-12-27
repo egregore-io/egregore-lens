@@ -20,6 +20,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, Awaitable, Callable
 
 from lens.json_safety import to_jsonable
@@ -413,6 +414,12 @@ class PluginToolRegistry:
             self._notify_list_changed()
             return True
         return False
+
+    def set_plugins_off(self, plugin_ids: Iterable[str]) -> None:
+        """Exactly these plugins are switched off: their tools are gone until they are on again."""
+        off = set(plugin_ids)
+        for plugin_id in off | self._disabled_plugins:
+            self.set_plugin_enabled(plugin_id, plugin_id not in off)
 
     def is_plugin_enabled(self, plugin_id: str) -> bool:
         return plugin_id not in self._disabled_plugins

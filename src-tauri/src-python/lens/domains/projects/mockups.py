@@ -2,7 +2,7 @@
 
 Mock-ups live in ``<project internal workspace>/mockups/<topic>-mockups/``. The Mock-ups
 pane reads that folder for the active project as a built-in root; agents learn the
-path and create a topic folder through ``lens projects mockups path|new``. The folder
+path and create a topic folder through ``lens-cmd projects mockups path|new``. The folder
 has no git history.
 """
 from __future__ import annotations

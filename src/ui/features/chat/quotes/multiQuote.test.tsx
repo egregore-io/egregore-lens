@@ -49,7 +49,7 @@ function coordinator(text: string, id: string): ChatQuote {
 const OPERATOR = [
   "> Quoting triage, 2026-12-17 14:50 UTC, message m_1:",
   "> **The board is green.** Three tickets moved:",
-  "> - T-1798 is in progress",
+  "> - T-98 is in progress",
   "> - **@Observer** owns it",
   "",
   "ok, and the second point?",
@@ -87,7 +87,7 @@ describe("parseMessageSegments", () => {
     ]);
     const first = segments[0]!;
     expect(first.kind === "quote" && first.quote.text).toBe(
-      "**The board is green.** Three tickets moved:\n- T-1798 is in progress\n- **@Observer** owns it",
+      "**The board is green.** Three tickets moved:\n- T-98 is in progress\n- **@Observer** owns it",
     );
     expect(first.kind === "quote" && first.quote.timestamp).toBe(AT);
   });
@@ -213,7 +213,7 @@ describe("multi-quote rendering", () => {
     expect(cards).toHaveLength(3);
     expect(cards[0]!.querySelector("strong")!.textContent).toBe("The board is green.");
     expect([...cards[0]!.querySelectorAll("li")].map((li) => li.textContent!.trim())).toEqual([
-      "T-1798 is in progress",
+      "T-98 is in progress",
       "@Observer owns it",
     ]);
     expect(cards[1]!.querySelector("li strong")!.textContent).toBe("The terminal");
@@ -223,7 +223,7 @@ describe("multi-quote rendering", () => {
   it("draws reference chips inside quotes", async () => {
     const SOURCE = "http://127.0.0.1:4100";
     const off = registerScopedReferenceKind({
-      id: "test.t1798/agent",
+      id: "test.quote/agent",
       grammar: { type: "sigil-name", sigil: "@" },
       provider: {
         index: (scope) => (scope.gateway === SOURCE ? new Map([["Observer", { id: "a_observer", label: "Observer" }]]) : null),
@@ -238,14 +238,14 @@ describe("multi-quote rendering", () => {
         </ReferenceScope>,
       );
       await waitFor(() =>
-        expect(view.container.querySelector('figure.lens-chat-quote [data-kind="test.t1798/agent"]')).not.toBeNull(),
+        expect(view.container.querySelector('figure.lens-chat-quote [data-kind="test.quote/agent"]')).not.toBeNull(),
       );
       const card = view.container.querySelector("figure.lens-chat-quote")!;
       const ticket = [...card.querySelectorAll("a, button, [role='link']")].find((node) =>
-        node.textContent?.includes("T-1798"),
+        node.textContent?.includes("T-98"),
       );
       expect(ticket).toBeTruthy();
-      const mentions = [...card.querySelectorAll('[data-kind="test.t1798/agent"]')];
+      const mentions = [...card.querySelectorAll('[data-kind="test.quote/agent"]')];
       expect(mentions).toHaveLength(1);
       expect(mentions[0]!.textContent).toContain("Observer");
       // Bold around a chip still renders as bold.

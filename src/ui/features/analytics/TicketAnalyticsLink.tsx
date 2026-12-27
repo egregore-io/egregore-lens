@@ -11,27 +11,29 @@ import { openProjectWork } from "./projectWorkLink";
  * the ticket itself and not in Nexus Analytics, so the ticket shows only this
  * link. Hidden when Lens has no analytics runtime or the ticket no project.
  */
-export function TicketAnalyticsLink({
-  ticketRef,
-  ticketTitle,
-  projectId,
-  api: apiOverride,
-}: {
+type Ticket = {
   ticketRef: string;
   ticketTitle?: string;
   projectId: string | null | undefined;
   api?: LensAnalyticsRuntime | null;
-}) {
+};
+
+/** Opens the ticket's usage in Analytics, or null where there is none. */
+export function useTicketAnalytics({ ticketRef, ticketTitle, projectId, api: apiOverride }: Ticket): (() => void) | null {
   const api = useAnalyticsApi(apiOverride);
   const navigation = useNavigationOptional();
   const project = projectId?.trim();
-  if (!api || !project || !navigation) return null;
+  if (!api || !project || !navigation || !ticketRef) return null;
+  return () => openProjectWork({ projectId: project, group: "Ticket", ticketRef, ticketTitle: ticketTitle || undefined }, navigation);
+}
+
+export function TicketAnalyticsLink(ticket: Ticket) {
+  const open = useTicketAnalytics(ticket);
+  if (!open) return null;
   return (
     <div className="ticket-analytics-link">
       <LinkButton
-        onClick={() =>
-          openProjectWork({ projectId: project, group: "Ticket", ticketRef, ticketTitle: ticketTitle || undefined }, navigation)
-        }
+        onClick={open}
       >
         View in Analytics
       </LinkButton>

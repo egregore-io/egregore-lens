@@ -25,6 +25,7 @@ import {
 import {
   forgetWindowLayout,
   osWindowsAvailable,
+  readLayoutSavedAt,
   readWindowLayout,
 } from "@/stores/workbench/windows/osWindows";
 import {
@@ -42,7 +43,12 @@ import "./tabScroll";
 import "./fileEditCarrier";
 
 /** What moving tabs out needs of a window's layout. */
-export type TabTransferPort = Pick<LayoutPort, "state" | "getState" | "releaseTabs" | "suspendPersistence">;
+export type TabTransferPort = Pick<
+  LayoutPort,
+  "state" | "getState" | "releaseTabs" | "suspendPersistence" | "resumePersistence"
+>;
+
+const MAX_BATCH_TABS = 24;
 
 function read(port: Pick<LayoutPort, "state" | "getState">): WorkbenchLayoutState {
   return port.getState?.() ?? port.state;
@@ -60,7 +66,12 @@ export function tabTransferFor(
 ): LensWindowTabTransfer | null {
   if (!canTabLeaveWindow(state, surfaceId)) return null;
   const surface = state.surfaces[surfaceId]!;
-  const input = plain({ ...surfaceOpenInputFromInstance(surface), surfaceId });
+  const homeRegion = surface.homeRegion ?? surface.regionAffinity;
+  const input = plain({
+    ...surfaceOpenInputFromInstance(surface),
+    surfaceId,
+    ...(homeRegion ? { homeRegion } : {}),
+  });
   const endpointId = isLocalShellSurface(surface) ? surface.terminalBinding?.endpoint.endpointId : undefined;
   return {
     surfaceId,
@@ -72,6 +83,8 @@ export function tabTransferFor(
 
 /** Tabs on their way out: a tab already moving cannot be sent twice. */
 const leased = new Set<string>();
+/** Outbound non-closing moves currently in flight from this window. */
+const inFlightOutbound = new Set<Promise<unknown>>();
 
 export function isTabMoving(surfaceId: string): boolean {
   return leased.has(surfaceId);
@@ -85,14 +98,22 @@ export type MoveTabsResult = { ok: true; windowId: string } | { ok: false; error
  */
 export async function moveTabsToWindow(
   port: TabTransferPort,
-  surfaceIds: readonly string[],
+  surfaceIds: readonly string[] | (() => readonly string[]),
   target: LensWindowTarget,
   options: { closeSource?: boolean } = {},
 ): Promise<MoveTabsResult> {
   const move = typeof window === "undefined" ? undefined : window.lensElectron?.moveTabsToWindow;
   if (!move) return { ok: false, error: "Pop-out windows need the Lens desktop app." };
+  if (options.closeSource) {
+    // Wait for any in-flight outbound tab move from this window to settle before closing it,
+    // so neither its PTY handoff is torn down mid-flight nor a rejected move's tab is dropped.
+    while (inFlightOutbound.size > 0) {
+      await Promise.allSettled([...inFlightOutbound]);
+    }
+  }
   const before = read(port);
-  const transfers = surfaceIds
+  const requestedIds = typeof surfaceIds === "function" ? surfaceIds() : surfaceIds;
+  const transfers = requestedIds
     .filter((id) => !leased.has(id))
     .map((id) => tabTransferFor(before, id))
     .filter((transfer): transfer is LensWindowTabTransfer => transfer !== null);
@@ -101,28 +122,55 @@ export async function moveTabsToWindow(
   }
   for (const transfer of transfers) leased.add(transfer.surfaceId);
   if (options.closeSource) port.suspendPersistence?.();
-  try {
-    const result = await move({
-      target,
-      tabs: transfers,
-      ...(options.closeSource ? { closeSource: true } : {}),
+  const batches: LensWindowTabTransfer[][] = [];
+  if (transfers.length === 0) {
+    batches.push([]);
+  } else {
+    for (let offset = 0; offset < transfers.length; offset += MAX_BATCH_TABS) {
+      batches.push(transfers.slice(offset, offset + MAX_BATCH_TABS));
+    }
+  }
+  let releaseInFlight: () => void = () => undefined;
+  let inFlightToken: Promise<void> | null = null;
+  if (!options.closeSource) {
+    inFlightToken = new Promise<void>((resolve) => {
+      releaseInFlight = resolve;
     });
-    // The destination has the tabs: they and their state leave this window.
-    const surfaces = transfers
-      .map((transfer) => read(port).surfaces[transfer.surfaceId] ?? before.surfaces[transfer.surfaceId])
-      .filter((surface): surface is SurfaceInstance => Boolean(surface));
-    for (const surface of surfaces) releaseTabState(surface);
-    port.releaseTabs?.(transfers.map((transfer) => transfer.surfaceId));
-    // A host that was still mounted retains its draft as it unmounts; release again after.
-    setTimeout(() => {
+    inFlightOutbound.add(inFlightToken);
+  }
+  try {
+    let resolvedWindowId = target.kind === "window" ? target.windowId : "";
+    for (let idx = 0; idx < batches.length; idx += 1) {
+      const batch = batches[idx]!;
+      const isLast = idx === batches.length - 1;
+      const batchTarget: LensWindowTarget =
+        idx === 0 || target.kind === "window" ? target : { kind: "window", windowId: resolvedWindowId };
+      const result = await move({
+        target: batchTarget,
+        tabs: batch,
+        ...(options.closeSource && isLast ? { closeSource: true } : {}),
+      });
+      resolvedWindowId = result.windowId;
+      // The destination has this batch: those tabs and their state leave this window.
+      const surfaces = batch
+        .map((transfer) => read(port).surfaces[transfer.surfaceId] ?? before.surfaces[transfer.surfaceId])
+        .filter((surface): surface is SurfaceInstance => Boolean(surface));
       for (const surface of surfaces) releaseTabState(surface);
-    }, 300);
-    return { ok: true, windowId: result.windowId };
+      if (batch.length > 0) port.releaseTabs?.(batch.map((transfer) => transfer.surfaceId));
+      // A host that was still mounted retains its draft as it unmounts; release again after.
+      setTimeout(() => {
+        for (const surface of surfaces) releaseTabState(surface);
+      }, 300);
+    }
+    return { ok: true, windowId: resolvedWindowId };
   } catch (error) {
+    if (options.closeSource) port.resumePersistence?.();
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, error: message };
   } finally {
     for (const transfer of transfers) leased.delete(transfer.surfaceId);
+    if (inFlightToken) inFlightOutbound.delete(inFlightToken);
+    releaseInFlight();
   }
 }
 
@@ -153,22 +201,22 @@ export function allMovableTabIds(state: WorkbenchLayoutState): string[] {
   return windowTabIds(state).filter((id) => canTabLeaveWindow(state, id));
 }
 
-/** A closed pop-out's saved tabs, when its renderer could not send them itself: its
- * layout from storage, else the copy Lens main mirrored (the pattern). */
+/** A closed pop-out's saved tabs, when its renderer could not send them itself:
+ * whichever of local storage and Lens main's mirrored copy is fresher (and valid). */
 function persistedTransfers(windowId: string, mirrored?: string): LensWindowTabTransfer[] {
   if (typeof window === "undefined") return [];
+  const localRaw = readWindowLayout(windowId);
+  const preferMirror = Boolean(mirrored) && readLayoutSavedAt(mirrored) > readLayoutSavedAt(localRaw);
+  const candidates = preferMirror ? [mirrored ?? null, localRaw] : [localRaw, mirrored ?? null];
   let saved: WorkbenchLayoutState | null = null;
-  try {
-    saved = deserializeLayout(readWindowLayout(windowId));
-  } catch {
-    saved = null;
-  }
-  if (!saved && mirrored) {
+  for (const raw of candidates) {
+    if (!raw) continue;
     try {
-      saved = deserializeLayout(mirrored);
+      saved = deserializeLayout(raw);
     } catch {
       saved = null;
     }
+    if (saved) break;
   }
   if (!saved) return [];
   return allMovableTabIds(saved)
@@ -188,12 +236,34 @@ export function receiveTabs(port: LayoutPort, delivery: LensWindowDelivery): str
   const inputs = transfers.map(
     (transfer) => ({ ...(transfer.input as SurfaceOpenInput), surfaceId: transfer.surfaceId }) as SurfaceOpenInput,
   );
-  const adopted = inputs.length > 0 ? port.adoptTabs?.(inputs) ?? [] : [];
+  const adoptedTransfers =
+    inputs.length > 0
+      ? port.adoptTabTransfers
+        ? port.adoptTabTransfers(inputs)
+        : (port.adoptTabs?.(inputs) ?? []).map((targetId, index) => {
+            const sourceId = inputs[index]?.surfaceId ?? targetId;
+            return { sourceId, targetId, merged: targetId !== sourceId };
+          })
+      : [];
+  const adopted = adoptedTransfers.map((entry) => entry.targetId);
+  const targetBySource = new Map(adoptedTransfers.map((entry) => [entry.sourceId, entry]));
   const after = read(port);
+  const resolved: Array<{
+    transfer: LensWindowTabTransfer;
+    surface: SurfaceInstance;
+    merged: boolean;
+  }> = [];
   for (const transfer of transfers) {
-    const surface = after.surfaces[transfer.surfaceId];
-    if (!surface) continue;
-    importTabState(surface, transfer.state);
+    const match = targetBySource.get(transfer.surfaceId);
+    const targetId = match?.targetId ?? transfer.surfaceId;
+    const surface = after.surfaces[targetId];
+    if (!surface) {
+      throw new Error(`Could not adopt transferred tab "${transfer.surfaceId}".`);
+    }
+    resolved.push({ transfer, surface, merged: Boolean(match?.merged) });
+  }
+  for (const { transfer, surface, merged } of resolved) {
+    importTabState(surface, transfer.state, merged ? { merge: true } : undefined);
     // Lens main handed this Shell's PTY to this window: it is started here now.
     const sessionKey = transfer.handedOff ? localSessionShellKey(surface.terminalBinding) : undefined;
     if (sessionKey) markOperatorSessionShellStarted(port, { sessionKey });

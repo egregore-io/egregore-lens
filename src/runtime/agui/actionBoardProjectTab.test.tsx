@@ -49,6 +49,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   useNavigation: () => ({ to: navigateTo, record: vi.fn() }),
   useLayoutPortOptional: () => ({ closeRegion }),
   useOpenExtensionSurface: () => currentOpener,
+  useOpenTiledExtensionSurface: () => currentOpener,
   getMessages: async () => [],
 }));
 
@@ -346,20 +347,22 @@ describe("Action Board in a project tab", () => {
     expect(tab().getByRole("button", { name: "1 in review" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("creates a new task in the locked project", async () => {
+  it("opens manual creation in the locked project without writing a blank ticket", async () => {
     render(
       <Bridge>
         <Tab />
       </Bridge>,
     );
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
-    fireEvent.click(tab().getByRole("button", { name: "New action" }));
+    const fab = tab()
+      .getAllByRole("button", { name: "New ticket" })
+      .find((button) => button.classList.contains("lens-board-fab"));
+    expect(fab).toBeTruthy();
+    fireEvent.click(fab!);
     fireEvent.click(tab().getByRole("button", { name: /manual/i }));
-    await waitFor(() =>
-      expect(backend.state.calls.some((call) => call.command === "board.item_create")).toBe(true),
-    );
-    const created = backend.state.calls.find((call) => call.command === "board.item_create")!;
-    expect(created.args.item).toMatchObject({ egregoreProjectId: "p1", project: "Project One" });
+    expect(openSurface).toHaveBeenCalledWith("lens.action-board", "action-board-new",
+      expect.objectContaining({ projectId: "p1", project: "Project One" }));
+    expect(backend.state.calls.some(call => call.command === "board.item_create")).toBe(false);
   });
 
   it("shares the store's one window listener with the global board", async () => {
@@ -395,7 +398,15 @@ it.each([true, false])("renders the Deco project lanes on phone=%s", async phone
   vi.spyOn(phoneBoard, "usePhoneBoard").mockReturnValue(phone);
   render(<Bridge><ThemeScope value={{ "data-pc-design": "deco", "data-pc-layout": "comfortable" }}><Tab /></ThemeScope></Bridge>);
   await flush();
-  const lanes = await tab().findByRole("region", { name: "Status columns" });
-  expect(lanes.textContent).toContain("Wire it");
-  expect(lanes.textContent).not.toContain("Other project");
+  if (phone) {
+    const lanes = await tab().findByRole("region", { name: "Status columns" });
+    expect(lanes.textContent).toContain("Wire it");
+    expect(lanes.textContent).not.toContain("Other project");
+    return;
+  }
+  await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
+  expect(tab().queryByText("Other project")).toBeNull();
+  fireEvent.click(tab().getByRole("button", { name: "Kanban" }));
+  const stages = await tab().findByRole("group", { name: "Stages" });
+  expect(stages.textContent).not.toContain("Other project");
 });

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import type { LensPlugin } from "@lens/plugin";
+import { useSettingsLook, type LensPlugin } from "@lens/plugin";
 import { VideoEditor } from "./VideoEditor";
 import { createVideoStorage, type SpeechModelOption } from "./storage";
 import { Access } from "./Handoff";
 import { DEFAULT_CURATED_SKILLS, resolveCuratedSkills, VIDEO_SKILLS } from "./skills";
+import { SettingsRows } from "./SettingsRows";
 import "./video.css";
 
 const plugin: LensPlugin = {
@@ -62,12 +63,25 @@ const plugin: LensPlugin = {
         }
       }
 
+      const turnLoop = async (on: boolean) => {
+        await saveSetting("loop", on, "Saved for new panes");
+        setEnabled(on);
+      };
+      const chooseModel = async (next: string) => {
+        setModel(next);
+        await saveSetting("speechModel", next, "Saved default speech model");
+      };
+      const turnSkill = async (id: string, on: boolean) => {
+        const next = on ? [...curated, id] : curated.filter((other) => other !== id);
+        setCurated(next);
+        await saveSetting("curatedSkills", next, "Saved curated video skills");
+      };
+      if (useSettingsLook()) return <SettingsRows loop={enabled} onLoop={turnLoop} model={model} models={models} onModel={chooseModel}
+        curated={curated} onSkill={turnSkill} disabled={!ctx.storage || status === "Saving"} problem={status.startsWith("Could not") ? status : null} plugins={ctx.plugins} />;
+
       return <div className="lv-editor"><section className="lv-settings">
         <h2>Video settings</h2>
-        <button aria-pressed={enabled} disabled={!ctx.storage || status === "Saving"} onClick={async () => {
-          await saveSetting("loop", !enabled, "Saved for new panes");
-          setEnabled(!enabled);
-        }}>Loop new selections · {enabled ? "On" : "Off"}</button>
+        <button aria-pressed={enabled} disabled={!ctx.storage || status === "Saving"} onClick={() => void turnLoop(!enabled)}>Loop new selections · {enabled ? "On" : "Off"}</button>
 
         <h3>Speech captions model</h3>
         <label>Default offline Whisper model
@@ -75,11 +89,7 @@ const plugin: LensPlugin = {
             aria-label="Default speech model"
             value={model}
             disabled={!ctx.storage || status === "Saving"}
-            onChange={async (e) => {
-              const next = e.target.value;
-              setModel(next);
-              await saveSetting("speechModel", next, "Saved default speech model");
-            }}
+            onChange={(e) => void chooseModel(e.target.value)}
           >
             {models.map((m) => (
               <option key={m.id} value={m.id}>{m.label}{m.cached ? "" : " (not cached)"}</option>
@@ -98,11 +108,7 @@ const plugin: LensPlugin = {
                 type="checkbox"
                 checked={checked}
                 disabled={locked || !ctx.storage || status === "Saving"}
-                onChange={async () => {
-                  const next = checked ? curated.filter((id) => id !== skill.id) : [...curated, skill.id];
-                  setCurated(next);
-                  await saveSetting("curatedSkills", next, "Saved curated video skills");
-                }}
+                onChange={() => void turnSkill(skill.id, !checked)}
               />
               <span><b>{skill.label}</b><small>{skill.summary} ({skill.source})</small></span>
             </label>;

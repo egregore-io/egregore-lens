@@ -74,6 +74,7 @@ function loadMain(extraEnv = {}) {
     async loadFile() {}
   }
   const modules = {
+    "./mainWindowPlacement.cjs": { mainWindowPlacement: () => ({ options: {}, attach() {} }) },
     electron: {
       app,
       BrowserWindow,
@@ -105,6 +106,7 @@ function loadMain(extraEnv = {}) {
       },
     },
     "./imageAttachmentTemp.cjs": {},
+    "./dataHome.cjs": { ...require("./dataHome.cjs"), prepareDataHome() {} },
     "./imageDataUrl.cjs": {},
     "./artifactServer.cjs": { createArtifactServerRegistry: () => ({}) },
     "./browserGuestHost.cjs": {

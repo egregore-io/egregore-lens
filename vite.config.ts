@@ -120,7 +120,11 @@ export default defineConfig(async ({ command }) => ({
   define: {
     __LENS_EDITOR_PREVIEW__: JSON.stringify(developmentBuild(command)),
     __LENS_EGREGORE_CHAT__: JSON.stringify(
-      process.env.LENS_BUILD_FLAVOR !== "nexus" && developmentBuild(command),
+      process.env.LENS_BUILD_FLAVOR !== "nexus" && developmentBuild(command) &&
+        !(command === "build" && process.env.LENS_BUNDLE_NEXUS_DIR?.trim()),
+    ),
+    __LENS_PANE_SPLITTING__: JSON.stringify(
+      command === "serve" || process.env.LENS_PANE_SPLITTING === "1",
     ),
     __LENS_VERSION__: JSON.stringify(
       JSON.parse(
@@ -170,6 +174,9 @@ export default defineConfig(async ({ command }) => ({
     alias: {
       "@": path.resolve(__dirname, "./src"),
       "@lens/plugin": path.resolve(__dirname, "./src/plugin/index.ts"),
+      // Lens's own icons under the stock names (src/ui/design/icons/lensIcons.ts).
+      "lucide-react": path.resolve(__dirname, "./src/ui/design/icons/lensIcons.ts"),
+      "lucide-stock": path.resolve(__dirname, "./node_modules/lucide-react/dist/esm/lucide-react.mjs"),
       react: path.resolve(__dirname, "./node_modules/react"),
       "react-dom": path.resolve(__dirname, "./node_modules/react-dom"),
     },

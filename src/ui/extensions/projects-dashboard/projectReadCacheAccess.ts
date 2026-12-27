@@ -48,6 +48,16 @@ export function readProjectDetailCachedSafe(
   return fn ? fn(source, projectId) : source.get(projectId);
 }
 
+/** For a view that evicts the project on each change: what it returns ends that. */
+export function followProjectDetailSafe(source: ProjectsSource, projectId: string): () => void {
+  return optionalHostFn<typeof extensionHost.followProjectDetail>("followProjectDetail")?.(source, projectId) ?? (() => undefined);
+}
+
+export function followedProjectDetailSafe(source: ProjectsSource, projectId: string): Promise<ProjectDetail> {
+  const fn = optionalHostFn<typeof extensionHost.followedProjectDetail>("followedProjectDetail");
+  return fn ? fn(source, projectId) : source.get(projectId);
+}
+
 export function getCachedProjectManagerSafe(
   source: ProjectsSource | null | undefined,
   projectId: string | null | undefined,

@@ -238,7 +238,7 @@ try {
           assert.deepEqual(transferred, {
             item_id: "t242",
             kind: "file",
-            target: "/home/operator/Projects/lens/docs/dragged-spec.md",
+            target: "/home/user/Projects/lens/docs/dragged-spec.md",
           });
         });
       }

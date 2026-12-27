@@ -13,6 +13,7 @@ import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { makeConversation } from "./components/Conversation";
 import type { PluginContext } from "./plugin-api";
+import { describeDesigns, plusRows, press } from "@/testing/composerDesigns";
 import { NexusUi } from "./runtime";
 
 const lensProjects = vi.hoisted(() => ({
@@ -92,7 +93,7 @@ async function mountPanes(panes: readonly { lane: Lane; placement: SurfacePlacem
   // The roster lists each agent once, on its latest session.
   const rosterLanes = [...new Map(lanes.map((lane) => [lane.agentId, lane])).values()];
   let retired = false;
-  const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
+  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status":
         return {
@@ -122,8 +123,56 @@ async function mountPanes(panes: readonly { lane: Lane; placement: SurfacePlacem
             harness: "claude",
             transport: "pty",
             presence: "online",
+            startedAt: 1000,
+            ...(lane.node ? {} : { cwd: "/repo" }),
           })),
         };
+      case "runtime_watch": {
+        const watchId = typeof args?.watchId === "string" ? args.watchId : "";
+        const agentId = typeof args?.agentId === "string" ? args.agentId : "";
+        const matched = (retired ? [] : lanes)
+          .filter((lane) => lane.agentId === agentId && !lane.node)
+          .map((lane) => ({
+            agentId: lane.agentId,
+            runtimeId: lane.sessionId,
+            active: true,
+            harness: "claude",
+            transport: "pty",
+            presence: "online",
+            startedAt: 1000,
+            cwd: "/repo",
+          }));
+        queueMicrotask(() => {
+          const handlers = eventListeners.get("runtime-snapshot");
+          if (!handlers) return;
+          for (const handler of handlers) {
+            handler({
+              watchId,
+              gatewayUrl: gateway,
+              agentId,
+              kind: "connecting",
+              connectionGeneration: 1,
+              subscriptionId: watchId,
+            });
+            handler({
+              watchId,
+              gatewayUrl: gateway,
+              agentId,
+              kind: "frame",
+              connectionGeneration: 1,
+              subscriptionId: watchId,
+              frame: {
+                subscriptionId: watchId,
+                agentId,
+                sequence: 1,
+                t: "runtime.snapshot",
+                runtimes: matched,
+              },
+            });
+          }
+        });
+        return { ok: true };
+      }
       case "threads":
         return { threads: [] };
       case "observe_tail":
@@ -139,10 +188,19 @@ async function mountPanes(panes: readonly { lane: Lane; placement: SurfacePlacem
     }
   });
   const openSurface = vi.fn();
+  const eventListeners = new Map<string, Set<(event: unknown) => void>>();
   const ctx = {
     backend: { invoke },
     events: {
-      on: () => Object.assign(() => {}, { ready: Promise.resolve() }),
+      on: (name: string, listener: (event: unknown) => void) => {
+        let set = eventListeners.get(name);
+        if (!set) {
+          set = new Set();
+          eventListeners.set(name, set);
+        }
+        set.add(listener);
+        return Object.assign(() => { set?.delete(listener); }, { ready: Promise.resolve() });
+      },
     },
     nav: { openSurface },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
@@ -259,6 +317,22 @@ describe("each Nexus pane owns its session's project and Brief", () => {
     expect(projectWrites(invoke)).toHaveLength(0);
   });
 
+  it("a peer lane says honestly that its Brief and project live on its own machine", async () => {
+    const { invoke, openSurface } = await mountPanes([{ lane: PEER, placement: "rail" }], WIDE);
+    const brief = within(pane("peer")).getByRole("button", { name: "Session brief" }) as HTMLButtonElement;
+    expect(brief.disabled).toBe(true);
+    expect(brief.title).toBe("A peer lane's Brief opens on its own machine");
+    const picker = within(pane("peer")).getByTestId("composer-project-picker") as HTMLButtonElement;
+    expect(picker.disabled).toBe(true);
+    expect(picker.title).toContain("A peer lane's project is set on its own machine");
+    expect(within(pane("peer")).queryByTestId("composer-terminal-door")).toBeNull();
+    fireEvent.click(brief);
+    expect(openSurface).not.toHaveBeenCalled();
+    expect(projectWrites(invoke)).toHaveLength(0);
+  });
+});
+
+describeDesigns("each Nexus pane opens its own Brief", (design) => {
   it.each([
     ["main", WIDE],
     ["rail", WIDE],
@@ -276,7 +350,7 @@ describe("each Nexus pane owns its session's project and Brief", () => {
       );
       // story 2 (narrow design): the Brief button never folds; it stays on
       // the bar at every width.
-      fireEvent.click(within(pane("one")).getByRole("button", { name: "Session brief" }));
+      await press(design, "brief", pane("one"));
       await waitFor(() =>
         expect(openSurface).toHaveBeenCalledWith(
           "nexus-agent-brief",
@@ -294,18 +368,17 @@ describe("each Nexus pane owns its session's project and Brief", () => {
     },
   );
 
-  it("a peer lane says honestly that its Brief and project live on its own machine", async () => {
-    const { invoke, openSurface } = await mountPanes([{ lane: PEER, placement: "rail" }], WIDE);
+  it("a peer lane says that its Brief opens on its own machine", async () => {
+    const { openSurface } = await mountPanes([{ lane: PEER, placement: "rail" }], WIDE);
+    const reason = "A peer lane's Brief opens on its own machine";
+    if (design === "framed") {
+      expect(await plusRows(pane("peer"))).toContain(reason);
+      return;
+    }
     const brief = within(pane("peer")).getByRole("button", { name: "Session brief" }) as HTMLButtonElement;
-    expect(brief.disabled).toBe(true);
-    expect(brief.title).toBe("A peer lane's Brief opens on its own machine");
-    const picker = within(pane("peer")).getByTestId("composer-project-picker") as HTMLButtonElement;
-    expect(picker.disabled).toBe(true);
-    expect(picker.title).toContain("A peer lane's project is set on its own machine");
-    expect(within(pane("peer")).queryByTestId("composer-terminal-door")).toBeNull();
+    expect([brief.disabled, brief.title]).toEqual([true, reason]);
     fireEvent.click(brief);
     expect(openSurface).not.toHaveBeenCalled();
-    expect(projectWrites(invoke)).toHaveLength(0);
   });
 });
 

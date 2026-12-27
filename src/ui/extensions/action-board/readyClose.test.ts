@@ -29,6 +29,13 @@ describe("Board server-authorized Close", () => {
     await expect(close()).resolves.toEqual(canonicalItem);
     expect(list).toHaveBeenCalledTimes(1);
   });
+  it("keeps the ticket's number when the answer leaves it out", async () => {
+    const { close, closeBoardItem, list } = fixture();
+    const item = { id: "a", egregoreProjectId: "scope", updatedAt: 12, status: "ready", ref: "T-9" };
+    list.mockReset().mockResolvedValue({ items: [item] });
+    closeBoardItem.mockResolvedValue({ ok: true, canonicalItem: { id: "a", egregoreProjectId: "scope", updatedAt: 14, status: "done" } });
+    await expect(close()).resolves.toMatchObject({ status: "done", ref: "T-9" });
+  });
   it("never falls back to a plain Done write when Ready is missing", async () => {
     const { close, closeBoardItem } = fixture("todo", false);
     closeBoardItem.mockResolvedValue({ ok:false, code:"NOT_READY", message:"Not ready" });

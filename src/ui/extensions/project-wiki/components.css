@@ -15,23 +15,15 @@
 
 @layer lens-features {
   .lens-page-history-trigger {cursor:pointer;background:none;border:none;padding:0;color:var(--lens-accent)}
-  .lens-page-history-overlay {
-    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-    background: color-mix(in srgb, var(--lens-bg-primary) 65%, transparent);
-    overscroll-behavior: contain;
-  }
-  .lens-page-history.lens-nerve-dialog {
-    width: min(64rem, 100%);
-    max-width: 100%;
-    background: var(--lens-bg-secondary);
+  .lens-page-history {
+    --dialog-width: 64rem;
     & .lens-nerve-dialog-body {
       grid-template-columns: minmax(0, 1fr);
       overflow-wrap: anywhere;
-      overscroll-behavior: contain;
     }
     & .lens-nerve-dialog-body > button { justify-self: start; }
     &:not(:has(.lens-page-versions)) {
-      width: min(34rem, 100%);
+      --dialog-width: 34rem;
       & h3 { margin: 0 0 var(--lens-space-2); font-size: var(--lens-text-base); }
       & p { margin: 0; line-height: 1.55; }
       & p + p { margin-top: var(--lens-space-2); color: var(--lens-text-muted); }

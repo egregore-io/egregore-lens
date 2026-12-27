@@ -11,12 +11,20 @@ import {
   formatFileDiscussionBadge,
   isDecisionDiscussion,
   isFileDiscussion,
+  discussionExtras,
   parseTaskDiscussion,
   type DiscussionMessage,
 } from "./messageThread";
+import { COMMENT_MESSAGE_PATTERN } from "@/threads/commentMessage";
 import { SignalTileShell } from "./signalTileShell";
+import { elementOpener, isElementDiscussion } from "./elementDiscussion";
+import { CommentedLine } from "./CommentedLine";
 import { ActionBoardCommentCard } from "./ActionBoardCommentCard";
-import { actionBoardCommentOf } from "./actionBoardRelay";
+import { useLensRuntimeOptional } from "@/runtime";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { openDiscussionReference } from "@/ui/features/references/openDiscussionReference";
+import { relayedCommentOf } from "./actionBoardRelay";
+import { CommentMore, useDiscussionPlace } from "./CommentMore";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
 
@@ -24,7 +32,7 @@ export const NEXUS_SIGNAL_KIND = "nexus_signal";
 // envelope swallows the first inner message and renders garbage attrs.
 // Match a JSON body with its quoted strings intact: a comment can itself
 // contain "</nexus>". Other bus messages end at the ordinary closing tag.
-const NEXUS_BLOCK = /<nexus(?![\w-])([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|[\s\S]*?)<\/nexus>/g;
+const NEXUS_BLOCK = new RegExp(String.raw`<nexus(?![\w-])([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|\s*` + COMMENT_MESSAGE_PATTERN + String.raw`\s*|[\s\S]*?)<\/nexus>`, "g");
 
 /** One bus block starting exactly at `at` (sticky), or null. */
 export function nexusBlockAt(content: string, at: number): RegExpExecArray | null {
@@ -122,15 +130,23 @@ type OpenTaskTab = (taskRef: string, threadRef: string) => void;
 type OpenDecisionTab = (decisionRef: string, threadRef: string) => void;
 type OpenFileTab = (filePath: string, threadRef: string) => void;
 
-/** A task's, decision's, or file's comment: one tile, each opening its own discussion. */
-function DiscussionTile({ sender, message, openTask, openDecision, openFile, layoutWidth }: {
+type TileProps = {
   sender: string;
   message: DiscussionMessage;
   openTask?: OpenTaskTab;
   openDecision?: OpenDecisionTab;
   openFile?: OpenFileTab;
   layoutWidth?: number;
-}) {
+};
+function DiscussionTile(props: TileProps) {
+  return props.message.quiet ? <CommentedLine author={props.sender} message={props.message} /> : <AnswerTile {...props} />;
+}
+
+/** An agent's answer on a task, a decision or a file: one tile, each opening its own discussion. */
+function AnswerTile({ sender, message: written, openTask, openDecision, openFile, layoutWidth }: TileProps) {
+  const layout = useLayoutPortOptional();
+  const runtime = useLensRuntimeOptional();
+  const { message, title: name } = useDiscussionPlace(written);
   const { threadRef, content } = message;
   let subjectRef: string;
   let open: (() => void) | undefined;
@@ -140,23 +156,23 @@ function DiscussionTile({ sender, message, openTask, openDecision, openFile, lay
   if (isFileDiscussion(message)) {
     const fileBadge = formatFileDiscussionBadge(message);
     subjectRef = fileBadge.label;
-    open =
-      openFile && message.filePath
+    open = isElementDiscussion(message) ? elementOpener(message)
+      : openFile && message.filePath
         ? () => openFile(message.filePath!, threadRef)
-        : undefined;
-    label = `Open file ${fileBadge.title} in Files`;
+        : layout ? () => void openDiscussionReference(threadRef, layout, undefined, runtime) : undefined;
+    label = message.filePath ? `Open file ${fileBadge.title} in Files` : fileBadge.openLabel;
     title = fileBadge.title;
     drifted = Boolean(message.drifted);
   } else if (isDecisionDiscussion(message)) {
     subjectRef = message.decisionRef;
     open = openDecision && (() => openDecision(message.decisionRef, threadRef));
-    label = `Open decision ${subjectRef}, comment thread ${threadRef} in a side tab`;
-    title = label;
+    label = `Open decision ${subjectRef} in a side tab`;
+    title = name ?? label;
   } else {
     subjectRef = message.taskRef;
     open = openTask && (() => openTask(message.taskRef, threadRef));
-    label = `Open task ${subjectRef}, comment thread ${threadRef} in a side tab`;
-    title = label;
+    label = `Open task ${subjectRef} in a side tab`;
+    title = name ?? label;
   }
   return (
     <SignalTileShell
@@ -164,7 +180,7 @@ function DiscussionTile({ sender, message, openTask, openDecision, openFile, lay
       glyph="⬡"
       summary={
         <SignalSummary sender={sender}>
-          <span className="nx-signal-chan">· comment</span>
+          <span className="nx-signal-chan">{message.answer ? "· answer" : "· comment"}</span>
         </SignalSummary>
       }
       tag={
@@ -184,12 +200,11 @@ function DiscussionTile({ sender, message, openTask, openDecision, openFile, lay
             </button>
           ) : subjectRef}
           {drifted ? " · drifted" : null}
-          {subjectRef !== threadRef ? <>{" · "}{threadRef}</> : null}
         </>
       }
-      toggleLabel={`Nexus comment from ${sender}`}
+      toggleLabel={`Nexus ${message.answer ? "answer" : "comment"} from ${sender}`}
       initiallyExpanded={content.length <= 260}
-      body={() => <AssistantMarkdown content={content} layoutWidth={layoutWidth} />}
+      body={() => <><AssistantMarkdown content={content} layoutWidth={layoutWidth} /><CommentMore message={message} layoutWidth={layoutWidth} /></>}
     />
   );
 }
@@ -300,7 +315,7 @@ function SignalTile({
 }
 
 /** The comment a projected row carries (`taskDiscussion`, `decisionDiscussion`, or `fileDiscussion`). */
-function discussionOf(
+export function discussionOf(
   metadata: SpecialChatRowRendererProps["metadata"],
   content: string,
 ): { sender: string; message: DiscussionMessage } | null {
@@ -315,19 +330,20 @@ function discussionOf(
     const threadRef = text(value, "threadRef");
     if (!ref || !threadRef) continue;
     const message: DiscussionMessage = refKey === "taskRef"
-      ? { taskRef: ref, threadRef, content }
-      : { decisionRef: ref, threadRef, content };
+      ? { taskRef: ref, threadRef, content, ...discussionExtras(value) }
+      : { decisionRef: ref, threadRef, content, ...discussionExtras(value) };
     return { sender: text(value, "sender") ?? "?", message };
   }
   const fileValue = metadata?.fileDiscussion;
   if (fileValue && typeof fileValue === "object") {
     const threadRef = text(fileValue, "threadRef");
     const rawKind = text(fileValue, "fileKind");
-    const fileKind = rawKind === "file_mark" ? "file_mark" : "file";
+    const fileKind = rawKind === "file_mark" || rawKind === "element" ? rawKind : "file";
     if (threadRef) {
       const at = text(fileValue, "at") ?? undefined;
       const filePath = text(fileValue, "filePath") ?? undefined;
       const fileName = text(fileValue, "fileName") ?? undefined;
+      const link = text(fileValue, "link") ?? undefined;
       const lines = text(fileValue, "lines") ?? undefined;
       const markLabel = text(fileValue, "markLabel") ?? undefined;
       const drifted = (fileValue as Record<string, unknown>).drifted === true ? true : undefined;
@@ -340,9 +356,11 @@ function discussionOf(
           ...(at ? { at } : {}),
           ...(filePath ? { filePath } : {}),
           ...(fileName ? { fileName } : {}),
+          ...(link ? { link } : {}),
           ...(lines ? { lines } : {}),
           ...(markLabel ? { markLabel } : {}),
           ...(drifted ? { drifted } : {}),
+          ...discussionExtras(fileValue),
         },
       };
     }
@@ -353,6 +371,11 @@ function discussionOf(
 function isDmRow(metadata: SpecialChatRowRendererProps["metadata"]): boolean {
   const nexus = metadata?.nexus;
   return Boolean(nexus && typeof nexus === "object" && (nexus as Record<string, unknown>).mode === "dm");
+}
+
+function messageIdOf(metadata: SpecialChatRowRendererProps["metadata"]): string | null {
+  const id = (metadata?.nexus as { producerMessageId?: unknown } | undefined)?.producerMessageId;
+  return typeof id === "string" ? id : null;
 }
 
 export function makeNexusSignalTurn(
@@ -372,7 +395,7 @@ export function makeNexusSignalTurn(
     metadata,
   }: SpecialChatRowRendererProps) {
     const discussion = discussionOf(metadata, content);
-    const comment = discussion && isDmRow(metadata) ? actionBoardCommentOf(discussion.message) : null;
+    const comment = discussion && isDmRow(metadata) ? relayedCommentOf(discussion.message) : null;
     if (discussion && comment) {
       // an Action Board comment in a DM lane is the board relaying a
       // person's comment, drawn as the comment card the Brief's DM preview uses.
@@ -382,8 +405,10 @@ export function makeNexusSignalTurn(
             author={discussion.sender}
             comment={comment}
             layoutWidth={layoutWidth}
+            messageId={messageIdOf(metadata)}
             onOpenThread={
-              comment.subjectKind === "decision"
+              "fileKind" in comment ? undefined
+                : comment.subjectKind === "decision"
                 ? openDecision && (() => openDecision(comment.subjectRef, comment.threadRef))
                 : openTask && (() => openTask(comment.subjectRef, comment.threadRef))
             }

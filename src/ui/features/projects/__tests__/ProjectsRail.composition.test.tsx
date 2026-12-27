@@ -20,7 +20,7 @@ const inlineSections = vi.hoisted(() => ({ current: [] as any[] }));
 const footerSections = vi.hoisted(() => ({ current: [] as any[] }));
 const layoutPort = vi.hoisted(() => ({ current: null as any }));
 const navigate = vi.hoisted(() => vi.fn());
-const build = vi.hoisted(() => ({ egregoreChatEnabled: true }));
+const build = vi.hoisted(() => ({ egregoreChatEnabled: true, paneSplittingEnabled: true }));
 vi.mock("@/lib/buildFeatures", () => build);
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async (original) => ({
@@ -200,7 +200,7 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
       expect(screen.queryByText("Show spine")).toBeNull();
       click("Plugins");
       expect(view.queryByText("Coming soon")).toBeNull();
-      expect(view.queryByText("Pinned — on the spine")).toBeNull();
+      expect(view.queryByText("Pinned")).toBeNull();
       expect(screen.queryByLabelText(/pin extension/i)).toBeNull();
       expect(screen.getByRole("button", { name: "Index" })).toBeTruthy();
       click("Notebook");
@@ -238,7 +238,7 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     expect(getByRole("button", { name: "Settings" })).toBeTruthy();
   });
 
-  it("collapses to the 48px spine and expands back to the merged rail without closing the left region", () => {
+  it("collapses to the folded rail and expands back to the merged rail without closing the left region", () => {
     const { getByLabelText, getByTestId, queryByTestId } = render(
       <ProjectsRail />,
     );
@@ -246,7 +246,7 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     fireEvent.click(getByLabelText("Collapse rail"));
     expect(getByTestId("rail-spine")).toBeTruthy();
     expect(queryByTestId("merged-rail")).toBeNull();
-    expect(getByLabelText("Projects")).toBeTruthy();
+    expect(within(getByLabelText("Places")).getByLabelText("Projects")).toBeTruthy();
     expect(getByLabelText("Chat")).toBeTruthy();
     expect(getByLabelText("New agent session")).toBeTruthy();
     expect(getByLabelText("Plugins")).toBeTruthy();
@@ -561,6 +561,7 @@ function makeRailModel(overrides: Record<string, unknown> = {}) {
     projectNameById: new Map<string, string>(),
     projects: [],
     projectsError: null,
+    projectsInventoryWitness: { current: true, sourceKey: null },
     projectsOpen: true,
     ready: true,
     runningOpen: true,

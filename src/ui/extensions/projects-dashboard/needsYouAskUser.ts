@@ -11,6 +11,7 @@ import {
   type NeedsYouAskUserSet,
   type NeedsYouItem,
 } from "@/ui/extensions/host";
+import { systemRequester } from "./needsYouRequest";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 
 /** The backend set in the chat card's own shape; null when there is nothing to draw. */
@@ -38,6 +39,15 @@ function sameGateway(a: string, b: string): boolean {
   return a.trim().replace(/\/+$/, "") === b.trim().replace(/\/+$/, "");
 }
 
+/** Only an address of this very computer counts; one that cannot be read does not. */
+function onThisComputer(gatewayUrl: string): boolean {
+  try {
+    return /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(new URL(gatewayUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export type NeedsYouAnswerDoor =
   | Readonly<{ send(text: string): Promise<void>; reason: null }>
   | Readonly<{ send?: undefined; reason: string }>;
@@ -46,19 +56,23 @@ let sends = 0;
 
 /**
  * Where this item's answers can go: the asking agent's exact id on the item's
- * own Gateway, while that Gateway is the connected one. Otherwise a reason
+ * own Gateway, while that Gateway is the connected one; without a Gateway, the one
+ * agent of that id or name on this computer. Otherwise a reason
  * (the badge then offers the jump instead).
  */
 export function useNeedsYouAnswerDoor(item: NeedsYouItem): NeedsYouAnswerDoor {
   const delivery = useProjectCommentDelivery({ projectId: null });
-  const agentId = item.conversation?.agent_id?.trim() || "";
-  const gatewayUrl = item.conversation?.gateway_url?.trim() || "";
+  const agentId = (item.conversation?.agent_id || (systemRequester(item) ? "" : item.agent_id)).trim();
+  const gatewayUrl = (item.conversation?.gateway_url || item.action?.gateway_url || "").trim();
   const target = useMemo<CommentDeliveryTarget | null>(() => {
-    if (!agentId || !gatewayUrl) return null;
-    const matches = (delivery?.rosterTargets ?? []).filter((candidate) =>
-      candidate.direct !== undefined &&
-      candidate.direct.agentId === agentId &&
-      sameGateway(candidate.direct.gatewayUrl, gatewayUrl));
+    if (!agentId) return null;
+    const roster = (delivery?.rosterTargets ?? []).filter((candidate) => candidate.direct !== undefined);
+    // Asked on this computer, by the command line: no Gateway is named, and the agent may be named instead of its id.
+    const here = roster.filter((candidate) => candidate.direct!.node === null && candidate.memberKind !== "human" && onThisComputer(candidate.direct!.gatewayUrl));
+    const byId = here.filter((candidate) => candidate.direct!.agentId === agentId);
+    const matches = gatewayUrl
+      ? roster.filter((candidate) => candidate.direct!.agentId === agentId && sameGateway(candidate.direct!.gatewayUrl, gatewayUrl))
+      : byId.length ? byId : here.filter((candidate) => candidate.label === agentId);
     // A local agent first; a peer copy of the same id only when it is the only one.
     const local = matches.filter((candidate) => candidate.direct!.node === null);
     const pick = local.length ? local : matches;
@@ -74,8 +88,7 @@ export function useNeedsYouAnswerDoor(item: NeedsYouItem): NeedsYouAnswerDoor {
     if (outcome.status !== "accepted") throw new Error(outcome.reason);
   }, [item.id]);
   if (!agentId) return { reason: "This question has no agent to answer." };
-  if (!gatewayUrl) return { reason: "This question doesn't say which Gateway it came from." };
   if (!delivery) return { reason: "Answers can't be sent from this window." };
-  if (!target) return { reason: "The agent isn't on the connected Gateway." };
+  if (!target) return { reason: gatewayUrl ? "The agent isn't on the connected Gateway." : "The agent isn't reachable on this computer." };
   return { send, reason: null };
 }

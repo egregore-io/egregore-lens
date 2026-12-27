@@ -136,12 +136,14 @@ export function reviewSendRoutes<T>(
   idOf: (item: T) => string,
   textOf: (item: T) => string,
   delivery: CommentDelivery | null | undefined,
-): { routes: ReviewSendRoute[]; unrouted: T[] } {
+): { routes: ReviewSendRoute[]; unrouted: T[]; peerWarning: string } {
+  const warnings = new Set<string>();
   const routes: ReviewSendRoute[] = [];
   const unrouted: T[] = [];
   const owner = reviewOwnerLabel(delivery);
   for (const item of items) {
-    const { recipients, unreachable } = resolveCommentRecipients(delivery, typedReviewText(textOf(item), owner));
+    const { recipients, unreachable } = resolveCommentRecipients(delivery, typedReviewText(textOf(item), owner), undefined, "required");
+    for (const item of unreachable) if (item.peerSkipped) warnings.add(item.reason);
     if (!recipients.length && !unreachable.length) {
       unrouted.push(item);
       continue;
@@ -157,7 +159,7 @@ export function reviewSendRoutes<T>(
       });
     }
   }
-  return { routes, unrouted };
+  return { routes, unrouted, peerWarning: [...warnings].join(" ") };
 }
 
 export type ExtractedNoteMention = Readonly<{
@@ -233,7 +235,7 @@ function scanNoteMentions(
  * threads' "Sent to" line reads.
  */
 export function reviewNoteSentTo(entries: readonly CommentEntry[]): ReviewSentTo[] {
-  for (const entry of [...entries].reverse()) {
+  for (const entry of [...entries].reverse().sort((a, b) => b.number - a.number)) {
     if (entry.author.type !== "user" || (entry.kind !== "note" && entry.kind !== "ask")) continue;
     const accepted = entry.recipients.filter((row) => row.delivery?.state === "accepted_by_bus");
     if (!accepted.length) continue;

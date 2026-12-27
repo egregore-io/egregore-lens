@@ -1,6 +1,6 @@
 import type { ActionItem } from "./actionBoardModel";
 
-export const itemTypes = ["Feature", "Bug", "Issue", "Chore", "Idea", "Decision"] as const;
+export const itemTypes = ["Feature", "Bug", "Issue", "Idea", "Research", "Other", "Decision"] as const;
 export type NewItemType = typeof itemTypes[number];
 
 export function titleProblem(text: string) {

@@ -20,7 +20,7 @@ import {
   shortCommitLabel,
 } from "./commitUri";
 
-const PROJECT_ID = "a1e99d5f62ff425297dff6ae99a220c3";
+const PROJECT_ID = "00000000000000000000000000000002";
 const FULL_OID = "9481ab6e3ad1199070e1fc769daa135d04285a23";
 const SHORT_SHA = "9481ab6e";
 const COMMIT_URI = `lens://project/${PROJECT_ID}/commit/${SHORT_SHA}`;

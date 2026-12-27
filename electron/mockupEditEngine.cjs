@@ -62,7 +62,7 @@ function mockupEditEngine(doc) {
       const cls = classesOf(node);
       if (cls.length) part += "." + cls.slice(0, 2).map(esc).join(".");
       const parent = node.parentElement;
-      if (parent && parent !== body() && parent !== doc.documentElement) {
+      if (parent) {
         const same = Array.from(parent.children).filter((n) => n.localName === node.localName);
         part += ":nth-of-type(" + (same.indexOf(node) + 1) + ")";
       }

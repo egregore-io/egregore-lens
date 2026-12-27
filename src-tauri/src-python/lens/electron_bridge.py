@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -158,6 +159,38 @@ INVOKE_TIMEOUT_SECONDS = _positive_float_env("LENS_BRIDGE_INVOKE_TIMEOUT_SECONDS
 class ElectronAppHandle:
     """Stands in for pytauri's AppHandle: commands call ``app_handle.emit`` and we
     forward the event to the Electron main process as a stdout line."""
+
+    def __init__(self) -> None:
+        self._thread_calls: dict[str, asyncio.Future[Any]] = {}
+
+    async def thread_cli(self, method: str, args: dict[str, Any], agent_id: str | None) -> Any:
+        """Private request to the parent process. Never emitted as a window event."""
+        key = uuid.uuid4().hex
+        response = asyncio.get_running_loop().create_future()
+        self._thread_calls[key] = response
+        try:
+            await asyncio.to_thread(_dispatch_write_line, {
+                "type": "threadCli", "id": key, "method": method, "args": args, "agentId": agent_id,
+            })
+            try:
+                return await asyncio.wait_for(response, 20)
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError("Discussion request timed out. Outcome unknown, not retried.") from exc
+        finally:
+            self._thread_calls.pop(key, None)
+
+    def thread_cli_result(self, message: dict[str, Any]) -> None:
+        key = message.get("id")
+        response = self._thread_calls.get(key) if isinstance(key, str) else None
+        if response is None or response.done():
+            return
+        if message.get("ok") is True and isinstance(message.get("result"), dict):
+            response.set_result(message["result"])
+        else:
+            error = message.get("error")
+            if isinstance(error, dict):
+                error = error.get("message")
+            response.set_exception(RuntimeError(error if isinstance(error, str) and error else "Discussion request failed"))
 
     def emit(self, event: str, payload: Any) -> None:
         write_line({"type": "event", "event": event, "payload": payload})
@@ -315,13 +348,19 @@ class InvokeScheduler:
             for index in range(self._max_concurrency)
         ]
 
+    def _deadline_seconds(self, message: dict[str, Any]) -> float:
+        # Allow the agent launch HTTP call (100s) to return its own result.
+        if message.get("command") == "nexus.agent_launch":
+            return max(self._timeout_seconds, 105.0)
+        return self._timeout_seconds
+
     def submit(self, message: dict[str, Any]) -> bool:
         if self._closed:
             write_line(_error_response(message, "Electron bridge is shutting down"))
             return False
         if not self._workers:
             self.start()
-        deadline = asyncio.get_running_loop().time() + self._timeout_seconds
+        deadline = asyncio.get_running_loop().time() + self._deadline_seconds(message)
         try:
             self._queue.put_nowait((message, deadline))
         except asyncio.QueueFull:
@@ -468,11 +507,12 @@ class InvokeScheduler:
                 _maybe_trim_allocator()
 
     def _timeout_response(self, message: dict[str, Any]) -> dict[str, Any]:
+        timeout = self._deadline_seconds(message)
         command = str(message.get("command") or "")
         trace_id = sanitize_trace_id(message.get("traceId") or message.get("trace_id"))
         logger.error(
             "Electron bridge invoke timed out after %gs: command=%s queued=%d trace_id=%s",
-            self._timeout_seconds,
+            timeout,
             command,
             self._queue.qsize(),
             trace_id or "-",
@@ -481,20 +521,20 @@ class InvokeScheduler:
             event="lens.bridge.invoke_timeout",
             level="error",
             component="lens.bridge",
-            summary=f"{command} timed out after {self._timeout_seconds:g}s",
+            summary=f"{command} timed out after {timeout:g}s",
             outcome="timeout",
             trace_id=trace_id,
-            duration_ms=int(self._timeout_seconds * 1000),
+            duration_ms=int(timeout * 1000),
             error={
                 "kind": "TimeoutError",
                 "code": "INVOKE_TIMEOUT",
-                "message": f"{command} timed out after {self._timeout_seconds:g}s",
+                "message": f"{command} timed out after {timeout:g}s",
             },
             data={"command": command, "queued": self._queue.qsize()},
         )
         return _error_response(
             message,
-            f"Electron bridge invoke timed out after {self._timeout_seconds:g}s",
+            f"Electron bridge invoke timed out after {timeout:g}s",
         )
 
 
@@ -550,10 +590,13 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
             try:
                 message = json.loads(line)
             except Exception:
-                logger.exception("Bad bridge message: %r", line)
+                # The line can hold a password or a key: say only how long it was.
+                logger.error("Bad bridge message (%d characters)", len(line))
                 continue
             if message.get("type") == "invoke":
                 scheduler.submit(message)
+            elif message.get("type") == "threadCliResult":
+                app_handle.thread_cli_result(message)
             elif message.get("type") == "cancelRead":
                 scheduler.cancel_read(message.get("id"))
             else:
@@ -641,7 +684,9 @@ async def main() -> None:
     import faulthandler
     import signal
     _enable_crash_faulthandler()
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    sigusr1 = getattr(signal, "SIGUSR1", None)
+    if sigusr1 is not None and hasattr(faulthandler, "register"):
+        faulthandler.register(sigusr1, all_threads=True)
 
     from lens.domains.board import delivery as board_delivery
     from lens.domains.board import scheduler as board_scheduler
@@ -753,6 +798,11 @@ async def main() -> None:
     except asyncio.CancelledError:
         logger.info("[electron-bridge] shutdown signal received; draining providers")
     finally:
+        # Electron ends this process after a short while: what has to be saved starts before
+        # anything else is waited for, and nothing below holds the loop.
+        from lens.plugin.host import shut_down_backends
+
+        saving = asyncio.create_task(shut_down_backends())
         for bg_task in (hygiene_task, startup_task):
             if not bg_task.done():
                 bg_task.cancel()
@@ -765,9 +815,8 @@ async def main() -> None:
                 loop.remove_signal_handler(sig)
             except (NotImplementedError, RuntimeError, ValueError):
                 pass
-        board_scheduler.stop_board_scheduler()
+        await asyncio.gather(saving, _stop_mcp_hub_providers(), asyncio.to_thread(board_scheduler.stop_board_scheduler))
         board_delivery.set_host_async_loop(None)
-        await _stop_mcp_hub_providers()
 
 
 async def _start_comment_reply_door(app_handle: ElectronAppHandle) -> None:
@@ -864,6 +913,12 @@ def write_line(payload: dict[str, Any]) -> None:
                     "Use an external editor for this file."
                 ),
             }, separators=(",", ":"))
+    if payload.get("type") == "threadCli":
+        # The CLI frame is already bounded. Do not apply display truncation
+        # to a mutation that must carry the original body exactly.
+        encoded = json.dumps(payload, separators=(",", ":"))
+        if len(encoded) > MAX_BRIDGE_LINE_CHARS:
+            raise ValueError("Discussion command too large")
     if encoded is None:
         if policy == "whole_or_marked" and payload.get("type") == "response":
             # It may now be shortened: it says so itself, and names no revision.

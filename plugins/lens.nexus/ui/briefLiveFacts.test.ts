@@ -166,7 +166,7 @@ describe("briefLiveFacts parity with composer", () => {
       modelSnapshot: modelStore.getSnapshot(binding),
       connected: true,
     });
-    expect(switchingProfile.presentation?.label).toBe("B");
+    expect(switchingProfile.presentation?.label).toBe("Changing to B");
     expect(switchingProfile.activeModel?.provider).toBe("m/a");
     expect(switchingFact.displayModel).toBe("A · response · Low");
 

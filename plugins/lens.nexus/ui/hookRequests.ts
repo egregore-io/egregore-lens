@@ -53,6 +53,11 @@ function backgroundEligible(
   );
 }
 const MAX_WATCHES = 64;
+// One failure says nothing yet. It is tried again soon, then every ten seconds.
+const FAILURES = 2;
+const DISCONNECTS = 3;
+const SOON_MS = 2_000;
+const AGAIN_MS = 10_000;
 const keyOf = (lane: Lane) => {
   const base = agentTerminalEndpoint("", lane).endpointId;
   return lane.node ? `${base}@${lane.node}` : base;
@@ -67,6 +72,9 @@ type Watch = {
   generation: number;
   rows: readonly LaneHookRequest[];
   releaseAttention?: ReturnType<typeof reportLaneAttention>;
+  /** Connections lost in a row without the open requests in between. */
+  missed?: number;
+  hydrated?: boolean;
   started: boolean;
   ready: boolean;
   startPromise?: Promise<void>;
@@ -78,6 +86,22 @@ function pageEvents(): Pick<EventTarget, "addEventListener" | "removeEventListen
   return page && typeof page.addEventListener === "function" && typeof page.removeEventListener === "function"
     ? (page as EventTarget)
     : undefined;
+}
+
+export type BridgeQuestionSource = {
+  isActive(): boolean;
+  readPending(): Promise<unknown[]>;
+};
+
+const BRIDGE_LIVE_WATCH_ID = "bridge-live";
+
+function normalizeBridgePendingItem(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...raw,
+    watchId: nonempty(raw.watchId) ? raw.watchId : BRIDGE_LIVE_WATCH_ID,
+    streamIncarnation: nonempty(raw.streamIncarnation) ? raw.streamIncarnation : BRIDGE_LIVE_WATCH_ID,
+    offerSeq: typeof raw.offerSeq === "number" ? raw.offerSeq : 0,
+  };
 }
 
 export class HookRequestStore {
@@ -101,16 +125,34 @@ export class HookRequestStore {
   private reading?: Promise<void>;
   private invalidated = false;
   private denied = false;
+  private failures = 0;
   private retry?: ReturnType<typeof setTimeout>;
+  private bridgeQuestionReply:
+    | ((row: LaneHookRequest, body: HookRequestAnswer) => Promise<unknown> | null)
+    | null = null;
+  private bridgeQuestionSource: BridgeQuestionSource | null = null;
   /** B2: a reload or a closed window unwatches its backend watches, so
    * watches of a document that no longer exists never fill the 64-watch cap. */
   private readonly onPageHide = () => this.dispose();
+
+  setBridgeQuestionReply(
+    handler:
+      | ((row: LaneHookRequest, body: HookRequestAnswer) => Promise<unknown> | null)
+      | null,
+  ): void {
+    this.bridgeQuestionReply = handler;
+  }
+
+  setBridgeQuestionSource(source: BridgeQuestionSource | null): void {
+    this.bridgeQuestionSource = source;
+  }
 
   constructor(
     private readonly ctx: Pick<PluginContext, "events" | "backend"> & Partial<Pick<PluginContext, "fail">>,
     loadRoster?: () => Promise<void>,
     /** B2: the asks table, so a reloaded lane keeps its settled asks. */
     private readonly asks?: AsksLedger,
+    private awaitListener = false,
   ) {
     pageEvents()?.addEventListener("pagehide", this.onPageHide);
     try {
@@ -120,7 +162,12 @@ export class HookRequestStore {
       // A host without this event capability cannot safely start a request watch.
       void this.registration
         ?.then(() => {
-          if (!this.disposed) return loadRoster?.();
+          if (this.disposed) return;
+          if (this.awaitListener) {
+            this.awaitListener = false;
+            if (this.source) void this.refreshPermissions();
+          }
+          return loadRoster?.();
         })
         .catch((err) => {
           console.warn("[lens.nexus] hook requests stream/roster failed:", err);
@@ -139,6 +186,16 @@ export class HookRequestStore {
 
   forLane(lane: Lane): readonly LaneHookRequest[] {
     return this.watches.get(keyOf(lane))?.rows ?? EMPTY;
+  }
+
+  /** The open requests of this lane cannot be read now, so none shown does not mean that none is waiting. */
+  unreadable(lane: Lane): boolean {
+    if (!this.source || lane.gatewayUrl !== this.source) return false;
+    const watch = this.watches.get(keyOf(lane));
+    const failing = this.failures >= FAILURES;
+    if (!watch || watch.global) return !lane.node && failing;
+    const missed = watch.missed ?? 0;
+    return missed >= DISCONNECTS || (missed > 0 && !watch.hydrated && !lane.node && failing);
   }
 
   getPendingSnapshot = (): readonly LaneHookRequest[] => this.pending;
@@ -160,6 +217,7 @@ export class HookRequestStore {
       this.reading = undefined;
       this.mode = "checking";
       this.denied = false;
+      this.failures = 0;
       this.source = source;
       this.epoch = sourceEpoch;
       for (const watch of this.watches.values()) this.stop(watch);
@@ -186,7 +244,7 @@ export class HookRequestStore {
    * bursts but never lose an invalidation that races a snapshot. */
   refreshPermissions(): Promise<void> {
     const source = this.source;
-    if (!source || this.disposed) return Promise.resolve();
+    if (!source || this.disposed || (this.awaitListener && !this.bridgeQuestionSource?.isActive())) return Promise.resolve();
     if (this.reading) {
       this.invalidated = true;
       return this.reading;
@@ -199,16 +257,34 @@ export class HookRequestStore {
         if (!current()) return;
         this.invalidated = false;
         try {
-          const result = await this.ctx.backend.invoke<unknown>("hook_requests_global", {gatewayUrl: source}, {read:true});
-          if (!current()) return;
-          if (!object(result) || !Array.isArray(result.items)) throw Error("No permissions snapshot");
+          let items: unknown[];
+          if (this.bridgeQuestionSource?.isActive()) {
+            const rawItems = await this.bridgeQuestionSource.readPending();
+            if (!current()) return;
+            items = rawItems.map((entry) =>
+              object(entry) ? normalizeBridgePendingItem(entry) : entry,
+            );
+          } else {
+            const result = await this.ctx.backend.invoke<unknown>("hook_requests_global", {gatewayUrl: source}, {read:true});
+            if (!current()) return;
+            if (!object(result) || !Array.isArray(result.items)) throw Error("No permissions snapshot");
+            items = result.items;
+          }
           this.mode = "global";
           this.denied = false;
+          const failed = this.failures;
+          this.failures = 0;
           this.background.clear();
           this.sync();
-          this.applyPermissions(source, result.items);
+          this.applyPermissions(source, items);
+          if (failed >= FAILURES) this.tell();
         } catch (error) {
           if (!current()) return;
+          if (this.bridgeQuestionSource?.isActive()) {
+            // Event-driven bridge mode: never fall back to legacy Gateway polling timers.
+            return;
+          }
+          this.failures++;
           const message = object(error) ? String(error.message ?? "") : String(error);
           if (message.includes("permissions_forbidden") || /\b403\b/.test(message)) {
             this.mode = "global";
@@ -218,14 +294,17 @@ export class HookRequestStore {
               this.denied = true;
               this.ctx.fail?.("Load approval requests", new Error("Gateway denied access to approval requests (403)."));
             }
+            for (const watch of this.watches.values()) if (watch.global) this.stop(watch);
           }
           if (this.mode === "checking") {
             this.mode = "legacy";
             this.sync();
-          } else if (this.mode === "global") {
-            for (const watch of this.watches.values()) if (watch.global) this.stop(watch);
           }
-          if (!this.invalidated) this.retry = setTimeout(() => void this.refreshPermissions(), 10000);
+          // What is shown stays: that it cannot be read now does not mean that it was answered.
+          if (this.failures === FAILURES) this.tell();
+          if (!this.invalidated) {
+            this.retry = setTimeout(() => void this.refreshPermissions(), this.failures < FAILURES ? SOON_MS : AGAIN_MS);
+          }
         }
       } while (current() && this.invalidated);
     };
@@ -267,6 +346,84 @@ export class HookRequestStore {
         old.requestId === row.requestId && old.runtimeId === row.runtimeId &&
         old.streamIncarnation === row.streamIncarnation) ?? row);
       if (rows.length !== watch.rows.length || rows.some((r,i) => r !== watch.rows[i])) this.publish(watch, rows);
+    }
+  }
+
+  /** Apply a live `live.question` open permission/elicitation frame from the local bridge. */
+  receiveBridgeOpen(gatewayUrl: string, rawItem: Record<string, unknown>): void {
+    if (this.disposed || !gatewayUrl || !this.bridgeQuestionSource?.isActive()) return;
+    const item = normalizeBridgePendingItem(rawItem);
+    const agentId = nonempty(item.agentId) ? item.agentId : "";
+    const sessionId = nonempty(item.sessionId) ? item.sessionId : "";
+    const runtimeId = nonempty(item.runtimeId) ? item.runtimeId : sessionId;
+    if (!agentId || !sessionId || !runtimeId) return;
+    const lane: Lane = { gatewayUrl, agentId, sessionId };
+    const watchId = nonempty(item.watchId) ? item.watchId : BRIDGE_LIVE_WATCH_ID;
+    const row = readHookRequest(item, lane, runtimeId, {
+      streamIncarnation: watchId,
+      offerSeq: 0,
+      offerInstance: ++this.nextOfferInstance,
+    });
+    if (!row) return;
+    this.mode = "global";
+    const key = keyOf(lane);
+    const watch: Watch = this.watches.get(key) ?? {
+      lane,
+      global: true,
+      id: "",
+      seq: 0,
+      generation: 0,
+      incarnation: null,
+      runtime: null,
+      rows: EMPTY,
+      started: false,
+      ready: true,
+    };
+    this.watches.set(key, watch);
+    const existingIdx = watch.rows.findIndex((r) => r.requestId === row.requestId);
+    if (existingIdx >= 0) {
+      const next = watch.rows.slice();
+      next[existingIdx] = row;
+      this.publish(watch, next);
+    } else {
+      this.publish(watch, [...watch.rows, row]);
+    }
+  }
+
+  /** Apply a live `live.settled` frame from the local bridge to clear an open question/permission. */
+  receiveBridgeSettled(
+    gatewayUrl: string,
+    sessionId: string | null,
+    agentId: string | null,
+    questionId: string | null,
+    payload: Record<string, unknown>,
+  ): void {
+    if (this.disposed || !gatewayUrl || !this.bridgeQuestionSource?.isActive()) return;
+    const requestId =
+      questionId ?? (nonempty(payload.requestId) ? payload.requestId : null);
+    if (!requestId) return;
+    const rawState = nonempty(payload.state) ? payload.state : "";
+    const fallbackState: HookSettlement["state"] =
+      rawState === "expired" || rawState === "dismissed" || rawState === "delivery_unknown"
+        ? rawState
+        : "settled";
+    const receipt: HookSettlement = readSettlement(payload) ?? {
+      requestId,
+      state: fallbackState,
+      resolvedBy: nonempty(payload.resolvedBy) ? payload.resolvedBy : "lens",
+      settledAtMs: typeof payload.settledAtMs === "number" ? payload.settledAtMs : Date.now(),
+    };
+    for (const watch of this.watches.values()) {
+      if (!watch.global) continue;
+      if (sessionId && watch.lane.sessionId !== sessionId) continue;
+      if (agentId && watch.lane.agentId !== agentId) continue;
+      const target = watch.rows.find((r) => r.requestId === requestId);
+      if (!target) continue;
+      this.settle(watch, receipt, {
+        offerSeq: target.offerSeq,
+        streamIncarnation: target.streamIncarnation,
+        offerInstance: target.offerInstance,
+      });
     }
   }
 
@@ -323,7 +480,7 @@ export class HookRequestStore {
   /** B2: lanes left unwatched at the 64-watch cap are reported to the
    * backend (a warning line and a lens.nexus/link value), once per change. */
   private reportCapacity(allowed: ReadonlyMap<string, Lane>) {
-    if (this.disposed || !this.source || !this.registration) return;
+    if (this.disposed || !this.source || !this.registration || this.bridgeQuestionSource?.isActive()) return;
     const source = this.source;
     const capped: Lane[] = [];
     const seen = new Set<string>();
@@ -427,12 +584,24 @@ export class HookRequestStore {
       this.pendingUnwatches.add(inflight);
     }
   }
-  private clear(watch: Watch) {
+  private detach(watch: Watch) {
     watch.generation++;
     watch.incarnation = null;
     watch.runtime = null;
     watch.seq = 0;
+  }
+  private clear(watch: Watch) {
+    this.detach(watch);
     this.publish(watch, EMPTY);
+  }
+  /** What was asked stays on the screen until the next connection says what is open. Until then nothing can be answered. */
+  private disconnected(watch: Watch) {
+    this.detach(watch);
+    watch.missed = (watch.missed ?? 0) + 1;
+    if (watch.rows.some((row) => row.submitting)) {
+      this.publish(watch, watch.rows.map((row) => (row.submitting ? { ...row, submitting: false } : row)));
+    }
+    this.tell();
   }
   private reset(watch: Watch) {
     this.stop(watch);
@@ -456,6 +625,10 @@ export class HookRequestStore {
       watch.releaseAttention?.();
       watch.releaseAttention = undefined;
     }
+    this.tell();
+  }
+
+  private tell() {
     for (const listener of this.listeners) listener();
   }
 
@@ -524,7 +697,7 @@ export class HookRequestStore {
     );
     if (!watch || !watch.started || raw.watchId !== watch.id) return;
     if (raw.kind === "disconnected") {
-      this.clear(watch);
+      this.disconnected(watch);
       return;
     }
     if (raw.kind === "closed") {
@@ -563,6 +736,10 @@ export class HookRequestStore {
       }
       watch.incarnation = f.streamIncarnation;
       watch.runtime = f.runtimeId;
+      watch.missed = 0;
+      watch.hydrated = true;
+      // Rows of the connection before are replaced by what is open now.
+      watch.rows = watch.rows.filter((row) => row.state !== "pending" && row.streamIncarnation === f.streamIncarnation);
       this.publish(watch, [...this.restoredSettled(watch, seen), ...items]);
       for (const row of items) this.tryRule(watch, row);
       return;
@@ -779,16 +956,22 @@ export class HookRequestStore {
       watch.rows.map((r) => (r === row ? sending : r)),
     );
     try {
-      const response = await this.ctx.backend.invoke<unknown>("hook_request_reply", {
-        watchId: watch.global ? row.streamIncarnation : watch.id,
-        ...watch.lane,
-        runtimeId: row.runtimeId,
-        requestId: row.requestId,
-        streamIncarnation: row.streamIncarnation,
-        offerSeq: row.offerSeq,
-        method: row.method,
-        ...body,
-      });
+      const bridgePromise =
+        !watch.lane.node && this.bridgeQuestionReply
+          ? this.bridgeQuestionReply(row, body)
+          : null;
+      const response = bridgePromise
+        ? await bridgePromise
+        : await this.ctx.backend.invoke<unknown>("hook_request_reply", {
+            watchId: watch.global ? row.streamIncarnation : watch.id,
+            ...watch.lane,
+            runtimeId: row.runtimeId,
+            requestId: row.requestId,
+            streamIncarnation: row.streamIncarnation,
+            offerSeq: row.offerSeq,
+            method: row.method,
+            ...body,
+          });
       if (!hasSameOffer()) return null;
       const receipt = readSettlement(response);
       if (!receipt || receipt.requestId !== row.requestId) throw new Error("Unconfirmed reply.");

@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import picker from "./mobilePicker.js?raw";
+import marks from "../../../../electron/mockupMarks.cjs?raw";
+import mobilePicker from "./mobilePicker.js?raw";
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileMockupFrame } from "./MobileMockupFrame";
+
+// The frame puts the measure of the marks before the picker.
+const picker = marks.replace(/\bif \(typeof module[^\n]*/, "") + mobilePicker;
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it("loads scoped HTML, relative CSS, nested font and JS without granting same origin", async () => {
@@ -26,6 +30,28 @@ it("loads scoped HTML, relative CSS, nested font and JS without granting same or
   expect(html).toContain("data:text/javascript");
   expect(html).not.toContain(key);
   expect(read.mock.calls.map(call => call[0])).toEqual([...files.keys()]);
+});
+
+it("puts nothing of its own script within reach of the page", async () => {
+  vi.stubGlobal("fetch", async () => new Response("<p>Example</p>"));
+  render(<MobileMockupFrame name="Closed" url={"https://lens-mockups.invalid/" + "f".repeat(32) + "/index.html"} />);
+  const html = (await screen.findByTitle("Closed")).getAttribute("srcdoc")!;
+  const [own] = new DOMParser().parseFromString(html, "text/html").scripts;
+  for (const name of ["mockupMarks", "mockupEditEngine"]) expect(own!.text).toContain(`function ${name}(`);
+  const iframe = document.createElement("iframe");
+  document.body.append(iframe);
+  try {
+    const guest = iframe.contentWindow as Window & typeof globalThis;
+    const post = vi.spyOn(guest.parent, "postMessage").mockImplementation(() => {});
+    Object.assign(guest, { MessageChannel: class { port1 = { postMessage: vi.fn() }; port2 = {}; } });
+    const before = Object.getOwnPropertyNames(guest);
+    guest.eval(own!.text);
+    expect(post).toHaveBeenCalled(); // the picker ran and asked Lens for its line
+    expect(Object.getOwnPropertyNames(guest).filter(name => !before.includes(name))).toEqual([]);
+  } finally {
+    vi.restoreAllMocks();
+    iframe.remove();
+  }
 });
 
 it("uses only element paths in the opaque frame and focuses only a verified matching target", async () => {
@@ -58,6 +84,15 @@ it("uses only element paths in the opaque frame and focuses only a verified matc
   rerender(<MobileMockupFrame {...props} focusSerial={2} />);
   await waitFor(() => expect(receive).toHaveBeenCalledTimes(3));
   expect(receive).toHaveBeenLastCalledWith(focus);
+  // In the page but out of sight: no rect, and not called missing. Only for the element it was written on.
+  const out = (hidden: unknown, quote = "Example") => port2.postMessage({ type: "anchors", revision: 1, anchors: [{ quote, hidden }] });
+  out(true);
+  await waitFor(() => expect(props.onAnchors).toHaveBeenLastCalledWith([{ key: "element:0", rect: null, hidden: true }]));
+  const heard = props.onAnchors.mock.calls.length;
+  out("yes");
+  out(true, "Changed");
+  await waitFor(() => expect(props.onAnchors).toHaveBeenLastCalledWith([{ key: "element:0", rect: null }]));
+  expect(props.onAnchors).toHaveBeenCalledTimes(heard + 1);
   port2.close();
 });
 

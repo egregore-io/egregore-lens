@@ -97,11 +97,21 @@
     -webkit-app-region: drag;
   }
 
+  /* Whatever can be pressed. A press on the drag area never reaches it. */
   button,
   input,
   textarea,
   select,
+  a[href],
+  summary,
+  [contenteditable],
   [role="button"],
+  [role="tab"],
+  [role="link"],
+  [role="menuitem"],
+  [role="switch"],
+  [role="checkbox"],
+  [role="separator"],
   [data-no-drag] {
     -webkit-app-region: no-drag;
   }
@@ -199,10 +209,7 @@
     );
     --lens-header-rail-width: max(
       var(--lens-header-rail-closed-width),
-      var(
-        --rail-panel-width-px,
-        var(--lens-workbench-left-width, 18vw)
-      )
+      var(--rail-panel-width-px, 18vw)
     );
     --lens-header-side-width: var(--side-panel-width-px, 0px);
     position: absolute;

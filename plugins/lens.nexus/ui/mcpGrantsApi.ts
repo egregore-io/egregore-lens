@@ -6,6 +6,8 @@
  * Lens stores zero grant state and evaluates zero policy locally.
  */
 
+import { generateMcpGrantCallId, getMcpGrantsBridgeUi } from "./bridgeMcpGrants";
+
 export type McpGrantEffect = "allow" | "deny";
 export type McpGrantControlState = "allow" | "deny" | "default";
 export type McpGrantBlockedBy =
@@ -244,8 +246,14 @@ export function createMcpGrantsClient(
   scope?: McpGrantsScope,
 ): McpGrantsClient {
   const base = scopePayload(scope);
+  const expectedGw = scope?.expectedGatewayUrl;
+  const bridgeUi = () => getMcpGrantsBridgeUi(backend);
   return {
     list(args) {
+      const ui = bridgeUi();
+      if (ui?.isLocalBridgeMcpGrantsReadReady?.(expectedGw)) {
+        return ui.bridgeMcpGrants.list(args);
+      }
       return backend.invoke<McpGrantListResponse>("mcp_grants_list", {
         ...base,
         ...(args?.agent ? { agent: args.agent } : {}),
@@ -253,6 +261,13 @@ export function createMcpGrantsClient(
       });
     },
     grant(args) {
+      const ui = bridgeUi();
+      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(expectedGw)) {
+        return ui.bridgeMcpGrants.grant(
+          generateMcpGrantCallId("mcp-grant"),
+          args,
+        );
+      }
       return backend.invoke<McpGrantMutationResponse>("mcp_grants_grant", {
         ...base,
         agent: args.agent,
@@ -262,6 +277,13 @@ export function createMcpGrantsClient(
       });
     },
     revoke(args) {
+      const ui = bridgeUi();
+      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(expectedGw)) {
+        return ui.bridgeMcpGrants.revoke(
+          generateMcpGrantCallId("mcp-revoke"),
+          args,
+        );
+      }
       return backend.invoke<McpGrantMutationResponse>("mcp_grants_revoke", {
         ...base,
         agent: args.agent,
@@ -271,6 +293,13 @@ export function createMcpGrantsClient(
       });
     },
     reset(args) {
+      const ui = bridgeUi();
+      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(expectedGw)) {
+        return ui.bridgeMcpGrants.reset(
+          generateMcpGrantCallId("mcp-reset"),
+          args,
+        );
+      }
       return backend.invoke<McpGrantResetResponse>("mcp_grants_reset", {
         ...base,
         agent: args.agent,
@@ -279,18 +308,30 @@ export function createMcpGrantsClient(
       });
     },
     effective(agent) {
+      const ui = bridgeUi();
+      if (ui?.isLocalBridgeMcpGrantsReadReady?.(expectedGw)) {
+        return ui.bridgeMcpGrants.effective(agent);
+      }
       return backend.invoke<McpGrantEffectiveResponse>("mcp_grants_effective", {
         ...base,
         agent,
       });
     },
     audit(limit = 50) {
+      const ui = bridgeUi();
+      if (ui?.isLocalBridgeMcpGrantsReadReady?.(expectedGw)) {
+        return ui.bridgeMcpGrants.audit(limit);
+      }
       return backend.invoke<McpGrantAuditResponse>("mcp_grants_audit", {
         ...base,
         limit,
       });
     },
     global() {
+      const ui = bridgeUi();
+      if (ui?.isLocalBridgeMcpGrantsReadReady?.(expectedGw)) {
+        return ui.bridgeMcpGrants.global();
+      }
       return backend.invoke<McpGrantGlobalResponse>("mcp_grants_global", {
         ...base,
       });
@@ -300,6 +341,13 @@ export function createMcpGrantsClient(
       if (!target || target === "*") {
         return Promise.reject(
           new Error("Global toggle target must be a provider or provider/tool (never '*')"),
+        );
+      }
+      const ui = bridgeUi();
+      if (ui?.isLocalBridgeMcpGrantsWriteReady?.(expectedGw)) {
+        return ui.bridgeMcpGrants.setGlobal(
+          generateMcpGrantCallId("mcp-global"),
+          { ...args, target },
         );
       }
       return backend.invoke<McpGrantGlobalMutationResponse>("mcp_grants_set_global", {

@@ -1,11 +1,24 @@
-import { useWorkspaceSectionCount } from "@/plugin/workspaceSectionDoor";
+import { useWorkspaceSectionCount } from "@/ui/extensions/host";
 import { countedActionItems, isDone } from "./actionBoardColumns";
 import { statusLabel } from "./actionBoardModel";
-import { usePersistentActionItems } from "./actionBoardStore";
+import type { ActionItem } from "./actionBoardModel";
+import { useAssignedActionItems, usePersistentActionItems } from "./actionBoardStore";
 import { useOpenTicket } from "./actionBoardTicketOpen";
 
 export function WorkspaceTickets() {
-  const [items] = usePersistentActionItems();
+  return document.documentElement.hasAttribute("data-lens-mobile") ? <PhoneTickets /> : <BoardTickets />;
+}
+
+function BoardTickets() {
+  const [items, , pending] = usePersistentActionItems();
+  return <AssignedTickets items={items} pending={pending} />;
+}
+
+function PhoneTickets() {
+  return <AssignedTickets {...useAssignedActionItems()} />;
+}
+
+function AssignedTickets({ items, pending }: { items: ActionItem[]; pending: boolean }) {
   const open = useOpenTicket({ items });
   const assigned = countedActionItems(items)
     .filter(
@@ -13,7 +26,7 @@ export function WorkspaceTickets() {
         !isDone(item) && (item.owner === "human" || item.owner === "mixed"),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
-  useWorkspaceSectionCount(assigned.length);
+  useWorkspaceSectionCount(pending && !items.length ? null : assigned.length);
   const mine = assigned.slice(0, 3);
   return mine.length ? (
     mine.map((item) => {
@@ -31,6 +44,8 @@ export function WorkspaceTickets() {
         </button>
       );
     })
+  ) : pending && !items.length ? (
+    <span className="lens-ws-empty">Loading tickets…</span>
   ) : (
     <span className="lens-ws-empty">No open tickets assigned to you</span>
   );

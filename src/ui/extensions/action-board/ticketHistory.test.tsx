@@ -258,38 +258,32 @@ it("removes a manual link without suppressing future attribution", async () => {
   expect(removeBoardLink).toHaveBeenCalledWith({ itemId: "i", linkId: "manual", suppressAuto:false });
 });
 
-it("shows automatic link provenance and releases Builds when the slot disappears", async () => {
-  const slot = vi.spyOn(host, "useEmbeddedSurface").mockReturnValue(({ params }) =>
-    params.compact === true ? <span>Build PASSED · {String(params.ticket)}</span> : <p>{String(params.ticket)}</p>);
+it("shows automatic link provenance, and a plug-in's tab only while the plug-in is there", async () => {
+  const seats = vi.spyOn(host, "useSeatedSurfaces").mockReturnValue([]);
+  const seat = (Render: host.SeatedSurface["Render"]): host.SeatedSurface =>
+    ({ pluginId: "lens.sample", surfaceId: "a", label: "Sample", showsNotes: [], Render });
+  const withSample = (name: string) => name === "ticket-tab" ? [seat(({ params }) => <p>Of {String(params.ticket)}</p>)]
+    : name === "ticket-mark" ? [seat(() => <i>at work</i>)] : [];
   const api = runtime({ listBoardLinks: async () => ({ links: [{
     id: "branch", fromId: item.id, kind: "implemented_in", toType: "branch", toRef: "fix/t12-test",
     metadata: { origin: "auto", rule: "branch_name" },
   }] }) });
-  const page = (ref = "T-12") => <LensRuntimeProvider runtime={api}>
-    <TicketPage item={{ ...item, ref }} editing={false} story="Story body" subtasks={null} comments={null} related={null} />
+  const page = () => <LensRuntimeProvider runtime={api}>
+    <TicketPage item={{ ...item, ref: "T-12" }} editing={false} story="Story body" subtasks={null} comments={null} related={null} />
   </LensRuntimeProvider>;
   const view = render(page());
   expect(await screen.findByTitle("Auto-linked from branch name")).toBeTruthy();
-  expect(screen.getByText("Branch")).toBeTruthy();
-  const tabs = screen.getByRole("navigation", { name: "Ticket sections" });
-  expect([...tabs.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Brief", "Review", "Activity"]);
-  fireEvent.click(screen.getByText("Work & tests"));
-  fireEvent.click(screen.getByRole("button", { name: "Build PASSED · T-12" }));
-  expect(screen.queryByText(/Build PASSED/)).toBeNull();
-  expect(screen.getByRole("button", { name: "Builds" }).getAttribute("aria-pressed")).toBe("true");
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Builds" }));
-  expect(screen.getByText("T-12")).toBeTruthy();
-  slot.mockReturnValue(null);
+  const names = () => [...screen.getByRole("navigation", { name: "Task sections" }).querySelectorAll("button")].map(button => button.textContent);
+  expect(names()).toEqual(["Brief", "Review", "Updates"]);
+  seats.mockImplementation(withSample);
   view.rerender(page());
-  expect(screen.queryByText("Builds")).toBeNull();
-  slot.mockReturnValue(({ params }) => params.compact ? <span>Latest run</span> : <p>New slot</p>);
+  expect(names()).toEqual(["Brief", "Review", "Updates", "Sampleat work"]);
+  fireEvent.click(screen.getByRole("button", { name: /Sample/ }));
+  expect(screen.getByText("Of T-12")).toBeTruthy();
+  seats.mockReturnValue([]);
   view.rerender(page());
+  expect(names()).toEqual(["Brief", "Review", "Updates"]);
   expect(screen.getByRole("button", { name: "Brief" }).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.queryByText("New slot")).toBeNull();
-  expect(screen.getByText("Latest run")).toBeTruthy();
-  view.rerender(page("T-12345678901234567"));
-  expect(screen.queryByText("Latest run")).toBeNull();
-  expect(screen.queryByText("Builds")).toBeNull();
 });
 
 it("projects each round's reviewer and verdict, newest first, without substituting the assignee", async () => {
@@ -351,8 +345,8 @@ it("displays git provenance on push/commit links and moves a link to another tic
   expect(screen.getByText("Push")).toBeTruthy();
   expect(screen.getByText("origin/feat/t12-work-keeper")).toBeTruthy();
 
-  fireEvent.click(screen.getByLabelText("Move deadbeef9 to another ticket"));
-  const input = screen.getByLabelText("Target ticket for deadbeef9");
+  fireEvent.click(screen.getByLabelText("Move deadbeef9 to another task"));
+  const input = screen.getByLabelText("Target task for deadbeef9");
   fireEvent.change(input, { target: { value: "t-99" } });
   fireEvent.click(screen.getByRole("button", { name: "Move" }));
 

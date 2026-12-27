@@ -1,4 +1,4 @@
-"""each project's own mock-ups folder, and `lens projects mockups path|new`.
+"""each project's own mock-ups folder, and `lens-cmd projects mockups path|new`.
 
 Every test uses tmp_path for the data home and the UI-cache DB; nothing touches a
 real Lens.

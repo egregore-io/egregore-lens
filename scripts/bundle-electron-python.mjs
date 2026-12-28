@@ -3,14 +3,48 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { inspectInstalledPactree } from "./setup-dev.mjs";
 
 const MIN_PYTHON_MAJOR = 3;
 const MIN_PYTHON_MINOR = 11;
+const SMOKE_CHECK_TIMEOUT_MS = 180_000;
 const DEFAULT_MANAGED_SPEC = ">=3.11,<3.15";
 const DEFAULT_INSTALL_VERSION = "3.13";
 
 const PRUNED_TOP_DIRS = new Set(["include", "share"]);
+
+export function buildSmokeCheckRetryCommand({ pythonBin, destDir, appDir }) {
+  const encoded = Buffer.from(JSON.stringify({ pythonBin, destDir, appDir }), "utf8").toString(
+    "base64url",
+  );
+  return `node scripts/bundle-electron-python.mjs --verify-python ${encoded}`;
+}
+
+export function formatSmokeCheckFailure(res, { timeoutMs = SMOKE_CHECK_TIMEOUT_MS, retryCommand = "" } = {}) {
+  const output = (res.stderr || res.stdout || "").trim();
+  const isTimeout =
+    res.error?.code === "ETIMEDOUT" ||
+    (res.status === null && /ETIMEDOUT|timed out/i.test(String(res.error?.message || "")));
+  if (isTimeout) {
+    const secs = Math.round(timeoutMs / 1000);
+    const lines = [
+      `Bundled Python clean-environment smoke check timed out after ${secs} s.`,
+      "On Windows, Defender scans newly unpacked Python files on the first run, which can slow initial imports.",
+    ];
+    if (retryCommand) {
+      lines.push(`Repeat only this step with: ${retryCommand}`);
+    }
+    if (output) lines.push(output);
+    return lines.join("\n");
+  }
+  const detail = res.signal
+    ? `terminated by signal ${res.signal}`
+    : res.status !== null && res.status !== undefined
+      ? `exit ${res.status}`
+      : res.error?.message || "unknown failure";
+  return `Bundled Python clean-environment smoke check failed (${detail})${output ? `:\n${output}` : ""}`;
+}
 const PRUNED_STDLIB_DIRS = new Set([
   "test",
   "tests",
@@ -665,15 +699,19 @@ print(f"OK {sys.version.split()[0]} prefix={actual_prefix} pactree=PXR1")
             LANG: "C.UTF-8",
             LC_ALL: "C.UTF-8",
           };
+    console.log(
+      `[bundle-python] verifying bundled Python imports and PXR1 smoke check (timeout ${Math.round(SMOKE_CHECK_TIMEOUT_MS / 1000)} s)...`,
+    );
     const res = spawnSync(pythonBin, ["-c", script, realDest], {
       cwd: cleanHome,
       env: cleanEnv,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: SMOKE_CHECK_TIMEOUT_MS,
     });
     if (res.status !== 0) {
+      const retryCommand = buildSmokeCheckRetryCommand({ pythonBin, destDir: realDest, appDir });
       throw new Error(
-        `Bundled Python clean-environment smoke check failed (exit ${res.status}):\n${res.stderr || res.stdout}`,
+        formatSmokeCheckFailure(res, { timeoutMs: SMOKE_CHECK_TIMEOUT_MS, retryCommand }),
       );
     }
   } finally {
@@ -779,5 +817,32 @@ async function isExecutable(filePath) {
     return true;
   } catch {
     return false;
+  }
+}
+
+export function decodeSmokeCheckRetryArg(encoded) {
+  const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  if (
+    !payload ||
+    typeof payload.pythonBin !== "string" ||
+    typeof payload.destDir !== "string" ||
+    typeof payload.appDir !== "string"
+  ) {
+    throw new Error("Invalid --verify-python payload");
+  }
+  return payload;
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  if (process.argv[2] === "--verify-python" && process.argv[3]) {
+    const payload = decodeSmokeCheckRetryArg(process.argv[3]);
+    await verifyBundledPythonImports(payload);
+  } else {
+    console.error("Usage: node scripts/bundle-electron-python.mjs --verify-python <base64url>");
+    process.exit(1);
   }
 }

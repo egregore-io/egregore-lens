@@ -666,7 +666,7 @@ function resolveNsis(env, platform) {
   }
   return {
     status: "warn",
-    detail: "makensis.exe not found (only needed for electron:win32:installer; install with 'winget install NSIS.NSIS' or set MAKENSIS)",
+    detail: "makensis.exe not found (only needed for electron:win32:installer; install with 'winget install NSIS.NSIS' or from https://nsis.sourceforge.io/, or set MAKENSIS)",
   };
 }
 

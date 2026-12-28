@@ -7,8 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  buildSmokeCheckRetryCommand,
   copyStandalonePython,
+  decodeSmokeCheckRetryArg,
   filterPactreeRequirementLines,
+  formatSmokeCheckFailure,
   stageNexusSdk,
   verifyPreinstalledPactree,
 } from "./bundle-electron-python.mjs";
@@ -720,6 +723,38 @@ test("copyStandalonePython excludes site-packages/egregore/nexus and verifyPrein
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("buildSmokeCheckRetryCommand and formatSmokeCheckFailure safely encode spaces, quotes, and apostrophes", () => {
+  const tricky = {
+    pythonBin: "C:\\Lens Test\\python's \"bin\"\\python.exe",
+    destDir: "/tmp/o'brien lens/resources/python",
+    appDir: "C:\\Users\\A User\\o'app",
+  };
+  const retry = buildSmokeCheckRetryCommand(tricky);
+  assert.match(retry, /^node scripts\/bundle-electron-python\.mjs --verify-python [A-Za-z0-9_-]+$/);
+  const encoded = retry.split(" ").at(-1);
+  assert.deepEqual(decodeSmokeCheckRetryArg(encoded), tricky);
+
+  // Executing the generated CLI command actually parses the payload and runs verifyBundledPythonImports.
+  const cliScript = fileURLToPath(new URL("./bundle-electron-python.mjs", import.meta.url));
+  const res = spawnSync(process.execPath, [cliScript, "--verify-python", encoded], { encoding: "utf8" });
+  assert.notEqual(res.status, 0);
+  assert.doesNotMatch(res.stderr, /Invalid --verify-python payload|Unexpected token/i);
+
+  const timeoutMsg = formatSmokeCheckFailure(
+    { status: null, signal: null, error: Object.assign(new Error("spawnSync python.exe ETIMEDOUT"), { code: "ETIMEDOUT" }), stderr: "", stdout: "" },
+    { timeoutMs: 180_000, retryCommand: retry },
+  );
+  assert.match(timeoutMsg, /timed out after 180 s/);
+  assert.match(timeoutMsg, /Defender scans newly unpacked Python files/);
+  assert.ok(timeoutMsg.includes(retry));
+  assert.doesNotMatch(timeoutMsg, /exit null/i);
+  assert.doesNotMatch(timeoutMsg, /turn off|disable/i);
+
+  const nullStatusMsg = formatSmokeCheckFailure({ status: null, signal: null, stderr: "", stdout: "" });
+  assert.doesNotMatch(nullStatusMsg, /exit null/i);
+  assert.match(nullStatusMsg, /unknown failure/);
 });
 
 test("runSetup --dry-run --offline reports missing prerequisites cleanly without mutating disk", () => {

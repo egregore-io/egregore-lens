@@ -65,7 +65,7 @@ export function renderCodexTurn({
   onBranchFromMessage: (messageOrdinal: number, messageId: string) => Promise<void>;
   branchDisabled: boolean;
   branchDisabledReason?: string;
-  onEditFromMessage: (
+  onEditFromMessage?: (
     messageOrdinal: number,
     messageId: string,
     content: string,
@@ -175,7 +175,7 @@ export function renderCodexTurn({
                     // Edit rides the history add-on exactly like branch —
                     // chats without history actions (nexus agent/DM lanes)
                     // must not offer a pencil that can't do anything.
-                    item.item.role === "user" && !branchDisabled
+                    item.item.role === "user"
                       ? onEditFromMessage
                       : undefined
                   }

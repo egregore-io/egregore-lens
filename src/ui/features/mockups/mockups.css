@@ -133,6 +133,9 @@
   text-align: center;
 }
 
+/* A page of drawings that is still being read. */
+.mockups-coming { align-self: start; width: 100%; padding: var(--lens-space-6); }
+
 /* The zoom and sandbox islands sit bottom left; the bottom-right corner stays free. */
 .mockups-dock {
   position: absolute;

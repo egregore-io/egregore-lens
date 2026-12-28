@@ -165,7 +165,7 @@ it.each(["status", "queue_snapshot"])(
     expect(rail.getByRole("button", { name: /Sender/i })).toBeTruthy();
     for (const { dom, label } of surfaces) {
       expect(dom.getAllByText(`first viewer ${label} original`)).toHaveLength(1);
-      expect(dom.queryAllByText(/offline/i).length).toBeGreaterThan(0);
+      expect(dom.queryAllByText(/Nexus is restarting/).length).toBeGreaterThan(0);
       expect(dom.queryByRole("textbox")).toBeNull();
     }
     server.offline = false;
@@ -176,7 +176,7 @@ it.each(["status", "queue_snapshot"])(
     for (const { dom, label } of surfaces) {
       expect(dom.getAllByText(`first viewer ${label} original`)).toHaveLength(1);
       expect(dom.getAllByText(`first viewer ${label} joined`)).toHaveLength(1);
-      expect(dom.queryAllByText(/offline/i)).toHaveLength(0);
+      expect(dom.queryAllByText(/Nexus is restarting/)).toHaveLength(0);
     }
   },
 );

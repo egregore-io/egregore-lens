@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { ProjectThemeScope } from "../projects-dashboard/ProjectThemeScope";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 // The Control Center's Documents panel: the index of a project's plans, docs
@@ -472,10 +473,7 @@ function WikiIndex({
   const visibleInboxDocs = inboxDocs.filter(matchesQuery);
   if (loading) {
     return (
-      <LoadingPlaceholder
-        className="lens-project-wiki-empty"
-        label="Loading documents..."
-      />
+      <PageComing label="Loading documents..." />
     );
   }
   if (!visibleDocs.length && !(kind === "reports" && visibleInboxDocs.length)) {
@@ -906,7 +904,7 @@ function ClassicNerveHome({
               ) : null}
             </div>
           ) : !loaded ? (
-            <LoadingPlaceholder className="lens-nerve-empty" label="Loading pages..." />
+            <PageComing label="Loading pages..." />
           ) : searching && search.status === "loading" ? (
             <LoadingPlaceholder className="lens-nerve-empty" label="Searching..." />
           ) : listed.length ? (

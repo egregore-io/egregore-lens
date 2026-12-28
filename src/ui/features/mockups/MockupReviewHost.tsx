@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { saveComment } from "@/ui/features/comments/Discussion";
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MessageSquarePlus, MousePointer2 } from "lucide-react";
@@ -657,8 +658,8 @@ function MockupReviewVisit({
   );
   if (!file || !shown)
     return (
-      <div className="mockups-empty" ref={seen} role={readError ? "alert" : "status"}>
-        {readError || "Opening mock-up…"} {readError && retry}
+      <div className={readError ? "mockups-empty" : "mockups-coming"} ref={seen} role={readError ? "alert" : undefined}>
+        {readError ? <>{readError} {retry}</> : <PageComing shape="cards" label="Opening mock-up…" />}
       </div>
     );
   const markFor = (id: string) => {

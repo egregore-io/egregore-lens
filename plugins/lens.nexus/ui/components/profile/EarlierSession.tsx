@@ -1,6 +1,7 @@
 // An agent's ended sessions: finding them, and reading one. The page is not
 // the live conversation. That one follows an agent to its running session,
 // which is right for old tabs and links and wrong here.
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { MessageCircle } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
@@ -154,7 +155,8 @@ export function EarlierSessionView({ ui, params }: { ui: NexusUi; params: Record
             <Note alert>
               {read.error} <LinkButton onClick={() => setAttempt((n) => n + 1)}>Try again</LinkButton>
             </Note>
-          ) : <Note>{read === "reading" ? "Reading this session…" : "No messages were saved for this session."}</Note>}
+          ) : read === "reading" ? <PageComing shape="text" label="Reading this session…" />
+          : <Note>No messages were saved for this session.</Note>}
       </div>
       <div className="nx-pf-earlier-foot" role="note">
         <span>

@@ -1,3 +1,4 @@
+import { moving } from "@/ui/design/motion/moving";
 import { Component, type RefObject } from "react";
 import { getRailShellState, onRailLeave, setRailMoving } from "@/stores/workbench/railShell";
 import { drawAlong, edgeMoved } from "@/ui/workbench/layout/edgeMoves";
@@ -203,7 +204,7 @@ export class FoldMotion extends Component<Props> {
     this.pictures.push(picture);
     this.pictureOf.set(plate, picture);
     const edge = picture.animate([at(from), at(to)], timing);
-    this.laid.moves.push(edge);
+    this.laid.moves.push(moving(edge));
     return edge;
   }
 

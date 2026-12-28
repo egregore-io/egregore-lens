@@ -105,6 +105,9 @@ export interface LensProjectsRuntime {
   create: typeof Domain.createProject;
   get: typeof Domain.getProject;
   update: typeof Domain.updateProject;
+  saveAsset?: typeof Domain.saveProjectAsset;
+  readAsset?: typeof Domain.readProjectAsset;
+  clearAsset?: typeof Domain.clearProjectAsset;
   listDocs: typeof Domain.listProjectDocs;
   readDoc: typeof Domain.readProjectDoc;
   writeDoc: typeof Domain.writeProjectDoc;
@@ -148,10 +151,20 @@ export interface LensProjectsRuntime {
   /** Single-copy global team rules `.md` file on disk (`team-rules.md`, D-115). */
   readTeamRulesFile?: typeof SkillFiles.readTeamRulesFile;
   saveTeamRulesFile?: typeof SkillFiles.saveTeamRulesFile;
+  /** Single-copy global team brief `.md` file on disk (`team-brief.md`). */
+  readTeamBriefFile?: typeof SkillFiles.readTeamBriefFile;
+  saveTeamBriefFile?: typeof SkillFiles.saveTeamBriefFile;
   /** A project's skill file (lens-projects or role-<role id>) with its versions. */
   readSkillFile: typeof SkillFiles.readProjectSkillFile;
-  /** The project's role policy (idle alerts per role). */
+  /** The project's role policy (default holders and idle alerts per role). */
   readRolePolicy?: typeof SkillFiles.readProjectRolePolicy;
+  saveRolePolicy?: typeof SkillFiles.saveProjectRolePolicy;
+  /** Project Team role differences stored in team-roles.json. */
+  readTeamRoles?: typeof SkillFiles.readTeamRoles;
+  saveTeamRoles?: typeof SkillFiles.saveTeamRoles;
+  resetTeamRoleToLibrary?: typeof SkillFiles.resetTeamRoleToLibrary;
+  takeOutTeamRole?: typeof SkillFiles.takeOutTeamRole;
+  putBackTeamRole?: typeof SkillFiles.putBackTeamRole;
   readSkillFileVersion: typeof SkillFiles.readProjectSkillFileVersion;
   /** Saves a new version; a save from an old version is refused. */
   saveSkillFile: typeof SkillFiles.saveProjectSkillFile;

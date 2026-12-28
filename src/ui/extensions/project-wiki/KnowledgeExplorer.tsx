@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useEffect, useId, useState } from "react";
 import { ChevronDown, ChevronRight, GitCommitHorizontal, Network } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
@@ -114,7 +115,7 @@ function Results({ scope, change, reload }: {
 
   if (error) return <div className="nc-knowledge-actions" role="alert">{error}
     <Button size="sm" onClick={reload}>Refresh evidence</Button></div>;
-  if (!view) return <p role="status">Reading dependencies…</p>;
+  if (!view) return <PageComing label="Reading dependencies…" />;
   if (!view.release) return <p>No releases recorded for this project.</p>;
   const select = (release: string, feature?: string) => change({ project_id: scope.project_id, release, feature });
   const pending = view.candidates.filter(c => c.state === "pending");

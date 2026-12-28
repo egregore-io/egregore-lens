@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Button, Identicon } from "@lens/plugin";
 import { GitMerge } from "lucide-react";
@@ -230,12 +231,12 @@ export function ActivityTab({
   return <div className="activity-tab">
     {failed.entries ? <p role="alert">Lens could not read the builds. <button type="button" onClick={again}>Try again</button></p> : null}
     {builds ? <Builds builds={builds} total={total} reading={reading} readEarlier={readEarlier} open={open} />
-      : failed.entries ? null : <p role="status">Loading…</p>}
+      : failed.entries ? null : <PageComing label="Loading…" />}
     {showChanges ? (
       ticketChanges.loading && ticketChanges.changes === undefined ? (
         <section aria-label="Changes">
           <header><h3>Changes</h3></header>
-          <p role="status">Loading…</p>
+          <PageComing label="Loading…" />
         </section>
       ) : ticketChanges.failed && ticketChanges.changes === undefined ? (
         <p role="alert">Lens could not read the changes. <button type="button" onClick={ticketChanges.reload}>Try again</button></p>

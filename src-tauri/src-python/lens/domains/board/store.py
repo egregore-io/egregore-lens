@@ -1454,6 +1454,18 @@ def create_item(
                     },
                 )
                 clean_project_id = scope_res.canonical_id
+        eff_meta = dict(metadata or {})
+        clean_owner = owner.strip()
+        if item_type == "ticket" and clean_project_id:
+            explicit_reviewer = str(eff_meta.get("reviewerId") or "").strip()
+            if not explicit_reviewer:
+                from lens.domains.projects.role_policies import resolve_project_default_reviewer_conn
+
+                default_rev = resolve_project_default_reviewer_conn(
+                    conn, clean_project_id, builder_id=clean_owner
+                )
+                if default_rev:
+                    eff_meta["reviewerId"] = default_rev
         conn.execute(
             """
             INSERT INTO board_items
@@ -1470,13 +1482,13 @@ def create_item(
                 description or "",
                 eff_status,
                 priority.strip().lower(),
-                owner.strip(),
+                clean_owner,
                 required_role.strip().lower(),
                 clean_project_id,
                 track_id.strip() if isinstance(track_id, str) and track_id.strip() else None,
                 json.dumps(norm_tow, ensure_ascii=False),
                 json.dumps(labels or [], ensure_ascii=False),
-                json.dumps(metadata or {}, ensure_ascii=False),
+                json.dumps(eff_meta, ensure_ascii=False),
                 json.dumps(decision, ensure_ascii=False) if decision is not None else None,
                 now,
                 now,
@@ -1540,6 +1552,19 @@ def create_item(
                 actor=actor,
                 now=now,
             )
+        if item_type == "ticket" and eff_status == "in_review":
+            initial_rev = str(eff_meta.get("reviewerId") or "").strip() or None
+            if initial_rev and clean_owner and initial_rev.lower() == clean_owner.lower():
+                initial_rev = None
+            if initial_rev:
+                start_review_round_conn(
+                    conn,
+                    item_id=eff_id,
+                    reviewer_id=initial_rev,
+                    actor=actor,
+                    status=eff_status,
+                    allow_default=False,
+                )
         event = _stage_board_event(
             conn,
             event_type="item.created",
@@ -1828,6 +1853,37 @@ def update_item(
                 actor=actor,
                 now=now,
             )
+
+        if before["type"] == "ticket" and new_owner and new_owner != before["owner"]:
+            _recheck_active_review_for_owner_conn(
+                conn,
+                item_id=item_id,
+                project_id=new_project,
+                new_owner_id=new_owner,
+                metadata=new_meta,
+                actor=actor,
+                status=new_status,
+            )
+
+        if new_status == "in_review" and before["status"] != "in_review" and before["type"] == "ticket":
+            active_rev = project_active_review_conn(conn, item_id)
+            if not active_rev or not active_rev.get("reviewerId") or active_rev.get("verdict"):
+                default_rev = _default_reviewer_for_item_conn(
+                    conn,
+                    project_id=new_project,
+                    owner_id=new_owner,
+                    metadata=new_meta,
+                )
+                if default_rev:
+                    start_review_round_conn(
+                        conn,
+                        item_id=item_id,
+                        reviewer_id=default_rev,
+                        pin=(active_rev or {}).get("pin"),
+                        actor=actor,
+                        status=new_status,
+                        allow_default=False,
+                    )
 
         # Pick the primary declarative event type while carrying full before/after diff.
         if new_owner != before["owner"]:
@@ -3103,12 +3159,80 @@ def is_person(actor_id: str | None) -> bool:
     return (actor_id or "").strip().lower() in PERSON_ASSIGNEES
 
 
+def _default_reviewer_for_item_conn(
+    conn: Any,
+    *,
+    project_id: str | None,
+    owner_id: str | None,
+    metadata: dict[str, Any] | None,
+) -> str | None:
+    """Resolve the default reviewer for an item entering review without an explicit reviewer.
+
+    Respects a pre-filled metadata reviewerId first, otherwise reads the project's
+    policy reviewer, and never returns the item's owner/builder.
+    """
+    clean_owner = str(owner_id or "").strip().lower()
+    meta_rev = str((metadata or {}).get("reviewerId") or "").strip()
+    if meta_rev:
+        if not clean_owner or meta_rev.lower() != clean_owner:
+            return meta_rev
+        return None
+    from lens.domains.projects.role_policies import resolve_project_default_reviewer_conn
+
+    return resolve_project_default_reviewer_conn(conn, project_id, builder_id=owner_id)
+
+
+def _recheck_active_review_for_owner_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    project_id: str | None,
+    new_owner_id: str | None,
+    metadata: dict[str, Any] | None,
+    actor: str,
+    status: str,
+) -> bool:
+    """Ensure changing a ticket's owner never leaves an active review round assigned to that builder."""
+    clean_owner = str(new_owner_id or "").strip()
+    if not clean_owner or is_person(clean_owner):
+        return False
+    active = project_active_review_conn(conn, item_id)
+    if not active or active.get("verdict"):
+        return False
+    active_reviewer = str(active.get("reviewerId") or "").strip()
+    if not active_reviewer or active_reviewer.lower() != clean_owner.lower():
+        return False
+    from lens.domains.projects.role_policies import resolve_project_default_reviewer_conn
+
+    replacement = resolve_project_default_reviewer_conn(conn, project_id, builder_id=clean_owner)
+    if replacement and replacement.strip().lower() == clean_owner.lower():
+        replacement = None
+    start_review_round_conn(
+        conn,
+        item_id=item_id,
+        reviewer_id=replacement,
+        pin=active.get("pin"),
+        actor=actor,
+        status=status,
+        allow_default=False,
+    )
+    return True
+
+
 def ask_reviewer_conn(conn: Any, *, item_id: str, reviewer_id: str, actor: str, status: str) -> None:
     """Writes down who is asked to review a ticket. Somebody else, or nobody, starts a round of its own,
     so what was asked before stays to be read."""
     active = project_active_review_conn(conn, item_id)
     if ((active or {}).get("reviewerId") or "") != reviewer_id or (active or {}).get("verdict"):
-        start_review_round_conn(conn, item_id=item_id, reviewer_id=reviewer_id or None, pin=(active or {}).get("pin"), actor=actor, status=status)
+        start_review_round_conn(
+            conn,
+            item_id=item_id,
+            reviewer_id=reviewer_id or None,
+            pin=(active or {}).get("pin"),
+            actor=actor,
+            status=status,
+            allow_default=False,
+        )
 
 
 def start_review_round(
@@ -3138,6 +3262,7 @@ def start_review_round_conn(
     actor: str = "user",
     status: str = "in_review",
     extra_metadata: dict[str, Any] | None = None,
+    allow_default: bool = True,
 ) -> dict[str, Any]:
     """``status``: the board's own column for review, when it is not the standard one."""
     row = _select_item_row(conn, item_id)
@@ -3145,6 +3270,13 @@ def start_review_round_conn(
         raise ValueError(f"Unknown board item: {item_id}")
     before = _row_to_item(conn, row)
     now = max(time.time(), review_seconds(before["updatedAt"]) + 0.001)
+    if reviewer_id is None and allow_default and before.get("type") == "ticket":
+        reviewer_id = _default_reviewer_for_item_conn(
+            conn,
+            project_id=before.get("projectId"),
+            owner_id=before.get("owner"),
+            metadata=before.get("metadata"),
+        )
 
     prior_rounds = list_review_rounds_conn(conn, item_id)
     next_round_num = (prior_rounds[-1]["round"] + 1) if prior_rounds else 1

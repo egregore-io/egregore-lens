@@ -63,7 +63,8 @@
   align-items: center;
   gap: var(--lens-space-2);
   height: 3.25rem;
-  padding: 0 var(--lens-space-4);
+  /* The trail stands over the first word of the page, as in the project itself. */
+  padding-inline: max(var(--lens-space-4), calc((100% - 93.75rem - 12px) / 2 + var(--lens-space-4)));
   border-bottom: 1px solid var(--lens-border-subtle);
   flex: none;
 }
@@ -215,7 +216,7 @@
   /* What is placed freely inside belongs to this column, else it makes the page longer. */
   position: relative;
   overflow: auto;
-  padding: var(--lens-space-5) var(--lens-space-6) var(--lens-space-8);
+  padding: 2rem 1.375rem var(--lens-space-8);
   container-type: inline-size;
   min-width: 0;
 }
@@ -224,16 +225,10 @@
   padding: var(--lens-space-4) var(--lens-space-5) var(--lens-space-7);
 }
 
-.chg-code-pane {
-  padding-left: var(--lens-space-5);
-  padding-right: var(--lens-space-5);
-}
-
 .chg-in {
-  max-width: 51.25rem;
-  margin: 0 auto;
-
-  &.chg-wide { max-width: 65rem; }
+  max-width: 91rem;
+  /* In the middle of what a scroll bar leaves, as on the pages of the project. */
+  margin: 0 0 0 max(0px, calc((100% - 91rem - 12px) / 2));
 }
 
 .chg-pane h1 {
@@ -2204,4 +2199,14 @@
     border-left: 0;
     border-top: 1px solid var(--lens-border-subtle);
   }
+}
+
+/* What was still being read comes in softly; what the list knew already stands. */
+.chg-coming { margin-top: var(--lens-space-5); }
+.chg-stage[data-arrives] .chg-section ~ .chg-section { animation: chg-arrives 160ms var(--lens-easing-standard, ease-out); }
+
+@keyframes chg-arrives { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .chg-stage[data-arrives] .chg-section ~ .chg-section { animation: none; }
 }

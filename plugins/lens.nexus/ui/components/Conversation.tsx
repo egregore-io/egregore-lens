@@ -1268,16 +1268,16 @@ function OfflineConversation({ ui, params, snapshot, draft, traceChat }: {
           ) : undefined}
           header={
             <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
-              <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+              <GatewayOfflineMark here={isLocalGateway(gateway)} onRetry={() => void ui.store.refresh()} />
               <CachedHistoryMark reconnecting />
             </div>
           }
         />
       ) : (
         <>
-          <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+          <GatewayOfflineMark here={isLocalGateway(gateway)} onRetry={() => void ui.store.refresh()} />
           <span className="nx-rail-empty">
-            {sameGateway ? "No saved messages for this conversation." : "This conversation is linked to another Gateway."}
+            {sameGateway ? "No saved messages for this conversation." : "This chat belongs to another Nexus."}
           </span>
         </>
       )}
@@ -5759,7 +5759,22 @@ function makeLiveConversation(ui: NexusUi) {
         snapshot.localStarting && isLocalGateway(status?.gatewayUrl));
     // Until the restored local chat is verified, Send is a draft action only.
     // The live composer owns dispatch (including model, queue and retry policy).
-    const restoring = localRestore && bootingHere && !sessionStoreReady && !snapshot.status?.connected;
+    // A chat that was live in this window and whose Nexus goes away for a moment, for example to be updated, waits
+    // for it in the same way. A start that failed says so itself.
+    const linkedHere = linkedGatewayUrl !== null && !explicitSessionAuthority?.node && isLocalGateway(linkedGatewayUrl);
+    const gone = linkedHere && status !== null && status.connected !== true &&
+      nexusIsHere(status.gatewayUrl || status.offlineGatewayUrl || snapshot.bootGateway);
+    useLayoutEffect(() => {
+      if (linkedHere && status?.connected === true && status.gatewayUrl === linkedGatewayUrl) rememberLive(ui, linkedGatewayUrl!);
+    }, [linkedHere, linkedGatewayUrl, status?.connected, status?.gatewayUrl]);
+    // What it showed last goes on standing there, also when the store lets go of it together with Nexus.
+    const stood = useRef<{ of: string; rows: readonly NexusConversationRow[] } | null>(null);
+    const chatOf = localRestore ? `${explicitSessionAuthority!.agentId}/${explicitSessionAuthority!.sessionId}` : "";
+    useLayoutEffect(() => {
+      if (chatOf && sessionStoreReady && transcriptRows.length) stood.current = { of: chatOf, rows: transcriptRows };
+    }, [chatOf, sessionStoreReady, transcriptRows]);
+    const restarting = gone && !bootingHere && !snapshot.localFailure && !snapshot.gatewayOffline && wasLive(ui, linkedGatewayUrl!);
+    const restoring = localRestore && (bootingHere || restarting) && !sessionStoreReady && !snapshot.status?.connected;
     const restoringSession = useRef<NexusSessionLaneAuthority | undefined>(undefined);
     useLayoutEffect(() => {
       if (restoring) restoringSession.current = explicitSessionAuthority;
@@ -5807,7 +5822,8 @@ function makeLiveConversation(ui: NexusUi) {
       // The same names and references as in the live chat, or its words would change with it.
       return <ReferenceScope value={referenceScope}><MentionsContext.Provider value={mentionControl}>
         <KeptSessionPreview traceChat={traceChat} ui={ui} target={target} authority={explicitSessionAuthority}
-          operator={operator} restoringDraft={draft} restoreFailed={!!restoreFailed} until={keepsCopy} still={copyStill} />
+          operator={operator} restoringDraft={draft} restoreFailed={!!restoreFailed} restarting={restarting}
+          stood={restarting && stood.current?.of === chatOf ? stood.current.rows : undefined} until={keepsCopy} still={copyStill} />
       </MentionsContext.Provider></ReferenceScope>;
     }
     if (bootingHere && !status?.connected && mode !== "session") {
@@ -5822,9 +5838,8 @@ function makeLiveConversation(ui: NexusUi) {
     }
 
     if (linkedGatewayUrl && linkedSourceBlocked) {
-      const reported = status?.gatewayUrl || status?.offlineGatewayUrl || snapshot.bootGateway;
-      const retryLocal = localRestore && status?.connected === false &&
-        (!reported || normalizeGatewayUrl(reported) === normalizeGatewayUrl(linkedGatewayUrl));
+      // Whose it is, by the name of the computer. Of this one neither an address nor a name is said.
+      const computer = linkedHere ? null : explicitSessionAuthority?.node || hostOf(linkedGatewayUrl);
       return (
         <div
           className="nx-main"
@@ -5842,15 +5857,17 @@ function makeLiveConversation(ui: NexusUi) {
                 {mode === "session" && !explicitSessionAuthority
                   ? "This linked conversation has no exact agent session. Reopen it from its project."
                   : !status
-                    ? `Checking the Gateway of this linked conversation (${linkedGatewayUrl})…`
-                    : retryLocal
-                      ? "Lens couldn’t reconnect to this chat."
-                      : status.connected !== true
-                        ? `This conversation is linked to the Gateway ${linkedGatewayUrl}, which is not connected. Reconnect to that Gateway to use it.`
-                        : `This conversation is linked on another Gateway (${linkedGatewayUrl}). Reconnect to that Gateway to use it.`}
+                    ? computer ? `Connecting to ${computer}…` : "Connecting to Nexus…"
+                    : computer
+                      ? `This chat runs on ${computer}, which is not connected. Connect to it to go on.`
+                      : restarting
+                        ? NEXUS_RESTARTS
+                        : gone
+                          ? "Lens couldn’t reconnect to this chat."
+                          : "This chat belongs to another Nexus on this computer. Connect to that one to go on."}
               </span>
             </span>
-            {retryLocal && <span className="nx-banner-actions">
+            {gone && !restarting && <span className="nx-banner-actions">
               <button type="button" disabled={checkingLocal} onClick={async () => {
                 setCheckingLocal(true);
                 try { await ui.store.refresh(); } catch { /* The store reports connection errors. */ }
@@ -6955,7 +6972,22 @@ function programLabel(harness: string | undefined): string | undefined {
   return harness ? PROGRAM_LABELS[harness] : undefined;
 }
 
-function KeptSessionPreview({ ui, target, authority, operator, traceChat, restoringDraft, restoreFailed, until, still }: {
+const NEXUS_RESTARTS = "Nexus is restarting, one moment";
+
+/** The local Nexus that this window has been connected to: only that one can come back. */
+const liveHere = new WeakMap<NexusUi, Set<string>>();
+const rememberLive = (ui: NexusUi, gateway: string) => { liveHere.set(ui, (liveHere.get(ui) ?? new Set()).add(gateway)); };
+const wasLive = (ui: NexusUi, gateway: string) => liveHere.get(ui)?.has(gateway) === true;
+const nexusIsHere = (reported: string | null | undefined) => reported === LOCAL_BRIDGE_AUTHORITY || isLocalGateway(reported);
+const hostOf = (gateway: string) => {
+  try { return new URL(gateway).hostname; } catch { return "another computer"; }
+};
+
+function KeptSessionPreview({ ui, target, authority, operator, traceChat, restoringDraft, restoreFailed, restarting, stood, until, still }: {
+  /** Nexus was here and is away for a moment. */
+  restarting?: boolean;
+  /** What the live chat showed when it went away. */
+  stood?: readonly NexusConversationRow[];
   still?: { current: ChatStill | null };
   restoreFailed?: boolean;
   /** The fresh history is on its way: its first rows do not replace the copy one by one. */
@@ -7073,7 +7105,7 @@ function KeptSessionPreview({ ui, target, authority, operator, traceChat, restor
   });
   if (cachedEntry?.messages.length) copy.current = cachedEntry.messages;
   const displayRows = until && copy.current.length ? copy.current
-    : projectedRows.length > 0 ? projectedRows : cachedEntry?.messages ?? copy.current;
+    : projectedRows.length > 0 ? projectedRows : stood ?? cachedEntry?.messages ?? copy.current;
   const [retrying, setRetrying] = useState(false);
   async function retryRestore() {
     if (retrying) return;
@@ -7093,6 +7125,13 @@ function KeptSessionPreview({ ui, target, authority, operator, traceChat, restor
     }
   }
   const [slow, setSlow] = useState(false);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    if (!restarting) return;
+    const timer = setTimeout(() => setLate(true), 60_000);
+    return () => clearTimeout(timer);
+  }, [restarting]);
   useEffect(() => {
     setSlow(false);
     if (!restoringDraft || restoreFailed) return;
@@ -7141,7 +7180,11 @@ function KeptSessionPreview({ ui, target, authority, operator, traceChat, restor
         noticeBand={restoreFailed ? <div className="u-row u-gap-2">
           <span role="alert">Lens couldn’t reconnect to this chat.</span>
           <button type="button" disabled={retrying} onClick={() => void retryRestore()}>Try again</button>
-        </div> : restoringDraft.restoring.length ? <PendingWork />
+        </div> : restarting ? late ? <div className="u-row u-gap-2">
+          <span role="status">Nexus is not back yet. What you send waits here.</span>
+          <button type="button" disabled={retrying} onClick={() => void retryRestore()}>Try again</button>
+        </div> : <span role="status">{NEXUS_RESTARTS}</span>
+          : restoringDraft.restoring.length ? <PendingWork />
           : slow ? <span role="status">Lens is still connecting to Nexus.</span> : undefined} />}
       topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
       header={

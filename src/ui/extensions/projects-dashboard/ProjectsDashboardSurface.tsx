@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
 import { useLensDesign } from "./projectDesign";
 import {
@@ -116,6 +117,7 @@ import {
   useProjectAppearanceState,
 } from "./ProjectThemeScope";
 import "./projectDock.css";
+import "./projectPageColumn.css";
 import { ProjectThemes } from "./ProjectThemes";
 import { ProjectsHome } from "./ProjectsHome";
 import type { InventoryWitness } from "./projectWaitingRequests";
@@ -130,7 +132,6 @@ import {
   type ProjectOpenDecisions,
 } from "./useProjectOpenDecisions";
 import { projectTrackers } from "./overviewTrackers";
-import { ProjectRolesTab } from "./roles";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { ProjectSettings } from "./ProjectSettings";
 import { ProjectCodingFiles } from "./ProjectCodingFiles";
@@ -1402,7 +1403,14 @@ function DashboardSurface({
         ) : null}
 
         {scope.kind === "project" && (
-          <div className="lens-projects-tab-row pc-dock">
+          <div
+            className="lens-projects-tab-row pc-dock"
+            style={
+              selectedProject?.color
+                ? ({ "--pc-project-color": selectedProject.color } as React.CSSProperties)
+                : undefined
+            }
+          >
             <div className="pc-crumbs">
               <button type="button" onClick={() => openDashboardScope(null)}>Projects</button>
               <span>/</span>
@@ -1441,33 +1449,41 @@ function DashboardSurface({
                 <div onClick={event => {
                   if ((event.target as Element).closest("button")) event.currentTarget.closest("details")!.open = false;
                 }}>
-                  {agentEntry && currentDetail && <>
-                    <button type="button" onClick={() => launch("link")}>Link existing</button>
-                    <button type="button" onClick={() => launch("launch")}>Launch agent</button>
-                  </>}
-                  {(["decisions", "needs-you", "coding-files", "reports", "statistics"] as const).map(tab =>
-                    <button key={tab} type="button" onClick={() => selectWorkspaceTab(tab)}>
-                      {tab === "statistics" ? "Statistics" : projectDashboardTabLabel(tab)}
-                    </button>)}
-                  {effectiveDashboardTab === "overview" && !phone &&
-                    <button type="button" className="lens-overview-layout-toggle" onClick={toggleOverviewLayout}>
-                      <LayoutGrid size={15} /> {atAGlance ? "Widget layout" : "At a glance"}
-                    </button>}
-                  {effectiveDashboardTab !== "overview" ? (
-                    <ProjectActionsMenu
-                      className="lens-projects-tab-actions"
-                      shortcuts={projectShortcuts({ codingModeAvailable, onOpenCodingMode: openCodingMode, onOpenProjectWiki: () => openProjectWiki() })}
-                      onNewSession={startNewSession}
-                      onHome={() => openDashboardScope(null)}
-                      onEdit={projectDetail?.project.id === scope.projectId ? () => {
-                        chooseDashboardTab("overview");
-                        setEditAsked(true);
-                      } : undefined}
-                      onOpenConcierge={openConcierge}
-                    />
+                  {actionItemsSource ? (
+                    <button type="button" onClick={() => selectWorkspaceTab("action-board")}>New ticket</button>
                   ) : null}
+                  <button type="button" onClick={() => selectWorkspaceTab("nerve-center")}>New document</button>
+                  {agentEntry && currentDetail ? <>
+                    <button type="button" onClick={() => launch("launch")}>Launch agent</button>
+                    <button type="button" onClick={() => launch("link")}>Link an agent</button>
+                  </> : null}
+                  <button type="button" onClick={() => {
+                    if (currentDetail) void browseFolder();
+                    else selectWorkspaceTab("roles");
+                  }}>Link folder</button>
                 </div>
               </details>
+              {effectiveDashboardTab === "overview" && !phone ? (
+                <button type="button" className="lens-overview-layout-toggle" onClick={toggleOverviewLayout}>
+                  <LayoutGrid size={15} /> {atAGlance ? "Widget layout" : "At a glance"}
+                </button>
+              ) : null}
+              {effectiveDashboardTab !== "overview" && effectiveDashboardTab !== "roles" ? (
+                <ProjectActionsMenu
+                  className="lens-projects-tab-actions"
+                  pages={(["decisions", "needs-you", "statistics"] as const).map(tab => ({
+                    label: tab === "statistics" ? "Statistics" : projectDashboardTabLabel(tab), open: () => selectWorkspaceTab(tab),
+                  }))}
+                  shortcuts={projectShortcuts({ codingModeAvailable, onOpenCodingMode: openCodingMode, onOpenProjectWiki: () => openProjectWiki() })}
+                  onNewSession={startNewSession}
+                  onHome={() => openDashboardScope(null)}
+                  onEdit={projectDetail?.project.id === scope.projectId ? () => {
+                    chooseDashboardTab("overview");
+                    setEditAsked(true);
+                  } : undefined}
+                  onOpenConcierge={openConcierge}
+                />
+              ) : null}
               <button type="button" aria-label="Project settings" title="Project settings"
                 aria-pressed={effectiveDashboardTab === "roles" || Boolean(editing)} onClick={() => selectWorkspaceTab("roles")}>
                 <Settings size={18} />
@@ -1650,6 +1666,13 @@ function DashboardSurface({
               <ProjectSettings defaultCover={portfolioScenes.current.get(scope.projectId) ??
                 portfolioCovers(visibleProjects.filter(p => p.status !== "archived")).get(scope.projectId)}
                 onThemes={showThemes} key={scope.projectId} detail={projectDetail} entries={integrationTabs}
+                onBrowseFolder={browseFolder}
+                onDetachFolder={resourceId => void detachFolder(resourceId)}
+                onLinkFolder={linkFolder}
+                onOpenFolder={workspace => {
+                  if (workspace.path) void openProjectWorkspaceFolder(workspace.path);
+                  else chooseDashboardTab("coding-files");
+                }}
                 folders={<ProjectReposPanel key={scope.projectId}
                   workspaces={projectDetail.resources.filter(isWorkspaceResource)}
                   onBrowse={browseFolder} onDetach={resourceId => void detachFolder(resourceId)}
@@ -1662,9 +1685,7 @@ function DashboardSurface({
                   seedProjectAppearance(projectsSource, project.id, project.metadata?.appearance ?? null);
                   setDetailState(current => current.detail?.project.id === project.id
                     ? { ...current, detail: { ...current.detail, project } } : current);
-                }}>
-                <ProjectRolesTab projectId={scope.projectId} projectName={selectedProject?.name} />
-              </ProjectSettings> : <p data-lens-opening-pending="">Loading project settings…</p>
+                }} /> : <PageComing label="Loading project settings…" />
             ) : effectiveDashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions" ref={decisionsPanelRef}>
                 <ProjectNeedsYouPanel
@@ -2302,8 +2323,10 @@ function projectShortcuts({ codingModeAvailable, onOpenCodingMode, onOpenProject
  * the hero's own menu holds them (gate 2, fix 1): New session, Documents and
  * Coding mode, then the administration the hero's menu has.
  */
-function ProjectActionsMenu({ className, shortcuts, onNewSession, onHome, onEdit, onOpenConcierge }: {
+function ProjectActionsMenu({ className, pages, shortcuts, onNewSession, onHome, onEdit, onOpenConcierge }: {
   className?: string;
+  /** Pages of the project that have no tab of their own. */
+  pages: readonly { label: string; open(): void }[];
   shortcuts: readonly ProjectShortcut[];
   onNewSession(): void;
   onHome(): void;
@@ -2324,6 +2347,8 @@ function ProjectActionsMenu({ className, shortcuts, onNewSession, onHome, onEdit
             {label}
           </DropdownMenuItem>
         ))}
+        <DropdownMenuSeparator />
+        {pages.map(({ label, open }) => <DropdownMenuItem key={label} onSelect={open}>{label}</DropdownMenuItem>)}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onHome}>{PROJECTS_CENTER_TITLE}</DropdownMenuItem>
         {onEdit && <DropdownMenuItem onSelect={onEdit}>Edit</DropdownMenuItem>}

@@ -17,13 +17,18 @@ def test_ensure_default_team_rules_seeds_once_and_compiles_at_boot(tmp_path: Pat
 
     assert role_skills.ensure_default_team_rules() is True
     assert role_skills.ensure_default_team_rules() is False  # idempotent
+    brief_path = tmp_path / "team-brief.md"
+    assert brief_path.is_file()
+    assert "# Team Brief" in brief_path.read_text(encoding="utf-8")
 
     compiled, sources = compile_standing_instructions(data_home=tmp_path)
     assert compiled is not None
+    assert str(brief_path) in compiled["text"]
     assert "action_board__request_attention" in compiled["text"]
     assert "lens-cmd attention request" in compiled["text"]
     assert "lens-cmd attention resolve" in compiled["text"]
     assert sources[0]["tier"] == "team_rules"
+    assert len(compiled["text"].encode("utf-8")) < 4096
 
 
 def test_ensure_default_team_rules_never_clobbers_existing_or_empty_file(tmp_path: Path, monkeypatch) -> None:

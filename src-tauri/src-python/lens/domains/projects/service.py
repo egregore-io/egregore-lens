@@ -22,6 +22,13 @@ from lens.domains.projects.project_roles import (
     ProjectRolesReadArgs,
     ProjectRolesSaveArgs,
 )
+from lens.domains.projects.team_roles import (
+    TeamRoleResetArgs,
+    TeamRolesDocument,
+    TeamRolesReadArgs,
+    TeamRolesSaveArgs,
+    TeamRoleToggleArgs,
+)
 from lens.domains.projects.mockups import (
     ProjectMockupsNewArgs,
     ProjectMockupsNewResult,
@@ -187,7 +194,12 @@ from lens.schemas import (
     ProjectDocsListResult,
     ProjectGitChangesArgs,
     ProjectGitChangesResult,
+    ProjectAssetData,
     ProjectListResult,
+    ReadProjectAssetArgs,
+    SaveProjectAssetArgs,
+    SaveProjectAssetResult,
+    ClearProjectAssetArgs,
     ProjectSetupSuggestions,
     ProjectsCliContext,
     ProjectManagerChangeArgs,
@@ -501,6 +513,21 @@ class ProjectsService(CommandService):
         return result
 
     @register_command
+    async def team_brief_file_read(self, body: TeamRulesFileArgs, app_handle: "AppHandle") -> TeamRulesFile:
+        """wire: projects.team_brief_file_read"""
+        from lens.domains.projects.role_skills import team_brief_file_read_impl
+        return await team_brief_file_read_impl(body, app_handle)
+
+    @register_command
+    async def team_brief_file_save(self, body: TeamRulesFileSaveArgs, app_handle: "AppHandle") -> TeamRulesFile:
+        """wire: projects.team_brief_file_save"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.role_skills import team_brief_file_save_impl
+        result = await team_brief_file_save_impl(body, app_handle)
+        emit_change(app_handle, "projects_changed", {"team_brief_saved": True})
+        return result
+
+    @register_command
     async def project_skill_file_read(self, body: ProjectSkillFileArgs, app_handle: "AppHandle") -> ProjectSkillFile:
         """wire: projects.project_skill_file_read"""
         from lens.domains.projects.role_skills import project_skill_file_read_impl
@@ -568,6 +595,59 @@ class ProjectsService(CommandService):
         from lens.domains.projects.project_roles import project_roles_import_legacy_impl
         result = await project_roles_import_legacy_impl(body, app_handle)
         emit_change(app_handle, "projects_changed", {"id": body.project_id, "roles_imported": True})
+        return result
+
+    @register_command
+    async def team_roles_read(
+        self, body: TeamRolesReadArgs, app_handle: "AppHandle"
+    ) -> TeamRolesDocument:
+        """wire: projects.team_roles_read"""
+        del app_handle
+        from lens.domains.projects.team_roles import read_team_roles
+        return await asyncio.to_thread(read_team_roles, body.project_id)
+
+    @register_command
+    async def team_roles_save(
+        self, body: TeamRolesSaveArgs, app_handle: "AppHandle"
+    ) -> TeamRolesDocument:
+        """wire: projects.team_roles_save"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.team_roles import save_team_roles
+        result = await asyncio.to_thread(save_team_roles, body)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "team_roles_saved": True})
+        return result
+
+    @register_command
+    async def team_role_reset(
+        self, body: TeamRoleResetArgs, app_handle: "AppHandle"
+    ) -> TeamRolesDocument:
+        """wire: projects.team_role_reset"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.team_roles import reset_team_role_to_library
+        result = await asyncio.to_thread(reset_team_role_to_library, body)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "team_roles_saved": True})
+        return result
+
+    @register_command
+    async def team_role_take_out(
+        self, body: TeamRoleToggleArgs, app_handle: "AppHandle"
+    ) -> TeamRolesDocument:
+        """wire: projects.team_role_take_out"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.team_roles import take_out_team_role
+        result = await asyncio.to_thread(take_out_team_role, body)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "team_roles_saved": True})
+        return result
+
+    @register_command
+    async def team_role_put_back(
+        self, body: TeamRoleToggleArgs, app_handle: "AppHandle"
+    ) -> TeamRolesDocument:
+        """wire: projects.team_role_put_back"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.team_roles import put_back_team_role
+        result = await asyncio.to_thread(put_back_team_role, body)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "team_roles_saved": True})
         return result
 
     @register_command
@@ -668,6 +748,36 @@ class ProjectsService(CommandService):
         """wire: projects.update_project"""
         from lens.domains.projects.crud import update_project_impl
         return await update_project_impl(body, app_handle)
+
+    @register_command
+    async def save_project_asset(
+        self,
+        body: SaveProjectAssetArgs,
+        app_handle: "AppHandle",
+    ) -> SaveProjectAssetResult:
+        """wire: projects.save_project_asset"""
+        from lens.domains.projects.project_assets import save_project_asset_impl
+        return await save_project_asset_impl(body, app_handle)
+
+    @register_command
+    async def read_project_asset(
+        self,
+        body: ReadProjectAssetArgs,
+        app_handle: "AppHandle",
+    ) -> ProjectAssetData | None:
+        """wire: projects.read_project_asset"""
+        from lens.domains.projects.project_assets import read_project_asset_impl
+        return await read_project_asset_impl(body, app_handle)
+
+    @register_command
+    async def clear_project_asset(
+        self,
+        body: ClearProjectAssetArgs,
+        app_handle: "AppHandle",
+    ) -> Project:
+        """wire: projects.clear_project_asset"""
+        from lens.domains.projects.project_assets import clear_project_asset_impl
+        return await clear_project_asset_impl(body, app_handle)
 
     # ------------------------------------------------------------------
     # Project resources
@@ -1295,10 +1405,13 @@ class ProjectsService(CommandService):
     async def role_policy_set(self, body: _RolePolicyArgs, app_handle: "AppHandle") -> dict[str, Any]:
         """wire: projects.role_policy_set"""
         from lens.bridge_events import emit_change
-        from lens.domains.projects.role_policies import set_policy
+        from lens.domains.projects.role_policies import patch_policy, set_policy
         d = body.model_dump()
         pid = str(d.get("projectId") or d.get("project_id") or "")
         policy = d.get("policy") if isinstance(d.get("policy"), dict) else d
-        result = set_policy(pid, policy)
+        if d.get("patch") is True:
+            result = patch_policy(pid, policy)
+        else:
+            result = set_policy(pid, policy)
         emit_change(app_handle, "projects_changed", {"id": pid, "role_policy": True})
         return result

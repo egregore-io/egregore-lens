@@ -270,6 +270,8 @@ export function AppearancePage({
     {chatVersions ? (
       <ChatDetailChoice value={appearance.chatDetail} onChange={(chatDetail) => updateAppearance({ chatDetail })} />
     ) : null}
+    <ToggleRow label="Show who sent messages beside the chat" checked={appearance.chatSenders} testid="appearance-chat-senders"
+      onChange={(chatSenders) => updateAppearance({ chatSenders })} />
     <ToggleRow label="Translucent sidebar" checked={appearance.translucentSidebar} testid="appearance-translucent-toggle"
       onChange={(translucentSidebar) => updateAppearance({ translucentSidebar })} />
     <SliderRow label="Contrast" value={colorKnobs.contrast} min={0} max={100} step={5} onChange={(contrast) => updateAppearance({ contrast })} />

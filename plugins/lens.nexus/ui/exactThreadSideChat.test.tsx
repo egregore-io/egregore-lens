@@ -198,7 +198,7 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
     await act(async () => {});
 
-    expect(screen.getByTestId("nexus-linked-source-unavailable").textContent).toContain(A);
+    expect(screen.getByTestId("nexus-linked-source-unavailable").textContent).toContain("another Nexus on this computer");
     expect(screen.queryByPlaceholderText("Message # ops…")).toBeNull();
     expect(calls(invoke, "thread_history")).toEqual([]);
 

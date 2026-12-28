@@ -51,6 +51,7 @@ BASE_SKILL_NAME = "lens-projects"
 _UNBORN_AGENT_ID = "new-agent"
 GLOBAL_ROLE_DEFAULTS_FILENAME = "role-defaults.json"
 PROJECT_ROLES_FILENAME = "roles.json"
+TEAM_ROLES_FILENAME = "team-roles.json"
 DEFAULT_PROJECT_BASE_SKILLS = ("nexus-bus", "lens-commands")
 #: Single registry of bundled Lens skills delivered to every agent via `launchConfig.skills`.
 #: Add a new skill directory under `plugins/lens.nexus/skills/` and one entry here.
@@ -82,7 +83,7 @@ SHIPPED_HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
 _MCP_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _GROUP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_ROLE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_ROLE_ID_RE = re.compile(r"^(?:[a-z0-9][a-z0-9_-]{0,63}|[a-z0-9][a-z0-9._-]{0,48}:[a-z0-9][a-z0-9_-]{0,48})$")
 _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,96}$")
 _HUB_GRANT_TARGET_RE = re.compile(
     r"^(\*|[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_-]{1,64})?)$"
@@ -681,6 +682,145 @@ def _extract_durable_role_scope(bundle: Any) -> dict[str, Any]:
     return out
 
 
+def _resolve_team_roles_doc_from_disk(
+    home: Path,
+    project_id: str,
+    global_doc: dict[str, Any] | None,
+) -> tuple[bool, list[str], dict[str, dict[str, Any]], dict[str, str]]:
+    """Read effective project roles from ``team-roles.json`` when present, falling back to ``roles.json``.
+
+    Returns ``(is_team_roles, base_skills, bundles_by_role_id, labels_by_role_id)``.
+    When ``is_team_roles`` is True, each bundle in ``bundles_by_role_id`` is ALREADY
+    the full effective bundle (global defaults + project delta, with disabled jobs excluded).
+    """
+    team_doc = _read_disk_json(home / "projects" / project_id / TEAM_ROLES_FILENAME)
+    if isinstance(team_doc, dict):
+        base_raw = team_doc.get("base") if isinstance(team_doc.get("base"), dict) else {}
+        base_add = [s.strip() for s in (base_raw.get("skillsAdd") or []) if isinstance(s, str) and s.strip()]
+        base_rm = {s.strip() for s in (base_raw.get("skillsRemove") or []) if isinstance(s, str) and s.strip()}
+        base_skills = [s for s in DEFAULT_PROJECT_BASE_SKILLS if s not in base_rm]
+        for s in base_add:
+            if s not in base_skills:
+                base_skills.append(s)
+
+        global_roles = (
+            global_doc.get("roles")
+            if isinstance(global_doc, dict) and isinstance(global_doc.get("roles"), dict)
+            else {}
+        )
+        raw_deltas = team_doc.get("roles") if isinstance(team_doc.get("roles"), dict) else {}
+        local_roles = team_doc.get("localRoles") if isinstance(team_doc.get("localRoles"), dict) else {}
+        uses_list = team_doc.get("uses") if isinstance(team_doc.get("uses"), list) else []
+
+        role_ids: list[str] = []
+        for candidate in list(uses_list) + list(raw_deltas.keys()) + list(global_roles.keys()):
+            if isinstance(candidate, str) and candidate.strip():
+                rid = candidate.strip().lower()
+                if rid not in role_ids:
+                    role_ids.append(rid)
+
+        bundles: dict[str, dict[str, Any]] = {}
+        labels: dict[str, str] = {}
+        for rid in role_ids:
+            g_bundle = global_roles.get(rid) if isinstance(global_roles.get(rid), dict) else {}
+            delta = raw_deltas.get(rid) if isinstance(raw_deltas.get(rid), dict) else {}
+            loc = local_roles.get(rid) if isinstance(local_roles.get(rid), dict) else {}
+
+            lbl = delta.get("label") or loc.get("label")
+            if not lbl and isinstance(delta.get("knownAs"), dict):
+                lbl = delta["knownAs"].get("label")
+            if isinstance(lbl, str) and lbl.strip():
+                labels[rid] = lbl.strip()
+
+            skills_rm = {s.strip() for s in (delta.get("skillsRemove") or []) if isinstance(s, str) and s.strip()}
+            eff_skills = [
+                s.strip()
+                for s in (g_bundle.get("skills") or [])
+                if isinstance(s, str) and s.strip() and s.strip() not in skills_rm
+            ]
+            for s in (delta.get("skillsAdd") or []):
+                if isinstance(s, str) and s.strip() and s.strip() not in eff_skills:
+                    eff_skills.append(s.strip())
+
+            dis_rm = {s.strip() for s in (delta.get("disabledSkillsRemove") or []) if isinstance(s, str) and s.strip()}
+            eff_dis = [
+                s.strip()
+                for s in (g_bundle.get("disabledSkills") or [])
+                if isinstance(s, str) and s.strip() and s.strip() not in dis_rm
+            ]
+            for s in (delta.get("disabledSkillsAdd") or []):
+                if isinstance(s, str) and s.strip() and s.strip() not in eff_dis:
+                    eff_dis.append(s.strip())
+            dis_set = set(eff_dis)
+            eff_skills = [s for s in eff_skills if s not in dis_set]
+
+            eff_grants: dict[str, Any] = {}
+            if isinstance(g_bundle.get("hubGrants"), dict):
+                eff_grants.update(g_bundle["hubGrants"])
+            for k in (delta.get("hubGrantsRemove") or []):
+                eff_grants.pop(k, None)
+            if isinstance(delta.get("hubGrants"), dict):
+                eff_grants.update(delta["hubGrants"])
+
+            eff_mcp: dict[str, Any] = {}
+            if isinstance(g_bundle.get("mcpServers"), dict):
+                eff_mcp.update(g_bundle["mcpServers"])
+            for k in (delta.get("mcpServersRemove") or []):
+                eff_mcp.pop(k, None)
+            if isinstance(delta.get("mcpServers"), dict):
+                eff_mcp.update(delta["mcpServers"])
+
+            jobs_map: dict[str, str] = {}
+            for j in (g_bundle.get("jobs") or []):
+                if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip():
+                    jobs_map[j["name"].strip()] = "one" if j.get("run") == "one" else "each"
+            for jname in (delta.get("jobsRemove") or []):
+                if isinstance(jname, str):
+                    jobs_map.pop(jname.strip(), None)
+            for j in (delta.get("jobsAdd") or []):
+                if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip():
+                    jobs_map[j["name"].strip()] = "one" if j.get("run") == "one" else "each"
+            if isinstance(delta.get("jobsRun"), dict):
+                for jname, rmode in delta["jobsRun"].items():
+                    if isinstance(jname, str) and jname.strip() in jobs_map:
+                        jobs_map[jname.strip()] = "one" if rmode == "one" else "each"
+            disabled_jobs = {j.strip() for j in (delta.get("jobsDisabled") or []) if isinstance(j, str) and j.strip()}
+            eff_jobs = [
+                {"name": jname, "run": rmode}
+                for jname, rmode in jobs_map.items()
+                if jname not in disabled_jobs
+            ]
+
+            bundles[rid] = {
+                "skills": eff_skills,
+                "disabledSkills": eff_dis,
+                "hubGrants": eff_grants,
+                "mcpServers": eff_mcp,
+                "jobs": eff_jobs,
+            }
+        return True, base_skills, bundles, labels
+
+    proj_doc = _read_disk_json(home / "projects" / project_id / PROJECT_ROLES_FILENAME)
+    if not isinstance(proj_doc, dict):
+        return False, list(DEFAULT_PROJECT_BASE_SKILLS), {}, {}
+    base_skills = list(DEFAULT_PROJECT_BASE_SKILLS)
+    if isinstance(proj_doc.get("baseSkills"), list):
+        base_skills = [s.strip() for s in proj_doc["baseSkills"] if isinstance(s, str) and s.strip()]
+    bundles = {}
+    if isinstance(proj_doc.get("roles"), dict):
+        for rid, b in proj_doc["roles"].items():
+            if isinstance(rid, str) and isinstance(b, dict):
+                bundles[rid] = b
+    labels = {}
+    for key in ("definitions", "customRoles"):
+        if isinstance(proj_doc.get(key), list):
+            for item in proj_doc[key]:
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("label"), str):
+                    if item["label"].strip():
+                        labels[item["id"].strip()] = item["label"].strip()
+    return False, base_skills, bundles, labels
+
+
 def _load_durable_role_bundles(
     data_home: Path | None,
     *,
@@ -699,53 +839,80 @@ def _load_durable_role_bundles(
     if data_home is not None:
         home = Path(data_home)
         if not home.is_symlink():
-            if role_id and _ROLE_ID_RE.fullmatch(role_id):
-                global_doc = _read_disk_json(home / GLOBAL_ROLE_DEFAULTS_FILENAME)
-                if isinstance(global_doc, dict) and isinstance(global_doc.get("roles"), dict):
-                    g_bundle = global_doc["roles"].get(role_id)
-                    if isinstance(g_bundle, dict):
-                        g_scope = _extract_durable_role_scope(g_bundle)
-                        if g_scope:
-                            durable_scopes[f"role:{role_id}"] = g_scope
-                        for s in g_bundle.get("skills") or []:
-                            if isinstance(s, str) and s.strip() and s.strip() not in global_skills:
-                                global_skills.append(s.strip())
-                        for j in g_bundle.get("jobs") or []:
-                            if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip():
-                                jname = j["name"].strip()
-                                merged_jobs[jname] = {
-                                    "name": jname,
-                                    "run": "one" if j.get("run") == "one" else "each",
-                                }
-
+            global_doc = _read_disk_json(home / GLOBAL_ROLE_DEFAULTS_FILENAME)
+            team_roles_active = False
             if project_id and _SAFE_PROJECT_ID_RE.fullmatch(project_id):
-                proj_doc = _read_disk_json(home / "projects" / project_id / PROJECT_ROLES_FILENAME)
-                if isinstance(proj_doc, dict):
-                    if isinstance(proj_doc.get("baseSkills"), list):
-                        base_skills = [
-                            s.strip()
-                            for s in proj_doc["baseSkills"]
-                            if isinstance(s, str) and s.strip()
-                        ]
-                    if role_id and _ROLE_ID_RE.fullmatch(role_id) and isinstance(proj_doc.get("roles"), dict):
-                        p_bundle = proj_doc["roles"].get(role_id)
-                        if isinstance(p_bundle, dict):
-                            p_scope = _extract_durable_role_scope(p_bundle)
+                team_roles_active, base_skills, eff_bundles, _ = _resolve_team_roles_doc_from_disk(
+                    home, project_id, global_doc
+                )
+                if team_roles_active:
+                    if role_id and _ROLE_ID_RE.fullmatch(role_id):
+                        eff_bundle = eff_bundles.get(role_id)
+                        if isinstance(eff_bundle, dict):
+                            p_scope = _extract_durable_role_scope(eff_bundle)
                             if p_scope:
                                 durable_scopes[f"project:{project_id}/role:{role_id}"] = p_scope
-                            for s in p_bundle.get("skills") or []:
+                            for s in eff_bundle.get("skills") or []:
                                 if isinstance(s, str) and s.strip() and s.strip() not in project_skills:
                                     project_skills.append(s.strip())
-                            for s in p_bundle.get("disabledSkills") or []:
+                            for s in eff_bundle.get("disabledSkills") or []:
                                 if isinstance(s, str) and s.strip() and s.strip() not in disabled_skills:
                                     disabled_skills.append(s.strip())
-                            for j in p_bundle.get("jobs") or []:
+                            for j in eff_bundle.get("jobs") or []:
                                 if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip():
                                     jname = j["name"].strip()
                                     merged_jobs[jname] = {
                                         "name": jname,
                                         "run": "one" if j.get("run") == "one" else "each",
                                     }
+
+            if not team_roles_active:
+                if role_id and _ROLE_ID_RE.fullmatch(role_id):
+                    if isinstance(global_doc, dict) and isinstance(global_doc.get("roles"), dict):
+                        g_bundle = global_doc["roles"].get(role_id)
+                        if isinstance(g_bundle, dict):
+                            g_scope = _extract_durable_role_scope(g_bundle)
+                            if g_scope:
+                                durable_scopes[f"role:{role_id}"] = g_scope
+                            for s in g_bundle.get("skills") or []:
+                                if isinstance(s, str) and s.strip() and s.strip() not in global_skills:
+                                    global_skills.append(s.strip())
+                            for j in g_bundle.get("jobs") or []:
+                                if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip():
+                                    jname = j["name"].strip()
+                                    merged_jobs[jname] = {
+                                        "name": jname,
+                                        "run": "one" if j.get("run") == "one" else "each",
+                                    }
+
+                if project_id and _SAFE_PROJECT_ID_RE.fullmatch(project_id):
+                    proj_doc = _read_disk_json(home / "projects" / project_id / PROJECT_ROLES_FILENAME)
+                    if isinstance(proj_doc, dict):
+                        if isinstance(proj_doc.get("baseSkills"), list):
+                            base_skills = [
+                                s.strip()
+                                for s in proj_doc["baseSkills"]
+                                if isinstance(s, str) and s.strip()
+                            ]
+                        if role_id and _ROLE_ID_RE.fullmatch(role_id) and isinstance(proj_doc.get("roles"), dict):
+                            p_bundle = proj_doc["roles"].get(role_id)
+                            if isinstance(p_bundle, dict):
+                                p_scope = _extract_durable_role_scope(p_bundle)
+                                if p_scope:
+                                    durable_scopes[f"project:{project_id}/role:{role_id}"] = p_scope
+                                for s in p_bundle.get("skills") or []:
+                                    if isinstance(s, str) and s.strip() and s.strip() not in project_skills:
+                                        project_skills.append(s.strip())
+                                for s in p_bundle.get("disabledSkills") or []:
+                                    if isinstance(s, str) and s.strip() and s.strip() not in disabled_skills:
+                                        disabled_skills.append(s.strip())
+                                for j in p_bundle.get("jobs") or []:
+                                    if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip():
+                                        jname = j["name"].strip()
+                                        merged_jobs[jname] = {
+                                            "name": jname,
+                                            "run": "one" if j.get("run") == "one" else "each",
+                                        }
 
     disabled_set = set(disabled_skills)
     effective_skills: list[str] = []
@@ -841,7 +1008,7 @@ def compile_standing_instructions(
 
                     # Tier 3: Role Skill (projects/<project>/skills/role-<role>/SKILL.md)
                     if clean_role and _ROLE_ID_RE.fullmatch(clean_role):
-                        role_path = skills_root / f"role-{clean_role}" / "SKILL.md"
+                        role_path = skills_root / f"role-{clean_role.replace(':', '-')}" / "SKILL.md"
                         role_read = _read_disk_markdown(role_path)
                         if role_read is not None:
                             body, file_sha = role_read
@@ -2817,20 +2984,18 @@ class AgentConfigStore:
                             _ingest_grants(bundle.get("hubGrants"))
                             _ingest_skills("role", bundle.get("skills"))
                 if clean_project:
-                    proj_doc = _read_disk_json(
-                        home / "projects" / clean_project / PROJECT_ROLES_FILENAME
+                    _, proj_base_skills, proj_bundles, _ = _resolve_team_roles_doc_from_disk(
+                        home, clean_project, global_doc
                     )
-                    if isinstance(proj_doc, dict):
-                        _ingest_skills("role", proj_doc.get("baseSkills"))
-                        if isinstance(proj_doc.get("roles"), dict):
-                            for rid, bundle in sorted(proj_doc["roles"].items()):
-                                if isinstance(rid, str) and isinstance(bundle, dict):
-                                    _ingest_mcp(
-                                        f"project:{clean_project}/role:{rid}",
-                                        bundle.get("mcpServers"),
-                                    )
-                                    _ingest_grants(bundle.get("hubGrants"))
-                                    _ingest_skills("role", bundle.get("skills"))
+                    _ingest_skills("role", proj_base_skills)
+                    for rid, bundle in sorted(proj_bundles.items()):
+                        if isinstance(rid, str) and isinstance(bundle, dict):
+                            _ingest_mcp(
+                                f"project:{clean_project}/role:{rid}",
+                                bundle.get("mcpServers"),
+                            )
+                            _ingest_grants(bundle.get("hubGrants"))
+                            _ingest_skills("role", bundle.get("skills"))
 
         custom_list = []
         for name in sorted(custom_servers):
@@ -2978,21 +3143,17 @@ class AgentConfigStore:
                         if isinstance(cand, dict):
                             global_role_bundle = cand
                     if isinstance(eff_project, str) and eff_project.strip() and _SAFE_PROJECT_ID_RE.fullmatch(eff_project.strip()):
-                        proj_doc = _read_disk_json(
-                            home / "projects" / eff_project.strip() / PROJECT_ROLES_FILENAME
+                        is_team_roles, _, proj_bundles, proj_labels = _resolve_team_roles_doc_from_disk(
+                            home, eff_project.strip(), global_doc
                         )
-                        if isinstance(proj_doc, dict):
-                            if isinstance(proj_doc.get("roles"), dict):
-                                cand = proj_doc["roles"].get(rid)
-                                if isinstance(cand, dict):
-                                    project_role_bundle = cand
-                            if isinstance(proj_doc.get("customRoles"), list):
-                                for item in proj_doc["customRoles"]:
-                                    if isinstance(item, dict) and item.get("id") == rid:
-                                        lbl = item.get("label")
-                                        if isinstance(lbl, str) and lbl.strip():
-                                            role_label = lbl.strip()
-                                            break
+                        cand = proj_bundles.get(rid)
+                        if isinstance(cand, dict):
+                            project_role_bundle = cand
+                            if is_team_roles:
+                                # Effective bundle already incorporates global defaults + removals.
+                                global_role_bundle = None
+                        if rid in proj_labels:
+                            role_label = proj_labels[rid]
             if global_role_bundle is not None:
                 _ingest_role_hints(
                     global_role_bundle.get("hubGrants"),

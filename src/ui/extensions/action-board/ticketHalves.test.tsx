@@ -92,6 +92,33 @@ it("opens on the updates when nobody has said anything, and on the comments when
   expect(within(screen.getByRole("region", { name: "Updates" })).queryByText("Use oak")).toBeNull();
 });
 
+it("shows neither part before it knows which one, and never jumps from one to the other", async () => {
+  let answer: (value: unknown) => void = () => undefined;
+  const wait = new Promise((resolve) => { answer = resolve; });
+  await show({ listUpdates: (() => wait) as never });
+  const pressed = () => ["Comments", "Updates"].filter((name) => section(name).getAttribute("aria-pressed") === "true");
+  // The title is there while the rest is still read.
+  expect(await screen.findByRole("status", { name: "Loading what happened" })).toBeTruthy();
+  expect(pressed()).toEqual([]);
+  const seen = new Set<string>();
+  const watch = new MutationObserver(() => pressed().forEach((name) => seen.add(name)));
+  watch.observe(document.body, { subtree: true, attributes: true, childList: true });
+  await act(async () => { answer({ updates: [{ id: "u", itemId: pier.id, kind: "note", body: "Two planks done", findings: [], author: "worker", source: "cli", auto: false, createdAt: Date.now() }] }); });
+  expect(await screen.findByText("Two planks done")).toBeTruthy();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  watch.disconnect();
+  expect([...seen]).toEqual(["Updates"]);
+  expect(screen.queryByRole("status", { name: "Loading what happened" })).toBeNull();
+});
+
+it("a part that cannot be read ends the wait and offers to try again", async () => {
+  await show({ listUpdates: (async () => { throw new Error("away"); }) as never });
+  await waitFor(() => expect(section("Comments").getAttribute("aria-pressed")).toBe("true"));
+  press(/^Updates/);
+  expect((await screen.findByRole("alert")).textContent).toContain("Lens could not read the progress");
+  expect(within(screen.getByRole("alert")).getByRole("button", { name: "Try again" })).toBeTruthy();
+});
+
 it("adds progress to the updates, and writes to nobody", async () => {
   await show();
   press(/^Updates/);

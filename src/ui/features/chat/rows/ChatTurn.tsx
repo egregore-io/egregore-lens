@@ -269,6 +269,8 @@ function ChatTurnImpl({
           outgoingTier={outgoingTier}
           rewindDisabled={rewindDisabled}
           rewindDisabledReason={rewindDisabledReason}
+          editDisabled={branchDisabled}
+          editDisabledReason={branchDisabledReason}
           onQuote={quoteAction}
           onCopy={() => copyTextToClipboard(withoutLookedAt(content))}
           onEdit={editAction}
@@ -493,6 +495,8 @@ function UserBubble({
   timestamp,
   rewindDisabled,
   rewindDisabledReason,
+  editDisabled,
+  editDisabledReason,
   peerConversationCopy = false,
   deliveryStatus,
   deliveryReason,
@@ -517,6 +521,8 @@ function UserBubble({
   timestamp?: number | null;
   rewindDisabled: boolean;
   rewindDisabledReason?: string;
+  editDisabled?: boolean;
+  editDisabledReason?: string;
   peerConversationCopy?: boolean;
   deliveryStatus?: "not_delivered";
   deliveryReason?: string;
@@ -661,6 +667,8 @@ function UserBubble({
           timestamp={timestamp}
           disabled={rewindDisabled}
           disabledReason={rewindDisabledReason}
+          editDisabled={editDisabled}
+          editDisabledReason={editDisabledReason}
           onQuote={onQuote}
           onCopy={onCopy}
           onEdit={onEdit}
@@ -710,6 +718,8 @@ function TurnActionRow({
   disabledReason,
   branchDisabled,
   branchDisabledReason,
+  editDisabled = false,
+  editDisabledReason,
   onQuote,
   onBranch,
   onCopy,
@@ -723,6 +733,8 @@ function TurnActionRow({
   disabledReason?: string;
   branchDisabled?: boolean;
   branchDisabledReason?: string;
+  editDisabled?: boolean;
+  editDisabledReason?: string;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onBranch?: () => Promise<void>;
   onCopy?: () => Promise<void>;
@@ -746,7 +758,7 @@ function TurnActionRow({
         ? branchActionDisabled
         : action === "undo"
           ? disabled
-          : false;
+          : editDisabled;
     if (!fn || actionDisabled || busyAction) return;
     setBusyAction(action);
     try {
@@ -794,8 +806,11 @@ function TurnActionRow({
       )}
       {onEdit && (
         <TurnActionButton
-          disabled={busyAction !== null}
-          title="Edit message"
+          ariaLabel="Edit message"
+          disabled={editDisabled || busyAction !== null}
+          title={editDisabled
+            ? editDisabledReason ?? "Stop the running turn before editing this message"
+            : "Edit message"}
           onClick={() => run("edit", onEdit)}
         >
           {busyAction === "edit" ? (
@@ -807,6 +822,7 @@ function TurnActionRow({
       )}
       {onBranch && (
         <TurnActionButton
+          ariaLabel="Branch conversation from here"
           disabled={branchActionDisabled || busyAction !== null}
           title={
             branchActionDisabled

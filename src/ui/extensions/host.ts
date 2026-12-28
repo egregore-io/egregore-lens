@@ -10,6 +10,9 @@ export {
   ensureProjectConciergeSession,
   addProjectPlanComment,
   updateProject,
+  saveProjectAsset,
+  readProjectAsset,
+  clearProjectAsset,
   projectStatusDigest,
   listProjectActivity,
   projectGitChanges,
@@ -81,7 +84,10 @@ export {
   type ProjectActivityListInput,
   type ProjectActivityListResult,
   type ProjectDashboardLayoutResult,
+  type ProjectAssetData,
+  type ProjectAssetSlot,
   type ProjectDetail,
+  type SaveProjectAssetResult,
   type ProjectDoc,
   type ProjectDocIndexResult,
   type ProjectDocsListResult,
@@ -715,6 +721,7 @@ export {
   type RoleMemberInstructionsVersion,
   type RoleSkillEntry,
   type RoleSkillWarning,
+  type RoleSwitchLocalCommit,
 } from "@/stores/roles";
 // Skill files & global team-rules reach extensions through the Projects runtime port.
 export {
@@ -770,12 +777,32 @@ export {
 export {
   readTeamRulesFile,
   saveTeamRulesFile,
+  readTeamBriefFile,
+  saveTeamBriefFile,
   readProjectSkillFile,
   readProjectSkillFileVersion,
   readProjectRolePolicy,
+  saveProjectRolePolicy,
+  readTeamRoles,
+  saveTeamRoles,
+  resetTeamRoleToLibrary,
+  takeOutTeamRole,
+  putBackTeamRole,
+  listJiraProjectLinks,
   saveProjectSkillFile,
 } from "@/stores/extensions/extensionRuntime";
 export type { ProjectSkillFile, TeamRulesFile } from "@/runtime/types/projects";
+export type {
+  BaseSkillsDelta,
+  KnownRoleIdentity,
+  LocalRoleDefinition,
+  ProjectRolePolicy,
+  ResolvedTeamRole,
+  TakenOutRole,
+  TeamRoleDelta,
+  TeamRolesDocument,
+  TeamRolesSaveInput,
+} from "@/runtime/implementations/projectSkillFiles";
 
 // Iteration 6 Nerve Center pages: search inside a project's pages,
 // sections, templates, create a page, Mark read and decision backlinks. A

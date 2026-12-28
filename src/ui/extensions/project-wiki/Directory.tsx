@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ArrowDownUp, ArrowRight, ChevronDown, ChevronRight, Folder, Plus, Search, Users, type LucideIcon,
@@ -191,7 +192,7 @@ export function Directory({
       {!docs ? failed ? <div role="alert" className="nd-empty">
         <b>Could not read this project's pages.</b>
         <button type="button" className="nd-pill" onClick={onRefresh}>Try again</button>
-      </div> : <p data-lens-opening-pending="" role="status">Loading pages...</p> : !count ? <div className="nd-empty">
+      </div> : <PageComing label="Loading pages..." /> : !count ? <div className="nd-empty">
         <Icon aria-hidden="true" />
         <h2>{rows.length ? "No matching pages" : `No ${section.label} yet`}</h2>
         {rows.length ? <button type="button" className="nd-pill" onClick={clear}>Clear filters</button> : <>

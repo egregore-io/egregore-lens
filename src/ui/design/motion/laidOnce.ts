@@ -1,6 +1,8 @@
 /** What a movement needs that lays the page out once: where everything stood, how far each piece
  * of a page has to be carried from there, and a way to give back what was changed for it. */
 
+import { moving } from "./moving";
+
 export type Places = Map<Element, DOMRect>;
 export type Axis = "x" | "y";
 
@@ -58,7 +60,7 @@ export class LaidOnce {
       // Also before its turn has come: until then it is seen where it stood.
       { ...timing, composite: "add", fill: "both" },
     );
-    this.moves.push(move);
+    this.moves.push(moving(move));
     return move;
   }
 

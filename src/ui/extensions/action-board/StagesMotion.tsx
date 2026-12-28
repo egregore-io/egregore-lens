@@ -1,3 +1,4 @@
+import { moving } from "@/ui/design/motion/moving";
 import { Component, type RefObject } from "react";
 import { keepScrolled, LaidOnce } from "@/ui/design/motion/laidOnce";
 import { canMove, COMES_MS, GOES } from "@/ui/design/motion/movement";
@@ -72,7 +73,7 @@ export class StagesMotion extends Component<Props> {
       } else {
         move = stage.animate([{ opacity: 1 }, { opacity: 1 }], timing);
       }
-      this.laid.moves.push(move);
+      this.laid.moves.push(moving(move));
       this.widths.set(stage, { was: stood.box.width, move });
     }
     const last = this.laid.moves.at(-1);

@@ -1,0 +1,49 @@
+/* One column for every tab of a project: at most 93.75rem wide, 1.375rem of air inside it, in the middle of the pane.
+   A page that needs an edge takes it from here and sets none of its own. */
+@property --page-edge { syntax: "<length>"; inherits: true; initial-value: 22px; }
+
+.lens-projects-dashboard-inner[data-project] {
+  --page-air: 1.375rem;
+  --page-scroll-room: 12px;
+  --page-edge: max(var(--page-air), calc((100cqw - var(--page-scroll-room) - 93.75rem) / 2 + var(--page-air)));
+  --page-top: 2rem;
+  --page-column: none;
+  --pc-gutter: var(--page-edge);
+}
+@container projects-dashboard (max-width: 732px) {
+  .lens-projects-dashboard-inner[data-project] { --page-air: 0.875rem; --page-top: 1.125rem; }
+}
+
+/* The name of the project stands over the first word of the page, its buttons over the last one. */
+.lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock {
+  padding-inline: calc(var(--page-edge) + 0.25rem) calc(var(--page-edge) + var(--page-scroll-room));
+}
+
+/* Jobs, Threads, Changes, Team and the rest: the panel gives the edge, the page inside gives none. */
+.pc-dock + .lens-projects-tab-panel:not([data-control-layout], [data-nerve-layout], [data-project-page="statistics"]) {
+  padding: var(--page-top) var(--page-edge) 0;
+  & > .lens-projects-integration-tab { margin-block-start: 0; }
+  & .nxj-page { padding: 0 0 0.75rem; & > .nx-page-head { margin-block-start: 0; } }
+  & .changes-tab { padding: 0 0 var(--lens-space-7); }
+  & .changes-stages > .changes-head { padding-block-start: 0; }
+  & .changes-empty { margin: 0; }
+  & .pc-discussions.lens-threads-tab > header, & .pc-settings > header { margin-block-start: 0; }
+  & > :is(.lens-projects-project-decisions, .project-sections) { max-inline-size: none; margin-inline: 0; padding: 0 0 var(--lens-space-7); }
+}
+
+/* The board scrolls by itself, so its scroll bar lies in the room the panel keeps for one. */
+.pc-dock + .lens-projects-tab-panel[data-board-layout] .board-deco {
+  & .board-bar { padding: 0 0 0.625rem; }
+  & .lens-board-tracks { padding-inline: 0; }
+  & .board-deco-page { margin-inline-end: calc(-1 * var(--page-scroll-room)); }
+  & .board-deco-page > :not(.lens-abl) { padding-inline: 0; }
+  & .lens-abl[data-falling] :is(.lens-abl-groups, .board-fall-none) { padding-inline-end: 0; }
+}
+
+.pc-dock + .lens-projects-tab-panel[data-control-layout] {
+  padding-block-start: var(--page-top);
+  & > .lens-glance.pc-workspace { padding-inline: var(--page-edge); }
+}
+
+/* The first page of the Nerve Center already draws its head with room above it. */
+.pc-dock + .lens-projects-tab-panel[data-nerve-layout] { padding-block-start: calc(var(--page-top) - 1.125rem); }

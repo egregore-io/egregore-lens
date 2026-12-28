@@ -669,26 +669,6 @@
   background: color-mix(in srgb, var(--lens-surface-muted) 80%, transparent);
 }
 
-.lens-chat-skeleton-bar::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--lens-text-primary) 5%, transparent) 50%,
-    transparent 100%
-  );
-  animation: lens-chat-skeleton-shimmer 1.6s var(--lens-easing-standard, ease-in-out) infinite;
-}
-
-@keyframes lens-chat-skeleton-shimmer {
-  to {
-    transform: translateX(100%);
-  }
-}
-
 [data-lens-copilot] > .lens-chat-skeleton-shell {
   position: absolute;
   inset: 0;
@@ -729,7 +709,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lens-chat-skeleton-bar::after,
   .lens-chat-skeleton-shell[data-exiting="true"] {
     animation: none;
   }

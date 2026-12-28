@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Plus, RefreshCw, Search, X } from "lucide-react";
 import { TaskDiscussionSummaries, useTicketOwnerDisplay, type ProjectDocSummary } from "@/ui/extensions/host";
@@ -757,7 +758,7 @@ export function NerveDecoHome({
             ) : null}
           </div>
         ) : !loaded ? (
-          <LoadingPlaceholder className="lens-nerve-empty" label="Loading pages..." />
+          <PageComing label="Loading pages..." />
         ) : searching && search.status === "loading" ? (
           <LoadingPlaceholder className="lens-nerve-empty" label="Searching..." />
         ) : shownRows.length > 0 ? (

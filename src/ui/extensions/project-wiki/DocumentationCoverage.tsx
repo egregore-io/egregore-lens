@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { KnowledgeExplorer } from "./KnowledgeExplorer";
 import { Evidence } from "./CoverageEvidence";
 import { useEffect, useState } from "react";
@@ -88,7 +89,7 @@ export default function DocumentationCoverage({ scope }: { scope: CoverageScope 
   if (selection) return <PinnedGuide {...selection} projectId={scope.project_id} back={() => select(undefined)} />;
   if (error) return <div className="nc-coverage" role="alert">Documentation records are unavailable.
     <Button size="sm" onClick={() => reload(n => n + 1)}>Retry</Button></div>;
-  if (!result) return <p className="nc-coverage" role="status">Reading documentation records…</p>;
+  if (!result) return <PageComing className="nc-coverage" label="Reading documentation records…" />;
   const { counts, rows, has_more } = result;
   const applicable = counts.covered + counts.outstanding;
   const release = filters.release ?? result.release ?? undefined;

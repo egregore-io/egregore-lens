@@ -42,7 +42,7 @@ const APPEARANCE_SYNC_KEYS = [
   "themeMode", "accent", "surface", "density", "contrast",
   "uiFont", "codeFont", "uiFontSize", "codeFontSize",
   "translucentSidebar", "chatWidth", "chatDetail",
-  "openingAnimation", "movingBackgrounds",
+  "chatSenders", "openingAnimation", "movingBackgrounds",
 ] as const;
 
 function pickAppearancePatch(source: Partial<AppearanceSettings>): Record<string, unknown> {
@@ -151,6 +151,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
               ...(typeof settings.chatWidth === "number" ? { chatWidth: settings.chatWidth } : {}),
               ...(settings.chatDetail === "sleek" || settings.chatDetail === "detailed"
                 ? { chatDetail: settings.chatDetail }
+                : {}),
+              ...(typeof settings.chatSenders === "boolean"
+                ? { chatSenders: settings.chatSenders }
                 : {}),
               ...(typeof settings.openingAnimation === "boolean"
                 ? { openingAnimation: settings.openingAnimation }

@@ -896,6 +896,20 @@ async def action_item_create_impl(
         item["statusChangedAt"] = item["updatedAt"]
         if track_id is not None:
             _require_track_of_project(conn, track_id, item["egregoreProjectId"])
+        if item["kind"] == "ticket" and not item["idea"] and item.get("egregoreProjectId"):
+            item_meta = dict(item.get("metadata") or {})
+            if not str(item_meta.get("reviewerId") or "").strip():
+                from lens.domains.projects.role_policies import resolve_project_default_reviewer_conn
+
+                creator_owner = str((item.get("assignee") or {}).get("id") or "").strip()
+                default_rev = resolve_project_default_reviewer_conn(
+                    conn,
+                    item["egregoreProjectId"],
+                    builder_id=creator_owner,
+                )
+                if default_rev:
+                    item_meta["reviewerId"] = default_rev
+                    item["metadata"] = item_meta
         ref_number = _upsert_action_item(conn, item)
         if dedupe_link_target is not None:
             from lens.domains.projects.action_item_associations import add_item_link_in_tx
@@ -932,6 +946,20 @@ async def action_item_create_impl(
             ref_number,
             sync_brief_links=not bool(board_links),
         )
+        if item["kind"] == "ticket" and not item["idea"] and scope.kind_of(item["status"]) == "review":
+            initial_rev = str((item.get("metadata") or {}).get("reviewerId") or "").strip()
+            creator_owner = str((item.get("assignee") or {}).get("id") or "").strip()
+            if initial_rev and (not creator_owner or initial_rev.lower() != creator_owner.lower()):
+                board_store.ask_reviewer_conn(
+                    conn,
+                    item_id=item["id"],
+                    reviewer_id=initial_rev,
+                    actor=origin_actor,
+                    status=item["status"],
+                )
+                served = served.model_copy(
+                    update={"activeReview": board_store.project_active_review_conn(conn, item["id"])}
+                )
         if board_links:
             now_s = time.time()
             for raw_link in board_links or []:
@@ -1270,6 +1298,49 @@ async def action_item_update_impl(
                     raise RuntimeError("The agent that did the work cannot be asked to review it.")
             ask_reviewer_conn(conn, item_id=action_id, reviewer_id=asked, actor=resolved_author or "user", status=item["status"])
             served = served.model_copy(update={"activeReview": project_active_review_conn(conn, action_id)})
+        elif item["kind"] == "ticket" and not item["idea"]:
+            from lens.domains.board.store import (
+                _default_reviewer_for_item_conn,
+                _recheck_active_review_for_owner_conn,
+            )
+
+            prev_assignee = previous.get("assignee")
+            prev_assignee_id = str(prev_assignee.get("id") or "").strip() if isinstance(prev_assignee, dict) else ""
+            owner_changed = bool(new_assignee_id) and new_assignee_id != prev_assignee_id
+            if owner_changed and _recheck_active_review_for_owner_conn(
+                conn,
+                item_id=action_id,
+                project_id=item["egregoreProjectId"] or None,
+                new_owner_id=new_assignee_id,
+                metadata=item.get("metadata"),
+                actor=resolved_author or "user",
+                status=item["status"],
+            ):
+                served = served.model_copy(
+                    update={"activeReview": project_active_review_conn(conn, action_id)}
+                )
+
+            if next_scope.kind_of(item["status"]) == "review":
+                active_rev = project_active_review_conn(conn, action_id)
+                entered_review = prev_scope.kind_of(previous["status"]) != "review"
+                if entered_review and (not active_rev or not active_rev.get("reviewerId") or active_rev.get("verdict")):
+                    default_rev = _default_reviewer_for_item_conn(
+                        conn,
+                        project_id=item["egregoreProjectId"] or None,
+                        owner_id=new_assignee_id,
+                        metadata=item.get("metadata"),
+                    )
+                    if default_rev:
+                        ask_reviewer_conn(
+                            conn,
+                            item_id=action_id,
+                            reviewer_id=default_rev,
+                            actor=resolved_author or "user",
+                            status=item["status"],
+                        )
+                        served = served.model_copy(
+                            update={"activeReview": project_active_review_conn(conn, action_id)}
+                        )
     lifecycle.announce(app_handle, closed)
     return served
 

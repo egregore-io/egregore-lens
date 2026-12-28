@@ -8,7 +8,8 @@ import { createTestRuntime, installLensRuntime, LensRuntimeProvider, type LensRu
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
-import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { getActiveViewSlotLocks, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import {
   activeWorkbenchViewIdFromSnapshot,
   requestWorkbenchViewActivation,
@@ -173,5 +174,28 @@ describe("takeover restore when storage fails", () => {
     deactivate("settings");
     expect(mainTitle()).toBe(WORKSPACE_TITLE);
     expect(activeWorkbenchViewIdFromSnapshot()).toBeNull();
+  });
+
+  const tabs = () => {
+    const state = port.getState ? port.getState() : port.state;
+    return surfaceIdsInTree(state.regions.main.tree).map((id) => state.surfaces[id]?.title);
+  };
+  const openChat = (title: string, session: string, asTab = false) => act(() => {
+    port.openTab!({ kind: "chat", title, sessionId: session, regionAffinity: "main", navProvenance: markNavDriven("to") }, { asTab });
+  });
+
+  it("gives the tabs back when a chat is opened over the view, with that chat in front", () => {
+    mount();
+    setMainTitle(WORKSPACE_TITLE);
+    openChat("First chat", "one", true);
+    openChat("Second chat", "two", true);
+    const before = tabs();
+    activate();
+    expect(mainTitle()).not.toBe("Second chat");
+    openChat("First chat", "one");
+    expect(tabs()).toEqual(before);
+    expect(mainTitle()).toBe("First chat");
+    expect(activeWorkbenchViewIdFromSnapshot()).toBeNull();
+    expect(getActiveViewSlotLocks()).toEqual({});
   });
 });

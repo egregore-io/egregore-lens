@@ -84,6 +84,7 @@ def effective_coalesce_window_sec(
 
 def _normalize_policy(raw: dict[str, Any]) -> dict[str, Any]:
     pm = str(raw.get("pm") or "").strip() or None
+    reviewer = str(raw.get("reviewer") or "").strip() or None
     merger = str(raw.get("merger") or "").strip() or None
     members_in = raw.get("members") if isinstance(raw.get("members"), dict) else {}
     members: dict[str, dict[str, Any]] = {}
@@ -124,6 +125,7 @@ def _normalize_policy(raw: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "pm": pm,
+        "reviewer": reviewer,
         "merger": merger,
         "members": members,
         "coalesceWindowSec": coalesce_sec,
@@ -131,6 +133,38 @@ def _normalize_policy(raw: dict[str, Any]) -> dict[str, Any]:
         "roleOverrides": role_overrides,
         "requireApprovedMockupForUi": bool(raw.get("requireApprovedMockupForUi", False)),
     }
+
+
+def resolve_reviewer_id(
+    policy: dict[str, Any] | None,
+    *,
+    builder_id: str | None = None,
+) -> str | None:
+    """Single source of truth for a project's default reviewer.
+
+    Returns the project's configured default reviewer when present, never the
+    ticket's builder/owner, and never falls back to PM.
+    """
+    if not isinstance(policy, dict):
+        return None
+    reviewer = str(policy.get("reviewer") or "").strip()
+    if not reviewer:
+        return None
+    clean_builder = str(builder_id or "").strip()
+    if clean_builder and reviewer.lower() == clean_builder.lower():
+        return None
+    return reviewer
+
+
+def resolve_project_default_reviewer_conn(
+    conn: Any,
+    project_id: str | None,
+    *,
+    builder_id: str | None = None,
+) -> str | None:
+    """Read the project's policy on ``conn`` and resolve its default reviewer."""
+    policy = read_policy_conn(conn, project_id)
+    return resolve_reviewer_id(policy, builder_id=builder_id)
 
 
 def resolve_merger_id(policy: dict[str, Any] | None) -> str | None:
@@ -226,6 +260,50 @@ def set_policy(project_id: str, policy: dict[str, Any]) -> dict[str, Any]:
             "SELECT revision FROM project_role_policies WHERE project_id = ?", (pid,)
         ).fetchone()
         next_rev = (int(existing[0]) + 1) if existing else 1
+        conn.execute(
+            """
+            INSERT INTO project_role_policies (project_id, policy_json, revision, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(project_id) DO UPDATE SET
+                policy_json = excluded.policy_json,
+                revision = excluded.revision,
+                updated_at = excluded.updated_at
+            """,
+            (pid, json.dumps(normalized, ensure_ascii=False), next_rev, now),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    normalized["projectId"] = pid
+    normalized["revision"] = next_rev
+    return normalized
+
+
+def patch_policy(project_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Atomically merge only provided fields into a project's policy inside BEGIN IMMEDIATE."""
+    pid = str(project_id).strip()
+    if not pid:
+        raise ValueError("project_id is required")
+    if not isinstance(patch, dict):
+        raise ValueError("patch must be an object")
+    now = time.time()
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT policy_json, revision FROM project_role_policies WHERE project_id = ?",
+            (pid,),
+        ).fetchone()
+        current = _normalize_policy(json.loads(existing[0]) if existing and existing[0] else {})
+        for key in ("pm", "reviewer", "merger", "members", "coalesceWindowSec", "idleThresholdSec", "roleOverrides"):
+            if key in patch:
+                current[key] = patch[key]
+        normalized = _normalize_policy(current)
+        next_rev = (int(existing[1]) + 1) if existing else 1
         conn.execute(
             """
             INSERT INTO project_role_policies (project_id, policy_json, revision, updated_at)

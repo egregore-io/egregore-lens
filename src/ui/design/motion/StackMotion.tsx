@@ -1,3 +1,4 @@
+import { moving } from "./moving";
 import { Component, type RefObject } from "react";
 import { keepScrolled, LaidOnce } from "./laidOnce";
 import { canMove, GOES } from "./movement";
@@ -105,7 +106,7 @@ export class StackMotion extends Component<Props> {
       const more = box.height - stood.box.height;
       if (this.props.grows && more > 1) {
         const move = piece.animate([{ clipPath: `inset(0 0 ${more}px 0)` }, { clipPath: "inset(0 0 0px 0)" }], { duration: GLIDES, easing: GOES, fill: "both" });
-        this.laid.moves.push(move);
+        this.laid.moves.push(moving(move));
         last = move;
       }
       const way = stood.box.top - box.top + shift;
@@ -133,7 +134,7 @@ export class StackMotion extends Component<Props> {
     const down: Keyframe[] = [shut, ...(from > 0 ? [{ ...shut, offset: from }] : []), ...(to < 1 ? [{ ...open, offset: to }] : []), open];
     const up = down.map((frame) => typeof frame.offset === "number" ? { ...frame, offset: 1 - frame.offset } : frame).reverse();
     const move = piece.animate(back ? up : down, { duration: GLIDES, easing: GOES, fill: "both" });
-    this.laid.moves.push(move);
+    this.laid.moves.push(moving(move));
     return move;
   }
 

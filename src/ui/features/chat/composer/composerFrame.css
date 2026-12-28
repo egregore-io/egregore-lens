@@ -262,6 +262,7 @@
   }
 
   /* Sent, and not begun yet: it reads like the bar that follows it. */
+  .lens-composer-frame-above .lens-composer-auxbar-notice-band { padding: 8px 15px 6px; color: var(--lens-text-muted); font-size: var(--lens-text-sm); }
   .lens-composer-frame-above .lens-composer-auxbar-notice-band:has(> .lens-composer-auxbar-working) { padding: 0; }
   .lens-composer-frame-above .lens-composer-auxbar-working {
     gap: 11px;

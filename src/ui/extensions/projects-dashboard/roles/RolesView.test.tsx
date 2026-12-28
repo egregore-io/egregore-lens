@@ -25,6 +25,16 @@ let teamRulesFile: TeamRulesFile = {
   sha256: "",
   mtime_ms: null,
   size: 0,
+  default_body: "# Team Rules\nRead `/lens-home/team-brief.md`.\n",
+};
+let teamBriefFile: TeamRulesFile = {
+  path: "/lens-home/team-brief.md",
+  exists: true,
+  body: "# Team Brief\nDefault brief text.\n",
+  sha256: "sha-brief-default",
+  mtime_ms: 1700000000000,
+  size: 33,
+  default_body: "# Team Brief\nDefault brief text.\n",
 };
 
 // Skill files & team rules reach the tab through the extension host (the Projects runtime
@@ -37,6 +47,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
       throw new Error("team-rules.md changed on disk");
     }
     teamRulesFile = {
+      ...teamRulesFile,
       path: "/lens-home/team-rules.md",
       exists: true,
       body,
@@ -45,6 +56,22 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
       size: body.length,
     };
     return teamRulesFile;
+  }),
+  readTeamBriefFile: vi.fn(async () => teamBriefFile),
+  saveTeamBriefFile: vi.fn(async (body: string, baseSha?: string | null) => {
+    if (baseSha !== undefined && baseSha !== null && baseSha !== teamBriefFile.sha256) {
+      throw new Error("team-brief.md changed on disk");
+    }
+    teamBriefFile = {
+      ...teamBriefFile,
+      path: "/lens-home/team-brief.md",
+      exists: true,
+      body,
+      sha256: `sha-brief-${body.length}`,
+      mtime_ms: Date.now(),
+      size: body.length,
+    };
+    return teamBriefFile;
   }),
   readProjectSkillFile: vi.fn(async (project_id: string, name: string) =>
     files.get(name) ?? { project_id, name, path: `/p/${name}/SKILL.md`, exists: false, body: "", versions: [] }),
@@ -112,6 +139,16 @@ describe("Roles tab", () => {
       sha256: "",
       mtime_ms: null,
       size: 0,
+      default_body: "# Team Rules\nRead `/lens-home/team-brief.md`.\n",
+    };
+    teamBriefFile = {
+      path: "/lens-home/team-brief.md",
+      exists: true,
+      body: "# Team Brief\nDefault brief text.\n",
+      sha256: "sha-brief-default",
+      mtime_ms: 1700000000000,
+      size: 33,
+      default_body: "# Team Brief\nDefault brief text.\n",
     };
   });
   afterEach(() => {
@@ -412,6 +449,71 @@ describe("Roles tab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(teamRulesFile.exists).toBe(true));
     expect(teamRulesFile.body).toBe("# Team Rules\nAlways run RCA first.\n");
+
+    // Switch to team-brief.md, edit it, and restore the bundled Lens default.
+    fireEvent.click(screen.getByRole("button", { name: "team-brief.md" }));
+    expect((await screen.findByTestId("team-brief-disk-path")).textContent).toContain("/lens-home/team-brief.md");
+    fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+    const briefEditor = screen.getByLabelText("Edit team-brief.md") as HTMLTextAreaElement;
+    fireEvent.change(briefEditor, { target: { value: "# Team Brief\nEdited brief.\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(teamBriefFile.body).toBe("# Team Brief\nEdited brief.\n"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Restore default" }));
+    expect((screen.getByLabelText("Edit team-brief.md") as HTMLTextAreaElement).value).toBe(
+      "# Team Brief\nDefault brief text.\n",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(teamBriefFile.body).toBe("# Team Brief\nDefault brief text.\n"));
+  });
+
+  it("preserves dirty drafts across rules-to-brief-to-rules switches and guards late saves by edit revision", async () => {
+    const host = await import("@/ui/extensions/host");
+    let resolveRulesSave: ((file: TeamRulesFile) => void) | null = null;
+    vi.mocked(host.saveTeamRulesFile).mockImplementationOnce(
+      () =>
+        new Promise<TeamRulesFile>((resolve) => {
+          resolveRulesSave = resolve;
+        }),
+    );
+
+    renderView();
+    fireEvent.click(within(nav()).getByRole("button", { name: /Team rules/ }));
+    await screen.findByTestId("team-rules-disk-path");
+
+    // 1. Edit team-rules.md, switch to team-brief.md, switch back -> unsaved draft stays intact.
+    fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+    const rulesEditor = screen.getByLabelText("Edit team-rules.md") as HTMLTextAreaElement;
+    fireEvent.change(rulesEditor, { target: { value: "# Team Rules\nFirst draft\n" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "team-brief.md" }));
+    await screen.findByTestId("team-brief-disk-path");
+    fireEvent.click(screen.getByRole("button", { name: "team-rules.md" }));
+    expect((screen.getByLabelText("Edit team-rules.md") as HTMLTextAreaElement).value).toBe(
+      "# Team Rules\nFirst draft\n",
+    );
+
+    // 2. Start saving First draft, type Second draft while save is in flight, resolve First -> Second draft stays!
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(resolveRulesSave).not.toBeNull());
+    fireEvent.change(screen.getByLabelText("Edit team-rules.md"), {
+      target: { value: "# Team Rules\nSecond draft\n" },
+    });
+    const savedFirst: TeamRulesFile = {
+      ...teamRulesFile,
+      exists: true,
+      body: "# Team Rules\nFirst draft\n",
+      sha256: "sha-first",
+      mtime_ms: Date.now(),
+      size: 25,
+    };
+    teamRulesFile = savedFirst;
+    resolveRulesSave!(savedFirst);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByLabelText("Edit team-rules.md") as HTMLTextAreaElement).value).toBe(
+      "# Team Rules\nSecond draft\n",
+    );
   });
 
   it("shows read-only role tool requirements and routes per-agent grants to live MCP Hub while saving standing instructions addendum (D-116)", async () => {

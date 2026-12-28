@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { chatContractToViewModel } from "@/ui/features/chat/lens-copilot/adapters/chatContractAdapter";
+import { LensMessageView } from "@/ui/features/chat/lens-copilot/components/LensMessageView";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
 import {
   buildNexusSessionHistoryAddOn,
@@ -44,6 +47,11 @@ const ROWS: NexusConversationRow[] = [
   },
 ];
 
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
 describe("Nexus session history add-on", () => {
   it("enables both branch and rewind for claude/codex/opencode and invokes RPCs", async () => {
     const invokeFork = vi.fn(async () => ({
@@ -69,6 +77,7 @@ describe("Nexus session history add-on", () => {
 
     const caps = resolveSessionHistoryCapabilities(null, "claude", "headed");
     const history = buildNexusSessionHistoryAddOn({
+      offered: true,
       capabilities: caps,
       rows: ROWS,
       invokeFork,
@@ -140,6 +149,7 @@ describe("Nexus session history add-on", () => {
 
     const caps = resolveSessionHistoryCapabilities(null, "agy", "headed");
     const history = buildNexusSessionHistoryAddOn({
+      offered: true,
       capabilities: caps,
       rows: ROWS,
       invokeFork,
@@ -171,6 +181,7 @@ describe("Nexus session history add-on", () => {
   it("disables both actions with explicit reason for unsupported harnesses", () => {
     const caps = resolveSessionHistoryCapabilities(null, "hermes", "headless");
     const history = buildNexusSessionHistoryAddOn({
+      offered: true,
       capabilities: caps,
       rows: ROWS,
       invokeFork: vi.fn(),
@@ -192,5 +203,43 @@ describe("Nexus session history add-on", () => {
     expect(vm.canRewind).toBe(false);
     expect(vm.branchDisabledReason).toContain("doesn't support history actions");
     expect(vm.rewindDisabledReason).toContain("doesn't support history actions");
+  });
+
+  it("is drawn but disabled while Lens does not offer it, whatever Nexus says it can do", async () => {
+    const invokeFork = vi.fn();
+    const invokeRewind = vi.fn();
+    const history = buildNexusSessionHistoryAddOn({
+      capabilities: resolveSessionHistoryCapabilities({
+        canFork: true, canRewind: true, forkReason: null, rewindReason: null,
+        restoresFiles: false, granularity: "turn", rewindInPlace: false,
+      }, "claude", "headed"),
+      rows: ROWS,
+      invokeFork,
+      invokeRewind,
+    });
+    const vm = chatContractToViewModel(buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "claude",
+      operatorName: "supervisor",
+      rows: ROWS,
+      inFlight: false,
+      history,
+      onSubmit: async () => {},
+    }));
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    render(<LensMessageView viewModel={vm} />);
+    for (const name of ["Undo this turn", "Branch conversation from here", "Edit message"]) {
+      const buttons = screen.getAllByRole("button", { name });
+      for (const button of buttons) {
+        expect((button as HTMLButtonElement).disabled).toBe(true);
+        expect(button.title).toBe("Coming in a later version");
+        fireEvent.click(button);
+      }
+    }
+    await expect(vm.branchFromMessage(1, "m_2")).rejects.toThrow("Coming in a later version");
+    await expect(vm.editMessage(0, "m_1", "another first prompt")).rejects.toThrow("Coming in a later version");
+    expect(invokeFork).not.toHaveBeenCalled();
+    expect(invokeRewind).not.toHaveBeenCalled();
   });
 });

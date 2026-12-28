@@ -13,6 +13,8 @@ export type LensSuggestion = {
 export type LensChatViewModel = {
   activeProvider?: string | null;
   bootError: string | null;
+  /** False: a sent message has nothing here to edit it with, so there is no pencil. */
+  offersHistory?: boolean;
   canBranch?: boolean;
   branchDisabledReason?: string;
   canRewind: boolean;
@@ -69,6 +71,7 @@ export function chatContractToViewModel(
   return {
     activeProvider,
     bootError: contract.core.lifecycle.bootError,
+    offersHistory: history.available,
     canBranch: history.available && (history.canBranch ?? true),
     branchDisabledReason: history.available ? history.branchDisabledReason : history.reason,
     canRewind: history.available && (history.canRewind ?? true),

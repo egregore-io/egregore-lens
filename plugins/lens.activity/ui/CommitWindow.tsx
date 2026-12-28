@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
 import { ArrowLeft, Check, ChevronRight, Copy, GitMerge, PanelRightOpen, X } from "lucide-react";
@@ -536,9 +537,7 @@ export function CommitWindow({
 
           <div ref={bodyRef} className={`cwin-body${showCommentsColumn ? " is-withp" : ""}`}>
             {status === "loading" ? (
-              <div className="cwin-state" role="status">
-                Reading changes…
-              </div>
+              <div className="cwin-state"><PageComing shape="code" label="Reading changes…" /></div>
             ) : status === "missing" ? (
               <div className="cwin-state">
                 {!projectId ? (

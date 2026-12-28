@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Check, GitFork, History, LayoutGrid, ListTree, MessageSquare, MessagesSquare, PanelLeft, ShieldCheck, X } from "lucide-react";
 import { MockupPageMenu, useMockupPages } from "./MockupPageMenu";
@@ -848,7 +849,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
           onHeaderChange={setRunHeader}
         />
       ) : runProbing ? (
-        <p role="status" className="mockups-empty">Opening mock-up…</p>
+        <PageComing className="mockups-coming" shape="cards" label="Opening mock-up…" />
       ) : doc && runLink && runLoad.status === "error" ? (
         // A run with no valid generation (e.g. an empty manifest): say why, in the pane's own
         // empty state, instead of treating the manifest as an unsupported file.
@@ -862,7 +863,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
           <button className="mockups-empty-browse" onClick={retry} type="button">Try again</button>
         </div>
       ) : loadingIndex ? (
-        <p role="status" className="mockups-empty">Opening mock-up…</p>
+        <PageComing className="mockups-coming" shape="cards" label="Opening mock-up…" />
       ) : doc && inMenu ? (
         <MockupPageMenu pages={pages} onOpen={(path) => {
           setHeaderState(null);

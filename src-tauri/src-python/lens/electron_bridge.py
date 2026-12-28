@@ -708,9 +708,17 @@ async def main() -> None:
         len(warmup_domains),
     )
     app_handle = ElectronAppHandle()
+    # Seed default team-brief.md / team-rules.md before accepting any RPC so
+    # an early agent launch or settings read never misses the brief.
+    try:
+        from lens.domains.projects.role_skills import ensure_default_team_rules
+
+        ensure_default_team_rules()
+    except Exception:  # noqa: BLE001 - starter rules seed is best-effort
+        logger.warning("[electron-bridge] could not seed default team-rules.md", exc_info=True)
     # Start serving stdin RPCs immediately; run non-blocking
-    # background startup chores (domain/plugin warmup, board scheduler, starter
-    # rules, reply door, MCP hub providers) concurrently so first UI paint never
+    # background startup chores (domain/plugin warmup, board scheduler,
+    # reply door, MCP hub providers) concurrently so first UI paint never
     # waits on unused services or subprocess startup.
     stdin_task = asyncio.create_task(read_stdin(app_handle), name="electron-bridge-stdin")
 
@@ -745,12 +753,6 @@ async def main() -> None:
             board_scheduler.start_board_scheduler()
         except Exception:  # noqa: BLE001
             logger.warning("[electron-bridge] board scheduler startup failed", exc_info=True)
-        try:
-            from lens.domains.projects.role_skills import ensure_default_team_rules
-
-            await asyncio.to_thread(ensure_default_team_rules)
-        except Exception:  # noqa: BLE001 - starter rules seed is best-effort
-            logger.warning("[electron-bridge] could not seed default team-rules.md", exc_info=True)
         await _start_comment_reply_door(app_handle)
         await _start_mcp_hub_providers(app_handle)
         warmup_ms = round((time.monotonic() - warmup_started) * 1000.0, 1)

@@ -243,7 +243,7 @@ describe("restored linked session pane on cold boot / page reload", () => {
       gatewayUrl: GW,
     });
     const observeTailCalls = invoke.mock.calls.filter(([v]) => v === "observe_tail");
-    const banner = screen.queryByText(/This conversation is linked on another Gateway/i)?.textContent ?? null;
+    const banner = screen.queryByText(/This chat belongs to another Nexus/i)?.textContent ?? null;
 
     expect({
       banner,
@@ -290,7 +290,7 @@ describe("restored linked session pane on cold boot / page reload", () => {
       gatewayUrl: GW,
     });
     const observeTailCalls = invoke.mock.calls.filter(([v]) => v === "observe_tail");
-    const banner = screen.queryByText(/This conversation is linked on another Gateway/i)?.textContent ?? null;
+    const banner = screen.queryByText(/This chat belongs to another Nexus/i)?.textContent ?? null;
 
     expect({
       banner,

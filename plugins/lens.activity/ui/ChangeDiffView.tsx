@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -673,7 +674,7 @@ export function ChangeDiffView({
                       </button>
                     </div>
                   ) : meta.path === activePath ? (
-                    <div className="chg-fb-empty" role="status">Reading diff…</div>
+                    <div className="chg-fb-empty"><PageComing shape="code" label="Reading diff…" /></div>
                   ) : null}
                 </section>
               )}

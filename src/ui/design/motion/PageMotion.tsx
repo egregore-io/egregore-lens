@@ -1,6 +1,7 @@
 import { Component, createRef } from "react";
 import { keepScrolled, LaidOnce } from "./laidOnce";
 import { canMove, GOES } from "./movement";
+import { moving } from "./moving";
 
 const PUSHES = 260;
 const FADES = 140;
@@ -65,8 +66,8 @@ export class PageMotion extends Component<Props> {
       for (const { child } of old) this.laid.carry(child, [0, 0], [-way * home.width, 0], timing);
     } else {
       const timing = { duration: FADES, easing: GOES, fill: "both" } as const;
-      for (const child of fresh) this.laid.moves.push(child.animate([{ opacity: 0 }, { opacity: 1 }], timing));
-      for (const { child } of old) this.laid.moves.push(child.animate([{ opacity: 1 }, { opacity: 0 }], timing));
+      for (const child of fresh) this.laid.moves.push(moving(child.animate([{ opacity: 0 }, { opacity: 1 }], timing)));
+      for (const { child } of old) this.laid.moves.push(moving(child.animate([{ opacity: 1 }, { opacity: 0 }], timing)));
     }
     const last = this.laid.moves.at(-1);
     if (last) last.onfinish = () => this.laid.settle();

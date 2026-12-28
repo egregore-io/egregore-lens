@@ -175,10 +175,17 @@ export function SharedBar({ stamp }: { stamp: unknown }) {
     const sizes = new ResizeObserver(told);
     const strip = row.ownerDocument.querySelector(SIDE_STRIP);
     for (const element of [row, ...row.querySelectorAll(`${MAIN}, ${SIDE}`), ...(strip ? [strip] : [])]) sizes.observe(element);
+    // A name that stands alone gets wider with what is said beside it, and can come later than its bar.
+    const names = new MutationObserver(told);
+    for (const head of [...row.querySelectorAll(`${MAIN} .lens-surface-frame-row`), ...(strip ? [strip] : [])]) {
+      names.observe(head, { childList: true, subtree: true });
+      for (const name of head.querySelectorAll(".lens-surface-frame-identity")) sizes.observe(name);
+    }
     for (const tab of [...row.querySelectorAll(".lens-pane-tab"), ...(strip?.querySelectorAll('[role="tab"]') ?? [])]) sizes.observe(tab);
     row.addEventListener("focusin", focused);
     return () => {
       sizes.disconnect();
+      names.disconnect();
       unfollow();
       rested();
       forget();

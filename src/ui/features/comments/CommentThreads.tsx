@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-
+  type ReactNode,
   type RefObject,
 } from "react";
 import { ChevronRight, CircleCheck, MessageSquarePlus, Send } from "lucide-react";
@@ -141,6 +141,10 @@ export type CommentThreadsProps = {
   emptyText?: string | null;
   /** How many threads there are, once they are read, and whether something here is half written. */
   onCount?: (count: { open: number; closed: number; begun: boolean }) => void;
+  /** The comments are read, or could not be: whoever waits for them can go on. */
+  onAnswered?: () => void;
+  /** Stands there while they are read, instead of the words. */
+  whileLoading?: ReactNode;
   /** Project conversation display only. C40 provenance and stored labels stay unchanged. */
   localAuthorLabel?: (stored: string) => string | undefined;
   /** A tight card (a Board card): the reply hint is one word and the recipient its avatar. */
@@ -253,6 +257,8 @@ function CommentThreadsPanel({
   newCommentLabel,
   emptyText,
   onCount,
+  onAnswered,
+  whileLoading,
   threadFilter,
   hasOlderThreads,
   scope,
@@ -824,6 +830,10 @@ function CommentThreadsPanel({
   useLayoutEffect(() => {
     if (counted) onCount?.({ open: openCount, closed: closedCount, begun: halfWritten });
   }, [counted, openCount, closedCount, halfWritten, onCount]);
+  const answered = state.phase === "ready";
+  useLayoutEffect(() => {
+    if (answered) onAnswered?.();
+  }, [answered, onAnswered]);
   // What a marker opened, and what was just written, comes into view: once.
   const plateAsked = useRef("");
   useEffect(() => {
@@ -1101,7 +1111,7 @@ function CommentThreadsPanel({
           {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
           {open.length ? <ol>{open.map(plate)}</ol> : null}
           {state.phase === "loading" && !visibleThreads.length ? (
-            <p className="lens-comments-empty" role="status">Loading comments</p>
+            whileLoading ?? <p className="lens-comments-empty" role="status">Loading comments</p>
           ) : null}
           {state.phase === "ready" && !visibleThreads.length && !state.loadError && !unavailable && emptyText !== null ? (
             <p className="lens-comments-empty">

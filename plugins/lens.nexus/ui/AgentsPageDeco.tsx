@@ -6,6 +6,7 @@
  * invokes separated commands from `agentsPageCommands`.
  */
 
+import { PageComing } from "@/ui/design/patterns/layout";
 import { BarFill } from "@/ui/design/motion/Rolls";
 import { PageMotion } from "@/ui/design/motion/PageMotion";
 import { useSideSheet } from "@/ui/design/motion/useSideSheet";
@@ -2439,28 +2440,26 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
         </button>
       </header>
 
-      {rows.length === 0 ? (
+      {rows.length === 0 && loading ? (
+        <PageComing shape="cards" label="Loading agents…" />
+      ) : rows.length === 0 ? (
         <div className="nx-ag-empty-pane">
           <div>
             <h2>
-              {loading
-                ? "Loading agents…"
-                : rosterError
-                  ? "Could not read the agent list"
-                  : offline
-                    ? "Nexus is offline"
-                    : "No agents yet"}
+              {rosterError
+                ? "Could not read the agent list"
+                : offline
+                  ? "Nexus is offline"
+                  : "No agents yet"}
             </h2>
-            {!loading ? (
-              <p>
-                {rosterError
-                  ? rosterError
-                  : offline
-                    ? "Reconnect to see your agents."
-                    : "Start an agent on this computer to see it here."}
-              </p>
-            ) : null}
-            {!loading && rosterError ? (
+            <p>
+              {rosterError
+                ? rosterError
+                : offline
+                  ? "Reconnect to see your agents."
+                  : "Start an agent on this computer to see it here."}
+            </p>
+            {rosterError ? (
               <button
                 type="button"
                 className="nx-ag-btn"

@@ -1560,7 +1560,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       more();
       const actions = within(await screen.findByRole("menu"));
       expect(actions.getAllByRole("menuitem").map(row => row.textContent)).toEqual([
-        "Documents", "Coding mode", "Projects Center", "Edit",
+        "Documents", "Coding mode", "Decisions", "Needs you", "Statistics", "Projects Center", "Edit",
       ]);
     });
 
@@ -1778,13 +1778,10 @@ describe("ProjectsDashboardSurface navigation", () => {
           return within(trigger.closest("details")!);
         };
         const actions = menu();
+        expect(actions.getByRole("button", { name: "New document" })).toBeTruthy();
         expect(actions.getByRole("button", { name: "Launch agent" })).toBeTruthy();
-        expect(actions.getByRole("button", { name: "Link existing" })).toBeTruthy();
-        fireEvent.click(actions.getByRole("button", { name: "Recent reports" }));
-        expect(await within(await screen.findByRole("region", { name: "Recent reports" })).findByText("No saved reports.")).toBeTruthy();
-        fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
-        fireEvent.click(menu().getByRole("button", { name: "Coding/Files" }));
-        expect(await screen.findByText("Linked folders")).toBeTruthy();
+        expect(actions.getByRole("button", { name: "Link an agent" })).toBeTruthy();
+        expect(actions.getByRole("button", { name: "Link folder" })).toBeTruthy();
         expect(storageState.get("overview:layout:v1")).toBe("widgets");
       } finally {
         document.documentElement.removeAttribute("data-lens-mobile");
@@ -1966,7 +1963,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       fireEvent.keyDown(more, { key: "Enter" });
       let menu = within(await screen.findByRole("menu"));
       expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
-        "New session", "Documents", "Coding mode", "Projects Center", "Edit", "Concierge",
+        "New session", "Documents", "Coding mode", "Decisions", "Needs you", "Statistics", "Projects Center", "Edit", "Concierge",
       ]);
       expect(menu.getByRole("menuitem", { name: "Coding mode" }).getAttribute("aria-disabled")).toBe("true");
       fireEvent.click(menu.getByRole("menuitem", { name: "Documents" }));
@@ -2163,7 +2160,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         const widget = await screen.findByRole("region", { name: title });
         expect(within(widget).getByRole("img", { name: `${title} unavailable` }).textContent).toContain("—");
       }
-      expect(screen.getByRole("button", { name: "Link folder" })).toBeTruthy();
+      expect(within(screen.getByRole("region", { name: "Folders" })).getByRole("button", { name: "Link folder" })).toBeTruthy();
     });
 
     it("lists the project's plans as its trackers and opens one as a page of the Nerve Center tab", async () => {

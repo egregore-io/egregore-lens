@@ -29,7 +29,8 @@ SKILL_FILE_NAME_RE = re.compile(r"^(lens-projects|role-[a-z0-9][a-z0-9-]{0,62})$
 MAX_SKILL_BYTES = 256 * 1024
 MAX_INSTRUCTIONS_BYTES = 64 * 1024
 TEAM_RULES_FILENAME = "team-rules.md"
-DEFAULT_TEAM_RULES = (
+TEAM_BRIEF_FILENAME = "team-brief.md"
+_PRIOR_DEFAULT_TEAM_RULES = (
     "# Team Rules\n\n"
     "Standing instructions shared across every project and role.\n"
     "Edit here in Lens or directly on disk — there is only one copy.\n"
@@ -41,6 +42,61 @@ DEFAULT_TEAM_RULES = (
     "(or `command` / `signInUrl`) instead of only writing it in chat. "
     "Call `action_board__resolve_attention` (or `lens-cmd attention resolve`) once unblocked.\n"
 )
+DEFAULT_TEAM_BRIEF = (
+    "# Team Brief\n\n"
+    "How agents work together here. Read it at your first start, and again after your conversation was summarized. "
+    "The person can change this file at any time; what they write counts.\n\n"
+    "## Who decides\n\n"
+    "The person you work for decides what gets built and how it looks. You decide how you get there.\n\n"
+    "- **Just do it:** the order of your work, tests, reading, repairs inside your task, names, small choices with an obvious answer. "
+    "Say afterwards what you did.\n"
+    "- **Ask first:** deleting something you did not make, publishing or pushing, installing, spending money, sending something to other people, "
+    "changing live data, or when two ways lead to different products.\n"
+    "- **Something new that people see:** show a drawing or a short description first and wait for a yes.\n\n"
+    "## When you need the person\n\n"
+    "Do not only write it in the chat. Use `lens-cmd attention request` with a short reason and a link or command, "
+    "so that it shows under \"Needs you\". Take it back with `lens-cmd attention resolve` once it is settled.\n\n"
+    "## Tickets\n\n"
+    "- Look for an existing ticket before you make one.\n"
+    "- One ticket, one owner, one branch. Finish it before you start the next.\n"
+    "- Progress goes on the ticket, not into messages.\n"
+    "- A ticket is done when what was asked for works, not when the code is written.\n\n"
+    "## Names\n\n"
+    "Names say what a thing does. No ticket numbers, agent names, dates or versions in names of files, functions and tests. "
+    "They belong in branches, commits and tickets.\n\n"
+    "## Messages\n\n"
+    "Write to another agent or to the person when something is finished, blocked or dangerous. "
+    "One message with everything in it. No thanks, no \"standing by\".\n\n"
+    "- Say first what it means for the reader, then the details.\n"
+    "- Name files with their full path.\n"
+    "- Say what you tested and what you did not. If you were wrong, say so.\n\n"
+    "## Care\n\n"
+    "- Never show or store passwords, keys or tokens in messages, tickets, logs or commits.\n"
+    "- Look at what is there before you overwrite or delete it.\n"
+    "- Do not claim that something works before you saw it work.\n\n"
+    "## Memory\n\n"
+    "If you can search earlier conversations (`memory__search`), do it before you ask the person something they may have answered already. "
+    "If memory and the present state differ, the present state counts.\n"
+)
+
+
+def default_team_rules(brief_path: Path | None = None) -> str:
+    """Short default team-rules.md (< 4 KiB) pointing agents to the full path of team-brief.md."""
+    target = str(brief_path) if brief_path is not None else str(_team_brief_path())
+    return (
+        "# Team Rules\n\n"
+        f"Read `{target}` in full at your first start, and again after your conversation is summarized. "
+        "It holds the working rules for this team.\n\n"
+        "## When blocked on the operator\n\n"
+        "When you need the operator to act or answer (a decision, an install, a sign-in, or a question "
+        "only they can answer), call `action_board__request_attention` (or `lens-cmd attention request`) "
+        "with the right `type` (`decision`, `conversation`, or `action`), a short `reason`, and a `link` "
+        "(or `command` / `signInUrl`) instead of only writing it in chat. "
+        "Call `action_board__resolve_attention` (or `lens-cmd attention resolve`) once unblocked.\n"
+    )
+
+
+DEFAULT_TEAM_RULES = default_team_rules(Path(TEAM_BRIEF_FILENAME))
 _VERSIONS = ".versions"
 _LOG = "log.jsonl"
 
@@ -62,6 +118,7 @@ class TeamRulesFile(BaseModel):
     sha256: str
     mtime_ms: int | None = None
     size: int = 0
+    default_body: str = ""
 
 
 class ProjectSkillFileArgs(BaseModel):
@@ -174,52 +231,41 @@ def _write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
-def _team_rules_path() -> Path:
+def _global_doc_path(filename: str) -> Path:
     from lens.domains.projects import _helpers
 
     home = Path(_helpers.LENS_DATA_HOME)
-    path = home / TEAM_RULES_FILENAME
-    for candidate in (home, path):
+    abs_home = Path(os.path.abspath(home))
+    path = abs_home / filename
+    for candidate in (home, abs_home, path):
         if candidate.is_symlink():
-            raise RuntimeError("The global team-rules file path could not be verified.")
+            raise RuntimeError(f"The global {filename} file path could not be verified.")
     return path
+
+
+def _team_rules_path() -> Path:
+    return _global_doc_path(TEAM_RULES_FILENAME)
+
+
+def _team_brief_path() -> Path:
+    return _global_doc_path(TEAM_BRIEF_FILENAME)
 
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _team_rules_payload(path: Path) -> TeamRulesFile:
-    if path.is_symlink():
-        raise RuntimeError("The global team-rules file path could not be verified.")
-    exists = path.is_file()
-    raw = path.read_bytes() if exists else b""
-    mtime_ms = int(path.stat().st_mtime * 1000) if exists else None
-    return TeamRulesFile(
-        path=str(path),
-        exists=exists,
-        body=raw.decode("utf-8") if exists else "",
-        sha256=_sha256_bytes(raw) if exists else "",
-        mtime_ms=mtime_ms,
-        size=len(raw),
-    )
+def _encode_native_newlines(text: str) -> bytes:
+    normalized = text.replace("\r\n", "\n")
+    if os.linesep != "\n":
+        normalized = normalized.replace("\n", os.linesep)
+    return normalized.encode("utf-8")
 
 
-def read_team_rules_file() -> TeamRulesFile:
-    """Read the single-copy global team rules `.md` file directly from disk (D-115)."""
-    return _team_rules_payload(_team_rules_path())
-
-
-def ensure_default_team_rules() -> bool:
-    """Seed ``LENS_DATA_HOME/team-rules.md`` once if absent; never clobber an existing file.
-
-    Returns ``True`` when the starter file was created, ``False`` if it already existed.
-    """
-    path = _team_rules_path()
+def _write_exclusive_if_absent(path: Path, data: bytes) -> bool:
     if path.exists() or path.is_symlink():
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = DEFAULT_TEAM_RULES.encode("utf-8")
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
@@ -237,6 +283,92 @@ def ensure_default_team_rules() -> bool:
     return True
 
 
+def _global_doc_payload(path: Path, *, default_body: str) -> TeamRulesFile:
+    if path.is_symlink():
+        raise RuntimeError(f"The global {path.name} file path could not be verified.")
+    exists = path.is_file()
+    raw = path.read_bytes() if exists else b""
+    mtime_ms = int(path.stat().st_mtime * 1000) if exists else None
+    return TeamRulesFile(
+        path=str(path),
+        exists=exists,
+        body=raw.decode("utf-8") if exists else "",
+        sha256=_sha256_bytes(raw) if exists else "",
+        mtime_ms=mtime_ms,
+        size=len(raw),
+        default_body=default_body,
+    )
+
+
+def read_team_rules_file() -> TeamRulesFile:
+    """Read the single-copy global team rules `.md` file directly from disk (D-115)."""
+    brief_path = _team_brief_path()
+    return _global_doc_payload(_team_rules_path(), default_body=default_team_rules(brief_path))
+
+
+def read_team_brief_file() -> TeamRulesFile:
+    """Read the single-copy global team brief `.md` file directly from disk."""
+    return _global_doc_payload(_team_brief_path(), default_body=DEFAULT_TEAM_BRIEF)
+
+
+def ensure_default_team_brief() -> bool:
+    """Seed ``LENS_DATA_HOME/team-brief.md`` once if absent; never overwrite an existing file."""
+    path = _team_brief_path()
+    return _write_exclusive_if_absent(path, _encode_native_newlines(DEFAULT_TEAM_BRIEF))
+
+
+def ensure_default_team_rules() -> bool:
+    """Seed ``LENS_DATA_HOME/team-brief.md`` and ``LENS_DATA_HOME/team-rules.md``.
+
+    - On a fresh install: creates ``team-brief.md`` and a short ``team-rules.md``
+      pointing to it by full path.
+    - On an upgrade: adds ``team-brief.md`` if absent, and upgrades ``team-rules.md``
+      ONLY if it still matches the exact prior bundled default (ignoring CRLF vs LF).
+      User edits and empty files are never overwritten.
+    """
+    brief_path = _team_brief_path()
+    ensure_default_team_brief()
+    rules_path = _team_rules_path()
+    target_bytes = _encode_native_newlines(default_team_rules(brief_path))
+    if not rules_path.exists() and not rules_path.is_symlink():
+        return _write_exclusive_if_absent(rules_path, target_bytes)
+    if rules_path.is_symlink() or not rules_path.is_file():
+        return False
+    try:
+        existing_text = rules_path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    normalized = existing_text.replace("\r\n", "\n")
+    if normalized != _PRIOR_DEFAULT_TEAM_RULES:
+        return False
+    _write_atomic(rules_path, target_bytes)
+    return True
+
+
+def _save_global_doc_file(
+    path: Path,
+    body: str,
+    *,
+    label: str,
+    default_body: str,
+    base_sha256: str | None = None,
+) -> TeamRulesFile:
+    if "\x00" in body:
+        raise ValueError(f"{label} cannot contain NUL bytes.")
+    data = body.encode("utf-8")
+    if len(data) > MAX_INSTRUCTIONS_BYTES:
+        raise ValueError(f"{label} are limited to 64 KB.")
+    current = _global_doc_payload(path, default_body=default_body)
+    if base_sha256 is not None and current.sha256 != base_sha256:
+        raise SkillFileConflict(
+            f"{path.name} changed on disk since you opened it. Reload it, then save again."
+        )
+    if current.exists and current.body.encode("utf-8") == data:
+        return current
+    _write_atomic(path, data)
+    return _global_doc_payload(path, default_body=default_body)
+
+
 def save_team_rules_file(
     body: str,
     *,
@@ -246,21 +378,29 @@ def save_team_rules_file(
 
     Optimistic concurrency uses on-disk SHA-256 so hand edits are never silently clobbered.
     """
-    if "\x00" in body:
-        raise ValueError("Team rules cannot contain NUL bytes.")
-    data = body.encode("utf-8")
-    if len(data) > MAX_INSTRUCTIONS_BYTES:
-        raise ValueError("Team rules are limited to 64 KB.")
-    path = _team_rules_path()
-    current = _team_rules_payload(path)
-    if base_sha256 is not None and current.sha256 != base_sha256:
-        raise SkillFileConflict(
-            "team-rules.md changed on disk since you opened it. Reload it, then save again."
-        )
-    if current.exists and current.body.encode("utf-8") == data:
-        return current
-    _write_atomic(path, data)
-    return _team_rules_payload(path)
+    brief_path = _team_brief_path()
+    return _save_global_doc_file(
+        _team_rules_path(),
+        body,
+        label="Team rules",
+        default_body=default_team_rules(brief_path),
+        base_sha256=base_sha256,
+    )
+
+
+def save_team_brief_file(
+    body: str,
+    *,
+    base_sha256: str | None = None,
+) -> TeamRulesFile:
+    """Save the single-copy global team brief `.md` file directly on disk."""
+    return _save_global_doc_file(
+        _team_brief_path(),
+        body,
+        label="Team brief",
+        default_body=DEFAULT_TEAM_BRIEF,
+        base_sha256=base_sha256,
+    )
 
 
 def _payload(project_id: str, name: str, folder: Path) -> ProjectSkillFile:
@@ -353,6 +493,14 @@ async def team_rules_file_read_impl(body: TeamRulesFileArgs, app_handle: object)
 
 async def team_rules_file_save_impl(body: TeamRulesFileSaveArgs, app_handle: object) -> TeamRulesFile:
     return save_team_rules_file(body.body, base_sha256=body.base_sha256)
+
+
+async def team_brief_file_read_impl(body: TeamRulesFileArgs, app_handle: object) -> TeamRulesFile:
+    return read_team_brief_file()
+
+
+async def team_brief_file_save_impl(body: TeamRulesFileSaveArgs, app_handle: object) -> TeamRulesFile:
+    return save_team_brief_file(body.body, base_sha256=body.base_sha256)
 
 
 async def project_skill_file_read_impl(body: ProjectSkillFileArgs, app_handle: object) -> ProjectSkillFile:

@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { PageMotion } from "@/ui/design/motion/PageMotion";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -321,9 +322,7 @@ export function ChangesTab({
   if (snapshot.status === "loading") {
     return (
       <div className="changes-tab" ref={rootRef} tabIndex={-1} onKeyDown={handleTabKeyDown}>
-        <p className="changes-status" role="status" data-lens-opening-pending="">
-          Reading changes…
-        </p>
+        <PageComing label="Reading changes…" />
       </div>
     );
   }

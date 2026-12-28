@@ -27,8 +27,8 @@
     color: var(--lens-text-primary); letter-spacing: -.033em;
   }
   .pc-dock .pc-switch svg:first-child {
-    width: 29px; height: 29px; padding: 6px; border-radius: var(--lens-radius-lg); color: var(--pc-blue);
-    background: color-mix(in srgb,var(--lens-project-blue) 18%, transparent);
+    width: 29px; height: 29px; padding: 6px; border-radius: var(--lens-radius-lg); color: var(--pc-project-color, var(--pc-blue));
+    background: color-mix(in srgb, var(--pc-project-color, var(--lens-project-blue)) 18%, transparent);
   }
   .pc-dock.lens-projects-tab-row > .lens-projects-tabs {
     gap: 4px; overflow: auto; scrollbar-width: none; flex: 0 1 auto;
@@ -59,7 +59,6 @@
   .pc-dock .pc-quick details button { padding: .45em .85em; margin: 0; border-radius: .65em; }
   .pc-dock :is(button,summary):hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
   .pc-dock .lens-projects-tab-actions { margin-inline-start: 0; }
-  .pc-dock .lens-projects-tab-actions::after { content: "More project actions"; }
   @container projects-dashboard (min-width: 1850px) {
     .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock { justify-content: start; gap: 4em; }
     .pc-dock .pc-quick { margin-left: auto; }

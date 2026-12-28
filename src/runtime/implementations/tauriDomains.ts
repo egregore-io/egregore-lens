@@ -4074,6 +4074,56 @@ export async function updateProject(
   return invokeBackend<Project>("projects.update_project", { project_id, ...patch });
 }
 
+export type ProjectAssetSlot = "cover" | "icon";
+
+export interface ProjectAssetData {
+  slot: ProjectAssetSlot;
+  file: string;
+  mime: string;
+  sha256: string;
+  data_url: string;
+}
+
+export interface SaveProjectAssetResult {
+  project: Project;
+  asset: ProjectAssetData;
+}
+
+export async function saveProjectAsset(
+  project_id: string,
+  slot: ProjectAssetSlot,
+  data_base64: string,
+  options?: { expected_status_revision?: number; expected_metadata?: Project["metadata"] },
+): Promise<SaveProjectAssetResult> {
+  return invokeBackend<SaveProjectAssetResult>("projects.save_project_asset", {
+    project_id,
+    slot,
+    data_base64,
+    ...(options?.expected_metadata !== undefined ? { expected_metadata: options.expected_metadata } : {}),
+    ...(options?.expected_status_revision !== undefined ? { expected_status_revision: options.expected_status_revision } : {}),
+  });
+}
+
+export async function readProjectAsset(
+  project_id: string,
+  slot: ProjectAssetSlot,
+): Promise<ProjectAssetData | null> {
+  return invokeBackend<ProjectAssetData | null>("projects.read_project_asset", { project_id, slot });
+}
+
+export async function clearProjectAsset(
+  project_id: string,
+  slot: ProjectAssetSlot,
+  options?: { expected_status_revision?: number; expected_metadata?: Project["metadata"] },
+): Promise<Project> {
+  return invokeBackend<Project>("projects.clear_project_asset", {
+    project_id,
+    slot,
+    ...(options?.expected_metadata !== undefined ? { expected_metadata: options.expected_metadata } : {}),
+    ...(options?.expected_status_revision !== undefined ? { expected_status_revision: options.expected_status_revision } : {}),
+  });
+}
+
 export async function addProjectResource(
   project_id: string,
   input: Omit<ProjectResource, "id" | "project_id" | "created_at" | "updated_at">,

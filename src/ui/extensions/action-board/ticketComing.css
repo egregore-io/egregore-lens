@@ -1,0 +1,29 @@
+/* What stands in for a part of a ticket until it is read. Fast reads never show it. */
+.ticket-coming {
+  animation: ticket-coming 160ms var(--lens-easing-standard, ease-out) 120ms both;
+}
+
+.ticket-coming > article > div,
+.ticket-text-coming {
+  display: grid;
+  gap: 0.72em;
+  padding-top: 0.35em;
+}
+
+.ticket-text-coming {
+  margin-top: 1.25rem;
+  font-size: var(--lens-text-sm);
+}
+
+.ticket-side-part[data-arrives] {
+  animation: ticket-coming 140ms var(--lens-easing-standard, ease-out);
+}
+
+@keyframes ticket-coming {
+  from { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticket-coming { animation-duration: 1ms; }
+  .ticket-side-part[data-arrives] { animation: none; }
+}

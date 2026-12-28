@@ -108,6 +108,14 @@ def construct_services() -> None:
         logging.getLogger(__name__).exception("profile bootstrap failed")
     WorkspaceService()  # Phase 5: file read/tree/edit/export
     ProjectsService()  # Phase 5 + P6a backfill: docs/git/+ CRUD/resources/action_items
+    try:
+        from lens.domains.projects.role_skills import ensure_default_team_rules
+
+        ensure_default_team_rules()
+    except Exception:  # noqa: BLE001 - starter rules seed must never crash boot
+        import logging
+
+        logging.getLogger(__name__).warning("could not seed default team-rules.md", exc_info=True)
     from lens.domains.projects.needs_badge import install_needs_badge_publisher
     from lens.domains.projects.phone_push import install_phone_push_notifier
 

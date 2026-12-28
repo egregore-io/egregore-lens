@@ -102,7 +102,7 @@ beforeEach(() => {
     if (this.classList.contains("fake-row")) {
       return { x: 100, y: 300, top: 300, left: 100, right: 600, bottom: 340, width: 500, height: 40, toJSON: () => ({}) } as DOMRect;
     }
-    const isShell = this.classList.contains("lens-chat-shell-root");
+    const isShell = this.classList.contains("lens-chat-shell-root") || this.hasAttribute("data-lens-copilot-messages");
     return { x: 0, y: 0, top: 0, left: 0, bottom: isShell ? 800 : 0, right: isShell ? width : 0,
       width: isShell ? width : 0, height: isShell ? 800 : 0, toJSON: () => ({}) } as DOMRect;
   });
@@ -418,8 +418,9 @@ describe("a narrow lane", () => {
 
 describe("the quiet mark beside the conversation", () => {
   // A drawn message row (its marker has no box; its child is measured).
+  const Chat = ({ children }: { children: ReactNode }) => <div data-lens-copilot-messages=""><div className="lens-copilot__column">{children}</div></div>;
   function Row() {
-    return <div className="lens-chat-row" data-chat-row-id="row_b"><div className="fake-row">I am on it.</div></div>;
+    return <Chat><div className="lens-chat-row" data-chat-row-id="row_b"><div className="fake-row">I am on it.</div></div></Chat>;
   }
   const landings = new Map([["r_m_maintainer", "row_b"], ["r_m_implementer2", "row_b"]]);
 
@@ -444,7 +445,7 @@ describe("the quiet mark beside the conversation", () => {
 
   it("stands once at a line of work that both rows are told in", () => {
     const apart = new Map([["r_m_maintainer", "row_a"], ["r_m_implementer2", "row_b"]]);
-    render(<Harness landings={apart}><div className="fake-row" data-chat-row-ids="row_a row_b">Read 2 files</div></Harness>);
+    render(<Harness landings={apart}><Chat><div className="fake-row" data-chat-row-ids="row_a row_b">Read 2 files</div></Chat></Harness>);
     expect(screen.getAllByTestId("nexus-inbox-mark")).toHaveLength(1);
     expect(screen.getByTestId("nexus-inbox-mark").querySelector(".nx-inbox-mark-n")!.textContent).toBe("2");
   });
@@ -479,6 +480,34 @@ describe("the quiet mark beside the conversation", () => {
     expect(row.querySelector("code")?.textContent).toBe("c41b7476");
     expect(row.querySelector("img")).toBeNull();
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+  });
+
+  it("goes along with its row in what the chat scrolls, and asks nothing of the page for that", () => {
+    render(<Harness landings={landings}><Row /></Harness>);
+    const mark = screen.getByTestId("nexus-inbox-mark");
+    const chat = document.querySelector("[data-lens-copilot-messages]")!;
+    expect(mark.parentElement).toBe(chat);
+    const asked = vi.spyOn(Element.prototype, "getBoundingClientRect");
+    const looked = vi.spyOn(Element.prototype, "querySelectorAll");
+    asked.mockClear();
+    looked.mockClear();
+    for (let n = 0; n < 20; n += 1) fireEvent.scroll(chat);
+    expect(asked).not.toHaveBeenCalled();
+    expect(looked).not.toHaveBeenCalled();
+  });
+
+  it("switched off in Appearance it does nothing at all, and the inbox stays", () => {
+    document.documentElement.dataset.chatSenders = "false";
+    try {
+      const listens = vi.spyOn(MutationObserver.prototype, "observe");
+      render(<Harness landings={landings}><Row /></Harness>);
+      expect(screen.queryByTestId("nexus-inbox-mark")).toBeNull();
+      const chat = document.querySelector("[data-lens-copilot-messages]")!;
+      expect(listens.mock.calls.some(([node]) => node instanceof Element && (node === chat || chat.contains(node)))).toBe(false);
+      expect(tab()).toBeTruthy();
+    } finally {
+      delete document.documentElement.dataset.chatSenders;
+    }
   });
 
   it("is hidden in a lane with no gutter for it", () => {

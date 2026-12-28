@@ -2,6 +2,7 @@ import { ThemeScope, useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { said, wordOf } from "@/lib/boardWord";
 import { BoardBar } from "./BoardBar";
 import { FlowingBoard } from "./FlowingBoard";
+import { TicketComing } from "./TicketComing";
 import { useDecoTicket } from "./useDecoTicket";
 import { ProjectThemeScope, useProjectTheme } from "@/ui/extensions/host";
 import { useActionBoardProjects } from "./actionBoardProjectsSource";
@@ -1343,7 +1344,7 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   const framed = useSurfaceFramePlacement() !== null;
 
   if (!task) {
-    return <p role="status" data-lens-opening-pending={loaded ? undefined : ""}>{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
+    return loaded ? <p role="status">{`Task ${taskRef} is unavailable.`}</p> : <TicketComing item={null} alias={taskRef} />;
   }
   const threadId = contract.params.openThreadId;
   return (
@@ -1537,9 +1538,10 @@ type ItemDetailProps = DetailPanelProps & {
 function ActionBoardItemDetail(props: ItemDetailProps) {
   const { state, ticket, again } = useWholeTicket(props.selected, normalizeActionItem);
   if (state === "whole") return <WholeItemDetail {...props} selected={ticket} />;
+  if (state === "loading") return <TicketComing item={props.selected} />;
   return (
-    <p role="status" className="lens-ticket-popup-status" data-lens-opening-pending={state === "loading" ? "" : undefined}>
-      {state === "loading" ? "Loading this ticket…" : <>This ticket could not be loaded. <Button size="sm" variant="outline" onClick={again}>Try again</Button></>}
+    <p role="status" className="lens-ticket-popup-status">
+      This ticket could not be loaded. <Button size="sm" variant="outline" onClick={again}>Try again</Button>
     </p>
   );
 }

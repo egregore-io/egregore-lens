@@ -61,7 +61,15 @@ export function GatewayForm({
   );
 }
 
-export function GatewayOfflineMark({ onRetry }: { onRetry: () => void }) {
+export function GatewayOfflineMark({ onRetry, here = false }: {
+  onRetry: () => void;
+  /** It is the Nexus of this computer: said without a word about how Lens reaches it. */
+  here?: boolean;
+}) {
+  if (here) return <div className="nx-offline-mark" role="status">
+    <span title="Lens shows the saved messages and connects by itself.">Nexus is restarting, one moment</span>
+    <button type="button" className="nx-ghostbtn" onClick={onRetry} title="Try to connect now">Retry</button>
+  </div>;
   return (
     <div className="nx-offline-mark" role="status">
       <span title="Showing cached messages. Lens retries the connection automatically.">Gateway offline</span>
@@ -80,7 +88,7 @@ export function CachedHistoryMark({ reconnecting = false }: { reconnecting?: boo
       <span className="nx-cached-badge">Cached</span>
       <span>
         {reconnecting
-          ? "Showing cached messages while Gateway reconnects"
+          ? "Showing saved messages until Nexus is back"
           : "Showing cached messages until live history loads"}
       </span>
     </div>

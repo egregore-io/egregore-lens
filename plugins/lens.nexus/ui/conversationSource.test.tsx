@@ -411,7 +411,7 @@ describe("linked session pane while connected to another Gateway", () => {
     const { ui, invoke } = await harness(B);
     await mount(ui, LINKED);
     expect(screen.getByTestId("nexus-linked-source-unavailable").textContent).toBe(
-      `This conversation is linked on another Gateway (${A}). Reconnect to that Gateway to use it.`,
+      "This chat belongs to another Nexus on this computer. Connect to that one to go on.",
     );
     for (const verb of ["session_transcript", "observe_tail", "queue_snapshot", "prompt", "steer", "models", "commands"]) {
       expect(calls(invoke, verb)).toEqual([]);
@@ -677,8 +677,37 @@ it.each(["unhealthy", "failed", "healthy"])("waits for a known bundled origin ev
   await mount(ui, LINKED);
   expect(screen.getByRole("textbox").closest("[data-lens-opening-starting]")).toBeTruthy();
   await mount(ui, { ...LINKED, gatewayUrl: B });
-  expect(screen.getByText(/8888/)).toBeTruthy();
-  expect(screen.queryByText(/7777/)).toBeNull();
+  expect(screen.getByText(/couldn’t reconnect/)).toBeTruthy();
+  expect(screen.queryByText(/7777|8888|Gateway/)).toBeNull();
+});
+
+it("keeps a chat that was live, and what is sent meanwhile, while Nexus restarts on its own", async () => {
+  const { ui, invoke, switchTo } = await harness();
+  await mount(ui, LINKED);
+  const answer = () => document.querySelector(`[data-reading-row="saved-${A}"]`);
+  await waitFor(() => expect(answer()).toBeTruthy());
+  fireEvent.change(await screen.findByRole("textbox"), { target: { value: "half a sentence" } });
+  await switchTo("");
+  expect(screen.getByText("Nexus is restarting, one moment")).toBeTruthy();
+  expect(answer()).toBeTruthy();
+  expect(screen.queryByTestId("nexus-linked-source-unavailable")).toBeNull();
+  expect(document.body.textContent).not.toMatch(/Gateway|which is not connected/);
+  expect(screen.getByDisplayValue("half a sentence")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "sent while away" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("sent while away")).toBeTruthy();
+  expect(calls(invoke, "prompt")).toEqual([]);
+  await switchTo(A);
+  await waitFor(() => expect(calls(invoke, "prompt")).toHaveLength(1));
+  expect(calls(invoke, "prompt")[0]).toMatchObject({ ...IDS, expectedGatewayUrl: A, message: "sent while away" });
+  expect(screen.queryByText("Nexus is restarting, one moment")).toBeNull();
+});
+
+it("a chat of another computer says which one is away", async () => {
+  const { ui } = await harness();
+  await mount(ui, { ...LINKED, gatewayUrl: "https://harbour.example" });
+  expect(screen.getByTestId("nexus-linked-source-unavailable").textContent).toBe(
+    "This chat runs on harbour.example, which is not connected. Connect to it to go on.");
 });
 
 it("lets a silent local Gateway recover on demand without starting a process", async () => {

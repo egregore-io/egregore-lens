@@ -16,6 +16,7 @@ import {
   type ProjectRolesState,
   type RoleAgentDriver,
   type RoleJob,
+  type RoleSwitchLocalCommit,
 } from "@/ui/extensions/host";
 import { RoleSwatch, SectionHead } from "./RoleParts";
 import { LooseBundlePanel } from "./LooseBundlePanel";
@@ -120,6 +121,7 @@ export function SwitchDialog({
   catalogue,
   driver,
   by,
+  onCommitLocal,
   onClose,
 }: {
   ask: SwitchAsk;
@@ -129,6 +131,7 @@ export function SwitchDialog({
   catalogue: readonly RoleJob[];
   driver: RoleAgentDriver | null;
   by: string;
+  onCommitLocal?: (commit: RoleSwitchLocalCommit) => Promise<void> | void;
   onClose: (done: string | null) => void;
 }) {
   const { agent, from, to } = ask;
@@ -171,6 +174,8 @@ export function SwitchDialog({
         to: to ? { id: to.id, label: to.label } : null,
         by,
         ownJobs,
+        state,
+        ...(onCommitLocal ? { onCommitLocal } : {}),
         driver,
       });
       const done = to ? `${agent.name} is now ${to.label}.` : `${agent.name} has no role.`;

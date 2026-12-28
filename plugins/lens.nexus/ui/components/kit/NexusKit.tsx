@@ -1,6 +1,7 @@
 // Shared Nexus page kit: one page frame, header, panel, list row,
 // status pill, tabs, search field, key/value row and state panel for every
 // Nexus screen. Built on the Lens design primitives; Nexus only adds layout.
+import { PageComing } from "@/ui/design/patterns/layout";
 import { forwardRef, type HTMLAttributes, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
@@ -289,6 +290,9 @@ export function StatePanel({
   actions?: ReactNode;
   tone?: "empty" | "loading" | "offline" | "error" | "unavailable";
 }) {
+  if (tone === "loading" && typeof title === "string") {
+    return <PageComing className={className} label={title} />;
+  }
   return (
     <EmptyState
       {...rest}

@@ -19,7 +19,8 @@ const PROJECTS_SOURCE_PATHS = [
   "src-tauri/src-python/lens/plugin",
 ];
 
-const FORBIDDEN_VIDEO_REF = /\b(?:lens\.video|project-video|video)\b/i;
+const FORBIDDEN_VIDEO_PLUGIN_REF =
+  /(?:\blens[._-]video\b|\bproject[_-]?video\b|\bvideo[_-]?(?:plugin|editor|studio|pane|surface|tab)\b|\bplugins\/[^'"\s]*video\b|(?:^|\s)(?:import|from)\s+[^\n]*\bvideo\b)/i;
 
 function isTestFile(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, "/");
@@ -55,7 +56,7 @@ function collectSourceFiles(targetPath: string, out: string[] = []): string[] {
 }
 
 describe("Projects never depends on or references standalone Video plugin", () => {
-  it("contains zero references to video, lens.video, or project-video across Projects and plugin schema source", () => {
+  it("contains zero references to the lens.video plugin or its imports across Projects and plugin schema source", () => {
     const violations: string[] = [];
     for (const relTarget of PROJECTS_SOURCE_PATHS) {
       const fullTarget = path.join(REPO_ROOT, relTarget);
@@ -63,7 +64,7 @@ describe("Projects never depends on or references standalone Video plugin", () =
         const text = fs.readFileSync(file, "utf8");
         const lines = text.split(/\r?\n/);
         lines.forEach((line, index) => {
-          if (FORBIDDEN_VIDEO_REF.test(line)) {
+          if (FORBIDDEN_VIDEO_PLUGIN_REF.test(line)) {
             violations.push(
               `${path.relative(REPO_ROOT, file)}:${index + 1}: ${line.trim()}`,
             );

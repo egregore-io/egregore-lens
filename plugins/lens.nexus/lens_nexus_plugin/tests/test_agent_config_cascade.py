@@ -1288,6 +1288,91 @@ def test_project_member_three_state_fence_joined_at_and_multi_project_isolation(
     assert reloaded.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_bystander")["roleId"] == "builder-backend"
 
 
+def test_agent_config_uses_team_roles_as_effective_source_and_supports_plugin_role_ids(tmp_path):
+    """When team-roles.json exists, AgentConfigStore reads effective role bundles from it
+    (ignoring stale legacy roles.json) and resolves plugin role IDs and guides."""
+    data_home = tmp_path / "lens-data"
+    proj_dir = data_home / "projects" / "alpha"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+
+    (data_home / "role-defaults.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "roles": {
+                    "reviewer": {
+                        "skills": ["role-reviewer", "explain-a-change"],
+                        "disabledSkills": [],
+                        "hubGrants": {"tickets/read": "allow"},
+                        "mcpServers": {},
+                        "jobs": [{"name": "verdict-missing", "run": "each"}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Stale legacy roles.json must be ignored whenever team-roles.json is present.
+    (proj_dir / "roles.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "baseSkills": ["stale-base-skill"],
+                "roles": {
+                    "reviewer": {
+                        "skills": ["stale-legacy-skill"],
+                        "disabledSkills": [],
+                        "hubGrants": {},
+                        "mcpServers": {},
+                        "jobs": [{"name": "stale-legacy-job", "run": "each"}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (proj_dir / "team-roles.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "uses": ["reviewer", "lens.video:editor"],
+                "base": {"skillsAdd": ["team-base-extra"], "skillsRemove": []},
+                "roles": {
+                    "reviewer": {
+                        "source": "lens",
+                        "skillsAdd": ["security-review"],
+                        "jobsRun": {"verdict-missing": "one"},
+                    },
+                    "lens.video:editor": {
+                        "source": "plugin:lens.video",
+                        "knownAs": {"label": "Video editor", "icon": "sparkles", "color": "amber"},
+                        "skillsAdd": ["video-cuts"],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    plugin_guide = proj_dir / "skills" / "role-lens.video-editor" / "SKILL.md"
+    plugin_guide.parent.mkdir(parents=True, exist_ok=True)
+    plugin_guide.write_text("# Video editor guide\nExport cleanly.", encoding="utf-8")
+
+    store = AgentConfigStore(HostStorage(tmp_path / "plugin-data" / "storage.json"), data_home=data_home)
+    store.set_project_member("alpha", "a_reviewer", role_id="reviewer", set_default_project=True)
+    view = store.resolve_effective_view(harness="claude", project="alpha", agent_id="a_reviewer")
+    assert "stale-base-skill" not in view["roleBundle"]["baseSkills"]
+    assert "team-base-extra" in view["roleBundle"]["baseSkills"]
+    assert view["roleBundle"]["effectiveSkills"] == ["role-reviewer", "explain-a-change", "security-review"]
+    assert view["roleBundle"]["jobs"] == [{"name": "verdict-missing", "run": "one"}]
+
+    # Plugin role ID resolves both its bundle and its sanitized role guide file.
+    store.set_project_member("alpha", "a_editor", role_id="lens.video:editor", set_default_project=True)
+    plugin_view = store.resolve_effective_view(harness="claude", project="alpha", agent_id="a_editor")
+    assert plugin_view["roleId"] == "lens.video:editor"
+    assert plugin_view["roleBundle"]["effectiveSkills"] == ["video-cuts"]
+    assert "Export cleanly." in plugin_view["launchConfig"]["instructions"]["text"]
+
+
 def test_a_new_agents_own_setup_goes_with_its_start_and_is_kept_as_its_settings(tmp_path: Path, monkeypatch):
     host = _Host(tmp_path)
     backend = NexusBackend(host)

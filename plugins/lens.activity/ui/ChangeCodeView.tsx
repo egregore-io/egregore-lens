@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, ChevronDown, MessageSquare } from "lucide-react";
 import type { ChangeDetail, DiffHunk, DiffLine, FileDiff } from "./changesStore";
@@ -734,7 +735,7 @@ export function ChangeCodePane({
 
   return (
     <section className="chg-pane chg-code-pane" ref={paneRef} aria-label="Code">
-      <div className="chg-in chg-wide">
+      <div className="chg-in">
         <div className="chg-top">
           <MakerFaces makers={detail.makers} agents={detail.agents} max={5} />
           <span>{makerNames(detail.makers)}</span>
@@ -763,9 +764,7 @@ export function ChangeCodePane({
         </div>
 
         {loading && filesByPath.size === 0 ? (
-          <p className="chg-sm" role="status">
-            Reading diff…
-          </p>
+          <PageComing shape="code" label="Reading diff…" />
         ) : error ? (
           <p className="chg-sm" role="alert">
             {error}
@@ -896,13 +895,11 @@ export function BeforeAfterPane({
 
   return (
     <section className="chg-pane chg-code-pane" aria-label={heading}>
-      <div className="chg-in chg-wide">
+      <div className="chg-in">
         <h1>{heading}</h1>
         {summary ? <p className="chg-lead">{summary}</p> : null}
         {loading && filesByPath.size === 0 ? (
-          <p className="chg-sm" role="status">
-            Reading diff…
-          </p>
+          <PageComing shape="code" label="Reading diff…" />
         ) : error && filesByPath.size === 0 ? (
           <p className="chg-sm" role="alert">
             {error}

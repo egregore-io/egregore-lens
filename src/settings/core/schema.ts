@@ -23,6 +23,8 @@ export interface CorePreferences {
   translucentSidebar: boolean;
   chatWidth: number;
   chatDetail: ChatDetail;
+  /** Small faces beside a chat, where messages of others came in. */
+  chatSenders: boolean;
   openingAnimation: boolean;
   movingBackgrounds: boolean;
   telemetryEnabled: boolean;
@@ -110,6 +112,7 @@ export const DEFAULT_PREFERENCES: Readonly<CorePreferences> = Object.freeze({
   translucentSidebar: true,
   chatWidth: 760,
   chatDetail: "sleek",
+  chatSenders: true,
   openingAnimation: true,
   movingBackgrounds: true,
   telemetryEnabled: false,
@@ -207,6 +210,7 @@ const PREFERENCE_KEYS = new Set<keyof CorePreferences>([
   "translucentSidebar",
   "chatWidth",
   "chatDetail",
+  "chatSenders",
   "openingAnimation",
   "movingBackgrounds",
   "telemetryEnabled",
@@ -227,6 +231,7 @@ export const ALL_GLOBAL_SETTING_KEYS: readonly GlobalSettingKey[] = [
   "translucentSidebar",
   "chatWidth",
   "chatDetail",
+  "chatSenders",
   "openingAnimation",
   "movingBackgrounds",
   "telemetryEnabled",
@@ -388,6 +393,8 @@ export function validatePreferenceField<K extends keyof CorePreferences>(
       }
       return value as CorePreferences[K];
     }
+    case "chatSenders":
+      return assertBoolean("chatSenders", value) as CorePreferences[K];
     case "openingAnimation":
       return assertBoolean("openingAnimation", value) as CorePreferences[K];
     case "movingBackgrounds":

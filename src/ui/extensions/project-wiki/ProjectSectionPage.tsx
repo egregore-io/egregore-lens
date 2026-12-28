@@ -2,13 +2,13 @@
 // come from (template, who made it, where they are kept), how many there are,
 // a New button for its template, and its pages by title with owner, last
 // update and read or new.
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Plus } from "lucide-react";
 import { nerveSectionIcon } from "./nerveSectionIcons";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { Button, Identicon } from "@/ui/design/primitives";
-import { LoadingPlaceholder } from "@/ui/design/patterns";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   listProjectDocs,
@@ -125,7 +125,7 @@ export function ProjectSectionPage({
           ) : null}
         </div>
       ) : docs === null ? (
-        <LoadingPlaceholder className="lens-nerve-empty" label="Loading pages..." />
+        <PageComing label="Loading pages..." />
       ) : docs.length === 0 ? (
         <div className="lens-nerve-empty lens-nerve-card">
           <Icon aria-hidden="true" className="lens-nerve-empty-icon" />

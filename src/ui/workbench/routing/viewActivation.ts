@@ -28,7 +28,7 @@ import {
   viewSlotPoliciesForComposition,
   type WorkbenchViewDefinition,
 } from "@/ui/workbench/protocol";
-import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
+import { surfaceOpenInputFromInstance, type SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import type { LayoutPort } from "@/ports";
 import { regionHoldsExclusiveSurface } from "@/ui/workbench/protocol/layoutReducer";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
@@ -453,8 +453,30 @@ export function useWorkbenchViewActivationEvents(): void {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Something else was opened over the view, for example a chat from the search: that ends the view too. What it had
+  // put aside comes back, and what was opened stands in front.
+  const activating = useRef(false);
+  useEffect(() => {
+    if (activating.current) return;
+    const windowId = layout.windowId ?? currentWindowId();
+    if (isPopoutWindowId(windowId)) return;
+    // Only a view that was up in this window since it started: a note left on disk may be older than the tabs of now.
+    const snapshot = sessionRestoreSnapshots.get(windowId) ?? null;
+    const view = snapshot && getWorkbenchView(snapshot.viewId);
+    if (!snapshot || !view || viewMainSurfacePresent(viewCompositionForView(view), layout.state)) return;
+    giveWorkspaceBack(layout, windowId, snapshot);
+  }, [layout]);
+
   useEffect(() => {
     const handleActivateView = (event: Event) => {
+      activating.current = true;
+      try {
+        activateView(event);
+      } finally {
+        activating.current = false;
+      }
+    };
+    const activateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
       const layout = layoutRef.current;
       const readState = () => (layout.getState ? layout.getState() : layout.state);
@@ -654,6 +676,22 @@ export function useWorkbenchViewActivationEvents(): void {
       window.removeEventListener(DEACTIVATE_VIEW_EVENT, handleDeactivateView);
     };
   }, []);
+}
+
+/** Brings back the tabs a view had put aside, with what is shown now in front of them. False when the note of them
+ * cannot be read. */
+function giveWorkspaceBack(layout: LayoutPort, windowId: string, snapshot: ViewRestoreSnapshot): boolean {
+  const restored = deserializeLayout(snapshot.layout);
+  if (!restored) return false;
+  const shown = layout.state.surfaces[layout.state.regions.main.activeSurfaceId ?? ""];
+  uiDebug("view-activation", `view "${snapshot.viewId}" was left by opening something else, workspace restored`);
+  writeRestoreSnapshot(null, windowId);
+  setActiveViewSlotLocks({});
+  layout.restoreLayout(restored);
+  // As a tab of its own: else it takes the place of the tab that was open before the view.
+  if (shown) layout.openTab?.(surfaceOpenInputFromInstance(shown), { asTab: true });
+  window.dispatchEvent(new CustomEvent(WORKBENCH_VIEW_DEACTIVATED_EVENT, { detail: { viewId: snapshot.viewId } }));
+  return true;
 }
 
 /** Does the layout still hold the view composition's main surface? */

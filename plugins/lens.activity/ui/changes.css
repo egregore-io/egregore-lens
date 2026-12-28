@@ -343,7 +343,7 @@
 }
 
 /* The first page: a ring for each stage, and the list of the open one */
-.changes-stages { max-width: 69.75rem; margin: 0 auto; }
+.changes-stages { min-width: 0; }
 
 .changes-head {
   display: flex;
@@ -521,10 +521,7 @@
 }
 
 /* History view + Flow rail */
-.changes-history {
-  max-width: 51.25rem;
-  margin: 0 auto;
-}
+.changes-history { min-width: 0; }
 
 .changes-crumb-bar {
   display: flex;

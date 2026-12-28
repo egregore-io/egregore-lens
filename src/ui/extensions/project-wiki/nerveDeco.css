@@ -141,8 +141,8 @@
 /* --- Obsidian Deco first page: Hero, Also new, Posters, Contributors, All pages --- */
 @layer lens-features {
   .lens-nerve-home.nerve-deco-home {
-    max-inline-size: 93.75rem;
-    padding: 0.25rem 1.375rem 2.5rem;
+    max-inline-size: var(--page-column, 93.75rem);
+    padding: 0.25rem var(--page-edge, 1.375rem) 2.5rem;
     gap: 0;
     display: block;
     font-size: var(--lens-text-sm);

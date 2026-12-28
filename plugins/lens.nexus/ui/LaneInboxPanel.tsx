@@ -20,7 +20,9 @@
 // panel's own top occlusion and docked composer, measured, never assumed.
 import { createPortal } from "react-dom";
 import { registerInboxOpener, useInboxHeaderSlot } from "./inboxHeaderSlot";
+import { useChatSenders } from "@/lib/lensTheme";
 import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
+import { isLayoutResizeActive, subscribeLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import {
   AlarmClock,
@@ -584,21 +586,26 @@ type InboxMark = {
   room: number;
 };
 
-/** Where a drawn message row is (its marker draws no box: its first child). */
-function rowRect(shell: HTMLElement, rowId: string): DOMRect | null {
-  for (const node of shell.querySelectorAll<HTMLElement>("[data-chat-row-id]")) {
-    if (node.dataset.chatRowId !== rowId) continue;
-    if (node.getClientRects().length) return node.getBoundingClientRect();
-    for (const child of node.children) {
-      if (child instanceof HTMLElement && child.getClientRects().length) return child.getBoundingClientRect();
-    }
-    return null;
-  }
-  // A row that is told in a line of work is where that line is.
-  for (const node of shell.querySelectorAll<HTMLElement>("[data-chat-row-ids]")) {
-    if (node.dataset.chatRowIds!.split(" ").includes(rowId)) return node.getBoundingClientRect();
+/** The box of a drawn row (its marker draws none: then its first child). */
+function boxOf(node: HTMLElement): DOMRect | null {
+  if (node.getClientRects().length) return node.getBoundingClientRect();
+  for (const child of node.children) {
+    if (child instanceof HTMLElement && child.getClientRects().length) return child.getBoundingClientRect();
   }
   return null;
+}
+
+/** The drawn rows these marks belong to, found in one go through the chat. */
+function drawnRows(scroller: HTMLElement, wanted: ReadonlyMap<string, unknown>): Map<string, HTMLElement> {
+  const rows = new Map<string, HTMLElement>();
+  for (const node of scroller.querySelectorAll<HTMLElement>("[data-chat-row-id]")) {
+    if (wanted.has(node.dataset.chatRowId!) && !rows.has(node.dataset.chatRowId!)) rows.set(node.dataset.chatRowId!, node);
+  }
+  // A row that is told in a line of work is where that line is.
+  if (rows.size < wanted.size) for (const node of scroller.querySelectorAll<HTMLElement>("[data-chat-row-ids]")) {
+    for (const id of node.dataset.chatRowIds!.split(" ")) if (wanted.has(id) && !rows.has(id)) rows.set(id, node);
+  }
+  return rows;
 }
 
 function sameInboxMarks(a: readonly InboxMark[], b: readonly InboxMark[]): boolean {
@@ -621,48 +628,71 @@ function sameInboxMarks(a: readonly InboxMark[], b: readonly InboxMark[]): boole
 /** The quiet marks the inbox leaves beside the conversation (Operator,
  * "on the side... like an inconspicuous thing, not in the
  * middle"): one per row where deliveries arrived, in the gutter right of
- * the conversation column, level with that row. Measured from the drawn
- * rows; they add nothing to the row flow. */
+ * the conversation column, level with that row. They stand in what the chat scrolls, so they go along with
+ * their rows by themselves; they are placed anew only when a row comes, goes or changes its height.
+ * Switched off in Appearance, nothing here listens, watches or measures. */
 function useInboxMarks(
   rootRef: RefObject<HTMLDivElement | null>,
   items: readonly InboxItem[],
   landings: ReadonlyMap<string, string> | undefined,
-  place: { top: number; bottom: number; width: number },
-): InboxMark[] {
+  width: number,
+): { marks: InboxMark[]; scroller: HTMLElement | null } {
+  const shown = useChatSenders();
   const [marks, setMarks] = useState<InboxMark[]>([]);
+  const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const groups = useMemo(() => {
     const byRow = new Map<string, InboxItem[]>();
-    if (!landings) return byRow;
+    if (!shown || !landings) return byRow;
     for (const item of items) {
       const rowId = item.rowKey ? landings.get(item.rowKey) : undefined;
       if (!rowId) continue;
       byRow.set(rowId, [...(byRow.get(rowId) ?? []), item]);
     }
     return byRow;
-  }, [items, landings]);
+  }, [items, landings, shown]);
   useEffect(() => {
     const shell = rootRef.current?.parentElement;
     if (!shell || !groups.size) {
       setMarks((prev) => (prev.length === 0 ? prev : []));
+      setScroller(null);
       return;
     }
+    const gutter = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--lens-scrollbar-gutter")) || 12;
     let frame = 0;
+    let watched: HTMLElement | null = null;
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => schedule());
+    const rows = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => schedule());
     const measure = () => {
       frame = 0;
-      const box = shell.getBoundingClientRect();
-      const gutter = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--lens-scrollbar-gutter")) || 12;
+      const place = shell.querySelector<HTMLElement>("[data-lens-copilot-messages]");
+      if (place !== watched) {
+        sizes?.disconnect();
+        rows?.disconnect();
+        watched = place;
+        if (place) {
+          sizes?.observe(place);
+          // The column has the height of all rows; a list that draws only a part changes its children as well.
+          const column = place.querySelector<HTMLElement>(".lens-copilot__column");
+          if (column) {
+            sizes?.observe(column);
+            rows?.observe(column, { childList: true });
+          }
+        }
+        setScroller(place);
+      }
+      if (!place) return setMarks((previous) => (previous.length ? [] : previous));
+      const box = place.getBoundingClientRect();
+      const scrolled = place.scrollTop;
       const next: InboxMark[] = [];
-      for (const [rowId, group] of groups) {
-        const rect = rowRect(shell, rowId);
+      for (const [rowId, row] of drawnRows(place, groups)) {
+        const rect = boxOf(row);
         if (!rect || !rect.width) continue;
-        const top = rect.top - box.top;
-        // Only rows in view: below the header, above the composer.
-        if (top < place.top || top > box.height - place.bottom - MARK_PX) continue;
         const gutterLeft = rect.right - box.left;
         const gutterRight = box.width - gutter;
         if (gutterRight - gutterLeft < MARK_MIN_GUTTER_PX) continue;
         const left = gutterLeft + Math.min(8, (gutterRight - gutterLeft - MARK_PX) / 2);
-        const mark = { rowId, items: group, top: Math.round(top + 2), left: Math.round(left), room: Math.floor(gutterRight - left - 4) };
+        const group = groups.get(rowId)!;
+        const mark = { rowId, items: group, top: Math.round(rect.top - box.top + scrolled + 2), left: Math.round(left), room: Math.floor(gutterRight - left - 4) };
         // Rows told in one line of work share its place, and one face.
         const there = next.findIndex((one) => one.top === mark.top && one.left === mark.left);
         if (there < 0) next.push(mark);
@@ -670,27 +700,25 @@ function useInboxMarks(
       }
       setMarks((previous) => (sameInboxMarks(previous, next) ? previous : next));
     };
+    // While an edge is dragged the chat keeps its place; at the end it is measured once.
     const schedule = () => {
-      if (!frame) frame = window.requestAnimationFrame(measure);
+      if (!frame && !isLayoutResizeActive()) frame = window.requestAnimationFrame(measure);
     };
     schedule();
-    shell.addEventListener("scroll", schedule, true);
-    window.addEventListener("resize", schedule);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
-    observer?.observe(shell);
+    const rested = subscribeLayoutResizeActive((active) => { if (!active) schedule(); });
+    // The chat itself can come later, or another one take its place.
     const history = shell.querySelector(".lens-chat-shell-history");
-    if (history) observer?.observe(history);
-    const mutations = typeof MutationObserver === "undefined" ? null : new MutationObserver(schedule);
-    if (history) mutations?.observe(history, { childList: true, subtree: true });
+    const chats = typeof MutationObserver === "undefined" ? null : new MutationObserver(schedule);
+    if (history) chats?.observe(history, { childList: true });
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
-      shell.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
-      observer?.disconnect();
-      mutations?.disconnect();
+      rested();
+      sizes?.disconnect();
+      rows?.disconnect();
+      chats?.disconnect();
     };
-  }, [groups, place.top, place.bottom, place.width, rootRef]);
-  return marks;
+  }, [groups, width, rootRef]);
+  return { marks, scroller };
 }
 
 function MarkPeek({ mark, owner }: { mark: InboxMark; owner: string }) {
@@ -778,7 +806,7 @@ export function LaneInbox({
   const headerSlot = useInboxHeaderSlot(frameKey ?? owner);
   const seated = headerSlot !== null;
   const place = useMeasuredPlace(rootRef, state.open || !seated || items.length > 0);
-  const marks = useInboxMarks(rootRef, items, landings, place);
+  const { marks, scroller } = useInboxMarks(rootRef, items, landings, place.width);
   const [markPeek, setMarkPeek] = useState<string | null>(null);
   const narrow = place.width > 0 && place.width < LANE_INBOX_NARROW_PX;
   const now = (clock ?? Date.now)();
@@ -1039,6 +1067,7 @@ export function LaneInbox({
       data-open={open ? "true" : undefined}
       style={{ "--nx-inbox-top": `${place.top}px`, "--nx-inbox-bottom": `${place.bottom}px` } as CSSProperties}
     >
+      {scroller ? createPortal(<>
       {marks.map((mark) => {
         const newest = [...mark.items].sort((a, b) => b.when - a.when)[0]!;
         const label = `${traceLabel(owner, mark.items)}. Open in the inbox.`;
@@ -1070,6 +1099,7 @@ export function LaneInbox({
         const mark = marks.find((candidate) => candidate.rowId === markPeek);
         return mark && !open && mark.room >= MARK_PEEK_MIN_PX ? <MarkPeek mark={mark} owner={owner} /> : null;
       })()}
+      </>, scroller) : null}
       {open ? <div className="nx-inbox-scrim" data-testid="nexus-inbox-scrim" onMouseDown={close} /> : null}
       {seatTab(
       <button

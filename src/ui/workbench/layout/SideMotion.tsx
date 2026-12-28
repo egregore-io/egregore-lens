@@ -1,3 +1,4 @@
+import { moving } from "@/ui/design/motion/moving";
 import { Component, type RefObject } from "react";
 import { keepScrolled, LaidOnce, partsOf, type Places } from "@/ui/design/motion/laidOnce";
 import { COMES_MS, GOES, GOES_MS, LANDS, canMove } from "@/ui/design/motion/movement";
@@ -215,7 +216,7 @@ export class SideMotion extends Component<Props> {
         const tabs = strip?.querySelector(TABS);
         if (tabs) this.laid.carry(tabs, [away, 0], [0, 0], timing);
         const shown = side.animate([{ opacity: 0 }, { opacity: 1 }], FADE);
-        this.laid.moves.push(shown);
+        this.laid.moves.push(moving(shown));
         this.endsWith(shown);
         return;
       }

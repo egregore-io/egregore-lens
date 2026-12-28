@@ -29,6 +29,8 @@ export interface AppearanceSettings {
   chatWidth: number;
   chatDetail: ChatDetail;
   /** Off: Lens starts behind a still cover instead of the opening. */
+  /** Small faces beside a chat, where messages of others came in. */
+  chatSenders: boolean;
   openingAnimation: boolean;
   /** Off: the drawings behind a page stand still. */
   movingBackgrounds: boolean;
@@ -155,6 +157,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   codeFontSize: 13,
   chatWidth: 56,
   chatDetail: "sleek",
+  chatSenders: true,
   openingAnimation: true,
   movingBackgrounds: true,
 };
@@ -368,6 +371,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   root.dataset.surface = settings.surface;
   root.dataset.density = settings.density;
   root.dataset.chatDetail = settings.chatDetail;
+  root.dataset.chatSenders = String(settings.chatSenders);
   root.dataset.movingBackgrounds = String(settings.movingBackgrounds);
 
   const css = compileAppearanceCss(settings);
@@ -452,6 +456,7 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
       72,
     ),
     chatDetail: candidate.chatDetail === "detailed" ? "detailed" : DEFAULT_APPEARANCE.chatDetail,
+    chatSenders: readBool(candidate.chatSenders, DEFAULT_APPEARANCE.chatSenders),
     openingAnimation: readBool(candidate.openingAnimation, DEFAULT_APPEARANCE.openingAnimation),
     movingBackgrounds: readBool(candidate.movingBackgrounds, DEFAULT_APPEARANCE.movingBackgrounds),
   };

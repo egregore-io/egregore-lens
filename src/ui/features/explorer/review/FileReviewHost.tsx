@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { saveComment } from "@/ui/features/comments/Discussion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileNameOf } from "@/files/paths";
@@ -255,7 +256,7 @@ function FileReviewVisit({
   if (!file || !shown)
     return (
       <div className="review-host-status" ref={seen} role={readError ? "alert" : "status"}>
-        {readError || "Loading review…"} {readError && retryRead}
+        {readError ? <>{readError} {retryRead}</> : <PageComing shape="text" label="Loading review…" />}
       </div>
     );
   const displayed = bytes?.hash === sourceHash ? bytes : null;

@@ -101,18 +101,21 @@ export function ProjectSync({ pluginId, name, workspace = false }: { pluginId: s
 
 export function ClosePolicy({ projectId }: { projectId: string }) {
   const { data, write, error, busy } = usePolicy<Policy>(projectId, readClose, projectId);
+  const policy = data?.policy;
+  const oversight = Array.isArray(policy?.oversightOnlyKinds) ? policy.oversightOnlyKinds : [];
+  const pmAllowed = Array.isArray(policy?.pmAllowedKinds) ? policy.pmAllowedKinds : [];
   return <details>
     <summary>Close policy</summary>
-    {data && <form key={JSON.stringify(data.policy)} onSubmit={event => {
+    {policy && <form key={JSON.stringify(policy)} onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       const kinds = (key: string) => String(form.get(key)).split(",").map(x => x.trim()).filter(Boolean);
       void write(door => door.setClosePolicy?.(projectId, {
-        ...data.policy, oversightOnlyKinds: kinds("oversight"), pmAllowedKinds: kinds("pm"),
+        ...policy, oversightOnlyKinds: kinds("oversight"), pmAllowedKinds: kinds("pm"),
       }));
     }}>
-      <label>Oversight only<input name="oversight" defaultValue={data.policy.oversightOnlyKinds.join(", ")} /></label>
-      <label>PM allowed<input name="pm" defaultValue={data.policy.pmAllowedKinds.join(", ")} /></label>
+      <label>Oversight only<input name="oversight" defaultValue={oversight.join(", ")} /></label>
+      <label>PM allowed<input name="pm" defaultValue={pmAllowed.join(", ")} /></label>
       <Button type="submit" size="sm" disabled={busy}>Save close policy</Button>
     </form>}
     {error && <p role="alert">{error}</p>}

@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { CompanionContent } from "@/ui/workbench/RailCompanion";
 // One Control Center document as Lens reads it: the header, the rendered
 // Markdown with its links, and (for plans) the comment rail beside it.
@@ -26,7 +27,6 @@ import { DialogFrame } from "@/ui/design/patterns/frames";
 import { Identicon } from "@/ui/design/primitives";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
-import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   AssistantMarkdown,
   DocumentNoteField,
@@ -539,10 +539,7 @@ export function ProjectDocumentView({
     return (
       <>
         {waitingBar}
-        <LoadingPlaceholder
-          className="lens-project-wiki-empty"
-          label="Loading document..."
-        />
+        <PageComing shape="text" label="Loading document..." />
       </>
     );
   }

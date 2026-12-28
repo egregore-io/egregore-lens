@@ -1,3 +1,4 @@
+import { PageComing } from "@/ui/design/patterns/layout";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
@@ -78,7 +79,7 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
           <button key={n} aria-pressed={days === n} onClick={() => select(n)}>{n} days</button>)}</div>
       </header>
       {failed && <p role="alert">{snapshot ? "Could not refresh. Showing the previous snapshot." : "Board statistics unavailable."} <button className="link" onClick={refresh}>Retry</button></p>}
-      {!snapshot ? failed ? null : <p role="status">Reading Board records…</p> : <>
+      {!snapshot ? failed ? null : <PageComing shape="cards" label="Reading Board records…" /> : <>
           {snapshot.partial && <p role="status">Partial snapshot · the Board record limit was reached. Counts and rates cover only the records shown.</p>}
           <StatisticsGrid name={name} snapshot={snapshot} show={show} sources={sources}
             projectId={projectId} period={days} timezone={timezone} />

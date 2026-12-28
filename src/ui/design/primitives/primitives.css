@@ -511,26 +511,6 @@
   .lens-skeleton[data-radius="md"] { border-radius: var(--lens-radius-md); }
   .lens-skeleton[data-radius="full"] { border-radius: var(--lens-radius-full); }
 
-  .lens-skeleton::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    transform: translateX(-100%);
-    background: linear-gradient(
-      90deg,
-      transparent,
-      var(--lens-surface-raised, color-mix(in oklab, currentColor 14%, transparent)),
-      transparent
-    );
-    animation: lens-skeleton-shimmer 1.4s var(--lens-easing-standard, ease-in-out) infinite;
-  }
-
-  @keyframes lens-skeleton-shimmer {
-    to {
-      transform: translateX(100%);
-    }
-  }
-
   .lens-skeleton-list {
     display: flex;
     flex-direction: column;
@@ -604,12 +584,5 @@
     flex-direction: column;
     gap: var(--lens-space-2);
     padding: var(--lens-space-2) var(--lens-space-3) var(--lens-space-3);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .lens-skeleton::after {
-      animation: none;
-      display: none;
-    }
   }
 }

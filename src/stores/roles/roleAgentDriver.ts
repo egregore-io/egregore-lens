@@ -5,6 +5,7 @@ import {
   recordRoleChange,
   resolveEffectiveProjectMemberRole,
   setProjectMemberRole,
+  type ProjectRolesState,
   type RoleChange,
   type RoleJobKind,
 } from "./projectRoles";
@@ -593,6 +594,11 @@ function message(error: unknown): string {
  * - unknown (it may have been sent): nothing is undone; the change is
  *   recorded as unconfirmed and the operator is told.
  */
+export type RoleSwitchLocalCommit = Readonly<{
+  memberRole: { action: "set"; roleId: string | null } | { action: "clear" };
+  change?: Omit<RoleChange, "id">;
+}>;
+
 export async function switchAgentRole(input: {
   projectId: string;
   agent: RoleAgentRef;
@@ -606,13 +612,17 @@ export async function switchAgentRole(input: {
   to: RoleSide;
   by: string;
   ownJobs?: readonly string[];
+  /** Authoritative effective project roles state (e.g. from team-roles.json). Falls back to legacy store when omitted. */
+  state?: ProjectRolesState;
+  /** Custom durable sink for memberRole + change log when callers manage team-roles.json directly instead of legacy roles.json. */
+  onCommitLocal?: (commit: RoleSwitchLocalCommit) => Promise<void> | void;
   driver: RoleAgentDriver;
   now?: () => number;
 }): Promise<RoleSwitchResult> {
   const { projectId, driver } = input;
   const agent: RoleAgentRef = Object.freeze({ ...input.agent });
   if (!agent.gatewayUrl) throw new Error(`${agent.name} has no Gateway on its project link; nothing was changed.`);
-  const state = readProjectRoles(projectId);
+  const state = input.state ?? readProjectRoles(projectId);
   const resolvedBefore = resolveEffectiveProjectMemberRole(state, agent.agentId, input.fromRaw);
   const fromMemberPresent = input.fromMemberPresent ?? resolvedBefore.memberPresent;
   const expectedBeforeWrite = fromMemberPresent
@@ -632,7 +642,11 @@ export async function switchAgentRole(input: {
     projectId,
     expectedMemberPresent: fromMemberPresent,
   });
-  setProjectMemberRole(projectId, agent.agentId, written);
+  if (input.onCommitLocal) {
+    await input.onCommitLocal({ memberRole: { action: "set", roleId: written } });
+  } else {
+    setProjectMemberRole(projectId, agent.agentId, written);
+  }
   let outcome: RoleNoteOutcome;
   try {
     outcome = await driver.sendNote(agent, plan.note, `lens-role-switch:${projectId}:${agent.agentId}:${at}`);
@@ -652,14 +666,24 @@ export async function switchAgentRole(input: {
           expectedMemberPresent: true,
           expectedRoleId: written,
         });
-        clearProjectMemberRoleEntry(projectId, agent.agentId);
+        if (input.onCommitLocal) {
+          await input.onCommitLocal({ memberRole: { action: "clear" } });
+        } else {
+          clearProjectMemberRoleEntry(projectId, agent.agentId);
+        }
       } else {
         await driver.setJobRole(agent, input.fromRaw, {
           expected: written,
           projectId,
           expectedMemberPresent: true,
         });
-        if (fromMemberPresent) {
+        if (input.onCommitLocal) {
+          await input.onCommitLocal(
+            fromMemberPresent
+              ? { memberRole: { action: "set", roleId: input.fromRaw } }
+              : { memberRole: { action: "clear" } },
+          );
+        } else if (fromMemberPresent) {
           setProjectMemberRole(projectId, agent.agentId, input.fromRaw);
         } else {
           clearProjectMemberRoleEntry(projectId, agent.agentId);
@@ -675,7 +699,7 @@ export async function switchAgentRole(input: {
     throw new Error(`The note was refused, so ${agent.name} keeps its old role. ${outcome.reason}`);
   }
   const unknown = outcome.status === "unknown";
-  const change = recordRoleChange(projectId, {
+  const changeData: Omit<RoleChange, "id"> = {
     agentId: agent.agentId,
     agentName: agent.name,
     fromRoleId: input.from?.id ?? null,
@@ -686,7 +710,14 @@ export async function switchAgentRole(input: {
     by: input.by,
     note: plan.note,
     noteStatus: unknown ? "unknown" : "accepted",
-  });
+  };
+  let change: RoleChange;
+  if (input.onCommitLocal) {
+    await input.onCommitLocal({ memberRole: { action: "set", roleId: written }, change: changeData });
+    change = { ...changeData, id: `${at}-${agent.agentId}` };
+  } else {
+    change = recordRoleChange(projectId, changeData);
+  }
   return {
     change,
     plan,

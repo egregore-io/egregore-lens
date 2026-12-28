@@ -9,7 +9,7 @@ function subscribe(notify: () => void) {
   listeners.add(notify);
   if (!observer) {
     observer = new MutationObserver(() => listeners.forEach(update => update()));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-lens-theme", "data-chat-detail", "data-moving-backgrounds"] });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-lens-theme", "data-chat-detail", "data-chat-senders", "data-moving-backgrounds"] });
   }
   return () => {
     listeners.delete(notify);
@@ -23,6 +23,11 @@ function subscribe(notify: () => void) {
 /** Detailed when Appearance says so, else Sleek. */
 export function useChatDetail(): ChatDetail {
   return useSyncExternalStore(subscribe, () => document.documentElement.dataset.chatDetail === "detailed" ? "detailed" : "sleek", () => "sleek");
+}
+
+/** False when Appearance leaves out the faces beside a chat. */
+export function useChatSenders(): boolean {
+  return useSyncExternalStore(subscribe, () => document.documentElement.dataset.chatSenders !== "false", () => true);
 }
 
 /** True while the window wears Obsidian Deco. */

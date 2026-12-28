@@ -1,5 +1,5 @@
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Bell, ChevronRight, CornerLeftUp, FileText, Lightbulb, Link2, ListTodo, MoreHorizontal, Pencil, SquareArrowOutUpRight, SquareKanban, Trash2, Archive, ChartNoAxesColumn, SearchCheck } from "lucide-react";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSub, DropdownMenuSubContent,
@@ -21,6 +21,7 @@ import { actionDisplayTitle, criteriaLines, formatActorDisplay, storyProgress, t
 import { readActionBoardItems } from "./actionBoardStore";
 import { CopyAlias, StatusRing } from "./ActionBoardShared";
 import { TaskDescription, TaskOwnerMark, TaskOwnerPeek, TaskTextField, type TaskOwnerControl } from "./ActionBoardTaskOpen";
+import { TicketRowsComing } from "./TicketComing";
 import { useIdleReminders } from "./AgentNudges";
 import { useFollowUp } from "./FileFollowUp";
 import { TicketBelongings } from "./TicketBelongings";
@@ -93,6 +94,9 @@ export type TicketHalvesProps = {
   extensions?: ReactNode;
 };
 
+/** How long the hint waits before it is seen (ticketComing.css). */
+const COMING_SEEN_MS = 120;
+
 type Extra = { id: string; label: string; icon: ReactNode; run?: () => void; menu?: ReactNode; danger?: boolean };
 
 /** A ticket in two halves: what it is, and what happened. The same page in a pane, in its window and on a phone. */
@@ -105,7 +109,10 @@ export function TicketHalves(props: TicketHalvesProps) {
   const navigation = useNavigationOptional();
   const layout = useLayoutPortOptional();
   const runtime = useLensRuntimeOptional();
-  const [view, setView] = useState<{ id: string; side: Side } | null>(null);
+  const [view, setView] = useState<{ id: string; side: Side; arrives?: boolean } | null>(null);
+  const [asked, setAsked] = useState<string | null>(null);
+  const opened = useRef({ id: "", at: 0 });
+  if (opened.current.id !== item.id) opened.current = { id: item.id, at: performance.now() };
   const [count, setCount] = useState<{ id: string; open: number; closed: number; begun: boolean } | null>(null);
   const [filter, setFilter] = useState<HappenedFilter>("all");
   const [goTo, setGoTo] = useState<{ id: string } | null>(null);
@@ -114,21 +121,28 @@ export function TicketHalves(props: TicketHalvesProps) {
   const said = count?.id === item.id ? count : null;
   const onCount = useCallback((next: { open: number; closed: number; begun: boolean }) => setCount({ id: item.id, ...next }), [item.id]);
 
-  // It opens on the comments, or on the updates when nobody has said anything yet. Chosen once per ticket.
+  const onAnswered = useCallback(() => setAsked(item.id), [item.id]);
+
+  // It opens on the comments, or on the updates when nobody has said anything yet. Chosen once per ticket, and
+  // before either is shown: until then the rows are only hinted at.
   const chosen = view?.id === item.id ? view.side : null;
   // That it was made is no update yet.
   const made = happened.rows.find((row) => row.kind === "line" && row.event.kind === "item.created");
-  const quiet = said && !happened.loading ? said.open + said.closed === 0 && !said.begun && happened.rows.some((row) => row !== made) : null;
-  useEffect(() => {
-    if (chosen === null && quiet !== null) setView({ id: item.id, side: quiet ? "updates" : "comments" });
+  const spoken = !said || said.open + said.closed > 0 || said.begun;
+  const quiet = asked !== item.id ? null : spoken ? false : happened.rows.some((row) => row !== made) ? true : happened.loading ? null : false;
+  useLayoutEffect(() => {
+    if (chosen !== null || quiet === null) return;
+    // It only fades in where the hint was seen before.
+    setView({ id: item.id, side: quiet ? "updates" : "comments", arrives: performance.now() - opened.current.at > COMING_SEEN_MS });
   }, [chosen, quiet, item.id]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (comments.initialThreadRef || comments.threadOpenRequest) setView({ id: item.id, side: "comments" });
   }, [item.id, comments.initialThreadRef, comments.threadOpenRequest]);
   useEffect(() => { setFilter("all"); setGoTo(null); setWide(false); }, [item.id]);
   const added = tabs.find((tab) => tab.id === chosen);
   // A plug-in that goes takes its tab along.
-  const side: Side = added || chosen === "updates" || chosen === "details" ? chosen! : "comments";
+  const side: Side | null = chosen === null ? null : added || chosen === "updates" || chosen === "details" ? chosen : "comments";
+  const arrives = view?.id === item.id && view.arrives ? "" : undefined;
 
   const back = sentBack(happened.rows);
   const askedId = item.activeReview?.reviewerId ?? "";
@@ -313,15 +327,16 @@ export function TicketHalves(props: TicketHalvesProps) {
           {side === "updates" ? <HappenedFilterMenu value={filter} onChange={setFilter} /> : null}
         </nav>
         {/* They stay in place while another part is shown: what is half written is not lost, and new ones are counted. */}
-        <div className="ticket-side-part" hidden={side !== "comments"}>
-          <CommentThreads {...comments} presentation="cards" onOwnPage label={inWords(item.egregoreProjectId, "Ticket comments")} onCount={onCount}
+        {side === null ? <div className="ticket-side-part"><TicketRowsComing label="Loading what happened" /></div> : null}
+        <div className="ticket-side-part" data-arrives={arrives} hidden={side !== "comments"}>
+          <CommentThreads {...comments} presentation="cards" onOwnPage onAnswered={onAnswered} whileLoading={<TicketRowsComing label="Loading comments" />} label={inWords(item.egregoreProjectId, "Ticket comments")} onCount={onCount}
             threadMenu={followUp ? (thread, entries) => entries[0] ? <DropdownMenuItem onSelect={() => {
               const { author, body } = entries[0]!;
               followUp({ source: thread.alias, sourceLabel: "Comment", author: author.kind === "user" ? "You" : author.label, body });
             }}>Make a {word} of it</DropdownMenuItem> : null : undefined} />
         </div>
         {added ? <div className="ticket-side-part"><div className="ticket-seat" role="region" aria-label={added.label}>{added.body}</div></div> : null}
-        {side === "updates" ? <div className="ticket-side-part">
+        {side === "updates" ? <div className="ticket-side-part" data-arrives={arrives}>
           <TicketHappenedList item={item} read={happened} filter={filter} goTo={goTo} />
           <TicketProgressBox item={item} addUpdate={happened.addUpdate} />
         </div> : null}

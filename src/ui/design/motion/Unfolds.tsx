@@ -1,3 +1,4 @@
+import { moving } from "./moving";
 import { Component, createRef, type HTMLAttributes, type ReactNode } from "react";
 import { LaidOnce } from "./laidOnce";
 import { canMove, GOES } from "./movement";
@@ -113,7 +114,7 @@ export class Unfolds extends Component<Props, State> {
     const unseen = unseenOf(Math.min(box.top, box.top + home), box.height);
     glideAround(this.laid, before.parts, this.props.open, home, unseen, timing);
     const move = body.animate(covered(this.props.open, home, unseen), { ...timing, fill: "both" });
-    this.laid.moves.push(move);
+    this.laid.moves.push(moving(move));
     move.onfinish = () => {
       this.laid.settle();
       if (!this.props.open) this.setState({ kept: false });

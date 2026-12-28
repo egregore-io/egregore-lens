@@ -1893,6 +1893,45 @@ class UpdateProjectArgs(BaseModel):
     metadata: dict[str, Any] | None = None
 
 
+class SaveProjectAssetArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str
+    slot: Literal["cover", "icon"]
+    data_base64: str
+    expected_metadata: dict[str, Any] | None = None
+    expected_status_revision: StrictInt | None = None
+
+
+class ReadProjectAssetArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str
+    slot: Literal["cover", "icon"]
+
+
+class ClearProjectAssetArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str
+    slot: Literal["cover", "icon"]
+    expected_metadata: dict[str, Any] | None = None
+    expected_status_revision: StrictInt | None = None
+
+
+class ProjectAssetData(BaseModel):
+    slot: Literal["cover", "icon"]
+    file: str
+    mime: str
+    sha256: str
+    data_url: str
+
+
+class SaveProjectAssetResult(BaseModel):
+    project: Project
+    asset: ProjectAssetData
+
+
 class AddProjectResourceArgs(BaseModel):
     project_id: str
     kind: str

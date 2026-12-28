@@ -1814,22 +1814,24 @@ export function LensMessageView({
     };
   }, [followAtEnd, restorePosition, scrollEl, scrollToBottom, virtualize]);
 
+  const offersEditing = viewModel.offersHistory ?? viewModel.canBranch ?? viewModel.canRewind;
   const canBranch = viewModel.canBranch ?? viewModel.canRewind;
   const historyActionsDisabled = !canBranch || viewModel.inFlight;
-  const historyActionsDisabledReason = viewModel.inFlight
-    ? "Stop the running turn before branching this conversation"
-    : !canBranch
-      ? (viewModel.branchDisabledReason ??
-        "History actions are unavailable for this chat")
+  // What the chat cannot do comes first: stopping the turn would not help then.
+  const historyActionsDisabledReason = !canBranch
+    ? (viewModel.branchDisabledReason ??
+      "History actions are unavailable for this chat")
+    : viewModel.inFlight
+      ? "Stop the running turn before branching this conversation"
       : undefined;
   const rewindDisabled =
     !viewModel.canRewind ||
     viewModel.inFlight ||
     rewindSnapshotStatus !== "available";
-  const rewindDisabledReason = viewModel.inFlight
-    ? "Stop the running turn before undoing"
-    : !viewModel.canRewind
-      ? (viewModel.rewindDisabledReason ?? "Rewind is unavailable for this chat")
+  const rewindDisabledReason = !viewModel.canRewind
+    ? (viewModel.rewindDisabledReason ?? "Rewind is unavailable for this chat")
+    : viewModel.inFlight
+      ? "Stop the running turn before undoing"
       : rewindSnapshotStatus === "checking"
         ? "Checking rewind target"
         : rewindSnapshotStatus === "unavailable"
@@ -1938,7 +1940,7 @@ export function LensMessageView({
         onBranchFromMessage: branchFromMessage,
         branchDisabled: historyActionsDisabled,
         branchDisabledReason: historyActionsDisabledReason,
-        onEditFromMessage: editMessage,
+        onEditFromMessage: offersEditing ? editMessage : undefined,
         onInspectAuxiliary: inspectAuxiliary,
         onLoadFullBlock: viewModel.loadFullBlock ? loadFullBlock : undefined,
         onToolCallOpenChange: handleToolCallOpenChange,
@@ -1962,6 +1964,7 @@ export function LensMessageView({
       branchFromMessage,
       contentWidth,
       editMessage,
+      offersEditing,
       handleAuxiliaryMinimizedChange,
       handleToolCallOpenChange,
       handleToolCallRawChange,

@@ -48,6 +48,7 @@ import {
   useViewedFiles,
 } from "./changeDiffBridge";
 import { AssignMenu, assignableAgents, type AssignableAgent } from "./AssignMenu";
+import { ChangeComing, useKnownChange } from "./ChangeComing";
 import { ChangeFilesTree } from "./ChangeFilesTree";
 import { ChangeDiffView } from "./ChangeDiffView";
 
@@ -1570,6 +1571,9 @@ export function ChangeDetailView({
   const childQuery = useChangeDetailTarget(store, projectId, repoId, childTarget);
   const activeQuery = childOid ? childQuery : rootQuery;
   const detail = activeQuery.detail;
+  const waited = useRef(false);
+  if (activeQuery.loading && !detail) waited.current = true;
+  const coming = useKnownChange(store, projectId, { repoId, oid: childOid ?? oid, branch: childOid ? null : branch }, rootQuery.detail?.children);
   const effectiveChangeKey = detail?.changeKey ?? "";
 
   const viewedPaths = useViewedFiles(effectiveChangeKey);
@@ -1910,12 +1914,12 @@ export function ChangeDetailView({
               </button>
               <TrailStep />
               <span className="chg-trail-here" title={detail?.title}>
-                {detail?.title ?? "Merge"}
+                {detail?.title ?? coming.known?.title ?? "Merge"}
               </span>
             </>
           ) : (
             <span className="chg-trail-here" title={detail?.title}>
-              {detail?.title ?? "Change"}
+              {detail?.title ?? coming.known?.title ?? "Change"}
             </span>
           )}
         </nav>
@@ -1953,15 +1957,7 @@ export function ChangeDetailView({
       ) : null}
 
       {activeQuery.loading && !detail ? (
-        <div className="chg-stage">
-          <section className="chg-pane">
-            <div className="chg-in">
-              <p className="chg-sm" role="status" data-lens-opening-pending="">
-                Reading change…
-              </p>
-            </div>
-          </section>
-        </div>
+        <ChangeComing known={coming.known} gates={coming.gates} branch={childOid ? null : branch} />
       ) : activeQuery.error && !detail ? (
         <div className="chg-stage">
           <section className="chg-pane">
@@ -1976,6 +1972,7 @@ export function ChangeDetailView({
       ) : detail ? (
         <div
           ref={stageRef}
+          data-arrives={waited.current || undefined}
           className={`chg-stage${showInlineDiff ? (inlineDiffWide ? " is-wd" : " is-rrd") : ""}${!showInlineDiff && commentsOpen ? " is-withp" : ""}`}
         >
           <ExplainedPane

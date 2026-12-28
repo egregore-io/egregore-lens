@@ -2,6 +2,7 @@
  * same tokens. Only place, scale and opacity move: a page is laid out once. */
 
 import { isLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
+import { moving } from "./moving";
 
 export const LANDS = "cubic-bezier(0.16, 1, 0.3, 1)";
 export const GOES = "cubic-bezier(0.2, 0, 0, 1)";
@@ -44,11 +45,11 @@ export function growsOutOf(element: HTMLElement | null, source: Element | null |
     element.animate([{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], { duration: 200, easing: LANDS });
     return;
   }
-  element.animate([
+  moving(element.animate([
     { transformOrigin: "0 0", transform: toBox(from, at), opacity: 0.3 },
     { opacity: 1, offset: 0.3 },
     { transformOrigin: "0 0", transform: "none", opacity: 1 },
-  ], { duration: GROW, easing: LANDS });
+  ], { duration: GROW, easing: LANDS }));
   for (const child of element.children) {
     if (canMove(child)) child.animate([{ opacity: 0 }, { opacity: 1 }], { duration: CONTENT, delay: CONTENT_WAITS, easing: GOES, fill: "backwards" });
   }
@@ -91,14 +92,14 @@ export function glidesFrom(element: Element, before: DOMRect): void {
   const x = before.left - now.left;
   const y = before.top - now.top;
   if (Math.abs(x) + Math.abs(y) < 1) return;
-  element.animate([{ translate: `${x}px ${y}px` }, { translate: "0 0" }], { duration: GLIDE, easing: GOES });
+  moving(element.animate([{ translate: `${x}px ${y}px` }, { translate: "0 0" }], { duration: GLIDE, easing: GOES }));
 }
 
 const past = (box: DOMRect) => `${Math.ceil(window.innerWidth - box.left)}px 0`;
 
 export function comesFromTheRight(element: Element): void {
   if (!canMove(element)) return;
-  element.animate([{ translate: past(element.getBoundingClientRect()) }, { translate: "0 0" }], { duration: COMES_MS, easing: LANDS });
+  moving(element.animate([{ translate: past(element.getBoundingClientRect()) }, { translate: "0 0" }], { duration: COMES_MS, easing: LANDS }));
 }
 
 /** What was taken out of the page leaves as a picture of itself. */
@@ -125,7 +126,7 @@ const pageOf = (sheet: HTMLElement) => {
 export function sheetComes(sheet: HTMLElement): void {
   if (!canMove(sheet)) return;
   const away = Math.ceil(pageOf(sheet).box.right - sheet.getBoundingClientRect().left);
-  if (away > 0) sheet.animate([{ translate: `${away}px 0` }, { translate: "0 0" }], { duration: COMES_MS, easing: LANDS });
+  if (away > 0) moving(sheet.animate([{ translate: `${away}px 0` }, { translate: "0 0" }], { duration: COMES_MS, easing: LANDS }));
 }
 
 /** Called while the sheet still stands there. It leaves as a picture, unless its whole page goes. */

@@ -141,7 +141,13 @@ function promptSnippet(body: string | null | undefined): string | undefined {
   return firstLine.slice(0, 80);
 }
 
+/** Branching from a message, taking a turn back and editing a sent message are switched off in the chat until Lens
+ * fully supports them: drawn, but disabled. `true` brings all three back; what an agent can do is then up to Nexus. */
+export const HISTORY_ACTIONS_OFFERED: boolean = false;
+const NOT_YET = "Coming in a later version";
+
 export function buildNexusSessionHistoryAddOn(options: {
+  offered?: boolean;
   capabilities: SessionHistoryCapabilities;
   rows: readonly NexusConversationRow[];
   invokeFork: (params: {
@@ -162,8 +168,10 @@ export function buildNexusSessionHistoryAddOn(options: {
     reason?: string;
   }) => Promise<NexusHistoryRpcResult>;
 }): NexusSessionHistoryAddOn {
-  const { capabilities, rows, invokeFork, invokeRewind } = options;
-  if (!capabilities.canFork && !capabilities.canRewind) {
+  const { offered = HISTORY_ACTIONS_OFFERED, rows, invokeFork, invokeRewind } = options;
+  const capabilities = offered ? options.capabilities
+    : { ...options.capabilities, canFork: false, canRewind: false, forkReason: NOT_YET, rewindReason: NOT_YET };
+  if (offered && !capabilities.canFork && !capabilities.canRewind) {
     return {
       available: false,
       reason:

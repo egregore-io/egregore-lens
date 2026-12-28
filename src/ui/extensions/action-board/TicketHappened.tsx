@@ -1,3 +1,4 @@
+import { TicketRowsComing } from "./TicketComing";
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, ListFilter } from "lucide-react";
@@ -183,13 +184,15 @@ export function TicketHappenedList({ item, read, filter, goTo }: {
     }
     seen.current = last;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [last, filter]);
+  }, [last, filter, read.loading]);
   useLayoutEffect(() => {
     if (!goTo) return;
     const node = [...list.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []].find((row) => row.dataset.row === goTo.id);
     node?.scrollIntoView?.({ block: "nearest" });
     node?.focus({ preventScroll: true });
-  }, [goTo]);
+  }, [goTo, read.loading]);
+  // Four reads make this list. Drawn one by one they would push each other around.
+  if (read.loading) return <TicketRowsComing label="Loading updates" />;
   let day = "";
   return <div ref={list} className="ticket-happened" role="region" aria-label="Updates">
     {read.errors.map(({ what, again }) => <p key={what} role="alert">Lens could not read {what}. <button type="button" onClick={again}>Try again</button></p>)}
@@ -199,7 +202,7 @@ export function TicketHappenedList({ item, read, filter, goTo }: {
     }}>{read.paging ? "Loading…" : "Earlier updates"}</button> : null}
     {read.cut ? <small>Lens keeps the first 500 changes.</small> : null}
     {!all.length && !read.errors.length ? <p className="ticket-nothing" role="status">
-      {read.loading ? "Loading updates…" : filter === "all" ? "Nothing has happened yet." : "None of these yet."}
+      {filter === "all" ? "Nothing has happened yet." : "None of these yet."}
     </p> : null}
     {rows.map((row) => {
       const word = dayWord(row.at);

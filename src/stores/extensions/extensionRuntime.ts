@@ -110,6 +110,20 @@ export const ensureProjectConciergeSession: ProjectsRuntime["ensureConciergeSess
   getLensRuntime().projects.ensureConciergeSession(...args);
 export const updateProject: ProjectsRuntime["update"] = (...args) =>
   getLensRuntime().projects.update(...args);
+export const saveProjectAsset: NonNullable<ProjectsRuntime["saveAsset"]> = (...args) => {
+  const fn = getLensRuntime().projects.saveAsset;
+  if (!fn) return Promise.reject(new Error("Project image uploads are unavailable in this runtime."));
+  return fn(...args);
+};
+export const readProjectAsset: NonNullable<ProjectsRuntime["readAsset"]> = (...args) => {
+  const fn = getLensRuntime().projects.readAsset;
+  return fn ? fn(...args) : Promise.resolve(null);
+};
+export const clearProjectAsset: NonNullable<ProjectsRuntime["clearAsset"]> = (...args) => {
+  const fn = getLensRuntime().projects.clearAsset;
+  if (!fn) return Promise.reject(new Error("Project image clearing is unavailable in this runtime."));
+  return fn(...args);
+};
 export const listProjectDocs: ProjectsRuntime["listDocs"] = (...args) =>
   getLensRuntime().projects.listDocs(...args);
 export const readProjectDoc: ProjectsRuntime["readDoc"] = (...args) =>
@@ -226,9 +240,84 @@ export const saveTeamRulesFile = (body: string, base_sha256?: string | null) => 
   }
   return fn(body, base_sha256);
 };
+export const readTeamBriefFile = () => {
+  const fn = getLensRuntime().projects.readTeamBriefFile;
+  if (!fn) {
+    return Promise.reject(new Error("Global team brief file is not available in this runtime."));
+  }
+  return fn();
+};
+export const saveTeamBriefFile = (body: string, base_sha256?: string | null) => {
+  const fn = getLensRuntime().projects.saveTeamBriefFile;
+  if (!fn) {
+    return Promise.reject(new Error("Global team brief file is not available in this runtime."));
+  }
+  return fn(body, base_sha256);
+};
 export const readProjectRolePolicy = (projectId: string) => {
   const fn = getLensRuntime().projects.readRolePolicy;
   return fn ? fn(projectId) : Promise.resolve(null);
+};
+export const saveProjectRolePolicy = (
+  projectId: string,
+  policy: Parameters<NonNullable<ProjectsRuntime["saveRolePolicy"]>>[1],
+  options?: { patch?: boolean },
+) => {
+  const fn = getLensRuntime().projects.saveRolePolicy;
+  if (!fn) {
+    return Promise.reject(new Error("Project role policy saving is not available in this runtime."));
+  }
+  return fn(projectId, policy, options);
+};
+export const readTeamRoles = (projectId: string) => {
+  const fn = getLensRuntime().projects.readTeamRoles;
+  return fn ? fn(projectId) : Promise.resolve(null);
+};
+export const saveTeamRoles = (
+  input: Parameters<NonNullable<ProjectsRuntime["saveTeamRoles"]>>[0],
+) => {
+  const fn = getLensRuntime().projects.saveTeamRoles;
+  if (!fn) {
+    return Promise.reject(new Error("Project team roles saving is not available in this runtime."));
+  }
+  return fn(input);
+};
+export const resetTeamRoleToLibrary = (
+  projectId: string,
+  roleId: string,
+  expectedRevision?: number | null,
+) => {
+  const fn = getLensRuntime().projects.resetTeamRoleToLibrary;
+  if (!fn) {
+    return Promise.reject(new Error("Resetting a role to the library is not available in this runtime."));
+  }
+  return fn(projectId, roleId, expectedRevision);
+};
+export const takeOutTeamRole = (
+  projectId: string,
+  roleId: string,
+  expectedRevision?: number | null,
+) => {
+  const fn = getLensRuntime().projects.takeOutTeamRole;
+  if (!fn) {
+    return Promise.reject(new Error("Taking out a role is not available in this runtime."));
+  }
+  return fn(projectId, roleId, expectedRevision);
+};
+export const putBackTeamRole = (
+  projectId: string,
+  roleId: string,
+  expectedRevision?: number | null,
+) => {
+  const fn = getLensRuntime().projects.putBackTeamRole;
+  if (!fn) {
+    return Promise.reject(new Error("Putting back a role is not available in this runtime."));
+  }
+  return fn(projectId, roleId, expectedRevision);
+};
+export const listJiraProjectLinks = (input: { includeDefault?: boolean } = {}) => {
+  const fn = getLensRuntime().actionItems.jiraProjectLinks;
+  return fn ? fn(input) : Promise.resolve(null);
 };
 export const readProjectSkillFile: ProjectsRuntime["readSkillFile"] = (...args) =>
   getLensRuntime().projects.readSkillFile(...args);
@@ -424,11 +513,14 @@ export type {
   ProjectActivityEntry,
   ProjectActivityListInput,
   ProjectActivityListResult,
+  ProjectAssetData,
+  ProjectAssetSlot,
   ProjectDoc,
   ProjectDocIndexResult,
   ProjectDocsListResult,
   ProjectDocSummary,
   ProjectDashboardLayoutResult,
+  SaveProjectAssetResult,
   ProjectDetail,
   ProjectResource,
   ProjectGitChange,

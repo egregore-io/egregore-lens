@@ -759,3 +759,45 @@ it("never transfers restore sends to a different Gateway with identical agent ID
   await switchTo(A);
   expect(calls(invoke, "prompt")).toHaveLength(0);
 });
+
+it("marks cached restore history immediately from the first paint before the slow timer", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal("lensElectron", {
+      onNexusStatus: () => () => {},
+      getNexusStatus: async () => ({ ownership: "supervised", state: "starting", bundledGatewayUrl: A }),
+    });
+    const { ui } = await harness("");
+    const cachedRow = {
+      key: "cached-1",
+      author: "Coordinator",
+      authorKind: "claude" as const,
+      sessionId: IDS.sessionId,
+      mine: false,
+      summary: "",
+      presence: "online",
+      currentWork: null,
+      model: null,
+      when: 1_798_000_000_000,
+      body: "Older cached reply",
+    };
+    const cacheEntry = {
+      cached: true as const,
+      kind: "session" as const,
+      conversationKey: `session:${IDS.sessionId}`,
+      target: "Coordinator",
+      agentId: IDS.agentId,
+      sessionId: IDS.sessionId,
+      updatedAt: 1_798_000_000_000,
+      viewer: { gatewayUrl: A, localOperatorName: "fixture", localOperatorProject: "default" },
+      messages: [cachedRow],
+    };
+    vi.spyOn(ui, "peekLocalChatCache").mockReturnValue(cacheEntry);
+    vi.spyOn(ui, "readLocalChatCache").mockResolvedValue(cacheEntry);
+    await mount(ui, LINKED);
+    expect(screen.getByText("Older cached reply")).toBeTruthy();
+    expect(screen.getByTestId("nexus-cached-history-banner")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});

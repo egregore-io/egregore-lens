@@ -1697,3 +1697,32 @@ test("supervisor: keeps lens-cmd shims on agent PATH when lens-cmd.cmd is presen
   const shShim = await fsp.readFile(path.join(__dirname, "..", "scripts", "lens-cli"), "utf8");
   assert.match(shShim, /\.\.\/python\/python\.exe/);
 });
+
+test("supervisor: classifies Gateway schema parity, missing column/table, and digest mismatch without leaking stderr", () => {
+  const { summarizeKnownDiagnostics } = require("./nexusSupervisor.cjs");
+  const secret = "nx_op_supersecretvalue999999";
+  assert.match(
+    summarizeKnownDiagnostics(`Gateway plugin.db schema parity check failed: ${secret}`),
+    /gateway_schema_parity_failed/,
+  );
+  assert.match(
+    summarizeKnownDiagnostics(`DaemonIpcError: no such column: g.chosen_at ${secret}`),
+    /missing_db_column/,
+  );
+  assert.match(
+    summarizeKnownDiagnostics(`Error: no such table: gateway_remote_access_policy ${secret}`),
+    /missing_db_table/,
+  );
+  assert.match(
+    summarizeKnownDiagnostics(`staged plugin file 'dist-gateway/headless.mjs' SHA-256 mismatch ${secret}`),
+    /plugin_digest_mismatch/,
+  );
+  for (const line of [
+    `Gateway plugin.db schema parity check failed: ${secret}`,
+    `DaemonIpcError: no such column: g.chosen_at ${secret}`,
+    `Error: no such table: gateway_remote_access_policy ${secret}`,
+    `SHA-256 mismatch ${secret}`,
+  ]) {
+    assert.equal(summarizeKnownDiagnostics(line).includes(secret), false);
+  }
+});

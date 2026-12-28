@@ -1206,4 +1206,81 @@ describe("LensMessageView autoscroll", () => {
       view.unmount();
     }
   });
+
+  it("snaps immediately to the bottom on whole-window replacement while pinned and ignores isolated subpixel clamp drift", () => {
+    const initialRows = [
+      { ...userMessage, id: "cached-u1", content: "Cached prompt", timestamp: 1 },
+      { ...assistantMessage, id: "cached-a1", content: "Cached reply", timestamp: 2 },
+    ];
+    const view = render(
+      <LensMessageView viewModel={viewModel({ chatId: "window-replace-snap", messages: initialRows, rows: initialRows })} />,
+    );
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1200,
+      clientHeight: 500,
+      scrollTop: 700,
+    });
+    fireEvent.scroll(scroller);
+
+    // Move baseline outside BOTTOM_ROUNDING_PX via a geometry change while pinned,
+    // then verify an isolated <= 1px upward clamp drift does not detach.
+    geometry.scrollHeight = 1201;
+    geometry.scrollTop = 695;
+    fireEvent.scroll(scroller);
+    geometry.scrollTop = 694.5;
+    fireEvent.scroll(scroller);
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+
+    // Whole transcript replacement (cached window swapped for fresh tail with new lastRowId)
+    // snaps immediately to the new bottom instead of leaving scrollTop at the old offset.
+    geometry.scrollHeight = 2600;
+    const freshRows = [
+      { ...userMessage, id: "fresh-u9", content: "Fresh prompt", timestamp: 90 },
+      { ...assistantMessage, id: "fresh-a9", content: "Fresh newest reply", timestamp: 91 },
+    ];
+    view.rerender(
+      <LensMessageView viewModel={viewModel({ chatId: "window-replace-snap", messages: freshRows, rows: freshRows })} />,
+    );
+    expect(geometry.scrollTop).toBe(2600);
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+    view.unmount();
+  });
+
+  it("detaches when repeated 1px upward native scroll steps accumulate on fixed geometry", () => {
+    const initialRows = [
+      { ...userMessage, id: "drift-u1", content: "Initial prompt", timestamp: 1 },
+      { ...assistantMessage, id: "drift-a1", content: "Initial reply", timestamp: 2 },
+    ];
+    const view = render(
+      <LensMessageView viewModel={viewModel({ chatId: "cumulative-upward-drift", messages: initialRows, rows: initialRows })} />,
+    );
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1200,
+      clientHeight: 500,
+      scrollTop: 700,
+    });
+    fireEvent.scroll(scroller);
+
+    for (let top = 699; top >= 600; top -= 1) {
+      geometry.scrollTop = top;
+      fireEvent.scroll(scroller);
+    }
+
+    expect(document.querySelector("[data-lens-jump-to-latest]")).not.toBeNull();
+
+    // Once detached by cumulative upward scrolling, whole-window replacement must not snap back.
+    geometry.scrollHeight = 2600;
+    const freshRows = [
+      { ...userMessage, id: "drift-u2", content: "Fresh prompt", timestamp: 90 },
+      { ...assistantMessage, id: "drift-a2", content: "Fresh reply", timestamp: 91 },
+    ];
+    view.rerender(
+      <LensMessageView viewModel={viewModel({ chatId: "cumulative-upward-drift", messages: freshRows, rows: freshRows })} />,
+    );
+    expect(geometry.scrollTop).toBe(600);
+    expect(document.querySelector("[data-lens-jump-to-latest]")).not.toBeNull();
+    view.unmount();
+  });
 });

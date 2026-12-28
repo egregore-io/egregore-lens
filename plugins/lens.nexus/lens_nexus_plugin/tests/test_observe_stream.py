@@ -6739,3 +6739,21 @@ def test_a_turn_its_owner_lost_ends_with_its_own_run_only(monkeypatch, steps, ru
     active, over = _owned_turn_reader(monkeypatch)(*steps)
     assert active is running
     assert len(over) == (0 if running else 1)
+
+
+def test_timeless_agui_events_stamp_zero_instead_of_receive_time() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    _feed(reader, {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-timeless", "delta": "hello"})
+    _feed(reader, {"type": "TOOL_CALL_START", "toolCallId": "tc-timeless", "toolCallName": "Bash"})
+    upserts = [m["row"] for m in mutations if m.get("op") == "upsert" and m.get("row")]
+    text_row = next(r for r in upserts if r.get("messageId") == "m-timeless")
+    tool_row = next(r for r in upserts if (r.get("tool") or {}).get("id") == "tc-timeless")
+    assert text_row["when"] == 0
+    assert tool_row["when"] == 0
+
+    fallback_row = observe._normalize(
+        {"type": "custom_message", "streamEventId": "ev-timeless", "text": "fallback"}
+    )
+    assert fallback_row is not None
+    assert fallback_row["when"] == 0

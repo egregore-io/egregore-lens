@@ -73,6 +73,26 @@ const KNOWN_STDERR_SIGNATURES = [
     pattern: /node:sqlite|\bERR_UNKNOWN_BUILTIN_MODULE\b/i,
     text: "runtime_sqlite_unavailable: Bundled Node runtime lacks built-in SQLite support.",
   },
+  {
+    code: "gateway_schema_parity_failed",
+    pattern: /Gateway plugin\.db schema parity check failed/i,
+    text: "gateway_schema_parity_failed: Gateway database schema does not match the running version.",
+  },
+  {
+    code: "missing_db_column",
+    pattern: /\bno such column\b/i,
+    text: "missing_db_column: Nexus database is missing a required column after upgrade.",
+  },
+  {
+    code: "missing_db_table",
+    pattern: /\bno such table\b/i,
+    text: "missing_db_table: Nexus database is missing a required table after upgrade.",
+  },
+  {
+    code: "plugin_digest_mismatch",
+    pattern: /SHA-256 mismatch/i,
+    text: "plugin_digest_mismatch: A bundled plugin or Gateway file failed integrity verification.",
+  },
 ];
 
 const KNOWN_PROXY_REASONS = [

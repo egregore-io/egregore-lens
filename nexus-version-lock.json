@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
-  "lensVersion": "0.1.17",
-  "nexusVersion": "0.3.0",
-  "minNexusVersion": "0.3.0",
+  "lensVersion": "0.1.18",
+  "nexusVersion": "0.3.7",
+  "minNexusVersion": "0.3.7",
   "maxNexusVersion": "0.3.x",
   "pythonSdk": {
-    "sourceCommit": "27240ca417ca05bd48988fa760233ff84b286240",
-    "contentsSha256": "f7afe42ae33ae67a8d54374bf0491501f17b16f9dc7427257871d7a33f8a3553"
+    "sourceCommit": "bc9749c6a293c8235bdf847180486a0aa95f6611",
+    "contentsSha256": "2eddc441f0d18cfa0ce8ad664fae8ccf7ab4349cfccd37c208946b1e207d3f67"
   },
   "linuxX64Release": {
-    "sourceCommit": "27240ca417ca05bd48988fa760233ff84b286240",
-    "checksumsSha256": "07d2b456108519c4a10bfa7a6768ff86d375727e18938574dbab7b7c9ae053ac",
+    "sourceCommit": "bc9749c6a293c8235bdf847180486a0aa95f6611",
+    "checksumsSha256": "7049ec7a1491906c8abd880c3db1e4c226c4d70cce0f9f62b90b2fece23c5d3b",
     "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850"
   },
   "requiredBinaries": ["bin/nexus", "bin/nexus-identities", "bin/nexus-mcp-hub"],
   "requiredComponents": ["gateway", "acp", "PACT-MEMORY-COMMIT", "plugins/known-bundled-digests.json"],
   "bundledPlugins": ["identities", "mcp-hub", "proxy", "accounts", "pact-recorder", "pact"],
-  "optionalComponents": ["nexus-proxy", "share/runtime-subsystems.json", "ACCOUNTS-PLUGIN-COMMIT", "IDENTITIES-COMMIT", "PROXY-COMMIT", "RECORDER-COMMIT"],
+  "optionalComponents": ["nexus-proxy", "share/runtime-subsystems.json", "ACCOUNTS-PLUGIN-COMMIT", "IDENTITIES-COMMIT", "PROXY-COMMIT", "RECORDER-COMMIT", "BRIDGE-COMMIT"],
   "healthPath": "/api/v1/health"
 }

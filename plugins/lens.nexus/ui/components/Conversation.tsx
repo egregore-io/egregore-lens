@@ -7145,10 +7145,11 @@ function KeptSessionPreview({ ui, target, authority, operator, traceChat, restor
           : slow ? <span role="status">Lens is still connecting to Nexus.</span> : undefined} />}
       topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
       header={
-        // While the chat is only being opened, a mark that goes again says nothing.
-        (slow || restoreFailed || !restoringDraft) && cachedEntry?.messages.length && projectedRows.length === 0 ? (
+        // Always mark cached/kept rows immediately from the first paint so stale
+        // history never impersonates live messages before fresh history arrives.
+        ((cachedEntry?.messages.length || (until && copy.current.length)) && projectedRows.length === 0) ? (
           <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
-            <CachedHistoryMark />
+            <CachedHistoryMark reconnecting={!restoreFailed} />
           </div>
         ) : undefined
       }

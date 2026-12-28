@@ -1058,7 +1058,17 @@ export function LensMessageView({
     const applyUserScrollPosition = (scrollTop: number) => {
       const { scrollHeight, clientHeight } = scrollEl;
       const { top: previousTop, height, viewport } = lastScroll.current;
-      lastScroll.current = { top: scrollTop, height: scrollHeight, viewport: clientHeight };
+      const sameGeometry = height === scrollHeight && viewport === clientHeight;
+      const subpixelUpwardDrift =
+        sameGeometry && scrollTop < previousTop && scrollTop + 1 >= previousTop;
+      lastScroll.current = {
+        // Keep the upward baseline across <= 1px subpixel steps on fixed
+        // geometry so repeated small upward moves accumulate and detach instead
+        // of resetting the reference on every scroll event.
+        top: subpixelUpwardDrift ? previousTop : scrollTop,
+        height: scrollHeight,
+        viewport: clientHeight,
+      };
       if (scrollTop === previousTop) return;
       // What comes in later must not take the reader back to where they were when they asked for older rows.
       if (pendingPrependRef.current?.over && height === scrollHeight) pendingPrependRef.current = null;
@@ -1070,7 +1080,7 @@ export function LensMessageView({
       // upward move on unchanged geometry. Our own writes sync the baseline
       // above, and layout clamps change the document or viewport height.
       if (!isNearBottom(scrollHeight, scrollTop, clientHeight, BOTTOM_ROUNDING_PX)) {
-        if (scrollTop < previousTop && height === scrollHeight && viewport === clientHeight) {
+        if (scrollTop + 1 < previousTop && height === scrollHeight && viewport === clientHeight) {
           // An easing frame can still be queued while a native gesture
           // moves us. Stop the chase before its next frame steals the scroll.
           if (controller.isProgrammaticActive()) controller.cancel();
@@ -1470,14 +1480,21 @@ export function LensMessageView({
     virtualize,
   ]);
 
-  // Rows that come in further up, while the last one stays: whoever follows the
-  // end sees nothing of it. A glide down over them would show the older ones.
+  // Rows that come in further up, while the last one stays, OR a whole window
+  // replacement (previous last row gone on reload/hydration): whoever follows
+  // the end sees the newest message at the bottom at once without gliding over older ones.
   const drawnRows = useRef({ last: "", count: 0 });
   const lastRowId = activeRows.at(-1)?.id ?? "";
   useLayoutEffect(() => {
     const before = drawnRows.current;
     drawnRows.current = { last: lastRowId, count: activeRows.length };
-    if (!lastRowId || before.last !== lastRowId || before.count >= activeRows.length || !pinnedRef.current) return;
+    if (!lastRowId || !pinnedRef.current) return;
+    const prependedAbove = before.last === lastRowId && before.count < activeRows.length;
+    const replacedWindow =
+      before.last !== "" &&
+      before.last !== lastRowId &&
+      !activeRows.some((row) => row.id === before.last);
+    if (!prependedAbove && !replacedWindow) return;
     initialSettleUntilRef.current = performance.now() + 600;
     scrollToBottom("instant");
   }, [activeRows, lastRowId, scrollToBottom]);

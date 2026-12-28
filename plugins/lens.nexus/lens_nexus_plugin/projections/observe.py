@@ -6522,7 +6522,8 @@ class ObserveReader:
         op_id, source = key
         row_id = _compaction_row_id(op_id, source)
         parsed_when = _agui_event_created_at_ms(event)
-        when_ms = parsed_when if parsed_when is not None else int(time.time() * 1000)
+        # Unknown source time is explicitly unknown, never receive time.
+        when_ms = parsed_when if parsed_when is not None else 0
         stream_event_id = getattr(self, "_last_stream_id", None)
         mutations: list[dict[str, Any]] = []
         with self._lock:
@@ -6778,7 +6779,8 @@ class ObserveReader:
             return "rejected"
         bracket_key = (native_id, channel)
         parsed_when = _agui_event_created_at_ms(event)
-        when_ms = parsed_when if parsed_when is not None else int(time.time() * 1000)
+        # Unknown source time is explicitly unknown, never receive time.
+        when_ms = parsed_when if parsed_when is not None else 0
         role = (
             "operator"
             if event.get("role") == "user" or "input" in kind.lower()
@@ -7248,7 +7250,8 @@ class ObserveReader:
         if not isinstance(tool_id, str) or not tool_id:
             return "rejected"
         parsed_when = _agui_event_created_at_ms(event)
-        when_ms = parsed_when if parsed_when is not None else int(time.time() * 1000)
+        # Unknown source time is explicitly unknown, never receive time.
+        when_ms = parsed_when if parsed_when is not None else 0
         mutations: list[dict[str, Any]] = []
         cold_materialized = False
         outcome = "projected"
@@ -8794,7 +8797,8 @@ def _normalize(event: Any) -> dict[str, Any] | None:
         return None
     role = "operator" if "input" in kind or event.get("role") == "user" else "agent"
     parsed_when = _agui_event_created_at_ms(event)
-    when_ms = parsed_when if parsed_when is not None else int(time.time() * 1000)
+    # Unknown source time is explicitly unknown, never receive time.
+    when_ms = parsed_when if parsed_when is not None else 0
     row: dict[str, Any] = {
         "id": f"event:{event_key}",
         "messageId": None,

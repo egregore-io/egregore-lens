@@ -110,6 +110,12 @@ export function releaseBlockFor(lock, platform = process.platform, arch = proces
   return null;
 }
 
+export function releaseCandidates(release) {
+  if (!release) return [];
+  const extra = Array.isArray(release.acceptedReleases) ? release.acceptedReleases.filter(Boolean) : [];
+  return [release, ...extra];
+}
+
 export function candidateLensResourcesDirs({ env = process.env, platform = process.platform, explicit = null, nexusDir = null }) {
   const list = [];
   const push = (dir, source) => {
@@ -288,12 +294,15 @@ export function inspectInstalledPactree(pythonDir, lock, { platform = process.pl
     return { ok: false, siteDir, entries, sha256: null, checksumStatus: "empty" };
   }
   const release = releaseBlockFor(lock, platform, arch);
-  const expected = release?.pactreeContentsSha256 ?? null;
-  if (!expected) {
+  const expectedHashes = releaseCandidates(release)
+    .map((entry) => entry.pactreeContentsSha256)
+    .filter(Boolean);
+  if (expectedHashes.length === 0) {
     return { ok: false, siteDir, entries, sha256, checksumStatus: `unpinned:${sha256}` };
   }
-  const checksumStatus = sha256 === expected ? "ok" : `mismatch:${sha256}`;
-  return { ok: sha256 === expected, siteDir, entries, sha256, checksumStatus };
+  const matched = expectedHashes.includes(sha256);
+  const checksumStatus = matched ? "ok" : `mismatch:${sha256}`;
+  return { ok: matched, siteDir, entries, sha256, checksumStatus };
 }
 
 export function filterEditablePactreeRequirements(reqText) {
@@ -345,6 +354,62 @@ function parseSha256Sums(sumsText) {
     if (m) map.set(m[2].replaceAll("\\", "/"), m[1].toLowerCase());
   }
   return map;
+}
+
+function verifyAcpDirectory(dir, entry) {
+  const issues = [];
+  const acpDir = path.join(dir, "acp");
+  const acpSums = path.join(acpDir, "SHA256SUMS");
+  if (entry.acpChecksumsSha256) {
+    if (!fs.existsSync(acpSums)) {
+      issues.push("acp/SHA256SUMS(missing)");
+    } else {
+      const acpSumsText = fs.readFileSync(acpSums, "utf8");
+      const acpGot = crypto.createHash("sha256").update(acpSumsText).digest("hex");
+      if (acpGot !== entry.acpChecksumsSha256) {
+        issues.push("acp/SHA256SUMS(sha256-mismatch)");
+      } else {
+        const listed = parseSha256Sums(acpSumsText);
+        if (listed.size === 0) {
+          issues.push("acp/SHA256SUMS(empty)");
+        } else {
+          for (const [rel, want] of listed.entries()) {
+            const parts = rel.split("/");
+            if (!rel || path.isAbsolute(rel) || parts.some((p) => !p || p === "." || p === "..")) {
+              issues.push(`acp/${rel}(invalid-path)`);
+              continue;
+            }
+            const full = path.join(acpDir, ...parts);
+            try {
+              if (!fs.statSync(full).isFile()) {
+                issues.push(`acp/${rel}(missing)`);
+              } else if (sha256File(full) !== want) {
+                issues.push(`acp/${rel}(sha256-mismatch)`);
+              }
+            } catch {
+              issues.push(`acp/${rel}(missing)`);
+            }
+          }
+        }
+      }
+    }
+  }
+  if (entry.acpManifestSha256) {
+    const manifestPath = path.join(acpDir, "manifest.json");
+    try {
+      if (!fs.statSync(manifestPath).isFile()) {
+        const msg = "acp/manifest.json(missing)";
+        if (!issues.includes(msg)) issues.push(msg);
+      } else if (sha256File(manifestPath) !== entry.acpManifestSha256) {
+        const msg = "acp/manifest.json(sha256-mismatch)";
+        if (!issues.includes(msg)) issues.push(msg);
+      }
+    } catch {
+      const msg = "acp/manifest.json(missing)";
+      if (!issues.includes(msg)) issues.push(msg);
+    }
+  }
+  return issues;
 }
 
 export function inspectNexusRuntime(dir, lock, { platform = process.platform, arch = process.arch, allowMissingPact = false } = {}) {
@@ -407,18 +472,56 @@ export function inspectNexusRuntime(dir, lock, { platform = process.platform, ar
     }
   }
 
-  // 5. Release checksum verification (fail closed on missing SHA256SUMS, bad sums digest, or bad file hash).
+  // 5. Release checksum verification (fail closed on missing SHA256SUMS unless all required binarySha256 pins, acp/manifest.json, and listed acp/SHA256SUMS payloads match).
   const release = releaseBlockFor(lock, platform, arch);
+  const candidates = releaseCandidates(release);
   let checksumStatus = "unavailable";
-  if (release?.checksumsSha256) {
-    const candidates = [path.join(dir, "SHA256SUMS"), path.join(path.dirname(dir), "SHA256SUMS")];
-    const sumsFile = candidates.find((p) => fs.existsSync(p));
+  if (candidates.some((entry) => entry.checksumsSha256 || entry.binarySha256)) {
+    const sumCandidates = [path.join(dir, "SHA256SUMS"), path.join(path.dirname(dir), "SHA256SUMS")];
+    const sumsFile = sumCandidates.find((p) => fs.existsSync(p));
     if (!sumsFile) {
-      checksumStatus = "missing-SHA256SUMS";
+      // Installed desktop bundles omit top-level SHA256SUMS; accept only when a pinned release entry matches every required binary, acp/manifest.json, and every listed acp/SHA256SUMS payload.
+      const pinnedEntries = candidates.filter((entry) => entry.binarySha256 && typeof entry.binarySha256 === "object");
+      if (pinnedEntries.length === 0 || requiredBinRels.length === 0) {
+        checksumStatus = "missing-SHA256SUMS";
+      } else {
+        const presentHashes = new Map();
+        for (const rel of requiredBinRels) {
+          const full = path.join(dir, ...rel.split("/"));
+          if (isNonEmptyFile(full)) presentHashes.set(rel, sha256File(full));
+        }
+        let matchedEntry = null;
+        for (const entry of pinnedEntries) {
+          const binsMatch = requiredBinRels.every((rel) => {
+            const want = entry.binarySha256[rel];
+            const got = presentHashes.get(rel);
+            return Boolean(want) && Boolean(got) && got === want;
+          });
+          const acpIssues = verifyAcpDirectory(dir, entry);
+          if (binsMatch && acpIssues.length === 0) {
+            matchedEntry = entry;
+            break;
+          }
+        }
+        if (matchedEntry) {
+          checksumStatus = "ok";
+        } else {
+          const primary = pinnedEntries[0];
+          for (const rel of requiredBinRels) {
+            const want = primary.binarySha256[rel];
+            const got = presentHashes.get(rel);
+            if (!want) badHashes.push(`${rel}(unpinned)`);
+            else if (got && got !== want) badHashes.push(`${rel}(sha256-mismatch)`);
+          }
+          badHashes.push(...verifyAcpDirectory(dir, primary));
+          checksumStatus = badHashes.length === 0 ? "missing-SHA256SUMS" : `bad-files:${badHashes.join(",")}`;
+        }
+      }
     } else {
       const sumsText = fs.readFileSync(sumsFile, "utf8");
       const actualSumsSha = crypto.createHash("sha256").update(sumsText).digest("hex");
-      if (actualSumsSha !== release.checksumsSha256) {
+      const matchedRelease = candidates.find((entry) => entry.checksumsSha256 === actualSumsSha);
+      if (!matchedRelease) {
         checksumStatus = `mismatch:${actualSumsSha}`;
       } else {
         const expected = parseSha256Sums(sumsText);
@@ -446,15 +549,7 @@ export function inspectNexusRuntime(dir, lock, { platform = process.platform, ar
             badHashes.push(`${rel}(unreadable)`);
           }
         }
-        if (release.acpChecksumsSha256) {
-          const acpSums = path.join(dir, "acp", "SHA256SUMS");
-          if (fs.existsSync(acpSums)) {
-            const acpGot = sha256File(acpSums);
-            if (acpGot !== release.acpChecksumsSha256) badHashes.push("acp/SHA256SUMS(sha256-mismatch)");
-          } else {
-            badHashes.push("acp/SHA256SUMS(missing)");
-          }
-        }
+        badHashes.push(...verifyAcpDirectory(dir, matchedRelease));
         checksumStatus = badHashes.length === 0 ? "ok" : `bad-files:${badHashes.join(",")}`;
       }
     }

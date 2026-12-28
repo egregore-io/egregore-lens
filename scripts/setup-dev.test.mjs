@@ -27,12 +27,17 @@ function sha256(content) {
 }
 
 function buildCompleteWin32Runtime(rt) {
+  const acpSums = [
+    `${sha256("// claude-acp")}  bin/claude-agent-acp.mjs`,
+    `${sha256("{\"acp\":true}")}  manifest.json`,
+  ].join("\n") + "\n";
   const files = {
     "bin/nexus.exe": "nexus-bin",
     "bin/nexus-identities.exe": "identities-bin",
     "bin/nexus-mcp-hub.exe": "mcp-hub-bin",
+    "acp/bin/claude-agent-acp.mjs": "// claude-acp",
     "acp/manifest.json": "{\"acp\":true}",
-    "acp/SHA256SUMS": "acp-sums-content\n",
+    "acp/SHA256SUMS": acpSums,
     "gateway/node_modules/@libsql/win32-x64-msvc/index.node": "libsql-addon",
     "plugins/known-bundled-digests.json": JSON.stringify({ schemaVersion: 1, digests: { proxy: ["a".repeat(64)] } }),
     "plugins/identities/manifest.json": "{}",
@@ -63,6 +68,7 @@ function buildCompleteWin32Runtime(rt) {
       sourceCommit: "0".repeat(40),
       checksumsSha256: sha256(sumsText),
       acpChecksumsSha256: sha256(files["acp/SHA256SUMS"]),
+      acpManifestSha256: sha256(files["acp/manifest.json"]),
     },
   };
 }
@@ -386,6 +392,126 @@ test("runSetup reuses installed Lens python+pactree and matches python ABI", () 
     assert.ok(offlineBlocked.steps.some((s) => s.name === "venv" && s.status === "miss" && s.detail.includes("--offline")));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("inspectNexusRuntime accepts primary and acceptedReleases checksums and binary pins without SHA256SUMS", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-setup-accepted-"));
+  try {
+    const rt = path.join(tmp, "nexus");
+    const baseLock = buildCompleteWin32Runtime(rt);
+    const prevBin = "prev-nexus-bin";
+    const prevSumsText = [
+      `${sha256(prevBin)}  bin/nexus.exe`,
+      `${sha256("identities-bin")}  bin/nexus-identities.exe`,
+      `${sha256("mcp-hub-bin")}  bin/nexus-mcp-hub.exe`,
+    ].join("\n") + "\n";
+    const lock = {
+      ...baseLock,
+      win32X64Release: {
+        ...baseLock.win32X64Release,
+        binarySha256: {
+          "bin/nexus.exe": sha256("nexus-bin"),
+          "bin/nexus-identities.exe": sha256("identities-bin"),
+          "bin/nexus-mcp-hub.exe": sha256("mcp-hub-bin"),
+        },
+        acceptedReleases: [
+          {
+            sourceCommit: "1".repeat(40),
+            checksumsSha256: sha256(prevSumsText),
+            acpChecksumsSha256: baseLock.win32X64Release.acpChecksumsSha256,
+            acpManifestSha256: baseLock.win32X64Release.acpManifestSha256,
+            binarySha256: {
+              "bin/nexus.exe": sha256(prevBin),
+              "bin/nexus-identities.exe": sha256("identities-bin"),
+              "bin/nexus-mcp-hub.exe": sha256("mcp-hub-bin"),
+            },
+          },
+        ],
+      },
+    };
+
+    // Primary release passes with SHA256SUMS.
+    assert.equal(inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" }).ok, true);
+
+    // Accepted previous release passes with its SHA256SUMS and binary.
+    writeFile(path.join(rt, "bin", "nexus.exe"), prevBin);
+    writeFile(path.join(rt, "SHA256SUMS"), prevSumsText);
+    assert.equal(inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" }).ok, true);
+
+    // Unknown SHA256SUMS still fails closed.
+    writeFile(path.join(rt, "SHA256SUMS"), `${"f".repeat(64)}  bin/nexus.exe\n`);
+    const badSums = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(badSums.ok, false);
+    assert.ok(badSums.checksumStatus.startsWith("mismatch:"));
+
+    // Installed-bundle layout (no SHA256SUMS) passes for both accepted and primary binaries when acp/SHA256SUMS matches.
+    fs.rmSync(path.join(rt, "SHA256SUMS"));
+    assert.equal(inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" }).ok, true);
+    writeFile(path.join(rt, "bin", "nexus.exe"), "nexus-bin");
+    assert.equal(inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" }).ok, true);
+
+    // Tampered binary without SHA256SUMS fails closed.
+    writeFile(path.join(rt, "bin", "nexus.exe"), "tampered");
+    const badNoSums = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(badNoSums.ok, false);
+    assert.ok(badNoSums.badHashes.some((h) => h.startsWith("bin/nexus.exe")));
+
+    // Missing acp/SHA256SUMS without SHA256SUMS fails closed.
+    writeFile(path.join(rt, "bin", "nexus.exe"), "nexus-bin");
+    const savedAcpSums = fs.readFileSync(path.join(rt, "acp", "SHA256SUMS"), "utf8");
+    fs.rmSync(path.join(rt, "acp", "SHA256SUMS"));
+    const badAcp = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(badAcp.ok, false);
+    assert.ok(badAcp.badHashes.includes("acp/SHA256SUMS(missing)"));
+
+    // Installed-bundle layout rejects tampered acp/manifest.json (e.g. trailing newline).
+    writeFile(path.join(rt, "acp", "SHA256SUMS"), savedAcpSums);
+    writeFile(path.join(rt, "acp", "manifest.json"), "{\"acp\":true}\n");
+    const badManifest = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(badManifest.ok, false);
+    assert.ok(badManifest.badHashes.some((h) => h.startsWith("acp/manifest.json")));
+
+    // Installed-bundle layout rejects tampered listed ACP payload (claude-agent-acp.mjs).
+    writeFile(path.join(rt, "acp", "manifest.json"), "{\"acp\":true}");
+    writeFile(path.join(rt, "acp", "bin", "claude-agent-acp.mjs"), "// tampered");
+    const badAcpBin = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(badAcpBin.ok, false);
+    assert.ok(badAcpBin.badHashes.some((h) => h.startsWith("acp/bin/claude-agent-acp.mjs")));
+
+    // Installed-bundle layout rejects missing listed ACP payload.
+    fs.rmSync(path.join(rt, "acp", "bin", "claude-agent-acp.mjs"));
+    const missingAcpBin = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(missingAcpBin.ok, false);
+    assert.ok(missingAcpBin.badHashes.includes("acp/bin/claude-agent-acp.mjs(missing)"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("nexus-version-lock.json pins complete Windows checksums for lensVersion", () => {
+  const lock = JSON.parse(fs.readFileSync(new URL("../nexus-version-lock.json", import.meta.url), "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const release = releaseBlockFor(lock, "win32", "x64");
+  assert.ok(release, "missing win32X64Release in nexus-version-lock.json");
+  assert.equal(lock.lensVersion, pkg.version, "nexus-version-lock.json lensVersion must match package.json version");
+  assert.equal(
+    release.lensVersion,
+    lock.lensVersion,
+    "win32X64Release.lensVersion must match lensVersion; update Windows checksums with every release",
+  );
+  assert.match(release.sourceCommit ?? "", /^[0-9a-f]{40}$/);
+  for (const key of ["checksumsSha256", "acpChecksumsSha256", "acpManifestSha256", "installerSha256", "pactreeContentsSha256"]) {
+    assert.match(release[key] ?? "", /^[0-9a-f]{64}$/, `win32X64Release.${key} must be a 64-char SHA-256`);
+  }
+  assert.match(release.pactreePythonAbi ?? "", /^\d+\.\d+$/);
+  for (const bin of lock.requiredBinaries ?? []) {
+    const winBin = bin.endsWith(".exe") ? bin : `${bin}.exe`;
+    assert.match(
+      release.binarySha256?.[winBin] ?? "",
+      /^[0-9a-f]{64}$/,
+      `win32X64Release.binarySha256 missing 64-char SHA-256 for ${winBin}`,
+    );
   }
 });
 

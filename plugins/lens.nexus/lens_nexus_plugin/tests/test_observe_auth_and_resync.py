@@ -21,6 +21,11 @@ REAL_CLIENT = httpx.AsyncClient
 
 def test_proactive_bearer_refresh_rotates_active_observer_before_expiry(monkeypatch, tmp_path):
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": GATEWAY, "pid": backend_module.os.getpid()},
+    )
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())

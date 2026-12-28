@@ -1,4 +1,5 @@
-import { type ComponentProps, type ComponentType, createElement, useCallback, useContext, useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { type ComponentProps, type ComponentType, createElement, useCallback, useContext, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useVisibleExternalStore } from "@/ui/workbench/layout/surfaceVisibility";
 import type { Root } from "hast";
 import type { Root as MdastRoot } from "mdast";
 import { visit } from "unist-util-visit";
@@ -76,7 +77,7 @@ function BareCodeAgentLink(props: AnchorProps) {
     () => Boolean(ref && resolveScopedReference(ref, scope)),
     [ref, scope],
   );
-  const resolved = useSyncExternalStore(subscribeScopedReferences, readResolved, readResolved);
+  const resolved = useVisibleExternalStore(subscribeScopedReferences, readResolved, readResolved, { transition: true });
   if (!resolved) return <>{props.children}</>;
   return <BudgetedReference {...props} />;
 }
@@ -551,7 +552,7 @@ export default function StreamdownMarkdown({
   // available or unavailable, but keep the parser nonce when a live scope's
   // data changes (e.g. its project resolves while the text stays the same).
   // The button still reads the current scope and retires its prior visit.
-  const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
+  const kindsRevision = useVisibleExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision, { transition: true });
   const runEnabled = operatorCodeRun != null;
   const runNonce = useMemo(() => runEnabled && typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID()

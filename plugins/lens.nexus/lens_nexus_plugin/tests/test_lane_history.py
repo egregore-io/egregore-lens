@@ -56,7 +56,7 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
         instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
         instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
         instance._control_auth = SimpleNamespace(identity=lambda _scope: identity if current else None)
-        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda *_args: False)
 
         async def captured(expected):
             assert expected == gateway
@@ -175,7 +175,7 @@ async def test_unproved_viewer_reads_authoritative_history_only(tmp_path, monkey
     async def captured(_url):
         return None, "http://127.0.0.1:4100", None
     monkeypatch.setattr(instance, "_captured_source", captured)
-    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: True)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda *_args: True)
     recording = Recording()
     monkeypatch.setattr(instance, "_gateway_session_transcript", lambda body: recording.read(None, body.limit))
     args = NexusSessionTranscriptArgs(name="Recipient", agentId=LANE[1], sessionId=LANE[2],
@@ -594,7 +594,7 @@ async def test_parked_observer_reply_eviction_and_reopen_preserves_rows_with_cur
         instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
         instance._observers = ObserveRegistry()
         session = SimpleNamespace(configured_gateway=gateway, sessions=SimpleNamespace(source_generation="epoch"))
-        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda *_args: False)
         monkeypatch.setattr(instance, "_captured_source", lambda _url: asyncio.sleep(0, result=(None, gateway, auth)))
         monkeypatch.setattr(instance, "_nexus", lambda: asyncio.sleep(0, result=session))
         monkeypatch.setattr(instance, "_scoped_bearer", lambda _url: auth.bearer)
@@ -1452,7 +1452,7 @@ async def test_same_file_burst_over_80_revisions_appends_without_wiping_cache(tm
         instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
         instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
         instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
-        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda *_args: False)
 
         async def captured(expected):
             assert expected == gateway
@@ -1557,7 +1557,8 @@ async def test_wide_burst_never_certifies_append_past_ipc_wire_budget(tmp_path, 
     be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
     be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
     be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
-    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda *_args: False)
+    monkeypatch.setattr(be, "_is_proven_local_gateway", lambda url: url == gateway)
 
     async def captured(expected):
         assert expected == gateway
@@ -1702,7 +1703,8 @@ async def test_unicode_ipc_wire_budget_fits_electron_bridge_and_cache(tmp_path, 
     be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
     be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
     be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
-    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda *_args: False)
+    monkeypatch.setattr(be, "_is_proven_local_gateway", lambda url: url == gateway)
 
     async def captured(expected):
         assert expected == gateway
@@ -1788,7 +1790,8 @@ async def test_refuses_oversized_last_cut_before_publishing_sqlite_head(tmp_path
     be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
     be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
     be._control_auth = SimpleNamespace(identity=lambda _scope: identity)
-    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda *_args: False)
+    monkeypatch.setattr(be, "_is_proven_local_gateway", lambda url: url == gateway)
 
     async def captured(expected):
         assert expected == gateway
@@ -1965,7 +1968,8 @@ async def test_real_sdk_http_503_frame_too_large_retries_catchup_and_load_earlie
         acquire=lambda _scope, _is_current=None: asyncio.sleep(0, result=SimpleNamespace(access_token="tok-1")),
         invalidate_family=lambda *_a: None,
     )
-    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda *_args: False)
+    monkeypatch.setattr(be, "_is_proven_local_gateway", lambda url: url == gateway)
 
     async def captured(expected):
         assert expected == gateway
@@ -2988,7 +2992,8 @@ async def test_a_caller_on_a_slow_line_gets_the_newest_page_and_a_way_back_inste
     be._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
     be._control_scope = SimpleNamespace(gateway=gateway, generation="g")
     be._control_auth = SimpleNamespace(identity=lambda _scope: ("overseer", "default"))
-    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda *_args: False)
+    monkeypatch.setattr(be, "_is_proven_local_gateway", lambda url: url == gateway)
 
     async def captured(_expected):
         return None, gateway, auth

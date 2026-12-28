@@ -384,13 +384,23 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
               mode: "replace",
             };
           }
+          if (args?.direction === "after") {
+            return {
+              events: newSavedWhileAwayB,
+              head: { root_id: `file-${authB.sessionId}`, revision: 6 },
+              cursors: { before: null, after: { row_id: "c6" } },
+              has_before: false,
+              has_after: false,
+              mode: "append",
+            };
+          }
           return {
-            events: newSavedWhileAwayB,
+            events: [...oldSavedB, ...newSavedWhileAwayB],
             head: { root_id: `file-${authB.sessionId}`, revision: 6 },
             cursors: { before: null, after: { row_id: "c6" } },
             has_before: false,
             has_after: false,
-            mode: "append",
+            mode: "replace",
           };
         }
         return {
@@ -605,22 +615,42 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
             };
           }
           if (phase === "reopen_unrelated") {
+            if (args?.direction === "after") {
+              return {
+                events: unrelatedAppend,
+                head: { root_id: `file-${authB.sessionId}`, revision: 4 },
+                cursors: { before: null, after: { row_id: "c4" } },
+                has_before: false,
+                has_after: false,
+                mode: "append",
+              };
+            }
             return {
-              events: unrelatedAppend,
+              events: [...savedHead, ...unrelatedAppend],
               head: { root_id: `file-${authB.sessionId}`, revision: 4 },
               cursors: { before: null, after: { row_id: "c4" } },
+              has_before: false,
+              has_after: false,
+              mode: "replace",
+            };
+          }
+          if (args?.direction === "after") {
+            return {
+              events: exactCoverageAppend,
+              head: { root_id: `file-${authB.sessionId}`, revision: 7 },
+              cursors: { before: null, after: { row_id: "c7" } },
               has_before: false,
               has_after: false,
               mode: "append",
             };
           }
           return {
-            events: exactCoverageAppend,
+            events: [...savedHead, ...unrelatedAppend, ...exactCoverageAppend],
             head: { root_id: `file-${authB.sessionId}`, revision: 7 },
             cursors: { before: null, after: { row_id: "c7" } },
             has_before: false,
             has_after: false,
-            mode: "append",
+            mode: "replace",
           };
         }
         return {};
@@ -861,6 +891,13 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
 
     const releaseB1 = ui.retainSessionObserver("beta", authB.sessionId, authB);
     await ui.bootstrapSession("beta", authB.sessionId, true, authB);
+    // Mark B actively turning so desktop keeps this unrecorded lane parked as the sole copy.
+    ui.sessionStream.apply({
+      session: ui.sessionLaneKey("beta", authB),
+      runtimeSessionId: authB.sessionId,
+      op: "turn_active",
+      turnActive: true,
+    });
     releaseB1();
     await Promise.resolve();
 
@@ -1156,13 +1193,23 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
               mode: "replace",
             };
           }
+          if (args?.direction === "after") {
+            return {
+              events: newSavedWhileAwayB,
+              head: { root_id: `file-${authB.sessionId}`, revision: 6 },
+              cursors: { before: null, after: { row_id: "c6" } },
+              has_before: false,
+              has_after: false,
+              mode: "append",
+            };
+          }
           return {
-            events: newSavedWhileAwayB,
+            events: [...oldSavedB, ...newSavedWhileAwayB],
             head: { root_id: `file-${authB.sessionId}`, revision: 6 },
             cursors: { before: null, after: { row_id: "c6" } },
             has_before: false,
             has_after: false,
-            mode: "append",
+            mode: "replace",
           };
         }
         return {
@@ -1412,22 +1459,42 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
           };
         }
         if (phase === "reopen_unrelated") {
+          if (args?.direction === "after") {
+            return {
+              events: unrelatedAppend,
+              head: { root_id: `file-${authB.sessionId}`, revision: 4 },
+              cursors: { before: null, after: { row_id: "c4" } },
+              has_before: false,
+              has_after: false,
+              mode: "append",
+            };
+          }
           return {
-            events: unrelatedAppend,
+            events: [...savedHead, ...unrelatedAppend],
             head: { root_id: `file-${authB.sessionId}`, revision: 4 },
             cursors: { before: null, after: { row_id: "c4" } },
+            has_before: false,
+            has_after: false,
+            mode: "replace",
+          };
+        }
+        if (args?.direction === "after") {
+          return {
+            events: exactCoverageAppend,
+            head: { root_id: `file-${authB.sessionId}`, revision: 7 },
+            cursors: { before: null, after: { row_id: "c7" } },
             has_before: false,
             has_after: false,
             mode: "append",
           };
         }
         return {
-          events: exactCoverageAppend,
+          events: [...savedHead, ...unrelatedAppend, ...exactCoverageAppend],
           head: { root_id: `file-${authB.sessionId}`, revision: 7 },
           cursors: { before: null, after: { row_id: "c7" } },
           has_before: false,
           has_after: false,
-          mode: "append",
+          mode: "replace",
         };
       }
       return {};
@@ -1557,13 +1624,23 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
             mode: "replace",
           };
         }
+        if (args?.direction === "after") {
+          return {
+            events: laggingPromptAppend,
+            head: { root_id: `file-${authB.sessionId}`, revision: 4 },
+            cursors: { before: null, after: { row_id: "c4" } },
+            has_before: false,
+            has_after: false,
+            mode: "append",
+          };
+        }
         return {
-          events: laggingPromptAppend,
+          events: [...savedHead, ...laggingPromptAppend],
           head: { root_id: `file-${authB.sessionId}`, revision: 4 },
           cursors: { before: null, after: { row_id: "c4" } },
           has_before: false,
           has_after: false,
-          mode: "append",
+          mode: "replace",
         };
       }
       return {};

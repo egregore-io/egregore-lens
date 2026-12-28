@@ -7,12 +7,25 @@
 //   turnId -> pieceSeq -> piece
 //
 // Invariants:
-// - History (PACT), WAL replay, snapshot, and live ONLY ADD to the table.
+// - History (PACT), WAL replay, snapshot, and live ONLY ADD to the table while a
+//   turn is active, unsaved, failed, has missing holes, or stays inside the open
+//   chat window (300 turns default, 1200 when reading further up — matching
+//   `sessionStreamStore.ts`).
 // - Same (turnId, pieceSeq) from two sources is ONE piece; if content differs,
 //   the recording ("pact") wins and `onConflict` is called.
-// - Nothing is ever wiped on a new bootId, socket reconnect, closed pane, or
-//   another turn starting/ending. Only explicit `clearAll("rewind" | "full_reload")`
-//   or `removeTurn(turnId, "rewind")` clears turns.
+// - Previously, eviction of any turn was forbidden so a new daemon boot, socket
+//   reconnect, closed pane, or new turn could never wipe unsaved/in-flight work
+//   or lose missing-piece holes. That remains forbidden for running, unsaved,
+//   failed, hole-bearing, and in-window turns.
+// - Evicting ONLY Nexus-confirmed saved, ended, hole-free, non-failed turns
+//   strictly outside the retained window is safe now because:
+//   (a) those turns live durably in PACT history and come back in the same
+//       order without doubles over `before` paging (`addHistoryTurn`);
+//   (b) per-boot disjoint merged step ranges (`evictedStepRangesByBoot`) plus
+//       bounded `evictedTurnIds` block late or replayed WAL/snapshot/live
+//       duplicates after reconnect without bridging unseen steps.
+// - Explicit `clearAll("rewind" | "full_reload")` or `removeTurn(turnId, "rewind")`
+//   also clears the matching eviction floor/marks so rewound state starts clean.
 // - What is shown of a turn = its pieces in strict ascending `pieceSeq` order;
 //   any missing sequence number in `1..=upper` is surfaced in-place as a hole.
 // - A turn ends ONLY by its own `turn_end` (or a finalized history turn).
@@ -236,17 +249,96 @@ type InternalTurn = {
   finalizedAt: number | null;
   firstStep: number | null;
   lastStep: number | null;
+  stepsByBoot: Map<string, Set<number>>;
   pieces: Map<number, StoredPiece>;
   unsequenced: Map<string, StoredPiece>;
   toolsByCallId: Map<string, StoredPiece>;
   coveredAuxiliarySeqs: Set<number>;
   ended: boolean;
   stopped: boolean;
+  failed: boolean;
   saved: boolean;
   expectedPieces: number | null;
   turnEndPieceSeq: number | null;
   active: boolean;
 };
+
+export type IntRange = [number, number];
+
+/** Add integer `value` to a sorted, disjoint, non-adjacent interval array. */
+export function addCoveredInteger(ranges: IntRange[], value: number): void {
+  if (!Number.isInteger(value) || value < 0) return;
+  let lo = 0;
+  let hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (ranges[mid]![1] + 1 < value) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo < ranges.length && ranges[lo]![0] - 1 <= value) {
+    if (value >= ranges[lo]![0] && value <= ranges[lo]![1]) return;
+    if (value < ranges[lo]![0]) ranges[lo]![0] = value;
+    else ranges[lo]![1] = value;
+    while (lo + 1 < ranges.length && ranges[lo]![1] + 1 >= ranges[lo + 1]![0]) {
+      ranges[lo]![1] = Math.max(ranges[lo]![1], ranges[lo + 1]![1]);
+      ranges.splice(lo + 1, 1);
+    }
+    return;
+  }
+  ranges.splice(lo, 0, [value, value]);
+}
+
+/** Check whether integer `value` is covered by a sorted disjoint interval array. */
+export function hasCoveredInteger(ranges: readonly IntRange[], value: number): boolean {
+  if (!Number.isInteger(value) || value < 0) return false;
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const range = ranges[mid]!;
+    if (value < range[0]) hi = mid - 1;
+    else if (value > range[1]) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+/** Remove integer `value` from a sorted disjoint interval array (splitting if needed). */
+export function removeCoveredInteger(ranges: IntRange[], value: number): void {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const range = ranges[mid]!;
+    if (value < range[0]) hi = mid - 1;
+    else if (value > range[1]) lo = mid + 1;
+    else {
+      if (range[0] === value && range[1] === value) {
+        ranges.splice(mid, 1);
+      } else if (range[0] === value) {
+        range[0] = value + 1;
+      } else if (range[1] === value) {
+        range[1] = value - 1;
+      } else {
+        const right: IntRange = [value + 1, range[1]];
+        range[1] = value - 1;
+        ranges.splice(mid + 1, 0, right);
+      }
+      return;
+    }
+  }
+}
+
+function isFailedTurnStatus(status: string): boolean {
+  const norm = status.trim().toLowerCase();
+  return (
+    isStoppedTurnStatus(norm) ||
+    norm === "failed" ||
+    norm === "error" ||
+    norm === "timeout" ||
+    norm === "timed_out"
+  );
+}
 
 const STOPPED_TEXT = "Stopped.";
 const CLAUDE_STOPPED_WHILE_RUNNING_RE =
@@ -513,6 +605,13 @@ function formatMissingLabel(missingSeqs: readonly number[]): string {
   return `pieces ${missingSeqs.join(", ")}`;
 }
 
+const MAX_PENDING_AMBIGUOUS_WAL_FRAMES_PER_TURN = 2048;
+
+export const BRIDGE_TURN_TABLE_DEFAULT_LIMIT = 300;
+export const BRIDGE_TURN_TABLE_LARGE_LIMIT = 1200;
+export const BRIDGE_TURN_TABLE_MAX_EVICTED_IDS = 2048;
+const BRIDGE_TURN_TABLE_MAX_BOOT_SCOPES = 16;
+
 export class BridgeTurnTable {
   private readonly agentId: string;
   private readonly sessionId: string;
@@ -520,18 +619,257 @@ export class BridgeTurnTable {
   private readonly onConflict: ((conflict: TurnPieceConflict) => void) | null;
   private readonly turns = new Map<string, InternalTurn>();
   private readonly earlyCompleteTurnIds = new Set<string>();
+  private readonly evictedTurnIds = new Set<string>();
+  private readonly evictedStepRangesByBoot = new Map<string, IntRange[]>();
+  private readonly evictedStepsByTurnId = new Map<string, Array<{ bootId: string; step: number }>>();
+  private readonly evictedMaxStepByBoot = new Map<string, number>();
+  private readonly rewoundTurnIds = new Set<string>();
+  private readonly ambiguousReplayTurnIds = new Set<string>();
+  private readonly pendingAmbiguousWalFrames = new Map<
+    string,
+    { frames: Array<{ raw: Record<string, unknown>; step: number }>; overflowed: boolean }
+  >();
+  private readonly outstandingGapPieceRangesByTurn = new Map<string, IntRange[]>();
+  private readonly outstandingGapTurnIds = new Set<string>();
+  private pendingWalTurnOverflow = false;
+  private evictedTurnMetaDropped = false;
+  private evictedTurnCount = 0;
+  private protectedTurnIds: ReadonlySet<string> | null = null;
+  private protectedTurnIdsByOwner = new Map<string, Set<string>>();
+  private windowLimit = BRIDGE_TURN_TABLE_DEFAULT_LIMIT;
   private nextOrderIndex = 1;
 
   constructor(options?: {
     agentId?: string;
     sessionId?: string;
     includeHelpers?: boolean;
+    maxTurns?: number;
+    protectedTurnIds?: ReadonlySet<string>;
     onConflict?: (conflict: TurnPieceConflict) => void;
   }) {
     this.agentId = (options?.agentId ?? "").trim();
     this.sessionId = (options?.sessionId ?? "").trim();
     this.includeHelpers = options?.includeHelpers === true;
     this.onConflict = options?.onConflict ?? null;
+    this.protectedTurnIds = options?.protectedTurnIds ?? null;
+    if (typeof options?.maxTurns === "number" && Number.isFinite(options.maxTurns) && options.maxTurns > 0) {
+      this.windowLimit = Math.floor(options.maxTurns);
+    }
+  }
+
+  /** Register on-screen/protected turn IDs that automatic eviction must keep.
+   * When `ownerId` is provided, IDs are unioned across all active mounted views
+   * and cleared only for that owner when replaced with null/empty. */
+  setProtectedTurnIds(ids: ReadonlySet<string> | null, ownerId?: string): void {
+    const owner = ownerId?.trim() || "__default__";
+    if (!ids || ids.size === 0) {
+      this.protectedTurnIdsByOwner.delete(owner);
+    } else {
+      this.protectedTurnIdsByOwner.set(owner, new Set(ids));
+    }
+    if (this.protectedTurnIdsByOwner.size === 0) {
+      this.protectedTurnIds = null;
+      return;
+    }
+    const merged = new Set<string>();
+    for (const set of this.protectedTurnIdsByOwner.values()) {
+      for (const id of set) merged.add(id);
+    }
+    this.protectedTurnIds = merged;
+  }
+
+  getWindowLimit(): number {
+    return this.windowLimit;
+  }
+
+  setWindowLimit(limit: number): void {
+    if (!Number.isFinite(limit) || limit <= 0) return;
+    this.windowLimit = Math.floor(limit);
+  }
+
+  getEvictedTurnCount(): number {
+    return this.evictedTurnCount;
+  }
+
+  getEvictedStepRanges(bootId = ""): readonly IntRange[] {
+    return this.evictedStepRangesByBoot.get(bootId) ?? [];
+  }
+
+  getAmbiguousReplayTurnIds(): readonly string[] {
+    return [...this.ambiguousReplayTurnIds];
+  }
+
+  getOverflowedPendingWalTurnIds(): readonly string[] {
+    const out = new Set<string>(this.outstandingGapTurnIds);
+    for (const [turnId, entry] of this.pendingAmbiguousWalFrames.entries()) {
+      if (entry.overflowed) out.add(turnId);
+    }
+    for (const turnId of this.outstandingGapPieceRangesByTurn.keys()) {
+      out.add(turnId);
+    }
+    return [...out];
+  }
+
+  hasOutstandingWalGap(): boolean {
+    return (
+      this.pendingWalTurnOverflow ||
+      this.outstandingGapTurnIds.size > 0 ||
+      this.outstandingGapPieceRangesByTurn.size > 0
+    );
+  }
+
+  private recordOutstandingPieceGap(turnId: string, pieceSeq: number | null): void {
+    if (pieceSeq === null) {
+      this.outstandingGapTurnIds.delete(turnId);
+      this.outstandingGapTurnIds.add(turnId);
+      while (this.outstandingGapTurnIds.size > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+        const oldest = this.outstandingGapTurnIds.values().next().value;
+        if (oldest === undefined) break;
+        this.outstandingGapTurnIds.delete(oldest);
+        this.pendingWalTurnOverflow = true;
+      }
+      return;
+    }
+    let ranges = this.outstandingGapPieceRangesByTurn.get(turnId);
+    if (!ranges) {
+      ranges = [];
+      this.outstandingGapPieceRangesByTurn.set(turnId, ranges);
+      while (this.outstandingGapPieceRangesByTurn.size > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+        const oldest = this.outstandingGapPieceRangesByTurn.keys().next().value;
+        if (oldest === undefined) break;
+        this.outstandingGapPieceRangesByTurn.delete(oldest);
+        this.pendingWalTurnOverflow = true;
+      }
+    }
+    addCoveredInteger(ranges, pieceSeq);
+  }
+
+  private recordBucketAsOutstandingGap(
+    turnId: string,
+    bucket: { frames: Array<{ raw: Record<string, unknown>; step: number }>; overflowed: boolean },
+  ): void {
+    let recordedAnySeq = false;
+    for (const entry of bucket.frames) {
+      const inner = asRecord(entry.raw.data) ?? entry.raw;
+      const payload = asRecord(inner.payload) ?? asRecord(entry.raw.payload) ?? inner;
+      const seq = asPositiveInt(inner.pieceSeq ?? entry.raw.pieceSeq ?? payload.pieceSeq);
+      if (seq !== null) {
+        this.recordOutstandingPieceGap(turnId, seq);
+        recordedAnySeq = true;
+      }
+    }
+    if (!recordedAnySeq || bucket.overflowed) {
+      this.outstandingGapTurnIds.delete(turnId);
+      this.outstandingGapTurnIds.add(turnId);
+      while (this.outstandingGapTurnIds.size > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+        const oldestGap = this.outstandingGapTurnIds.values().next().value;
+        if (oldestGap === undefined) break;
+        this.outstandingGapTurnIds.delete(oldestGap);
+        this.pendingWalTurnOverflow = true;
+      }
+    }
+  }
+
+  private clearOutstandingPieceGap(turnId: string, pieceSeq: number | null): void {
+    if (pieceSeq === null) return;
+    const ranges = this.outstandingGapPieceRangesByTurn.get(turnId);
+    if (!ranges) return;
+    removeCoveredInteger(ranges, pieceSeq);
+    if (ranges.length === 0) {
+      this.outstandingGapPieceRangesByTurn.delete(turnId);
+    }
+  }
+
+  private collectCoveredPieceSeqs(turn: InternalTurn | undefined): Set<number> {
+    const covered = new Set<number>();
+    if (!turn) return covered;
+    for (const [seq, piece] of turn.pieces.entries()) {
+      covered.add(seq);
+      for (const extra of piece.coveredSeqs) {
+        covered.add(extra);
+      }
+    }
+    for (const extra of turn.coveredAuxiliarySeqs) {
+      covered.add(extra);
+    }
+    return covered;
+  }
+
+  private extractFramePieceSeq(raw: Record<string, unknown>): number | null {
+    const inner = asRecord(raw.data) ?? raw;
+    const payload = asRecord(inner.payload) ?? asRecord(raw.payload) ?? inner;
+    return asPositiveInt(inner.pieceSeq ?? raw.pieceSeq ?? payload.pieceSeq);
+  }
+
+  /**
+   * Reconcile preserved ambiguous rotated WAL frames against durable history.
+   * Turns confirmed authoritative (`saved && finalizedAt !== null`) or outside
+   * `this.turns` in `knownHistoryTurnIds` are dropped as duplicates; incomplete
+   * history turns merge uncovered pending pieces instead of dropping by ID alone.
+   * Turns absent from durable history (when `complete` is true or newer than
+   * `minHistoryStep`) are restored into `this.turns` so unseen unsaved WAL
+   * work never disappears.
+   */
+  reconcilePendingWal(
+    knownHistoryTurnIds: ReadonlySet<string>,
+    options?: { complete?: boolean; minHistoryStep?: number | null },
+  ): { applied: number; dropped: number; overflowedTurnIds: string[]; needsWalReplay: boolean } {
+    if (this.pendingAmbiguousWalFrames.size === 0 && !this.pendingWalTurnOverflow) {
+      return { applied: 0, dropped: 0, overflowedTurnIds: [], needsWalReplay: false };
+    }
+    let applied = 0;
+    let dropped = 0;
+    const overflowedTurnIds: string[] = [];
+    const needsWalReplayFromTurnEviction = this.pendingWalTurnOverflow;
+    this.pendingWalTurnOverflow = false;
+    const minStep =
+      typeof options?.minHistoryStep === "number" && Number.isFinite(options.minHistoryStep)
+        ? options.minHistoryStep
+        : null;
+    for (const [turnId, bucket] of [...this.pendingAmbiguousWalFrames.entries()]) {
+      if (knownHistoryTurnIds.has(turnId)) {
+        const existingTurn = this.turns.get(turnId);
+        const existingIncomplete =
+          existingTurn !== undefined && !(existingTurn.saved && existingTurn.finalizedAt !== null);
+        if (!existingIncomplete) {
+          this.pendingAmbiguousWalFrames.delete(turnId);
+          this.ambiguousReplayTurnIds.delete(turnId);
+          dropped += 1;
+          continue;
+        }
+        if (bucket.overflowed) {
+          overflowedTurnIds.push(turnId);
+          this.recordBucketAsOutstandingGap(turnId, { frames: [], overflowed: true });
+        }
+        this.pendingAmbiguousWalFrames.delete(turnId);
+        this.ambiguousReplayTurnIds.delete(turnId);
+        const covered = this.collectCoveredPieceSeqs(existingTurn);
+        for (const entry of bucket.frames) {
+          const seq = this.extractFramePieceSeq(entry.raw);
+          if (seq !== null && covered.has(seq)) continue;
+          if (this.addLiveFrame(entry.raw, "live")) {
+            applied += 1;
+          }
+        }
+        continue;
+      }
+      const provenMissing =
+        options?.complete === true ||
+        (minStep !== null && bucket.frames.some((entry) => entry.step > minStep));
+      if (!provenMissing) continue;
+      if (bucket.overflowed) {
+        overflowedTurnIds.push(turnId);
+      }
+      this.pendingAmbiguousWalFrames.delete(turnId);
+      this.ambiguousReplayTurnIds.delete(turnId);
+      for (const entry of bucket.frames) {
+        if (this.addLiveFrame(entry.raw, "live")) {
+          applied += 1;
+        }
+      }
+    }
+    const needsWalReplay = needsWalReplayFromTurnEviction || overflowedTurnIds.length > 0;
+    return { applied, dropped, overflowedTurnIds, needsWalReplay };
   }
 
   /**
@@ -541,14 +879,199 @@ export class BridgeTurnTable {
   clearAll(_reason: "rewind" | "full_reload"): void {
     this.turns.clear();
     this.earlyCompleteTurnIds.clear();
+    this.evictedTurnIds.clear();
+    this.evictedStepRangesByBoot.clear();
+    this.evictedStepsByTurnId.clear();
+    this.evictedMaxStepByBoot.clear();
+    this.rewoundTurnIds.clear();
+    this.ambiguousReplayTurnIds.clear();
+    this.pendingAmbiguousWalFrames.clear();
+    this.outstandingGapPieceRangesByTurn.clear();
+    this.outstandingGapTurnIds.clear();
+    this.pendingWalTurnOverflow = false;
+    this.evictedTurnMetaDropped = false;
+    this.evictedTurnCount = 0;
   }
 
-  /** Remove one specific turn on explicit operator rewind. */
+  /** Remove one specific turn on explicit operator rewind and invalidate only its own coverage. */
   removeTurn(turnId: string, _reason: "rewind"): boolean {
     const clean = turnId.trim();
     if (!clean) return false;
     this.earlyCompleteTurnIds.delete(clean);
+    this.ambiguousReplayTurnIds.delete(clean);
+    this.pendingAmbiguousWalFrames.delete(clean);
+    this.outstandingGapPieceRangesByTurn.delete(clean);
+    this.outstandingGapTurnIds.delete(clean);
+    this.rewoundTurnIds.delete(clean);
+    this.rewoundTurnIds.add(clean);
+    while (this.rewoundTurnIds.size > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+      const oldest = this.rewoundTurnIds.values().next().value;
+      if (oldest === undefined) break;
+      this.rewoundTurnIds.delete(oldest);
+    }
+    const evictedMeta = this.evictedStepsByTurnId.get(clean);
+    if (evictedMeta) {
+      for (const entry of evictedMeta) {
+        const ranges = this.evictedStepRangesByBoot.get(entry.bootId);
+        if (!ranges) continue;
+        removeCoveredInteger(ranges, entry.step);
+        if (ranges.length === 0) this.evictedStepRangesByBoot.delete(entry.bootId);
+      }
+      this.evictedStepsByTurnId.delete(clean);
+    }
+    this.evictedTurnIds.delete(clean);
+    const existing = this.turns.get(clean);
+    if (existing) {
+      for (const [bootId, steps] of existing.stepsByBoot.entries()) {
+        const ranges = this.evictedStepRangesByBoot.get(bootId);
+        if (!ranges) continue;
+        for (const step of steps) removeCoveredInteger(ranges, step);
+        if (ranges.length === 0) this.evictedStepRangesByBoot.delete(bootId);
+      }
+    }
     return this.turns.delete(clean);
+  }
+
+  private rememberEvictedTurn(turn: InternalTurn): void {
+    this.rewoundTurnIds.delete(turn.turnId);
+    this.ambiguousReplayTurnIds.delete(turn.turnId);
+    this.pendingAmbiguousWalFrames.delete(turn.turnId);
+    this.evictedTurnIds.delete(turn.turnId);
+    this.evictedTurnIds.add(turn.turnId);
+    while (this.evictedTurnIds.size > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+      const oldest = this.evictedTurnIds.values().next().value;
+      if (oldest === undefined) break;
+      this.evictedTurnIds.delete(oldest);
+      this.evictedTurnMetaDropped = true;
+    }
+    const entries: Array<{ bootId: string; step: number }> = [];
+    for (const [bootId, steps] of turn.stepsByBoot.entries()) {
+      for (const step of steps) {
+        entries.push({ bootId, step });
+      }
+    }
+    if (entries.length > 0) {
+      for (const entry of entries) {
+        const prevMax = this.evictedMaxStepByBoot.get(entry.bootId) ?? 0;
+        if (entry.step > prevMax) {
+          this.evictedMaxStepByBoot.set(entry.bootId, entry.step);
+        }
+        let ranges = this.evictedStepRangesByBoot.get(entry.bootId);
+        if (!ranges) {
+          ranges = [];
+          this.evictedStepRangesByBoot.set(entry.bootId, ranges);
+          while (this.evictedStepRangesByBoot.size > BRIDGE_TURN_TABLE_MAX_BOOT_SCOPES) {
+            const oldestBoot = this.evictedStepRangesByBoot.keys().next().value;
+            if (oldestBoot === undefined) break;
+            this.evictedStepRangesByBoot.delete(oldestBoot);
+            this.evictedTurnMetaDropped = true;
+          }
+        }
+        addCoveredInteger(ranges, entry.step);
+        while (ranges.length > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+          ranges.shift();
+          this.evictedTurnMetaDropped = true;
+        }
+      }
+      this.evictedStepsByTurnId.delete(turn.turnId);
+      this.evictedStepsByTurnId.set(turn.turnId, entries);
+      while (this.evictedStepsByTurnId.size > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+        const oldest = this.evictedStepsByTurnId.keys().next().value;
+        if (oldest === undefined) break;
+        this.evictedStepsByTurnId.delete(oldest);
+        this.evictedTurnMetaDropped = true;
+      }
+    }
+  }
+
+  private isTurnEvictable(turn: InternalTurn): boolean {
+    if (!turn.saved || !turn.ended || turn.active || turn.failed || turn.stopped) return false;
+    for (const p of turn.pieces.values()) {
+      if (p.pieceKind === "turn_error" || p.turnFailed) return false;
+    }
+    for (const p of turn.unsequenced.values()) {
+      if (p.pieceKind === "turn_error" || p.turnFailed) return false;
+    }
+    const covered = new Set<number>();
+    let upper = 0;
+    for (const [seq, p] of turn.pieces.entries()) {
+      covered.add(seq);
+      if (seq > upper) upper = seq;
+      for (const extra of p.coveredSeqs) {
+        covered.add(extra);
+        if (extra > upper) upper = extra;
+      }
+    }
+    for (const extra of turn.coveredAuxiliarySeqs) {
+      covered.add(extra);
+      if (extra > upper) upper = extra;
+    }
+    if (turn.turnEndPieceSeq !== null) {
+      covered.add(turn.turnEndPieceSeq);
+      if (turn.turnEndPieceSeq > upper) upper = turn.turnEndPieceSeq;
+    }
+    if (turn.expectedPieces !== null && turn.expectedPieces > upper) {
+      upper = turn.expectedPieces;
+    }
+    for (let seq = 1; seq <= upper; seq += 1) {
+      if (!covered.has(seq)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Evict oldest Nexus-confirmed saved, ended, hole-free, non-failed turns
+   * strictly outside the newest `limit` turns and `protectedTurnIds`.
+   * Running, unsaved, failed, stopped, hole-bearing, and on-screen turns are never evicted.
+   */
+  evictSavedTurnsBeyond(
+    limit = this.windowLimit,
+    protectedTurnIds?: ReadonlySet<string>,
+  ): string[] {
+    const cap = Math.max(1, Math.floor(limit));
+    if (this.turns.size <= cap) return [];
+    const ordered = this.orderedInternalTurns();
+    const candidatesEnd = ordered.length - cap;
+    // Always union registered viewport protection with caller-supplied window
+    // protection so paging never overrides visible turn IDs.
+    let effectiveProtected: ReadonlySet<string> | null = this.protectedTurnIds;
+    if (protectedTurnIds && protectedTurnIds.size > 0) {
+      if (this.protectedTurnIds && this.protectedTurnIds.size > 0) {
+        const merged = new Set<string>(this.protectedTurnIds);
+        for (const id of protectedTurnIds) merged.add(id);
+        effectiveProtected = merged;
+      } else {
+        effectiveProtected = protectedTurnIds;
+      }
+    }
+    const evicted: string[] = [];
+    for (let i = 0; i < candidatesEnd; i += 1) {
+      const turn = ordered[i]!;
+      if (effectiveProtected?.has(turn.turnId) || !this.isTurnEvictable(turn)) {
+        continue;
+      }
+      this.turns.delete(turn.turnId);
+      this.earlyCompleteTurnIds.delete(turn.turnId);
+      this.rememberEvictedTurn(turn);
+      this.evictedTurnCount += 1;
+      evicted.push(turn.turnId);
+    }
+    // When reading deeply scrolled-up pages (older turns explicitly protected),
+    // trim far-off newer non-protected evictable turns so total count stays <= cap.
+    if (this.turns.size > cap && effectiveProtected && effectiveProtected.size > 0) {
+      for (let i = ordered.length - 1; i >= candidatesEnd && this.turns.size > cap; i -= 1) {
+        const turn = ordered[i]!;
+        if (effectiveProtected.has(turn.turnId) || !this.isTurnEvictable(turn)) {
+          continue;
+        }
+        this.turns.delete(turn.turnId);
+        this.earlyCompleteTurnIds.delete(turn.turnId);
+        this.rememberEvictedTurn(turn);
+        this.evictedTurnCount += 1;
+        evicted.push(turn.turnId);
+      }
+    }
+    return evicted;
   }
 
   turnCount(): number {
@@ -587,9 +1110,13 @@ export class BridgeTurnTable {
     return best ? best.turnId : null;
   }
 
-  private getOrCreateTurn(turnId: string, startedAt: number, step: number | null): InternalTurn {
+  private getOrCreateTurn(turnId: string, startedAt: number, step: number | null, bootId = ""): InternalTurn {
     let turn = this.turns.get(turnId);
     if (!turn) {
+      const stepsByBoot = new Map<string, Set<number>>();
+      if (step !== null && step > 0) {
+        stepsByBoot.set(bootId, new Set([step]));
+      }
       turn = {
         turnId,
         orderIndex: this.nextOrderIndex++,
@@ -597,12 +1124,14 @@ export class BridgeTurnTable {
         finalizedAt: null,
         firstStep: step,
         lastStep: step,
+        stepsByBoot,
         pieces: new Map(),
         unsequenced: new Map(),
         toolsByCallId: new Map(),
         coveredAuxiliarySeqs: new Set(),
         ended: false,
         stopped: false,
+        failed: false,
         saved: this.earlyCompleteTurnIds.delete(turnId),
         expectedPieces: null,
         turnEndPieceSeq: null,
@@ -614,6 +1143,12 @@ export class BridgeTurnTable {
         turn.startedAt = startedAt;
       }
       if (step !== null && step > 0) {
+        let bootSteps = turn.stepsByBoot.get(bootId);
+        if (!bootSteps) {
+          bootSteps = new Set<number>();
+          turn.stepsByBoot.set(bootId, bootSteps);
+        }
+        bootSteps.add(step);
         turn.firstStep = turn.firstStep === null ? step : Math.min(turn.firstStep, step);
         turn.lastStep = turn.lastStep === null ? step : Math.max(turn.lastStep, step);
       }
@@ -1359,6 +1894,69 @@ export class BridgeTurnTable {
     const occurredAt = asTimestampMs(outer.occurredAt ?? inner.occurredAt ?? payload.occurredAt);
     const rawStep = asFiniteNum(outer.step ?? inner.step, 0);
     const step = rawStep > 0 ? rawStep : null;
+    const bootId = asStr(outer.bootId ?? inner.bootId ?? raw.bootId).trim();
+
+    // Drop late or replayed WAL/snapshot/live frames for turns already evicted
+    // to durable PACT history using exact per-boot step coverage (never bridging
+    // unseen steps and never dropping turns still present in `this.turns`).
+    // If metadata rotation makes a WAL replay ambiguous, hold it out of the
+    // table until durable history reconciles it instead of resurrecting it unsaved.
+    const incomingPieceSeqForGap = asPositiveInt(inner.pieceSeq ?? outer.pieceSeq ?? payload.pieceSeq);
+    if (!this.turns.has(turnId) && !this.rewoundTurnIds.has(turnId)) {
+      if (this.evictedTurnIds.has(turnId)) {
+        return false;
+      }
+      if (step !== null) {
+        const bootRanges = this.evictedStepRangesByBoot.get(bootId);
+        if (bootRanges && hasCoveredInteger(bootRanges, step)) {
+          return false;
+        }
+        if (
+          source === "wal" &&
+          this.evictedTurnMetaDropped &&
+          step <= (this.evictedMaxStepByBoot.get(bootId) ?? 0)
+        ) {
+          this.ambiguousReplayTurnIds.delete(turnId);
+          this.ambiguousReplayTurnIds.add(turnId);
+          let bucket = this.pendingAmbiguousWalFrames.get(turnId);
+          if (!bucket) {
+            bucket = { frames: [], overflowed: false };
+            this.pendingAmbiguousWalFrames.set(turnId, bucket);
+            while (this.pendingAmbiguousWalFrames.size > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+              const oldest = this.pendingAmbiguousWalFrames.keys().next().value;
+              if (oldest === undefined) break;
+              const evictedBucket = this.pendingAmbiguousWalFrames.get(oldest);
+              this.pendingAmbiguousWalFrames.delete(oldest);
+              this.ambiguousReplayTurnIds.delete(oldest);
+              if (evictedBucket) {
+                this.recordBucketAsOutstandingGap(oldest, evictedBucket);
+              }
+            }
+          }
+          if (bucket.frames.length < MAX_PENDING_AMBIGUOUS_WAL_FRAMES_PER_TURN) {
+            bucket.frames.push({ raw, step });
+          } else {
+            bucket.overflowed = true;
+            this.recordOutstandingPieceGap(turnId, incomingPieceSeqForGap);
+          }
+          while (this.ambiguousReplayTurnIds.size > BRIDGE_TURN_TABLE_MAX_EVICTED_IDS) {
+            const oldest = this.ambiguousReplayTurnIds.values().next().value;
+            if (oldest === undefined) break;
+            const evictedBucket = this.pendingAmbiguousWalFrames.get(oldest);
+            this.ambiguousReplayTurnIds.delete(oldest);
+            this.pendingAmbiguousWalFrames.delete(oldest);
+            if (evictedBucket) {
+              this.recordBucketAsOutstandingGap(oldest, evictedBucket);
+            }
+          }
+          return false;
+        }
+      }
+    }
+    this.clearOutstandingPieceGap(turnId, incomingPieceSeqForGap);
+    if (pieceKind === "turn_recorded" && isStrictCompleteReceipt(outer, inner, payload)) {
+      this.outstandingGapTurnIds.delete(turnId);
+    }
 
     // 1. `turn_recorded`: changes NOTHING on screen except `saved = true` (strict completeness only).
     if (pieceKind === "turn_recorded") {
@@ -1367,6 +1965,7 @@ export class BridgeTurnTable {
       }
       const existing = this.turns.get(turnId);
       if (!existing) {
+        if (this.evictedTurnIds.has(turnId)) return false;
         // Complete receipt arrived before any piece or history for this turn:
         // remember the receipt so future pieces of this turn are marked saved,
         // without inventing an empty visible turn or altering active turns.
@@ -1375,6 +1974,9 @@ export class BridgeTurnTable {
       }
       if (existing.saved) return false;
       existing.saved = true;
+      if (existing.ended && !existing.active) {
+        this.evictSavedTurnsBeyond();
+      }
       return true;
     }
 
@@ -1437,7 +2039,7 @@ export class BridgeTurnTable {
       outer.clientMessageId ?? inner.clientMessageId ?? payload.clientMessageId,
     );
 
-    const turn = this.getOrCreateTurn(turnId, occurredAt, step);
+    const turn = this.getOrCreateTurn(turnId, occurredAt, step, bootId);
 
     // 3. `turn_start`: marks this turn active (if not already ended by its own turn_end).
     if (pieceKind === "turn_start") {
@@ -1461,10 +2063,17 @@ export class BridgeTurnTable {
         outcome === "interrupted" ||
         (outcome === "error" &&
           (isStoppedStatusText(message) || isStoppedStatusText(reason) || isStoppedStatusText(stopReason)));
+      const failed =
+        isFailedTurnStatus(status) ||
+        isFailedTurnStatus(reason) ||
+        isFailedTurnStatus(stopReason) ||
+        outcome === "error" ||
+        outcome === "failed";
 
       let changed = !turn.ended || turn.active;
       turn.ended = true;
       turn.active = false;
+      if (failed) turn.failed = true;
       if (occurredAt > 0 && turn.finalizedAt === null) {
         turn.finalizedAt = occurredAt;
       }
@@ -1497,6 +2106,9 @@ export class BridgeTurnTable {
             if (isStoppedOutput(p.tool.result, true)) p.tool.result = "";
           }
         }
+      }
+      if (turn.saved) {
+        this.evictSavedTurnsBeyond();
       }
       return changed;
     }
@@ -1739,6 +2351,24 @@ export class BridgeTurnTable {
     if (!historyTurn || typeof historyTurn !== "object") return false;
     const turnId = asStr(historyTurn.turnId).trim();
     if (!turnId) return false;
+    // History (`before` paging) may explicitly bring back a previously evicted turn
+    // and reconciles any previously ambiguous rotated replay. Keep any pending
+    // ambiguous WAL bucket until we know whether this history turn is authoritative;
+    // incomplete history must merge uncovered pending pieces instead of dropping them.
+    const pendingBucket = this.pendingAmbiguousWalFrames.get(turnId);
+    this.evictedTurnIds.delete(turnId);
+    this.ambiguousReplayTurnIds.delete(turnId);
+    this.pendingAmbiguousWalFrames.delete(turnId);
+    const evictedMeta = this.evictedStepsByTurnId.get(turnId);
+    if (evictedMeta) {
+      for (const entry of evictedMeta) {
+        const ranges = this.evictedStepRangesByBoot.get(entry.bootId);
+        if (!ranges) continue;
+        removeCoveredInteger(ranges, entry.step);
+        if (ranges.length === 0) this.evictedStepRangesByBoot.delete(entry.bootId);
+      }
+      this.evictedStepsByTurnId.delete(turnId);
+    }
 
     const startedAt = asTimestampMs(historyTurn.startedAt);
     const firstStep =
@@ -1753,6 +2383,29 @@ export class BridgeTurnTable {
       typeof historyTurn.finalizedAt === "number" && Number.isFinite(historyTurn.finalizedAt)
         ? historyTurn.finalizedAt
         : null;
+    const isAuthoritativeComplete = historyTurn.complete === true && finalizedAt !== null;
+    if (isAuthoritativeComplete) {
+      // Authoritative finalized history fully covers any outstanding WAL gap for this turn.
+      this.outstandingGapPieceRangesByTurn.delete(turnId);
+      this.outstandingGapTurnIds.delete(turnId);
+    } else if (Array.isArray(historyTurn.messages)) {
+      // Incomplete history only clears the specific piece sequences it actually carries.
+      for (const msg of historyTurn.messages) {
+        if (!Array.isArray(msg.blocks)) continue;
+        for (const blk of msg.blocks) {
+          if (typeof blk.pieceSeq === "number" && Number.isFinite(blk.pieceSeq)) {
+            this.clearOutstandingPieceGap(turnId, Math.floor(blk.pieceSeq));
+          }
+          if (Array.isArray(blk.pieceSeqs)) {
+            for (const seq of blk.pieceSeqs) {
+              if (typeof seq === "number" && Number.isFinite(seq)) {
+                this.clearOutstandingPieceGap(turnId, Math.floor(seq));
+              }
+            }
+          }
+        }
+      }
+    }
 
     const turn = this.getOrCreateTurn(turnId, startedAt, firstStep);
     let changed = false;
@@ -1771,6 +2424,10 @@ export class BridgeTurnTable {
     const stoppedStatus = isStoppedTurnStatus(asStr(historyTurn.status));
     if (stoppedStatus && !turn.stopped) {
       turn.stopped = true;
+      changed = true;
+    }
+    if (isFailedTurnStatus(asStr(historyTurn.status)) && !turn.failed) {
+      turn.failed = true;
       changed = true;
     }
     if (historyTurn.expectedPieces !== undefined && historyTurn.expectedPieces !== null) {
@@ -1992,6 +2649,22 @@ export class BridgeTurnTable {
           const key = callId ? `tool:${callId}` : `block:${blockId}`;
           turn.unsequenced.set(key, piece);
           if (piece.tool) this.mergeTurnToolIndex(turn, piece);
+          changed = true;
+        }
+      }
+    }
+
+    // For incomplete history, merge any pending ambiguous WAL pieces not already
+    // covered by the incoming recording pieces (complete history stays authoritative).
+    if (pendingBucket && !isAuthoritativeComplete) {
+      if (pendingBucket.overflowed) {
+        this.recordBucketAsOutstandingGap(turnId, { frames: [], overflowed: true });
+      }
+      const coveredHistorySeqs = this.collectCoveredPieceSeqs(turn);
+      for (const entry of pendingBucket.frames) {
+        const seq = this.extractFramePieceSeq(entry.raw);
+        if (seq !== null && coveredHistorySeqs.has(seq)) continue;
+        if (this.addLiveFrame(entry.raw, "live")) {
           changed = true;
         }
       }

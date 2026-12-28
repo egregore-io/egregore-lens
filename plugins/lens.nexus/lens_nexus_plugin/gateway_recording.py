@@ -790,7 +790,8 @@ def _history_sdk():
 
 
 async def read_history(binding: dict, bearer: str, *, cursor: str | None, direction: str,
-                       limit: int, with_status: bool = True) -> dict:
+                       limit: int, with_status: bool = True,
+                       before_request: Any = None) -> dict:
     BufferLimitError, Client, GatewayError = _history_sdk()
     captured_size_error: list[tuple[int, str]] = []
     captured_http_error: list[tuple[int, str | None]] = []
@@ -848,10 +849,21 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
         except Exception:
             pass
 
-    request_hooks = [_attach_trace_id]
+    request_hooks = []
+    if before_request is not None:
+        async def _guard_before_request(_request: httpx.Request) -> None:
+            result = before_request()
+            if asyncio.iscoroutine(result):
+                await result
+        request_hooks.append(_guard_before_request)
+    request_hooks.append(_attach_trace_id)
     if isinstance(node_param, str) and node_param.strip():
         request_hooks.append(_attach_remote_node)
-    async with httpx.AsyncClient(
+    from lens_nexus.outbound_guard import open_httpx_client, proof_of
+
+    async with open_httpx_client(
+        url=binding["gateway"],
+        proof=proof_of(bearer),
         trust_env=False,
         follow_redirects=False,
         timeout=40.0,
@@ -865,6 +877,10 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
             history, *health = await asyncio.gather(*reads, return_exceptions=True)
     # Recording health is independent of the ability to read committed data.
     if isinstance(history, BaseException):
+        from lens_nexus_plugin.recording_auth import RecordingAuthError
+
+        if isinstance(history, RecordingAuthError):
+            raise history
         if isinstance(history, RecordingReadAuthError) or (
             isinstance(history, GatewayError) and history.status_code == 401
         ):

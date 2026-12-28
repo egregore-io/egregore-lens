@@ -134,9 +134,18 @@ const EXTENDED_ACCOUNT_COMMAND_TIMEOUT_MS = 35_000;
 
 const MAX_CACHED_OPEN_TURNS = 256;
 const MAX_CACHED_FRAMES = 20_000;
+const MAX_CACHED_BYTES = 16 * 1024 * 1024;
 const MAX_COMPLETED_TURN_IDS = 512;
 const MAX_RECORDED_TURNS = 256;
 const MAX_STATE_EVENTS = 512;
+
+function estimateFrameBytes(frame) {
+  try {
+    return Buffer.byteLength(JSON.stringify(frame), "utf8");
+  } catch {
+    return 1024;
+  }
+}
 
 const COALESCED_STATE_EVENTS = new Set([
   "live.agent_status",
@@ -263,6 +272,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   let baseSubscribed = null;
   let latestCutoffSeq = 0;
   let totalCachedFrames = 0;
+  let totalCachedBytes = 0;
   const openTurnFrames = new Map();
   const completedTurnIds = new Set();
   const recentRecordedTurns = [];
@@ -273,6 +283,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     baseSubscribed = null;
     latestCutoffSeq = 0;
     totalCachedFrames = 0;
+    totalCachedBytes = 0;
     openTurnFrames.clear();
     completedTurnIds.clear();
     recentRecordedTurns.length = 0;
@@ -294,13 +305,18 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     for (const [key, entry] of openTurnFrames.entries()) {
       if (entry.turnId === turnId) {
         totalCachedFrames = Math.max(0, totalCachedFrames - entry.frames.length);
+        totalCachedBytes = Math.max(0, totalCachedBytes - (entry.bytes || 0));
         openTurnFrames.delete(key);
       }
     }
   }
 
   function enforceOpenTurnBounds() {
-    while (openTurnFrames.size > MAX_CACHED_OPEN_TURNS || totalCachedFrames > MAX_CACHED_FRAMES) {
+    while (
+      openTurnFrames.size > MAX_CACHED_OPEN_TURNS ||
+      totalCachedFrames > MAX_CACHED_FRAMES ||
+      totalCachedBytes > MAX_CACHED_BYTES
+    ) {
       let victimKey = null;
       for (const [key, entry] of openTurnFrames.entries()) {
         if (entry.ended) {
@@ -315,6 +331,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
       const victim = openTurnFrames.get(victimKey);
       if (victim) {
         totalCachedFrames = Math.max(0, totalCachedFrames - victim.frames.length);
+        totalCachedBytes = Math.max(0, totalCachedBytes - (victim.bytes || 0));
       }
       openTurnFrames.delete(victimKey);
     }
@@ -334,6 +351,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
         turnId: meta.turnId || null,
         ended: false,
         frames: [],
+        bytes: 0,
         frameKeys: new Set(),
       };
       openTurnFrames.set(meta.walKey, entry);
@@ -344,7 +362,10 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     if (entry.frameKeys.has(meta.dedupKey)) return;
     entry.frameKeys.add(meta.dedupKey);
     entry.frames.push(frame);
+    const frameBytes = estimateFrameBytes(frame);
+    entry.bytes += frameBytes;
     totalCachedFrames += 1;
+    totalCachedBytes += frameBytes;
     enforceOpenTurnBounds();
   }
 
@@ -651,6 +672,8 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
 
 module.exports = {
   createBridgeLiveHost,
+  MAX_CACHED_BYTES,
+  MAX_CACHED_FRAMES,
   STATUS_CHANNEL,
   SUBSCRIBE_CHANNEL,
   UNSUBSCRIBE_CHANNEL,

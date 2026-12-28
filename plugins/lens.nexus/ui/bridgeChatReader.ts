@@ -7,7 +7,10 @@ import { orderConversationRows } from "./deliveryOrder";
 import { sayStopped, saysStopped } from "./refusal";
 import {
   BridgeTurnTable,
+  addCoveredInteger,
+  hasCoveredInteger,
   helperIdOf,
+  type IntRange,
   type TurnTableHistoryTurn,
 } from "./bridgeTurnTable";
 
@@ -504,6 +507,9 @@ const REASONING_KINDS = new Set(["thinking", "reasoning"]);
  * Per-session headless chat state built from bridge replay and live frames.
  * Orders rows strictly by the Nexus core `step` number.
  */
+export const MAX_BRIDGE_SEEN_ENTRIES = 2048;
+const MAX_BRIDGE_SEEN_BOOTS = 16;
+
 export class BridgeChatReader {
   readonly agentId: string;
   readonly sessionId: string;
@@ -512,7 +518,7 @@ export class BridgeChatReader {
   private readonly toolsByCallId = new Map<string, AccumulatedStep>();
   private readonly endedTurns = new Set<string>();
   private readonly seenMessageIds = new Set<string>();
-  private readonly seenSeqs = new Set<string>();
+  private readonly seenLiveSeqsByBoot = new Map<string, IntRange[]>();
   private readonly stepToolSeen = new Set<string>();
   private readonly turnExpectedPieces = new Map<string, number>();
   private nextArrivalOrder = 0;
@@ -555,13 +561,108 @@ export class BridgeChatReader {
     });
   }
 
+  private recordBoundedSet(set: Set<string>, value: string): void {
+    set.delete(value);
+    set.add(value);
+    while (set.size > MAX_BRIDGE_SEEN_ENTRIES) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
+
+  private recordBoundedMap<V>(map: Map<string, V>, key: string, value: V): void {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > MAX_BRIDGE_SEEN_ENTRIES) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  private hasSeenLiveSeq(bootId: string, liveSeq: number): boolean {
+    const ranges = this.seenLiveSeqsByBoot.get(bootId);
+    if (ranges && hasCoveredInteger(ranges, liveSeq)) return true;
+    // If sparse gaps trimmed older intervals from `seenLiveSeqsByBoot`, any
+    // retained row in `this.steps` still remembers the chunks it already holds
+    // so WAL replay can never double text on a retained row.
+    for (const step of this.steps.values()) {
+      if (step.chunks) {
+        for (const chunk of step.chunks) {
+          if (chunk.bootId === bootId && chunk.liveSeq === liveSeq) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private recordSeenLiveSeq(bootId: string, liveSeq: number): void {
+    let ranges = this.seenLiveSeqsByBoot.get(bootId);
+    if (!ranges) {
+      ranges = [];
+    } else {
+      // Promote boot to MRU so A/B/A boot replay preserves seen ranges.
+      this.seenLiveSeqsByBoot.delete(bootId);
+    }
+    this.seenLiveSeqsByBoot.set(bootId, ranges);
+    while (this.seenLiveSeqsByBoot.size > MAX_BRIDGE_SEEN_BOOTS) {
+      const oldestBoot = this.seenLiveSeqsByBoot.keys().next().value;
+      if (oldestBoot === undefined) break;
+      this.seenLiveSeqsByBoot.delete(oldestBoot);
+    }
+    addCoveredInteger(ranges, liveSeq);
+    // Only trim disconnected intervals if adversarial gaps exceed the cap,
+    // never raising a synthetic floor that would drop unseen lower seqs.
+    while (ranges.length > MAX_BRIDGE_SEEN_ENTRIES) {
+      ranges.shift();
+    }
+  }
+
+  evictSavedTurns(limit?: number, protectedTurnIds?: ReadonlySet<string>): string[] {
+    const evicted = this.turnTable.evictSavedTurnsBeyond(limit, protectedTurnIds);
+    if (evicted.length > 0) {
+      this.cachedRows = null;
+      this.cachedRowsKey = "";
+    }
+    return evicted;
+  }
+
+  setTurnWindowLimit(limit: number): void {
+    this.turnTable.setWindowLimit(limit);
+  }
+
+  setProtectedTurnIds(ids: ReadonlySet<string> | null, ownerId?: string): void {
+    this.turnTable.setProtectedTurnIds(ids, ownerId);
+  }
+
+  evictedTurnCount(): number {
+    return this.turnTable.getEvictedTurnCount();
+  }
+
+  hasOutstandingWalGap(): boolean {
+    return this.turnTable.hasOutstandingWalGap();
+  }
+
+  reconcilePendingWal(
+    knownHistoryTurnIds: ReadonlySet<string>,
+    options?: { complete?: boolean; minHistoryStep?: number | null },
+  ): { applied: number; dropped: number; overflowedTurnIds: string[]; needsWalReplay: boolean } {
+    const out = this.turnTable.reconcilePendingWal(knownHistoryTurnIds, options);
+    if (out.applied > 0) {
+      this.cachedRows = null;
+      this.cachedRowsKey = "";
+    }
+    return out;
+  }
+
   reset(): void {
     this.turnTable.clearAll("full_reload");
     this.steps.clear();
     this.toolsByCallId.clear();
     this.endedTurns.clear();
     this.seenMessageIds.clear();
-    this.seenSeqs.clear();
+    this.seenLiveSeqsByBoot.clear();
     this.stepToolSeen.clear();
     this.turnExpectedPieces.clear();
     this.nextArrivalOrder = 0;
@@ -572,9 +673,12 @@ export class BridgeChatReader {
     this.cachedRowsKey = "";
   }
 
-  addHistoryTurn(turn: TurnTableHistoryTurn): boolean {
+  addHistoryTurn(turn: TurnTableHistoryTurn, options?: { evict?: boolean }): boolean {
     const changed = this.turnTable.addHistoryTurn(turn);
     if (changed) {
+      if (options?.evict !== false) {
+        this.turnTable.evictSavedTurnsBeyond();
+      }
       this.cachedRows = null;
       this.cachedRowsKey = "";
     }
@@ -749,15 +853,17 @@ export class BridgeChatReader {
         this.activeExplicitTurnId = null;
       }
       if (changed) {
+        this.turnTable.evictSavedTurnsBeyond();
         this.cachedRows = null;
         this.cachedRowsKey = "";
       }
       return changed;
     }
 
-    const seqKey = `${piece.bootId}:${piece.liveSeq}:${piece.bridgeSeq}:${piece.step}:${piece.explicitTurnId ?? ""}:${piece.pieceKind}`;
-    if (piece.liveSeq > 0 && this.seenSeqs.has(seqKey)) return false;
-    if (piece.liveSeq > 0) this.seenSeqs.add(seqKey);
+    if (piece.liveSeq > 0) {
+      if (this.hasSeenLiveSeq(piece.bootId, piece.liveSeq)) return false;
+      this.recordSeenLiveSeq(piece.bootId, piece.liveSeq);
+    }
 
     if (SILENT_LIFECYCLE_KINDS.has(piece.pieceKind)) {
       if (piece.pieceKind === "turn_start") {
@@ -773,9 +879,9 @@ export class BridgeChatReader {
         return false;
       }
       if (piece.pieceKind === "turn_end") {
-        this.endedTurns.add(piece.turnId);
+        this.recordBoundedSet(this.endedTurns, piece.turnId);
         if (piece.pieceCount !== null) {
-          this.turnExpectedPieces.set(piece.explicitTurnId ?? piece.turnId, piece.pieceCount);
+          this.recordBoundedMap(this.turnExpectedPieces, piece.explicitTurnId ?? piece.turnId, piece.pieceCount);
         }
         // Only this active turn's own turn_end clears liveTurnActive!
         const matchesActive =
@@ -882,7 +988,7 @@ export class BridgeChatReader {
 
     if (TOOL_USE_KINDS.has(piece.pieceKind)) {
       const toolStepMarker = piece.stepId ?? String(piece.step);
-      this.stepToolSeen.add(toolStepMarker);
+      this.recordBoundedSet(this.stepToolSeen, toolStepMarker);
       const callId =
         str(piece.payload.toolCallId) ||
         str(piece.payload.tool_call_id) ||
@@ -947,7 +1053,7 @@ export class BridgeChatReader {
 
     if (TOOL_RESULT_KINDS.has(piece.pieceKind)) {
       const toolStepMarker = piece.stepId ?? String(piece.step);
-      this.stepToolSeen.add(toolStepMarker);
+      this.recordBoundedSet(this.stepToolSeen, toolStepMarker);
       const callId =
         str(piece.payload.toolCallId) ||
         str(piece.payload.tool_call_id) ||
@@ -1017,7 +1123,7 @@ export class BridgeChatReader {
 
     if (piece.messageId && isUserInput) {
       if (this.seenMessageIds.has(piece.messageId)) return false;
-      this.seenMessageIds.add(piece.messageId);
+      this.recordBoundedSet(this.seenMessageIds, piece.messageId);
     }
 
     const chunkText =
@@ -2244,9 +2350,54 @@ export class BridgeLiveHub {
     // Additive reader: daemon boot changes and reconnects never wipe unsaved turns.
   }
 
-  addHistoryTurn(agentId: string, sessionId: string, turn: TurnTableHistoryTurn): boolean {
+  addHistoryTurn(
+    agentId: string,
+    sessionId: string,
+    turn: TurnTableHistoryTurn,
+    options?: { evict?: boolean },
+  ): boolean {
     const reader = this.readers.get(sessionKey(agentId, sessionId));
-    return reader ? reader.addHistoryTurn(turn) : false;
+    return reader ? reader.addHistoryTurn(turn, options) : false;
+  }
+
+  setTurnWindowLimit(agentId: string, sessionId: string, limit: number): void {
+    this.readers.get(sessionKey(agentId, sessionId))?.setTurnWindowLimit(limit);
+  }
+
+  setProtectedTurnIds(
+    agentId: string,
+    sessionId: string,
+    ids: ReadonlySet<string> | null,
+    ownerId?: string,
+  ): void {
+    this.readers.get(sessionKey(agentId, sessionId))?.setProtectedTurnIds(ids, ownerId);
+  }
+
+  evictSavedTurns(
+    agentId: string,
+    sessionId: string,
+    limit?: number,
+    protectedTurnIds?: ReadonlySet<string>,
+  ): string[] {
+    const reader = this.readers.get(sessionKey(agentId, sessionId));
+    return reader ? reader.evictSavedTurns(limit, protectedTurnIds) : [];
+  }
+
+  hasOutstandingWalGap(agentId: string, sessionId: string): boolean {
+    return this.readers.get(sessionKey(agentId, sessionId))?.hasOutstandingWalGap() ?? false;
+  }
+
+  reconcilePendingWal(
+    agentId: string,
+    sessionId: string,
+    knownHistoryTurnIds: ReadonlySet<string>,
+    options?: { complete?: boolean; minHistoryStep?: number | null },
+  ): { applied: number; dropped: number; overflowedTurnIds: string[]; needsWalReplay: boolean } {
+    const reader = this.readers.get(sessionKey(agentId, sessionId));
+    if (!reader) return { applied: 0, dropped: 0, overflowedTurnIds: [], needsWalReplay: false };
+    const out = reader.reconcilePendingWal(knownHistoryTurnIds, options);
+    if (out.applied > 0) this.notifySession(agentId, sessionId);
+    return out;
   }
 
   removeTurnOnRewind(agentId: string, sessionId: string, turnId: string): boolean {

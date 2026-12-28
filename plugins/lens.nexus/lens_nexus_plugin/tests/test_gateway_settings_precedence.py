@@ -164,21 +164,28 @@ def test_bearer_stays_bound_to_its_gateway_after_switching_away_from_env(monkeyp
     assert backend._configured_bearer(ENV_GW) == "tok_env_4199"
     assert backend._configured_bearer(USER_GW) is None
 
-    # Switch to :4100 via Connect: :4199's env bearer MUST NOT leak to :4100.
+    # Switch to :4100 via Connect: while LENS_NEXUS_BEARER is set for :4199 it
+    # is the sole credential source — mismatch fails closed with a clear error
+    # and zero HTTP requests (never leaking :4199's env bearer or falling back
+    # to a stored bearer for :4100).
     _run(backend.set_gateway_url(NexusSetGatewayUrlArgs(url=USER_GW), object()))
     seen.clear()
     status_4100 = _run(backend.status(None, None))
-    assert status_4100.connected is True
-    assert status_4100.gateway_url == USER_GW
     assert status_4100.write_authenticated is False
-    assert all(auth != "Bearer tok_env_4199" for _url, auth in seen)
+    assert "LENS_NEXUS_GATEWAY_URL" in (status_4100.error or "")
+    assert seen == []
 
-    # Stored bearer bound to :4100 works on :4100 even if env bearer is set for :4199,
-    # and does NOT apply to :4199 or :4200.
     backend._host.storage.set("bearer", "tok_stored_4100")
     backend._host.storage.set("bearerGatewayUrl", USER_GW)
-    assert backend._configured_bearer(USER_GW) == "tok_stored_4100"
+    assert backend._configured_bearer(USER_GW) is None
     assert backend._configured_bearer(ENV_GW) == "tok_env_4199"
+    assert backend._configured_bearer(OTHER_GW) is None
+
+    # Once LENS_NEXUS_BEARER is unset, the stored bearer bound to :4100 works
+    # on :4100 and does NOT apply to :4199 or :4200.
+    monkeypatch.delenv("LENS_NEXUS_BEARER")
+    assert backend._configured_bearer(USER_GW) == "tok_stored_4100"
+    assert backend._configured_bearer(ENV_GW) is None
     assert backend._configured_bearer(OTHER_GW) is None
 
 

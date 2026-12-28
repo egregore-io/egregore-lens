@@ -11,8 +11,6 @@ import struct
 import subprocess
 import sys
 from typing import Mapping
-import urllib.error
-import urllib.request
 
 _SEMVER_RE = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
 _EXEC_START_PATH_RE = re.compile(r"\bpath=([^;\s]+)")
@@ -219,18 +217,21 @@ def _detect_daemon_version(home: Path) -> tuple[int, int, int] | None:
         if gateway_file.is_file():
             gw = json.loads(gateway_file.read_bytes()[:8192])
             url = gw.get("url") if isinstance(gw, dict) else None
-            if isinstance(url, str) and (
-                url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:")
-            ):
-                req = urllib.request.Request(url.rstrip("/") + "/api/v1/health", method="GET")
-                with urllib.request.urlopen(req, timeout=_HEALTH_TIMEOUT_S) as resp:
-                    payload = json.loads(resp.read(4096))
+            if isinstance(url, str):
+                from lens_nexus.outbound_guard import probe_local_gateway_json
+
+                payload = probe_local_gateway_json(
+                    url,
+                    "/api/v1/health",
+                    timeout=_HEALTH_TIMEOUT_S,
+                    max_bytes=4096,
+                )
                 if isinstance(payload, dict):
                     for key in ("daemonVersion", "nexusVersion", "version"):
                         parsed = parse_semver(payload.get(key))
                         if parsed:
                             return parsed
-    except (OSError, ValueError, urllib.error.URLError):
+    except (OSError, ValueError):
         pass
     return None
 

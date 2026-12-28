@@ -4514,6 +4514,7 @@ describe("conversation", () => {
         responses: {
           ...CONNECTED,
           session_transcript: { events: [] },
+          observe_stop: { ok: true },
           observe_tail: {
             events: [],
             live: true,

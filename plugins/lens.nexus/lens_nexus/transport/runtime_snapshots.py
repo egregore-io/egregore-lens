@@ -68,8 +68,16 @@ class RuntimeSnapshotStream:
             if not self._closed:
                 on_event({"kind": kind, "gatewayUrl": self.gateway, "agentId": self.agent_id,
                           "subscriptionId": subscription_id, "connectionGeneration": generation, **fields})
+        from ..outbound_guard import (
+            OperatorAddressChangedError,
+            open_aiohttp_session,
+            open_ws_connect,
+        )
+
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10)) as session:
+            async with open_aiohttp_session(
+                self._url, timeout=aiohttp.ClientTimeout(total=None, sock_connect=10)
+            ) as session:
                 while not self._closed:
                     if generation == 2**53 - 1:
                         return
@@ -78,7 +86,9 @@ class RuntimeSnapshotStream:
                     emit(subscription_id, "connecting")
                     reason = "unavailable"
                     try:
-                        async with session.ws_connect(self._url, headers=self._headers, protocols=self._protocols, heartbeat=20) as ws:
+                        async with open_ws_connect(
+                            session, self._url, headers=self._headers, protocols=self._protocols, heartbeat=20
+                        ) as ws:
                             await ws.send_json({"t": "runtime.subscribe", "subscriptionId": subscription_id, "agentId": self.agent_id})
                             sequence = 0
                             deadline = self._loop.time() + 10
@@ -118,6 +128,9 @@ class RuntimeSnapshotStream:
                                 if not ws.closed:
                                     with suppress(Exception):
                                         await asyncio.wait_for(ws.send_json({"t": "runtime.unsubscribe", "subscriptionId": subscription_id}), 1)
+                    except OperatorAddressChangedError:
+                        self._closed = True
+                        return
                     except (aiohttp.ClientError, OSError, TimeoutError) as exc:
                         err_kind = type(exc).__name__
                         logger.warning(

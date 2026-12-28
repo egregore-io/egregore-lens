@@ -321,7 +321,7 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
     expect(renderLog.counts.every((n) => n >= 2)).toBe(true);
   });
 
-  it("DM remount shows previous messages on frame 0 even while reload is in flight (including without operator metadata)", async () => {
+  it("desktop does not retain closed DM rows in memory (dmRowsCache is phone-only) and reloads cleanly", async () => {
     const { ui, state } = createHarness();
     // Simulate environment where localCacheViewer is unavailable (e.g. read-only / no operator metadata)
     state.status = {
@@ -337,24 +337,24 @@ describe("stale-while-revalidate reloads and remounts never blank the transcript
       expect(screen.getByText("dm first")).toBeTruthy();
     });
 
-    // Unmount and remount while dm_history is held in flight
+    // Unmount: desktop holds zero closed DM rows in memory.
     first.unmount();
+    expect(ui.peekDmRows("checker", undefined, GW_A)).toBeNull();
     renderLog.counts = [];
     let releaseDm!: () => void;
     state.holdDm = new Promise<void>((resolve) => { releaseDm = resolve; });
 
     render(<Conversation params={{ mode: "dm", target: "checker" }} active updateParams={() => {}} />);
-    // Frame 0 MUST already display the previous rows (zero blank frames!)
-    expect(screen.getByText("dm first")).toBeTruthy();
-    expect(screen.getByText("dm second")).toBeTruthy();
-    expect(renderLog.counts.length).toBeGreaterThan(0);
-    expect(renderLog.counts.every((n) => n >= 2)).toBe(true);
+    expect(screen.queryByText("dm first")).toBeNull();
 
     await act(async () => {
       state.holdDm = null;
       releaseDm();
     });
-    expect(renderLog.counts.every((n) => n >= 2)).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByText("dm first")).toBeTruthy();
+      expect(screen.getByText("dm second")).toBeTruthy();
+    });
   });
 
   it("DM switching to another recipient clears prior rows immediately (no cross-chat bleed)", async () => {

@@ -500,4 +500,82 @@ describe("bridgeLiveHost IPC request allowlist", () => {
 
     host.stop();
   });
+
+  it("evicts oldest ended open turns when cached frame payloads exceed MAX_CACHED_BYTES", async () => {
+    const { MAX_CACHED_BYTES } = require("./bridgeLiveHost.cjs");
+    let emitFromClient = null;
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({
+        createBridgeLiveClient: ({ onEvent }) => {
+          emitFromClient = onEvent;
+          return {
+            start() {},
+            stop() {},
+            async request() {
+              return { ok: true };
+            },
+          };
+        },
+      }),
+    });
+
+    const ipcMain = createFakeIpcMain();
+    host.connect(ipcMain, () => {});
+    const win1 = { received: [] };
+    const sender1 = { isDestroyed: () => false, send: (_ch, msg) => win1.received.push(msg), once() {} };
+    ipcMain.send(SUBSCRIBE_CHANNEL, { sender: sender1 });
+
+    emitFromClient({
+      type: "subscribed",
+      daemonBootId: "boot_bytes",
+      cutoffSeq: 1,
+      snapshot: { openTurns: [], recordedTurns: [] },
+      replay: [],
+    });
+
+    const bigText = "x".repeat(2 * 1024 * 1024); // ~2 MiB per frame
+    const totalTurns = Math.ceil(MAX_CACHED_BYTES / (2 * 1024 * 1024)) + 3;
+    for (let i = 1; i <= totalTurns; i += 1) {
+      emitFromClient({
+        type: "event",
+        event: "live.piece",
+        data: {
+          event: "live.piece",
+          sessionId: "s_bytes",
+          agentId: "a_bytes",
+          liveSeq: i * 2,
+          bridgeSeq: i * 2,
+          data: { pieceKind: "text", turnId: `turn_${i}`, pieceSeq: 1, payload: { text: bigText } },
+        },
+      });
+      emitFromClient({
+        type: "event",
+        event: "live.piece",
+        data: {
+          event: "live.piece",
+          sessionId: "s_bytes",
+          agentId: "a_bytes",
+          liveSeq: i * 2 + 1,
+          bridgeSeq: i * 2 + 1,
+          data: { pieceKind: "turn_end", turnId: `turn_${i}`, pieceSeq: 2, pieceCount: 2, payload: { status: "completed" } },
+        },
+      });
+    }
+
+    const win2 = { received: [] };
+    const sender2 = { isDestroyed: () => false, send: (_ch, msg) => win2.received.push(msg), once() {} };
+    ipcMain.send(SUBSCRIBE_CHANNEL, { sender: sender2 });
+
+    const sub = win2.received.find((m) => m.type === "subscribed");
+    assert.ok(sub, "late-joining window must receive subscribed snapshot");
+    const keptTurnIds = sub.replay.flatMap((entry) =>
+      (entry.frames || []).map((f) => f.data?.turnId).filter(Boolean),
+    );
+    assert.equal(keptTurnIds.includes("turn_1"), false, "oldest ended turn must be evicted under byte cap");
+    assert.equal(keptTurnIds.includes(`turn_${totalTurns}`), true, "newest turn must stay cached");
+    assert.ok(keptTurnIds.length < totalTurns * 2, "cached frames must stay bounded below MAX_CACHED_BYTES");
+
+    host.stop();
+  });
 });

@@ -1,4 +1,5 @@
-import { useId, useRef, useState, useSyncExternalStore } from "react";
+import { useId, useRef, useState } from "react";
+import { useVisibleExternalStore } from "@/ui/workbench/layout/surfaceVisibility";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { BoardStartConflict } from "@/runtime/types/projects";
 import { Button } from "@/ui/design/primitives";
@@ -23,8 +24,10 @@ type Move = (rows: ActionItem[], index: number, offset: -1 | 1) => void;
 
 /** Where a ticket can go among its project's To do. Null when it stands alone there. */
 export function useTodoPlace(item: ActionItem, move: Move) {
-  const rows = projectTodos(useSyncExternalStore(subscribeActionBoardItems, readActionBoardItems, readActionBoardItems),
-    item.egregoreProjectId);
+  const rows = projectTodos(
+    useVisibleExternalStore(subscribeActionBoardItems, readActionBoardItems, readActionBoardItems, { transition: true }),
+    item.egregoreProjectId,
+  );
   const index = rows.findIndex(row => row.id === item.id);
   if (index < 0 || rows.length < 2) return null;
   return {

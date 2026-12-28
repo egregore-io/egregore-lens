@@ -522,8 +522,10 @@ async def _socket_is_ready(path: Path) -> bool:
     if not path.exists():
         return False
     try:
+        from lens_nexus.outbound_guard import open_httpx_client
+
         transport = httpx.AsyncHTTPTransport(uds=str(path))
-        async with httpx.AsyncClient(
+        async with open_httpx_client(
             base_url="http://localhost/v1",
             transport=transport,
             timeout=1.5,

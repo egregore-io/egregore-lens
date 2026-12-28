@@ -11,6 +11,7 @@
  */
 
 import { recordLensPerfMark } from "./perfMarks";
+import { logRendererEvent } from "./rendererLog";
 
 const INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, [role='button'], [role='tab'], [role='menuitem'], [role='option'], [data-lens-pane]";
@@ -52,8 +53,137 @@ function controlName(el: Element): string | undefined {
 
 let installed = false;
 let longTaskObserver: PerformanceObserver | null = null;
+let loafObserver: PerformanceObserver | null = null;
+let roErrorListener: ((event: ErrorEvent) => void) | null = null;
 let pointerListener: ((event: Event) => void) | null = null;
 let keyListener: ((event: Event) => void) | null = null;
+let lastLoafLogAt = 0;
+let lastRoLoopLogAt = 0;
+const RO_LOOP_RE = /ResizeObserver loop/i;
+
+function diagSwitchOn(key: string): boolean {
+  try {
+    return typeof localStorage === "undefined" || localStorage.getItem(key) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function shortSourceName(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl) return undefined;
+  const cleaned = rawUrl.split(/[?#]/, 1)[0] ?? rawUrl;
+  const parts = cleaned.split("/");
+  return parts[parts.length - 1] || cleaned;
+}
+
+const ALLOWED_REGIONS = new Set(["left", "main", "right", "bottom"]);
+const ALLOWED_PANES = new Set([
+  "chat",
+  "files",
+  "browser",
+  "mockups",
+  "context",
+  "shell",
+  "terminal",
+  "logs",
+  "events",
+  "settings",
+  "page",
+]);
+const STRUCTURAL_CLASS_RE = /^(?:lens|nx)-[a-z0-9_-]{1,36}$/;
+
+function describeObservedElement(target: Element | undefined): string {
+  if (!target) return "unknown";
+  const tag = /^[a-z][a-z0-9-]{0,24}$/i.test(target.tagName)
+    ? target.tagName.toLowerCase()
+    : "el";
+  const rawRegion = target.getAttribute("data-region");
+  const region = rawRegion && ALLOWED_REGIONS.has(rawRegion) ? rawRegion : "";
+  const rawPane = target.getAttribute("data-lens-pane");
+  const pane = rawPane && ALLOWED_PANES.has(rawPane) ? rawPane : "";
+  const structuralClasses =
+    typeof target.className === "string" && target.className.trim()
+      ? target.className
+          .trim()
+          .split(/\s+/)
+          .filter((token) => STRUCTURAL_CLASS_RE.test(token))
+          .slice(0, 2)
+      : [];
+  const cls = structuralClasses.length ? `.${structuralClasses.join(".")}` : "";
+  const attrs = `${region ? `[region=${region}]` : ""}${pane ? `[pane=${pane}]` : ""}`;
+  return `${tag}${cls}${attrs}`.slice(0, 120);
+}
+
+function extractCreatorSite(stack: string | undefined): string {
+  if (!stack) return "unknown";
+  const lines = stack.split("\n");
+  for (const line of lines.slice(1)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.includes("responsivenessObserver")) continue;
+    const match = trimmed.match(/([^/\s()]+:\d+(?::\d+)?)/);
+    if (match?.[1]) return match[1].slice(0, 96);
+  }
+  return "unknown";
+}
+
+function installResizeObserverLoopAttribution(): void {
+  if (typeof window === "undefined" || typeof window.ResizeObserver !== "function") return;
+  if (!diagSwitchOn("lens.diagnostics.resizeObserverLoop")) return;
+  const NativeRO = window.ResizeObserver;
+  if ((NativeRO as unknown as { __lensWrapped?: boolean }).__lensWrapped) return;
+  const recentCallbacks: Array<{ site: string; target: string; ts: number }> = [];
+
+  class AttributedResizeObserver extends NativeRO {
+    private readonly __lensSite: string;
+    constructor(callback: ResizeObserverCallback) {
+      const site = extractCreatorSite(new Error().stack);
+      super((entries, observer) => {
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const target = entries[0]?.target;
+        recentCallbacks.push({
+          site,
+          target: describeObservedElement(target),
+          ts: now,
+        });
+        if (recentCallbacks.length > 8) recentCallbacks.shift();
+        callback(entries, observer);
+      });
+      this.__lensSite = site;
+    }
+    override observe(target: Element, options?: ResizeObserverOptions): void {
+      void this.__lensSite;
+      super.observe(target, options);
+    }
+  }
+  (AttributedResizeObserver as unknown as { __lensWrapped?: boolean }).__lensWrapped = true;
+  window.ResizeObserver = AttributedResizeObserver as typeof ResizeObserver;
+
+  roErrorListener = (event: ErrorEvent) => {
+    const msg = event.message || "";
+    if (!RO_LOOP_RE.test(msg)) return;
+    const nowMs = Date.now();
+    if (nowMs - lastRoLoopLogAt < 1000) return;
+    lastRoLoopLogAt = nowMs;
+    const recent = recentCallbacks.slice(-3).map((r) => `${r.site} (${r.target})`);
+    const details = {
+      surface: viewportSurface(),
+      culprits: recent,
+    };
+    logRendererEvent("warn", "perf.ro_loop", `ResizeObserver loop: ${recent.join(" | ") || "unknown"}`, {
+      details,
+    });
+    recordLensPerfMark("ui_stall", 0, {
+      source: viewportSurface(),
+      trace_id: mintClientTraceId(),
+      details: {
+        entry_name: "resize_observer_loop",
+        surface: viewportSurface(),
+        culprits: recent.join(" | "),
+      },
+    });
+  };
+  window.addEventListener("error", roErrorListener);
+}
 
 function mintClientTraceId(): string {
   const rand =
@@ -161,10 +291,67 @@ export function installResponsivenessObserver(): void {
         });
         longTaskObserver.observe({ entryTypes: ["longtask"] });
       }
+      if (!supported || supported.includes("long-animation-frame")) {
+        if (diagSwitchOn("lens.diagnostics.loaf")) {
+          loafObserver = new PerformanceObserver((list) => {
+            const nowMs = Date.now();
+            if (nowMs - lastLoafLogAt < 1000) return;
+            for (const raw of list.getEntries()) {
+              if (raw.duration < 50) continue;
+              const entry = raw as PerformanceEntry & {
+                blockingDuration?: number;
+                renderStart?: number;
+                styleAndLayoutStart?: number;
+                scripts?: Array<{
+                  duration?: number;
+                  sourceURL?: string;
+                  sourceFunctionName?: string;
+                  invoker?: string;
+                }>;
+              };
+              const scripts = Array.isArray(entry.scripts) ? entry.scripts : [];
+              const scriptMs = Math.round(scripts.reduce((sum, s) => sum + (s.duration ?? 0), 0));
+              const topScript = scripts.reduce<(typeof scripts)[number] | null>(
+                (best, s) => (!best || (s.duration ?? 0) > (best.duration ?? 0) ? s : best),
+                null,
+              );
+              const styleAndLayoutMs =
+                typeof entry.styleAndLayoutStart === "number" && entry.styleAndLayoutStart > 0
+                  ? Math.max(0, Math.round(entry.startTime + entry.duration - entry.styleAndLayoutStart))
+                  : undefined;
+              lastLoafLogAt = nowMs;
+              const details = {
+                surface: viewportSurface(),
+                duration_ms: Math.round(entry.duration),
+                blocking_ms: Math.round(entry.blockingDuration ?? 0),
+                script_ms: scriptMs,
+                ...(styleAndLayoutMs !== undefined ? { layout_ms: styleAndLayoutMs } : {}),
+                ...(topScript?.sourceURL ? { source: shortSourceName(topScript.sourceURL) } : {}),
+                ...(topScript?.sourceFunctionName ? { fn: topScript.sourceFunctionName.slice(0, 64) } : {}),
+                ...(topScript?.invoker ? { invoker: topScript.invoker.slice(0, 64) } : {}),
+              };
+              logRendererEvent(
+                "warn",
+                "perf.loaf",
+                `long frame ${details.duration_ms}ms (script=${details.script_ms}ms${styleAndLayoutMs !== undefined ? ` layout=${styleAndLayoutMs}ms` : ""}${details.source ? ` src=${details.source}` : ""}${details.fn ? ` fn=${details.fn}` : ""})`,
+                { details },
+              );
+              recordLensPerfMark("ui_stall", entry.duration, {
+                source: viewportSurface(),
+                trace_id: mintClientTraceId(),
+                details: { entry_name: "long-animation-frame", ...details },
+              });
+              break;
+            }
+          });
+          loafObserver.observe({ type: "long-animation-frame", buffered: false });
+        }
+      }
     } catch {
-      longTaskObserver = null;
+      loafObserver = null;
     }
   }
+  installResizeObserverLoopAttribution();
 }
 
 export function recordPaneFirstPaint(

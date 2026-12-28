@@ -4,12 +4,38 @@ const WINDOW_RESIZE_SETTLE_MS = 120;
 
 let panelDragActiveCount = 0;
 let floatingDragActiveCount = 0;
+let movementActiveCount = 0;
 let windowResizeActive = false;
 let windowResizeTimer: ReturnType<typeof setTimeout> | null = null;
 let windowResizeInstalled = false;
+let visibilityCleanupInstalled = false;
+let lastNotifiedMovementActive = false;
 let settleRafId: number | null = null;
 const listeners = new Set<(active: boolean) => void>();
 const layoutResizeListeners = new Set<(active: boolean) => void>();
+const movementListeners = new Set<(active: boolean) => void>();
+const activeMovements = new Set<object>();
+
+function notifyMovementListenersIfChanged() {
+  const active = isMovementActive();
+  if (active === lastNotifiedMovementActive) return;
+  lastNotifiedMovementActive = active;
+  for (const listener of [...movementListeners]) {
+    listener(active);
+  }
+}
+
+function onDocumentVisibilityChange() {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    clearMovements();
+  }
+}
+
+function ensureVisibilityCleanupListener() {
+  if (visibilityCleanupInstalled || typeof document === "undefined") return;
+  visibilityCleanupInstalled = true;
+  document.addEventListener("visibilitychange", onDocumentVisibilityChange);
+}
 
 function cancelScheduledSettle() {
   if (settleRafId !== null && typeof window !== "undefined") {
@@ -32,10 +58,11 @@ function scheduleLayoutResizeSettle() {
     settleRafId = null;
     if (isLayoutResizeActive()) return;
     const next = queue.shift();
-    if (!next) return;
-    if (layoutResizeListeners.has(next)) next(false);
+    if (next && layoutResizeListeners.has(next)) next(false);
     if (queue.length > 0 && !isLayoutResizeActive()) {
       settleRafId = window.requestAnimationFrame(drain);
+    } else if (!isLayoutResizeActive()) {
+      notifyMovementListenersIfChanged();
     }
   };
   settleRafId = window.requestAnimationFrame(drain);
@@ -53,6 +80,7 @@ function notifyLayoutResizeListeners() {
   for (const listener of [...layoutResizeListeners]) {
     listener(active);
   }
+  notifyMovementListenersIfChanged();
 }
 
 function onWindowResize() {
@@ -87,6 +115,36 @@ export function isLayoutResizeActive(): boolean {
   return panelDragActiveCount > 0 || windowResizeActive;
 }
 
+/** True while a layout resize (edge drag or window resize) OR a UI movement runs.
+ * Does NOT widen `isLayoutResizeActive()`, so `canMove()` keeps movements enabled. */
+export function isMovementActive(): boolean {
+  return isLayoutResizeActive() || movementActiveCount > 0;
+}
+
+/** Register an in-flight UI movement (e.g. a tab/page/stack animation) and
+ * return an idempotent release callback to call from `animation.finished`,
+ * cancel, or unmount. */
+export function beginMovement(): () => void {
+  ensureVisibilityCleanupListener();
+  const token = {};
+  activeMovements.add(token);
+  movementActiveCount = activeMovements.size;
+  notifyMovementListenersIfChanged();
+  return () => {
+    if (!activeMovements.delete(token)) return;
+    movementActiveCount = activeMovements.size;
+    notifyMovementListenersIfChanged();
+  };
+}
+
+/** Forgets every tracked movement, for a hidden window or cancelled transition. */
+export function clearMovements() {
+  if (activeMovements.size === 0) return;
+  activeMovements.clear();
+  movementActiveCount = 0;
+  notifyMovementListenersIfChanged();
+}
+
 export function isAnySurfaceDragActive(): boolean {
   return panelDragActiveCount > 0 || floatingDragActiveCount > 0;
 }
@@ -107,6 +165,17 @@ export function subscribeLayoutResizeActive(
   layoutResizeListeners.add(listener);
   return () => {
     layoutResizeListeners.delete(listener);
+  };
+}
+
+export function subscribeMovementActive(
+  listener: (active: boolean) => void,
+): () => void {
+  ensureWindowResizeListener();
+  ensureVisibilityCleanupListener();
+  movementListeners.add(listener);
+  return () => {
+    movementListeners.delete(listener);
   };
 }
 

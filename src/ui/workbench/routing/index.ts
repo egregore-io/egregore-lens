@@ -14,6 +14,10 @@ export {
   WORKBENCH_VIEW_DEACTIVATED_EVENT,
 } from "./viewActivation";
 export {
+  beginMovement,
+  clearMovements,
+  isMovementActive,
   setPanelDragActive,
+  subscribeMovementActive,
   type PanelDragOrientation,
 } from "./panelDragSignals";

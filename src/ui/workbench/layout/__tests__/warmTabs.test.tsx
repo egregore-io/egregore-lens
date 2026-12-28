@@ -24,6 +24,7 @@ import { TiledLayout } from "../TiledLayout";
 import {
   createWarmTabRegistry,
   defaultWarmTabLimits,
+  isChatSurface,
   MAX_WARM_BROWSER_TABS_GLOBAL,
   MAX_WARM_TABS_GLOBAL_DESKTOP,
   MAX_WARM_TABS_GLOBAL_PHONE,
@@ -175,6 +176,74 @@ describe("WarmTabRegistry bounded LRU & heavy-surface policy", () => {
 
     reg.releaseLeaf("leaf-a");
     expect(reg.stats().totalMounted).toBe(0);
+  });
+
+  it("never keeps chat tabs warm on desktop while keeping browsers, terminals, and phone chats warm", () => {
+    const desktopReg = createWarmTabRegistry();
+    const desktop = defaultWarmTabLimits(false);
+    const surfaces: Record<string, Pick<SurfaceInstance, "kind" | "presentation" | "extensionSurfaceId">> = {
+      chatA: { kind: "chat" },
+      chatExt: { kind: "extension", presentation: "chat", extensionSurfaceId: "nexus-conversation" },
+      br1: { kind: "browser" },
+      term1: { kind: "terminal" },
+      page1: { kind: "page" },
+    };
+    const all = Object.keys(surfaces);
+    const kindOf = (id: string) => surfaces[id]?.kind;
+    const neverWarm = (id: string) => !desktop.warmChats && isChatSurface(surfaces[id]);
+
+    expect(desktop.warmChats).toBe(false);
+    desktopReg.commitLeafVisit("leaf-a", "chatA", all, kindOf, desktop, neverWarm);
+    desktopReg.commitLeafVisit("leaf-a", "chatExt", all, kindOf, desktop, neverWarm);
+    expect(desktopReg.readLeaf("leaf-a", "chatExt", all, neverWarm)).toEqual(["chatExt"]);
+    expect(desktopReg.stats().warmHiddenCount).toBe(0);
+
+    desktopReg.commitLeafVisit("leaf-a", "br1", all, kindOf, desktop, neverWarm);
+    desktopReg.commitLeafVisit("leaf-a", "term1", all, kindOf, desktop, neverWarm);
+    desktopReg.commitLeafVisit("leaf-a", "page1", all, kindOf, desktop, neverWarm);
+    expect(desktopReg.readLeaf("leaf-a", "page1", all, neverWarm)).toEqual(["br1", "term1", "page1"]);
+
+    // Phone keeps its bounded chat copy warm.
+    const phoneReg = createWarmTabRegistry();
+    const phone = defaultWarmTabLimits(true);
+    const phoneNeverWarm = (id: string) => !phone.warmChats && isChatSurface(surfaces[id]);
+    expect(phone.warmChats).toBe(true);
+    phoneReg.commitLeafVisit("phone-main", "chatA", all, kindOf, phone, phoneNeverWarm);
+    phoneReg.commitLeafVisit("phone-main", "chatExt", all, kindOf, phone, phoneNeverWarm);
+    expect(phoneReg.readLeaf("phone-main", "chatExt", all, phoneNeverWarm)).toEqual(["chatA", "chatExt"]);
+  });
+
+  it("keeps side-by-side, floating, and docked visible chats mounted; covering one unmounts only that leaf", () => {
+    const reg = createWarmTabRegistry();
+    const desktop = defaultWarmTabLimits(false);
+    const surfaces: Record<string, Pick<SurfaceInstance, "kind" | "presentation" | "extensionSurfaceId">> = {
+      leftChat: { kind: "extension", presentation: "chat", extensionSurfaceId: "nexus-conversation" },
+      rightChat: { kind: "extension", presentation: "chat", extensionSurfaceId: "nexus-conversation" },
+      dockedChat: { kind: "extension", presentation: "chat", extensionSurfaceId: "nexus-conversation" },
+      floatingChat: { kind: "extension", presentation: "chat", extensionSurfaceId: "nexus-conversation" },
+      coverPage: { kind: "page" },
+    };
+    const kindOf = (id: string) => surfaces[id]?.kind;
+    const neverWarm = (id: string) => !desktop.warmChats && isChatSurface(surfaces[id]);
+
+    // All 4 visible chats live in separate leaves and stay mounted simultaneously.
+    reg.commitLeafVisit("main-left", "leftChat", ["leftChat", "coverPage"], kindOf, desktop, neverWarm);
+    reg.commitLeafVisit("main-right", "rightChat", ["rightChat"], kindOf, desktop, neverWarm);
+    reg.commitLeafVisit("dock-right", "dockedChat", ["dockedChat"], kindOf, desktop, neverWarm);
+    reg.commitLeafVisit("float-1", "floatingChat", ["floatingChat"], kindOf, desktop, neverWarm);
+    expect(reg.stats().activeCount).toBe(4);
+    expect(reg.stats().warmHiddenCount).toBe(0);
+
+    // Putting a tab over main-left unmounts only leftChat; the other 3 remain mounted.
+    reg.commitLeafVisit("main-left", "coverPage", ["leftChat", "coverPage"], kindOf, desktop, neverWarm);
+    expect(reg.readLeaf("main-left", "coverPage", ["leftChat", "coverPage"], neverWarm)).toEqual(["coverPage"]);
+    expect(reg.readLeaf("main-right", "rightChat", ["rightChat"], neverWarm)).toEqual(["rightChat"]);
+    expect(reg.readLeaf("dock-right", "dockedChat", ["dockedChat"], neverWarm)).toEqual(["dockedChat"]);
+    expect(reg.readLeaf("float-1", "floatingChat", ["floatingChat"], neverWarm)).toEqual(["floatingChat"]);
+
+    // Returning to leftChat mounts it back without touching the others.
+    reg.commitLeafVisit("main-left", "leftChat", ["leftChat", "coverPage"], kindOf, desktop, neverWarm);
+    expect(reg.readLeaf("main-left", "leftChat", ["leftChat", "coverPage"], neverWarm)).toEqual(["coverPage", "leftChat"]);
   });
 });
 

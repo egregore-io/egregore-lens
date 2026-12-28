@@ -8,7 +8,11 @@
 
 import type { NexusConversationRow } from "./chatContract";
 import { sayStopped, saysStopped } from "./refusal";
-import { helperIdOf } from "./bridgeTurnTable";
+import {
+  BRIDGE_TURN_TABLE_DEFAULT_LIMIT,
+  BRIDGE_TURN_TABLE_LARGE_LIMIT,
+  helperIdOf,
+} from "./bridgeTurnTable";
 import {
   BridgeLiveHub,
   bridgeStableRowKey,
@@ -927,48 +931,108 @@ export class BridgeHistoryController {
     this.hub.notifySessionExternal(session.agentId, session.sessionId);
 
     try {
-      const raw = await this.hub.request("core.query", {
-        method: "session.history",
-        params: {
-          agentId: session.agentId,
-          sessionId: session.sessionId,
-          limitTurns: DEFAULT_BRIDGE_HISTORY_LIMIT,
-          before: capturedCursor,
-        },
-      });
-      const current = this.sessions.get(key);
-      if (!current || current.generation !== capturedGen || !this.isActive()) return;
-      if (current.nextBefore !== capturedCursor || current.olderLoadSeq !== capturedOlderSeq) {
-        if (current.olderLoadSeq === capturedOlderSeq) {
-          current.loadingOlder = false;
-          this.hub.notifySessionExternal(current.agentId, current.sessionId);
+      let cursor: string | null = capturedCursor;
+      let hasMore = true;
+      let mergedTurns = session.turns;
+      let addedCount = 0;
+      let lastParsed: ReturnType<typeof parseBridgeSessionHistory> = null;
+      const maxDuplicateSkips = 25;
+      let skippedPages = 0;
+
+      while (cursor && hasMore) {
+        const raw = await this.hub.request("core.query", {
+          method: "session.history",
+          params: {
+            agentId: session.agentId,
+            sessionId: session.sessionId,
+            limitTurns: DEFAULT_BRIDGE_HISTORY_LIMIT,
+            before: cursor,
+          },
+        });
+        const live = this.sessions.get(key);
+        if (!live || live.generation !== capturedGen || !this.isActive()) return;
+        if (live.nextBefore !== capturedCursor || live.olderLoadSeq !== capturedOlderSeq) {
+          if (live.olderLoadSeq === capturedOlderSeq) {
+            live.loadingOlder = false;
+            this.hub.notifySessionExternal(live.agentId, live.sessionId);
+          }
+          return;
         }
-        return;
+        const parsed = parseBridgeSessionHistory(raw);
+        if (!parsed) {
+          live.loadingOlder = false;
+          live.olderError = "Could not load earlier messages from Nexus.";
+          this.hub.notifySessionExternal(live.agentId, live.sessionId);
+          return;
+        }
+        // Another bootId means: read anew from page 1 instead of mixing two daemon boots.
+        if (capturedBootId && parsed.livePosition.bootId && parsed.livePosition.bootId !== capturedBootId) {
+          live.loadingOlder = false;
+          this.reloadAfterBootChange(live, parsed.livePosition.bootId);
+          return;
+        }
+        lastParsed = parsed;
+        const prevLen = mergedTurns.length;
+        const nextCombined = appendOlderTurnsDeduped(mergedTurns, parsed.turns);
+        addedCount = nextCombined.length - prevLen;
+        mergedTurns = nextCombined;
+        hasMore = parsed.hasMore;
+        const nextCursor = parsed.nextBefore;
+        if (addedCount > 0 || !hasMore || !nextCursor || nextCursor === cursor) {
+          cursor = nextCursor;
+          break;
+        }
+        cursor = nextCursor;
+        skippedPages += 1;
+        if (skippedPages >= maxDuplicateSkips) break;
       }
 
-      const parsed = parseBridgeSessionHistory(raw);
-      if (!parsed) {
-        current.loadingOlder = false;
-        current.olderError = "Could not load earlier messages from Nexus.";
-        this.hub.notifySessionExternal(current.agentId, current.sessionId);
-        return;
+      const currentAfter = this.sessions.get(key);
+      if (!currentAfter || currentAfter.generation !== capturedGen || !this.isActive()) return;
+      if (lastParsed) {
+        currentAfter.turns =
+          mergedTurns.length > BRIDGE_TURN_TABLE_LARGE_LIMIT
+            ? mergedTurns.slice(mergedTurns.length - BRIDGE_TURN_TABLE_LARGE_LIMIT)
+            : mergedTurns;
+        this.hub.setTurnWindowLimit(currentAfter.agentId, currentAfter.sessionId, BRIDGE_TURN_TABLE_LARGE_LIMIT);
+        this.syncHistoryTurnsIntoTable(currentAfter, lastParsed.turns, { evict: false });
+        const knownIds = new Set(currentAfter.turns.map((t) => t.turnId));
+        const minHistoryStep = currentAfter.turns.reduce<number | null>((min, t) => {
+          const s = typeof t.firstStep === "number" ? t.firstStep : null;
+          if (s === null) return min;
+          return min === null ? s : Math.min(min, s);
+        }, null);
+        const reconciled = this.hub.reconcilePendingWal(
+          currentAfter.agentId,
+          currentAfter.sessionId,
+          knownIds,
+          { complete: !hasMore, minHistoryStep },
+        );
+        if (
+          reconciled.needsWalReplay ||
+          this.hub.hasOutstandingWalGap(currentAfter.agentId, currentAfter.sessionId)
+        ) {
+          currentAfter.walRehydrated = false;
+          currentAfter.walError =
+            "Some live messages exceeded the local replay buffer — retrying durable recovery from Nexus.";
+          if (this.hub.hasCapability("live_wal_read")) {
+            void this.rehydrateSessionWal(currentAfter, capturedGen);
+          }
+        }
+        const latestPageIds = new Set(lastParsed.turns.map((t) => t.turnId));
+        this.hub.evictSavedTurns(
+          currentAfter.agentId,
+          currentAfter.sessionId,
+          BRIDGE_TURN_TABLE_LARGE_LIMIT,
+          latestPageIds,
+        );
+        currentAfter.loadedOlderPages = true;
+        currentAfter.hasMore = hasMore;
+        currentAfter.nextBefore = cursor;
       }
-
-      // Another bootId means: read anew from page 1 instead of mixing two daemon boots.
-      if (capturedBootId && parsed.livePosition.bootId && parsed.livePosition.bootId !== capturedBootId) {
-        current.loadingOlder = false;
-        this.reloadAfterBootChange(current, parsed.livePosition.bootId);
-        return;
-      }
-
-      current.turns = appendOlderTurnsDeduped(current.turns, parsed.turns);
-      this.syncHistoryTurnsIntoTable(current, parsed.turns);
-      current.loadedOlderPages = true;
-      current.hasMore = parsed.hasMore;
-      current.nextBefore = parsed.nextBefore;
-      current.olderError = null;
-      current.loadingOlder = false;
-      this.hub.notifySessionExternal(current.agentId, current.sessionId);
+      currentAfter.olderError = null;
+      currentAfter.loadingOlder = false;
+      this.hub.notifySessionExternal(currentAfter.agentId, currentAfter.sessionId);
     } catch (error) {
       const current = this.sessions.get(key);
       if (!current || current.generation !== capturedGen) return;
@@ -1017,12 +1081,13 @@ export class BridgeHistoryController {
   private syncHistoryTurnsIntoTable(
     session: OpenHistorySession,
     turnsNewestFirst: readonly BridgeHistoryTurn[],
+    options?: { evict?: boolean },
   ): void {
     for (let i = turnsNewestFirst.length - 1; i >= 0; i -= 1) {
       const turn = turnsNewestFirst[i]!;
       const alreadyInTable = this.hub.hasTableTurn(session.agentId, session.sessionId, turn.turnId);
       if (shouldUseTurnTableForHistoryTurn(turn, alreadyInTable)) {
-        this.hub.addHistoryTurn(session.agentId, session.sessionId, turn);
+        this.hub.addHistoryTurn(session.agentId, session.sessionId, turn, options);
       }
     }
   }
@@ -1076,6 +1141,18 @@ export class BridgeHistoryController {
     return rows;
   }
 
+  /** Protect only the turn IDs currently visible in the viewport from auto-eviction.
+   * Multiple mounted views on the same session pass distinct `ownerId`s so their
+   * visible IDs are unioned and cleared independently on unmount or session change. */
+  setVisibleTurnIds(
+    agentId: string,
+    sessionId: string,
+    visibleTurnIds: ReadonlySet<string> | null,
+    ownerId?: string,
+  ): void {
+    this.hub.setProtectedTurnIds(agentId.trim(), sessionId.trim(), visibleTurnIds, ownerId);
+  }
+
   rowsForSession(
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
@@ -1116,6 +1193,26 @@ export class BridgeHistoryController {
       if (walTurns.length > 0) {
         this.hub.ingestSessionWalReplay(current.agentId, current.sessionId, walTurns);
       }
+      // If history is already loaded, immediately reconcile any rotated WAL frames
+      // returned by this replay against current history before clearing recovery state.
+      let stillNeedsRecovery = false;
+      if (current.status === "ready") {
+        const knownIds = new Set(current.turns.map((t) => t.turnId));
+        const minHistoryStep = current.turns.reduce<number | null>((min, t) => {
+          const s = typeof t.firstStep === "number" ? t.firstStep : null;
+          if (s === null) return min;
+          return min === null ? s : Math.min(min, s);
+        }, null);
+        const postReconcile = this.hub.reconcilePendingWal(
+          current.agentId,
+          current.sessionId,
+          knownIds,
+          { complete: !current.hasMore, minHistoryStep },
+        );
+        stillNeedsRecovery =
+          postReconcile.needsWalReplay ||
+          this.hub.hasOutstandingWalGap(current.agentId, current.sessionId);
+      }
       const rawObj = asRecord(rawWal);
       const readErrors = parseWalErrors(rawObj?.walErrors);
       let corruptedLines = 0;
@@ -1131,6 +1228,11 @@ export class BridgeHistoryController {
         current.walError = formatWalErrorsNotice(readErrors, current.sessionId, corruptedLines);
         // Keep walRehydrated = false while any file remained unreadable so a retry re-reads from byte 0.
         current.walRehydrated = readErrors.length === 0;
+        this.hub.notifySessionExternal(current.agentId, current.sessionId);
+      } else if (stillNeedsRecovery) {
+        current.walRehydrated = false;
+        current.walError =
+          "Some live messages exceeded the local replay buffer — retrying durable recovery from Nexus.";
         this.hub.notifySessionExternal(current.agentId, current.sessionId);
       } else {
         current.walRehydrated = true;
@@ -1205,19 +1307,29 @@ export class BridgeHistoryController {
         current.liveSeq = parsed.livePosition.liveSeq;
 
         const previousNextBefore = current.nextBefore;
+        const maxWindow = current.loadedOlderPages
+          ? BRIDGE_TURN_TABLE_LARGE_LIMIT
+          : BRIDGE_TURN_TABLE_DEFAULT_LIMIT;
         if (options.preserveOlderPages && !bootChanged && current.turns.length > 0) {
           const merged = mergeHeadTurnsPreservingOlder(parsed.turns, current.turns);
           for (const rewoundTid of merged.rewoundTurnIds) {
             this.hub.removeTurnOnRewind(current.agentId, current.sessionId, rewoundTid);
           }
-          current.turns = merged.turns;
-          if (!merged.keptOlder) {
+          if (merged.turns.length > maxWindow) {
+            current.turns = merged.turns.slice(0, maxWindow);
             current.loadedOlderPages = false;
-            current.hasMore = parsed.hasMore;
+            current.hasMore = parsed.hasMore || true;
             current.nextBefore = parsed.nextBefore;
+          } else {
+            current.turns = merged.turns;
+            if (!merged.keptOlder) {
+              current.loadedOlderPages = false;
+              current.hasMore = parsed.hasMore;
+              current.nextBefore = parsed.nextBefore;
+            }
           }
         } else {
-          current.turns = [...parsed.turns];
+          current.turns = parsed.turns.slice(0, maxWindow);
           current.loadedOlderPages = false;
           current.hasMore = parsed.hasMore;
           current.nextBefore = parsed.nextBefore;
@@ -1230,8 +1342,33 @@ export class BridgeHistoryController {
         current.status = "ready";
         current.error = null;
 
-        // Add all identified/sequenced history turns directly into the additive BridgeTurnTable.
-        this.syncHistoryTurnsIntoTable(current, current.turns);
+        // Add all identified/sequenced history turns directly into the additive BridgeTurnTable,
+        // reconcile any preserved ambiguous rotated WAL frames, and enforce the retained window.
+        this.syncHistoryTurnsIntoTable(current, current.turns, { evict: true });
+        const knownIds = new Set(current.turns.map((t) => t.turnId));
+        const minHistoryStep = current.turns.reduce<number | null>((min, t) => {
+          const s = typeof t.firstStep === "number" ? t.firstStep : null;
+          if (s === null) return min;
+          return min === null ? s : Math.min(min, s);
+        }, null);
+        const reconciled = this.hub.reconcilePendingWal(
+          current.agentId,
+          current.sessionId,
+          knownIds,
+          { complete: !current.hasMore, minHistoryStep },
+        );
+        if (
+          reconciled.needsWalReplay ||
+          this.hub.hasOutstandingWalGap(current.agentId, current.sessionId)
+        ) {
+          current.walRehydrated = false;
+          current.walError =
+            "Some live messages exceeded the local replay buffer — retrying durable recovery from Nexus.";
+          if (this.hub.hasCapability("live_wal_read")) {
+            void this.rehydrateSessionWal(current, capturedGen);
+          }
+        }
+        this.hub.evictSavedTurns(current.agentId, current.sessionId, maxWindow);
 
         // Prune legacy unnumbered live steps that are now saved and finished.
         const savedRows = bridgeHistoryTurnsToRows(current.turns, {

@@ -36,6 +36,11 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": GATEWAY, "pid": backend_module.os.getpid()},
+    )
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
@@ -132,9 +137,11 @@ def test_agent_launch_uses_minted_and_rotated_control_bearers(setup):
             ))
         if request.url.path == "/api/v1/agents":
             assert request.method == "POST"
-            assert json.loads(request.content) == {
-                "kind": "claude", "name": "fixture-launch", "headless": False,
-            }
+            body = json.loads(request.content)
+            assert body["kind"] == "claude"
+            assert body["name"] == "fixture-launch"
+            assert body["headless"] is False
+            assert set(body.keys()) <= {"kind", "name", "headless", "launchConfig"}
             return httpx.Response(200, json={"sessionId": "s_fixture"})
         return response
 
@@ -218,16 +225,830 @@ def test_mint_denial_is_visible_sanitized_and_never_automatically_remints(setup)
 
 @pytest.mark.parametrize("material", [
     {"bearer": "", "bearerGatewayUrl": GATEWAY}, {"bearer": "bad", "bearerGatewayUrl": "http://other"},
-    {"humanCookie": ""}, {"csrfToken": "csrf"}, {"bearer": []},
+    {"humanCookie": ""}, {"humanCookie": "stale-only-cookie"}, {"csrfToken": "csrf"}, {"bearer": []},
 ])
-def test_any_explicit_material_blocks_unsigned_bootstrap(setup, material):
+def test_stored_leftovers_ignored_only_on_proven_local_gateway(monkeypatch, setup, material):
+    # On the proven local discovered Gateway, stored leftovers do not block local operator bootstrap.
     setup.values.update(material)
+    client = asyncio.run(setup.backend._nexus())
+    assert client.auth.bearer == "control-access"
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens") == 1
+
+    # On another local port not named by daemon discovery, leftovers are never ignored and
+    # no operator proof is sent.
+    setup.requests.clear()
+    setup.backend._invalidate_session_sources()
+    other_local = "http://localhost:19997"
+    setup.selected[:] = [other_local, "storage"]
     asyncio.run(setup.backend._nexus())
     assert setup.requests == []
 
 
+@pytest.mark.parametrize("env_vars,expected_fragment", [
+    ({"LENS_NEXUS_BEARER": ""}, "LENS_NEXUS_BEARER"),
+    ({"LENS_NEXUS_BEARER": "   "}, "LENS_NEXUS_BEARER"),
+    ({"LENS_NEXUS_BEARER": "env-tok"}, "LENS_NEXUS_GATEWAY_URL"),
+    ({"LENS_NEXUS_BEARER": "env-tok", "LENS_NEXUS_GATEWAY_URL": "http://localhost:19998"}, "LENS_NEXUS_GATEWAY_URL"),
+])
+def test_env_bearer_misconfiguration_stays_strict_with_clear_message(monkeypatch, setup, env_vars, expected_fragment):
+    for key, val in env_vars.items():
+        monkeypatch.setenv(key, val)
+    status = asyncio.run(setup.backend.status(NexusEmptyArgs(), None))
+    assert not status.write_authenticated
+    assert expected_fragment in (status.error or "")
+    assert not any(r.url.path == "/api/v1/auth/tokens" for r in setup.requests)
+
+
+def test_env_bearer_refused_never_falls_back_to_local_operator(monkeypatch, setup):
+    monkeypatch.setenv("LENS_NEXUS_BEARER", "env-refused")
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", GATEWAY)
+
+    def handler(request):
+        setup.requests.append(request)
+        if request.url.path == "/api/v1/whoami":
+            return httpx.Response(401, json={"error": "unauthorized"})
+        return httpx.Response(200, json={"status": "ok", "store": "gateway"})
+
+    setup.install(handler)
+    status = asyncio.run(setup.backend.status(NexusEmptyArgs(), None))
+    assert status.connected and not status.write_authenticated
+    assert "LENS_NEXUS_BEARER" in (status.error or "")
+    assert not any(r.url.path == "/api/v1/auth/tokens" for r in setup.requests)
+
+
+def test_another_local_port_listener_gets_no_operator_token_across_all_three_paths(monkeypatch, setup):
+    from lens_nexus_plugin import daemon_ipc
+    from lens_nexus_plugin.bridge_models import NexusSessionTranscriptArgs
+
+    other_local = "http://localhost:19997"
+    setup.selected[:] = [other_local, "storage"]
+    ipc_calls = []
+
+    async def _forbid_ipc(**_kwargs):
+        ipc_calls.append("called")
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_secret", daemon_boot_id="boot-test", name=LOGIN["name"], project=LOGIN["project"]
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _forbid_ipc)
+    sent_operator_headers = []
+
+    def handler(request):
+        setup.requests.append(request)
+        if "x-nexus-operator-token" in request.headers:
+            sent_operator_headers.append(request)
+        return httpx.Response(200, json={"status": "ok", "store": "gateway"})
+
+    setup.install(handler)
+
+    async def exercise():
+        # 1. Controls path
+        status = await setup.backend.status(NexusEmptyArgs(), None)
+        assert not status.write_authenticated
+        # 2. Link admin path
+        link_client = await setup.backend._link_client(expected_gateway_url=other_local)
+        assert link_client.auth.bearer is None
+        # 3. Recording path
+        scope = await setup.backend._recording_auth_scope()
+        with pytest.raises(recording_auth.LocalOperatorUnavailable):
+            await setup.backend._recording_auth.acquire(scope, lambda: _async_true())
+
+    async def _async_true():
+        return True
+
+    asyncio.run(exercise())
+    assert ipc_calls == []
+    assert sent_operator_headers == []
+    assert not any(r.url.path == "/api/v1/auth/tokens" for r in setup.requests)
+
+
+def test_health_probe_checks_loopback_address_first_and_sends_unsigned_request_without_env_credentials(monkeypatch):
+    from lens_nexus_plugin.bridge_models import NexusSetGatewayUrlArgs
+    from lens.plugin import PluginCommandError
+
+    client_kwargs_seen = []
+    requests_seen = []
+
+    def handler(request):
+        requests_seen.append(request)
+        return httpx.Response(200, json={"status": "ok"})
+
+    def fake_async_client(**kwargs):
+        client_kwargs_seen.append(kwargs)
+        return REAL_CLIENT(**{**kwargs, "transport": httpx.MockTransport(handler)})
+
+    monkeypatch.setattr(httpx, "AsyncClient", fake_async_client)
+    backend = backend_module.NexusBackend(SimpleNamespace(storage=SimpleNamespace(get=lambda *_a: None, set=lambda *_a: None)))
+
+    # Remote, malformed, credential-bearing, path, query, and fragment URLs are rejected before any HTTP.
+    for bad_url in [
+        "http://10.0.0.9:4100",
+        "https://remote.example:4100",
+        "ftp://127.0.0.1:4100",
+        "http://user:pass@127.0.0.1:4100",
+        "http://127.0.0.1:4100/steal",
+        "http://127.0.0.1:4100?q=1",
+        "http://127.0.0.1:4100#frag",
+        "http://127.0.0.1:0",
+    ]:
+        assert asyncio.run(backend_module._run_gateway_health_probe(bad_url)) is False
+        with pytest.raises(PluginCommandError):
+            asyncio.run(backend.set_gateway_url(NexusSetGatewayUrlArgs(url=bad_url), object()))
+    assert requests_seen == []
+
+    # Valid non-discovered loopback Gateway probe sends nothing of ours (trust_env=False,
+    # follow_redirects=False, zero auth/cookies).
+    assert asyncio.run(backend_module._run_gateway_health_probe("http://127.0.0.1:19997")) is True
+    assert len(requests_seen) == 1
+    assert client_kwargs_seen[-1].get("trust_env") is False
+    assert client_kwargs_seen[-1].get("follow_redirects") is False
+    req_headers = {k.lower() for k in requests_seen[-1].headers.keys()}
+    assert not (req_headers & {"authorization", "cookie", "x-nexus-operator-token", "x-nexus-csrf"})
+
+
+def test_discovery_change_a_to_b_discards_cached_operator_auth_across_all_lanes(monkeypatch, setup):
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin.bridge_models import NexusSessionTranscriptArgs
+
+    discovered = [GATEWAY]
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": discovered[0], "pid": backend_module.os.getpid()},
+    )
+    clock = [1_000_000]
+    setup.backend._recording_auth._now_ms = lambda: clock[0]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+    setup.backend._link_auth._now_ms = lambda: clock[0]
+    after_switch_requests = []
+    switched = [False]
+
+    def handler(request):
+        if switched[0]:
+            after_switch_requests.append((request.method, request.url.path))
+        setup.requests.append(request)
+        if request.url.path == "/api/v1/auth/tokens":
+            scopes = json.loads(request.content)["scopes"]
+            return httpx.Response(201, json=token(clock[0], scopes=scopes))
+        if request.url.path.endswith("/history"):
+            return httpx.Response(
+                200,
+                json={
+                    "version": 1,
+                    "binding": {"gateway": GATEWAY, "agentId": "a_1", "sessionId": "s_1"},
+                    "recordingId": "rec_1",
+                    "nativeVersion": None,
+                    "records": [],
+                    "before": None,
+                    "after": None,
+                    "has_before": False,
+                    "has_after": False,
+                },
+                headers={"x-nexus-agent-id": "a_1", "x-nexus-session-id": "s_1"},
+            )
+        if request.url.path.endswith("/recording"):
+            return httpx.Response(
+                200,
+                json={
+                    "version": 1,
+                    "binding": {"gateway": GATEWAY, "agentId": "a_1", "sessionId": "s_1"},
+                    "state": "recording",
+                    "error": None,
+                },
+                headers={"x-nexus-agent-id": "a_1", "x-nexus-session-id": "s_1"},
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    setup.install(handler)
+
+    async def exercise():
+        # Prime cached operator-derived credentials on A across all three lanes.
+        portable = await setup.backend._nexus()
+        held_http, _ = await setup.backend._client()
+        link_client = await setup.backend._link_client(expected_gateway_url=GATEWAY)
+        assert link_client.auth.bearer == "control-access"
+        rec_scope = await setup.backend._recording_auth_scope()
+        await setup.backend._recording_auth.acquire(rec_scope, lambda: _async_true())
+        assert setup.backend._recording_auth._cache
+
+        # Daemon discovery moves A -> B while selected stays A.
+        discovered[0] = "http://localhost:19998"
+        switched[0] = True
+
+        # 1. Recording lane: cached read and near-expiry refresh must send ZERO requests to A.
+        with pytest.raises(PluginCommandError):
+            await setup.backend._gateway_session_transcript(
+                NexusSessionTranscriptArgs(
+                    name="display",
+                    agentId="a_1",
+                    sessionId="s_1",
+                    expectedGatewayUrl=GATEWAY,
+                )
+            )
+        assert not setup.backend._recording_auth._cache
+
+        # 2. Control lane: held HTTP client, portable client, and kept bearer reject and clear cache.
+        async with held_http:
+            with pytest.raises(RuntimeError, match="scope changed|address changed"):
+                await held_http.post("/api/v1/messages", json={"body": "never send"})
+        with pytest.raises(RuntimeError, match="scope changed|address changed"):
+            await portable.messages.post("test", "never send")
+        assert setup.backend._scoped_bearer(GATEWAY) is None
+        assert setup.backend._control_scope is None
+
+        # 3. Link lane: held operator transport rejects before dispatch and clears cache.
+        with pytest.raises(RuntimeError, match="scope changed|address changed"):
+            await link_client._http._request("GET", "/api/v1/links")
+        assert not setup.backend._link_auth._cache
+
+    async def _async_true():
+        return True
+
+    asyncio.run(exercise())
+    assert after_switch_requests == []
+
+
+def test_discovery_change_a_to_b_blocks_topic_and_observe_stream_reconnects_and_stale_captured_auth(
+    monkeypatch, setup
+):
+    """Exact reconnect repro: prime TopicEventReader and ObserveReader with an
+    operator-derived bearer on A, move discovery A -> B, clear _control_scope via
+    _scoped_bearer(A), and verify:
+      1. TopicEventReader SSE (_consume_member_events) and WS (_connect_and_consume)
+         dispatch ZERO requests to A and stop cleanly.
+      2. ObserveReader WS (_run_ws_once) and recording subscription dispatch ZERO
+         requests to A and stop cleanly.
+      3. _ensure_fleet_reader rejects stale captured operator auth even after
+         _control_scope is None."""
+    import aiohttp
+    from lens_nexus import NexusAuth
+    from lens_nexus.outbound_guard import OperatorAddressChangedError, authorization_header
+    from lens_nexus_plugin.projections.observe import ObserveReader, TopicEventReader
+
+    discovered = [GATEWAY]
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": discovered[0], "pid": backend_module.os.getpid()},
+    )
+
+    sessions_opened: list[tuple[str, dict]] = []
+
+    class _ForbidSession:
+        def __init__(self, *args, **kwargs):
+            sessions_opened.append(("session", dict(kwargs.get("headers") or {})))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        def get(self, url, **_kwargs):
+            sessions_opened.append(("get", {"url": url}))
+            raise AssertionError(f"SSE request must not dispatch to {url}")
+
+        def ws_connect(self, url, **_kwargs):
+            sessions_opened.append(("ws_connect", {"url": url}))
+            raise AssertionError(f"WS connect must not dispatch to {url}")
+
+    async def exercise():
+        # Prime operator-derived bearer on A.
+        await setup.backend._nexus()
+        bearer = setup.backend._scoped_bearer(GATEWAY)
+        assert bearer == "control-access"
+        stale_captured = NexusAuth(bearer=bearer, gateway=GATEWAY)
+
+        # Attach a fleet reader bound to A without starting a background thread.
+        fleet = TopicEventReader.__new__(TopicEventReader)
+        fleet.base_url = GATEWAY
+        fleet.topics = ("sys.fleet.status",)
+        fleet._headers = {"Authorization": authorization_header(bearer)}
+        fleet._emit = lambda *_a: asyncio.sleep(0)
+        fleet._stop = __import__("threading").Event()
+        fleet._loop_lock = __import__("threading").Lock()
+        fleet._loop = None
+        fleet._stop_async = None
+        fleet._member_headers_waiter = None
+        fleet._member_seen_ready = False
+        fleet.member_events_live = False
+        fleet.live = False
+        fleet._after_seq = {"sys.fleet.status": 0}
+        fleet._stream_epoch = None
+        fleet.push_unsupported = False
+        fleet.push_unsupported_error = None
+        setup.backend._fleet = fleet
+        setup.backend._fleet_headers = dict(fleet._headers)
+        setup.backend._fleet_reader_source_generation = setup.backend._session_source_generation
+
+        # Move daemon discovery A -> B while selected stays A.
+        discovered[0] = "http://localhost:19998"
+
+        # Calling _scoped_bearer(A) discards _control_scope AND retires the active fleet reader.
+        assert setup.backend._scoped_bearer(GATEWAY) is None
+        assert setup.backend._control_scope is None
+        assert fleet._stop.is_set()
+        assert setup.backend._fleet is None
+
+        # Even with _control_scope already None, _ensure_fleet_reader rejects stale captured operator auth.
+        setup.backend._ensure_fleet_reader(GATEWAY, SimpleNamespace(emit=lambda *_a: None), auth=stale_captured)
+        assert setup.backend._fleet is None
+
+        # Even if a reader still exists and attempts SSE or WS reconnect, outbound guard blocks both.
+        monkeypatch.setattr(aiohttp, "ClientSession", _ForbidSession)
+        fleet._stop.clear()
+        await fleet._consume_member_events()
+        assert fleet._stop.is_set()
+
+        fleet._stop.clear()
+        with pytest.raises(OperatorAddressChangedError, match="address changed"):
+            await fleet._connect_and_consume()
+        assert fleet._stop.is_set()
+
+        # ObserveReader WS reconnect (_run_ws_once) is blocked before opening aiohttp session.
+        observer = ObserveReader.__new__(ObserveReader)
+        observer._base_url = GATEWAY
+        observer.name = "agent-a"
+        observer.expected_agent_id = "a_1"
+        observer.expected_session_id = "s_1"
+        observer.expected_node = None
+        observer._last_stream_id = None
+        observer._headers = {"Authorization": authorization_header(bearer)}
+        observer._protocols = ()
+        observer._recording_headers = {"Authorization": authorization_header(bearer)}
+        observer._recording_protocols = ()
+        observer._recording_stalled = False
+        observer._recording_restart = None
+        observer._lock = __import__("threading").Lock()
+        observer._stop = __import__("threading").Event()
+        observer._input_queue = None
+        observer._display_ws_url = lambda: f"ws://localhost:19999/api/agui/ws?sessionId=s_1"
+        observer._ws_url = lambda checkpoint=None: f"ws://localhost:19999/api/agui/ws?sessionId=s_1"
+        observer._recording_checkpoint_for_connect = lambda: asyncio.sleep(0, result=None)
+        observer._stall_recording = lambda reason: setattr(observer, "_recording_stalled", True)
+        observer.stop = lambda: observer._stop.set()
+
+        with pytest.raises(OperatorAddressChangedError, match="address changed"):
+            await observer._run_ws_once()
+        assert observer._stop.is_set()
+
+        observer._stop.clear()
+        await observer._run_recording_subscription_loop()
+        assert observer._recording_stalled is True
+
+    asyncio.run(exercise())
+    assert sessions_opened == []
+
+
+def test_operator_proof_enforces_issuing_origin_survives_many_mints_and_blocks_queued_auth_refresh(
+    monkeypatch, setup
+):
+    """Covers all three invariant edges:
+      1. A-issued OperatorProof is refused even when sent to newly discovered B
+         (issued_by A != target B == discovery B).
+      2. A retained A-issued OperatorProof is NEVER forgotten after >3000 other
+         operator proofs are minted (proof rides on the credential itself).
+      3. A queued in-band WS auth.refresh in ObserveReader._send_inputs is blocked
+         before ws.send_str after discovery changes A -> B."""
+    import aiohttp
+    import queue
+    import threading
+    from lens_nexus.outbound_guard import (
+        OperatorAddressChangedError,
+        OperatorToken,
+        authorization_header,
+        open_aiohttp_session,
+        open_httpx_client,
+        open_ws_connect,
+    )
+    from lens_nexus_plugin.projections.observe import ObserveReader
+
+    gw_a = GATEWAY
+    gw_b = "http://localhost:19998"
+    discovered = [gw_a]
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": discovered[0], "pid": backend_module.os.getpid()},
+    )
+
+    # 1. Mint a real operator-derived bearer on A.
+    asyncio.run(setup.backend._nexus())
+    bearer_a = setup.backend._scoped_bearer(gw_a)
+    assert bearer_a == "control-access"
+    header_a = authorization_header(bearer_a)
+
+    # 2. Mint >3000 other operator proofs so any bounded 2048-entry table would evict bearer_a.
+    other_tokens = [OperatorToken(f"tok-{i}", issued_by=gw_a) for i in range(3000)]
+    assert len(other_tokens) == 3000
+
+    # Move discovery A -> B: A-issued proof must be refused BOTH to A (discovery moved)
+    # AND to newly discovered B (issued_by A != target B == discovery B).
+    discovered[0] = gw_b
+    dispatched: list[str] = []
+
+    def forbid_http(request):
+        dispatched.append(f"http:{request.url}")
+        return httpx.Response(200, json={"ok": True})
+
+    setup.install(forbid_http)
+
+    class _ForbidSession:
+        def __init__(self, *args, **kwargs):
+            dispatched.append("aiohttp:session")
+
+    monkeypatch.setattr(aiohttp, "ClientSession", _ForbidSession)
+
+    async def exercise_a_to_b_and_retained():
+        for target in (gw_a, gw_b):
+            with pytest.raises(OperatorAddressChangedError, match="address changed"):
+                open_httpx_client(base_url=target, headers={"Authorization": header_a})
+            with pytest.raises(OperatorAddressChangedError, match="address changed"):
+                open_aiohttp_session(target, headers={"Authorization": header_a})
+
+        # Even if an httpx client was opened BEFORE drift, dispatching to A or B fails closed.
+        discovered[0] = gw_a
+        client = open_httpx_client(base_url=gw_a, headers={"Authorization": header_a})
+        discovered[0] = gw_b
+        async with client:
+            with pytest.raises(OperatorAddressChangedError, match="address changed"):
+                await client.get("/api/v1/members")
+            with pytest.raises(OperatorAddressChangedError, match="address changed"):
+                await client.get(f"{gw_b}/api/v1/members")
+
+        # 3. Queued in-band WS auth.refresh in ObserveReader._send_inputs must NOT send on A after A -> B.
+        discovered[0] = gw_a
+        rotated_a = OperatorToken("rotated-control-access", issued_by=gw_a)
+        observer = ObserveReader.__new__(ObserveReader)
+        observer._base_url = gw_a
+        observer.name = "agent-a"
+        observer._stop = threading.Event()
+        observer._input_queue = queue.Queue()
+        observer._last_connect_bearer = bearer_a
+        observer._headers = {"Authorization": header_a}
+        observer._recording_headers = {"Authorization": header_a}
+        observer._ws_input_loop = None
+        observer._ws_input_wake = None
+        observer._pending_auth_refresh_bearer = None
+        observer._inflight_auth_refresh_bearer = None
+        observer._interrupt_waiters = []
+        observer._interrupt_lock = threading.Lock()
+        observer._source_active = threading.Event()
+        observer.update_headers({"Authorization": authorization_header(rotated_a)})
+        assert observer._pending_auth_refresh_bearer == "rotated-control-access"
+
+        # Now move discovery A -> B before _send_inputs flushes the queued auth.refresh.
+        discovered[0] = gw_b
+        sent_frames: list[str] = []
+
+        class _SpyWs:
+            async def send_str(self, data: str) -> None:
+                sent_frames.append(data)
+
+        with pytest.raises(OperatorAddressChangedError, match="address changed"):
+            await observer._send_inputs(_SpyWs())
+        assert sent_frames == []
+        assert observer._stop.is_set()
+
+    asyncio.run(exercise_a_to_b_and_retained())
+    assert dispatched == []
+
+
+def test_recording_auth_mint_and_refresh_block_discovery_switch_during_final_is_current_await(
+    monkeypatch, setup
+):
+    """Exact TOCTOU repro: with selected A, switch discovery A -> B inside
+    _resolve_gateway during the FINAL `await self._current` after client entry.
+    Both POST /api/v1/auth/tokens (mint) and POST /api/v1/auth/tokens/refresh
+    must execute ZERO transport calls to A."""
+    from lens_nexus.outbound_guard import OperatorAddressChangedError
+
+    gw_a = GATEWAY
+    gw_b = "http://localhost:19998"
+    discovered = [gw_a]
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": discovered[0], "pid": backend_module.os.getpid()},
+    )
+    clock = [1_000_000]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+
+    # Case 1: Mint — flip discovery on the 4th _resolve_gateway call (inside the final
+    # `await self._current` right after `async with self._client_factory() as client:`).
+    resolve_calls = [0]
+    flip_on_call = [None]
+    transport_calls: list[tuple[str, str]] = []
+
+    async def resolving():
+        resolve_calls[0] += 1
+        if flip_on_call[0] is not None and resolve_calls[0] == flip_on_call[0]:
+            discovered[0] = gw_b
+        return (gw_a, "storage")
+
+    monkeypatch.setattr(setup.backend, "_resolve_gateway", resolving)
+
+    def handler(request):
+        transport_calls.append((request.method, request.url.path))
+        if request.url.path == "/api/v1/auth/tokens":
+            return httpx.Response(201, json=token(clock[0]))
+        if request.url.path == "/api/v1/auth/tokens/refresh":
+            return httpx.Response(
+                201,
+                json=token(
+                    clock[0],
+                    tokenId="rot-2",
+                    accessToken="rotated-access",
+                    refreshToken="rotated-refresh",
+                    refreshExpiresAt=4_600_000,
+                ),
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    setup.install(handler)
+
+    async def exercise_mint_toctou():
+        scope = await setup.backend._recording_auth_scope()
+        resolve_calls[0] = 0
+        # Inside ScopedAuth._acquire -> _acquire_via_daemon_ipc -> _request:
+        # calls to is_current(): 1) acquire, 2) _fetch_op pre, 3) _fetch_op post,
+        # 4) _request outer, 5) _request post-client-entry final await self._current!
+        flip_on_call[0] = 5
+
+        async def is_current():
+            url, _ = await setup.backend._resolve_gateway()
+            return url == scope.gateway
+
+        with pytest.raises((recording_auth.LocalOperatorUnavailable, OperatorAddressChangedError)):
+            await setup.backend._control_auth.acquire(scope, is_current)
+
+    asyncio.run(exercise_mint_toctou())
+    assert transport_calls == []
+
+    # Case 2: Refresh — first mint cleanly on A, advance clock into refresh window,
+    # then flip discovery A -> B inside the final `await self._current` after client entry.
+    discovered[0] = gw_a
+    flip_on_call[0] = None
+    transport_calls.clear()
+
+    async def exercise_refresh_toctou():
+        scope = await setup.backend._recording_auth_scope()
+
+        async def is_current():
+            url, _ = await setup.backend._resolve_gateway()
+            return url == scope.gateway
+
+        cred = await setup.backend._control_auth.acquire(scope, is_current)
+        assert cred.access_token == "control-access"
+        assert transport_calls == [("POST", "/api/v1/auth/tokens")]
+
+        transport_calls.clear()
+        clock[0] += 880_000  # within refresh window
+        resolve_calls[0] = 0
+        # Calls during refresh: 1) acquire, 2) _request outer, 3) _request final post-client-entry!
+        flip_on_call[0] = 3
+        with pytest.raises((recording_auth.LocalOperatorUnavailable, OperatorAddressChangedError)):
+            await setup.backend._control_auth.acquire(scope, is_current)
+
+    asyncio.run(exercise_refresh_toctou())
+    assert transport_calls == []
+
+
+def test_nexus_cli_version_probe_routes_through_outbound_guard_with_strict_loopback_validation(
+    monkeypatch, tmp_path
+):
+    """nexus_cli daemon version probe rejects non-loopback or path/query/userinfo
+    gateway.json URLs before any HTTP call, and probes valid loopback origins
+    with trust_env=False and follow_redirects=False via outbound_guard."""
+    from lens_nexus_plugin import nexus_cli
+
+    client_kwargs_seen: list[dict] = []
+    requests_seen: list[httpx.Request] = []
+    real_sync_client = httpx.Client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append(request)
+        return httpx.Response(200, json={"daemonVersion": "0.3.7"})
+
+    def fake_sync_client(**kwargs):
+        client_kwargs_seen.append(dict(kwargs))
+        return real_sync_client(**{**kwargs, "transport": httpx.MockTransport(handler)})
+
+    monkeypatch.setattr(httpx, "Client", fake_sync_client)
+
+    for bad_url in (
+        "http://localhost:19999/path",
+        "http://localhost:19999?q=1",
+        "http://localhost:19999#frag",
+        "http://user:pass@localhost:19999",
+        "http://10.0.0.9:19999",
+        "http://localhost:0",
+    ):
+        (tmp_path / "gateway.json").write_text(json.dumps({"url": bad_url}), encoding="utf-8")
+        assert nexus_cli._detect_daemon_version(tmp_path) is None
+    assert requests_seen == []
+    assert client_kwargs_seen == []
+
+    (tmp_path / "gateway.json").write_text(
+        json.dumps({"url": "http://127.0.0.1:19999"}), encoding="utf-8"
+    )
+    assert nexus_cli._detect_daemon_version(tmp_path) == (0, 3, 7)
+    assert len(requests_seen) == 1
+    assert str(requests_seen[0].url) == "http://127.0.0.1:19999/api/v1/health"
+    assert client_kwargs_seen[-1].get("trust_env") is False
+    assert client_kwargs_seen[-1].get("follow_redirects") is False
+    req_headers = {k.lower() for k in requests_seen[-1].headers.keys()}
+    assert not (req_headers & {"authorization", "cookie", "x-nexus-operator-token", "x-nexus-csrf"})
+
+
+def _find_direct_outbound_calls(source: str, label: str) -> list[str]:
+    """AST checker catching direct calls, module aliases, from-import aliases,
+    raw httpx.Request / .send() dispatches, urllib.request helpers, and direct
+    request helpers for httpx, aiohttp, websockets, urllib, and .ws_connect()."""
+    import ast
+
+    HTTPX_DIRECT = {
+        "AsyncClient", "Client", "Request",
+        "get", "post", "put", "patch", "delete", "head", "options", "request", "stream",
+    }
+    AIOHTTP_DIRECT = {"ClientSession", "request"}
+    WS_DIRECT = {"connect"}
+    URLLIB_REQ_DIRECT = {"urlopen", "build_opener", "install_opener", "urlretrieve"}
+
+    tree = ast.parse(source, filename=label)
+    module_aliases: dict[str, str] = {}
+    symbol_aliases: dict[str, str] = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if alias.name == "urllib.request":
+                    module_aliases[local] = "urllib.request"
+                    if alias.asname is None:
+                        module_aliases["urllib"] = "urllib"
+                elif alias.name == "urllib":
+                    module_aliases[local] = "urllib"
+                else:
+                    root = alias.name.split(".")[0]
+                    if root in ("httpx", "aiohttp", "websockets"):
+                        module_aliases[local] = root
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "urllib":
+                for alias in node.names:
+                    if alias.name == "request":
+                        module_aliases[alias.asname or alias.name] = "urllib.request"
+            elif node.module == "urllib.request":
+                for alias in node.names:
+                    if alias.name in URLLIB_REQ_DIRECT:
+                        symbol_aliases[alias.asname or alias.name] = f"urllib.request.{alias.name}"
+            else:
+                root = node.module.split(".")[0]
+                if root in ("httpx", "aiohttp", "websockets"):
+                    for alias in node.names:
+                        local = alias.asname or alias.name
+                        if (
+                            (root == "httpx" and alias.name in HTTPX_DIRECT)
+                            or (root == "aiohttp" and alias.name in AIOHTTP_DIRECT)
+                            or (root == "websockets" and alias.name in WS_DIRECT)
+                        ):
+                            symbol_aliases[local] = f"{root}.{alias.name}"
+
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in symbol_aliases:
+            violations.append(f"{label}:{node.lineno} calls {symbol_aliases[func.id]}() via {func.id}")
+        elif isinstance(func, ast.Attribute):
+            if func.attr in ("ws_connect", "send"):
+                violations.append(f"{label}:{node.lineno} calls .{func.attr}()")
+            elif isinstance(func.value, ast.Name) and func.value.id in module_aliases:
+                mod = module_aliases[func.value.id]
+                if (
+                    (mod == "httpx" and func.attr in HTTPX_DIRECT)
+                    or (mod == "aiohttp" and func.attr in AIOHTTP_DIRECT)
+                    or (mod == "websockets" and func.attr in WS_DIRECT)
+                    or (mod == "urllib.request" and func.attr in URLLIB_REQ_DIRECT)
+                ):
+                    violations.append(f"{label}:{node.lineno} calls {mod}.{func.attr}() via {func.value.id}.{func.attr}")
+            elif (
+                isinstance(func.value, ast.Attribute)
+                and func.value.attr == "request"
+                and isinstance(func.value.value, ast.Name)
+                and module_aliases.get(func.value.value.id) == "urllib"
+                and func.attr in URLLIB_REQ_DIRECT
+            ):
+                violations.append(
+                    f"{label}:{node.lineno} calls urllib.request.{func.attr}() via {func.value.value.id}.request.{func.attr}"
+                )
+    return violations
+
+
+def test_all_plugin_outbound_http_and_ws_connections_route_through_outbound_guard():
+    """Static guard: no production module in lens_nexus_plugin or lens_nexus may
+    construct httpx/aiohttp/websockets clients, build raw httpx.Request, call
+    direct request helpers, urllib.request.urlopen, or call .send() / .ws_connect()
+    (including module or symbol aliases) outside outbound_guard.py."""
+    from pathlib import Path
+
+    # Self-checks prove aliases, direct helpers, raw Request, urllib, and unguarded .send() are caught.
+    for sample in (
+        "import httpx as h\nh.get('http://127.0.0.1:4100')\n",
+        "from httpx import AsyncClient as AC\nAC()\n",
+        "from httpx import Request as Req\nReq('POST', 'http://127.0.0.1:4100')\n",
+        "from httpx import post as hp\nhp('http://127.0.0.1:4100')\n",
+        "import aiohttp as a\na.ClientSession()\n",
+        "from aiohttp import request as ar\nar('GET', 'http://127.0.0.1:4100')\n",
+        "from websockets import connect as wc\nwc('ws://127.0.0.1:4100')\n",
+        "import urllib.request\nurllib.request.urlopen('http://127.0.0.1:4100')\n",
+        "import urllib.request as ur\nur.urlopen('http://127.0.0.1:4100')\n",
+        "import urllib as u\nu.request.urlopen('http://127.0.0.1:4100')\n",
+        "from urllib import request as r\nr.urlopen('http://127.0.0.1:4100')\n",
+        "from urllib.request import urlopen as uo\nuo('http://127.0.0.1:4100')\n",
+        "from urllib.request import build_opener as bo\nbo()\n",
+        "session.ws_connect('ws://127.0.0.1:4100')\n",
+        "client.send(req)\n",
+    ):
+        assert _find_direct_outbound_calls(sample, "<sample>"), f"Checker missed: {sample!r}"
+
+    plugin_root = Path(backend_module.__file__).resolve().parent.parent
+    guard_file = (plugin_root / "lens_nexus" / "outbound_guard.py").resolve()
+    violations: list[str] = []
+
+    for pkg in ("lens_nexus_plugin", "lens_nexus"):
+        for path in sorted((plugin_root / pkg).rglob("*.py")):
+            resolved = path.resolve()
+            if resolved == guard_file or "tests" in resolved.relative_to(plugin_root).parts:
+                continue
+            violations.extend(
+                _find_direct_outbound_calls(
+                    path.read_text(encoding="utf-8"),
+                    str(path.relative_to(plugin_root)),
+                )
+            )
+
+    assert violations == [], "Direct outbound client/WS calls outside outbound_guard.py:\n" + "\n".join(violations)
+
+
+@pytest.mark.parametrize("env_gateway_url", [None, "http://localhost:19998"])
+def test_unbound_or_mismatched_env_bearer_with_valid_saved_bearer_rejects_before_fallback_on_all_lanes(
+    monkeypatch, setup, env_gateway_url
+):
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin.bridge_models import NexusSessionTranscriptArgs
+
+    setup.values["bearer"] = "saved-valid-bearer"
+    setup.values["bearerGatewayUrl"] = GATEWAY
+    setup.values["humanCookie"] = "saved-cookie"
+    setup.values["csrfToken"] = "saved-csrf"
+    setup.values["authGatewayUrl"] = GATEWAY
+    monkeypatch.setenv("LENS_NEXUS_BEARER", "env-bearer")
+    if env_gateway_url is None:
+        monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    else:
+        monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", env_gateway_url)
+
+    assert setup.backend._configured_bearer(GATEWAY) is None
+    assert setup.backend._scoped_bearer(GATEWAY) is None
+    assert setup.backend._scoped_pair(GATEWAY) == (None, None)
+
+    async def exercise():
+        with pytest.raises(PluginCommandError, match="LENS_NEXUS_GATEWAY_URL"):
+            await setup.backend._resolve_client_snapshot()
+        with pytest.raises(PluginCommandError, match="LENS_NEXUS_GATEWAY_URL"):
+            await setup.backend._nexus()
+        with pytest.raises(PluginCommandError, match="LENS_NEXUS_GATEWAY_URL"):
+            await setup.backend._link_client(expected_gateway_url=GATEWAY)
+        with pytest.raises(PluginCommandError, match="LENS_NEXUS_GATEWAY_URL"):
+            await setup.backend._gateway_ws_auth(GATEWAY)
+        with pytest.raises(PluginCommandError, match="LENS_NEXUS_GATEWAY_URL"):
+            await setup.backend._gateway_session_transcript(
+                NexusSessionTranscriptArgs(
+                    name="display",
+                    agentId="a_1",
+                    sessionId="s_1",
+                    expectedGatewayUrl=GATEWAY,
+                )
+            )
+        rec_scope = await setup.backend._recording_auth_scope()
+        assert rec_scope.configured_unbound is True
+        assert rec_scope.bearer is None
+        assert rec_scope.cookie is None and rec_scope.csrf is None
+        status = await setup.backend.status(NexusEmptyArgs(), None)
+        assert not status.write_authenticated
+        assert "LENS_NEXUS_GATEWAY_URL" in (status.error or "")
+        # WS fleet reader must not open or carry saved Authorization/Cookie.
+        setup.backend._ensure_fleet_reader(GATEWAY, SimpleNamespace(emit=lambda *_a: None))
+        assert getattr(setup.backend, "_fleet", None) is None
+
+    asyncio.run(exercise())
+    assert setup.requests == []
+
+
 @pytest.mark.parametrize("phase", ["daemon_ipc", "/api/v1/auth/tokens"])
-@pytest.mark.parametrize("change", ["credentials", "invalidate"])
+@pytest.mark.parametrize("change", ["credentials", "env_credentials", "discovery_changed", "invalidate"])
 def test_auth_replacement_or_invalidation_during_held_request_retires_owner(monkeypatch, setup, phase, change):
     from lens_nexus_plugin import daemon_ipc
     async def exercise():
@@ -248,13 +1069,26 @@ def test_auth_replacement_or_invalidation_during_held_request_retires_owner(monk
         pending = asyncio.create_task(setup.backend._nexus())
         await asyncio.wait_for(held.wait(), 1)
         if change == "credentials":
-            setup.values["bearer"] = ""
+            setup.values["bearer"] = "replacement-bearer"
+            setup.values["bearerGatewayUrl"] = GATEWAY
+        elif change == "env_credentials":
+            monkeypatch.setenv("LENS_NEXUS_BEARER", "replacement-env-bearer")
+            monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", GATEWAY)
+        elif change == "discovery_changed":
+            monkeypatch.setattr(
+                backend_module,
+                "_gateway_discovery",
+                lambda: {"url": "http://localhost:19998", "pid": backend_module.os.getpid()},
+            )
         else:
             setup.backend._invalidate_session_sources()
         release.set()
-        with pytest.raises(RuntimeError, match="scope changed"):
+        with pytest.raises(RuntimeError, match="scope changed|discovered Gateway"):
             await pending
-        assert setup.backend._scoped_bearer(GATEWAY) is None
+        if phase == "daemon_ipc":
+            assert not any(r.url.path == "/api/v1/auth/tokens" for r in setup.requests)
+        if change not in ("credentials", "env_credentials"):
+            assert setup.backend._scoped_bearer(GATEWAY) is None
     asyncio.run(exercise())
 
 
@@ -383,7 +1217,13 @@ def test_disposable_http_peer_proves_mints_and_receives_one_attributed_write(set
     server = ThreadingHTTPServer(("127.0.0.1", 0), Peer)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    setup.selected[0] = f"http://127.0.0.1:{server.server_port}"
+    peer_url = f"http://127.0.0.1:{server.server_port}"
+    setup.selected[0] = peer_url
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": peer_url, "pid": backend_module.os.getpid()},
+    )
     monkeypatch.setattr(httpx, "AsyncClient", REAL_CLIENT)
     try:
         async def exercise():

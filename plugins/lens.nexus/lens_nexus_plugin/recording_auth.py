@@ -15,6 +15,18 @@ import time
 
 import httpx
 
+from lens_nexus.outbound_guard import (
+    OperatorProof,
+    OperatorToken,
+    build_httpx_request,
+    normalize_origin,
+    open_httpx_client,
+    proof_of,
+    send_guarded_httpx_request,
+    set_current_gateway_origin_getter,
+    verify_operator_proof,
+)
+
 
 READ_SCOPES = ("message:read", "agent:read")
 ACCESS_TTL_MS = 900_000
@@ -50,6 +62,7 @@ class RecordingAuthScope:
     cookie: str | None = field(default=None, repr=False)
     csrf: str | None = field(default=None, repr=False)
     configured_unbound: bool = False
+    unbound_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -73,20 +86,97 @@ def _identity_text(value: object) -> bool:
     return type(value) is str and 0 < len(value) <= 256 and value == value.strip() and value.isprintable()
 
 
-def _validate_scope(scope: RecordingAuthScope) -> None:
+def canonical_local_gateway_origin(url: object) -> tuple[str, str, int] | None:
+    """Return canonical (scheme, host, port) for a loopback Gateway origin, or None."""
+    if type(url) is not str or not url or "#" in url or "?" in url:
+        return None
     try:
-        url = httpx.URL(scope.gateway)
-        canonical = str(url.copy_with(path="/")).rstrip("/")
-        valid_url = (url.scheme in ("http", "https") and url.host in ("localhost", "127.0.0.1", "::1")
-                     and not url.userinfo and not url.query and not url.fragment
-                     and "#" not in scope.gateway and "?" not in scope.gateway
-                     and url.raw_path == b"/" and scope.gateway in (canonical, canonical + "/"))
+        parsed = httpx.URL(url)
+        canonical = str(parsed.copy_with(path="/")).rstrip("/")
     except (TypeError, ValueError, httpx.InvalidURL):
-        valid_url = False
+        return None
+    if (
+        parsed.scheme not in ("http", "https")
+        or parsed.host not in ("localhost", "127.0.0.1", "::1")
+        or parsed.userinfo
+        or parsed.query
+        or parsed.fragment
+        or parsed.raw_path != b"/"
+        or url not in (canonical, canonical + "/")
+    ):
+        return None
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    if port <= 0 or port > 65535:
+        return None
+    return (parsed.scheme, parsed.host, port)
+
+
+def is_proven_local_gateway(
+    url: str,
+    discovery: dict | None = None,
+    *,
+    pid_alive: Callable[[int], bool] | None = None,
+) -> bool:
+    """Single canonical proof that `url` matches the local daemon's discovered Gateway
+    (exact scheme, loopback host, and port, with a live PID when recorded).
+
+    All three local-operator proof paths (controls, recording, link) call this one check
+    before sending any operator proof. Another listener on a different local port gets nothing.
+    """
+    target = canonical_local_gateway_origin(url)
+    if target is None:
+        return False
+    if discovery is None:
+        from lens_nexus_plugin import backend as backend_module
+
+        discovery = backend_module._gateway_discovery()
+        if pid_alive is None:
+            pid_alive = backend_module._pid_alive
+    if not isinstance(discovery, dict):
+        return False
+    discovered = canonical_local_gateway_origin(discovery.get("url"))
+    if discovered is None:
+        return False
+    pid = discovery.get("pid")
+    if pid is not None and pid_alive is not None and not pid_alive(pid):
+        return False
+    return target == discovered
+
+
+def current_local_gateway_origin() -> str | None:
+    """Return canonical origin string of the local daemon's live discovered Gateway, or None."""
+    from lens_nexus_plugin import backend as backend_module
+
+    discovery = backend_module._gateway_discovery()
+    if not isinstance(discovery, dict):
+        return None
+    origin = canonical_local_gateway_origin(discovery.get("url"))
+    if origin is None:
+        return None
+    pid = discovery.get("pid")
+    if pid is not None and not backend_module._pid_alive(pid):
+        return None
+    scheme, host, port = origin
+    host_fmt = f"[{host}]" if ":" in host else host
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return f"{scheme}://{host_fmt}"
+    return f"{scheme}://{host_fmt}:{port}"
+
+
+set_current_gateway_origin_getter(current_local_gateway_origin)
+
+
+def _validate_scope(scope: RecordingAuthScope) -> None:
+    valid_url = canonical_local_gateway_origin(scope.gateway) is not None
     if not valid_url or scope.source not in ("env", "storage", "discovery", "legacy") or not _text(scope.generation, 256):
         raise RecordingAuthError("Gateway recording unavailable: trusted canonical Gateway source required")
     if scope.configured_unbound:
-        raise RecordingAuthError("Gateway recording unavailable: configured credentials are not bound to this source")
+        raise RecordingAuthError(
+            scope.unbound_reason
+            or "Gateway recording unavailable: configured credentials are not bound to this source"
+        )
     if any(value is not None and not _text(value) for value in (scope.bearer, scope.cookie, scope.csrf)):
         raise RecordingAuthError("Gateway recording unavailable: invalid configured authentication")
     if bool(scope.cookie) != bool(scope.csrf):
@@ -109,12 +199,14 @@ class ScopedAuth:
 
     def __init__(self, *, client_factory: Callable[[], httpx.AsyncClient] | None = None,
                  now_ms: Callable[[], int] | None = None, monotonic: Callable[[], float] | None = None,
-                 mint_attempts: deque[float] | None = None):
-        self._client_factory = client_factory or (lambda: httpx.AsyncClient(
+                 mint_attempts: deque[float] | None = None,
+                 local_gateway_check: Callable[[str], bool] | None = None):
+        self._client_factory = client_factory or (lambda: open_httpx_client(
             trust_env=False, follow_redirects=False, timeout=5.0))
         self._now_ms = now_ms or (lambda: int(time.time() * 1000))
         self._monotonic = monotonic or time.monotonic
         self._mint_attempts = _MINT_ATTEMPTS if mint_attempts is None else mint_attempts
+        self._local_gateway_check = local_gateway_check or is_proven_local_gateway
         self._lock = threading.Lock()
         self._cache: dict[RecordingAuthScope, RecordingCredential] = {}
         self._pending: dict[tuple[int, RecordingAuthScope], asyncio.Task[RecordingCredential]] = {}
@@ -150,10 +242,23 @@ class ScopedAuth:
     ) -> RecordingCredential:
         _validate_scope(scope)
         epoch = self._epoch
+        with self._lock:
+            stale_scopes = [
+                cached_scope
+                for cached_scope, cred in self._cache.items()
+                if cred.local_identity is not None and not self._local_gateway_check(cached_scope.gateway)
+            ]
+            for cached_scope in stale_scopes:
+                self._cache.pop(cached_scope, None)
         await self._current(epoch, is_current)
         with self._lock:
             cached = self._cache.get(scope)
         if not force_refresh and cached and cached.expires_at - self._now_ms() > 30_000:
+            if cached.local_identity is not None and not self._local_gateway_check(scope.gateway):
+                self.invalidate_family(scope, cached)
+                raise LocalOperatorUnavailable(
+                    "Gateway recording unavailable: operator proof is only valid for the local daemon's discovered Gateway"
+                )
             return cached
         running_loop = asyncio.get_running_loop()
         pending_key = (id(running_loop), scope)
@@ -180,20 +285,49 @@ class ScopedAuth:
             raise RecordingAuthError("Gateway recording unavailable: hourly credential mint budget exhausted")
         self._mint_attempts.append(now)
 
-    async def _request(self, scope, epoch, is_current, method, path, *, payload=None, headers=None, mint=False):
+    async def _request(self, scope, epoch, is_current, method, path, *, payload=None, headers=None, mint=False,
+                       require_local_gateway=False, proof: OperatorProof | None = None):
+        if require_local_gateway and not self._local_gateway_check(scope.gateway):
+            raise LocalOperatorUnavailable(
+                "Gateway recording unavailable: operator proof is only sent to the local daemon's discovered Gateway"
+            )
         await self._current(epoch, is_current)
         try:
             # Raw requests intentionally bypass injected client defaults, cookie
             # jars and netrc/auth. Redirect refusal is per request, not just client.
-            request = httpx.Request(method, scope.gateway.rstrip("/") + path,
-                headers={"accept": "application/json", **(headers or {})}, json=payload,
-                extensions={"timeout": httpx.Timeout(5.0).as_dict()})
+            request = build_httpx_request(
+                method,
+                scope.gateway.rstrip("/") + path,
+                headers={"accept": "application/json", **(headers or {})},
+                json=payload,
+                extensions={"timeout": httpx.Timeout(5.0).as_dict()},
+                proof=proof,
+            )
+            effective_proof = request.extensions.get("operator_proof")
             async with self._client_factory() as client:
                 async with asyncio.timeout(10):
                     await self._current(epoch, is_current)
+                    # Final check AFTER the last await with zero awaits remaining before send:
+                    # compare OperatorProof + local gateway discovery against actual request.url.
+                    request_origin = normalize_origin(str(request.url))
+                    if require_local_gateway and (
+                        request_origin is None or not self._local_gateway_check(request_origin)
+                    ):
+                        raise LocalOperatorUnavailable(
+                            "Gateway recording unavailable: operator proof is only sent to the local daemon's discovered Gateway"
+                        )
+                    if isinstance(effective_proof, OperatorProof):
+                        verify_operator_proof(effective_proof, str(request.url))
                     if mint:
                         self._reserve_mint()
-                    response = await client.send(request, stream=True, follow_redirects=False, auth=None)
+                    response = await send_guarded_httpx_request(
+                        client,
+                        request,
+                        proof=effective_proof if isinstance(effective_proof, OperatorProof) else None,
+                        stream=True,
+                        follow_redirects=False,
+                        auth=None,
+                    )
                     try:
                         await self._current(epoch, is_current)
                         if response.status_code != (200 if method == "GET" else 201):
@@ -243,15 +377,32 @@ class ScopedAuth:
             previous = self._cache.pop(scope, None)
         local_identity = previous.local_identity if previous else None
         if previous and previous.refresh_expires_at > self._now_ms():
+            # Operator-derived credentials remain bound to the local daemon's currently
+            # discovered Gateway across refresh as well as initial mint.
+            if previous.local_identity is not None and not self._local_gateway_check(scope.gateway):
+                raise LocalOperatorUnavailable(
+                    "Gateway recording unavailable: operator proof is only valid for the local daemon's discovered Gateway"
+                )
             # Consume before awaiting dispatch: cancellation or ambiguous failure
             # cannot replay this refresh token or mint again inside this call.
             # Transient transport errors, 5xx, or 401 (e.g. daemon/Gateway restart
             # invalidating the old family) remain recoverable as TransientAuthError
             # so callers back off and mint a fresh family instead of permanently
             # latching auth stopped until restart.
+            refresh_proof = (
+                proof_of(previous.refresh_token)
+                or proof_of(previous.access_token)
+                or (
+                    OperatorProof(token=str(previous.refresh_token), issued_by=scope.gateway, kind="refresh_token")
+                    if previous.local_identity is not None
+                    else None
+                )
+            )
             try:
                 value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens/refresh",
-                                            payload={"refreshToken": previous.refresh_token})
+                                            payload={"refreshToken": str(previous.refresh_token)},
+                                            require_local_gateway=previous.local_identity is not None,
+                                            proof=refresh_proof)
             except AuthHTTPError as error:
                 if error.status in (401, 502, 503, 504):
                     raise TransientAuthError(str(error)) from None
@@ -278,13 +429,30 @@ class ScopedAuth:
                 raise
             result = self._credential(value, None)
         await self._current(epoch, is_current)
-        result = replace(result, local_identity=local_identity)
+        if local_identity is not None:
+            result = replace(
+                result,
+                access_token=OperatorToken(result.access_token, issued_by=scope.gateway),
+                refresh_token=OperatorToken(
+                    result.refresh_token, issued_by=scope.gateway, kind="refresh_token"
+                ),
+                local_identity=local_identity,
+            )
+        else:
+            result = replace(result, local_identity=local_identity)
         with self._lock:
             self._cache[scope] = result
         return result
 
     async def _acquire_via_daemon_ipc(self, scope, epoch, is_current, payload, daemon_ipc):
+        def _require_proven_local():
+            if not self._local_gateway_check(scope.gateway):
+                raise LocalOperatorUnavailable(
+                    "Gateway recording unavailable: operator proof is only sent to the local daemon's discovered Gateway"
+                )
+
         async def _fetch_op(*, force_refresh: bool):
+            _require_proven_local()
             await self._current(epoch, is_current)
             try:
                 op = await daemon_ipc.fetch_operator_token(force_refresh=force_refresh)
@@ -292,6 +460,7 @@ class ScopedAuth:
                 raise LocalOperatorUnavailable(
                     f"Gateway recording unavailable: {err}"
                 ) from None
+            _require_proven_local()
             await self._current(epoch, is_current)
             if (not _identity_text(getattr(op, "name", None))
                     or not _identity_text(getattr(op, "project", None))
@@ -300,21 +469,27 @@ class ScopedAuth:
             return op
 
         op = await _fetch_op(force_refresh=False)
+        op_token = OperatorToken(op.token, issued_by=scope.gateway, kind="operator_token")
         local_identity = (op.name, op.project)
         try:
+            _require_proven_local()
             value = await self._request(
                 scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
-                payload=payload, headers={"x-nexus-operator-token": op.token}, mint=True,
+                payload=payload, headers={"x-nexus-operator-token": op_token}, mint=True,
+                require_local_gateway=True,
             )
             return value, local_identity
         except AuthHTTPError as error:
             if error.status != 401:
                 raise
             op = await _fetch_op(force_refresh=True)
+            op_token = OperatorToken(op.token, issued_by=scope.gateway, kind="operator_token")
             local_identity = (op.name, op.project)
+            _require_proven_local()
             value = await self._request(
                 scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
-                payload=payload, headers={"x-nexus-operator-token": op.token}, mint=True,
+                payload=payload, headers={"x-nexus-operator-token": op_token}, mint=True,
+                require_local_gateway=True,
             )
             return value, local_identity
 

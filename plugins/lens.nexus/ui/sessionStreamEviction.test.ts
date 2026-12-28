@@ -156,7 +156,14 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
       });
       expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(240);
 
-      // Close chat: immediately trims to the newest real page (80 rows) with its authentic opaque beforeCursor.
+      // Close chat while an unrecorded live turn is active: trims to the newest real page (80 rows)
+      // and keeps opaque beforeCursor.
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: auth.sessionId,
+        op: "turn_active",
+        turnActive: true,
+      });
       release();
       await Promise.resolve();
 
@@ -240,7 +247,7 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
       const release7 = ui.retainSessionObserver("agent7", auth7.sessionId, auth7);
       ui.sessionStream.seed(key7, [savedRow(7, 1)], false);
 
-      // Open and close agents 1..6 sequentially.
+      // Open and close agents 1..6 sequentially with active unrecorded turns so the 5-chat LRU holds them.
       const keys: string[] = [];
       for (const n of [1, 2, 3, 4, 5, 6]) {
         const auth = lane(n);
@@ -252,6 +259,12 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
         } else {
           ui.sessionStream.seed(key, [savedRow(n, 1)], false);
         }
+        ui.sessionStream.apply({
+          session: key,
+          runtimeSessionId: auth.sessionId,
+          op: "turn_active",
+          turnActive: true,
+        });
         rel();
         await Promise.resolve();
       }
@@ -450,7 +463,13 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
       // While mounted, viewport edge is the whole loaded range (1..140, hasBefore=false).
       expect(ui.sessionStream.getSnapshot(laneKey).hasBefore).toBe(false);
 
-      // On close, warm trim uses row 61's raw Gateway pageCut (NOT inherited null!).
+      // On close with an active unrecorded turn, warm trim uses row 61's raw Gateway pageCut (NOT inherited null!).
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: auth.sessionId,
+        op: "turn_active",
+        turnActive: true,
+      });
       rel();
       await Promise.resolve();
       const trimmed = ui.sessionStream.getSnapshot(laneKey);
@@ -629,10 +648,16 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
       const auth1 = lane(1);
       const key1 = ui.sessionLaneKey("agent1", auth1);
 
-      // Open agent1 with 80 saved rows (<= 100, no authentic pageCut), then close into parked warm cache.
+      // Open agent1 with 80 saved rows (<= 100, no authentic pageCut) + active turn, then close into parked warm cache.
       const rel1 = ui.retainSessionObserver("agent1", auth1.sessionId, auth1);
       await ui.refreshSessionDelta("agent1", auth1);
       expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(80);
+      ui.sessionStream.apply({
+        session: key1,
+        runtimeSessionId: auth1.sessionId,
+        op: "turn_active",
+        turnActive: true,
+      });
       rel1();
       await Promise.resolve();
       expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(80);
@@ -679,9 +704,10 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
       vi.advanceTimersByTime(20);
 
       // Oversized parked lane (110 rows, no authentic <=100 cut) evicts transcript rows
-      // while preserving live control ownership (turnActive + queueCommands).
+      // Rebuildable saved rows (80) are released while all 30 unrecorded live
+      // WS rows and live control ownership (turnActive + queueCommands) stay preserved.
       const afterOverflow = ui.sessionStream.getSnapshot(key1);
-      expect(afterOverflow.rows.size).toBe(0);
+      expect(afterOverflow.rows.size).toBe(30);
       expect(afterOverflow.turnActive).toBe(true);
       expect(afterOverflow.queueCommands.size).toBe(1);
 
@@ -705,11 +731,12 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
       });
       vi.advanceTimersByTime(20);
       const afterLate = ui.sessionStream.getSnapshot(key1);
-      expect(afterLate.rows.size).toBe(0);
+      // Late unrecorded live row is also preserved (31 sole live rows; 0 saved rows).
+      expect(afterLate.rows.size).toBe(31);
       expect(afterLate.turnActive).toBe(false);
       expect(afterLate.queueCommands.size).toBe(1);
 
-      // Live-only parked lane (agent2, !hasSavedEvidence) stays strictly trimmed to <=100 across pushes and TTL expiry.
+      // Live-only parked lane (agent2, !hasSavedEvidence) preserves all unrecorded live rows across pushes and TTL expiry.
       const auth2 = lane(2);
       const key2 = ui.sessionLaneKey("agent2", auth2);
       const rel2 = ui.retainSessionObserver("agent2", auth2.sessionId, auth2);
@@ -739,14 +766,14 @@ describe("NexusUi bounded warm cache (5-chat LRU, ~100-row trim, instant switch)
         });
       }
       vi.advanceTimersByTime(20);
-      expect(ui.sessionStream.getSnapshot(key2).rows.size).toBe(100);
+      expect(ui.sessionStream.getSnapshot(key2).rows.size).toBe(130);
       expect(ui.sessionStream.getSnapshot(key2).rows.has("a2-130")).toBe(true);
-      expect(ui.sessionStream.getSnapshot(key2).rows.has("a2-30")).toBe(false);
+      expect(ui.sessionStream.getSnapshot(key2).rows.has("a2-30")).toBe(true);
 
-      // Advance past 60s warm observer TTL: final retention check keeps agent2 <= 100 and agent1 at 0.
+      // Advance past 60s warm observer TTL: sole unrecorded copies remain preserved until PACT records them.
       vi.advanceTimersByTime(60_000);
-      expect(ui.sessionStream.getSnapshot(key2).rows.size).toBe(100);
-      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(0);
+      expect(ui.sessionStream.getSnapshot(key2).rows.size).toBe(130);
+      expect(ui.sessionStream.getSnapshot(key1).rows.size).toBe(31);
 
       // Reopening agent1 clears evicted guard so live rows flow again.
       const rel1Reopen = ui.retainSessionObserver("agent1", auth1.sessionId, auth1);

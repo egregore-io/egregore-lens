@@ -182,9 +182,10 @@ def _proved_backend(tmp_path: Path, monkeypatch, gateway: str = "http://127.0.0.
         backend._control_scope = scope
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    monkeypatch.setattr(backend, "_is_proven_local_gateway", lambda url: url == gateway)
     monkeypatch.setattr(backend, "_ensure_local_operator_auth", noop_auth)
     monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args, **kwargs: None)
-    monkeypatch.setattr(backend, "_has_explicit_credentials", lambda: False)
+    monkeypatch.setattr(backend, "_has_explicit_credentials", lambda *_args: False)
     monkeypatch.setattr(backend._control_auth, "bearer", lambda s: "tok_op" if s == scope else None)
     monkeypatch.setattr(
         backend._control_auth,

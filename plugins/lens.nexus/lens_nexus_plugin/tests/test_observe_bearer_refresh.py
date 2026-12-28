@@ -154,7 +154,7 @@ async def test_bearer_refresh_logs_both_auth_error_and_proactive_and_cross_threa
         _now_ms=lambda: 1_000_000_000_000,
     )
     backend._last_control_bearer = (scope, "stale-bearer")
-    backend._has_explicit_credentials = lambda: False
+    backend._has_explicit_credentials = lambda *_args: False
 
     async def fake_scope():
         return scope

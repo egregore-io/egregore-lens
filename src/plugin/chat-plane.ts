@@ -59,6 +59,7 @@ export type ChatPlaneBuildConversationInput = {
       retryLoadBefore?(): Promise<void> | void;
     };
     loadFullBlock?(blockId: string): Promise<boolean>;
+    onVisibleTurnIdsChange?(turnIds: ReadonlySet<string>, ownerId?: string): void;
   };
   composer: {
     placeholder?: string;
@@ -185,6 +186,9 @@ export function createChatPlaneContract(
               : {}),
             ...(input.transcript.loadFullBlock
               ? { loadFullBlock: input.transcript.loadFullBlock }
+              : {}),
+            ...(input.transcript.onVisibleTurnIdsChange
+              ? { onVisibleTurnIdsChange: input.transcript.onVisibleTurnIdsChange }
               : {}),
           },
           composer: {

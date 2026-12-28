@@ -574,6 +574,8 @@ export type ChatTranscriptContract = {
   };
   /** Load the full body of a truncated bridge history block on demand. */
   loadFullBlock?(blockId: string): Promise<boolean>;
+  /** Report turn IDs currently visible in the viewport so eviction protects them. */
+  onVisibleTurnIdsChange?(turnIds: ReadonlySet<string>, ownerId?: string): void;
   rememberViewport?(
     surface: string,
     viewport: Record<string, unknown>,

@@ -38,9 +38,11 @@ import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { usePhoneDrawerClose } from "./PhoneDrawerContext";
 import { leafTabIds, paneShowsTabStrip } from "@/ui/workbench/protocol/paneTabs";
 import { isPaneTabDragActive, subscribePaneTabDrag } from "./paneTabStripModel";
+import { SurfaceVisibilityProvider } from "./surfaceVisibility";
 import {
   createWarmTabRegistry,
   defaultWarmTabLimits,
+  isChatSurface,
   useWarmTabRegistryOptional,
 } from "./warmTabs";
 import "./tiling.css";
@@ -113,6 +115,7 @@ export function isWorkAreaRegion(regionId: RegionId): boolean {
 const WarmTabBody = memo(
   function WarmTabBody({
     surface,
+    active,
     renderContext,
     renderSurface,
   }: {
@@ -122,9 +125,11 @@ const WarmTabBody = memo(
     renderSurface: RenderSurface;
   }) {
     return (
-      <RegionErrorBoundary label={`Surface ${surface.id}`} resetKey={surface.id}>
-        {renderSurface(surface, renderContext)}
-      </RegionErrorBoundary>
+      <SurfaceVisibilityProvider visible={active}>
+        <RegionErrorBoundary label={`Surface ${surface.id}`} resetKey={surface.id}>
+          {renderSurface(surface, renderContext)}
+        </RegionErrorBoundary>
+      </SurfaceVisibilityProvider>
     );
   },
   (prev, next) =>
@@ -178,6 +183,13 @@ function TiledLeafView({
         : node.surfaceId;
   const surface = surfaceForDisplay(port.state.surfaces[visibleSurfaceId]);
 
+  const limits = useMemo(() => defaultWarmTabLimits(phone), [phone]);
+  const surfacesRef = useRef(port.state.surfaces);
+  surfacesRef.current = port.state.surfaces;
+  const neverWarm = useCallback(
+    (id: string) => !limits.warmChats && isChatSurface(surfacesRef.current[id]),
+    [limits.warmChats],
+  );
   const subscribeLeaf = useCallback(
     (listener: () => void) => registry.subscribeLeaf(node.id, listener),
     [registry, node.id],
@@ -185,25 +197,25 @@ function TiledLeafView({
   const readMountedIds = useCallback(
     () =>
       surface
-        ? registry.readLeaf(node.id, surface.id, tabSurfaceIds)
+        ? registry.readLeaf(node.id, surface.id, tabSurfaceIds, neverWarm)
         : (EMPTY_IDS as readonly string[]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [registry, node.id, surface?.id, tabIdsKey],
+    [registry, node.id, surface?.id, tabIdsKey, neverWarm],
   );
   const mountedIds = useSyncExternalStore(subscribeLeaf, readMountedIds, readMountedIds);
 
-  const limits = useMemo(() => defaultWarmTabLimits(phone), [phone]);
   useLayoutEffect(() => {
     if (!surface) return;
     registry.commitLeafVisit(
       node.id,
       surface.id,
       tabSurfaceIds,
-      (id) => port.state.surfaces[id]?.kind,
+      (id) => surfacesRef.current[id]?.kind,
       limits,
+      neverWarm,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [registry, node.id, surface?.id, surface?.kind, tabIdsKey, limits]);
+  }, [registry, node.id, surface?.id, surface?.kind, tabIdsKey, limits, neverWarm]);
 
   useEffect(() => {
     return () => {

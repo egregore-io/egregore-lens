@@ -27,6 +27,11 @@ async def test_create_thread_403_surfaces_gateway_reason(monkeypatch, tmp_path):
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": gateway, "pid": backend_module.os.getpid()},
+    )
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())

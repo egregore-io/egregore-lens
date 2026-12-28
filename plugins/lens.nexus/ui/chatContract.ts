@@ -291,6 +291,10 @@ function toToolChip(
       : "tool";
   // What an agent does with a comment reads as that, whichever program and shell it used.
   const step = commentStep(name === "shell" ? "" : name, params, stepOutcome(tool));
+  const bridgeTurnId =
+    typeof row.bridgeTurnId === "string" && row.bridgeTurnId.trim()
+      ? row.bridgeTurnId.trim()
+      : null;
   if (step) {
     return {
       id: `nexus-tool:${row.occurrenceId || tool.id}`,
@@ -306,6 +310,7 @@ function toToolChip(
       timestamp: row.when,
       toolCallId: tool.id,
       sessionId: row.sessionId,
+      ...(bridgeTurnId ? { turnId: bridgeTurnId } : {}),
     };
   }
   // Nexus calls whose result names a message id get the O1 envelope: the
@@ -342,6 +347,9 @@ function toToolChip(
     timestamp: row.when,
     toolCallId: tool.id,
     sessionId: row.sessionId,
+    ...(typeof row.bridgeTurnId === "string" && row.bridgeTurnId.trim()
+      ? { turnId: row.bridgeTurnId.trim() }
+      : {}),
   };
 }
 
@@ -471,6 +479,11 @@ export function toChatMessage(
   mode: ConversationMode = "thread",
   laneOwner?: string,
 ): ChatPlaneMessage {
+  const bridgeTurnId =
+    typeof row.bridgeTurnId === "string" && row.bridgeTurnId.trim()
+      ? row.bridgeTurnId.trim()
+      : null;
+  const bridgeTurnMeta = bridgeTurnId ? { bridgeTurnId } : {};
   if (row.evidence) return {
     id: row.key,
     // Layout envelope only, never a source/provider/PACT role.
@@ -478,7 +491,7 @@ export function toChatMessage(
     content: row.body,
     renderKind: NEXUS_RECORDING_EVIDENCE_KIND,
     timestamp: row.when,
-    metadata: { source: "nexus-recording-evidence", recordingEvidence: row.evidence },
+    metadata: { source: "nexus-recording-evidence", recordingEvidence: row.evidence, ...bridgeTurnMeta },
   };
   if (row.systemLine) return {
     id: row.key,
@@ -486,7 +499,7 @@ export function toChatMessage(
     content: row.body,
     renderKind: NEXUS_SYSTEM_NOTICE_KIND,
     timestamp: row.when,
-    metadata: { source: "nexus-system-line" },
+    metadata: { source: "nexus-system-line", ...bridgeTurnMeta },
   };
   if (row.channel === "compaction") return {
     id: row.key,
@@ -494,7 +507,7 @@ export function toChatMessage(
     content: row.body,
     renderKind: NEXUS_COMPACTION_KIND,
     timestamp: row.when,
-    metadata: { source: "nexus-compaction", compaction: row.compaction ?? null },
+    metadata: { source: "nexus-compaction", compaction: row.compaction ?? null, ...bridgeTurnMeta },
   };
   if (row.channel === "command") {
     const parsed = row.slashCommand ?? parseControlSlashCommand(row.body);
@@ -513,7 +526,7 @@ export function toChatMessage(
       content: row.body,
       renderKind: NEXUS_SLASH_COMMAND_KIND,
       timestamp: row.when,
-      metadata: { source: "nexus-slash-command", slashCommand },
+      metadata: { source: "nexus-slash-command", slashCommand, ...bridgeTurnMeta },
     };
   }
   const summary = readableMessage(row.summary ?? summarizeBody(row.body));
@@ -566,6 +579,7 @@ export function toChatMessage(
         ? {
             source: "nexus",
             ...outgoing,
+            ...bridgeTurnMeta,
             laneOwner: laneOwner ?? null,
             ...(row.projection ? { projection: row.projection } : {}),
             ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
@@ -624,6 +638,7 @@ export function toChatMessage(
             },
             source: "nexus",
             ...outgoing,
+            ...bridgeTurnMeta,
             ...(row.projection ? { projection: row.projection } : {}),
             nexus: {
               mode,
@@ -770,6 +785,7 @@ export function buildNexusChatContract(options: {
     retryLoadBefore?(): Promise<void> | void;
   };
   loadFullBlock?(blockId: string): Promise<boolean>;
+  onVisibleTurnIdsChange?(turnIds: ReadonlySet<string>, ownerId?: string): void;
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
   /** Filled with each Nexus delivery's row key and the drawn row where it
    * arrived (session lanes: deliveries are not drawn; the inbox shows the
@@ -1213,6 +1229,9 @@ export function buildNexusChatContract(options: {
       rows,
       ...(options.pagination ? { pagination: options.pagination } : {}),
       ...(options.loadFullBlock ? { loadFullBlock: options.loadFullBlock } : {}),
+      ...(options.onVisibleTurnIdsChange
+        ? { onVisibleTurnIdsChange: options.onVisibleTurnIdsChange }
+        : {}),
     },
     composer: {
       readonly: options.readOnly,

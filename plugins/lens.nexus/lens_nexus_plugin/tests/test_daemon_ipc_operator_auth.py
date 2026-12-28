@@ -126,11 +126,17 @@ async def test_daemon_ipc_fetch_operator_token_protocol_cache_and_errors(monkeyp
 
 @pytest.mark.asyncio
 async def test_scoped_auth_uses_daemon_ipc_and_posts_auth_tokens_with_refresh_on_401(monkeypatch):
+    from lens_nexus_plugin import backend as backend_module
     from lens_nexus_plugin import daemon_ipc
     from lens_nexus_plugin.local_operator_auth import LINK_ADMIN_SCOPES, LinkAdminAuth, LocalOperatorAuth
     from lens_nexus_plugin.recording_auth import READ_SCOPES, LocalOperatorUnavailable, RecordingAuth, RecordingAuthScope
 
     gateway = "http://127.0.0.1:19999"
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": gateway, "pid": backend_module.os.getpid()},
+    )
     tokens = iter(
         [
             daemon_ipc.DaemonOperatorToken(token="nx_op_stale", daemon_boot_id="b1", name="Overseer One", project="default"),

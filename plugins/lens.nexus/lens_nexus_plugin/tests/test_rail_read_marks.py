@@ -370,6 +370,7 @@ def _backend(monkeypatch, tmp_path, *, identity=(_ME, "default"), threads=None, 
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
     backend._resolve_gateway = resolve
+    backend._is_proven_local_gateway = lambda url: url == state["gateway"]
     backend._ensure_local_operator_auth = operator_auth
     backend._ensure_fleet_reader = lambda *args, **kwargs: None
     monkeypatch.setattr(backend_module, "_rail_now_ms", lambda: state["now"])

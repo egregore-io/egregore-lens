@@ -67,4 +67,48 @@ describe("responsivenessObserver", () => {
     expect(marks[1]!.session_id).toBe("s_1");
     expect(marks[2]!.agent).toBe("scout");
   });
+
+  it("never leaks raw DOM ids or arbitrary classes into ui_stall ResizeObserver culprits", () => {
+    const origRO = window.ResizeObserver;
+    class FakeRO {
+      private cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+      observe(target: Element) {
+        this.cb([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    window.ResizeObserver = FakeRO as unknown as typeof ResizeObserver;
+    installResponsivenessObserver();
+    const secretEl = document.createElement("textarea");
+    secretEl.id = "private-draft-title";
+    secretEl.className = "user-secret-class lens-composer-input";
+    secretEl.setAttribute("data-region", "main");
+    secretEl.setAttribute("data-lens-pane", "secret-pane");
+    document.body.appendChild(secretEl);
+    try {
+      const ro = new window.ResizeObserver(() => {});
+      ro.observe(secretEl);
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          message: "ResizeObserver loop completed with undelivered notifications.",
+        }),
+      );
+      const stall = getLensPerfMarks().find(
+        (m) => m.kind === "ui_stall" && m.details?.entry_name === "resize_observer_loop",
+      );
+      expect(stall).toBeDefined();
+      const serialized = JSON.stringify(stall);
+      expect(serialized).toContain("textarea.lens-composer-input[region=main]");
+      expect(serialized).not.toContain("private-draft-title");
+      expect(serialized).not.toContain("user-secret-class");
+      expect(serialized).not.toContain("secret-pane");
+    } finally {
+      secretEl.remove();
+      window.ResizeObserver = origRO;
+    }
+  });
 });

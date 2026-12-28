@@ -83,6 +83,10 @@ import {
 import type { NexusRowOrder, NexusRowPactOrder } from "./chatContract";
 import { disposeInstaller, installEvent } from "./programInstall";
 import { routeNexusLaneGap, routeRosterChanged, subscribeNexusLanes } from "./nexusLanes";
+import {
+  isMovementActive,
+  subscribeMovementActive,
+} from "@/ui/workbench/routing/panelDragSignals";
 import { emitChatStreamLog } from "./chatStreamLog";
 import { phoneCacheActive, phoneRead, phoneWrite, subscribePhoneCacheReset } from "@/lib/phoneCache";
 import {
@@ -175,6 +179,7 @@ import {
   normalizeTurnObservation,
   operatorInput,
   rowIdentity,
+  sameCanonicalContent,
   sameCompactionKey,
   savedHookDocument,
   type NexusCompactionEpisode,
@@ -1000,8 +1005,7 @@ export class NexusUi {
     current(): boolean; activityCurrent(): boolean;
   }>();
   private readonly phoneSessionWrites = new Map<string, ReturnType<typeof setTimeout>>();
-  private static readonly SESSION_CONVERSATION_ROWS_CACHE_CAPACITY = 4;
-  private readonly sessionConversationRowsCache = new Map<
+  private readonly activeLaneRowsMemo = new Map<
     string,
     {
       state: ReturnType<NexusSessionStreamStore["getSnapshot"]>;
@@ -1012,6 +1016,7 @@ export class NexusUi {
       rows: readonly HistoryRow[];
     }
   >();
+  private readonly mountedConversationTabs = new Map<string, number>();
   private readonly observedTailRevisions = new Map<string, string>();
   private readonly laneLiveSourceSeqs = new Map<
     string,
@@ -1073,7 +1078,14 @@ export class NexusUi {
   >();
   private pendingChatSwitchMarks = new Map<
     string,
-    { mark: PendingPerfMark; cached: boolean; mode: ConversationMode; timer: ReturnType<typeof setTimeout> | null }
+    {
+      mark: PendingPerfMark;
+      cached: boolean;
+      rowsInMemory: boolean;
+      mountedTab: boolean;
+      mode: ConversationMode;
+      timer: ReturnType<typeof setTimeout> | null;
+    }
   >();
   private readonly staleSourceRetriedLanes = new Set<string>();
   private sessionRecordingListeners = new Map<string, Set<() => void>>();
@@ -1297,6 +1309,7 @@ export class NexusUi {
     Promise<{ interrupted: boolean; held?: boolean; reason?: string }>
   >();
   private disposed = false;
+  private readonly disposeMovementWaiters = new Set<() => void>();
   private backendLocalBridgeModeSynced = false;
 
   private syncBackendLocalBridgeMode(enabled: boolean): void {
@@ -2750,14 +2763,15 @@ export class NexusUi {
       this.sessionStream.subscribe(() => this.sessionOutgoing.observe(this.sessionStream)),
       this.sessionStream.subscribe(() => this.awaitedAnswers.observe(this.sessionStream)),
       this.sessionStream.subscribe(() => this.answersElsewhere.observe(this.sessionStream)),
+      this.sessionStream.subscribe(() => this.releaseRecordedWarmLanes()),
       this.store.subscribe(() => this.endTurnsCalledIdle()),
       this.bridgeLive.onChange(() => {
-        this.sessionConversationRowsCache.clear();
+        this.activeLaneRowsMemo.clear();
       }),
       this.bridgeLive.onSessionChange((_agentId, changedSessionId) => {
-        for (const [laneKey, entry] of this.sessionConversationRowsCache) {
+        for (const [laneKey, entry] of this.activeLaneRowsMemo) {
           if (entry.sessionId === changedSessionId) {
-            this.sessionConversationRowsCache.delete(laneKey);
+            this.activeLaneRowsMemo.delete(laneKey);
           }
         }
       }),
@@ -3133,6 +3147,10 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    for (const finish of [...this.disposeMovementWaiters]) {
+      finish();
+    }
+    this.disposeMovementWaiters.clear();
     disposeInstaller(this);
     this.clearPhoneSessionWrites();
     this.compactReservationViewer = null;
@@ -3141,7 +3159,8 @@ export class NexusUi {
     this.awaitedAnswers.clear();
     this.answersElsewhere.clear();
     this.orderAuditor.clear();
-    this.sessionConversationRowsCache.clear();
+    this.activeLaneRowsMemo.clear();
+    this.mountedConversationTabs.clear();
     clearDeliveryCache();
     this.clearCompactPrompts();
     this.clearComposerCompactRequests();
@@ -4136,6 +4155,7 @@ export class NexusUi {
       deletedObserverRefs = true;
       const obsLaneKey = this.sessionLaneKey(entry.target, entry.authority);
       if (!this.isSessionLaneObserved(obsLaneKey)) {
+        this.activeLaneRowsMemo.delete(obsLaneKey);
         this.observedBaselineActivityRevisions.delete(obsLaneKey);
       }
       if (!nameOwnedByOtherIdentity || obsLaneKey !== entry.target) {
@@ -4897,7 +4917,7 @@ export class NexusUi {
       source: "nexus.runtime",
       details: { trigger: "reveal" },
     });
-    void this.hydrateLatestSessionPage(target, authority)
+    void this.hydrateLatestSessionPage(target, authority, { deferWhileMoving: true })
       .then(() => {
         refreshMark.finish({ ok: true });
       })
@@ -5161,6 +5181,24 @@ export class NexusUi {
     }
   }
 
+  retainMountedConversationTab(laneKey: string): () => void {
+    const key = laneKey.trim();
+    if (!key) return () => undefined;
+    this.mountedConversationTabs.set(key, (this.mountedConversationTabs.get(key) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = (this.mountedConversationTabs.get(key) ?? 1) - 1;
+      if (next <= 0) this.mountedConversationTabs.delete(key);
+      else this.mountedConversationTabs.set(key, next);
+    };
+  }
+
+  private isConversationTabMounted(laneKey: string): boolean {
+    return (this.mountedConversationTabs.get(laneKey) ?? 0) > 0;
+  }
+
   isSessionLaneObserved(laneKey: string): boolean {
     const direct = this.sessionObserverRefs.get(laneKey);
     if (direct && direct.count > 0) return true;
@@ -5205,12 +5243,45 @@ export class NexusUi {
     }
   }
 
+  private releaseRecordedWarmLanes(): void {
+    if (this.disposed || hasMobileBridge() || this.warmTranscriptLanes.size === 0) return;
+    for (const [laneKey, warm] of [...this.warmTranscriptLanes.entries()]) {
+      if (this.isSessionLaneObserved(laneKey)) continue;
+      if (this.sessionStream.hasUnrecordedLiveState(laneKey)) continue;
+      this.warmTranscriptLanes.delete(laneKey);
+      const parked = this.warmSessionObservers.get(laneKey);
+      if (parked) {
+        clearTimeout(parked.timer);
+        this.warmSessionObservers.delete(laneKey);
+        this.stopReleasedSessionObserver(parked);
+      } else {
+        if (warm.authority) this.cacheSessionConversation(warm.target, warm.authority);
+        this.evictClosedTranscriptLane(laneKey);
+      }
+    }
+  }
+
+  private stripSavedHistoryKeepingLive(laneKey: string): void {
+    const stripped = this.sessionStream.stripSavedRowsKeepUnrecorded(laneKey);
+    if (!stripped) return;
+    this.activeLaneRowsMemo.delete(laneKey);
+    this.hydratedSessionLanes.delete(laneKey);
+    this.pactAuthoritativeLanes.delete(laneKey);
+    this.cachedOnlyLanes.delete(laneKey);
+    this.observedTailRevisions.delete(laneKey);
+    this.blockedSessionBeforeCursors.delete(laneKey);
+  }
+
   private enforceWarmClosedLaneLimit(laneKey: string): void {
     if (
       this.disposed ||
       !this.warmTranscriptLanes.has(laneKey) ||
       this.isSessionLaneObserved(laneKey)
     ) {
+      return;
+    }
+    if (!hasMobileBridge() && this.sessionStream.hasUnrecordedLiveRow(laneKey)) {
+      this.stripSavedHistoryKeepingLive(laneKey);
       return;
     }
     const trimStatus = this.sessionStream.trimClosedLaneToWarmWindow(
@@ -5240,15 +5311,27 @@ export class NexusUi {
     }
     this.pendingClosedEvictions.delete(laneKey);
     const prevStreamSnap = this.sessionStream.getSnapshot(laneKey);
-    const prevCachedRows = this.sessionConversationRowsCache.get(laneKey);
+    const prevCachedRows = this.activeLaneRowsMemo.get(laneKey);
+    let parsedSessionId: string | null = null;
+    if (laneKey.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(laneKey) as unknown;
+        if (Array.isArray(parsed) && typeof parsed[2] === "string" && parsed[2]) {
+          parsedSessionId = parsed[2];
+        }
+      } catch {
+        // Non-JSON target key.
+      }
+    }
     const laneEvictKeys = [
       laneKey,
       prevStreamSnap.runtimeSessionId,
       prevCachedRows?.sessionId,
       prevCachedRows?.target,
+      parsedSessionId,
     ];
     this.sessionStream.evictTranscriptCache(laneKey);
-    this.sessionConversationRowsCache.delete(laneKey);
+    this.activeLaneRowsMemo.delete(laneKey);
     for (const candidate of laneEvictKeys) {
       if (candidate) this.orderAuditor.clear(candidate);
     }
@@ -5308,11 +5391,16 @@ export class NexusUi {
     // so closed chats cannot accumulate unboundedly in V8 heap.
     // Before final retention on TTL expiry, re-verify the warm row budget in
     // case live pushes grew the parked lane past its limit.
-    if (!this.warmTranscriptLanes.has(laneKey)) {
+    const hasSoleUnrecordedCopy =
+      !hasMobileBridge() && this.sessionStream.hasUnrecordedLiveRow(laneKey);
+    if (!this.warmTranscriptLanes.has(laneKey) && !hasSoleUnrecordedCopy) {
       if (entry.authority) {
         this.cacheSessionConversation(entry.target, entry.authority);
       }
       this.evictClosedTranscriptLane(laneKey);
+    } else if (hasSoleUnrecordedCopy) {
+      this.stripSavedHistoryKeepingLive(laneKey);
+      this.sessionStream.markLiveRowsParked(laneKey);
     } else {
       const trimStatus = this.sessionStream.trimClosedLaneToWarmWindow(
         laneKey,
@@ -5503,6 +5591,7 @@ export class NexusUi {
         this.pendingTranscriptPushSeq.delete(releasedLaneKey);
         this.clearTranscriptPushCoalesce(releasedLaneKey);
         if (!this.isSessionLaneObserved(releasedLaneKey)) {
+          this.activeLaneRowsMemo.delete(releasedLaneKey);
           this.observedBaselineActivityRevisions.delete(releasedLaneKey);
         }
         this.notifyObservedLanes();
@@ -5512,6 +5601,7 @@ export class NexusUi {
       }
       if (wasObserved && retained.count === 0) {
         if (!this.isSessionLaneObserved(releasedLaneKey)) {
+          this.activeLaneRowsMemo.delete(releasedLaneKey);
           this.observedBaselineActivityRevisions.delete(releasedLaneKey);
         }
         this.notifyObservedLanes();
@@ -5531,6 +5621,7 @@ export class NexusUi {
         this.pendingTranscriptPushSeq.delete(microtaskLaneKey);
         this.clearTranscriptPushCoalesce(microtaskLaneKey);
         if (!this.isSessionLaneObserved(microtaskLaneKey)) {
+          this.activeLaneRowsMemo.delete(microtaskLaneKey);
           this.observedBaselineActivityRevisions.delete(microtaskLaneKey);
         }
         this.notifyObservedLanes();
@@ -5551,20 +5642,37 @@ export class NexusUi {
         if (canKeepWarm && pending.authority) {
           const laneKey = this.sessionLaneKey(pending.target, pending.authority);
           this.stopFollowingSavedHistory(laneKey);
+          // On desktop, recorded/empty lanes drop immediately (no closed warm
+          // cache or observe_park). Only lanes holding unrecorded live state
+          // (running turn, pending queue, or live-only reply not yet in PACT)
+          // stay parked until recorded so the sole copy is never lost.
+          const keepUnrecorded = this.sessionStream.hasUnrecordedLiveState(laneKey);
+          if (!hasMobileBridge() && !keepUnrecorded) {
+            this.cacheSessionConversation(pending.target, pending.authority);
+            this.warmTranscriptLanes.delete(laneKey);
+            this.stopReleasedSessionObserver(pending);
+            return;
+          }
           // Bound closed warm cache to the newest authentic page (~100 rows)
           // across the 5 most recently closed chats (LRU). If the closed lane
           // exceeds the budget with no authentic Gateway cut fitting <= 100
           // rows, cache the tail into localChatCache before evicting so a
           // remount or reopen paints immediately with no blank frame.
-          const trimStatus = this.sessionStream.trimClosedLaneToWarmWindow(
-            laneKey,
-            NexusUi.WARM_CLOSED_ROW_LIMIT,
-          );
-          if (trimStatus === "oversized") {
-            this.cacheSessionConversation(pending.target, pending.authority);
-            this.warmTranscriptLanes.delete(laneKey);
-            this.stopReleasedSessionObserver(pending);
-            return;
+          const hasSoleUnrecordedCopy =
+            !hasMobileBridge() && this.sessionStream.hasUnrecordedLiveRow(laneKey);
+          if (hasSoleUnrecordedCopy) {
+            this.stripSavedHistoryKeepingLive(laneKey);
+          } else {
+            const trimStatus = this.sessionStream.trimClosedLaneToWarmWindow(
+              laneKey,
+              NexusUi.WARM_CLOSED_ROW_LIMIT,
+            );
+            if (trimStatus === "oversized") {
+              this.cacheSessionConversation(pending.target, pending.authority);
+              this.warmTranscriptLanes.delete(laneKey);
+              this.stopReleasedSessionObserver(pending);
+              return;
+            }
           }
           this.warmTranscriptLanes.delete(laneKey);
           this.warmTranscriptLanes.set(laneKey, {
@@ -5574,14 +5682,18 @@ export class NexusUi {
             ...(pending.gateway ? { gateway: pending.gateway } : {}),
           });
           while (this.warmTranscriptLanes.size > NexusUi.WARM_CLOSED_CHAT_MAX) {
-            const oldestLane = this.warmTranscriptLanes.keys().next().value;
-            if (oldestLane === undefined) break;
-            const evictedEntry = this.warmTranscriptLanes.get(oldestLane);
+            const evictableLane = hasMobileBridge()
+              ? this.warmTranscriptLanes.keys().next().value
+              : [...this.warmTranscriptLanes.keys()].find(
+                  (candidate) => !this.sessionStream.hasUnrecordedLiveRow(candidate),
+                );
+            if (evictableLane === undefined) break;
+            const evictedEntry = this.warmTranscriptLanes.get(evictableLane);
             if (evictedEntry) {
               this.cacheSessionConversation(evictedEntry.target, evictedEntry.authority);
             }
-            this.warmTranscriptLanes.delete(oldestLane);
-            this.evictClosedTranscriptLane(oldestLane);
+            this.warmTranscriptLanes.delete(evictableLane);
+            this.evictClosedTranscriptLane(evictableLane);
           }
           const existingWarm = this.warmSessionObservers.get(key);
           if (existingWarm) {
@@ -5612,7 +5724,17 @@ export class NexusUi {
             mountEpoch: pending.mountEpoch,
           });
           while (this.warmSessionObservers.size > NexusUi.WARM_OBSERVER_MAX) {
-            const oldestKey = this.warmSessionObservers.keys().next().value;
+            const oldestKey = hasMobileBridge()
+              ? this.warmSessionObservers.keys().next().value
+              : [...this.warmSessionObservers.keys()].find((candidate) => {
+                  const candidateEntry = this.warmSessionObservers.get(candidate);
+                  if (!candidateEntry) return true;
+                  const candidateLane = this.sessionLaneKey(
+                    candidateEntry.target,
+                    candidateEntry.authority,
+                  );
+                  return !this.sessionStream.hasUnrecordedLiveRow(candidateLane);
+                });
             if (oldestKey === undefined) break;
             const oldest = this.warmSessionObservers.get(oldestKey);
             this.warmSessionObservers.delete(oldestKey);
@@ -5836,7 +5958,12 @@ export class NexusUi {
     if (!entry) return;
     this.pendingChatSwitchMarks.delete(laneKey);
     if (entry.timer !== null) globalThis.clearTimeout(entry.timer);
-    entry.mark.finish({ cached: entry.cached, ...extra });
+    entry.mark.finish({
+      cached: entry.cached,
+      rowsInMemory: entry.rowsInMemory,
+      mountedTab: entry.mountedTab,
+      ...extra,
+    });
   }
 
   private clearChatSwitchMarks(): void {
@@ -5871,6 +5998,11 @@ export class NexusUi {
         me: params.me,
       });
     }
+    const targetLaneKey =
+      mode === "dm" || mode === "session"
+        ? this.sessionLaneKey(trimmedTarget, sessionAuthority ?? undefined)
+        : null;
+    const wasMountedTab = targetLaneKey ? this.isConversationTabMounted(targetLaneKey) : false;
     this.setLane(mode, trimmedTarget, sessionAuthority ?? undefined);
     // BOTH modes render bare (one header layer = the app-header). The title
     // shows in the app-header via placement.title — # for channels, plain for
@@ -5897,11 +6029,11 @@ export class NexusUi {
         switchMark.finish(extra);
       }
     };
-    if (mode === "dm" || mode === "session") {
-      const laneKey = this.sessionLaneKey(trimmedTarget, sessionAuthority ?? undefined);
+    if ((mode === "dm" || mode === "session") && targetLaneKey) {
+      const laneKey = targetLaneKey;
       const hasWarmRows = this.sessionStream.getSnapshot(laneKey).rows.size > 0;
       if (hasWarmRows && mode === "dm") {
-        finishNextFrame({ cached: true });
+        finishNextFrame({ cached: true, rowsInMemory: true, mountedTab: wasMountedTab });
       } else {
         const prior = this.pendingChatSwitchMarks.get(laneKey);
         if (prior) {
@@ -5915,10 +6047,17 @@ export class NexusUi {
             switchMark.cancel();
           }
         }, 10_000);
-        this.pendingChatSwitchMarks.set(laneKey, { mark: switchMark, timer, cached: hasWarmRows, mode });
+        this.pendingChatSwitchMarks.set(laneKey, {
+          mark: switchMark,
+          timer,
+          cached: hasWarmRows,
+          rowsInMemory: hasWarmRows,
+          mountedTab: wasMountedTab,
+          mode,
+        });
       }
     } else {
-      finishNextFrame({ cached: true });
+      finishNextFrame({ cached: true, rowsInMemory: true, mountedTab: false });
     }
   }
 
@@ -6850,7 +6989,7 @@ export class NexusUi {
     this.awaitedAnswers.clear();
     this.answersElsewhere.clear();
     this.orderAuditor.clear();
-    this.sessionConversationRowsCache.clear();
+    this.activeLaneRowsMemo.clear();
     clearDeliveryCache();
     this.clearCompactPrompts();
     this.flushWarmSessionObservers();
@@ -6901,7 +7040,8 @@ export class NexusUi {
     agentId: string | null,
     rows: readonly HistoryRow[],
   ): void {
-    if (this.disposed || this.awaitingGenerationProof !== null) return;
+    // On desktop, closed DMs keep no rows cached in memory (phone keeps its copy).
+    if (!hasMobileBridge() || this.disposed || this.awaitingGenerationProof !== null) return;
     const key = this.dmRowsCacheKey(target, viewAs, gatewayUrl, agentId);
     if (!key) return;
     this.dmRowsCache.delete(key);
@@ -6922,7 +7062,7 @@ export class NexusUi {
     gatewayUrl?: string | null,
     agentId: string | null = this.memberForAgent(target)?.agentId ?? null,
   ): readonly HistoryRow[] | null {
-    if (this.disposed || this.awaitingGenerationProof !== null) return null;
+    if (!hasMobileBridge() || this.disposed || this.awaitingGenerationProof !== null) return null;
     const key = this.dmRowsCacheKey(target, viewAs, gatewayUrl, agentId);
     if (!key) return null;
     return this.dmRowsCache.get(key) ?? null;
@@ -7230,10 +7370,66 @@ export class NexusUi {
     return pending;
   }
 
+  private streamRowsMatchExactly(
+    currentRows: ReadonlyMap<string, NexusStreamRow>,
+    incomingRows: readonly NexusStreamRow[],
+  ): boolean {
+    if (currentRows.size !== incomingRows.length) return false;
+    let index = 0;
+    for (const [id, prev] of currentRows) {
+      const next = incomingRows[index++];
+      if (!next || id !== rowIdentity(next)) return false;
+      if (!sameCanonicalContent(prev, next)) return false;
+      if (
+        prev.when !== next.when ||
+        prev.sourceSeq !== next.sourceSeq ||
+        prev.source !== next.source ||
+        (prev.occurrenceId ?? null) !== (next.occurrenceId ?? null) ||
+        (prev.turnId ?? null) !== (next.turnId ?? null) ||
+        Boolean(prev.turnFailed) !== Boolean(next.turnFailed) ||
+        (prev.recordingGap !== next.recordingGap &&
+          JSON.stringify(prev.recordingGap ?? null) !== JSON.stringify(next.recordingGap ?? null)) ||
+        prev.settled !== next.settled ||
+        prev.turnEnded !== next.turnEnded
+      ) {
+        return false;
+      }
+      if (Boolean(prev.evidence) !== Boolean(next.evidence)) return false;
+      if (
+        prev.evidence?.entry?.revision !== next.evidence?.entry?.revision ||
+        prev.evidence?.entry?.ordinal !== next.evidence?.entry?.ordinal ||
+        prev.evidence?.entry?.branch_id !== next.evidence?.entry?.branch_id
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private waitForMovementToSettle(): Promise<void> {
+    if (!isMovementActive()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let done = false;
+      let unsubscribe = () => {};
+      const finish = () => {
+        if (done) return;
+        done = true;
+        unsubscribe();
+        this.disposeMovementWaiters.delete(finish);
+        resolve();
+      };
+      unsubscribe = subscribeMovementActive((active) => {
+        if (!active) finish();
+      });
+      this.disposeMovementWaiters.add(finish);
+      if (this.disposed || !isMovementActive()) finish();
+    });
+  }
+
   private hydrateLatestSessionPage(
     target: string,
     authority?: NexusSessionLaneAuthority,
-    options?: { rebase?: boolean },
+    options?: { rebase?: boolean; deferWhileMoving?: boolean },
   ): Promise<void> {
     const isRebase = Boolean(options?.rebase);
     if (this.isSessionUnretained(target, authority)) return Promise.resolve();
@@ -7524,6 +7720,14 @@ export class NexusUi {
           if (!hadHydrated) this.notifySessionHydration(key);
           throw observeResult.reason === missed && pactResult.status === "rejected" ? pactResult.reason : observeResult.reason;
         }
+        // Defer heavy reveal-refresh reconcile/seed until any active drag,
+        // resize, or tab-switch movement finishes so animation frames stay smooth.
+        while (options?.deferWhileMoving && isMovementActive()) {
+          await this.waitForMovementToSettle();
+          if (this.disposed || !isCurrentHydration() || !isMountEpochCurrent() || !historyReadCurrent()) {
+            return;
+          }
+        }
         const durableRows =
           pactResult.status === "fulfilled" ? pactResult.value.events : [];
         // split large transport JSON parse from reconcile + stream seed
@@ -7537,6 +7741,14 @@ export class NexusUi {
             ch.port2.postMessage(undefined);
           });
           if (!isCurrentHydration() || !isMountEpochCurrent() || !historyReadCurrent()) {
+            return;
+          }
+        }
+        // Recheck movement immediately after the first yield before validation
+        // and reconciliation so mid-animation starts defer all heavy work.
+        while (options?.deferWhileMoving && isMovementActive()) {
+          await this.waitForMovementToSettle();
+          if (this.disposed || !isCurrentHydration() || !isMountEpochCurrent() || !historyReadCurrent()) {
             return;
           }
         }
@@ -7636,8 +7848,25 @@ export class NexusUi {
           current.rows.size > 0 &&
           rows.length === 0 &&
           (skipRemoteHistory || remoteRecordingDegraded || observeTailUnchanged);
+        const fullPageUnchanged =
+          !isRebase &&
+          !replaceCachedWithPact &&
+          !tailReset &&
+          !append &&
+          pactResult.status === "fulfilled" &&
+          Boolean(meta) &&
+          current.rows.size > 0 &&
+          current.pactRootId === meta?.headRootId &&
+          current.pactRevision === meta?.headRevision &&
+          current.hasAfter === meta?.hasAfter &&
+          (current.afterCursor?.rowId ?? null) === (meta?.afterCursor?.rowId ?? null) &&
+          current.hasBefore === meta?.hasBefore &&
+          (current.beforeCursor?.rowId ?? null) === (meta?.beforeCursor?.rowId ?? null) &&
+          (observeTailUnchanged || (tailRows.length === 0 && !observedOrder?.length)) &&
+          this.streamRowsMatchExactly(current.rows, rows);
         const unchanged =
           preserveExistingOnEmptyReload ||
+          fullPageUnchanged ||
           (append && !rows.length && !observedOrder?.length && meta && current.pactRevision === meta.headRevision &&
             current.hasAfter === meta.hasAfter && current.afterCursor?.rowId === meta.afterCursor?.rowId);
         if (rows.length >= 40 && typeof MessageChannel === "function") {
@@ -7647,6 +7876,14 @@ export class NexusUi {
             ch.port2.postMessage(undefined);
           });
           if (!isCurrentHydration() || !isMountEpochCurrent() || !historyReadCurrent()) {
+            return;
+          }
+        }
+        // Re-check movement after async yields so a back-to-back animation
+        // started synchronously as the previous one ended still blocks seed.
+        while (options?.deferWhileMoving && isMovementActive()) {
+          await this.waitForMovementToSettle();
+          if (this.disposed || !isCurrentHydration() || !isMountEpochCurrent() || !historyReadCurrent()) {
             return;
           }
         }
@@ -9434,6 +9671,16 @@ export class NexusUi {
     return this.bridgeHistory.loadFullBlock(agentId, sessionId, blockId);
   }
 
+  setVisibleBridgeTurnIds(
+    agentId: string | null | undefined,
+    sessionId: string | null | undefined,
+    turnIds: ReadonlySet<string> | null,
+    ownerId?: string,
+  ): void {
+    if (!agentId || !sessionId || !this.bridgeHistory.isActive()) return;
+    this.bridgeHistory.setVisibleTurnIds(agentId, sessionId, turnIds, ownerId);
+  }
+
   bridgeLiveSessionRevision(
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
@@ -9534,12 +9781,16 @@ export class NexusUi {
             { author: target, me },
           )
         : null;
+    // Only memoize lanes that currently have a live observer; closed chats keep
+    // zero derived row arrays in memory on desktop.
+    const isObserved = this.isSessionLaneObserved(key);
     const canMemoize =
+      isObserved &&
       !compactPrompts?.size &&
       state.queueCommands.size === 0 &&
       !this.apiErrorAutoContinue.getNotice(key);
     if (canMemoize) {
-      const cached = this.sessionConversationRowsCache.get(key);
+      const cached = this.activeLaneRowsMemo.get(key);
       if (
         cached &&
         cached.state === state &&
@@ -9548,11 +9799,10 @@ export class NexusUi {
         cached.sessionId === sessionId &&
         cached.bridgeRevision === bridgeRevision
       ) {
-        // Promote active lane to MRU so the currently viewed chat never loses its working set.
-        this.sessionConversationRowsCache.delete(key);
-        this.sessionConversationRowsCache.set(key, cached);
         return cached.rows;
       }
+    } else if (!isObserved) {
+      this.activeLaneRowsMemo.delete(key);
     }
     const legacyRows = this.computeSessionConversationRows(
       key,
@@ -9582,16 +9832,7 @@ export class NexusUi {
           : legacyRows,
     );
     if (canMemoize) {
-      this.sessionConversationRowsCache.delete(key);
-      while (
-        this.sessionConversationRowsCache.size >=
-        NexusUi.SESSION_CONVERSATION_ROWS_CACHE_CAPACITY
-      ) {
-        const oldest = this.sessionConversationRowsCache.keys().next().value;
-        if (oldest === undefined) break;
-        this.sessionConversationRowsCache.delete(oldest);
-      }
-      this.sessionConversationRowsCache.set(key, {
+      this.activeLaneRowsMemo.set(key, {
         state,
         target,
         me,
@@ -14631,6 +14872,7 @@ export class NexusUi {
         }
         if (!nameOwnedByOtherIdentity || observerLaneKey !== name) {
           laneKeysToClear.add(observerLaneKey);
+          this.activeLaneRowsMemo.delete(observerLaneKey);
           this.stopFollowingSavedHistory(observerLaneKey);
           this.sessionStream.clearCompaction(observerLaneKey);
           this.keptSessionLoads.delete(observerLaneKey);

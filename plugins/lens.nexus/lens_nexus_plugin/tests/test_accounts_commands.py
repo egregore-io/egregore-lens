@@ -275,8 +275,9 @@ async def test_end_to_end_backend_accounts_list_uses_narrow_control_token_withou
 
     host = _Host()
     be = backend_mod.NexusBackend(host)
+    monkeypatch.setattr(backend_mod, "_gateway_discovery", lambda: {"url": gateway, "pid": backend_mod.os.getpid()})
     monkeypatch.setattr(be, "_resolve_gateway", lambda: _async_return((gateway, "env")))
-    monkeypatch.setattr(be, "_has_explicit_credentials", lambda: False)
+    monkeypatch.setattr(be, "_has_explicit_credentials", lambda *_args: False)
     be._control_auth = local_operator_auth.LocalOperatorAuth(
         client_factory=lambda: httpx.AsyncClient(transport=transport)
     )

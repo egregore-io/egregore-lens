@@ -26,8 +26,12 @@ class LocalOperatorAuth(ScopedAuth):
 
     def bearer(self, scope):
         credential = self._cache.get(scope)
-        return (credential.access_token if credential and credential.expires_at > self._now_ms()
-                else None)
+        if credential is None or credential.expires_at <= self._now_ms():
+            return None
+        if credential.local_identity is not None and not self._local_gateway_check(scope.gateway):
+            self.invalidate_family(scope, credential)
+            return None
+        return credential.access_token
 
     def expires_at(self, scope):
         credential = self._cache.get(scope)

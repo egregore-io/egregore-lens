@@ -1793,6 +1793,149 @@ export class NexusSessionStreamStore {
   /** Evict rebuildable transcript rows/evidence for an idle closed lane so
    * closed chats do not pin multi-MB transcripts in V8 heap indefinitely
    *. Preserves lightweight queue/submission control state if present. */
+  private cutTailHasUnrecorded(session: string): boolean {
+    const cutTail = this.cutTails.get(session);
+    if (!cutTail) return false;
+    for (const row of cutTail.waiting.values()) {
+      if (!row.evidence) return true;
+    }
+    return cutTail.open.size > 0;
+  }
+
+  /** True when this lane holds live/in-flight state not yet recorded in PACT
+   * (running turn, pending queue commands, live rows without PACT evidence,
+   * or deferred live rows/open fragments held behind a reader's cut tail). */
+  hasUnrecordedLiveState(session: string): boolean {
+    if (this.cutTailHasUnrecorded(session)) return true;
+    const current = this.sessions.get(session);
+    if (!current) return false;
+    if (current.turnActive || current.queueCommands.size > 0) return true;
+    for (const row of current.rows.values()) {
+      if (!row.evidence) return true;
+    }
+    return false;
+  }
+
+  /** True when this lane holds at least one live row without PACT evidence
+   * (in `rows` or deferred behind a reader's cut tail; the sole copy until
+   * recorded, must never be dropped by cache caps/TTL). */
+  hasUnrecordedLiveRow(session: string): boolean {
+    if (this.cutTailHasUnrecorded(session)) return true;
+    const current = this.sessions.get(session);
+    if (!current) return false;
+    for (const row of current.rows.values()) {
+      if (!row.evidence) return true;
+    }
+    return false;
+  }
+
+  /** Release rebuildable PACT-saved rows while preserving every unrecorded live
+   * row (`!row.evidence`), deferred cut-tail live rows, and open fragments so
+   * reopen reloads saved history cleanly without losing sole live copies. */
+  stripSavedRowsKeepUnrecorded(session: string): boolean {
+    const current = this.sessions.get(session);
+    if (!current && !this.cutTailHasUnrecorded(session)) return false;
+    const base = current ?? { ...EMPTY };
+    const nextRevision = base.revision + 1;
+    let removed = false;
+    let foldedCutTail = false;
+    const nextRows = new Map<string, NexusStreamRow>();
+    const nextRowRevisions = new Map<string, number>();
+    const nextSettledRevisions = new Map<string, number>();
+    const nextLiveSavedCeilings = new Map<string, NexusLiveSavedCeiling>();
+    const nextOpenRowIds = new Set<string>();
+    for (const [id, row] of base.rows) {
+      if (row.evidence) {
+        removed = true;
+        continue;
+      }
+      nextRows.set(id, row);
+      const rev = base.rowRevisions.get(id);
+      if (rev !== undefined) nextRowRevisions.set(id, rev);
+      const sRev = base.settledRowRevisions.get(id);
+      if (sRev !== undefined) nextSettledRevisions.set(id, sRev);
+      const ceiling = base.liveSavedCeilings.get(id);
+      if (ceiling !== undefined) nextLiveSavedCeilings.set(id, ceiling);
+      if (base.openRowIds.has(id)) nextOpenRowIds.add(id);
+    }
+    const cutTail = this.cutTails.get(session);
+    if (cutTail) {
+      const droppedAnchor = firstAfterDropped(cutTail);
+      for (const [id, row] of cutTail.waiting) {
+        if (row.evidence) continue;
+        const existing = nextRows.get(id);
+        if (!existing || !isSourceNewer(existing.sourceSeq, row.sourceSeq)) {
+          nextRows.set(id, row);
+          nextRowRevisions.set(id, nextRevision);
+          nextSettledRevisions.delete(id);
+          nextLiveSavedCeilings.delete(id);
+          foldedCutTail = true;
+        }
+        if (cutTail.open.has(id)) {
+          nextOpenRowIds.add(id);
+          foldedCutTail = true;
+        }
+      }
+      for (const id of cutTail.open) {
+        if (nextRows.has(id) && !nextOpenRowIds.has(id)) {
+          nextOpenRowIds.add(id);
+          foldedCutTail = true;
+        }
+      }
+      if (droppedAnchor && nextRows.has(droppedAnchor)) {
+        const holes = new Set(this.liveHoles.get(session) ?? []);
+        holes.add(droppedAnchor);
+        this.liveHoles.set(session, holes);
+      }
+      this.cutTails.delete(session);
+    }
+    const hadPageBoundaries = this.pageBoundaries.delete(session);
+    const hadCanonicalRows = this.canonicalRows.delete(session);
+    const hadCanonicalContent = this.canonicalContent.delete(session);
+    const hadPagingMeta =
+      base.hasBefore ||
+      base.hasAfter ||
+      Boolean(base.waitingMessages) ||
+      base.beforeCursor !== null ||
+      base.afterCursor !== null ||
+      base.pactRootId !== null ||
+      base.pactRevision !== null ||
+      base.followingHistory;
+    if (
+      !removed &&
+      !foldedCutTail &&
+      !hadPageBoundaries &&
+      !hadCanonicalRows &&
+      !hadCanonicalContent &&
+      !hadPagingMeta
+    ) {
+      return false;
+    }
+    const nextState: NexusSessionStreamState = {
+      ...base,
+      followingHistory: false,
+      rows: nextRows,
+      hasBefore: false,
+      hasAfter: false,
+      waitingMessages: 0,
+      loadingBefore: false,
+      beforeCursor: null,
+      beforeCursorSynthetic: false,
+      afterCursor: null,
+      pactRootId: null,
+      pactRevision: null,
+      rowRevisions: nextRowRevisions,
+      settledRowRevisions: nextSettledRevisions,
+      liveSavedCeilings: nextLiveSavedCeilings,
+      openRowIds: nextOpenRowIds,
+      revision: nextRevision,
+    };
+    this.sessions.set(session, nextState);
+    const compactionChanged = this.syncLaneCompactionSummary(session, nextState);
+    this.notify(session, compactionChanged);
+    return true;
+  }
+
   evictTranscriptCache(session: string): boolean {
     const current = this.sessions.get(session);
     this.retiredRightAnchors.delete(session);
@@ -1802,8 +1945,37 @@ export class NexusSessionStreamStore {
     const hadPageBoundaries = this.pageBoundaries.delete(session);
     this.pageAfterBoundaries.delete(session);
     const hadHistoryGaps = this.historyGaps.delete(session);
-    this.cutTails.delete(session);
-    this.liveHoles.delete(session);
+    const cutTail = this.cutTails.get(session);
+    let keptCutTailWaiting = false;
+    if (cutTail) {
+      const keptWaiting = new Map<string, NexusStreamRow>();
+      const keptOpen = new Set<string>();
+      const keptMessages = new Set<string>();
+      for (const [id, row] of cutTail.waiting) {
+        if (row.evidence) continue;
+        keptWaiting.set(id, row);
+        if (cutTail.open.has(id)) keptOpen.add(id);
+        if (cutTail.messages.has(id)) keptMessages.add(id);
+      }
+      for (const id of cutTail.open) {
+        if (keptWaiting.has(id)) keptOpen.add(id);
+      }
+      if (keptWaiting.size > 0 || keptOpen.size > 0) {
+        this.cutTails.set(session, {
+          ...cutTail,
+          waiting: keptWaiting,
+          open: keptOpen,
+          messages: keptMessages,
+          next: null,
+        });
+        keptCutTailWaiting = true;
+      } else {
+        this.cutTails.delete(session);
+      }
+    }
+    if (!keptCutTailWaiting) {
+      this.liveHoles.delete(session);
+    }
     this.filled.delete(session);
     this.savedSeen.delete(session);
     const hadParkedLive = this.parkedLiveHeads.delete(session);
@@ -6991,7 +7163,7 @@ function sameCanonicalDigest(
   );
 }
 
-function sameCanonicalContent(
+export function sameCanonicalContent(
   row: NexusStreamRow,
   saved: NexusStreamRow | undefined,
 ): boolean {

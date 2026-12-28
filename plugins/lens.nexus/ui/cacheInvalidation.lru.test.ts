@@ -28,7 +28,23 @@ function makeRow(key: string, sessionId: string, body: string, when: number): Ne
 function makeFakeUi(): NexusUi {
   const ctx = {
     backend: {
-      invoke: async () => ({}),
+      invoke: async (verb: string) =>
+        verb === "status"
+          ? {
+              configured: true,
+              connected: true,
+              writeAuthenticated: true,
+              gatewayUrl: GATEWAY,
+              localOperatorName: "Principal One",
+              localOperatorProject: "egregore",
+            }
+          : verb === "members"
+            ? { members: [] }
+            : verb === "threads"
+              ? { threads: [] }
+              : verb === "runtimes"
+                ? { runtimes: [] }
+                : {},
       subscribe: () => () => {},
     },
     events: {
@@ -173,7 +189,7 @@ describe("Bounded LRU caches, lane eviction, and safe rotating dedupe", () => {
     store.dispose();
   });
 
-  it("sessionConversationRowsCache caps at 4 LRU and evictClosedTranscriptLane clears rows cache, orderAuditor, and DELIVERY_CACHE", () => {
+  it("activeLaneRowsMemo retains only observed lanes (zero closed-chat rows cached) and evictClosedTranscriptLane clears memo, orderAuditor, and DELIVERY_CACHE", async () => {
     clearDeliveryCache();
     const ui = makeFakeUi();
     try {
@@ -185,6 +201,7 @@ describe("Bounded LRU caches, lane eviction, and safe rotating dedupe", () => {
       });
 
       const laneKeys: string[] = [];
+      const releases: Array<() => void> = [];
       for (let i = 0; i < 6; i += 1) {
         const auth = makeAuthority(i);
         const laneKey = ui.sessionLaneKey(`agent_${i}`, auth);
@@ -202,8 +219,9 @@ describe("Bounded LRU caches, lane eviction, and safe rotating dedupe", () => {
             settled: true,
           },
         });
-        const rows = ui.sessionConversationRows(`agent_${i}`, "Principal One", auth);
-        expect(rows.length).toBeGreaterThan(0);
+        // Unobserved (closed) lane reads must compute cleanly without retaining cached rows.
+        const closedRows = ui.sessionConversationRows(`agent_${i}`, "Principal One", auth);
+        expect(closedRows.length).toBeGreaterThan(0);
         // Also populate DELIVERY_CACHE and SessionOrderAuditor for this lane
         sessionDelivery(
           makeRow(`d_${i}`, auth.sessionId, `<nexus-batch total="1"><nexus from="inspector" kind="agent" scope="dm" id="m_lane_${i}">hi ${i}</nexus></nexus-batch>`, 10_000 + i),
@@ -214,41 +232,36 @@ describe("Bounded LRU caches, lane eviction, and safe rotating dedupe", () => {
           [makeRow(`d_${i}`, auth.sessionId, "hi", 10_000 + i)],
           { session: auth.sessionId, viewerId: "main" },
         );
-        // Touch lane 0 right after lane 3 so lane 0 stays hot (MRU) while lanes 1..2 rotate out
-        if (i === 3) {
-          const auth0 = makeAuthority(0);
-          ui.sessionConversationRows("agent_0", "Principal One", auth0);
-        }
       }
 
-      // Access internal cache map to verify exact cap of 4 and LRU retention of hot lane 0
-      const rowsCache = (ui as unknown as { sessionConversationRowsCache: Map<string, unknown> })
-        .sessionConversationRowsCache;
-      expect(rowsCache.size).toBe(4);
-      expect(rowsCache.has(laneKeys[0]!)).toBe(true);
-      expect(rowsCache.has(laneKeys[1]!)).toBe(false);
-      expect(rowsCache.has(laneKeys[2]!)).toBe(false);
-      expect(rowsCache.has(laneKeys[5]!)).toBe(true);
+      const rowsMemo = (ui as unknown as { activeLaneRowsMemo: Map<string, unknown> })
+        .activeLaneRowsMemo;
+      // Zero closed chats may retain derived rows in memory.
+      expect(rowsMemo.size).toBe(0);
 
-      // Lane 1 was rotated out of the 4-entry rows cache (still in stream): reopening
-      // transparently recomputes its rows without losing anything.
-      const recomputedLane1 = ui.sessionConversationRows("agent_1", "Principal One", makeAuthority(1));
-      expect(recomputedLane1.length).toBeGreaterThan(0);
-      expect(rowsCache.has(laneKeys[1]!)).toBe(true);
-      expect(rowsCache.size).toBe(4);
+      // An actively observed lane shares its memoized array across reads and drops it on release.
+      await ui.store.refresh();
+      const auth0 = makeAuthority(0);
+      releases.push(ui.retainSessionObserver("agent_0", auth0.sessionId, auth0));
+      const first0 = ui.sessionConversationRows("agent_0", "Principal One", auth0);
+      const second0 = ui.sessionConversationRows("agent_0", "Principal One", auth0);
+      expect(second0).toBe(first0);
+      expect(rowsMemo.size).toBe(1);
+      expect(rowsMemo.has(laneKeys[0]!)).toBe(true);
+      releases.pop()!();
+      expect(rowsMemo.size).toBe(0);
 
-      // Evict lane 5 -> must clear sessionConversationRowsCache, SessionOrderAuditor, and DELIVERY_CACHE for lane 5
+      // Evict lane 5 -> must clear activeLaneRowsMemo, SessionOrderAuditor, and DELIVERY_CACHE for lane 5
       expect(deliveryCacheSize()).toBe(6);
       expect(ui.orderAuditor.trackedSessionCount()).toBe(6);
       (ui as unknown as { evictClosedTranscriptLane: (key: string) => void }).evictClosedTranscriptLane(
         laneKeys[5]!,
       );
-      expect(rowsCache.has(laneKeys[5]!)).toBe(false);
-      expect(rowsCache.size).toBe(3);
+      expect(rowsMemo.has(laneKeys[5]!)).toBe(false);
       expect(deliveryCacheSize()).toBe(5);
       expect(ui.orderAuditor.trackedSessionCount()).toBe(5);
 
-      // Re-hydrating evicted lane 5 transparently re-populates rows cache cleanly
+      // Re-hydrating evicted lane 5 transparently re-computes rows cleanly
       const auth5 = makeAuthority(5);
       ui.sessionStream.apply({
         session: laneKeys[5]!,
@@ -265,8 +278,8 @@ describe("Bounded LRU caches, lane eviction, and safe rotating dedupe", () => {
       });
       const reopened = ui.sessionConversationRows("agent_5", "Principal One", auth5);
       expect(reopened.length).toBeGreaterThan(0);
-      expect(rowsCache.has(laneKeys[5]!)).toBe(true);
-      expect(rowsCache.size).toBe(4);
+      expect(rowsMemo.has(laneKeys[5]!)).toBe(false);
+      expect(rowsMemo.size).toBe(0);
 
       // Sanity check inboxItemsFromRows still produces 1 item per bus delivery
       const items = inboxItemsFromRows([
@@ -274,6 +287,122 @@ describe("Bounded LRU caches, lane eviction, and safe rotating dedupe", () => {
         makeRow("k2", "s_5", `<nexus-batch total="1"><nexus from="inspector" kind="agent" scope="dm" id="m_dup">hi</nexus></nexus-batch>`, 2),
       ], "session", laneKeys[5]);
       expect(items).toHaveLength(1);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("clears activeLaneRowsMemo on retireUnretainedSession and separates mountedTab from background observers", async () => {
+    const ui = makeFakeUi();
+    try {
+      await ui.store.refresh();
+      const auth: NexusSessionLaneAuthority = {
+        gatewayUrl: GATEWAY,
+        agentId: "a_retire",
+        sessionId: "s_retire",
+        node: "local",
+      };
+      const laneKey = ui.sessionLaneKey("agent_retire", auth);
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: auth.sessionId,
+        op: "upsert",
+        row: {
+          id: "r_retire",
+          occurrenceId: "r_retire",
+          role: "operator",
+          text: "hello retire",
+          when: 10_000,
+          settled: true,
+        },
+      });
+      const release = ui.retainSessionObserver("agent_retire", auth.sessionId, auth);
+      ui.sessionConversationRows("agent_retire", "Principal One", auth);
+      const rowsMemo = (ui as unknown as { activeLaneRowsMemo: Map<string, unknown> })
+        .activeLaneRowsMemo;
+      expect(rowsMemo.size).toBe(1);
+
+      // Background observer alone must NOT count as mountedTab.
+      expect(
+        (ui as unknown as { isConversationTabMounted: (key: string) => boolean })
+          .isConversationTabMounted(laneKey),
+      ).toBe(false);
+      const releaseTab = ui.retainMountedConversationTab(laneKey);
+      expect(
+        (ui as unknown as { isConversationTabMounted: (key: string) => boolean })
+          .isConversationTabMounted(laneKey),
+      ).toBe(true);
+      releaseTab();
+      expect(
+        (ui as unknown as { isConversationTabMounted: (key: string) => boolean })
+          .isConversationTabMounted(laneKey),
+      ).toBe(false);
+
+      // Retire while ref is still held, then release -> activeLaneRowsMemo must be empty.
+      (ui as unknown as { retireUnretainedSession: (target: string, identity: { gateway: string; agentId: string; sessionId: string; node?: string }) => void })
+        .retireUnretainedSession("agent_retire", {
+          gateway: GATEWAY,
+          agentId: auth.agentId,
+          sessionId: auth.sessionId,
+          node: "local",
+        });
+      release();
+      expect(rowsMemo.size).toBe(0);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("keeps rows and memo intact when the same chat is open twice and one copy closes", async () => {
+    const ui = makeFakeUi();
+    try {
+      await ui.store.refresh();
+      const auth: NexusSessionLaneAuthority = {
+        gatewayUrl: GATEWAY,
+        agentId: "a_dup",
+        sessionId: "s_dup",
+        node: "local",
+      };
+      const laneKey = ui.sessionLaneKey("agent_dup", auth);
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: auth.sessionId,
+        op: "upsert",
+        row: {
+          id: "r_dup",
+          occurrenceId: "r_dup",
+          role: "operator",
+          text: "shared chat row",
+          when: 10_000,
+          settled: true,
+        },
+      });
+      const relObs1 = ui.retainSessionObserver("agent_dup", auth.sessionId, auth);
+      const relTab1 = ui.retainMountedConversationTab(laneKey);
+      const relObs2 = ui.retainSessionObserver("agent_dup", auth.sessionId, auth);
+      const relTab2 = ui.retainMountedConversationTab(laneKey);
+
+      const first = ui.sessionConversationRows("agent_dup", "Principal One", auth);
+      expect(first.length).toBeGreaterThan(0);
+
+      // Close copy 1 -> copy 2 MUST keep rows, memo, and mountedTab status intact.
+      relTab1();
+      relObs1();
+      await Promise.resolve();
+      expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(1);
+      expect(ui.sessionConversationRows("agent_dup", "Principal One", auth)).toBe(first);
+      expect(
+        (ui as unknown as { isConversationTabMounted: (key: string) => boolean })
+          .isConversationTabMounted(laneKey),
+      ).toBe(true);
+
+      // Close copy 2 -> memo clears cleanly.
+      relTab2();
+      relObs2();
+      await Promise.resolve();
+      const rowsMemo = (ui as unknown as { activeLaneRowsMemo: Map<string, unknown> })
+        .activeLaneRowsMemo;
+      expect(rowsMemo.size).toBe(0);
     } finally {
       ui.dispose();
     }

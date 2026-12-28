@@ -57,11 +57,11 @@ def test_failed_probe_expires_after_fail_ttl_not_full_ttl(monkeypatch):
     _StubClient.calls = 0
     _StubClient.status_code = 503  # gateway looks down
 
-    assert _probe_at(monkeypatch, "http://u", at=0.0) is False
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=0.0) is False
     assert _StubClient.calls == 1
 
     # Inside the fail TTL: cached, no re-probe.
-    assert _probe_at(monkeypatch, "http://u", at=backend._HEALTH_FAIL_TTL_S / 2) is False
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=backend._HEALTH_FAIL_TTL_S / 2) is False
     assert _StubClient.calls == 1
 
     # Past the fail TTL (but well inside the healthy TTL): gateway recovered —
@@ -69,7 +69,7 @@ def test_failed_probe_expires_after_fail_ttl_not_full_ttl(monkeypatch):
     _StubClient.status_code = 200
     at = backend._HEALTH_FAIL_TTL_S + 0.1
     assert at < backend._HEALTH_TTL_S
-    assert _probe_at(monkeypatch, "http://u", at=at) is True
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=at) is True
     assert _StubClient.calls == 2
 
 
@@ -79,11 +79,11 @@ def test_healthy_probe_cached_for_full_ttl(monkeypatch):
     _StubClient.calls = 0
     _StubClient.status_code = 200
 
-    assert _probe_at(monkeypatch, "http://u", at=0.0) is True
-    assert _probe_at(monkeypatch, "http://u", at=backend._HEALTH_TTL_S - 0.1) is True
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=0.0) is True
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=backend._HEALTH_TTL_S - 0.1) is True
     assert _StubClient.calls == 1
 
-    assert _probe_at(monkeypatch, "http://u", at=backend._HEALTH_TTL_S + 0.1) is True
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=backend._HEALTH_TTL_S + 0.1) is True
     assert _StubClient.calls == 2
 
 
@@ -96,9 +96,9 @@ def test_concurrent_health_checks_share_one_probe(monkeypatch):
 
     async def concurrent():
         return await asyncio.gather(
-            backend._probe_gateway_health("http://u"),
-            backend._probe_gateway_health("http://u"),
-            backend._probe_gateway_health("http://u"),
+            backend._probe_gateway_health("http://127.0.0.1:4100"),
+            backend._probe_gateway_health("http://127.0.0.1:4100"),
+            backend._probe_gateway_health("http://127.0.0.1:4100"),
         )
 
     assert _run(concurrent()) == [True, True, True]
@@ -133,18 +133,18 @@ def test_single_timeout_on_healthy_gateway_keeps_connection_until_second_timeout
     monkeypatch.setattr(backend, "_health_inflight", {})
 
     # Healthy first.
-    assert _probe_at(monkeypatch, "http://u", at=0.0) is True
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=0.0) is True
     # One slow answer after TTL expires: keep connection (True), do not drop screen.
     _FlakyClient.mode = "timeout"
-    assert _probe_at(monkeypatch, "http://u", at=backend._HEALTH_TTL_S + 1.0) is True
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=backend._HEALTH_TTL_S + 1.0) is True
     # Second consecutive timeout confirms it is actually unresponsive.
-    assert _probe_at(monkeypatch, "http://u", at=2 * backend._HEALTH_TTL_S + 2.0) is False
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=2 * backend._HEALTH_TTL_S + 2.0) is False
 
     # Recover, then a real connection error drops immediately without grace.
     _FlakyClient.mode = "ok"
-    assert _probe_at(monkeypatch, "http://u", at=3 * backend._HEALTH_TTL_S + 3.0) is True
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=3 * backend._HEALTH_TTL_S + 3.0) is True
     _FlakyClient.mode = "connect_error"
-    assert _probe_at(monkeypatch, "http://u", at=4 * backend._HEALTH_TTL_S + 4.0) is False
+    assert _probe_at(monkeypatch, "http://127.0.0.1:4100", at=4 * backend._HEALTH_TTL_S + 4.0) is False
 
 
 def test_live_ws_url_bypasses_redundant_health_probe():

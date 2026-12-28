@@ -144,12 +144,25 @@ class HookStream:
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=10)
         trace = aiohttp.TraceConfig()
         trace.on_request_redirect.append(_reject_redirect)
-        async with aiohttp.ClientSession(timeout=timeout, trace_configs=[trace]) as client:
+        from ..outbound_guard import (
+            OperatorAddressChangedError,
+            open_aiohttp_session,
+            open_ws_connect,
+        )
+
+        async with open_aiohttp_session(
+            self.target.ws_url, timeout=timeout, trace_configs=[trace]
+        ) as client:
             while not self._closed:
                 try:
-                    async with client.ws_connect(self.target.ws_url, headers=headers, protocols=protocols,
-                                                 heartbeat=20, max_msg_size=2**21) as ws:
+                    async with open_ws_connect(
+                        client, self.target.ws_url, headers=headers, protocols=protocols,
+                        heartbeat=20, max_msg_size=2**21,
+                    ) as ws:
                         await self._read(ws, emit)
+                except OperatorAddressChangedError:
+                    self._closed = True
+                    return
                 except (aiohttp.ClientError, OSError, TimeoutError, ValueError, TypeError, RecursionError) as exc:
                     # No upstream exception or request body is published to stream listeners.
                     err_kind = type(exc).__name__

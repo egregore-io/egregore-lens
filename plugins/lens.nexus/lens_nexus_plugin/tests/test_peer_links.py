@@ -1146,6 +1146,11 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": gateway, "pid": backend_module.os.getpid()},
+    )
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
@@ -1315,6 +1320,11 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": gateway, "pid": backend_module.os.getpid()},
+    )
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())

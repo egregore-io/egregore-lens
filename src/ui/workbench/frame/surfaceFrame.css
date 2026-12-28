@@ -671,3 +671,10 @@ html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] .l
   margin: 0;
   color: var(--lens-text-secondary);
 }
+
+/* Keep hidden warm tabs mounted for state/scroll retention while skipping layout,
+   style recalc, and paint until revealed again. */
+[data-warm-panel="warm"] {
+  content-visibility: hidden;
+  contain: layout style size paint;
+}

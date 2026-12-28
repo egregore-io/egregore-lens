@@ -91,9 +91,12 @@ class GatewayProbeCommands:
         timeout_s = timeout_ms / 1000.0
         health_url = f"{base_url}/api/v1/health"
 
+        from lens_nexus.outbound_guard import open_httpx_client
+
         started = time.monotonic()
         try:
-            async with httpx.AsyncClient(
+            async with open_httpx_client(
+                url=base_url,
                 transport=self.transport,
                 timeout=httpx.Timeout(timeout_s, connect=timeout_s),
                 trust_env=False,

@@ -564,12 +564,29 @@ it("keeps recently opened exact session observers warm (LRU bounded, flushed on 
     await ui.store.refresh();
     invoke.mockClear();
 
-    // Release 5 exact observers -> all stay warm (0 observe_stop calls).
+    // Release 5 empty/recorded observers -> all stop immediately on desktop (0 observe_park).
     for (let i = 0; i < 5; i += 1) {
       const rel = ui.retainSessionObserver(`agent-${i}`, `s_${i}`, {
         agentId: `a_${i}`,
         sessionId: `s_${i}`,
         gatewayUrl: gateway,
+      });
+      rel();
+      await Promise.resolve();
+    }
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_park")).toHaveLength(0);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_stop")).toHaveLength(5);
+    invoke.mockClear();
+
+    // Release 5 observers WITH unrecorded live state -> all stay parked (0 observe_stop calls).
+    for (let i = 0; i < 5; i += 1) {
+      const auth = { agentId: `a_${i}`, sessionId: `s_${i}`, gatewayUrl: gateway };
+      const rel = ui.retainSessionObserver(`agent-${i}`, `s_${i}`, auth);
+      ui.sessionStream.apply({
+        session: ui.sessionLaneKey(`agent-${i}`, auth),
+        runtimeSessionId: `s_${i}`,
+        op: "turn_active",
+        turnActive: true,
       });
       rel();
       await Promise.resolve();
@@ -582,12 +599,15 @@ it("keeps recently opened exact session observers warm (LRU bounded, flushed on 
       sessionId: "s_0",
       gatewayUrl: gateway,
     });
-    // Opening & releasing agent-5 + agent-6 exceeds cap (5) -> evicts oldest warm (agent-1).
+    // Opening & releasing agent-5 + agent-6 with unrecorded live state exceeds cap (5) -> evicts oldest warm (agent-1).
     for (const i of [5, 6]) {
-      const rel = ui.retainSessionObserver(`agent-${i}`, `s_${i}`, {
-        agentId: `a_${i}`,
-        sessionId: `s_${i}`,
-        gatewayUrl: gateway,
+      const auth = { agentId: `a_${i}`, sessionId: `s_${i}`, gatewayUrl: gateway };
+      const rel = ui.retainSessionObserver(`agent-${i}`, `s_${i}`, auth);
+      ui.sessionStream.apply({
+        session: ui.sessionLaneKey(`agent-${i}`, auth),
+        runtimeSessionId: `s_${i}`,
+        op: "turn_active",
+        turnActive: true,
       });
       rel();
       await Promise.resolve();
@@ -614,20 +634,49 @@ it("keeps recently opened exact session observers warm (LRU bounded, flushed on 
   }
 });
 
-it("the last release publishes exact parking to the observer backend before warm expiry", async () => {
+it("stops recorded/empty lanes on last release and parks only lanes with unrecorded live state", async () => {
   vi.useFakeTimers();
   const { ui, invoke } = setup(() => undefined);
   try {
     await ui.store.refresh();
+    // 1. Empty / fully recorded lane stops immediately on last release (zero observe_park).
     const leaveFirst = ui.retainSessionObserver(target, authority.sessionId, authority);
     const leaveLast = ui.retainSessionObserver(target, authority.sessionId, authority);
     invoke.mockClear();
 
     leaveFirst();
     await Promise.resolve();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_stop")).toHaveLength(0);
     expect(invoke.mock.calls.filter(([verb]) => verb === "observe_park")).toHaveLength(0);
 
     leaveLast();
+    await Promise.resolve();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_park")).toHaveLength(0);
+    expect(invoke.mock.calls).toContainEqual([
+      "observe_stop",
+      expect.objectContaining({ name: target, agentId: authority.agentId, sessionId: authority.sessionId }),
+      { cleanup: expect.any(String) },
+    ]);
+
+    // 2. Lane with an unrecorded live reply stays parked until recorded,
+    // even when 6 other active lanes close past the LRU cap.
+    invoke.mockClear();
+    const laneKey = ui.sessionLaneKey(target, authority);
+    const leaveUnrecorded = ui.retainSessionObserver(target, authority.sessionId, authority);
+    ui.sessionStream.apply({
+      session: laneKey,
+      runtimeSessionId: authority.sessionId,
+      op: "upsert",
+      row: {
+        id: "live-unrecorded-1",
+        occurrenceId: "live-unrecorded-1",
+        role: "agent",
+        text: "still waiting for PACT recording",
+        when: Date.now(),
+        settled: true,
+      },
+    });
+    leaveUnrecorded();
     await Promise.resolve();
     expect(invoke.mock.calls.filter(([verb]) => verb === "observe_stop")).toHaveLength(0);
     expect(invoke.mock.calls).toContainEqual([
@@ -635,6 +684,314 @@ it("the last release publishes exact parking to the observer backend before warm
       expect.objectContaining({ name: target, agentId: authority.agentId, sessionId: authority.sessionId }),
       { cleanup: expect.any(String) },
     ]);
+
+    for (let i = 1; i <= 6; i += 1) {
+      const otherAuth = {
+        agentId: `a_lru_${i}`,
+        sessionId: `s_lru_${i}`,
+        gatewayUrl: gateway,
+      };
+      const otherKey = ui.sessionLaneKey(`other-${i}`, otherAuth);
+      const leaveOther = ui.retainSessionObserver(`other-${i}`, otherAuth.sessionId, otherAuth);
+      ui.sessionStream.apply({
+        session: otherKey,
+        runtimeSessionId: otherAuth.sessionId,
+        op: "turn_active",
+        turnActive: true,
+      });
+      leaveOther();
+      await Promise.resolve();
+    }
+    expect(ui.sessionStream.getSnapshot(laneKey).rows.has("live-unrecorded-1")).toBe(true);
+
+    // Once PACT records the row (evidence arrives) and the turn ends, release immediately.
+    invoke.mockClear();
+    ui.sessionStream.apply({
+      session: laneKey,
+      runtimeSessionId: authority.sessionId,
+      op: "upsert",
+      row: {
+        id: "live-unrecorded-1",
+        occurrenceId: "live-unrecorded-1",
+        role: "evidence",
+        text: "recorded",
+        when: Date.now(),
+        settled: true,
+        evidence: {
+          binding: { gateway, agentId: authority.agentId, sessionId: authority.sessionId },
+          recordingId: "rec-1",
+          nativeVersion: { fileIdentity: "f1", branchId: "main", revision: 1 },
+          kind: "text",
+          label: "saved",
+          entry: { revision: 1, ordinal: 0, branch_id: "main", record: {} },
+        },
+      } as never,
+    });
+    expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(0);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_stop").length).toBeGreaterThanOrEqual(1);
+  } finally {
+    ui.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("releases rebuildable saved rows on mixed closed lanes while keeping sole live-only replies across 61s TTL", async () => {
+  vi.useFakeTimers();
+  const { ui } = setup(() => undefined);
+  try {
+    await ui.store.refresh();
+    const laneKeys: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const auth = {
+        agentId: `a_mix_${i}`,
+        sessionId: `s_mix_${i}`,
+        gatewayUrl: gateway,
+      };
+      const laneKey = ui.sessionLaneKey(`mix-${i}`, auth);
+      laneKeys.push(laneKey);
+      const release = ui.retainSessionObserver(`mix-${i}`, auth.sessionId, auth);
+      const savedRows = Array.from({ length: 160 }, (_, idx) => ({
+        id: `saved-${i}-${idx + 1}`,
+        occurrenceId: `saved-${i}-${idx + 1}`,
+        role: "evidence" as const,
+        text: `saved ${idx + 1}`,
+        when: 1000 + idx,
+        settled: true,
+        evidence: {
+          binding: { gateway, agentId: auth.agentId, sessionId: auth.sessionId },
+          recordingId: `rec-${i}`,
+          nativeVersion: { fileIdentity: `f-${i}`, branchId: "main", revision: idx + 1 },
+          kind: "text",
+          label: "saved",
+          entry: { revision: idx + 1, ordinal: 0, branch_id: "main", record: {} },
+        },
+      }));
+      ui.sessionStream.seed(laneKey, savedRows as never, false);
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: auth.sessionId,
+        op: "upsert",
+        row: {
+          id: `live-only-${i}`,
+          occurrenceId: `live-only-${i}`,
+          role: "assistant",
+          text: `sole live reply ${i}`,
+          when: 2000 + i,
+          settled: true,
+        },
+      });
+      expect(ui.sessionStream.getSnapshot(laneKey).rows.size).toBe(161);
+      release();
+      await Promise.resolve();
+    }
+
+    await vi.advanceTimersByTimeAsync(61_000);
+    for (let i = 0; i < 6; i += 1) {
+      const snap = ui.sessionStream.getSnapshot(laneKeys[i]!);
+      expect(snap.rows.size).toBe(1);
+      expect(snap.rows.has(`live-only-${i}`)).toBe(true);
+    }
+  } finally {
+    ui.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("preserves deferred cut-tail live replies and open fragments across close, 10ms reopen, 61s TTL, and direct cache eviction", async () => {
+  vi.useFakeTimers();
+  const makeSavedRows = (i: number) =>
+    Array.from({ length: 160 }, (_, idx) => ({
+      id: `saved-${i}-${idx + 1}`,
+      occurrenceId: `saved-${i}-${idx + 1}`,
+      role: "evidence" as const,
+      text: `saved ${idx + 1}`,
+      when: 1000 + idx,
+      settled: true,
+      evidence: {
+        binding: { gateway, agentId: `a_ct_${i}`, sessionId: `s_ct_${i}` },
+        recordingId: `rec-ct-${i}`,
+        nativeVersion: { fileIdentity: `f-ct-${i}`, branchId: "main", revision: idx + 1 },
+        kind: "text",
+        label: "saved",
+        entry: { revision: idx + 1, ordinal: 0, branch_id: "main", record: {} },
+      },
+    }));
+
+  const agents = Array.from({ length: 6 }, (_, i) => ({
+    agentId: `a_ct_${i}`,
+    sessionId: `s_ct_${i}`,
+    gatewayUrl: gateway,
+    target: `ct-${i}`,
+  }));
+  const { ui } = setup((verb, args) => {
+    if (verb === "members") {
+      return {
+        members: agents.map((a) => ({
+          agentId: a.agentId,
+          sessionId: a.sessionId,
+          gatewayUrl: gateway,
+          name: a.target,
+          agent: "claude",
+          presence: "online",
+        })),
+      };
+    }
+    if (verb === "observe_tail") {
+      return { events: [], live: true, turnActive: false, activityLive: true };
+    }
+    if (verb === "session_transcript") {
+      const sid = (args as { sessionId?: string } | undefined)?.sessionId ?? "s_ct_0";
+      const idx = Math.max(0, Number(sid.split("_").at(-1)));
+      return {
+        mode: "replace",
+        events: makeSavedRows(idx),
+        head: { root_id: `f-ct-${idx}`, revision: 160 },
+        cursors: { before: null, after: { row_id: `saved-${idx}-160` } },
+      };
+    }
+  });
+  try {
+    await ui.store.refresh();
+
+    // Single-lane close + 10ms reopen with fresh saved history and empty observe_tail.
+    const auth0 = {
+      agentId: agents[0]!.agentId,
+      sessionId: agents[0]!.sessionId,
+      gatewayUrl: gateway,
+    };
+    const key0 = ui.sessionLaneKey(agents[0]!.target, auth0);
+    const release0 = ui.retainSessionObserver(agents[0]!.target, auth0.sessionId, auth0);
+    ui.sessionStream.seed(key0, makeSavedRows(0) as never, false);
+    ui.sessionStream.holdForReader(key0);
+    ui.sessionStream.apply({
+      session: key0,
+      runtimeSessionId: auth0.sessionId,
+      op: "upsert",
+      row: {
+        id: "deferred-reply-0",
+        occurrenceId: "deferred-reply-0",
+        role: "assistant",
+        text: "deferred assistant reply 0",
+        when: 2000,
+        settled: true,
+      },
+    });
+    expect(ui.sessionStream.getSnapshot(key0).waitingMessages).toBe(1);
+    release0();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ui.sessionStream.getSnapshot(key0).rows.has("deferred-reply-0")).toBe(true);
+    ui.sessionStream.seed(
+      key0,
+      makeSavedRows(0) as never,
+      false,
+      0,
+      {
+        headRootId: "f-ct-0",
+        headRevision: 160,
+        hasBefore: false,
+        hasAfter: false,
+        beforeCursor: null,
+        afterCursor: { rowId: "saved-0-160", seq: 160 },
+      },
+    );
+    const reopened0 = ui.sessionStream.getSnapshot(key0);
+    expect(reopened0.rows.size).toBe(161);
+    expect(reopened0.rows.get("deferred-reply-0")?.text).toBe("deferred assistant reply 0");
+
+    // Open fragment behind holdForReader survives strip, close, 61s TTL, and replay.
+    const authOpen = {
+      agentId: agents[1]!.agentId,
+      sessionId: agents[1]!.sessionId,
+      gatewayUrl: gateway,
+    };
+    const keyOpen = ui.sessionLaneKey(agents[1]!.target, authOpen);
+    const releaseOpen = ui.retainSessionObserver(agents[1]!.target, authOpen.sessionId, authOpen);
+    ui.sessionStream.seed(keyOpen, makeSavedRows(1) as never, false);
+    ui.sessionStream.holdForReader(keyOpen);
+    ui.sessionStream.apply({
+      session: keyOpen,
+      runtimeSessionId: authOpen.sessionId,
+      op: "append_text",
+      rowId: "open-frag-1",
+      delta: "partial streaming chunk",
+      sourceSeq: 5,
+    });
+    releaseOpen();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(61_000);
+    const afterOpenTtl = ui.sessionStream.getSnapshot(keyOpen);
+    expect(afterOpenTtl.rows.size).toBe(1);
+    expect(afterOpenTtl.rows.get("open-frag-1")?.text).toBe("partial streaming chunk");
+    expect(afterOpenTtl.openRowIds.has("open-frag-1")).toBe(true);
+
+    // Six lanes with deferred cut-tail replies survive 61s TTL and reopen with 161 rows.
+    const keys: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const a = agents[i]!;
+      const auth = { agentId: a.agentId, sessionId: a.sessionId, gatewayUrl: gateway };
+      const laneKey = ui.sessionLaneKey(a.target, auth);
+      keys.push(laneKey);
+      const release = ui.retainSessionObserver(a.target, auth.sessionId, auth);
+      ui.sessionStream.seed(laneKey, makeSavedRows(i) as never, false);
+      ui.sessionStream.holdForReader(laneKey);
+      ui.sessionStream.apply({
+        session: laneKey,
+        runtimeSessionId: a.sessionId,
+        op: "upsert",
+        row: {
+          id: `six-deferred-${i}`,
+          occurrenceId: `six-deferred-${i}`,
+          role: "assistant",
+          text: `six deferred reply ${i}`,
+          when: 3000 + i,
+          settled: true,
+        },
+      });
+      release();
+      await Promise.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(61_000);
+    for (let i = 0; i < 6; i += 1) {
+      const snap = ui.sessionStream.getSnapshot(keys[i]!);
+      expect(snap.rows.has(`six-deferred-${i}`)).toBe(true);
+    }
+
+    // Direct evictTranscriptCache on a cut-tail lane preserves deferred unrecorded rows.
+    const directKey = "direct-cut-tail-lane";
+    ui.sessionStream.seed(directKey, makeSavedRows(0) as never, false);
+    ui.sessionStream.holdForReader(directKey);
+    ui.sessionStream.apply({
+      session: directKey,
+      op: "upsert",
+      row: {
+        id: "direct-deferred",
+        occurrenceId: "direct-deferred",
+        role: "assistant",
+        text: "kept across direct evict",
+        when: 4000,
+        settled: true,
+      },
+    });
+    ui.sessionStream.evictTranscriptCache(directKey);
+    expect(ui.sessionStream.hasUnrecordedLiveRow(directKey)).toBe(true);
+    ui.sessionStream.seed(
+      directKey,
+      makeSavedRows(0) as never,
+      false,
+      0,
+      {
+        headRootId: "f-ct-0",
+        headRevision: 160,
+        hasBefore: false,
+        hasAfter: false,
+        beforeCursor: null,
+        afterCursor: { rowId: "saved-0-160", seq: 160 },
+      },
+    );
+    expect(ui.sessionStream.getSnapshot(directKey).rows.get("direct-deferred")?.text).toBe(
+      "kept across direct evict",
+    );
   } finally {
     ui.dispose();
     vi.useRealTimers();

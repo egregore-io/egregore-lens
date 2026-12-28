@@ -235,6 +235,11 @@ def test_portable_rejects_non_202_extra_result_fields_and_target_mismatches():
 
 def test_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_path):
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": GATEWAY, "pid": backend_module.os.getpid()},
+    )
     whoami_requests = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -360,6 +365,11 @@ def test_operator_lifecycle_authority_requires_human_admin_and_scope(
     monkeypatch, tmp_path, whoami, expected_authorized
 ):
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": GATEWAY, "pid": backend_module.os.getpid()},
+    )
     lifecycle_posts: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -428,6 +438,11 @@ def test_local_operator_control_credential_authorizes_lifecycle_and_fences_gener
     from lens_nexus_plugin import daemon_ipc
 
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": GATEWAY, "pid": backend_module.os.getpid()},
+    )
     async def _fake_ipc(**_kwargs):
         return daemon_ipc.DaemonOperatorToken(
             token="nx_op_test", daemon_boot_id="boot-test", name="Overseer", project="egregore"

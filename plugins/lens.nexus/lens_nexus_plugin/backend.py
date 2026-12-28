@@ -39,6 +39,15 @@ import weakref
 import httpx
 from pydantic import StrictBool, StrictInt
 
+from lens_nexus.outbound_guard import (
+    OperatorAddressChangedError,
+    authorization_header,
+    is_proof_valid_for,
+    open_httpx_client,
+    proof_of,
+    send_guarded_httpx_request,
+)
+
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
@@ -745,11 +754,56 @@ async def _probe_gateway_health(url: str) -> bool:
             _health_inflight.pop(url, None)
 
 
+def _validate_gateway_probe_url(url: object) -> str | None:
+    """Validate a Gateway address before issuing any health request.
+
+    `lens.nexus` declares only `network:localhost`, so the health probe requires
+    a clean loopback http:// or https:// origin (localhost, 127.0.0.1, ::1) with
+    optional valid port (1..=65535), no embedded credentials, no query/fragment,
+    and no path.
+    """
+    if not isinstance(url, str):
+        return None
+    trimmed = url.strip()
+    if (
+        not trimmed
+        or len(trimmed) > 2048
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in trimmed)
+        or "#" in trimmed
+        or "?" in trimmed
+    ):
+        return None
+    try:
+        parsed = httpx.URL(trimmed)
+    except (TypeError, ValueError, httpx.InvalidURL):
+        return None
+    if (
+        parsed.scheme not in ("http", "https")
+        or parsed.host not in _LOOPBACK_HOSTS
+        or parsed.userinfo
+        or parsed.query
+        or parsed.fragment
+        or parsed.raw_path not in (b"", b"/")
+        or parsed.port == 0
+    ):
+        return None
+    return trimmed.rstrip("/")
+
+
 async def _run_gateway_health_probe(url: str) -> bool:
+    validated = _validate_gateway_probe_url(url)
+    if validated is None:
+        return False
     timed_out = False
     try:
-        async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S) as client:
-            response = await client.get(url.rstrip("/") + _HEALTH_PATH)
+        async with open_httpx_client(
+            url=validated,
+            client_cls=httpx.AsyncClient,
+            timeout=_HEALTH_TIMEOUT_S,
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            response = await client.get(validated + _HEALTH_PATH)
         healthy = 200 <= response.status_code < 300
     except httpx.TimeoutException:
         timed_out = True
@@ -1169,7 +1223,7 @@ class _CommandIntentClient:
             "args": [_hrana_arg(param) for param in params],
             "want_rows": want_rows,
         }
-        async with httpx.AsyncClient(timeout=_LAUNCH_TIMEOUT_S) as client:
+        async with open_httpx_client(url=self.location, headers=headers, client_cls=httpx.AsyncClient, timeout=_LAUNCH_TIMEOUT_S) as client:
             response = await client.post(
                 self.location.rstrip("/") + "/v2/pipeline",
                 headers=headers,
@@ -1592,10 +1646,13 @@ class _LinkAdminTransport:
             raise PluginCommandError(
                 "Sign-in is in progress; gateway link action cancelled", kind="user"
             )
+        env_err = self._backend._env_bearer_error(self._gateway)
+        if env_err is not None:
+            raise PluginCommandError(env_err, kind="auth")
         if self._backend._session_source_generation != self._generation:
             raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
         if self._explicit_auth is not None:
-            if not self._backend._has_explicit_credentials():
+            if not self._backend._has_explicit_credentials(self._gateway):
                 raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
             cookie, csrf = self._backend._scoped_pair(self._gateway)
             if (
@@ -1609,8 +1666,12 @@ class _LinkAdminTransport:
             ):
                 raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
             return
+        if not self._backend._is_proven_local_gateway(self._gateway):
+            self._backend._link_auth.invalidate()
+            self._backend._link_scope = None
+            raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
         if (
-            self._backend._has_explicit_credentials()
+            self._backend._has_explicit_credentials(self._gateway)
             or getattr(self._backend, "_link_scope", None) != self._scope
             or (
                 self._bearer is not None
@@ -1633,7 +1694,7 @@ class _LinkAdminTransport:
     def _headers(self) -> dict[str, str]:
         if self._explicit_auth is not None:
             return self._explicit_auth.headers_for(self._gateway)
-        return {"Authorization": f"Bearer {self._bearer}"} if self._bearer is not None else {}
+        return {"Authorization": authorization_header(self._bearer)} if self._bearer is not None else {}
 
     def _verify_outgoing_request(
         self, request: httpx.Request, path: str, expected_headers: httpx.Headers
@@ -1675,9 +1736,10 @@ class _LinkAdminTransport:
             self._verify_outgoing_request(request, path, expected_headers)
 
         try:
-            async with httpx.AsyncClient(
+            async with open_httpx_client(
                 base_url=self._gateway,
                 headers=headers,
+                client_cls=httpx.AsyncClient,
                 timeout=(
                     timeout_s
                     if timeout_s is not None
@@ -1698,7 +1760,9 @@ class _LinkAdminTransport:
                 self._verify_outgoing_request(outgoing, path, expected_headers)
                 await self._check_scope()
                 self._check_scope_sync()
-                response = await client.send(outgoing, auth=None, follow_redirects=False)
+                response = await send_guarded_httpx_request(
+                    client, outgoing, auth=None, follow_redirects=False
+                )
                 await response.aread()
         except httpx.HTTPError as err:
             _invalidate_gateway_health(self._gateway)
@@ -1837,8 +1901,12 @@ class NexusBackend:
         self._portable_scope = None
         self._session_source_generation = self._observers.source_generation
         self._question_notes: set[asyncio.Task[Any]] = set()
-        self._recording_auth = RecordingAuth()
-        self._control_auth = LocalOperatorAuth()
+        self._recording_auth = RecordingAuth(
+            local_gateway_check=self._is_proven_local_gateway
+        )
+        self._control_auth = LocalOperatorAuth(
+            local_gateway_check=self._is_proven_local_gateway
+        )
         self._control_scope = None
         self._control_auth_error = None
         self._control_auth_stopped = False
@@ -1857,7 +1925,8 @@ class NexusBackend:
         self._control_auth_rejected_bearer: tuple[RecordingAuthScope, str] | None = None
         self._gateway_unready_for_auth = False
         self._link_auth = LinkAdminAuth(
-            login_in_progress=lambda: getattr(self, "_login_in_progress", 0) > 0
+            login_in_progress=lambda: getattr(self, "_login_in_progress", 0) > 0,
+            local_gateway_check=self._is_proven_local_gateway,
         )
         self._link_scope = None
         self._link_auth_error = None
@@ -2019,6 +2088,12 @@ class NexusBackend:
 
     def _push_local_operator_stream_headers(self, url: str, bearer: str) -> None:
         """Push rotated local-operator bearer headers to active stream readers."""
+        if self._env_bearer_error(url) is not None or not self._is_proven_local_gateway(url):
+            if self._fleet is not None and self._fleet.base_url.rstrip("/") == url.rstrip("/"):
+                self._fleet.stop()
+                self._fleet = None
+                self._fleet_headers = None
+            return
         headers = self._fleet_headers_for(bearer, None)
         self._observers.refresh_headers(url, headers)
         if (
@@ -2363,6 +2438,9 @@ class NexusBackend:
         """One portable client per resolved Gateway/auth scope."""
         url, _source = await self._resolve_gateway()
         _assert_loopback(url)
+        env_err = self._env_bearer_error(url)
+        if env_err is not None:
+            raise PluginCommandError(env_err, kind="auth")
         await self._ensure_local_operator_auth((url, _source))
         bearer = self._scoped_bearer(url)
         cookie, csrf = self._scoped_pair(url)
@@ -2500,7 +2578,7 @@ class NexusBackend:
     def _fleet_headers_for(bearer: str | None, cookie: str | None) -> dict[str, str]:
         headers: dict[str, str] = {}
         if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
+            headers["Authorization"] = authorization_header(bearer)
         if cookie:
             headers["Cookie"] = f"nexus_human={cookie}"
         return headers
@@ -2521,10 +2599,29 @@ class NexusBackend:
         same URL, topics and credentials.
         """
         desired_topics = topics or self._topics_for(url)
+        if self._env_bearer_error(url) is not None:
+            if self._fleet is not None:
+                self._fleet.stop()
+                self._fleet = None
+                self._fleet_headers = None
+            return
         if auth is None:
             cookie, csrf = self._scoped_pair(url)
             auth = NexusAuth(bearer=self._scoped_bearer(url), human_cookie=cookie,
                              csrf_token=csrf, gateway=url)
+        elif auth.bearer:
+            bearer_proof = proof_of(auth.bearer)
+            if (
+                bearer_proof is not None
+                and not is_proof_valid_for(bearer_proof, url)
+            ) or (
+                getattr(self, "_control_scope", None) is not None
+                and self._control_scope.gateway == url
+                and self._configured_bearer(url) is None
+                and not self._is_proven_local_gateway(url)
+            ):
+                self._retire_drifted_local_operator_auth(url)
+                return
         headers = self._fleet_headers_for(auth.bearer, auth.human_cookie)
         if (
             self._fleet is not None
@@ -2894,25 +2991,81 @@ class NexusBackend:
             self._last_discovery_only_gateway = None
         return resolved
 
+    def _storage(self):
+        return getattr(getattr(self, "_host", None), "storage", None)
+
+    def _is_proven_local_gateway(self, url: str) -> bool:
+        from lens_nexus_plugin.recording_auth import is_proven_local_gateway
+
+        return is_proven_local_gateway(url, _gateway_discovery(), pid_alive=_pid_alive)
+
+    def _unbound_env_bearer_error(self) -> str | None:
+        """True error when LENS_NEXUS_BEARER is present in env but empty or missing
+        LENS_NEXUS_GATEWAY_URL. Rejected immediately before any saved, legacy, or
+        operator credential fallback on HTTP and WS."""
+        if "LENS_NEXUS_BEARER" not in os.environ:
+            return None
+        bearer = self._usable_str(os.environ.get("LENS_NEXUS_BEARER"))
+        if not bearer:
+            return (
+                "LENS_NEXUS_BEARER is empty. Set LENS_NEXUS_BEARER and "
+                "LENS_NEXUS_GATEWAY_URL, or unset LENS_NEXUS_BEARER."
+            )
+        env_url = self._usable_str(os.environ.get("LENS_NEXUS_GATEWAY_URL"))
+        if not env_url:
+            return (
+                "LENS_NEXUS_BEARER is set without LENS_NEXUS_GATEWAY_URL. "
+                "Set LENS_NEXUS_GATEWAY_URL to the Gateway address, or unset LENS_NEXUS_BEARER."
+            )
+        return None
+
+    def _env_bearer_error(self, url: str | None = None) -> str | None:
+        """Strict environment credential validation without exception: as soon as
+        LENS_NEXUS_BEARER is present in os.environ, it is the sole credential source.
+        If it is empty, missing LENS_NEXUS_GATEWAY_URL, or bound to a different
+        Gateway than `url`, reject before any saved, legacy, or operator fallback."""
+        unbound = self._unbound_env_bearer_error()
+        if unbound is not None:
+            return unbound
+        if "LENS_NEXUS_BEARER" not in os.environ:
+            return None
+        env_url = self._usable_str(os.environ.get("LENS_NEXUS_GATEWAY_URL"))
+        if (
+            url is not None
+            and env_url is not None
+            and env_url.rstrip("/") != url.rstrip("/")
+        ):
+            return (
+                f"LENS_NEXUS_BEARER is bound to LENS_NEXUS_GATEWAY_URL ({env_url}), "
+                f"not {url}. Set LENS_NEXUS_GATEWAY_URL to match, or unset LENS_NEXUS_BEARER."
+            )
+        return None
+
+    def _using_env_bearer(self, url: str) -> bool:
+        if "LENS_NEXUS_BEARER" not in os.environ:
+            return False
+        bearer = self._usable_str(os.environ.get("LENS_NEXUS_BEARER"))
+        env_url = self._usable_str(os.environ.get("LENS_NEXUS_GATEWAY_URL"))
+        return bool(bearer and env_url and env_url.rstrip("/") == url.rstrip("/"))
+
     def _configured_bearer(self, url: str) -> str | None:
         """The bearer ONLY if its provenance binds it to the gateway at
-        `url` (Maintainer, dm m_d893c97e): an env bearer belongs to the env-
-        configured gateway, a stored bearer to its stored bearerGatewayUrl,
-        a legacy-config bearer to the legacy gatewayUrl. A bearer with no
-        recorded gateway cannot prove where it belongs — fail closed, zero
-        HTTP / zero WS. Presence alone stopped being proof the moment the
-        effective URL could change under manual/discovery fallback."""
+        `url` (Maintainer, dm m_d893c97e): when LENS_NEXUS_BEARER is set in
+        the environment it is the sole credential source (fail closed on
+        empty/unbound/mismatch with no saved or legacy fallback). Otherwise a
+        stored bearer belongs to its stored bearerGatewayUrl and a legacy-config
+        bearer to the legacy gatewayUrl."""
+        if "LENS_NEXUS_BEARER" in os.environ:
+            if self._env_bearer_error(url) is not None:
+                return None
+            return self._usable_str(os.environ.get("LENS_NEXUS_BEARER"))
         rejected = getattr(self, "_rejected_explicit_auth_urls", None)
         if rejected and url in rejected:
             return None
-        env_bearer = self._usable_str(os.environ.get("LENS_NEXUS_BEARER"))
-        if env_bearer:
-            env_url = self._usable_str(os.environ.get("LENS_NEXUS_GATEWAY_URL"))
-            if env_url == url:
-                return env_bearer
-        stored = self._usable_str(self._host.storage.get("bearer"))
+        storage = self._storage()
+        stored = self._usable_str(storage.get("bearer")) if storage is not None else None
         if stored:
-            bound = self._usable_str(self._host.storage.get("bearerGatewayUrl"))
+            bound = self._usable_str(storage.get("bearerGatewayUrl"))
             if bound == url:
                 return stored
         legacy = self._read_legacy_config_dict()
@@ -2921,40 +3074,87 @@ class NexusBackend:
             return legacy_bearer
         return None
 
+    def _retire_drifted_local_operator_auth(self, url: str) -> None:
+        """Discard kept operator credentials across all lanes and stop active streams bound to `url`."""
+        cancel_refresh = getattr(self, "_cancel_proactive_control_auth_refresh", None)
+        if callable(cancel_refresh):
+            cancel_refresh()
+        control_auth = getattr(self, "_control_auth", None)
+        if control_auth is not None:
+            control_auth.invalidate()
+        self._control_scope = None
+        self._last_control_bearer = None
+        self._last_control_proof = None
+        link_auth = getattr(self, "_link_auth", None)
+        if link_auth is not None:
+            link_auth.invalidate()
+        self._link_scope = None
+        recording_auth = getattr(self, "_recording_auth", None)
+        if recording_auth is not None:
+            recording_auth.invalidate()
+        fleet = getattr(self, "_fleet", None)
+        if fleet is not None and getattr(fleet, "base_url", "").rstrip("/") == url.rstrip("/"):
+            fleet.stop()
+            self._fleet = None
+            self._fleet_headers = None
+        observers = getattr(self, "_observers", None)
+        if observers is not None and hasattr(observers, "invalidate_source"):
+            self._session_source_generation = uuid.uuid4().hex
+            observers.invalidate_source(self._session_source_generation)
+
     def _scoped_bearer(self, url: str) -> str | None:
+        if self._env_bearer_error(url) is not None:
+            if getattr(self, "_control_scope", None) is not None:
+                self._retire_drifted_local_operator_auth(url)
+            return None
         configured = self._configured_bearer(url)
         scope = getattr(self, "_control_scope", None)
         if configured or scope is None or scope.gateway != url:
             return configured
+        if not self._is_proven_local_gateway(url):
+            # Daemon discovery moved away from this address: discard kept operator credentials
+            # and stop active streams bound to the old address.
+            self._retire_drifted_local_operator_auth(url)
+            return None
         # Synchronous readiness never treats expired or replaced authority as live.
-        if self._has_explicit_credentials(url) or scope.generation != self._session_source_generation:
+        if (
+            self._env_bearer_error(url) is not None
+            or self._has_explicit_credentials(url)
+            or scope.generation != self._session_source_generation
+        ):
             return None
         return self._control_auth.bearer(scope)
 
     def _is_user_chosen_other_gateway(self, url: str, source: str | None = None) -> bool:
-        """True when the user explicitly chose a Gateway other than the local discovered one.
-        A sign-in for another Gateway must never be silently replaced by local operator access."""
+        """True when `url` is NOT the local daemon's discovered Gateway."""
         if not url:
             return False
-        if not is_local_gateway_url(url):
+        return not self._is_proven_local_gateway(url)
+
+    def _has_stored_or_legacy_material(self) -> bool:
+        storage = self._storage()
+        if storage is not None and any(
+            storage.get(key) is not None for key in ("bearer", "humanCookie", "csrfToken")
+        ):
             return True
-        try:
-            choice = self._host.storage.get("gatewayChoice")
-            stored_url = self._host.storage.get("gatewayUrl")
-        except Exception:
-            return False
-        if choice == "manual" and isinstance(stored_url, str) and stored_url.rstrip("/") == url.rstrip("/"):
-            discovered = _gateway_discovery()
-            discovered_url = discovered.get("url") if isinstance(discovered, dict) else None
-            if not isinstance(discovered_url, str) or discovered_url.rstrip("/") != url.rstrip("/"):
+        legacy_path = _legacy_config_path()
+        if legacy_path.is_file():
+            try:
+                legacy = json.loads(legacy_path.read_text())
+                if not isinstance(legacy, dict) or legacy.get("bearer") is not None:
+                    return True
+            except (OSError, ValueError, UnicodeError):
                 return True
         return False
 
     def _has_explicit_credentials(self, url: str | None = None) -> bool:
-        """True ONLY when saved/env credentials are complete and usable for the active Gateway.
-        Half-pairs (e.g. humanCookie without csrfToken or authGatewayUrl), credentials minted for
-        a different Gateway, and unreadable/corrupt legacy nexus.json files never block normal
-        local operator access."""
+        """True when environment credentials are set (strictly, even if empty/misbound),
+        when complete usable credentials match the active Gateway, or when stored/legacy
+        material is present on any Gateway that is NOT the proven local discovered Gateway.
+
+        Stored and legacy leftovers (half cookies, foreign Gateway credentials, blank/malformed
+        values, unreadable nexus.json) are ignored ONLY on the proven local discovered Gateway.
+        """
         target_url = url
         if target_url is None:
             prior = getattr(self, "_last_gateway_selection", None)
@@ -2965,50 +3165,60 @@ class NexusBackend:
                 if scope is not None:
                     target_url = scope.gateway
 
+        if "LENS_NEXUS_BEARER" in os.environ:
+            return True
+
         rejected = getattr(self, "_rejected_explicit_auth_urls", None)
         if target_url is not None and rejected and target_url in rejected:
             return False
 
-        env_bearer = self._usable_str(os.environ.get("LENS_NEXUS_BEARER"))
-        env_url = self._usable_str(os.environ.get("LENS_NEXUS_GATEWAY_URL"))
-        if env_bearer and env_url and (target_url is None or env_url == target_url):
-            return True
+        proven_local = (
+            self._is_proven_local_gateway(target_url)
+            if isinstance(target_url, str) and target_url
+            else False
+        )
+        if not proven_local:
+            return self._has_stored_or_legacy_material()
 
-        storage = self._host.storage
-        stored_bearer = self._usable_str(storage.get("bearer"))
-        bearer_url = self._usable_str(storage.get("bearerGatewayUrl"))
-        if stored_bearer and bearer_url and (target_url is None or bearer_url == target_url):
-            return True
+        storage = self._storage()
+        if storage is not None:
+            stored_bearer = self._usable_str(storage.get("bearer"))
+            bearer_url = self._usable_str(storage.get("bearerGatewayUrl"))
+            if stored_bearer and bearer_url and bearer_url == target_url:
+                return True
 
-        cookie = self._usable_str(storage.get("humanCookie"))
-        csrf = self._usable_str(storage.get("csrfToken"))
-        auth_url = self._usable_str(storage.get("authGatewayUrl"))
-        if cookie and csrf and auth_url and (target_url is None or auth_url == target_url):
-            return True
+            cookie = self._usable_str(storage.get("humanCookie"))
+            csrf = self._usable_str(storage.get("csrfToken"))
+            auth_url = self._usable_str(storage.get("authGatewayUrl"))
+            if cookie and csrf and auth_url and auth_url == target_url:
+                return True
 
         legacy = self._read_legacy_config_dict()
         legacy_bearer = self._usable_str(legacy.get("bearer"))
         legacy_url = self._usable_str(legacy.get("gatewayUrl"))
-        if legacy_bearer and legacy_url and (target_url is None or legacy_url == target_url):
+        if legacy_bearer and legacy_url and legacy_url == target_url:
             return True
         return False
 
     def _retire_rejected_local_explicit_credentials(
         self, url: str, source: str | None = None
     ) -> bool:
-        """When the local Gateway refuses a saved sign-in (HTTP 401 / expired), retire that
-        stale local sign-in so normal local operator access takes over automatically.
-        Never replaces a sign-in chosen by the user for another Gateway."""
-        if self._is_user_chosen_other_gateway(url, source):
+        """When the proven local Gateway refuses a saved sign-in (HTTP 401 / expired), retire
+        that stale local sign-in so normal local operator access takes over automatically.
+        Never replaces LENS_NEXUS_BEARER and never replaces credentials for another Gateway."""
+        if self._using_env_bearer(url) or self._env_bearer_error(url) is not None:
             return False
-        storage = self._host.storage
-        if storage.get("authGatewayUrl") == url:
-            storage.set("humanCookie", None)
-            storage.set("csrfToken", None)
-            storage.set("authGatewayUrl", None)
-        if storage.get("bearerGatewayUrl") == url:
-            storage.set("bearer", None)
-            storage.set("bearerGatewayUrl", None)
+        if not self._is_proven_local_gateway(url):
+            return False
+        storage = self._storage()
+        if storage is not None:
+            if storage.get("authGatewayUrl") == url:
+                storage.set("humanCookie", None)
+                storage.set("csrfToken", None)
+                storage.set("authGatewayUrl", None)
+            if storage.get("bearerGatewayUrl") == url:
+                storage.set("bearer", None)
+                storage.set("bearerGatewayUrl", None)
         rejected = getattr(self, "_rejected_explicit_auth_urls", None)
         if not isinstance(rejected, set):
             rejected = set()
@@ -3064,27 +3274,44 @@ class NexusBackend:
                 pass
         target_url = expected_source[0] if expected_source is not None else None
         target_src = expected_source[1] if expected_source is not None else None
-        if target_url is not None and self._is_user_chosen_other_gateway(target_url, target_src):
-            return
-        if self._has_explicit_credentials(target_url):
+        env_err = self._env_bearer_error(target_url)
+        if env_err is not None or self._has_explicit_credentials(target_url):
             self._cancel_proactive_control_auth_refresh()
             if self._control_scope is not None:
                 self._control_auth.invalidate()
                 self._control_scope = None
-                self._control_auth_error = None
                 self._control_auth_stopped = False
                 self._last_control_bearer = None
                 self._last_control_proof = None
                 self._control_auth_rejected_bearer = None
                 self._control_auth_last_boot_id = None
                 self._reset_control_auth_retry()
+            self._control_auth_error = env_err
+            return
+        if target_url is not None and not self._is_proven_local_gateway(target_url):
+            if self._control_scope is not None:
+                self._cancel_proactive_control_auth_refresh()
+                self._control_auth.invalidate()
+                self._control_scope = None
+                self._last_control_bearer = None
+                self._last_control_proof = None
             return
         if target_src is not None and target_src not in ("env", "storage", "discovery", "legacy"):
             return
         scope = await self._recording_auth_scope()
         if expected_source is not None and expected_source != (scope.gateway, scope.source):
             raise PluginCommandError("Gateway control scope changed before authentication", kind="user")
-        if self._is_user_chosen_other_gateway(scope.gateway, scope.source):
+        env_err = self._env_bearer_error(scope.gateway)
+        if env_err is not None:
+            self._control_auth_error = env_err
+            return
+        if not self._is_proven_local_gateway(scope.gateway):
+            if self._control_scope is not None:
+                self._cancel_proactive_control_auth_refresh()
+                self._control_auth.invalidate()
+                self._control_scope = None
+                self._last_control_bearer = None
+                self._last_control_proof = None
             return
         if self._has_explicit_credentials(scope.gateway):
             return
@@ -3122,7 +3349,12 @@ class NexusBackend:
             else self._control_auth.bearer(scope)
         )
         async def is_current():
-            return not self._has_explicit_credentials(scope.gateway) and scope == await self._recording_auth_scope()
+            return (
+                self._env_bearer_error(scope.gateway) is None
+                and self._is_proven_local_gateway(scope.gateway)
+                and not self._has_explicit_credentials(scope.gateway)
+                and scope == await self._recording_auth_scope()
+            )
         attempt_epoch = getattr(self, "_control_auth_retry_epoch", 0)
         try:
             await self._control_auth.acquire(
@@ -3139,6 +3371,15 @@ class NexusBackend:
             raise
         except RecordingAuthError as error:
             if not await is_current():
+                if (
+                    not self._is_proven_local_gateway(scope.gateway)
+                    or self._env_bearer_error(scope.gateway) is not None
+                ):
+                    self._cancel_proactive_control_auth_refresh()
+                    self._control_auth.invalidate()
+                    self._control_scope = None
+                    self._last_control_bearer = None
+                    self._last_control_proof = None
                 raise
             detail = str(error).replace("recording", "control")
             if isinstance(error, (LocalOperatorUnavailable, TransientAuthError)):
@@ -3194,6 +3435,19 @@ class NexusBackend:
             self._schedule_proactive_control_auth_refresh(scope)
 
     async def _check_control_scope(self, scope: RecordingAuthScope, bearer: str) -> None:
+        env_err = self._env_bearer_error(scope.gateway)
+        if env_err is not None:
+            self._control_auth.invalidate()
+            self._control_scope = None
+            self._last_control_bearer = None
+            self._last_control_proof = None
+            raise PluginCommandError(env_err, kind="auth")
+        if not self._is_proven_local_gateway(scope.gateway):
+            self._control_auth.invalidate()
+            self._control_scope = None
+            self._last_control_bearer = None
+            self._last_control_proof = None
+            raise PluginCommandError("Gateway control scope changed before dispatch", kind="user")
         if (self._has_explicit_credentials(scope.gateway) or scope != self._control_scope
                 or scope != await self._recording_auth_scope()
                 or self._control_auth.bearer(scope) != bearer):
@@ -3303,7 +3557,10 @@ class NexusBackend:
         if expected_gateway_url is not None and expected_gateway_url.rstrip("/") != url.rstrip("/"):
             raise PluginCommandError("link gateway no longer matches the captured gateway", kind="user")
 
-        if self._has_explicit_credentials():
+        env_err = self._env_bearer_error(url)
+        if env_err is not None:
+            raise PluginCommandError(env_err, kind="auth")
+        if self._has_explicit_credentials(url):
             if hasattr(self, "_link_auth") and getattr(self, "_link_scope", None) is not None:
                 self._link_auth.invalidate()
                 self._link_scope = None
@@ -3313,7 +3570,7 @@ class NexusBackend:
             self._check_link_login_in_progress()
             if (
                 self._session_source_generation != generation
-                or not self._has_explicit_credentials()
+                or not self._has_explicit_credentials(url)
             ):
                 raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
             cookie, csrf = self._scoped_pair(url)
@@ -3345,12 +3602,14 @@ class NexusBackend:
         self._link_scope = scope
 
         bearer: str | None = None
-        if scope.source in ("env", "storage", "discovery", "legacy"):
+        if scope.source in ("env", "storage", "discovery", "legacy") and self._is_proven_local_gateway(scope.gateway):
             if not getattr(self, "_link_auth_stopped", False):
                 async def is_current():
                     return (
                         getattr(self, "_login_in_progress", 0) == 0
-                        and not self._has_explicit_credentials()
+                        and self._env_bearer_error(scope.gateway) is None
+                        and self._is_proven_local_gateway(scope.gateway)
+                        and not self._has_explicit_credentials(scope.gateway)
                         and self._session_source_generation == generation
                         and scope == await self._recording_auth_scope()
                     )
@@ -3405,7 +3664,9 @@ class NexusBackend:
             bearer = self._link_auth.bearer(scope)
             if bearer and (
                 scope.generation != self._session_source_generation
-                or self._has_explicit_credentials()
+                or self._env_bearer_error(scope.gateway) is not None
+                or not self._is_proven_local_gateway(scope.gateway)
+                or self._has_explicit_credentials(scope.gateway)
                 or getattr(self, "_login_in_progress", 0) > 0
             ):
                 raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
@@ -3424,11 +3685,14 @@ class NexusBackend:
         url, source = await self._resolve_gateway()
         logger.debug("nexus gateway resolved: %s (source=%s)", url, source)
         _assert_loopback(url)
+        env_err = self._env_bearer_error(url)
+        if env_err is not None:
+            raise PluginCommandError(env_err, kind="auth")
         await self._ensure_local_operator_auth((url, source))
         headers: dict[str, str] = {}
         bearer = self._scoped_bearer(url)
         if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
+            headers["Authorization"] = authorization_header(bearer)
         # The web-console session cookie (from nexus.login) carries the
         # HUMAN identity: attributed posts + the Principal that command
         # intents (session prompt-inject) REQUIRE. Gateway-scoped: a pair
@@ -3511,10 +3775,12 @@ class NexusBackend:
                 await response.aread()
                 await self._check_control_scope(scope, bearer)
             hooks = {"request": [check_request], "response": [check_response]}
-        return httpx.AsyncClient(
+        return open_httpx_client(
             base_url=url,
             headers=headers,
+            client_cls=httpx.AsyncClient,
             timeout=_TIMEOUT_S,
+            on_drift=lambda: self._retire_drifted_local_operator_auth(url),
             **({"event_hooks": hooks, "trust_env": False, "follow_redirects": False} if hooks else {}),
         )
 
@@ -3767,7 +4033,9 @@ class NexusBackend:
                 # Recheck right before the wire send with no awaits remaining.
                 _check_source_generation("before dispatch")
                 # Send the inspected immutable request, without a second ambient header/URL build.
-                return await http_client.send(outgoing, auth=None, follow_redirects=False)
+                return await send_guarded_httpx_request(
+                    http_client, outgoing, auth=None, follow_redirects=False
+                )
             return await http_client.get(
                 path,
                 params=params or {},
@@ -3942,11 +4210,14 @@ class NexusBackend:
         where the effective URL changes with no storage write. A pre-scoping
         legacy pair (no stamp) cannot prove its minting gateway and is
         fail-closed: one re-login re-arms it (Maintainer, dm m_92fba26d)."""
-        if self._usable_str(self._host.storage.get("authGatewayUrl")) != url:
+        if "LENS_NEXUS_BEARER" in os.environ:
+            return None, None
+        storage = self._storage()
+        if storage is None or self._usable_str(storage.get("authGatewayUrl")) != url:
             return None, None
         return (
-            self._usable_str(self._host.storage.get("humanCookie")),
-            self._usable_str(self._host.storage.get("csrfToken")),
+            self._usable_str(storage.get("humanCookie")),
+            self._usable_str(storage.get("csrfToken")),
         )
 
     def _write_authenticated(self, url: str) -> bool:
@@ -4239,7 +4510,10 @@ class NexusBackend:
         explicit_before = self._has_explicit_credentials(url)
         explicit_key_before = self._operator_lifecycle_cache_key(url) if explicit_before else None
         write_auth = self._write_authenticated(url)
-        explicit_signin_error: str | None = None
+        env_bearer_err = self._env_bearer_error(url)
+        explicit_signin_error: str | None = env_bearer_err
+        if env_bearer_err is not None:
+            write_auth = False
         lifecycle_authorized = (
             await self._resolve_operator_lifecycle_authority(url)
             if portable.connected and write_auth
@@ -4247,6 +4521,7 @@ class NexusBackend:
         )
         if (
             portable.connected
+            and env_bearer_err is None
             and explicit_before
             and explicit_key_before is not None
             and not lifecycle_authorized
@@ -4255,8 +4530,8 @@ class NexusBackend:
             and self._operator_lifecycle_cache_key(url) == explicit_key_before
         ):
             # Exact current saved credential for `url` was refused by `/api/v1/whoami` (HTTP 401).
-            # On the local Gateway, retire it and fall back to normal local operator access.
-            # On a user-chosen other Gateway, never replace silently: ask to sign in.
+            # On the proven local Gateway, retire stored credentials and fall back to local operator
+            # access. Never retire LENS_NEXUS_BEARER and never replace sign-in on another Gateway.
             self._last_whoami_rejected_key = None
             if self._retire_rejected_local_explicit_credentials(url, _source):
                 self._reset_control_auth_retry()
@@ -4267,13 +4542,21 @@ class NexusBackend:
                     if write_auth
                     else False
                 )
+            elif self._using_env_bearer(url):
+                write_auth = False
+                explicit_signin_error = (
+                    "LENS_NEXUS_BEARER was refused by the Gateway. Set a valid "
+                    "LENS_NEXUS_BEARER for LENS_NEXUS_GATEWAY_URL, or unset LENS_NEXUS_BEARER."
+                )
             else:
                 write_auth = False
                 explicit_signin_error = "Sign in to this Gateway to continue."
         elif (
             portable.connected
+            and explicit_signin_error is None
             and not write_auth
-            and self._is_user_chosen_other_gateway(url, _source)
+            and not self._is_proven_local_gateway(url)
+            and (_source == "storage" or explicit_before)
         ):
             explicit_signin_error = "Sign in to this Gateway to continue."
         control_scope = getattr(self, "_control_scope", None)
@@ -4324,11 +4607,13 @@ class NexusBackend:
             self._last_discovery_only_gateway = None
             self._last_proved_viewer = None
             return {"ok": True, "url": None, "source": "auto"}
-        url = url.rstrip("/")
-        if not url.startswith(("http://", "https://")):
+        validated = _validate_gateway_probe_url(url)
+        if validated is None:
             raise PluginCommandError(
-                "gateway URL must start with http:// or https://", kind="user"
+                "gateway URL must be a valid loopback http:// or https:// address with no credentials, path, or query",
+                kind="user",
             )
+        url = validated
         _invalidate_gateway_health(url)
         if not await _probe_gateway_health(url):
             raise PluginCommandError(
@@ -7454,10 +7739,12 @@ class NexusBackend:
 
     async def _recording_auth_scope(self) -> RecordingAuthScope:
         gateway, source = await self._resolve_gateway()
+        env_err = self._env_bearer_error(gateway)
         raw_cookie, raw_csrf = self._scoped_pair(gateway)
         # Only pass a complete, non-empty scoped cookie+CSRF pair into RecordingAuthScope.
         # Half pairs (e.g. legacy humanCookie without csrfToken or authGatewayUrl), foreign
-        # Gateway credentials, or corrupt legacy nexus.json must never block local operator access.
+        # Gateway credentials, or corrupt legacy nexus.json are ignored ONLY on the proven
+        # local discovered Gateway.
         has_complete_pair = (
             isinstance(raw_cookie, str)
             and bool(raw_cookie.strip())
@@ -7466,16 +7753,18 @@ class NexusBackend:
         )
         cookie = raw_cookie if has_complete_pair else None
         csrf = raw_csrf if has_complete_pair else None
-        is_other_gateway = self._is_user_chosen_other_gateway(gateway, source)
-        configured_unbound = False
-        if is_other_gateway:
-            storage = self._host.storage
-            configured = [
-                (os.environ.get("LENS_NEXUS_BEARER"), os.environ.get("LENS_NEXUS_GATEWAY_URL")),
-                (storage.get("bearer"), storage.get("bearerGatewayUrl")),
-                (storage.get("humanCookie"), storage.get("authGatewayUrl")),
-                (storage.get("csrfToken"), storage.get("authGatewayUrl")),
-            ]
+        proven_local = self._is_proven_local_gateway(gateway)
+        configured_unbound = env_err is not None
+        unbound_reason = env_err
+        if not configured_unbound and not proven_local:
+            storage = self._storage()
+            configured: list[tuple[Any, Any]] = []
+            if storage is not None:
+                configured.extend([
+                    (storage.get("bearer"), storage.get("bearerGatewayUrl")),
+                    (storage.get("humanCookie"), storage.get("authGatewayUrl")),
+                    (storage.get("csrfToken"), storage.get("authGatewayUrl")),
+                ])
             invalid_legacy = False
             legacy_path = _legacy_config_path()
             if legacy_path.is_file():
@@ -7485,7 +7774,7 @@ class NexusBackend:
                         invalid_legacy = True
                     else:
                         configured.append((legacy.get("bearer"), legacy.get("gatewayUrl")))
-                except (OSError, ValueError):
+                except (OSError, ValueError, UnicodeError):
                     invalid_legacy = True
             configured_unbound = invalid_legacy or any(
                 value is not None and (type(value) is not str or not value or bound != gateway)
@@ -7499,6 +7788,7 @@ class NexusBackend:
             cookie=cookie,
             csrf=csrf,
             configured_unbound=configured_unbound,
+            unbound_reason=unbound_reason,
         )
 
     _GATEWAY_HISTORY_MAX_CONCURRENT = 4
@@ -7537,8 +7827,17 @@ class NexusBackend:
         scope = await self._recording_auth_scope()
         if scope.gateway != body.expected_gateway_url or scope.generation != generation:
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+        operator_derived = (
+            getattr(scope, "bearer", None) is None
+            and getattr(scope, "cookie", None) is None
+        )
+
         async def is_current():
+            if operator_derived and not self._is_proven_local_gateway(scope.gateway):
+                self._recording_auth.invalidate()
+                return False
             return scope == await self._recording_auth_scope()
+
         binding = {
             "gateway": scope.gateway,
             "agentId": body.agent_id,
@@ -7553,7 +7852,20 @@ class NexusBackend:
         try:
             credential = await self._recording_auth.acquire(scope, is_current)
             if not await is_current():
+                if getattr(credential, "local_identity", None) is not None:
+                    self._recording_auth.invalidate_family(scope, credential)
                 raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+
+            def _check_before_recording_send() -> None:
+                if (
+                    getattr(credential, "local_identity", None) is not None
+                    and not self._is_proven_local_gateway(scope.gateway)
+                ):
+                    self._recording_auth.invalidate_family(scope, credential)
+                    raise LocalOperatorUnavailable(
+                        "Gateway recording unavailable: operator proof is only valid for the local daemon's discovered Gateway"
+                    )
+
             sem = self._gateway_history_semaphore()
             wait_started = time.monotonic()
             async with sem:
@@ -7572,11 +7884,24 @@ class NexusBackend:
                         },
                     )
                 if wait_ms > 0.0 and not await is_current():
+                    if getattr(credential, "local_identity", None) is not None:
+                        self._recording_auth.invalidate_family(scope, credential)
                     raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
+                _check_before_recording_send()
                 try:
-                    result = await read_history(binding, credential.access_token, cursor=body.anchor_row_id,
-                                                direction=body.direction, limit=body.limit,
-                                                **({} if effective_with_status else {"with_status": False}))
+                    result = await read_history(
+                        binding,
+                        credential.access_token,
+                        cursor=body.anchor_row_id,
+                        direction=body.direction,
+                        limit=body.limit,
+                        **(
+                            {"before_request": _check_before_recording_send}
+                            if getattr(credential, "local_identity", None) is not None
+                            else {}
+                        ),
+                        **({} if effective_with_status else {"with_status": False}),
+                    )
                 except Exception as error:
                     if not await is_current():
                         raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config") from None
@@ -8077,6 +8402,9 @@ class NexusBackend:
     ) -> tuple[str, dict[str, str], tuple[str, ...], str | None, str | None, str | None]:
         portable = await self._nexus()
         url = portable.configured_gateway
+        env_err = self._env_bearer_error(url)
+        if env_err is not None:
+            raise PluginCommandError(env_err, kind="auth")
         if (
             expected_gateway_url is not None
             and expected_gateway_url.rstrip("/") != url.rstrip("/")
@@ -8087,7 +8415,7 @@ class NexusBackend:
         headers: dict[str, str] = {}
         bearer = self._scoped_bearer(url)
         if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
+            headers["Authorization"] = authorization_header(bearer)
         cookie, csrf = self._scoped_pair(url)
         protocols: tuple[str, ...] = ()
         if cookie and csrf:
@@ -11318,8 +11646,8 @@ class NexusBackend:
                             kind="upstream",
                         )
                     _check_source_generation("before dispatch")
-                    response = await client.send(
-                        outgoing, auth=None, follow_redirects=False
+                    response = await send_guarded_httpx_request(
+                        client, outgoing, auth=None, follow_redirects=False
                     )
                 else:
                     response = await client.put(path, json=payload)
@@ -12703,7 +13031,7 @@ class NexusBackend:
         headers = {}
         bearer = self._scoped_bearer(url)
         if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
+            headers["Authorization"] = authorization_header(bearer)
         cookie, csrf = self._scoped_pair(url)
         protocols: tuple[str, ...] = ()
         # The tail shares the live/command reader. Preserve its exact

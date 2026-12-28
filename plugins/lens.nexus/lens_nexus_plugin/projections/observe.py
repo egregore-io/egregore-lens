@@ -22,6 +22,14 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import aiohttp
 import httpx
+from lens_nexus.outbound_guard import (
+    OperatorAddressChangedError,
+    OperatorToken,
+    materialize_ws_refresh_bearer,
+    open_aiohttp_session,
+    open_ws_connect,
+    proof_of,
+)
 from lens_nexus.models.hook_requests import HOOK_FRAMES
 from lens_nexus.send_timing import SendTiming, current_send
 from lens_nexus.models.sessions import (
@@ -154,7 +162,11 @@ def _extract_bearer_token(headers: Mapping[str, str] | None) -> str | None:
         if isinstance(key, str) and key.lower() == "authorization" and isinstance(value, str):
             parts = value.strip().split(None, 1)
             if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
-                return parts[1].strip()
+                raw = parts[1].strip()
+                proof = proof_of(value)
+                if proof is not None and proof.token == raw:
+                    return OperatorToken(proof.token, issued_by=proof.issued_by, kind=proof.kind)
+                return raw
     return None
 
 
@@ -2808,6 +2820,10 @@ class ObserveReader:
                 )
                 self._emit_mutation({"op": "cursor_reset"})
                 continue
+            except OperatorAddressChangedError:
+                self.live = False
+                self.stop()
+                return
             except aiohttp.WSServerHandshakeError as err:
                 self.live = False
                 self._close_streak = None
@@ -2956,11 +2972,15 @@ class ObserveReader:
             self._last_connect_bearer = _extract_bearer_token(connect_headers)
             self._pending_auth_refresh_bearer = None
             self._inflight_auth_refresh_bearer = None
-            async with aiohttp.ClientSession(headers=connect_headers) as session:
-                async with session.ws_connect(
+            async with open_aiohttp_session(
+                url, headers=connect_headers, on_drift=self.stop
+            ) as session:
+                async with open_ws_connect(
+                    session,
                     url,
                     heartbeat=_HEARTBEAT_S,
                     protocols=self._protocols,
+                    on_drift=self.stop,
                 ) as ws:
                     with self._lock:
                         self.live = True
@@ -3115,15 +3135,21 @@ class ObserveReader:
                 url = self._ws_url(checkpoint=checkpoint)
                 if self._recording_stalled:
                     return
-                async with aiohttp.ClientSession(headers=self._recording_headers) as session:
-                    async with session.ws_connect(
+                async with open_aiohttp_session(
+                    url, headers=self._recording_headers, on_drift=self.stop
+                ) as session:
+                    async with open_ws_connect(
+                        session,
                         # Capacity intentionally pauses receive(), which also
                         # services aiohttp PONGs. No client heartbeat deadline
                         # on this socket; the live/control heartbeat is unchanged.
-                        url, protocols=self._recording_protocols,
+                        url, protocols=self._recording_protocols, on_drift=self.stop,
                     ) as ws:
                         await self._receive_recording_messages(ws)
                 backoff = _BACKOFF_BASE_S
+            except OperatorAddressChangedError:
+                self._stall_recording("Gateway address changed, sign in anew")
+                return
             except aiohttp.WSServerHandshakeError as error:
                 if error.status in (401, 403):
                     self._stall_recording(f"Nexus recording authorization rejected: HTTP {error.status}")
@@ -3463,9 +3489,14 @@ class ObserveReader:
                 if isinstance(refresh_bearer, str) and refresh_bearer:
                     self._pending_auth_refresh_bearer = None
                     if refresh_bearer != getattr(self, "_last_connect_bearer", None):
+                        wire_bearer = materialize_ws_refresh_bearer(
+                            self._base_url,
+                            refresh_bearer,
+                            on_drift=self.stop,
+                        )
                         self._inflight_auth_refresh_bearer = refresh_bearer
                         await ws.send_str(
-                            json.dumps({"t": "auth.refresh", "bearer": refresh_bearer})
+                            json.dumps({"t": "auth.refresh", "bearer": wire_bearer})
                         )
                         continue
                 if require_binding and not self._has_verified_captured_binding():
@@ -9812,6 +9843,10 @@ class TopicEventReader:
             try:
                 asyncio.run(self._run_ws_once())
                 backoff = _BACKOFF_BASE_S
+            except OperatorAddressChangedError:
+                self.live = False
+                self.stop()
+                return
             except aiohttp.WSServerHandshakeError as err:
                 self.live = False
                 if self._stop.is_set():
@@ -9901,7 +9936,12 @@ class TopicEventReader:
                     request_headers = dict(self._headers)
                 refused_auth = False
                 try:
-                    async with aiohttp.ClientSession(headers=request_headers, timeout=timeout) as session:
+                    async with open_aiohttp_session(
+                        url,
+                        headers=request_headers,
+                        timeout=timeout,
+                        on_drift=self.stop,
+                    ) as session:
                         async with session.get(url, headers={"Accept": "text/event-stream"}) as resp:
                             if resp.status in (404, 405):
                                 logger.info("roster change stream unavailable on %s (HTTP %s); roster reads stay on demand",
@@ -9948,6 +9988,10 @@ class TopicEventReader:
                                         if isinstance(frame.get("op"), str) and frame["op"].strip():
                                             event_payload["op"] = frame["op"].strip()
                                         await self._emit(event_payload)
+                except OperatorAddressChangedError:
+                    self.member_events_live = False
+                    self.stop()
+                    return
                 except asyncio.CancelledError:
                     self.member_events_live = False
                     raise
@@ -9982,8 +10026,12 @@ class TopicEventReader:
         refused_topics: set[str] = set()
         connect_headers = dict(self._headers)
         self._last_connect_bearer = _extract_bearer_token(connect_headers)
-        async with aiohttp.ClientSession(headers=connect_headers) as session:
-            async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
+        async with open_aiohttp_session(
+            url, headers=connect_headers, on_drift=self.stop
+        ) as session:
+            async with open_ws_connect(
+                session, url, heartbeat=_HEARTBEAT_S, on_drift=self.stop
+            ) as ws:
                 now_ms = int(time.time() * 1000)
                 with self._loop_lock:
                     self._ws = ws

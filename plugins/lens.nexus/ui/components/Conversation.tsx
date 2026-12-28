@@ -3351,11 +3351,19 @@ function makeLiveConversation(ui: NexusUi) {
       ) {
         return;
       }
-      return ui.retainSessionObserver(
+      const releaseTab =
+        sessionLaneKey && typeof ui.retainMountedConversationTab === "function"
+          ? ui.retainMountedConversationTab(sessionLaneKey)
+          : () => undefined;
+      const releaseObserver = ui.retainSessionObserver(
         target,
         runtimeSessionId,
         sessionAuthority,
       );
+      return () => {
+        releaseTab();
+        releaseObserver();
+      };
     }, [
       mode,
       runtimeSessionId,
@@ -4592,6 +4600,8 @@ function makeLiveConversation(ui: NexusUi) {
             ? {
                 loadFullBlock: (blockId: string) =>
                   ui.loadBridgeHistoryBlock(bridgeAgentId, bridgeSessionId, blockId),
+                onVisibleTurnIdsChange: (turnIds: ReadonlySet<string>, ownerId?: string) =>
+                  ui.setVisibleBridgeTurnIds(bridgeAgentId, bridgeSessionId, turnIds, ownerId),
               }
             : {}),
           ...(mode === "session"

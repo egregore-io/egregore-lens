@@ -1,19 +1,26 @@
 import { createContext, createElement, useContext, useState, type ReactNode } from "react";
-import type { SurfaceKind } from "@/ui/workbench/protocol";
+import type { SurfaceInstance, SurfaceKind } from "@/ui/workbench/protocol";
 
 // ---------------------------------------------------------------------------
 // Bounded tab keep-warm policy (window-and-panel-management Rules 4 & 8).
 //
-// Previously visited tabs stay mounted in hidden, inert panels so returning to
-// an open tab is instant (< 100 ms, zero refetch storm) and preserves in-memory
-// React state, unsent drafts, inner navigation, and scroll position.
+// Previously visited non-chat tabs stay mounted in hidden, inert panels so
+// returning to an open tab is instant (< 100 ms, zero refetch storm) and
+// preserves in-memory React state, unsent drafts, inner navigation, and scroll
+// position.
+//
+// On desktop, chat tabs ("chat", presentation="chat", or Nexus conversation
+// surfaces) are NEVER kept mounted in the background: drafts, scroll position,
+// unread marks, and running sends live outside the component tree, and PACT
+// loads history cleanly on reopen. Phone keeps its bounded kept copy.
 //
 // Memory bounds (aligned with ~750 MB ceiling):
 // - Unvisited tabs are NEVER eagerly mounted (zero cold-start overhead).
-// - Desktop caps: at most 4 mounted tabs per leaf (active + 3 warm), at most 6
-//   hidden warm background tabs across the entire workbench.
+// - Desktop caps: at most 4 mounted non-chat tabs per leaf (active + 3 warm),
+//   at most 6 hidden warm background tabs across the entire workbench; zero
+//   hidden warm chat tabs.
 // - Phone caps: at most 2 mounted tabs per leaf (active + 1 warm), at most 2
-//   hidden warm tabs globally.
+//   hidden warm tabs globally (chats still allowed for phone kept copy).
 // - Heavy native-resource caps (hidden warm tabs globally):
 //   * browser (<webview> renderer process): at most 1 hidden warm tab
 //   * terminal / shell (VT canvas + PTY view): at most 2 hidden warm tabs
@@ -32,11 +39,25 @@ export const MAX_WARM_TERMINAL_TABS_GLOBAL = 2;
 
 const NEVER_WARM_KINDS: ReadonlySet<SurfaceKind> = new Set<SurfaceKind>(["picker"]);
 
+/** True for native chat surfaces and extension-backed conversation panes. */
+export function isChatSurface(
+  surface: Pick<SurfaceInstance, "kind" | "presentation" | "extensionSurfaceId"> | undefined,
+): boolean {
+  if (!surface) return false;
+  return (
+    surface.kind === "chat" ||
+    surface.presentation === "chat" ||
+    surface.extensionSurfaceId === "nexus-conversation"
+  );
+}
+
 export type WarmTabLimits = Readonly<{
   maxPerLeaf: number;
   maxGlobal: number;
   maxWarmBrowsers?: number;
   maxWarmTerminals?: number;
+  /** Whether inactive chat tabs may stay mounted in the background. */
+  warmChats?: boolean;
 }>;
 
 export function defaultWarmTabLimits(phone: boolean): WarmTabLimits {
@@ -46,12 +67,14 @@ export function defaultWarmTabLimits(phone: boolean): WarmTabLimits {
         maxGlobal: MAX_WARM_TABS_GLOBAL_PHONE,
         maxWarmBrowsers: MAX_WARM_BROWSER_TABS_GLOBAL,
         maxWarmTerminals: 1,
+        warmChats: true,
       }
     : {
         maxPerLeaf: MAX_WARM_TABS_PER_LEAF_DESKTOP,
         maxGlobal: MAX_WARM_TABS_GLOBAL_DESKTOP,
         maxWarmBrowsers: MAX_WARM_BROWSER_TABS_GLOBAL,
         maxWarmTerminals: MAX_WARM_TERMINAL_TABS_GLOBAL,
+        warmChats: false,
       };
 }
 
@@ -82,6 +105,7 @@ export interface WarmTabRegistry {
     leafId: string,
     activeSurfaceId: string,
     validTabIds: readonly string[],
+    neverWarm?: (surfaceId: string) => boolean,
   ): readonly string[];
   /** Commit a leaf visit in useLayoutEffect, updating LRU state and enforcing per-leaf, heavy-kind, and global caps. */
   commitLeafVisit(
@@ -90,6 +114,7 @@ export interface WarmTabRegistry {
     validTabIds: readonly string[],
     kindOf: (surfaceId: string) => SurfaceKind | undefined,
     limits: WarmTabLimits,
+    neverWarm?: (surfaceId: string) => boolean,
   ): void;
   /** Release all warm tabs tracked for an unmounted leaf. */
   releaseLeaf(leafId: string): void;
@@ -182,13 +207,13 @@ export function createWarmTabRegistry(): WarmTabRegistry {
   };
 
   return {
-    readLeaf(leafId, activeSurfaceId, validTabIds) {
+    readLeaf(leafId, activeSurfaceId, validTabIds, neverWarm) {
       const validSet = new Set(validTabIds);
       const stored = leaves.get(leafId);
       const result: string[] = [];
       if (stored) {
         for (const id of stored.order) {
-          if (id === activeSurfaceId || validSet.has(id)) {
+          if (id === activeSurfaceId || (validSet.has(id) && !neverWarm?.(id))) {
             result.push(id);
           }
         }
@@ -206,7 +231,7 @@ export function createWarmTabRegistry(): WarmTabRegistry {
       return frozen;
     },
 
-    commitLeafVisit(leafId, activeSurfaceId, validTabIds, kindOf, limits) {
+    commitLeafVisit(leafId, activeSurfaceId, validTabIds, kindOf, limits, neverWarm) {
       const changedLeaves = new Set<string>();
       const validSet = new Set(validTabIds);
       let leaf = leaves.get(leafId);
@@ -224,13 +249,17 @@ export function createWarmTabRegistry(): WarmTabRegistry {
       const prevOrder = [...leaf.order];
       leaf.activeSurfaceId = activeSurfaceId;
 
-      // 1. Prune closed/moved tabs and never-warm inactive kinds.
+      // 1. Prune closed/moved tabs and never-warm inactive kinds (including chats on desktop).
+      const allowWarmChats = limits.warmChats !== false;
       for (const id of [...leaf.order]) {
         const kind = kindOf(id) ?? leaf.kinds.get(id);
         if (kind) leaf.kinds.set(id, kind);
         const keep =
           id === activeSurfaceId ||
-          (validSet.has(id) && !(kind && NEVER_WARM_KINDS.has(kind)));
+          (validSet.has(id) &&
+            !(kind && NEVER_WARM_KINDS.has(kind)) &&
+            !(!allowWarmChats && kind === "chat") &&
+            !neverWarm?.(id));
         if (!keep) {
           removeFromLeaf(leaf, id);
         }

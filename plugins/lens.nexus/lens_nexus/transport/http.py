@@ -116,8 +116,10 @@ class HttpTransport:
         if headers:
             request_headers = {**request_headers, **headers}
         request_headers = _inject_trace_header(request_headers)
+        from ..outbound_guard import open_httpx_client
+
         try:
-            async with httpx.AsyncClient(
+            async with open_httpx_client(
                 base_url=self.gateway,
                 headers=request_headers,
                 timeout=self.timeout,

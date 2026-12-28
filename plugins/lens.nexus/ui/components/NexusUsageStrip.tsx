@@ -28,22 +28,40 @@ import { emitNexusPluginLog } from "../chatStreamLog";
 const EMPTY_RUNTIMES: readonly NexusRuntime[] = [];
 const PROBEABLE_USAGE_PROVIDERS = new Set(["antigravity", "codex"]);
 
+function runtimeQuotaSignature(runtimes: readonly NexusRuntime[]): string {
+  let sig = "";
+  for (let i = 0; i < runtimes.length; i += 1) {
+    const rt = runtimes[i];
+    if (!rt) continue;
+    const raw = (rt as { modelReport?: { telemetry?: { quota?: unknown } } }).modelReport?.telemetry?.quota;
+    if (!raw) continue;
+    sig += `${rt.runtimeId ?? i}:${(rt as { node?: string | null }).node ?? ""}:${JSON.stringify(raw)}|`;
+  }
+  return sig;
+}
+
 function useLiveRuntimes(ui: NexusUi): readonly NexusRuntime[] {
   const store = ui?.store;
-  return useSyncExternalStore(
-    useCallback(
-      (listener: () => void) => {
-        if (!store || typeof store.subscribe !== "function") return () => {};
-        return store.subscribe(listener);
-      },
-      [store],
-    ),
-    () => {
-      if (!store || typeof store.getSnapshot !== "function") return EMPTY_RUNTIMES;
-      return store.getSnapshot().runtimes ?? EMPTY_RUNTIMES;
+  const cacheRef = useRef<{ sig: string; list: readonly NexusRuntime[] }>({
+    sig: "",
+    list: EMPTY_RUNTIMES,
+  });
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!store || typeof store.subscribe !== "function") return () => {};
+      return store.subscribe(listener);
     },
-    () => EMPTY_RUNTIMES,
+    [store],
   );
+  const getSnapshot = useCallback(() => {
+    if (!store || typeof store.getSnapshot !== "function") return EMPTY_RUNTIMES;
+    const next = store.getSnapshot().runtimes ?? EMPTY_RUNTIMES;
+    const sig = runtimeQuotaSignature(next);
+    if (sig === cacheRef.current.sig) return cacheRef.current.list;
+    cacheRef.current = { sig, list: next };
+    return next;
+  }, [store]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 // Number the full provider roster by immutable ID, independent of display order,

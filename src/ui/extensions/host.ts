@@ -449,8 +449,12 @@ export {
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
 export {
+  beginMovement,
+  clearMovements,
+  isMovementActive,
   isPanelDragActive,
   setPanelDragActive,
+  subscribeMovementActive,
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 export { projectIconForValue } from "@/ui/features/projects/projectRailData";

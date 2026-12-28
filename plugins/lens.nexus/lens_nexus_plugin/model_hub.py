@@ -205,7 +205,9 @@ class ModelHub:
             root = "http://localhost/v1"
         if not root.endswith("/v1"):
             root += "/v1"
-        return httpx.AsyncClient(base_url=root, transport=transport, timeout=timeout,
+        from lens_nexus.outbound_guard import open_httpx_client
+
+        return open_httpx_client(base_url=root, transport=transport, timeout=timeout,
                                  trust_env=False, follow_redirects=False)
 
     async def model_ready(self, body: Readiness) -> Ready:

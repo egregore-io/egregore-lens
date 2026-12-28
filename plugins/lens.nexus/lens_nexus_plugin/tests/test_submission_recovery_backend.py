@@ -400,8 +400,9 @@ def _make_local_operator_backend(tmp_path, token: str, identity=("Director", "le
         return None
 
     backend._resolve_gateway = resolve
+    backend._is_proven_local_gateway = lambda url: url == gateway
     backend._ensure_local_operator_auth = operator_auth
-    backend._has_explicit_credentials = lambda: False
+    backend._has_explicit_credentials = lambda *_args: False
     backend._configured_bearer = lambda url: None
     backend._bind_session_stream_emitter = lambda handle: None
     backend._control_auth = _Operator(token, identity)

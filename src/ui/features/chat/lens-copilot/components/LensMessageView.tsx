@@ -4,6 +4,7 @@ import {
   useContext,
   useDeferredValue,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -84,6 +85,7 @@ const LOAD_BEFORE_PX = 160;
 /** Older rows are asked for so many views before the reader is at the top. */
 const LOAD_AHEAD_VIEWS = 2;
 const DRAWN_AHEAD_VIEWS = 1.5;
+const DRAWN_AHEAD_FIRST_PAINT_VIEWS = 0.25;
 const MIN_CONTENT_WIDTH_PX = 320;
 /** Between two turns that are all drawn; see lens-copilot.css. */
 const TURN_GAP_PX = 12;
@@ -497,6 +499,19 @@ export function LensMessageView({
     measuredVirtualKeysRef.current = { threadKey, keys: new Set() };
   }
   const virtualize = whole ? scrollEl !== null : shouldVirtualizeTurns(visibleTurns.length, scrollEl);
+  const [settledAheadThreadKey, setSettledAheadThreadKey] = useState<string | null>(null);
+  const aheadExpanded = settledAheadThreadKey === threadKey;
+  useEffect(() => {
+    if (!virtualize || aheadExpanded) return;
+    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+      setSettledAheadThreadKey(threadKey);
+      return;
+    }
+    const frameId = window.requestAnimationFrame(() => {
+      setSettledAheadThreadKey(threadKey);
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [aheadExpanded, threadKey, virtualize]);
   const flatTurns = virtualize ? [] : flatTurnsToRender(visibleTurns, scrollEl);
   const heights = turnHeights(JSON.stringify([threadKey, version, Math.round(contentWidth)]));
   // What the list has placed its turns by. It stays until a turn is measured: a better guess in
@@ -558,7 +573,8 @@ export function LensMessageView({
     // Drawn beyond the view: as much as one can throw the list in a slow moment. Counted in rows it
     // would be far too much of long answers, and too little of short steps.
     rangeExtractor: ({ startIndex, endIndex, count }) => {
-      const far = DRAWN_AHEAD_VIEWS * Math.max(viewportHeight, 600);
+      const views = aheadExpanded ? DRAWN_AHEAD_VIEWS : DRAWN_AHEAD_FIRST_PAINT_VIEWS;
+      const far = views * Math.max(viewportHeight, 600);
       let [from, to] = [startIndex, endIndex];
       for (let above = 0; from > 0 && above < far;) above += placedHeight(--from);
       for (let below = 0; to < count - 1 && below < far;) below += placedHeight(++to);
@@ -603,6 +619,50 @@ export function LensMessageView({
     ? virtualItems.map((item) => String(item.key)).join(",")
     : "";
   const virtualTotalSize = virtualize ? virtualizer.getTotalSize() : 0;
+
+  const viewOwnerId = useId();
+  const reportVisibleTurnIds = viewModel.onVisibleTurnIdsChange;
+  useEffect(() => {
+    if (!reportVisibleTurnIds) return;
+    const ids = new Set<string>();
+    const activeItems = virtualize ? virtualizerRef.current.getVirtualItems() : [];
+    const sourceTurns = virtualize
+      ? activeItems
+          .map((item) => visibleTurns[item.index])
+          .filter((turn): turn is (typeof visibleTurns)[number] => Boolean(turn))
+      : visibleTurns;
+    for (const turn of sourceTurns) {
+      if (turn.key) ids.add(turn.key);
+      if (turn.kind !== "turn") continue;
+      for (const entry of turn.items) {
+        if (entry.kind === "message" || entry.kind === "auxiliary") {
+          const itemId = entry.item.id;
+          if (typeof itemId === "string" && itemId.trim()) ids.add(itemId.trim());
+          const directTurnId = (entry.item as { bridgeTurnId?: string | null }).bridgeTurnId;
+          if (typeof directTurnId === "string" && directTurnId.trim()) ids.add(directTurnId.trim());
+          const metaTurnId =
+            entry.kind === "message"
+              ? (entry.item.metadata as { bridgeTurnId?: string | null } | undefined)?.bridgeTurnId
+              : undefined;
+          if (typeof metaTurnId === "string" && metaTurnId.trim()) ids.add(metaTurnId.trim());
+        } else if (entry.kind === "tool-call-group") {
+          for (const call of entry.item.calls) {
+            if (typeof call.turnId === "string" && call.turnId.trim()) ids.add(call.turnId.trim());
+            const meta = (call as { bridgeTurnId?: string | null }).bridgeTurnId;
+            if (typeof meta === "string" && meta.trim()) ids.add(meta.trim());
+          }
+        }
+      }
+    }
+    reportVisibleTurnIds(ids, viewOwnerId);
+  }, [visibleTurns, virtualItemKeySignature, virtualize, reportVisibleTurnIds, viewOwnerId, viewModel.sessionId, viewModel.chatId]);
+
+  useEffect(() => {
+    if (!reportVisibleTurnIds) return;
+    return () => {
+      reportVisibleTurnIds(new Set(), viewOwnerId);
+    };
+  }, [reportVisibleTurnIds, viewOwnerId, viewModel.sessionId, viewModel.chatId]);
 
   // Another width, or another version of the chat: every turn is placed anew, the drawn ones by their real height.
   // Combine with unmeasured-row reads into ONE layout read phase before any DOM/virtualizer write,

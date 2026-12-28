@@ -150,8 +150,10 @@ class VoiceCommands:
         if not sock.exists():
             return None
         try:
+            from lens_nexus.outbound_guard import open_httpx_client
+
             transport = httpx.AsyncHTTPTransport(uds=str(sock))
-            async with httpx.AsyncClient(
+            async with open_httpx_client(
                 base_url="http://localhost/v1",
                 transport=transport,
                 timeout=4,
@@ -173,7 +175,9 @@ class VoiceCommands:
         local = LOCAL_VOICE_ENDPOINT
         if model.endpoint in (local, local + "/v1"):
             try:
-                async with httpx.AsyncClient(transport=self.transport, timeout=4, trust_env=False) as client:
+                from lens_nexus.outbound_guard import open_httpx_client
+
+                async with open_httpx_client(url=local, transport=self.transport, timeout=4, trust_env=False) as client:
                     response = await client.post(local + "/v1/ready")
                 if response.status_code == 202:
                     self._use_uds_local = False
@@ -225,7 +229,10 @@ class VoiceCommands:
             if not root.endswith("/v1"):
                 root += "/v1"
             kwargs.setdefault("json" if "json" in kwargs else "data", {})["model"] = model.name
-            async with asyncio.timeout(55), httpx.AsyncClient(
+            from lens_nexus.outbound_guard import open_httpx_client
+
+            async with asyncio.timeout(55), open_httpx_client(
+                url=root,
                 transport=transport, timeout=httpx.Timeout(50, connect=5),
                 trust_env=False, follow_redirects=False,
             ) as client:

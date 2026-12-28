@@ -371,6 +371,7 @@ def test_gateway_history_concurrency_cap_prevents_429_burst(
     assert backend._GATEWAY_HISTORY_MAX_CONCURRENT == 4
 
     scope = SimpleNamespace(gateway="http://127.0.0.1:4100", generation=backend._session_source_generation)
+    monkeypatch.setattr(backend, "_is_proven_local_gateway", lambda url: url == "http://127.0.0.1:4100")
     monkeypatch.setattr(backend, "_recording_auth_scope", AsyncMock(return_value=scope))
     monkeypatch.setattr(
         backend._recording_auth,

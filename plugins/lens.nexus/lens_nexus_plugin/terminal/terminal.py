@@ -623,10 +623,12 @@ class RemoteTerminalAttach(_DeferredReader):
         on_exit: Callable[[str, "RemoteTerminalAttach"], None] | None = None,
     ) -> "RemoteTerminalAttach":
         import aiohttp
+        from lens_nexus.outbound_guard import open_aiohttp_session, open_ws_connect
 
-        http_session = aiohttp.ClientSession(headers=headers)
+        http_session = open_aiohttp_session(ws_url, headers=headers)
         try:
-            ws = await http_session.ws_connect(
+            ws = await open_ws_connect(
+                http_session,
                 ws_url,
                 headers=headers,
                 protocols=protocols,

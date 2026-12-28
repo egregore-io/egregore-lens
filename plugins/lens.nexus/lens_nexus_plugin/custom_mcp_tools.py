@@ -143,8 +143,11 @@ async def probe_http_mcp_tools(
         "params": {},
     }
 
+    from lens_nexus.outbound_guard import open_httpx_client
+
     try:
-        async with httpx.AsyncClient(
+        async with open_httpx_client(
+            url=url,
             timeout=timeout_s,
             follow_redirects=False,
             transport=transport,

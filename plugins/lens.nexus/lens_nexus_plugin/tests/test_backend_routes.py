@@ -5845,31 +5845,38 @@ def _gateway_backend(monkeypatch, storage, probe_ok):
 
 def test_set_gateway_url_probes_before_persisting(monkeypatch):
     from lens_nexus_plugin.bridge_models import NexusSetGatewayUrlArgs
+    from lens.plugin import PluginCommandError
 
     storage = _PairStorage()
     backend = _gateway_backend(monkeypatch, storage, probe_ok=True)
     result = _run(
         backend.set_gateway_url(
-            NexusSetGatewayUrlArgs(url="http://10.0.0.7:4100"), object()
+            NexusSetGatewayUrlArgs(url="http://127.0.0.1:4107"), object()
         )
     )
-    assert result == {"ok": True, "url": "http://10.0.0.7:4100", "source": "storage"}
-    assert storage.get("gatewayUrl") == "http://10.0.0.7:4100"
+    assert result == {"ok": True, "url": "http://127.0.0.1:4107", "source": "storage"}
+    assert storage.get("gatewayUrl") == "http://127.0.0.1:4107"
+    with pytest.raises(PluginCommandError, match="loopback"):
+        _run(
+            backend.set_gateway_url(
+                NexusSetGatewayUrlArgs(url="http://10.0.0.7:4100"), object()
+            )
+        )
 
 
 def test_set_gateway_url_failed_probe_saves_nothing(monkeypatch):
     from lens_nexus_plugin.bridge_models import NexusSetGatewayUrlArgs
     from lens.plugin import PluginCommandError
 
-    storage = _PairStorage(gatewayUrl="http://old:4100")
+    storage = _PairStorage(gatewayUrl="http://127.0.0.1:4100")
     backend = _gateway_backend(monkeypatch, storage, probe_ok=False)
     with pytest.raises(PluginCommandError, match="not saved"):
         _run(
             backend.set_gateway_url(
-                NexusSetGatewayUrlArgs(url="http://dead:1"), object()
+                NexusSetGatewayUrlArgs(url="http://127.0.0.1:1"), object()
             )
         )
-    assert storage.get("gatewayUrl") == "http://old:4100"
+    assert storage.get("gatewayUrl") == "http://127.0.0.1:4100"
 
 
 def test_set_gateway_url_null_clears_to_auto(monkeypatch):

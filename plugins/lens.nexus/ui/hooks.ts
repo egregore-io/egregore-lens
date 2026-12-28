@@ -1,11 +1,14 @@
 // React glue for the framework-free store.
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useVisibleExternalStore } from "@/ui/workbench/layout/surfaceVisibility";
 import type { NexusAgentSelector, NexusSnapshot, NexusStore } from "./store";
 import { isLocalityCompatibleRuntime, type NexusMember, type NexusRuntime } from "./model";
 import type { NexusUi } from "./runtime";
 
 export function useNexusSnapshot(store: NexusStore): NexusSnapshot {
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  return useVisibleExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot, {
+    transition: true,
+  });
 }
 
 /**
@@ -31,7 +34,7 @@ export function useNexusFleetSnapshot(
     () => (useStructure ? store.getStructureVersion() : store.getSnapshot()),
     [store, useStructure],
   );
-  useSyncExternalStore(subscribe, getSelection, getSelection);
+  useVisibleExternalStore(subscribe, getSelection, getSelection, { transition: true });
   return store.getSnapshot();
 }
 
@@ -72,7 +75,7 @@ export function useNexusAgentSnapshot(
         : store.getSnapshot(),
     [store, hasScoped, sid, aid, name],
   );
-  useSyncExternalStore(subscribe, getSelection, getSelection);
+  useVisibleExternalStore(subscribe, getSelection, getSelection, { transition: true });
   return store.getSnapshot();
 }
 

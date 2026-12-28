@@ -1195,6 +1195,8 @@ class SessionStream:
         return tuple(self._events)
 
     async def _run(self) -> None:
+        from ..outbound_guard import OperatorAddressChangedError
+
         backoff = 1.0
         while not self._closed:
             try:
@@ -1202,6 +1204,9 @@ class SessionStream:
                 backoff = 1.0
             except asyncio.CancelledError:
                 raise
+            except OperatorAddressChangedError:
+                self._closed = True
+                return
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 logger.warning(
                     "Nexus session websocket disconnected (%s); reconnecting in %.1fs",
@@ -1218,9 +1223,12 @@ class SessionStream:
                 backoff = min(backoff * 2, 8.0)
 
     async def _run_once(self) -> None:
+        from ..outbound_guard import open_aiohttp_session, open_ws_connect
+
         ws_headers = _trace_headers(self.headers)
-        async with aiohttp.ClientSession(headers=ws_headers) as session:
-            async with session.ws_connect(
+        async with open_aiohttp_session(self.ws_url, headers=ws_headers) as session:
+            async with open_ws_connect(
+                session,
                 self.ws_url,
                 heartbeat=15,
                 protocols=self.protocols,

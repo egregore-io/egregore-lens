@@ -438,25 +438,21 @@ describe("PACT head open, 1-2 unrecorded live-tail catch-up, backup-only checkpo
         />,
       );
 
-      // Immediate synchronous paint on switch-back (while network delta is still held!).
-      expect(screen.getByText("Hi Supervisor from planner")).toBeTruthy();
-      expect(renderLog.counts.length).toBeGreaterThan(0);
-      expect(renderLog.counts.every((count) => count > 0)).toBe(true);
+      // Switching back to closed recorded planner on desktop drops warm memory and reloads cleanly from PACT (no disk checkpoint reload).
+      await act(async () => {
+        holdFirstLaneReturn = null;
+        releaseReturn();
+      });
+      await waitFor(() => {
+        expect(screen.getByText("Hi Supervisor from planner")).toBeTruthy();
+      });
       expect(readLocalCacheSpy).not.toHaveBeenCalled();
-
-      // Background catch-up used lightweight incremental `direction: "after"` with anchorRootId.
       const firstLaneTranscriptCalls = invoke.mock.calls.filter(
         ([v, a]) => v === "session_transcript" && a?.agentId === AUTH_A.agentId,
       );
       expect(firstLaneTranscriptCalls.at(-1)?.[1]).toMatchObject({
-        direction: "after",
-        anchorRootId: "file-planner",
-        anchorSeq: 2,
-      });
-
-      await act(async () => {
-        holdFirstLaneReturn = null;
-        releaseReturn();
+        direction: "before",
+        syncLatest: true,
       });
       view.unmount();
     } finally {

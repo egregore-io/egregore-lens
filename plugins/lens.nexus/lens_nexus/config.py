@@ -72,7 +72,9 @@ class NexusAuth:
             return {}
         headers: dict[str, str] = {}
         if self.bearer:
-            headers["Authorization"] = f"Bearer {self.bearer}"
+            from .outbound_guard import authorization_header
+
+            headers["Authorization"] = authorization_header(self.bearer)
         if self.human_cookie and self.csrf_token:
             headers["Cookie"] = (
                 f"nexus_human={self.human_cookie}; nexus_csrf={self.csrf_token}"
@@ -84,9 +86,12 @@ class NexusAuth:
 
 
 async def probe_gateway(url: str) -> bool:
+    from .outbound_guard import open_httpx_client
+
     try:
-        async with httpx.AsyncClient(timeout=HEALTH_TIMEOUT_SECONDS) as client:
-            response = await client.get(normalize_gateway_url(url) + HEALTH_PATH)
+        normalized = normalize_gateway_url(url)
+        async with open_httpx_client(url=normalized, timeout=HEALTH_TIMEOUT_SECONDS) as client:
+            response = await client.get(normalized + HEALTH_PATH)
         return 200 <= response.status_code < 300
     except (httpx.HTTPError, NexusConfigError):
         return False

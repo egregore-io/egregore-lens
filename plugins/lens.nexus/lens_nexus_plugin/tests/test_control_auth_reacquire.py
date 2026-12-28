@@ -74,6 +74,11 @@ def _make_backend(monkeypatch, tmp_path: Path):
         return selected[0], "discovery"
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+    monkeypatch.setattr(
+        backend_mod,
+        "_gateway_discovery",
+        lambda: {"url": selected[0], "pid": backend_mod.os.getpid()},
+    )
     return backend, selected
 
 

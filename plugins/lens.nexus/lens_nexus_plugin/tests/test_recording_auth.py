@@ -49,6 +49,11 @@ def isolated_environment(monkeypatch, tmp_path):
     monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
     monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": GATEWAY, "pid": backend_module.os.getpid()},
+    )
     def forbidden(*_args, **_kwargs):
         raise AssertionError("test attempted unconfigured HTTP")
     monkeypatch.setattr(httpx, "AsyncClient", forbidden)
@@ -334,14 +339,27 @@ def test_process_mint_budget_survives_scope_changes_invalidation_and_ambiguous_a
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("material", ["env", "stored", "legacy", "cookie", "csrf"])
 @pytest.mark.parametrize("binding", [None, "http://localhost:19998"])
-def test_raw_foreign_or_unbound_configured_credentials_cannot_become_anonymous(monkeypatch, tmp_path, material, binding):
+def test_raw_foreign_or_unbound_env_credentials_cannot_become_anonymous(monkeypatch, binding):
+    monkeypatch.setenv("LENS_NEXUS_BEARER", "foreign")
+    if binding:
+        monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", binding)
+    backend = make_backend(monkeypatch, lambda _: pytest.fail("unsigned request forbidden"), {})
+    with pytest.raises(Exception, match="LENS_NEXUS_GATEWAY_URL"):
+        asyncio.run(read(backend))
+
+
+@pytest.mark.parametrize("material", ["stored", "legacy", "cookie", "csrf"])
+@pytest.mark.parametrize("binding", [None, "http://localhost:19998"])
+def test_raw_foreign_or_unbound_configured_credentials_cannot_become_anonymous_off_discovered_gateway(monkeypatch, tmp_path, material, binding):
+    # When the active Gateway does NOT match daemon discovery, stored/legacy leftovers are never ignored.
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": "http://localhost:19997", "pid": backend_module.os.getpid()},
+    )
     values = {}
-    if material == "env":
-        monkeypatch.setenv("LENS_NEXUS_BEARER", "foreign")
-        if binding: monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", binding)
-    elif material == "legacy":
+    if material == "legacy":
         path = tmp_path / "legacy.json"
         # Test data lives only in the disposable pytest directory.
         path.write_text(json.dumps({"bearer": "foreign", "gatewayUrl": binding}))
@@ -358,7 +376,13 @@ def test_raw_foreign_or_unbound_configured_credentials_cannot_become_anonymous(m
 @pytest.mark.parametrize("material", ["stored", "legacy", "cookie", "csrf"])
 @pytest.mark.parametrize("value", [0, False, [], {}, ""])
 @pytest.mark.parametrize("bound", [None, GATEWAY])
-def test_falsey_configured_auth_is_not_absent_authority(monkeypatch, tmp_path, material, value, bound):
+def test_falsey_configured_auth_is_not_absent_authority_off_discovered_gateway(monkeypatch, tmp_path, material, value, bound):
+    # Off the proven local discovered Gateway, malformed/falsey credentials remain strict.
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": "http://localhost:19997", "pid": backend_module.os.getpid()},
+    )
     values = {}
     if material == "legacy":
         path = tmp_path / "legacy.json"
@@ -370,6 +394,60 @@ def test_falsey_configured_auth_is_not_absent_authority(monkeypatch, tmp_path, m
         values.update({key: value, bound_key: bound})
     backend = make_backend(monkeypatch, lambda _: pytest.fail("configured malformed auth must not issue HTTP"), values)
     with pytest.raises(Exception, match="recording unavailable"):
+        asyncio.run(read(backend))
+
+
+@pytest.mark.parametrize("material", ["stored", "legacy", "cookie", "csrf"])
+def test_stored_and_legacy_leftovers_ignored_on_proven_local_gateway(monkeypatch, tmp_path, material):
+    require_history_sdk()
+    values = {}
+    if material == "legacy":
+        path = tmp_path / "legacy.json"
+        path.write_text("{corrupt json")
+        monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: path)
+    else:
+        key, bound_key = {"stored": ("bearer", "bearerGatewayUrl"),
+                          "cookie": ("humanCookie", "authGatewayUrl"), "csrf": ("csrfToken", "authGatewayUrl")}[material]
+        values.update({key: "stale-leftover", bound_key: None})
+
+    def handler(request):
+        if request.url.path == "/api/v1/auth/tokens":
+            assert request.headers.get("x-nexus-operator-token") == "nx_op_test"
+            return httpx.Response(201, json=token())
+        return history_response(request)
+
+    backend = make_backend(monkeypatch, handler, values)
+    result = asyncio.run(read(backend))
+    assert result["events"] == [] and result["recording_warning"] is None
+
+
+def test_another_local_port_gets_no_recording_operator_token(monkeypatch):
+    from lens_nexus_plugin import daemon_ipc
+    from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable
+
+    monkeypatch.setattr(
+        backend_module,
+        "_gateway_discovery",
+        lambda: {"url": "http://localhost:19997", "pid": backend_module.os.getpid()},
+    )
+    ipc_calls = []
+
+    async def _forbid_ipc(**_kwargs):
+        ipc_calls.append("called")
+        return daemon_ipc.DaemonOperatorToken(
+            token="nx_op_secret", daemon_boot_id="boot-test", name="operator", project="test-project"
+        )
+
+    monkeypatch.setattr(daemon_ipc, "fetch_operator_token", _forbid_ipc)
+    with pytest.raises(LocalOperatorUnavailable):
+        asyncio.run(manager(lambda _: pytest.fail("HTTP must not be issued to unproven local port")).acquire(scope(), current))
+    assert ipc_calls == []
+
+
+def test_empty_env_bearer_is_rejected_with_clear_message(monkeypatch):
+    monkeypatch.setenv("LENS_NEXUS_BEARER", "")
+    backend = make_backend(monkeypatch, lambda _: pytest.fail("empty env bearer must not issue HTTP"), {})
+    with pytest.raises(Exception, match="LENS_NEXUS_BEARER"):
         asyncio.run(read(backend))
 
 

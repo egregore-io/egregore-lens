@@ -1181,4 +1181,29 @@ describe("LensMessageView autoscroll", () => {
       window.cancelAnimationFrame = originalCancelRaf;
     }
   });
+
+  it("reports visible turn and item IDs via onVisibleTurnIdsChange without throwing on CodexTurn items", () => {
+    const reported: string[][] = [];
+    const onVisibleTurnIdsChange = (ids: ReadonlySet<string>) => {
+      reported.push([...ids]);
+    };
+    const rows = [
+      { ...userMessage, id: "u-vis-1", content: "Visible user prompt", timestamp: 1 },
+      { ...assistantMessage, id: "a-vis-1", content: "Visible assistant reply", timestamp: 2, bridgeTurnId: "bt_1" },
+    ];
+    const view = render(
+      <LensMessageView
+        viewModel={viewModel({ messages: rows, rows, chatId: "chat-visible-ids", onVisibleTurnIdsChange })}
+      />,
+    );
+    try {
+      expect(reported.length).toBeGreaterThan(0);
+      const last = new Set(reported.at(-1));
+      expect(last.has("u-vis-1")).toBe(true);
+      expect(last.has("a-vis-1")).toBe(true);
+      expect(last.has("bt_1")).toBe(true);
+    } finally {
+      view.unmount();
+    }
+  });
 });

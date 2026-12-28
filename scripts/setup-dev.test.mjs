@@ -526,6 +526,16 @@ test("nexus-version-lock.json pins complete Windows checksums for lensVersion", 
 
 function findNativePython() {
   const candidates = process.platform === "win32" ? ["python", "python3", "py"] : ["python3", "python"];
+  if (process.env.LENS_BUNDLE_PYTHON_DIR?.trim()) {
+    const dir = path.resolve(process.env.LENS_BUNDLE_PYTHON_DIR.trim());
+    candidates.push(process.platform === "win32" ? path.join(dir, "python.exe") : path.join(dir, "bin", "python3"));
+  }
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA || (process.env.USERPROFILE ? path.join(process.env.USERPROFILE, "AppData", "Local") : "");
+    if (localAppData) {
+      candidates.push(path.join(localAppData, "Programs", "Egregore Lens", "resources", "python", "python.exe"));
+    }
+  }
   for (const cmd of candidates) {
     const args = cmd === "py" ? ["-3", "-I", "-B", "-c", "import sys; print(sys.executable)"] : ["-I", "-B", "-c", "import sys; print(sys.executable)"];
     const res = spawnSync(cmd, args, { encoding: "utf8", windowsHide: true });
@@ -558,10 +568,12 @@ test("runSetup and stageNexusSdk verify sibling egregore-nexus HEAD sdk/python b
     execFileSync("git", ["-C", fakeNexus, "config", "user.name", "Test"]);
     execFileSync("git", ["-C", fakeNexus, "add", "."]);
     execFileSync("git", ["-C", fakeNexus, "commit", "-q", "-m", "squashed public sync"]);
+    // Simulate Git for Windows default: archives must still keep committed LF bytes.
+    execFileSync("git", ["-C", fakeNexus, "config", "core.autocrlf", "true"]);
 
-    // Compute actual contentsSha256 via native Python using the exact archive format.
+    // Compute actual contentsSha256 via native Python using raw committed LF bytes.
     const tmpZip = path.join(tmp, "expected.zip");
-    execFileSync("git", ["-C", fakeNexus, "archive", "--format=zip", "-0", "-o", tmpZip, "HEAD", "sdk/python/src", "sdk/python/LICENSE"]);
+    execFileSync("git", ["-C", fakeNexus, "-c", "core.autocrlf=false", "archive", "--format=zip", "-0", "-o", tmpZip, "HEAD", "sdk/python/src", "sdk/python/LICENSE"]);
     const expectedSha = execFileSync(
       hostPy,
       [

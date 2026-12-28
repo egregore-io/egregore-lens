@@ -618,7 +618,7 @@ function verifyGitSdkRef(siblingNexus, ref, pythonBin, acceptedHashes) {
   try {
     const archRes = spawnSync(
       "git",
-      ["-C", siblingNexus, "archive", "--format=zip", "-0", "-o", tmpZip, ref, "sdk/python/src", "sdk/python/LICENSE"],
+      ["-C", siblingNexus, "-c", "core.autocrlf=false", "archive", "--format=zip", "-0", "-o", tmpZip, ref, "sdk/python/src", "sdk/python/LICENSE"],
       { stdio: "ignore", windowsHide: true },
     );
     if (archRes.status !== 0 || !fs.existsSync(tmpZip)) {
@@ -881,7 +881,7 @@ export function runSetup(
         fs.mkdirSync(path.dirname(cacheSdkZip), { recursive: true });
         const archRes = spawnSync(
           "git",
-          ["-C", siblingNexus, "archive", "--format=zip", "-0", "-o", cacheSdkZip, candidateRef, "sdk/python/src", "sdk/python/LICENSE"],
+          ["-C", siblingNexus, "-c", "core.autocrlf=false", "archive", "--format=zip", "-0", "-o", cacheSdkZip, candidateRef, "sdk/python/src", "sdk/python/LICENSE"],
           { cwd: root, env, windowsHide: true },
         );
         if (archRes.status === 0) sdkZip = cacheSdkZip;

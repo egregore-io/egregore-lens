@@ -243,7 +243,7 @@ export async function stageNexusSdk({ root, env, pythonBin, destDir }) {
         windowsHide: true,
       }).status === 0;
       const ref = hasHint ? pythonSdk.sourceCommit : "HEAD";
-      await runProcess("git", ["-C", repo, "archive", "--format=zip", "-0", "-o", archive,
+      await runProcess("git", ["-C", repo, "-c", "core.autocrlf=false", "archive", "--format=zip", "-0", "-o", archive,
         ref, "sdk/python/src", "sdk/python/LICENSE"], { cwd: root, env });
     }
     const targetPkg = path.join(site, "egregore", "nexus");

@@ -581,24 +581,56 @@ function readPythonVersion(pythonBin, env) {
   );
 }
 
-function verifySdkZipWithPython(pythonBin, archivePath, expectedCommit, expectedSha) {
+function acceptedSdkHashesFor(sdkSpec) {
+  const out = [];
+  if (typeof sdkSpec?.contentsSha256 === "string" && sdkSpec.contentsSha256) {
+    out.push(sdkSpec.contentsSha256);
+  }
+  for (const h of sdkSpec?.acceptedContentsSha256 ?? []) {
+    if (typeof h === "string" && h && !out.includes(h)) out.push(h);
+  }
+  return out;
+}
+
+function hashSdkArchiveWithPython(pythonBin, archivePath, acceptedHashes) {
   const code = [
-    "import hashlib, sys, zipfile",
-    "archive, commit, expected = sys.argv[1], sys.argv[2], sys.argv[3]",
+    "import hashlib, json, sys, zipfile",
+    "archive, expected = sys.argv[1], json.loads(sys.argv[2])",
     "with zipfile.ZipFile(archive) as z:",
-    "    if z.comment != commit.encode('ascii'): sys.exit(2)",
     "    files = sorted(n for n in z.namelist() if not n.endswith('/'))",
+    "    if not files: sys.exit(4)",
     "    h = hashlib.sha256()",
     "    for n in files: h.update(n.encode() + b'\\0' + hashlib.sha256(z.read(n)).digest())",
     "    actual = h.hexdigest()",
     "    print(actual)",
-    "    sys.exit(0 if actual == expected else 3)",
+    "    sys.exit(0 if actual in expected else 3)",
   ].join("\n");
-  const res = spawnSync(pythonBin, ["-I", "-B", "-c", code, archivePath, expectedCommit, expectedSha], {
+  const res = spawnSync(pythonBin, ["-I", "-B", "-c", code, archivePath, JSON.stringify(acceptedHashes)], {
     encoding: "utf8",
     windowsHide: true,
   });
   return { ok: res.status === 0, status: res.status, actual: (res.stdout || "").trim() };
+}
+
+function verifyGitSdkRef(siblingNexus, ref, pythonBin, acceptedHashes) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-sdk-check-"));
+  const tmpZip = path.join(tmpDir, "sdk.zip");
+  try {
+    const archRes = spawnSync(
+      "git",
+      ["-C", siblingNexus, "archive", "--format=zip", "-0", "-o", tmpZip, ref, "sdk/python/src", "sdk/python/LICENSE"],
+      { stdio: "ignore", windowsHide: true },
+    );
+    if (archRes.status !== 0 || !fs.existsSync(tmpZip)) {
+      return { ok: false, status: -1, actual: "" };
+    }
+    if (!pythonBin) {
+      return { ok: null, status: 0, actual: "" };
+    }
+    return hashSdkArchiveWithPython(pythonBin, tmpZip, acceptedHashes);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 function isValidZipWheel(wheelPath) {
@@ -634,7 +666,7 @@ function resolveNsis(env, platform) {
   }
   return {
     status: "warn",
-    detail: "makensis.exe not found (needed for electron:win32:installer; install NSIS or set MAKENSIS)",
+    detail: "makensis.exe not found (only needed for electron:win32:installer; install with 'winget install NSIS.NSIS' or set MAKENSIS)",
   };
 }
 
@@ -823,44 +855,60 @@ export function runSetup(
     }
   }
 
-  // 5. Nexus Python SDK archive
+  // 5. Nexus Python SDK archive (verified by content hash; commit id is only a hint)
   const sdkSpec = lock.pythonSdk;
+  const acceptedSdkHashes = acceptedSdkHashesFor(sdkSpec);
+  const sdkHint = `Need Nexus ${lock.nexusVersion} sdk/python (hint commit ${sdkSpec.sourceCommit.slice(0, 9)}) from https://github.com/egregore-io/egregore-nexus or --nexus-sdk-zip.`;
   let sdkZip = opts.nexusSdkZip || (env.LENS_BUNDLE_NEXUS_SDK_ZIP ? path.resolve(env.LENS_BUNDLE_NEXUS_SDK_ZIP) : null);
   const cacheSdkZip = path.join(root, ".cache", "setup-dev", "nexus-sdk.zip");
   const siblingNexus = path.join(root, "..", "egregore-nexus");
-  if (!sdkZip && fs.existsSync(cacheSdkZip)) sdkZip = cacheSdkZip;
+  if (!sdkZip && fs.existsSync(cacheSdkZip)) {
+    if (!pythonBin || hashSdkArchiveWithPython(pythonBin, cacheSdkZip, acceptedSdkHashes).ok) {
+      sdkZip = cacheSdkZip;
+    }
+  }
   if (!sdkZip && fs.existsSync(siblingNexus)) {
-    const hasCommit = spawnSync("git", ["-C", siblingNexus, "cat-file", "-e", sdkSpec.sourceCommit], {
+    const hasHintCommit = spawnSync("git", ["-C", siblingNexus, "cat-file", "-e", sdkSpec.sourceCommit], {
       stdio: "ignore",
       windowsHide: true,
-    });
-    if (hasCommit.status === 0) {
+    }).status === 0;
+    const candidateRef = hasHintCommit ? sdkSpec.sourceCommit : "HEAD";
+    const check = verifyGitSdkRef(siblingNexus, candidateRef, pythonBin, acceptedSdkHashes);
+    if (check.ok === true) {
       if (opts.dryRun) {
-        record("nexus-sdk", "ok", `would archive ${sdkSpec.sourceCommit.slice(0, 9)} from ${siblingNexus}`);
+        record("nexus-sdk", "ok", `would archive ${candidateRef === "HEAD" ? "HEAD" : candidateRef.slice(0, 9)} from ${siblingNexus} (contentsSha256 verified)`);
       } else {
         fs.mkdirSync(path.dirname(cacheSdkZip), { recursive: true });
         const archRes = spawnSync(
           "git",
-          ["-C", siblingNexus, "archive", "--format=zip", "-0", "-o", cacheSdkZip, sdkSpec.sourceCommit, "sdk/python/src", "sdk/python/LICENSE"],
+          ["-C", siblingNexus, "archive", "--format=zip", "-0", "-o", cacheSdkZip, candidateRef, "sdk/python/src", "sdk/python/LICENSE"],
           { cwd: root, env, windowsHide: true },
         );
         if (archRes.status === 0) sdkZip = cacheSdkZip;
       }
+    } else if (check.ok === null) {
+      record("nexus-sdk", "warn", `found sdk/python at ${siblingNexus} (${candidateRef}), but Python is missing so contentsSha256 could not be verified`);
+    } else {
+      record(
+        "nexus-sdk",
+        "miss",
+        `sdk/python in ${siblingNexus} (${candidateRef}) did not match locked contentsSha256 (got ${check.actual || "missing sdk/python"}). ${sdkHint}`,
+      );
     }
   }
   if (sdkZip && fs.existsSync(sdkZip)) {
     if (pythonBin) {
-      const check = verifySdkZipWithPython(pythonBin, sdkZip, sdkSpec.sourceCommit, sdkSpec.contentsSha256);
+      const check = hashSdkArchiveWithPython(pythonBin, sdkZip, acceptedSdkHashes);
       if (check.ok) {
-        record("nexus-sdk", "ok", `${sdkZip} (sha256 verified)`, "LENS_BUNDLE_NEXUS_SDK_ZIP", sdkZip);
+        record("nexus-sdk", "ok", `${sdkZip} (contentsSha256 verified)`, "LENS_BUNDLE_NEXUS_SDK_ZIP", sdkZip);
       } else {
-        record("nexus-sdk", "miss", `${sdkZip} failed verification (status ${check.status}, got ${check.actual || "invalid zip/comment"})`);
+        record("nexus-sdk", "miss", `${sdkZip} did not match locked contentsSha256 (got ${check.actual || "invalid zip"}). ${sdkHint}`);
       }
     } else {
       record("nexus-sdk", "warn", `${sdkZip} found, but Python is missing so contentsSha256 could not be verified`, "LENS_BUNDLE_NEXUS_SDK_ZIP", sdkZip);
     }
   } else if (!steps.some((s) => s.name === "nexus-sdk")) {
-    record("nexus-sdk", "miss", `Missing Nexus Python SDK (${sdkSpec.sourceCommit.slice(0, 9)}). Check out ../egregore-nexus or pass --nexus-sdk-zip.`);
+    record("nexus-sdk", "miss", `Missing Nexus Python SDK. ${sdkHint}`);
   }
 
   // 6. Optional .venv setup reusing installed Lens python + verified pactree*

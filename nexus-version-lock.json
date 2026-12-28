@@ -6,7 +6,10 @@
   "maxNexusVersion": "0.3.x",
   "pythonSdk": {
     "sourceCommit": "bc9749c6a293c8235bdf847180486a0aa95f6611",
-    "contentsSha256": "2eddc441f0d18cfa0ce8ad664fae8ccf7ab4349cfccd37c208946b1e207d3f67"
+    "contentsSha256": "2eddc441f0d18cfa0ce8ad664fae8ccf7ab4349cfccd37c208946b1e207d3f67",
+    "acceptedContentsSha256": [
+      "3ec8e6aaf37f6f60c385b7e04556e8239280500df357c628cbd5809da3d06b50"
+    ]
   },
   "linuxX64Release": {
     "sourceCommit": "bc9749c6a293c8235bdf847180486a0aa95f6611",

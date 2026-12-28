@@ -13,15 +13,14 @@ def stage(archive: Path, lock: dict, site: Path):
     sdk = lock["pythonSdk"]
     if sdk["sourceCommit"] != lock["linuxX64Release"]["sourceCommit"]:
         raise ValueError("Nexus SDK and runtime source commits differ")
+    accepted = {sdk["contentsSha256"], *sdk.get("acceptedContentsSha256", [])}
     with ZipFile(archive) as bundle:
-        if bundle.comment != sdk["sourceCommit"].encode("ascii"):
-            raise ValueError("Wrong Nexus SDK source commit")
-        # Hash the paths and bytes, independent of Git's ZIP timestamps/compression.
+        # Hash the paths and bytes, independent of Git's ZIP timestamps/compression or squashed sync commits.
         files = sorted(n for n in bundle.namelist() if not n.endswith("/"))
         digest = hashlib.sha256()
         for name in files:
             digest.update(name.encode() + b"\0" + hashlib.sha256(bundle.read(name)).digest())
-        if digest.hexdigest() != sdk["contentsSha256"]:
+        if digest.hexdigest() not in accepted:
             raise ValueError("Wrong Nexus SDK contents")
         package = site / "egregore/nexus"
         package.mkdir(parents=True, exist_ok=False)

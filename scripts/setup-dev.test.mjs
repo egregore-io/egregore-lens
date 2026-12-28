@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { stageNexusSdk } from "./bundle-electron-python.mjs";
 import {
   candidateNexusDirs,
   filterEditablePactreeRequirements,
@@ -150,8 +153,9 @@ test("inspectNexusRuntime passes complete verified runtime and rejects empty, ab
   }
 });
 
-test("validatePythonCandidate rejects non-relocatable /usr and Python < 3.11", () => {
-  const sysPrefix = validatePythonCandidate("/usr", { platform: "linux", readVersion: () => "3.12.3" });
+test("validatePythonCandidate rejects non-relocatable system prefix and Python < 3.11", () => {
+  const sysDir = process.platform === "win32" ? (process.env.SystemRoot || "C:\\Windows") : "/usr";
+  const sysPrefix = validatePythonCandidate(sysDir, { platform: process.platform, readVersion: () => "3.12.3" });
   assert.equal(sysPrefix.ok, false);
   assert.match(sysPrefix.reason, /non-relocatable/);
 
@@ -512,6 +516,125 @@ test("nexus-version-lock.json pins complete Windows checksums for lensVersion", 
       /^[0-9a-f]{64}$/,
       `win32X64Release.binarySha256 missing 64-char SHA-256 for ${winBin}`,
     );
+  }
+});
+
+function findNativePython() {
+  const candidates = process.platform === "win32" ? ["python", "python3", "py"] : ["python3", "python"];
+  for (const cmd of candidates) {
+    const args = cmd === "py" ? ["-3", "-I", "-B", "-c", "import sys; print(sys.executable)"] : ["-I", "-B", "-c", "import sys; print(sys.executable)"];
+    const res = spawnSync(cmd, args, { encoding: "utf8", windowsHide: true });
+    if (res.status === 0) {
+      const exe = (res.stdout || "").trim();
+      if (exe && fs.existsSync(exe)) return exe;
+    }
+  }
+  return null;
+}
+
+test("runSetup and stageNexusSdk verify sibling egregore-nexus HEAD sdk/python by content hash without hint commit", async () => {
+  const hostPy = findNativePython();
+  assert.ok(hostPy, "native Python interpreter is required for SDK content-hash test");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-sdk-content-"));
+  try {
+    const fakeRoot = path.join(tmp, "egregore-lens");
+    const fakeNexus = path.join(tmp, "egregore-nexus");
+    const pyDir = process.platform === "win32" ? path.dirname(hostPy) : path.join(tmp, "py");
+    if (process.platform !== "win32") {
+      const pyBin = path.join(pyDir, "bin", "python3");
+      fs.mkdirSync(path.dirname(pyBin), { recursive: true });
+      fs.symlinkSync(hostPy, pyBin);
+    }
+    writeFile(path.join(fakeNexus, "sdk", "python", "src", "egregore", "nexus", "__init__.py"), "# sdk\n");
+    writeFile(path.join(fakeNexus, "sdk", "python", "LICENSE"), "MIT\n");
+
+    execFileSync("git", ["init", "-q", fakeNexus]);
+    execFileSync("git", ["-C", fakeNexus, "config", "user.email", "test@example.test"]);
+    execFileSync("git", ["-C", fakeNexus, "config", "user.name", "Test"]);
+    execFileSync("git", ["-C", fakeNexus, "add", "."]);
+    execFileSync("git", ["-C", fakeNexus, "commit", "-q", "-m", "squashed public sync"]);
+
+    // Compute actual contentsSha256 via native Python using the exact archive format.
+    const tmpZip = path.join(tmp, "expected.zip");
+    execFileSync("git", ["-C", fakeNexus, "archive", "--format=zip", "-0", "-o", tmpZip, "HEAD", "sdk/python/src", "sdk/python/LICENSE"]);
+    const expectedSha = execFileSync(
+      hostPy,
+      [
+        "-I",
+        "-B",
+        "-c",
+        "import hashlib,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); h=hashlib.sha256(); [h.update(n.encode()+b'\\0'+hashlib.sha256(z.read(n)).digest()) for n in sorted(x for x in z.namelist() if not x.endswith('/'))]; print(h.hexdigest())",
+        tmpZip,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+
+    const hintCommit = "f".repeat(40);
+    const lockObj = {
+      schemaVersion: 1,
+      lensVersion: "0.1.19",
+      nexusVersion: "0.3.7",
+      linuxX64Release: { sourceCommit: hintCommit },
+      pythonSdk: {
+        sourceCommit: hintCommit,
+        contentsSha256: "0".repeat(64),
+        acceptedContentsSha256: [expectedSha],
+      },
+      requiredBinaries: ["bin/nexus"],
+      requiredComponents: ["plugins/known-bundled-digests.json"],
+    };
+    const lockPath = path.join(fakeRoot, "nexus-version-lock.json");
+    writeFile(lockPath, JSON.stringify(lockObj));
+
+    const okRes = runSetup(
+      { ...parseArgs(["--dry-run", "--python-dir", pyDir]), root: fakeRoot },
+      { env: {}, platform: process.platform, arch: "x64", readVersion: () => "3.13.2" },
+    );
+    assert.ok(
+      okRes.steps.some((s) => s.name === "nexus-sdk" && s.status === "ok" && s.detail.includes("HEAD")),
+      JSON.stringify(okRes.steps),
+    );
+
+    // End-to-end: bundle-electron-python.mjs stageNexusSdk (no ZIP) + stage-nexus-sdk.py
+    // accept the public HEAD archive via acceptedContentsSha256 without the hint commit.
+    const stageSrc = fileURLToPath(new URL("./stage-nexus-sdk.py", import.meta.url));
+    fs.mkdirSync(path.join(fakeRoot, "scripts"), { recursive: true });
+    fs.copyFileSync(stageSrc, path.join(fakeRoot, "scripts", "stage-nexus-sdk.py"));
+    const destOk = path.join(tmp, "bundle-ok");
+    const siteDir =
+      process.platform === "win32"
+        ? path.join(destOk, "Lib", "site-packages")
+        : path.join(destOk, "lib", "python3.13", "site-packages");
+    fs.mkdirSync(siteDir, { recursive: true });
+    await stageNexusSdk({ root: fakeRoot, env: {}, pythonBin: hostPy, destDir: destOk });
+    assert.ok(fs.existsSync(path.join(siteDir, "egregore", "nexus", "__init__.py")));
+    assert.ok(fs.existsSync(path.join(siteDir, "egregore", "nexus", "LICENSE")));
+
+    // Tamper sdk/python content -> setup-dev.mjs, stageNexusSdk, and stage-nexus-sdk.py all fail closed.
+    writeFile(path.join(fakeNexus, "sdk", "python", "src", "egregore", "nexus", "__init__.py"), "# tampered\n");
+    execFileSync("git", ["-C", fakeNexus, "add", "."]);
+    execFileSync("git", ["-C", fakeNexus, "commit", "-q", "-m", "changed sdk"]);
+    const badRes = runSetup(
+      { ...parseArgs(["--dry-run", "--python-dir", pyDir]), root: fakeRoot },
+      { env: {}, platform: process.platform, arch: "x64", readVersion: () => "3.13.2" },
+    );
+    const sdkStep = badRes.steps.find((s) => s.name === "nexus-sdk");
+    assert.equal(sdkStep?.status, "miss");
+    assert.match(sdkStep?.detail ?? "", /Nexus 0\.3\.7/);
+    assert.match(sdkStep?.detail ?? "", /egregore-io\/egregore-nexus/);
+
+    const destBad = path.join(tmp, "bundle-bad");
+    const siteBad =
+      process.platform === "win32"
+        ? path.join(destBad, "Lib", "site-packages")
+        : path.join(destBad, "lib", "python3.13", "site-packages");
+    fs.mkdirSync(siteBad, { recursive: true });
+    await assert.rejects(
+      () => stageNexusSdk({ root: fakeRoot, env: {}, pythonBin: hostPy, destDir: destBad }),
+      /Wrong Nexus SDK contents/,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 

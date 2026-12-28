@@ -234,8 +234,13 @@ export async function stageNexusSdk({ root, env, pythonBin, destDir }) {
     const archive = input ? path.resolve(root, input) : path.join(scratch, "sdk.zip");
     if (!input) {
       const repo = path.resolve(root, "../egregore-nexus");
+      const hasHint = spawnSync("git", ["-C", repo, "cat-file", "-e", pythonSdk.sourceCommit], {
+        stdio: "ignore",
+        windowsHide: true,
+      }).status === 0;
+      const ref = hasHint ? pythonSdk.sourceCommit : "HEAD";
       await runProcess("git", ["-C", repo, "archive", "--format=zip", "-0", "-o", archive,
-        pythonSdk.sourceCommit, "sdk/python/src", "sdk/python/LICENSE"], { cwd: root, env });
+        ref, "sdk/python/src", "sdk/python/LICENSE"], { cwd: root, env });
     }
     runCapture(pythonBin, ["-I", "-B", path.join(root, "scripts/stage-nexus-sdk.py"), archive, lock, site],
       { cwd: scratch, env });

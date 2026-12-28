@@ -35,7 +35,7 @@
   .lens-access:not([data-face="button"], [data-face="fan"]) .lens-access-face {
     display: flex; flex-direction: column; max-height: calc(100dvh - 22px - 66px); overflow: hidden; border-radius: 18px;
   }
-  .lens-access:not([data-face="button"], [data-face="fan"]) .lens-access-plate { border-radius: 18px; background: color-mix(in srgb, var(--plate) 97%, transparent); }
+  .lens-access:not([data-face="button"], [data-face="fan"]) .lens-access-plate { border-radius: 18px; background: var(--plate); backdrop-filter: none; }
   .lens-access:is([data-face="come"], [data-face="answer"]) :is(.lens-access-plate, .lens-access-face) { border-radius: 24px; }
   .lens-access[data-face="come"] { --wide: 560px; }
   .lens-access[data-face="answer"] { --wide: 520px; }
@@ -152,7 +152,7 @@
   .lens-access .lens-access-close { position: absolute; right: 10px; top: 14px; z-index: 1; }
 
   /* The small chat */
-  .lens-access-chat { display: flex; flex-direction: column; min-height: 0; }
+  .lens-access-chat { display: flex; flex-direction: column; min-height: 0; background: var(--plate); }
   .lens-access .lens-access-to-chat { flex: none; gap: 7px; padding-inline: 10px; color: var(--lens-text-muted); font-weight: 400; font-size: .84375rem; }
   .lens-access .lens-access-to-chat:is(:hover, :focus-visible) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
   .lens-access-to-chat svg { width: 11px; height: 11px; }

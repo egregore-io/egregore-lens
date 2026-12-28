@@ -6,9 +6,11 @@ second. Never writes, fetches, locks, or invokes shell commands.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
+import tempfile
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
@@ -317,6 +319,81 @@ def _parse_merge_records(info: RepoInfo, raw: bytes) -> list[dict[str, Any]]:
     return merges
 
 
+def _batch_merge_commits(
+    git: _Git,
+    info: RepoInfo,
+    merges: list[dict[str, Any]],
+    *,
+    max_count: int = 32,
+) -> dict[str, list[str]]:
+    """Resolve branch commits for a page of merges in one rev-list --parents call when possible."""
+    if not merges:
+        return {}
+    newest = merges[0]["oid"]
+    oldest_base = merges[-1].get("baseOid")
+    parents_by_oid: dict[str, list[str]] = {}
+    if newest and oldest_base:
+        code, raw = git.run(
+            info.real,
+            "--no-replace-objects",
+            "rev-list",
+            "--parents",
+            "--max-count=1500",
+            f"{oldest_base}..{newest}",
+            ok=(0, 128),
+        )
+        if code == 0 and raw:
+            for line in raw.decode("ascii", "replace").splitlines():
+                parts = line.split()
+                if parts and _OID_RE.fullmatch(parts[0]):
+                    parents_by_oid[parts[0]] = [p for p in parts[1:] if _OID_RE.fullmatch(p)]
+
+    resolved: dict[str, list[str]] = {}
+    for merge in merges:
+        base_oid = merge.get("baseOid")
+        tip_oid = merge.get("branchTipOid")
+        if not base_oid or not tip_oid:
+            resolved[merge["oid"]] = []
+            continue
+        if tip_oid not in parents_by_oid:
+            resolved[merge["oid"]] = _read_branch_commits(git, info, base_oid, tip_oid, max_count=max_count)
+            continue
+        # Walk parents from tip_oid excluding anything reachable from base_oid.
+        # Compute ancestors of base_oid within parents_by_oid first.
+        base_anc: set[str] = {base_oid}
+        b_stack = [base_oid]
+        while b_stack:
+            cur = b_stack.pop()
+            for p in parents_by_oid.get(cur, ()):
+                if p not in base_anc:
+                    base_anc.add(p)
+                    b_stack.append(p)
+        out: list[str] = []
+        seen: set[str] = set()
+        queue: list[str] = [tip_oid]
+        incomplete = False
+        while queue and len(out) < max_count:
+            cur = queue.pop(0)
+            if cur in seen or cur in base_anc:
+                continue
+            if cur not in parents_by_oid:
+                incomplete = True
+                break
+            seen.add(cur)
+            out.append(cur)
+            for p in parents_by_oid[cur]:
+                if p not in seen and p not in base_anc:
+                    queue.append(p)
+        if incomplete:
+            resolved[merge["oid"]] = _read_branch_commits(git, info, base_oid, tip_oid, max_count=max_count)
+        else:
+            resolved[merge["oid"]] = out
+    return resolved
+
+
+_MAX_MERGE_TIE_FETCH = 2048
+
+
 def _read_merges(
     git: _Git,
     info: RepoInfo,
@@ -324,32 +401,67 @@ def _read_merges(
     line_rev: str,
     limit: int,
     before_ts: int | None = None,
+    commits_cache: dict[tuple[str, str], list[str]] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Read one page of first-parent merges on the project's line in a single git call."""
-    args: list[str] = [
-        "--no-replace-objects",
-        "log",
-        "--first-parent",
-        "--merges",
-        "-m",
-        "--shortstat",
-        "--no-color",
-        "--no-renames",
-        f"--max-count={limit + 1}",
-        "--format=" + _RECORD_SEP + "%H%x00%P%x00%at%x00%ct%x00%s%x00%b%x00",
-    ]
-    if before_ts is not None:
-        args.append(f"--before={before_ts}")
-    args.extend((line_rev, "--"))
-    code, raw = git.run(info.real, *args, ok=(0, 128))
-    if code != 0 or not raw:
-        return [], False
+    """Read one page of first-parent merges on the project's line with complete timestamp tie groups."""
+    fetch_limit = max(1, int(limit))
+    before_ms = before_ts * 1000 if before_ts is not None else None
+    merges: list[dict[str, Any]] = []
+    has_more = False
+    page: list[dict[str, Any]] = []
 
-    merges = _parse_merge_records(info, raw)
-    has_more = len(merges) > limit
-    page = merges[:limit]
+    while True:
+        args: list[str] = [
+            "--no-replace-objects",
+            "log",
+            "--first-parent",
+            "--merges",
+            "-m",
+            "--shortstat",
+            "--no-color",
+            "--no-renames",
+            f"--max-count={fetch_limit + 1}",
+            "--format=" + _RECORD_SEP + "%H%x00%P%x00%at%x00%ct%x00%s%x00%b%x00",
+        ]
+        if before_ts is not None:
+            args.append(f"--before={before_ts}")
+        args.extend((line_rev, "--"))
+        code, raw = git.run(info.real, *args, ok=(0, 128))
+        if code != 0 or not raw:
+            return [], False
+
+        merges = _parse_merge_records(info, raw)
+        has_more = len(merges) > fetch_limit
+        page = merges[:fetch_limit]
+        if not has_more or not page or fetch_limit >= _MAX_MERGE_TIE_FETCH:
+            break
+
+        next_ts = int(merges[fetch_limit].get("endedAt") or merges[fetch_limit].get("startedAt") or 0)
+        tail_ts = int(page[-1].get("endedAt") or page[-1].get("startedAt") or 0)
+        tail_tie_split = next_ts >= tail_ts
+        cursor_tie_split = before_ms is not None and next_ts >= before_ms
+        strictly_older_short = (
+            before_ms is not None
+            and sum(1 for item in page if int(item.get("endedAt") or item.get("startedAt") or 0) < before_ms) < limit
+        )
+        if not (tail_tie_split or cursor_tie_split or strictly_older_short):
+            break
+        fetch_limit = min(_MAX_MERGE_TIE_FETCH, max(fetch_limit * 2, fetch_limit + 32))
+
+    uncached: list[dict[str, Any]] = []
     for merge in page:
-        merge["commitOids"] = _read_branch_commits(git, info, merge["baseOid"], merge["branchTipOid"])
+        cached = commits_cache.get((info.real, merge["oid"])) if commits_cache is not None else None
+        if cached is not None:
+            merge["commitOids"] = list(cached)
+        else:
+            uncached.append(merge)
+    if uncached:
+        batched = _batch_merge_commits(git, info, uncached)
+        for merge in uncached:
+            oids = batched.get(merge["oid"], [])
+            merge["commitOids"] = oids
+            if commits_cache is not None:
+                commits_cache[(info.real, merge["oid"])] = list(oids)
     return page, has_more
 
 
@@ -390,6 +502,76 @@ def _read_branch_commits(git: _Git, info: RepoInfo, base_oid: str | None, tip_oi
     if code != 0 or not raw:
         return []
     return [line.strip() for line in raw.decode("ascii", "replace").splitlines() if _OID_RE.fullmatch(line.strip())]
+
+
+def _read_branch_commits_summary(
+    git: _Git,
+    info: RepoInfo,
+    base_oid: str | None,
+    tip_oid: str | None,
+    *,
+    fallback_ms: int = 0,
+    max_count: int = 128,
+) -> tuple[list[str], list[str], int, int]:
+    """Read (commit_oids, own_commit_oids, began_ms, commit_count) in one git call when <= max_count."""
+    if not base_oid or not tip_oid:
+        single = [tip_oid] if tip_oid and _OID_RE.fullmatch(tip_oid) else []
+        return single, single, fallback_ms, len(single)
+    code, raw = git.run(
+        info.real,
+        "--no-replace-objects",
+        "rev-list",
+        f"--max-count={max_count + 1}",
+        "--format=%H%x00%P%x00%at",
+        f"{base_oid}..{tip_oid}",
+        ok=(0, 128),
+    )
+    if code != 0 or not raw:
+        single = [tip_oid] if _OID_RE.fullmatch(tip_oid) else []
+        return single, [], fallback_ms, 0
+    oids: list[str] = []
+    parents_map: dict[str, list[str]] = {}
+    first_ms: int | None = None
+    for line in raw.decode("ascii", "replace").splitlines():
+        if "\x00" not in line:
+            continue
+        parts = line.split("\x00", 2)
+        if len(parts) < 3:
+            continue
+        oid_s = parts[0].strip()
+        if not _OID_RE.fullmatch(oid_s):
+            continue
+        oids.append(oid_s)
+        parents_map[oid_s] = [p for p in parts[1].strip().split() if _OID_RE.fullmatch(p)]
+        if parts[2].strip().isdigit():
+            ts_ms = int(parts[2].strip()) * 1000
+            if first_ms is None or ts_ms < first_ms:
+                first_ms = ts_ms
+
+    truncated = len(oids) > max_count
+    trimmed_oids = oids[:max_count]
+    if first_ms is not None and fallback_ms > 0:
+        began = min(first_ms, fallback_ms)
+    else:
+        began = first_ms if first_ms is not None else fallback_ms
+
+    if truncated:
+        cnt_code, cnt_raw = git.run(info.real, "rev-list", "--count", f"{base_oid}..{tip_oid}", ok=(0, 128))
+        commit_count = int(cnt_raw.strip()) if cnt_code == 0 and cnt_raw.strip().isdigit() else len(trimmed_oids)
+        own_oids = _read_own_commits(git, info, base_oid, tip_oid)
+    else:
+        commit_count = len(trimmed_oids)
+        oid_set = set(trimmed_oids)
+        own_oids = []
+        seen_fp: set[str] = set()
+        cur: str | None = tip_oid
+        while cur and cur in oid_set and cur not in seen_fp:
+            seen_fp.add(cur)
+            ps = parents_map.get(cur, [])
+            if len(ps) < 2:
+                own_oids.append(cur)
+            cur = ps[0] if ps else None
+    return trimmed_oids, own_oids, began, commit_count
 
 
 def _read_branch_commits_with_began_at(
@@ -450,7 +632,12 @@ def _read_unmerged_branches(
         "--format=%(refname:lstrip=2)%00%(objectname)%00%(committerdate:unix)%00%(subject)%00%(HEAD)",
         "refs/heads",
     ))
-    _, raw = git.run(info.real, *args, ok=(0, 128))
+    code, raw = git.run(info.real, *args, ok=(0, 128))
+    if code != 0:
+        head_code, _ = git.run(info.real, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", ok=(0, 1, 128))
+        if head_code != 0:
+            return []
+        raise RuntimeError(f"git for-each-ref failed while reading unmerged branches in {info.label}")
     branches: list[dict[str, Any]] = []
     for line in raw.decode("utf-8", "replace").split("\n"):
         if not line:
@@ -653,13 +840,8 @@ def resolve_change_range(
             "--format=%at%x00%ct%x00%s%x00%b", head_oid, "--",
         )
         m = meta_raw.decode("utf-8", "replace").split("\x00", 3)
-        commit_count = 0
-        if base_oid:
-            cnt_code, cnt_raw = git.run(info.real, "rev-list", "--count", f"{base_oid}..{head_oid}", ok=(0, 128))
-            if cnt_code == 0 and cnt_raw.strip().isdigit():
-                commit_count = int(cnt_raw.strip())
         started_ms = int(m[0]) * 1000 if m and m[0].strip().isdigit() else 0
-        commit_oids, began_ms = _read_branch_commits_with_began_at(
+        commit_oids, own_oids, began_ms, commit_count = _read_branch_commits_summary(
             git, info, base_oid or None, head_oid, fallback_ms=started_ms
         )
         return {
@@ -681,7 +863,7 @@ def resolve_change_range(
             "endedAt": None,
             "commitsCount": commit_count,
             "commitOids": commit_oids,
-            "ownCommitOids": _read_own_commits(git, info, base_oid or None, head_oid),
+            "ownCommitOids": own_oids,
         }
 
     if oid is None:
@@ -705,18 +887,15 @@ def resolve_change_range(
     base_oid = parents[0] if parents else None
     branch_tip = parents[1] if len(parents) > 1 else full_oid
     is_merged = False if merge_line_missing else _is_ancestor(git, info.real, full_oid, target_line)
-    commit_count = 1
-    if base_oid:
-        cnt_code, cnt_raw = git.run(info.real, "rev-list", "--count", f"{base_oid}..{full_oid}", ok=(0, 128))
-        if cnt_code == 0 and cnt_raw.strip().isdigit():
-            commit_count = int(cnt_raw.strip())
     started_ms = int(parts[2]) * 1000 if len(parts) > 2 and parts[2].strip().isdigit() else 0
     if len(parents) >= 2:
-        commit_oids, began_ms = _read_branch_commits_with_began_at(
+        commit_oids, own_oids, began_ms, commit_count = _read_branch_commits_summary(
             git, info, base_oid, branch_tip, fallback_ms=started_ms
         )
+        # Merge commit itself is included in base..full_oid count.
+        commit_count += 1
     else:
-        commit_oids, began_ms = [full_oid], started_ms
+        commit_oids, own_oids, began_ms, commit_count = [full_oid], [full_oid], started_ms, 1
     return {
         "kind": "merge" if len(parents) >= 2 else "commit",
         "changeKey": f"{info.id}:merge:{full_oid}" if len(parents) >= 2 else f"{info.id}:commit:{full_oid}",
@@ -736,18 +915,18 @@ def resolve_change_range(
         "endedAt": int(parts[3]) * 1000 if len(parts) > 3 and parts[3].strip().isdigit() else 0,
         "commitsCount": commit_count,
         "commitOids": commit_oids,
-        "ownCommitOids": _read_own_commits(git, info, base_oid, branch_tip) if len(parents) >= 2 else [full_oid],
+        "ownCommitOids": own_oids,
     }
 
 
-def read_change_files(
+def read_change_files_all(
     git: _Git,
     info: RepoInfo,
     *,
     base_oid: str | None,
     head_oid: str,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Read changed files with additions, deletions, renames and test-file flag."""
+    """Read and sort all changed files (within the bounded numstat buffer) with additions, deletions, and renames."""
     clean_head = validate_oid(head_oid)
     if base_oid:
         clean_base = validate_oid(base_oid)
@@ -759,7 +938,7 @@ def read_change_files(
     files: list[dict[str, Any]] = []
     idx = 0
     total = len(tokens)
-    while idx < total and len(files) < MAX_FILES:
+    while idx < total:
         token = tokens[idx]
         idx += 1
         if not token:
@@ -791,9 +970,21 @@ def read_change_files(
             "binary": binary,
             "isTest": is_test_path(path),
         })
-    truncated = cut or (idx < total and any(tokens[idx:]))
     files.sort(key=lambda item: (item["isTest"], -((item["additions"] or 0) + (item["deletions"] or 0)), item["path"]))
-    return files, truncated
+    return files, cut
+
+
+def read_change_files(
+    git: _Git,
+    info: RepoInfo,
+    *,
+    base_oid: str | None,
+    head_oid: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read changed files (up to MAX_FILES) with additions, deletions, renames and test-file flag."""
+    all_files, cut = read_change_files_all(git, info, base_oid=base_oid, head_oid=head_oid)
+    truncated = cut or len(all_files) > MAX_FILES
+    return all_files[:MAX_FILES], truncated
 
 
 def _is_word_char(ch: str) -> bool:
@@ -1060,6 +1251,396 @@ def read_release(git: _Git, info: RepoInfo, installed: str, head_oid: str) -> di
     return {"state": "part" if code == 0 else "none", "newer": newer}
 
 
+_MAX_MERGE_COMMIT_CACHE = 512
+_MAX_BRANCH_MERGE_CACHE = 512
+_MAX_VERBATIM_PATCH_CACHE = 1024
+_MAIN_PATCH_ID_WINDOW = 400
+
+
+def _verbatim_commit_patch_signature(
+    git: _Git,
+    info: RepoInfo,
+    commit_oid: str,
+) -> str | None:
+    """Compute a byte-exact, whitespace- and context-sensitive patch signature for one non-merge commit.
+
+    Ignores only hunk line numbers and commit metadata; preserves every context, added, and removed
+    byte (including spaces, tabs, function headers, quotes, and EOF-newline markers), file paths,
+    file modes, and post-image blob OIDs for binary files. Returns None for empty or truncated diffs.
+    """
+    clean_oid = validate_oid(commit_oid)
+    try:
+        raw, cut = _stream_git(
+            git,
+            info.real,
+            (
+                "--no-replace-objects",
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-p",
+                "--full-index",
+                "--no-renames",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--unified=3",
+                clean_oid,
+                "--",
+            ),
+            limit=MAX_DIFF_BYTES,
+        )
+    except (_GitFailed, RepoBranchesError):
+        return None
+    if cut or not raw:
+        return None
+
+    file_hashes: list[bytes] = []
+    cur_header: bytes | None = None
+    cur_modes: list[bytes] = []
+    cur_body: list[bytes] = []
+    cur_post_blob: bytes = b""
+    cur_binary = False
+    in_hunk = False
+
+    def _flush() -> None:
+        if cur_header is None:
+            return
+        h = hashlib.sha256()
+        h.update(cur_header)
+        h.update(b"\x00")
+        for mline in cur_modes:
+            h.update(mline)
+            h.update(b"\x00")
+        if cur_binary:
+            h.update(b"BINARY\x00")
+            h.update(cur_post_blob)
+        else:
+            for bline in cur_body:
+                h.update(bline)
+                h.update(b"\x00")
+        file_hashes.append(h.digest())
+
+    for line in raw.splitlines(keepends=False):
+        if line.startswith(b"diff --git "):
+            _flush()
+            cur_header = line
+            cur_modes = []
+            cur_body = []
+            cur_post_blob = b""
+            cur_binary = False
+            in_hunk = False
+            continue
+        if cur_header is None:
+            continue
+        if not in_hunk:
+            if line.startswith((
+                b"old mode ",
+                b"new mode ",
+                b"deleted file mode ",
+                b"new file mode ",
+                b"copy from ",
+                b"copy to ",
+                b"rename from ",
+                b"rename to ",
+            )):
+                cur_modes.append(line)
+                continue
+            if line.startswith(b"index "):
+                idx_parts = line.split()
+                if len(idx_parts) >= 2 and b".." in idx_parts[1]:
+                    cur_post_blob = idx_parts[1].split(b"..", 1)[1]
+                continue
+            if line.startswith(b"Binary files ") or line.startswith(b"GIT binary patch"):
+                cur_binary = True
+                continue
+            if line.startswith((b"--- ", b"+++ ")):
+                cur_body.append(line)
+                continue
+            if line.startswith(b"@@"):
+                in_hunk = True
+                # Strip only line numbers; keep trailing hunk function context verbatim.
+                after_at = line.split(b"@@", 2)
+                hunk_ctx = after_at[2] if len(after_at) >= 3 else b""
+                cur_body.append(b"@@" + hunk_ctx)
+                continue
+        else:
+            if line.startswith(b"@@"):
+                after_at = line.split(b"@@", 2)
+                hunk_ctx = after_at[2] if len(after_at) >= 3 else b""
+                cur_body.append(b"@@" + hunk_ctx)
+            elif line.startswith((b" ", b"+", b"-", b"\\")):
+                cur_body.append(line)
+
+    _flush()
+    if not file_hashes:
+        return None
+    file_hashes.sort()
+    combined = hashlib.sha256()
+    for digest in file_hashes:
+        combined.update(digest)
+    return combined.hexdigest()
+
+
+def _compute_patch_ids(
+    git: _Git,
+    info: RepoInfo,
+    rev_range: str,
+    *,
+    max_count: int = 128,
+) -> list[tuple[str, str]]:
+    """Return [(commit_oid, patch_id), ...] for non-merge commits in ``rev_range``, newest first."""
+    remaining = min(GIT_TIMEOUT_S, git.deadline - time.monotonic())
+    if remaining <= 0:
+        raise RepoBranchesError("git timed out")
+    env = git_environment(info.real)
+    log_proc = subprocess.Popen(
+        [
+            git.exe,
+            *_GIT_OPTIONS,
+            "--no-replace-objects",
+            "log",
+            "--no-merges",
+            "-p",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            f"--max-count={max_count}",
+            rev_range,
+            "--",
+        ],
+        cwd=info.real,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+    )
+    pid_proc = subprocess.Popen(
+        [git.exe, *_GIT_OPTIONS, "patch-id", "--stable"],
+        cwd=info.real,
+        env=env,
+        stdin=log_proc.stdout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+    )
+    assert log_proc.stdout is not None
+    log_proc.stdout.close()
+    timer = Timer(remaining, lambda: (log_proc.kill(), pid_proc.kill()))
+    timer.start()
+    try:
+        out_b, _ = pid_proc.communicate()
+        log_proc.wait()
+    finally:
+        timer.cancel()
+        if log_proc.stderr is not None:
+            log_proc.stderr.close()
+        if pid_proc.stderr is not None:
+            pid_proc.stderr.close()
+    if pid_proc.returncode != 0:
+        return []
+    pairs: list[tuple[str, str]] = []
+    for line in out_b.decode("ascii", "replace").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and _OID_RE.fullmatch(parts[0]) and _OID_RE.fullmatch(parts[1]):
+            pairs.append((parts[1], parts[0]))
+    return pairs
+
+
+def _read_commit_subject(git: _Git, info: RepoInfo, oid: str) -> str | None:
+    if not oid or not _OID_RE.fullmatch(oid):
+        return None
+    code, raw = git.run(info.real, "--no-replace-objects", "log", "-1", "--format=%s", oid, "--", ok=(0, 128))
+    if code != 0 or not raw:
+        return None
+    return _clean_text(raw.decode("utf-8", "replace"), 300) or None
+
+
+def _three_way_merge_state(
+    git: _Git,
+    info: RepoInfo,
+    *,
+    base_oid: str,
+    line_oid: str,
+    tip_oid: str,
+    line_tree: str,
+) -> str:
+    """Classify a read-only 3-way merge of ``tip_oid`` into ``line_oid``: ``noop``, ``conflict``, or ``changed``."""
+    remaining = min(GIT_TIMEOUT_S, git.deadline - time.monotonic())
+    if remaining <= 0:
+        return "changed"
+    if line_tree:
+        with tempfile.TemporaryDirectory(prefix="lens-mt-") as tmp_obj:
+            env = git_environment(info.real)
+            env["GIT_OBJECT_DIRECTORY"] = tmp_obj
+            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.path.join(info.common_dir, "objects")
+            proc = subprocess.run(
+                [
+                    git.exe,
+                    *_GIT_OPTIONS,
+                    "--no-replace-objects",
+                    "merge-tree",
+                    "--write-tree",
+                    "--no-messages",
+                    line_oid,
+                    tip_oid,
+                ],
+                cwd=info.real,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=remaining,
+                shell=False,
+            )
+            if proc.returncode != 129:
+                if proc.returncode == 0 and proc.stdout:
+                    mt_tree = proc.stdout.decode("ascii", "replace").splitlines()[0].strip()
+                    return "noop" if mt_tree == line_tree else "changed"
+                if proc.returncode == 1:
+                    return "conflict"
+                return "changed"
+
+    try:
+        raw, cut = _stream_git(
+            git,
+            info.real,
+            ("--no-replace-objects", "merge-tree", base_oid, line_oid, tip_oid),
+            limit=MAX_DIFF_BYTES,
+        )
+    except (_GitFailed, RepoBranchesError):
+        return "changed"
+    if cut:
+        return "changed"
+    text = raw.decode("utf-8", "replace")
+    if not text.strip():
+        return "noop"
+
+    has_conflict = "<<<<<<< " in text and "=======" in text and ">>>>>>> " in text
+    lines = text.splitlines()
+    changed_in_both_paths: list[tuple[str, str, str, str, str]] = []
+    idx = 0
+    while idx < len(lines):
+        header = lines[idx]
+        idx += 1
+        if not header.strip():
+            continue
+        if header != "changed in both":
+            return "conflict" if has_conflict else "changed"
+        entries: dict[str, tuple[str, str, str]] = {}
+        while idx < len(lines) and lines[idx].startswith("  "):
+            parts = lines[idx].strip().split(None, 3)
+            if len(parts) == 4:
+                entries[parts[0]] = (parts[1], parts[2], parts[3])
+            idx += 1
+        if idx < len(lines) and lines[idx].startswith("@@"):
+            return "conflict" if has_conflict else "changed"
+        our = entries.get("our")
+        their = entries.get("their")
+        if our is None or their is None:
+            return "conflict" if has_conflict else "changed"
+        if our[0] != their[0]:
+            return "conflict" if has_conflict else "changed"
+        changed_in_both_paths.append((our[2], our[0], our[1], their[0], their[1]))
+
+    if not changed_in_both_paths:
+        return "noop"
+
+    differing_paths = [p for p, _om, ooid, _tm, toid in changed_in_both_paths if ooid != toid]
+    if not differing_paths:
+        return "noop"
+    ns_code, ns_raw = git.run(
+        info.real,
+        "--no-replace-objects",
+        "diff",
+        "--numstat",
+        "-z",
+        base_oid,
+        tip_oid,
+        "--",
+        *differing_paths,
+        ok=(0, 128),
+    )
+    if ns_code != 0:
+        return "changed"
+    for tok in ns_raw.split(b"\x00"):
+        if not tok:
+            continue
+        cols = tok.split(b"\t", 2)
+        if len(cols) == 3 and (cols[0] == b"-" or cols[1] == b"-"):
+            return "conflict"
+    return "noop"
+
+
+def _three_way_merge_is_noop(
+    git: _Git,
+    info: RepoInfo,
+    *,
+    base_oid: str,
+    line_oid: str,
+    tip_oid: str,
+    line_tree: str,
+) -> bool:
+    """True when merging ``tip_oid`` into ``line_oid`` produces ``line_oid``'s exact tree (100% read-only)."""
+    return (
+        _three_way_merge_state(
+            git,
+            info,
+            base_oid=base_oid,
+            line_oid=line_oid,
+            tip_oid=tip_oid,
+            line_tree=line_tree,
+        )
+        == "noop"
+    )
+
+
+def _latest_touching_commit(
+    git: _Git,
+    info: RepoInfo,
+    base_oid: str,
+    line_oid: str,
+    tip_oid: str,
+) -> tuple[str | None, str | None]:
+    """Find the newest commit on ``base_oid..line_oid`` that touched files changed by ``base_oid..tip_oid``."""
+    code, raw = git.run(
+        info.real,
+        "--no-replace-objects",
+        "diff",
+        "--name-only",
+        "-z",
+        base_oid,
+        tip_oid,
+        "--",
+        ok=(0, 128),
+    )
+    if code != 0 or not raw:
+        return None, None
+    paths = [p.decode("utf-8", "replace") for p in raw.split(b"\x00") if p][:25]
+    if not paths:
+        return None, None
+    l_code, l_raw = git.run(
+        info.real,
+        "--no-replace-objects",
+        "log",
+        "-1",
+        "--no-merges",
+        "--format=%H%x00%s",
+        f"{base_oid}..{line_oid}",
+        "--",
+        *paths,
+        ok=(0, 128),
+    )
+    if l_code != 0 or not l_raw:
+        return None, None
+    parts = l_raw.decode("utf-8", "replace").strip().split("\x00", 1)
+    oid = parts[0].strip() if parts else ""
+    if not _OID_RE.fullmatch(oid):
+        return None, None
+    subj = _clean_text(parts[1], 300) if len(parts) > 1 else None
+    return oid, subj or None
+
+
 class GitChangesReader:
     """Cached read-only git reader for linked project repositories."""
 
@@ -1068,6 +1649,7 @@ class GitChangesReader:
         self._lock = Lock()
         self._repo_info: OrderedDict[tuple[str, str], RepoInfo] = OrderedDict()
         self._list_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+        self._range_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
         self._files_cache: OrderedDict[tuple[str, str | None, str], tuple[list[dict[str, Any]], bool]] = OrderedDict()
         self._diff_cache: OrderedDict[tuple[str, str | None, str, str], dict[str, Any]] = OrderedDict()
         # Immutable per (repo_real, line_oid): (enclosing_merge_by_oid, oids_by_prefix7)
@@ -1076,6 +1658,14 @@ class GitChangesReader:
         ] = OrderedDict()
         # Immutable per (repo_real, merge_oid): merge summary record including commitOids
         self._merge_record_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+        # Immutable per (repo_real, merge_oid): commitOids list
+        self._merge_commits_cache: OrderedDict[tuple[str, str], list[str]] = OrderedDict()
+        # Immutable per (repo_real, line_oid): (patch_id -> [commit_oid, ...], commit_oids_in_window, line_tree_oid)
+        self._line_patch_cache: OrderedDict[tuple[str, str], tuple[dict[str, list[str]], set[str], str]] = OrderedDict()
+        # Immutable per (repo_real, tip_oid, line_oid): automatic merged-another-way result
+        self._branch_merge_cache: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
+        # Immutable per (repo_real, commit_oid): byte-exact verbatim patch signature
+        self._verbatim_patch_cache: OrderedDict[tuple[str, str], str | None] = OrderedDict()
         # Per repo_real: branch name -> worktree folder basename
         self._worktree_cache: OrderedDict[str, dict[str, str]] = OrderedDict()
 
@@ -1086,22 +1676,29 @@ class GitChangesReader:
                 self._repo_info.pop(key, None)
             for key in [k for k in self._list_cache if k[0] == real]:
                 self._list_cache.pop(key, None)
+            for key in [k for k in self._range_cache if k[0] == real]:
+                self._range_cache.pop(key, None)
             self._worktree_cache.pop(real, None)
 
     def clear(self) -> None:
         with self._lock:
             self._repo_info.clear()
             self._list_cache.clear()
+            self._range_cache.clear()
             self._files_cache.clear()
             self._diff_cache.clear()
             self._line_graph_cache.clear()
             self._merge_record_cache.clear()
+            self._merge_commits_cache.clear()
+            self._line_patch_cache.clear()
+            self._branch_merge_cache.clear()
+            self._verbatim_patch_cache.clear()
             self._worktree_cache.clear()
 
-    def _put_lru(self, cache: OrderedDict[Any, Any], key: Any, value: Any) -> None:
+    def _put_lru(self, cache: OrderedDict[Any, Any], key: Any, value: Any, *, max_entries: int = MAX_CACHE_ENTRIES) -> None:
         cache[key] = value
         cache.move_to_end(key)
-        while len(cache) > MAX_CACHE_ENTRIES:
+        while len(cache) > max_entries:
             cache.popitem(last=False)
 
     def repo_info(self, repo_id: str, label: str, real: str, *, git: _Git | None = None) -> RepoInfo:
@@ -1118,21 +1715,30 @@ class GitChangesReader:
             self._put_lru(self._repo_info, cache_key, info)
         return info
 
-    def branch_worktree_map(self, real: str, *, git: _Git | None = None) -> dict[str, str]:
+    def branch_worktree_map(
+        self, real: str, *, git: _Git | None = None, strict: bool = False
+    ) -> dict[str, str]:
         """Return ``branch_name -> worktree_folder_basename`` for all checked-out worktrees."""
         canon = os.path.realpath(real)
-        with self._lock:
-            cached = self._worktree_cache.get(canon)
-            if cached is not None:
-                self._worktree_cache.move_to_end(canon)
-                return dict(cached)
+        if not strict:
+            with self._lock:
+                cached = self._worktree_cache.get(canon)
+                if cached is not None:
+                    self._worktree_cache.move_to_end(canon)
+                    return dict(cached)
         runner = git or _Git()
         try:
             code, raw = runner.run(canon, "worktree", "list", "--porcelain", ok=(0, 1, 128))
-        except (ValueError, OSError, _GitFailed):
+        except (ValueError, OSError, _GitFailed) as exc:
+            if strict:
+                raise RuntimeError(f"git worktree list failed in {canon}: {exc}") from exc
+            return {}
+        if code != 0:
+            if strict:
+                raise RuntimeError(f"git worktree list exited {code} in {canon}")
             return {}
         mapping: dict[str, str] = {}
-        if code == 0 and raw:
+        if raw:
             cur_path: str | None = None
             for line in raw.decode("utf-8", "replace").splitlines():
                 if line.startswith("worktree "):
@@ -1147,6 +1753,34 @@ class GitChangesReader:
         with self._lock:
             self._put_lru(self._worktree_cache, canon, mapping)
         return dict(mapping)
+
+    def branch_contains_any_sha(
+        self,
+        real: str,
+        *,
+        tip_oid: str,
+        line_oid: str | None,
+        shas: Iterable[str],
+    ) -> bool:
+        """Return True if any unmerged commit on ``tip_oid`` (not in ``line_oid``) matches ``shas``."""
+        clean_shas = {s.strip().lower() for s in shas if isinstance(s, str) and len(s.strip()) >= 7}
+        if not clean_shas:
+            return False
+        clean_tip = validate_oid(tip_oid)
+        if any(clean_tip == sha or clean_tip.startswith(sha) or sha.startswith(clean_tip) for sha in clean_shas):
+            return True
+        spec = f"{validate_oid(line_oid)}..{clean_tip}" if line_oid else clean_tip
+        runner = _Git()
+        code, raw = runner.run(os.path.realpath(real), "--no-replace-objects", "rev-list", spec, ok=(0, 128))
+        if code != 0:
+            raise RuntimeError(f"git rev-list failed while checking linked commits for {clean_tip}")
+        for line in raw.decode("ascii", "replace").splitlines():
+            oid = line.strip().lower()
+            if not oid:
+                continue
+            if any(oid == sha or oid.startswith(sha) or sha.startswith(oid) for sha in clean_shas):
+                return True
+        return False
 
     def list_repo_changes(
         self,
@@ -1186,9 +1820,15 @@ class GitChangesReader:
                 else []
             )
         else:
+            with self._lock:
+                commits_snapshot = dict(self._merge_commits_cache)
             merges, has_more_merges = _read_merges(
-                git, info, line_rev=line_rev, limit=bounded_limit, before_ts=before_ts
+                git, info, line_rev=line_rev, limit=bounded_limit, before_ts=before_ts, commits_cache=commits_snapshot
             )
+            with self._lock:
+                for k, v in commits_snapshot.items():
+                    if k not in self._merge_commits_cache:
+                        self._put_lru(self._merge_commits_cache, k, v, max_entries=_MAX_MERGE_COMMIT_CACHE)
             total_merges = _count_merges(git, info, line_rev=line_rev) if before_ts is None else None
             unmerged = []
             if include_unmerged:
@@ -1598,19 +2238,319 @@ class GitChangesReader:
 
         return {"merges": list(merges_by_oid.values()), "branches": matched_branches}
 
-    def read_change_detail(
+    def _line_patch_index(
+        self,
+        git: _Git,
+        info: RepoInfo,
+        line_oid: str,
+    ) -> tuple[dict[str, list[str]], set[str], str]:
+        """Return (patch_id -> [commit_oid, ...], seen_commits, line_tree_oid) for the latest commits on ``line_oid``."""
+        cache_key = (info.real, line_oid)
+        with self._lock:
+            cached = self._line_patch_cache.get(cache_key)
+            if cached is not None:
+                self._line_patch_cache.move_to_end(cache_key)
+                return cached
+        tree_code, tree_raw = git.run(
+            info.real, "--no-replace-objects", "rev-parse", "--verify", "--quiet", f"{line_oid}^{{tree}}", ok=(0, 1, 128)
+        )
+        line_tree = tree_raw.decode("ascii", "replace").strip() if tree_code == 0 else ""
+        # Collect recent commits in the window so we know whether a branch's merge-base falls inside it.
+        rl_code, rl_raw = git.run(
+            info.real,
+            "--no-replace-objects",
+            "rev-list",
+            f"--max-count={_MAIN_PATCH_ID_WINDOW}",
+            line_oid,
+            ok=(0, 128),
+        )
+        seen_commits = (
+            {line.strip() for line in rl_raw.decode("ascii", "replace").splitlines() if _OID_RE.fullmatch(line.strip())}
+            if rl_code == 0 and rl_raw
+            else set()
+        )
+        patch_pairs = _compute_patch_ids(git, info, line_oid, max_count=_MAIN_PATCH_ID_WINDOW)
+        patch_map: dict[str, list[str]] = {}
+        for commit_oid, pid in patch_pairs:
+            # Keep matching main commits newest-first so verbatim verification checks all candidates.
+            patch_map.setdefault(pid, []).append(commit_oid)
+        result = (patch_map, seen_commits, line_tree)
+        with self._lock:
+            self._put_lru(self._line_patch_cache, cache_key, result, max_entries=8)
+        return result
+
+    def _verbatim_patch_cached(self, git: _Git, info: RepoInfo, commit_oid: str) -> str | None:
+        cache_key = (info.real, commit_oid)
+        with self._lock:
+            if cache_key in self._verbatim_patch_cache:
+                self._verbatim_patch_cache.move_to_end(cache_key)
+                return self._verbatim_patch_cache[cache_key]
+        sig = _verbatim_commit_patch_signature(git, info, commit_oid)
+        with self._lock:
+            self._put_lru(
+                self._verbatim_patch_cache,
+                cache_key,
+                sig,
+                max_entries=_MAX_VERBATIM_PATCH_CACHE,
+            )
+        return sig
+
+    def is_commit_ancestor(self, real: str, commit_oid: str, target_oid: str) -> bool:
+        """True when ``commit_oid`` is an ancestor of ``target_oid``."""
+        if not commit_oid or not target_oid:
+            return False
+        if commit_oid == target_oid:
+            return True
+        git = _Git()
+        return _is_ancestor(git, os.path.realpath(real), validate_oid(commit_oid), validate_oid(target_oid))
+
+    def _find_verbatim_match_on_line(
+        self,
+        git: _Git,
+        info: RepoInfo,
+        *,
+        br_oid: str,
+        br_sig: str,
+        base_oid: str,
+        line_oid: str,
+    ) -> str | None:
+        """Find a non-merge commit on ``base_oid..line_oid`` whose verbatim patch equals ``br_sig``."""
+        f_code, f_raw = git.run(
+            info.real,
+            "--no-replace-objects",
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            br_oid,
+            "--",
+            ok=(0, 128),
+        )
+        if f_code != 0 or not f_raw:
+            return None
+        paths = [p.decode("utf-8", "replace") for p in f_raw.split(b"\x00") if p]
+        if not paths:
+            return None
+        # Any commit with an identical verbatim patch must touch every file in ``paths``;
+        # narrowing by the first path (or up to 4 paths via intersection) keeps history lookup tiny.
+        anchor = paths[0]
+        l_code, l_raw = git.run(
+            info.real,
+            "--no-replace-objects",
+            "log",
+            "--no-merges",
+            "--format=%H",
+            "--max-count=128",
+            f"{base_oid}..{line_oid}",
+            "--",
+            anchor,
+            ok=(0, 128),
+        )
+        if l_code != 0 or not l_raw:
+            return None
+        for ln in l_raw.decode("ascii", "replace").splitlines():
+            cand = ln.strip()
+            if not _OID_RE.fullmatch(cand):
+                continue
+            if self._verbatim_patch_cached(git, info, cand) == br_sig:
+                return cand
+        return None
+
+    def check_branch_merged_another_way(
         self,
         repo_id: str,
         label: str,
         real: str,
         *,
+        tip_oid: str,
+        line_oid: str,
+    ) -> dict[str, Any]:
+        """Detect read-only whether ``tip_oid``'s work already landed on ``line_oid`` another way.
+
+        Checks:
+        1. When ``base..tip`` has no merge commits, every commit on the branch matches a commit on
+           ``line_oid`` by both git patch-id and byte-exact whitespace-sensitive patch content.
+        2. Otherwise (or as fallback), a 3-way merge of ``tip_oid`` into ``line_oid`` produces
+           ``line_oid``'s exact tree (100% read-only; captures merge-only files/edits too).
+        """
+        clean_tip = validate_oid(tip_oid)
+        clean_line = validate_oid(line_oid)
+        git = _Git()
+        info = self.repo_info(repo_id, label, real, git=git)
+        cache_key = (info.real, clean_tip, clean_line)
+        with self._lock:
+            cached = self._branch_merge_cache.get(cache_key)
+            if cached is not None:
+                self._branch_merge_cache.move_to_end(cache_key)
+                return dict(cached)
+
+        result: dict[str, Any] = {"status": "open", "viaOid": None, "viaSubject": None}
+        base_oid = _merge_base(git, info, clean_line, clean_tip)
+        if not base_oid or base_oid == clean_tip:
+            with self._lock:
+                self._put_lru(self._branch_merge_cache, cache_key, result, max_entries=_MAX_BRANCH_MERGE_CACHE)
+            return dict(result)
+
+        # Merge commits on base..tip can carry merge-only files or conflict resolutions invisible
+        # to --no-merges patch checks; require full 3-way merge tree equivalence whenever any exist.
+        mg_code, mg_raw = git.run(
+            info.real,
+            "--no-replace-objects",
+            "rev-list",
+            "--merges",
+            "--max-count=1",
+            f"{base_oid}..{clean_tip}",
+            ok=(0, 128),
+        )
+        has_merges = mg_code == 0 and bool(mg_raw.strip())
+
+        patch_map, seen_window, line_tree = self._line_patch_index(git, info, clean_line)
+        matched_cherry = False
+        via_oid: str | None = None
+        via_subject: str | None = None
+
+        # 1. Byte-exact patch-equivalent commit check (only when base..tip has no merge commits).
+        if not has_merges:
+            br_code, br_raw = git.run(
+                info.real,
+                "--no-replace-objects",
+                "rev-list",
+                "--no-merges",
+                "--max-count=129",
+                f"{base_oid}..{clean_tip}",
+                ok=(0, 128),
+            )
+            branch_commits = (
+                [ln.strip() for ln in br_raw.decode("ascii", "replace").splitlines() if _OID_RE.fullmatch(ln.strip())]
+                if br_code == 0 and br_raw
+                else []
+            )
+            if branch_commits and len(branch_commits) <= 128 and base_oid in seen_window:
+                branch_pids = _compute_patch_ids(git, info, f"{base_oid}..{clean_tip}", max_count=128)
+                if branch_pids and len(branch_pids) == len(branch_commits):
+                    matched_main_oids: list[str] = []
+                    all_in_line = True
+                    for br_oid, pid in branch_pids:
+                        candidates = patch_map.get(pid)
+                        if not candidates:
+                            all_in_line = False
+                            break
+                        br_sig = self._verbatim_patch_cached(git, info, br_oid)
+                        if not br_sig:
+                            all_in_line = False
+                            break
+                        exact_cand: str | None = None
+                        for cand in candidates:
+                            if _is_ancestor(git, info.real, cand, base_oid):
+                                continue
+                            cand_sig = self._verbatim_patch_cached(git, info, cand)
+                            if cand_sig == br_sig:
+                                exact_cand = cand
+                                break
+                        if not exact_cand:
+                            all_in_line = False
+                            break
+                        matched_main_oids.append(exact_cand)
+                    if all_in_line and matched_main_oids:
+                        matched_cherry = True
+                        via_oid = matched_main_oids[0]
+                        via_subject = _read_commit_subject(git, info, via_oid)
+            elif branch_commits and len(branch_commits) <= 128:
+                # Older base outside the recent patch-id window: use `git cherry` only as a fast
+                # pre-filter, then verify EVERY branch commit byte-for-byte against base..line.
+                ch_code, ch_raw = git.run(
+                    info.real, "--no-replace-objects", "cherry", clean_line, clean_tip, ok=(0, 1, 128)
+                )
+                if ch_code == 0 and ch_raw:
+                    ch_lines = [ln.strip() for ln in ch_raw.decode("ascii", "replace").splitlines() if ln.strip()]
+                    if ch_lines and len(ch_lines) == len(branch_commits) and all(ln.startswith("- ") for ln in ch_lines):
+                        matched_main_oids = []
+                        all_exact = True
+                        for br_oid in branch_commits:
+                            br_sig = self._verbatim_patch_cached(git, info, br_oid)
+                            if not br_sig:
+                                all_exact = False
+                                break
+                            exact_cand = self._find_verbatim_match_on_line(
+                                git,
+                                info,
+                                br_oid=br_oid,
+                                br_sig=br_sig,
+                                base_oid=base_oid,
+                                line_oid=clean_line,
+                            )
+                            if not exact_cand:
+                                all_exact = False
+                                break
+                            matched_main_oids.append(exact_cand)
+                        if all_exact and matched_main_oids:
+                            matched_cherry = True
+                            via_oid = matched_main_oids[0]
+                            via_subject = _read_commit_subject(git, info, via_oid)
+
+        mt_state: str | None = None
+        if matched_cherry:
+            # Guard against ambiguous patch hits (e.g. identical JSON blocks or identical lines
+            # in different functions): require a clean no-op 3-way merge of base..tip into
+            # line_oid. If the merge either adds changes or conflicts, keep the branch open.
+            mt_state = _three_way_merge_state(
+                git,
+                info,
+                base_oid=base_oid,
+                line_oid=clean_line,
+                tip_oid=clean_tip,
+                line_tree=line_tree,
+            )
+            if mt_state != "noop":
+                matched_cherry = False
+
+        if matched_cherry:
+            result = {"status": "cherry", "viaOid": via_oid, "viaSubject": via_subject}
+        else:
+            # 2. Zero-diff 3-way merge check: only when branch itself has a real net diff from its base.
+            has_diff_code, _ = git.run(
+                info.real, "--no-replace-objects", "diff", "--quiet", base_oid, clean_tip, "--", ok=(0, 1, 128)
+            )
+            if has_diff_code == 1 and (
+                mt_state == "noop"
+                if mt_state is not None
+                else _three_way_merge_is_noop(
+                    git,
+                    info,
+                    base_oid=base_oid,
+                    line_oid=clean_line,
+                    tip_oid=clean_tip,
+                    line_tree=line_tree,
+                )
+            ):
+                via_oid, via_subject = _latest_touching_commit(git, info, base_oid, clean_line, clean_tip)
+                result = {"status": "noop_merge", "viaOid": via_oid, "viaSubject": via_subject}
+
+        with self._lock:
+            self._put_lru(self._branch_merge_cache, cache_key, result, max_entries=_MAX_BRANCH_MERGE_CACHE)
+        return dict(result)
+
+    def _resolve_range_cached(
+        self,
+        git: _Git,
+        info: RepoInfo,
+        *,
         oid: str | None = None,
         branch: str | None = None,
         line_ref: str | None = None,
         line_oid: str | None = None,
-    ) -> dict[str, Any]:
-        git = _Git()
-        info = self.repo_info(repo_id, label, real, git=git)
+    ) -> tuple[dict[str, Any], str]:
+        """Resolve change range with repo-stamped caching; returns (change_copy, resolved_line_oid)."""
+        stamp = repo_stamp(info.git_dir, info.common_dir)
+        near = tuple(self._near())
+        cache_key = (info.real, stamp, line_ref or "", line_oid or "", oid or "", branch or "", near)
+        with self._lock:
+            cached = self._range_cache.get(cache_key)
+            if cached is not None:
+                self._range_cache.move_to_end(cache_key)
+                return dict(cached["change"]), str(cached["lineOid"])
         line_rev, _, resolved_line_oid = resolve_line_target(
             git, info, line_ref=line_ref, line_oid=line_oid, strict=True
         )
@@ -1622,36 +2562,172 @@ class GitChangesReader:
             branch=branch,
             line_rev=line_rev or None,
             merge_line_missing=line_missing,
-            near=self._near(),
+            near=near,
         )
-        base_oid = change["baseOid"]
-        head_oid = change["headOid"]
+        with self._lock:
+            self._put_lru(self._range_cache, cache_key, {"change": dict(change), "lineOid": resolved_line_oid})
+        return dict(change), resolved_line_oid
 
+    def _read_all_files_cached(
+        self,
+        git: _Git,
+        info: RepoInfo,
+        *,
+        base_oid: str | None,
+        head_oid: str,
+    ) -> tuple[list[dict[str, Any]], bool]:
         files_key = (info.real, base_oid, head_oid)
         with self._lock:
             cached_files = self._files_cache.get(files_key)
-        if cached_files is not None:
-            files, files_truncated = cached_files
+            if cached_files is not None:
+                self._files_cache.move_to_end(files_key)
+                return cached_files
+        all_files, cut = read_change_files_all(git, info, base_oid=base_oid, head_oid=head_oid)
+        with self._lock:
+            self._put_lru(self._files_cache, files_key, (all_files, cut))
+        return all_files, cut
+
+    def read_change_detail(
+        self,
+        repo_id: str,
+        label: str,
+        real: str,
+        *,
+        oid: str | None = None,
+        branch: str | None = None,
+        line_ref: str | None = None,
+        line_oid: str | None = None,
+        include_files: bool = True,
+    ) -> dict[str, Any]:
+        git = _Git()
+        info = self.repo_info(repo_id, label, real, git=git)
+        change, resolved_line_oid = self._resolve_range_cached(
+            git,
+            info,
+            oid=oid,
+            branch=branch,
+            line_ref=line_ref,
+            line_oid=line_oid,
+        )
+        change["_resolvedLineOid"] = resolved_line_oid
+        base_oid = change["baseOid"]
+        head_oid = change["headOid"]
+
+        if include_files:
+            all_files, cut = self._read_all_files_cached(git, info, base_oid=base_oid, head_oid=head_oid)
+            page_files = all_files[:MAX_FILES]
+            has_more = len(all_files) > MAX_FILES
+            files_truncated = cut or has_more
+            children: list[dict[str, Any]] = []
+            if change["kind"] == "merge" and base_oid and change.get("branchTipOid"):
+                children = read_child_merges(git, info, base_oid, change["branchTipOid"])
+            elif change["kind"] == "branch" and base_oid:
+                children = read_child_merges(git, info, base_oid, head_oid)
+
+            change["filesLoaded"] = True
+            change["files"] = page_files
+            change["filesCount"] = len(all_files)
+            change["filesTruncated"] = files_truncated
+            change["filesNextCursor"] = str(MAX_FILES) if has_more else None
+            change["additions"] = sum(item["additions"] or 0 for item in all_files)
+            change["deletions"] = sum(item["deletions"] or 0 for item in all_files)
+            change["children"] = children
         else:
-            files, files_truncated = read_change_files(git, info, base_oid=base_oid, head_oid=head_oid)
-            with self._lock:
-                self._put_lru(self._files_cache, files_key, (files, files_truncated))
+            change["filesLoaded"] = False
+            change["files"] = []
+            change["filesCount"] = None
+            change["filesTruncated"] = False
+            change["filesNextCursor"] = None
+            change["additions"] = None
+            change["deletions"] = None
+            change["children"] = []
 
-        children: list[dict[str, Any]] = []
-        if change["kind"] == "merge" and base_oid and change.get("branchTipOid"):
-            children = read_child_merges(git, info, base_oid, change["branchTipOid"])
-        elif change["kind"] == "branch" and base_oid:
-            children = read_child_merges(git, info, base_oid, head_oid)
-
-        change["files"] = files
-        change["filesCount"] = len(files)
-        change["filesTruncated"] = files_truncated
-        change["additions"] = sum(item["additions"] or 0 for item in files)
-        change["deletions"] = sum(item["deletions"] or 0 for item in files)
-        change["children"] = children
         near = self._near()
         change["release"] = read_release(git, info, near[0], head_oid) if near else None
         return change
+
+    def read_change_files_bundle(
+        self,
+        repo_id: str,
+        label: str,
+        real: str,
+        *,
+        oid: str | None = None,
+        branch: str | None = None,
+        base_oid: str | None = None,
+        head_oid: str | None = None,
+        has_base_oid: bool = False,
+        line_ref: str | None = None,
+        line_oid: str | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """Read files, counts, child merges, and change range for the second phase of ChangeDetail."""
+        offset = 0
+        if cursor is not None:
+            clean_c = cursor.strip()
+            if not clean_c.isdigit():
+                raise ValueError("cursor is not valid")
+            offset = int(clean_c)
+        expected_head = validate_oid(head_oid) if head_oid is not None else None
+        expected_base = validate_oid(base_oid) if base_oid else None
+        git = _Git()
+        info = self.repo_info(repo_id, label, real, git=git)
+        change, resolved_line_oid = self._resolve_range_cached(
+            git,
+            info,
+            oid=oid,
+            branch=branch,
+            line_ref=line_ref,
+            line_oid=line_oid,
+        )
+        change["_resolvedLineOid"] = resolved_line_oid
+        live_base_oid = change["baseOid"]
+        live_head_oid = change["headOid"]
+
+        head_mismatch = expected_head is not None and live_head_oid != expected_head
+        base_mismatch = has_base_oid and (live_base_oid or None) != expected_base
+        if head_mismatch or base_mismatch:
+            return {
+                "changeKey": change["changeKey"],
+                "headOid": live_head_oid,
+                "baseOid": live_base_oid,
+                "filesLoaded": False,
+                "files": [],
+                "filesCount": 0,
+                "filesTruncated": False,
+                "nextCursor": None,
+                "additions": 0,
+                "deletions": 0,
+                "children": [],
+                "_rawChange": change,
+                "_stale": True,
+            }
+
+        all_files, cut = self._read_all_files_cached(
+            git, info, base_oid=live_base_oid, head_oid=live_head_oid
+        )
+        page_files = all_files[offset : offset + MAX_FILES]
+        has_more = len(all_files) > offset + MAX_FILES
+        children: list[dict[str, Any]] = []
+        if offset == 0:
+            if change["kind"] == "merge" and live_base_oid and change.get("branchTipOid"):
+                children = read_child_merges(git, info, live_base_oid, change["branchTipOid"])
+            elif change["kind"] == "branch" and live_base_oid:
+                children = read_child_merges(git, info, live_base_oid, live_head_oid)
+        return {
+            "changeKey": change["changeKey"],
+            "headOid": live_head_oid,
+            "baseOid": live_base_oid,
+            "filesLoaded": True,
+            "files": page_files,
+            "filesCount": len(all_files),
+            "filesTruncated": cut or has_more,
+            "nextCursor": str(offset + MAX_FILES) if has_more else None,
+            "additions": sum(item["additions"] or 0 for item in all_files),
+            "deletions": sum(item["deletions"] or 0 for item in all_files),
+            "children": children,
+            "_rawChange": change,
+        }
 
     def head_of(self, real: str, target: str, *, branch: bool) -> str | None:
         rev = f"refs/heads/{target}" if branch else target
@@ -1680,41 +2756,92 @@ class GitChangesReader:
         *,
         oid: str | None = None,
         branch: str | None = None,
+        base_oid: str | None = None,
+        head_oid: str | None = None,
+        has_base_oid: bool = False,
         path: str | None = None,
         line_ref: str | None = None,
         line_oid: str | None = None,
     ) -> dict[str, Any]:
         git = _Git()
         info = self.repo_info(repo_id, label, real, git=git)
-        line_rev, _, resolved_line_oid = resolve_line_target(
-            git, info, line_ref=line_ref, line_oid=line_oid, strict=True
-        )
-        line_missing = bool((line_ref or line_oid) and not resolved_line_oid)
-        change = resolve_change_range(
-            git,
-            info,
-            oid=oid,
-            branch=branch,
-            line_rev=line_rev or None,
-            merge_line_missing=line_missing,
-            near=self._near(),
-        )
-        base_oid = change["baseOid"]
-        head_oid = change["headOid"]
+        pinned_head: str | None = None
+        pinned_base: str | None = None
+        if head_oid is not None:
+            clean_h = validate_oid(head_oid)
+            h_code, h_raw = git.run(
+                info.real, "rev-parse", "--verify", "--quiet", f"{clean_h}^{{commit}}", ok=(0, 1, 128)
+            )
+            if h_code != 0 or not h_raw.strip():
+                raise ValueError("Commit unavailable")
+            pinned_head = h_raw.decode("ascii").strip()
+        if has_base_oid:
+            if base_oid:
+                clean_b = validate_oid(base_oid)
+                b_code, b_raw = git.run(
+                    info.real, "rev-parse", "--verify", "--quiet", f"{clean_b}^{{commit}}", ok=(0, 1, 128)
+                )
+                if b_code != 0 or not b_raw.strip():
+                    raise ValueError("Base commit unavailable")
+                pinned_base = b_raw.decode("ascii").strip()
+            else:
+                pinned_base = None
+
+        if pinned_head is not None and has_base_oid:
+            if branch is not None:
+                change_key = f"{info.id}:branch:{validate_branch(branch)}"
+            else:
+                change, _ = self._resolve_range_cached(
+                    git,
+                    info,
+                    oid=oid or pinned_head,
+                    branch=None,
+                    line_ref=line_ref,
+                    line_oid=line_oid,
+                )
+                change_key = change["changeKey"]
+            eff_base_oid = pinned_base
+            eff_head_oid = pinned_head
+        else:
+            change, _ = self._resolve_range_cached(
+                git,
+                info,
+                oid=pinned_head or oid,
+                branch=branch,
+                line_ref=line_ref,
+                line_oid=line_oid,
+            )
+            change_key = change["changeKey"]
+            eff_base_oid = pinned_base if has_base_oid else change["baseOid"]
+            eff_head_oid = pinned_head or change["headOid"]
 
         if path is not None:
             clean_path = validate_rel_path(path)
-            diff_key = (info.real, base_oid, head_oid, clean_path)
+            diff_key = (info.real, eff_base_oid, eff_head_oid, clean_path)
             with self._lock:
                 cached = self._diff_cache.get(diff_key)
             if cached is not None:
-                return {"changeKey": change["changeKey"], "files": [cached], "truncated": cached["truncated"]}
-            parsed = read_file_diff(git, info, base_oid=base_oid, head_oid=head_oid, path=clean_path)
+                return {
+                    "changeKey": change_key,
+                    "baseOid": eff_base_oid,
+                    "headOid": eff_head_oid,
+                    "files": [cached],
+                    "truncated": cached["truncated"],
+                }
+            parsed = read_file_diff(git, info, base_oid=eff_base_oid, head_oid=eff_head_oid, path=clean_path)
             with self._lock:
                 self._put_lru(self._diff_cache, diff_key, parsed)
-            return {"changeKey": change["changeKey"], "files": [parsed], "truncated": parsed["truncated"]}
+            return {
+                "changeKey": change_key,
+                "baseOid": eff_base_oid,
+                "headOid": eff_head_oid,
+                "files": [parsed],
+                "truncated": parsed["truncated"],
+            }
 
-        files, files_truncated = read_change_files(git, info, base_oid=base_oid, head_oid=head_oid)
+        all_files, cut = self._read_all_files_cached(git, info, base_oid=eff_base_oid, head_oid=eff_head_oid)
+        files = all_files[:MAX_FILES]
+        files_truncated = cut or len(all_files) > MAX_FILES
         rendered: list[dict[str, Any]] = []
         any_cut = files_truncated
         for entry in files[:12]:
@@ -1730,17 +2857,19 @@ class GitChangesReader:
                     "truncated": False,
                 })
                 continue
-            diff_key = (info.real, base_oid, head_oid, entry["path"])
+            diff_key = (info.real, eff_base_oid, eff_head_oid, entry["path"])
             with self._lock:
                 cached = self._diff_cache.get(diff_key)
             if cached is None:
-                cached = read_file_diff(git, info, base_oid=base_oid, head_oid=head_oid, path=entry["path"])
+                cached = read_file_diff(git, info, base_oid=eff_base_oid, head_oid=eff_head_oid, path=entry["path"])
                 with self._lock:
                     self._put_lru(self._diff_cache, diff_key, cached)
             rendered.append(cached)
             any_cut = any_cut or cached["truncated"]
         return {
-            "changeKey": change["changeKey"],
+            "changeKey": change_key,
+            "baseOid": eff_base_oid,
+            "headOid": eff_head_oid,
             "files": rendered,
             "truncated": any_cut or len(files) > 12,
         }
@@ -1785,15 +2914,9 @@ class GitChangesReader:
         subject = _clean_text(parts[4] if len(parts) > 4 else "", 300)
         body = _clean_text(parts[5] if len(parts) > 5 else "", 4000)
 
-        files_key = (info.real, base_oid, full_oid)
-        with self._lock:
-            cached_files = self._files_cache.get(files_key)
-        if cached_files is not None:
-            raw_files, files_truncated = cached_files
-        else:
-            raw_files, files_truncated = read_change_files(git, info, base_oid=base_oid, head_oid=full_oid)
-            with self._lock:
-                self._put_lru(self._files_cache, files_key, (raw_files, files_truncated))
+        all_files, cut = self._read_all_files_cached(git, info, base_oid=base_oid, head_oid=full_oid)
+        raw_files = all_files[:MAX_FILES]
+        files_truncated = cut or len(all_files) > MAX_FILES
 
         # Non-test files first, test files last (matching the commit window layout).
         files = sorted(raw_files, key=lambda f: (bool(f["isTest"]), str(f["name"]).lower(), str(f["path"]).lower()))

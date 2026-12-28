@@ -9,6 +9,7 @@ from typing import Any
 STATES = ("running", "passed", "failed", "not_run")
 IMPORTANCE = ("critical", "normal", "light")
 VERDICTS = ("pass", "stop", "withdraw")
+RESOLUTIONS = ("merged", "not-needed", "clear")
 _FIELDS = {"source": "source", "kind": "kind", "key": "key", "state": "state", "label": "label", "log": "logPath",
            "commit": "commit", "seconds": "durationS", "write_key": "writeKey"}
 
@@ -37,6 +38,10 @@ def add_parser(plugins: Any) -> None:
     ch_list.add_argument("--project", required=True, dest="project_id")
     ch_list.add_argument("--repo", dest="repo_id")
     ch_list.add_argument("--limit", type=int, default=30)
+    ch_list.add_argument("--merges-cursor", dest="merges_cursor")
+    ch_list.add_argument("--branches-cursor", dest="branches_cursor")
+    ch_list.add_argument("--older-branches", action="store_true", dest="include_older_branches")
+    ch_list.add_argument("--older-branches-cursor", dest="older_branches_cursor")
 
     ch_note = change.add_parser("note", help="Leave a builder handover note on a change")
     ch_note.add_argument("--project", required=True, dest="project_id")
@@ -60,12 +65,24 @@ def add_parser(plugins: Any) -> None:
     ch_verdict.add_argument("verdict", choices=VERDICTS)
     ch_verdict.add_argument("--reason")
     ch_verdict.add_argument("--comment", dest="comment_id")
+    ch_verdict.add_argument("--head", dest="expected_head_oid", help="Reviewed commit SHA; reject if new commits arrived")
 
     ch_assign = change.add_parser("assign", help="Assign or clear the builder or reviewer of a change")
     ch_assign.add_argument("--project", required=True, dest="project_id")
     ch_assign.add_argument("--change", required=True, dest="change_key")
     ch_assign.add_argument("--builder", help="Agent id or name for builder, or 'none' to clear")
     ch_assign.add_argument("--reviewer", help="Agent id or name for reviewer, or 'none' to clear")
+
+    ch_resolve = change.add_parser(
+        "resolve",
+        help="Mark a branch as merged another way, not needed any more, or clear it back to open",
+    )
+    ch_resolve.add_argument("--project", required=True, dest="project_id")
+    ch_resolve.add_argument("--change", required=True, dest="change_key")
+    ch_resolve.add_argument("resolution", choices=RESOLUTIONS)
+    ch_resolve.add_argument("--via", help="Commit hash or changeKey it came in with (required for merged)")
+    ch_resolve.add_argument("--reason", help="Reason (required for not-needed; optional for merged)")
+    ch_resolve.add_argument("--head", dest="expected_head_oid", help="Reviewed commit SHA; reject if new commits arrived")
 
 
 def _long(seconds: int) -> str:
@@ -135,6 +152,14 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
         arguments: dict[str, Any] = {"projectId": args.project_id, "limit": args.limit}
         if args.repo_id:
             arguments["repoId"] = args.repo_id
+        if getattr(args, "merges_cursor", None):
+            arguments["mergesCursor"] = args.merges_cursor
+        if getattr(args, "branches_cursor", None):
+            arguments["branchesCursor"] = args.branches_cursor
+        if getattr(args, "include_older_branches", False) or getattr(args, "older_branches_cursor", None):
+            arguments["includeOlderBranches"] = True
+        if getattr(args, "older_branches_cursor", None):
+            arguments["olderBranchesCursor"] = args.older_branches_cursor
     elif args.change_verb == "note":
         tool = "activity__change_builder_note"
         arguments = {"projectId": args.project_id, "changeKey": args.change_key, "note": args.note}
@@ -154,6 +179,20 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
                 arguments[wire] = val
         if args.tags:
             arguments["tags"] = list(args.tags)
+    elif args.change_verb == "resolve":
+        tool = "activity__change_resolve"
+        wire_resolution = "not_needed" if args.resolution == "not-needed" else args.resolution
+        arguments = {
+            "projectId": args.project_id,
+            "changeKey": args.change_key,
+            "resolution": wire_resolution,
+        }
+        if args.via is not None:
+            arguments["via"] = args.via
+        if args.reason is not None:
+            arguments["reason"] = args.reason
+        if getattr(args, "expected_head_oid", None) is not None:
+            arguments["expectedHeadOid"] = args.expected_head_oid
     else:
         tool = "activity__change_verdict"
         arguments = {"projectId": args.project_id, "changeKey": args.change_key, "verdict": args.verdict}
@@ -161,6 +200,8 @@ async def _execute_change(args: argparse.Namespace, client: Any) -> None:
             arguments["reason"] = args.reason
         if args.comment_id is not None:
             arguments["commentId"] = args.comment_id
+        if getattr(args, "expected_head_oid", None) is not None:
+            arguments["expectedHeadOid"] = args.expected_head_oid
 
     answer = await client.invoke("plugins.tool_invoke", {"tool": tool, "arguments": arguments})
     if not answer.get("ok"):

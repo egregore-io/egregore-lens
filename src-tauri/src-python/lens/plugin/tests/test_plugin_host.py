@@ -168,6 +168,8 @@ NEXUS_COMMANDS = {
     "opencode_key_remove",
     "opencode_key_save",
     "opencode_keys",
+    "operator_profile_get",
+    "operator_profile_update",
     "owner_auth_state",
     "owner_passkey_revoke",
     "owner_signup_challenge",

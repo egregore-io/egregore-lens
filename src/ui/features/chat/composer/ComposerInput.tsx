@@ -397,6 +397,52 @@ export function ComposerInput({
   const stopCoordinator = useSharedComposerStop(contract);
   const stopping = stopCoordinator.stopping;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const draftIdentity = draftStore?.id ?? (controlled ? "__controlled__" : contract.core.identity.chatId);
+  const composingRef = useRef(false);
+  const latestDraftRef = useRef(draft);
+  latestDraftRef.current = draft;
+  const editDraftRef = useRef<(next: string) => void>(() => {});
+  const formResetCleanupRef = useRef<(() => void) | null>(null);
+  const attachTextareaRef = useCallback((node: HTMLTextAreaElement | null) => {
+    formResetCleanupRef.current?.();
+    formResetCleanupRef.current = null;
+    if (textareaRef.current !== node) {
+      composingRef.current = false;
+    }
+    (textareaRef as MutableRefObject<HTMLTextAreaElement | null>).current = node;
+    if (node && node.value !== latestDraftRef.current) {
+      node.value = latestDraftRef.current;
+    }
+    const form = node?.form;
+    if (node && form) {
+      const onReset = (event: Event) => {
+        queueMicrotask(() => {
+          if (!event.defaultPrevented && textareaRef.current === node && node.value !== latestDraftRef.current) {
+            editDraftRef.current(node.value);
+          }
+        });
+      };
+      form.addEventListener("reset", onReset);
+      formResetCleanupRef.current = () => form.removeEventListener("reset", onReset);
+    }
+  }, []);
+  useLayoutEffect(() => {
+    const node = textareaRef.current;
+    if (!node || composingRef.current || node.value === draft) return;
+    const focused = document.activeElement === node;
+    const prevLen = node.value.length;
+    const start = focused ? node.selectionStart : null;
+    const end = focused ? node.selectionEnd : null;
+    const dir = focused ? node.selectionDirection : "none";
+    node.value = draft;
+    if (focused && start !== null && end !== null && end < prevLen) {
+      node.setSelectionRange(
+        Math.min(start, draft.length),
+        Math.min(end, draft.length),
+        dir ?? "none",
+      );
+    }
+  }, [draft, draftIdentity]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     attachImageFile,
@@ -1153,21 +1199,34 @@ export function ComposerInput({
     </Button>
   );
 
+  editDraftRef.current = editDraft;
   const mentionControl = useContext(MentionsContext);
   const control = allowMentions ? mentionControl : null;
   const mentions = useCommentMentions({ control, value: draft, onChange: editDraft, fieldRef: textareaRef, disabled });
   const field = (
     <Textarea
-      ref={textareaRef}
+      key={draftIdentity}
+      ref={attachTextareaRef}
       data-composer-instance-id={composerOwnerId}
       rows={phone || framed ? 1 : 2}
-      value={draft}
       onChange={(e) => {
+        if (e.currentTarget !== textareaRef.current) return;
         editDraft(e.target.value);
         mentions.handleChange(e);
       }}
       onFocus={markInteracted}
       onPointerDown={markInteracted}
+      onCompositionStart={(e) => {
+        if (e.currentTarget !== textareaRef.current) return;
+        composingRef.current = true;
+      }}
+      onCompositionEnd={(e) => {
+        if (e.currentTarget !== textareaRef.current) return;
+        composingRef.current = false;
+        if (e.currentTarget.value !== latestDraftRef.current) {
+          editDraft(e.currentTarget.value);
+        }
+      }}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
       onKeyDown={(event) => { if (!mentions.handleKeyDown(event)) onKey(event); }}

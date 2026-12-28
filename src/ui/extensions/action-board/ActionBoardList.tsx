@@ -16,9 +16,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import {
   Ban, Check, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, ListFilter as FilterMark, MessageCircle, Plus, Tag, User, UserRound, X,
 } from "lucide-react";
-import { Identicon, Ribbon, identiconMark, type RibbonPart } from "@/ui/design/primitives";
+import { Identicon, OperatorFace, Ribbon, identiconMark, type RibbonPart } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
-import { PeekFor, ProjectReferenceScope, useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "@/ui/extensions/host";
+import { PeekFor, ProjectReferenceScope, useOperatorProfile, useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL,
   actionDisplayTitle,
@@ -629,15 +629,20 @@ function GroupHeader({ group, folded, falling, scope, onToggle, onOpen, quickAdd
   onOpen?: RowProps["onOpen"];
 }) {
   const ownerDisplay = useTicketOwnerDisplay();
+  const { snapshot: operatorProfileSnap } = useOperatorProfile();
+  const operatorProfile = operatorProfileSnap.connected ? operatorProfileSnap.profile : null;
   if (group.kind === "story" && group.story) return <StoryHeader group={group} story={group.story} folded={folded} onToggle={onToggle} onOpen={onOpen} />;
   // an owner group reads by name; an unknown agent shows its id only on hover.
-  const owner = group.kind === "assignee" && group.assignee && !isPersonAssignee(group.assignee)
+  const isPersonGroup = Boolean(group.kind === "assignee" && group.assignee && isPersonAssignee(group.assignee));
+  const owner = group.kind === "assignee" && group.assignee && !isPersonGroup
     ? ownerDisplay(group.rows[0]?.egregoreProjectId ?? scope, group.assignee) : null;
+  const groupLabel = isPersonGroup && operatorProfile?.name ? operatorProfile.name : group.label;
   const lead = group.status ? <StatusRing status={group.status} scope={scope ?? ""} />
     : group.priority ? <PriorityGlyph priority={group.priority} />
+    : isPersonGroup && operatorProfile ? <OperatorFace avatar={operatorProfile.avatar} identityId={operatorProfile.id} name={operatorProfile.name} size={18} className="lens-abl-av" />
     : group.assignee ? <Identicon seed={owner ? agentFaceSeed(owner.name, group.assignee) : "You"} className="lens-abl-av" />
     : <span className="lens-abl-av lens-abl-av-none" aria-hidden="true" />;
-  const label = <span className="lens-abl-gn" title={owner?.title ?? group.label}>{group.label}</span>;
+  const label = <span className="lens-abl-gn" title={owner?.title ?? groupLabel}>{groupLabel}</span>;
   if (falling) return (
     <header className="board-fall-head" data-loose={group.kind === "loose" || undefined}>
       <button type="button" aria-expanded={!folded} title={owner?.title} onClick={onToggle}>
@@ -1234,19 +1239,25 @@ export function Owner({ item, reviewing, library }: { item: ActionItem; reviewin
   const reviewerBadge = linkedReviewer ? <LinkedReviewer reviewer={linkedReviewer} /> : null;
   if (!id && reviewerBadge) return reviewerBadge;
   const you = isPersonAssignee(id);
+  const { snapshot: operatorProfileSnap } = useOperatorProfile();
+  const operatorProfile = operatorProfileSnap.connected ? operatorProfileSnap.profile : null;
   // an agent owner reads by name; an unknown agent shows its id only on hover.
   const shown = you ? null : ownerDisplay(item.egregoreProjectId, id);
-  const name = you ? "you" : shown!.name;
+  const name = you ? (operatorProfile?.name || "you") : shown!.name;
   const hover = you ? name : shown!.title;
   // Legacy fallback when no reviewed_by link exists yet.
   const eye = reviewing && !you && !linkedReviewer;
-  const seed = you ? "You" : agentFaceSeed(name, id);
+  const seed = you ? (operatorProfile?.id || "You") : agentFaceSeed(name, id);
   const identity = identiconMark(seed);
   const face = (
     <span className="lens-abl-own" title={eye ? `In review with ${hover}` : `Owner: ${hover}`}
       style={{ "--board-owner": identity.color } as React.CSSProperties}>
       <span className="lens-abl-oav">
-        <Identicon seed={seed} className="lens-abl-av" />
+        {you && operatorProfile ? (
+          <OperatorFace avatar={operatorProfile.avatar} identityId={operatorProfile.id} name={operatorProfile.name} size={18} className="lens-abl-av" />
+        ) : (
+          <Identicon seed={seed} className="lens-abl-av" />
+        )}
         {eye ? <i className="lens-abl-rv lens-identity-signal" aria-hidden="true"><Eye /></i> : null}
       </span>
       <span className="lens-abl-nm">{name}</span>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getPluginInteropManagement } from "@/plugin/interop";
 import { getRegisteredPluginManifest } from "@/plugin/registerManifestPlugins";
+import { trackRegistryLoading } from "@/ui/workbench/protocol";
 import type { InteropDecision, InteropDecisionState, InteropManagementCatalogEntry, InteropPairDecision } from "@/plugin/interopTypes";
 import {
   listRegisteredExtensions,
@@ -82,16 +83,26 @@ const subscribe = (listener: () => void) => {
   };
 };
 
+let initialBridgeSynced = false;
+
 async function read() {
   const mine = ++turn;
   const management = getPluginInteropManagement();
   const electronPlugins = getElectronPluginsBridge();
   if (electronPlugins) {
-    try {
-      const res = await electronPlugins.list();
-      if (res.ok && Array.isArray(res.value)) applyRegistryEnabledState(res.value);
-    } catch {
-      // Bridge unavailable (today's Nexus without the plugin): continue with local state.
+    const syncList = async () => {
+      try {
+        const res = await electronPlugins.list();
+        if (res.ok && Array.isArray(res.value)) applyRegistryEnabledState(res.value);
+      } catch {
+        // Bridge unavailable (today's Nexus without the plugin): continue with local state.
+      }
+    };
+    if (!initialBridgeSynced) {
+      initialBridgeSynced = true;
+      await trackRegistryLoading(syncList);
+    } else {
+      await syncList();
     }
   }
   try {

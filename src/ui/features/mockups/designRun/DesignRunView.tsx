@@ -37,6 +37,7 @@ import {
   History,
   Home,
   Inbox,
+  LayoutGrid,
   LayoutTemplate,
   Maximize2,
   MessageSquare,
@@ -58,6 +59,13 @@ import {
   Wallet,
 } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
+import {
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+  WholeScreenLeftTab,
+  WholeScreenRightTab,
+} from "@/ui/workbench/wholeScreen";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { MockupReviewHost } from "../MockupReviewHost";
 import { MobileMockupFrame } from "../MobileMockupFrame";
@@ -325,6 +333,9 @@ export function DesignRunView(props: DesignRunViewProps) {
   const compact = pane.width > 0 && pane.width <= 540;
   const [nav, setNav] = useState(true);
   const [notesOpen, setNotesOpen] = useState(false);
+  const leftHosted = useWholeScreenLeftHosted("mockups");
+  const rightHosted = useWholeScreenRightHosted("notes");
+  const rightControls = useWholeScreenRightControls();
   const wasNarrow = useRef<boolean | null>(null);
   useEffect(() => {
     if (!pane.width) return;
@@ -762,10 +773,12 @@ export function DesignRunView(props: DesignRunViewProps) {
         setReplying(null);
         setPhonePeek(null);
       } else if (tool !== "look") setTool("look");
-      else if (notesOpen) {
+      else if (rightHosted && rightControls.open) {
+        rightControls.close();
+      } else if (notesOpen) {
         setNotesOpen(false);
         returnFocus("Notes");
-      } else if (narrow && nav) {
+      } else if (narrow && nav && !leftHosted) {
         setNav(false);
         returnFocus("Navigator");
       } else if (focus || compare) exitView();
@@ -1138,7 +1151,9 @@ export function DesignRunView(props: DesignRunViewProps) {
   const pickPin = (id: string) => {
     const note = noteById(id);
     if (!note) return;
-    if (!notesOpen) {
+    if (rightHosted) {
+      rightControls.openTab("notes");
+    } else if (!notesOpen) {
       setNotesOpen(true);
       if (narrow) setNav(false);
     }
@@ -1373,8 +1388,12 @@ export function DesignRunView(props: DesignRunViewProps) {
     },
     onMode: (next) => setMode(next),
     onToggleNotes: () => {
-      setNotesOpen(!notesOpen);
-      if (narrow) setNav(false);
+      if (rightHosted) {
+        rightControls.toggle();
+      } else {
+        setNotesOpen(!notesOpen);
+        if (narrow) setNav(false);
+      }
       setTool("look");
     },
     onApprove: () => setSheet({ kind: "approve" }),
@@ -1388,14 +1407,14 @@ export function DesignRunView(props: DesignRunViewProps) {
     const act = <K extends keyof NonNullable<typeof headerActions.current>>(key: K) =>
       ((...args: unknown[]) => (headerActions.current![key] as (...a: unknown[]) => void)(...args)) as NonNullable<typeof headerActions.current>[K];
     onHeaderChange({
-      title: run.title, ticket: ticket ?? null, navOpen: nav, mode, openNotes, notesOpen, approved: isApproved, branchLabel,
+      title: run.title, ticket: ticket ?? null, navOpen: nav, mode, openNotes, notesOpen: rightHosted ? rightControls.open : notesOpen, approved: isApproved, branchLabel,
       onToggleNav: act("onToggleNav"), onMode: act("onMode"), onToggleNotes: act("onToggleNotes"),
       onApprove: act("onApprove"), onHistory: act("onHistory"), onBranch: act("onBranch"),
     });
-  }, [onHeaderChange, run.title, ticket, nav, mode, openNotes, notesOpen, isApproved, branchLabel]);
+  }, [onHeaderChange, run.title, ticket, nav, mode, openNotes, notesOpen, rightHosted, rightControls.open, isApproved, branchLabel]);
   useEffect(() => () => onHeaderChange?.(null), [onHeaderChange]);
 
-  const navigator = nav ? (
+  const navigatorContent = (
     <aside className="dr-aside" aria-label="Navigator">
       <div className="dr-sidebody">
         <div className="dr-between dr-cap">Screens</div>
@@ -1459,11 +1478,12 @@ export function DesignRunView(props: DesignRunViewProps) {
       </div>
       {canBranch ? (
         <div className="dr-sidefoot">
-          <Btn act="branch" label={`Branch from ${rev.label}`} icon={<GitFork aria-hidden />} onClick={() => setSheet({ kind: "branch" })} />
+          <Btn act="branch" label={`Branch from ${rev.label}`} icon={<GitFork aria-hidden />} className="dr-line" onClick={() => setSheet({ kind: "branch" })} />
         </div>
       ) : null}
     </aside>
-  ) : null;
+  );
+  const navigator = nav && !leftHosted ? navigatorContent : null;
 
   const revisionSelect = (pick: "left" | "right", value: string, onChange: (id: string) => void, withVersions = false) => (
     <select className="dr-select" data-pick={pick} aria-label={`Select ${pick} revision`} value={value}
@@ -1934,12 +1954,62 @@ export function DesignRunView(props: DesignRunViewProps) {
     return null;
   })();
 
+  const notesDockNode = (hosted: boolean) => (
+    <NotesDock run={run} resolvedFold={resolvedFold} sourceAgent={props.sourceAgent} onSent={refreshNotes} notes={notes} current={current} layout={hosted ? "panel" : editing && !compact ? "rail" : dockLayout}
+      hosted={hosted}
+      livePath={map ? null : liveBoardPath} hot={compact ? null : hot} picked={picked} replying={replying}
+      owner={host?.ownerControl} ownerLabel={host?.ownerLabel ?? null} listRef={listRef}
+      waiting={<WaitingNotes notes={notes} islandPath={host ? liveBoardPath : null} sourceAgent={props.sourceAgent ?? null}
+        labelOf={(n) => runRevision(run, n.boards[0]?.revision ?? "")?.label ?? ""} onSent={refreshNotes} />}
+      onHover={(id) => !compact && setHot(id)}
+      onPick={pickNote}
+      onLocate={(n) => locate(n, false)}
+      onReply={(id) => {
+        setReplying(id);
+        if (id) setPicked(id);
+      }}
+      onSend={sendReply}
+      onResolve={resolveNote}
+      onClose={() => {
+        if (hosted) {
+          rightControls.close();
+        } else {
+          setNotesOpen(false);
+          returnFocus("Notes");
+        }
+      }}
+      onCollapse={() => setRailed(true)}
+      onExpand={() => {
+        setRailed(false);
+        if (editing) {
+          setTool("look");
+          if (hosted) rightControls.openTab("notes");
+          else setNotesOpen(true);
+        }
+      }}
+      onEditElement={editFromNote}
+      noPeek={editing && !compact}
+      onNewNote={() => {
+        if (tool === "note") {
+          if (narrow && !hosted) setNotesOpen(false);
+        } else selectTool("note");
+      }}
+      onStep={stepNote}
+      onList={() => setPhonePeek(null)} />
+  );
+
   return (
     <div ref={rootRef} className="dr" data-testid="design-run" onKeyDown={onKeyDown} tabIndex={-1}>
+      <WholeScreenLeftTab id="mockups" label="Mock-ups" Icon={LayoutGrid}>
+        {navigatorContent}
+      </WholeScreenLeftTab>
+      <WholeScreenRightTab id="notes" label="Notes" badge={openNotes}>
+        {notesDockNode(true)}
+      </WholeScreenRightTab>
       {props.warning ? <p className="dr-warning" role="status">{props.warning}</p> : null}
       <div className="dr-body" ref={bodyRef} onPointerDownCapture={onBodyPointerDown}>
         {/* the docked Notes overlay a narrow pane with no scrim, so the board stays visible. */}
-        {narrow && nav ? <div data-act="clear" className="dr-scrim" onClick={() => {
+        {narrow && nav && !leftHosted ? <div data-act="clear" className="dr-scrim" onClick={() => {
           setNav(false);
           setNotesOpen(false);
         }} /> : null}
@@ -1956,46 +2026,8 @@ export function DesignRunView(props: DesignRunViewProps) {
           {dock}
         </main>
         {inspector}
-        {notesOpen || (editing && !compact) ? (
-          // G2: 's Notes panel hosting Lens's own notes; the Send island stays
-          // with the live board at the bottom right. docked on the right edge (variant A).
-          <NotesDock run={run} resolvedFold={resolvedFold} sourceAgent={props.sourceAgent} onSent={refreshNotes} notes={notes} current={current} layout={editing && !compact ? "rail" : dockLayout}
-            livePath={map ? null : liveBoardPath} hot={compact ? null : hot} picked={picked} replying={replying}
-            owner={host?.ownerControl} ownerLabel={host?.ownerLabel ?? null} listRef={listRef}
-            waiting={<WaitingNotes notes={notes} islandPath={host ? liveBoardPath : null} sourceAgent={props.sourceAgent ?? null}
-              labelOf={(n) => runRevision(run, n.boards[0]?.revision ?? "")?.label ?? ""} onSent={refreshNotes} />}
-            onHover={(id) => !compact && setHot(id)}
-            onPick={pickNote}
-            onLocate={(n) => locate(n, false)}
-            onReply={(id) => {
-              setReplying(id);
-              if (id) setPicked(id);
-            }}
-            onSend={sendReply}
-            onResolve={resolveNote}
-            onClose={() => {
-              setNotesOpen(false);
-              returnFocus("Notes");
-            }}
-            onCollapse={() => setRailed(true)}
-            onExpand={() => {
-              setRailed(false);
-              if (editing) {
-                setTool("look");
-                setNotesOpen(true);
-              }
-            }}
-            onEditElement={editFromNote}
-            noPeek={editing && !compact}
-            onNewNote={() => {
-              if (tool === "note") {
-                if (narrow) setNotesOpen(false);
-              } else selectTool("note");
-            }}
-            onStep={stepNote}
-            onList={() => setPhonePeek(null)} />
-        ) : null}
-        {(notesOpen || editing) && !compact ? (
+        {!rightHosted && (notesOpen || (editing && !compact)) ? notesDockNode(false) : null}
+        {!rightHosted && (notesOpen || editing) && !compact ? (
           <LeaderOverlay bodyRef={bodyRef} linked={linkedId} note={noteById(linkedId)} overlay={narrow}
             onCue={(id) => {
               cueHeld.current = false;

@@ -2603,7 +2603,7 @@ export function moveSurface(
     (next.maximized.surfaceId === surfaceId ||
       next.maximized.regionId === targetRegion)
   ) {
-    next = clearMaximizedState(next);
+    next = clearMaximizedState(next, targetRegion);
   }
   next = ensureMainInvariant(next, ids);
   return clearOrphanMaximized(removeUnreferencedSurfaces(next));
@@ -2670,9 +2670,53 @@ export function maximizeSurface(
     surfaceId,
     regionId,
     restore: { tree: region.tree, activeSurfaceId: region.activeSurfaceId },
+    wholeScreenRestore: {
+      ...(state.regions.left.chromeMode ? { leftChromeMode: state.regions.left.chromeMode } : {}),
+      rightMode: state.regions.right.mode,
+      rightSize: state.regions.right.size,
+      previousActiveRegionId: state.activeRegionId,
+      previousActiveSurfaceId: state.activeSurfaceId,
+    },
   };
   // A tab made large from its menu is the chosen one too.
   return { ...focusSurface({ ...state, maximized: null }, surfaceId), maximized };
+}
+
+function applyWholeScreenRestore(
+  state: WorkbenchLayoutState,
+  maximized: MaximizedSurface | null,
+  preserveRegion?: RegionId,
+): WorkbenchLayoutState {
+  const snap = maximized?.wholeScreenRestore;
+  if (!snap) return state;
+  let next = state;
+  if (snap.leftChromeMode && next.regions.left.chromeMode !== snap.leftChromeMode) {
+    next = withRegion(next, "left", {
+      ...cloneRegion(next.regions.left),
+      chromeMode: snap.leftChromeMode,
+    });
+  }
+  const targetRightMode =
+    preserveRegion === "right"
+      ? next.regions.right.mode
+      : snap.rightMode === "open" && next.regions.right.tree === null
+        ? "closed"
+        : snap.rightMode;
+  if (
+    (targetRightMode && next.regions.right.mode !== targetRightMode) ||
+    (typeof snap.rightSize === "number" &&
+      Number.isFinite(snap.rightSize) &&
+      next.regions.right.size !== snap.rightSize)
+  ) {
+    next = withRegion(next, "right", {
+      ...cloneRegion(next.regions.right),
+      ...(targetRightMode ? { mode: targetRightMode } : {}),
+      ...(typeof snap.rightSize === "number" && Number.isFinite(snap.rightSize)
+        ? { size: snap.rightSize }
+        : {}),
+    });
+  }
+  return next;
 }
 
 function regionOwnsSurfaceForMaximize(
@@ -2705,14 +2749,19 @@ export function clearOrphanMaximized(
         regionOwnsSurfaceForMaximize(state.regions[id], surfaceId),
       ));
   if (isMounted) return state;
-  return removeUnreferencedSurfaces({ ...state, maximized: null });
+  const leaving = state.maximized;
+  return removeUnreferencedSurfaces(applyWholeScreenRestore({ ...state, maximized: null }, leaving));
 }
 
 function clearMaximizedState(
   state: WorkbenchLayoutState,
+  preserveRegion?: RegionId,
 ): WorkbenchLayoutState {
   if (!state.maximized) return state;
-  return removeUnreferencedSurfaces({ ...state, maximized: null });
+  const leaving = state.maximized;
+  return removeUnreferencedSurfaces(
+    applyWholeScreenRestore({ ...state, maximized: null }, leaving, preserveRegion),
+  );
 }
 
 /** A large pane of the centre covers the right rail. What is shown there ends the large size. */
@@ -2725,8 +2774,9 @@ export function restoreMaximizedSurface(
   state: WorkbenchLayoutState,
 ): WorkbenchLayoutState {
   if (!state.maximized) return state;
-  const { regionId, surfaceId } = state.maximized;
-  let next: WorkbenchLayoutState = { ...state, maximized: null };
+  const leaving = state.maximized;
+  const { regionId, surfaceId } = leaving;
+  let next: WorkbenchLayoutState = applyWholeScreenRestore({ ...state, maximized: null }, leaving);
   const region = next.regions[regionId];
   if (region?.tree && surfaceIdsInTree(region.tree).includes(surfaceId)) {
     next = withRegion(next, regionId, {

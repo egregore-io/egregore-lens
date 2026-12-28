@@ -92,14 +92,14 @@ function place(frames: Map<string, Frame>, steps: string[][], full: number) {
   }
   const width = Math.max(0, ...rows.map((row) => (row.at(-1) ? row.at(-1)!.x + row.at(-1)!.w : 0)));
   let top = TITLE;
-  rows.forEach((row, index) => {
+  rows.forEach((row) => {
     const height = Math.max(0, ...row.map((cell) => cell.h));
     for (const cell of row) {
       let y = top + (height - cell.h) / 2;
       for (const id of cell.ids) {
         const frame = frames.get(id)!;
-        frame.mirrored = index % 2 === 1;
-        frame.x = frame.mirrored ? width - cell.x - frame.w : cell.x;
+        frame.mirrored = false;
+        frame.x = cell.x;
         frame.y = y;
         y += frame.h + STACK_GAP;
       }
@@ -144,16 +144,28 @@ export function flowLayout(input: {
   const roomY = Math.max(120, height - TOP - (input.compact ? 100 : 76));
   const fits = (size: { width: number; height: number }) =>
     Math.min(MAX_TILE / TILE, roomX / Math.max(1, size.width), roomY / Math.max(1, size.height));
-  // Rows as long as shows the flow largest: a tall pane gets more rows than a wide one.
-  const lengths = [...new Set(steps.map((_, i) => steps.slice(0, i + 1)
-    .reduce((sum, ids) => sum + Math.max(...ids.map((id) => frames.get(id)!.w)) + FRAME_GAP, 0)))];
-  let best = { full: Infinity, fit: 0 };
-  for (const full of [...lengths, Infinity]) {
-    const fit = fits(place(frames, steps, full));
-    if (fit > best.fit + 1e-6) best = { full, fit };
+  // Choose row breaks from the run's own structure so opening a drawer or
+  // folding a rail scales the canvas without rearranging or reversing boards.
+  const canonicalX = input.compact ? 560 : 1800;
+  const canonicalY = input.compact ? 760 : 900;
+  const canonicalFits = (size: { width: number; height: number }) =>
+    Math.min(MAX_TILE / TILE, canonicalX / Math.max(1, size.width), canonicalY / Math.max(1, size.height));
+  let chosenFull = Infinity;
+  if (steps.length > 2 || input.compact) {
+    const lengths = [...new Set(steps.map((_, i) => steps.slice(0, i + 1)
+      .reduce((sum, ids) => sum + Math.max(...ids.map((id) => frames.get(id)!.w)) + FRAME_GAP, 0)))];
+    let bestCanonical = 0;
+    for (const full of [...lengths, Infinity]) {
+      const score = canonicalFits(place(frames, steps, full));
+      if (score > bestCanonical + 1e-6) {
+        bestCanonical = score;
+        chosenFull = full;
+      }
+    }
   }
-  const size = place(frames, steps, best.full);
-  const k = (best.fit || 1) * zoom;
+  const size = place(frames, steps, chosenFull);
+  const fit = fits(size);
+  const k = (fit || 1) * zoom;
   for (const frame of frames.values()) {
     const by = input.moved?.[frame.id];
     frame.x += by?.x ?? 0;
@@ -224,7 +236,8 @@ export function flowLayout(input: {
     const beyond = (out === "b" || out === "t") && p.frame !== q.frame && (into === "l" || into === "r"
       || p.frame.revisions.some((_, index) => {
         const cell = cellOf(p.frame, index);
-        return cell.col === p.col && (out === "b" ? cell.row > p.row : cell.row < p.row);
+        const pastRow = out === "b" ? cell.row > p.row : cell.row < p.row;
+        return pastRow && (cell.col === p.col || (cell.col - p.col) * dx >= 0);
       }));
     let d = `M${n(a[0])} ${n(a[1])}`;
     if (beyond) {
@@ -254,8 +267,8 @@ export function flowLayout(input: {
     tileWidth,
     tileHeight: tall * k,
     // At rest the whole flow stands in the middle; zooming keeps this corner and moves the camera.
-    originX: (width - size.width * best.fit) / 2,
-    originY: Math.max(TOP, (height - (input.compact ? 90 : 60) - size.height * best.fit) / 2),
+    originX: (width - size.width * fit) / 2,
+    originY: Math.max(TOP, (height - (input.compact ? 90 : 60) - size.height * fit) / 2),
     tiles: [...where].map(([revision, p]) => ({ revision, direction: p.frame.id, col: p.col, row: p.row, x: p.x * k, y: p.y * k })),
     frames: [...frames.values()].map((f) => ({ direction: f.id, x: f.x * k, y: f.y * k, width: f.w * k, height: f.h * k })),
     wires,

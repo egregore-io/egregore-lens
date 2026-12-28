@@ -18,7 +18,6 @@
     font-variant-ligatures: normal;
     font-feature-settings: normal;
     line-height: 1.62;
-    scrollbar-width: thin;
   }
   & > .cm-scroller > .cm-content {
     max-width: 100%;

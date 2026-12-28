@@ -32,6 +32,7 @@ import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
 import { useGrowInPlace } from "./useGrowInPlace";
+import { usePageWhenBuilt } from "./pageWhenBuilt";
 import { PaneTabStrip } from "./PaneTabStrip";
 import { RegionErrorBoundary } from "./RegionErrorBoundary";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
@@ -190,32 +191,47 @@ function TiledLeafView({
     (id: string) => !limits.warmChats && isChatSurface(surfacesRef.current[id]),
     [limits.warmChats],
   );
+  // Only in the center: the right side moves with its content, and a phone shows one page at a time.
+  // Never defer chat switches or let a removed/moved/chat surface stand in under a new tab label.
+  const canStandIn = useCallback(
+    (prev: SurfaceInstance) =>
+      tabSurfaceIds.includes(prev.id) &&
+      Boolean(surfacesRef.current[prev.id]) &&
+      !isChatSurface(surfacesRef.current[prev.id]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tabIdsKey],
+  );
+  const shown = usePageWhenBuilt(surface ?? null, {
+    atOnce: phone || renderContext.regionId !== "main" || maximizedSurfaceId !== undefined
+      || (!!surface && (isChatSurface(surface) || registry.holds(node.id, surface.id))),
+    canStandIn,
+  });
   const subscribeLeaf = useCallback(
     (listener: () => void) => registry.subscribeLeaf(node.id, listener),
     [registry, node.id],
   );
   const readMountedIds = useCallback(
     () =>
-      surface
-        ? registry.readLeaf(node.id, surface.id, tabSurfaceIds, neverWarm)
+      shown
+        ? registry.readLeaf(node.id, shown.id, tabSurfaceIds, neverWarm)
         : (EMPTY_IDS as readonly string[]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [registry, node.id, surface?.id, tabIdsKey, neverWarm],
+    [registry, node.id, shown?.id, tabIdsKey, neverWarm],
   );
   const mountedIds = useSyncExternalStore(subscribeLeaf, readMountedIds, readMountedIds);
 
   useLayoutEffect(() => {
-    if (!surface) return;
+    if (!shown) return;
     registry.commitLeafVisit(
       node.id,
-      surface.id,
+      shown.id,
       tabSurfaceIds,
       (id) => surfacesRef.current[id]?.kind,
       limits,
       neverWarm,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [registry, node.id, surface?.id, surface?.kind, tabIdsKey, limits, neverWarm]);
+  }, [registry, node.id, shown?.id, shown?.kind, tabIdsKey, limits, neverWarm]);
 
   useEffect(() => {
     return () => {
@@ -223,6 +239,8 @@ function TiledLeafView({
     };
   }, [registry, node.id]);
 
+  /** What was drawn last for the page that is seen. */
+  const stood = useRef<{ id: string; page: ReactNode } | null>(null);
   const placement = placementForRegion(renderContext.regionId, isRoot);
   const isMaximized = surface !== null && port.state.maximized?.surfaceId === surface.id;
   const slot = useRef<HTMLDivElement>(null);
@@ -234,28 +252,38 @@ function TiledLeafView({
     (isMaximized ? largeInPlace : asksToGrow && isRoot);
   useGrowInPlace(slot, growsInPlace, isMaximized);
 
+  const drawnNow = useRef<{ id: string; page: ReactNode } | null>(null);
+  useLayoutEffect(() => { stood.current = drawnNow.current; });
   if (!surface) return null;
 
   const workArea = isWorkAreaRegion(renderContext.regionId);
 
   const warmPanels: SurfaceFramePanel[] = [];
+  let standing: ReactNode = null;
   for (const id of mountedIds) {
     const tabSurface = surfaceForDisplay(port.state.surfaces[id]);
     if (!tabSurface) continue;
-    const isPanelActive = tabSurface.id === surface.id;
+    const isPanelActive = tabSurface.id === shown?.id;
+    const isStandingIn = tabSurface.id !== surface.id;
+    // While it only stands in for the next page it is not drawn again, and stays inert.
+    const content = isStandingIn && isPanelActive && stood.current?.id === id ? stood.current.page : (
+      <WarmTabBody
+        surface={tabSurface}
+        active={isPanelActive}
+        renderContext={renderContext}
+        renderSurface={renderSurface}
+      />
+    );
+    if (isPanelActive) standing = content;
     warmPanels.push({
       id: tabSurface.id,
       active: isPanelActive,
-      content: (
-        <WarmTabBody
-          surface={tabSurface}
-          active={isPanelActive}
-          renderContext={renderContext}
-          renderSurface={renderSurface}
-        />
-      ),
+      inert: !isPanelActive || isStandingIn,
+      content,
     });
   }
+
+  drawnNow.current = shown && standing !== null ? { id: shown.id, page: standing } : null;
 
   // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
   // and across bounded tab switches so local pane state (unsaved

@@ -33,6 +33,15 @@ test("Windows NSIS installer uses zlib, single-instance mutex, staged atomic swa
   assert.match(stopPs1, /ExecutablePath\.StartsWith/, "must scope process termination strictly to InstallDir");
   assert.match(stopPs1, /daemon stop/, "must gracefully stop our own bundled Nexus before killing");
 
+  assert.match(nsi, /remove-own-nexus-service\.ps1/, "uninstall must clean up Lens-managed Windows Nexus service");
+  const removeSvcPs1 = await fs.readFile(
+    path.join(root, "scripts", "windows", "remove-own-nexus-service.ps1"),
+    "utf8",
+  );
+  assert.match(removeSvcPs1, /EgregoreNexusDaemon/, "must target EgregoreNexusDaemon");
+  assert.match(removeSvcPs1, /Egregore\\nexus\\runtime/, "must scope task ownership to Lens runtime store or InstallDir");
+  assert.match(removeSvcPs1, /schtasks\.exe \/Delete \/TN \$taskName \/F/, "must delete owned task on uninstall");
+
   const verifyPs1 = await fs.readFile(path.join(root, "scripts", "windows", "verify-staged-payload.ps1"), "utf8");
   assert.match(verifyPs1, /install-manifest\.txt/, "must verify against build-time install-manifest.txt");
   assert.match(verifyPs1, /EnumerateFiles/, "must use single-pass .NET DirectoryInfo.EnumerateFiles for <3s verification");

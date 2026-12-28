@@ -35,6 +35,8 @@ import {
   ListItemReplyScope,
 } from "@/ui/features/chat/quotes/ListItemReply";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
+import { OperatorFace, type OperatorAvatar } from "@/ui/design/primitives/display";
+import { useOperatorProfile } from "@/stores/extensions/operatorProfile";
 import { classifyDeliveryFailure } from "./deliveryFailureReason";
 import {
   beginDeliveryResend,
@@ -60,8 +62,23 @@ function notDeliveredLabel(recipient: unknown): string {
   return who ? `Not delivered to ${who}` : "Not delivered";
 }
 
-function ChannelAvatar({ author }: { author: ChatItemAuthor | null }) {
+function ChannelAvatar({
+  author,
+  operatorAvatar,
+  operatorId,
+}: {
+  author: ChatItemAuthor | null;
+  operatorAvatar?: OperatorAvatar | null;
+  operatorId?: string | null;
+}) {
   const name = author?.name ?? "?";
+  if (operatorId && (author?.id === operatorId || operatorAvatar)) {
+    return (
+      <span className="nx-channel-avatar" data-author-kind={author?.kind}>
+        <OperatorFace avatar={operatorAvatar} identityId={operatorId} name={name} size={24} />
+      </span>
+    );
+  }
   return (
     <span className="nx-channel-avatar" data-author-kind={author?.kind}>
       <Identicon name={name} />
@@ -106,7 +123,25 @@ export function ChannelMessageTurn({
   const peerWaitingLabel = peerWaiting
     ? sentenceCase((typeof rawReason === "string" && rawReason.trim()) || "Waiting for the remote machine")
     : null;
-  const author = chatItemAuthorFromMetadata(metadata);
+  const { snapshot: operatorProfileSnap } = useOperatorProfile();
+  const operatorProfile = operatorProfileSnap.connected ? operatorProfileSnap.profile : null;
+  const rawAuthor = chatItemAuthorFromMetadata(metadata);
+  const isLocalOperatorAuthor = Boolean(
+    operatorProfile &&
+    rawAuthor &&
+    (rawAuthor.id === operatorProfile.id ||
+      (role === "user" &&
+        rawAuthor.kind === "human" &&
+        (!rawAuthor.id ||
+          rawAuthor.id === operatorProfile.id ||
+          rawAuthor.name.trim().toLowerCase() === operatorProfile.internalName.trim().toLowerCase() ||
+          rawAuthor.name.trim().toLowerCase() === "operator" ||
+          rawAuthor.name.trim().toLowerCase() === "you"))),
+  );
+  const author: ChatItemAuthor | null =
+    isLocalOperatorAuthor && rawAuthor && operatorProfile
+      ? { ...rawAuthor, id: operatorProfile.id, name: operatorProfile.name }
+      : rawAuthor;
   // A-171: at rest channel rows show avatar, name, and time only; kind,
   // harness, and session id live in the agent hover card.
   const quietAuthor = author ? { id: author.id, name: author.name } : null;
@@ -265,7 +300,13 @@ export function ChannelMessageTurn({
             : undefined
         }
         timestamp={timestamp}
-        avatar={<ChannelAvatar author={author} />}
+        avatar={
+          <ChannelAvatar
+            author={author}
+            operatorAvatar={isLocalOperatorAuthor ? operatorProfile?.avatar : undefined}
+            operatorId={isLocalOperatorAuthor ? operatorProfile?.id : undefined}
+          />
+        }
         actions={
           readOnly ? accessory : <ChannelMessageSocial
             accessory={accessory}

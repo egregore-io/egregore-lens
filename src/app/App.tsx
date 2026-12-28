@@ -6,6 +6,7 @@ import "@/ui/workbench/views";
 import "@/ui/workbench/overlays/register";
 import "@/app/bundledExtensions";
 import { WorkbenchShell } from "@/ui/workbench/chrome";
+import { WholeScreenSlotsProvider } from "@/ui/workbench/wholeScreen";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { currentWindowId, isPopoutWindowId } from "@/stores/workbench/windows/osWindows";
@@ -226,11 +227,13 @@ export default function App() {
               <ColdOpenPerfMark />
               {popout ? null : <UsageMonitorHost />}
               <PhoneBannerProvider>
-                <WorkbenchShell
-                  windowId={windowId}
-                  toasts={<WorkbenchToasts startBackgroundRequests={!popout} />}
-                />
-                <ControlRequestsHost />
+                <WholeScreenSlotsProvider>
+                  <WorkbenchShell
+                    windowId={windowId}
+                    toasts={<WorkbenchToasts startBackgroundRequests={!popout} />}
+                  />
+                  <ControlRequestsHost />
+                </WholeScreenSlotsProvider>
               </PhoneBannerProvider>
             </TooltipProvider>
           </SessionStoreProvider>

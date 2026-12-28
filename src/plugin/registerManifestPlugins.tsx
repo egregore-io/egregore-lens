@@ -44,6 +44,10 @@ import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks"
 import { openPluginAccessReview } from "@/ui/features/app-pages/plugin-access/pluginAccessStore";
 import { isPluginsPageMain, showPluginsPage } from "@/ui/features/app-pages/plugin-access/pluginsPageView";
 import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
+import {
+  beginRegistryLoading,
+  trackRegistryLoading,
+} from "@/ui/workbench/protocol/registryLoading";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import { registerAgentHealthSource, registerWaitingAgentSource } from "@/stores/attention";
 import type { PaletteItemSource } from "@/ports/palette";
@@ -3438,11 +3442,17 @@ export type RegisterManifestPluginsResult = {
   failed: { pluginId: string; error: string }[];
 };
 
-export function registerManifestPlugins(options?: {
+export type RegisterManifestPluginsOptions = {
   manifests?: LoadedPluginManifest[];
   entries?: PluginEntries;
   logoAssets?: PluginLogoAssets;
-}): RegisterManifestPluginsResult {
+};
+
+export function registerManifestPlugins(
+  options?: RegisterManifestPluginsOptions,
+): RegisterManifestPluginsResult {
+  const release = beginRegistryLoading();
+  try {
   const loaded =
     options?.manifests ?? loadManifests(bundledManifestSource());
   const entries = options?.entries ?? bundledPluginEntries();
@@ -3506,6 +3516,9 @@ export function registerManifestPlugins(options?: {
                 : {}),
               ...(surface.presentation !== undefined
                 ? { presentation: surface.presentation }
+                : {}),
+              ...(surface.wholeScreen !== undefined
+                ? { wholeScreen: surface.wholeScreen }
                 : {}),
               ...(surface.headerRightControls === true
                 ? {
@@ -3572,6 +3585,9 @@ export function registerManifestPlugins(options?: {
             extensions: editor.extensions,
             binaryCapable: editor.binaryCapable,
             maxEditBytes: editor.maxEditBytes,
+            ...(editor.wholeScreen !== undefined
+              ? { wholeScreen: editor.wholeScreen }
+              : {}),
             Component: makeLazyFileEditor(manifest, editor.id, entries),
           }),
         );
@@ -3619,6 +3635,23 @@ export function registerManifestPlugins(options?: {
     }
   });
   return result;
+  } finally {
+    release();
+  }
+}
+
+/**
+ * Loads and registers manifest plugins asynchronously while holding the
+ * workbench registry loading state so missing panes show the quiet placeholder
+ * until registration settles (releasing on both success and failure).
+ */
+export function registerManifestPluginsAsync(
+  loadOptions: () => Promise<RegisterManifestPluginsOptions | undefined>,
+): Promise<RegisterManifestPluginsResult> {
+  return trackRegistryLoading(async () => {
+    const options = await loadOptions();
+    return registerManifestPlugins(options);
+  });
 }
 
 /** Test-only: reset activation state between cases. */

@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from "@testing-library/react";
+import { flushSync } from "react-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { createIdFactory, type SurfaceInstance, type SurfaceOpenInput, type WorkbenchLayoutState } from "@/ui/workbench/protocol";
+import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
+import { TiledRegion } from "../TiledRegion";
+
+const chatInput = (title: string): SurfaceOpenInput => ({
+  kind: "extension",
+  extensionId: "lens.nexus",
+  extensionSurfaceId: "nexus-conversation",
+  presentation: "chat",
+  title,
+  params: { target: title },
+  chatBinding: {
+    resolverId: "lens.nexus.conversation",
+    target: { mode: "session", gatewayUrl: "ws://gw", agentId: `a-${title}`, sessionId: `s-${title}` },
+  },
+});
+
+const pageInput = (id: string, title: string): SurfaceOpenInput => ({
+  kind: "page",
+  title,
+  params: { contributionId: id },
+});
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON() {},
+  } as DOMRect);
+});
+
+afterEach(() => {
+  cleanup();
+  resetSurfaceHeadersForTest();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function makeLeafHost(
+  renderBody: (surface: SurfaceInstance) => JSX.Element,
+) {
+  let api!: {
+    focus: (id: string) => void;
+    openAndFocus: (input: SurfaceOpenInput) => string;
+    close: (id: string) => void;
+    moveOut: (id: string) => void;
+    getState: () => WorkbenchLayoutState;
+  };
+  function Inner() {
+    const port = useLayoutPort();
+    const [, bump] = useState(0);
+    api = {
+      focus: (id) => flushSync(() => { port.focusSurface(id); bump((n) => n + 1); }),
+      openAndFocus: (input) => {
+        let id = "";
+        flushSync(() => {
+          id = port.openTab!(input, { asTab: true });
+          port.focusSurface(id);
+          bump((n) => n + 1);
+        });
+        return id;
+      },
+      close: (id) => flushSync(() => { port.closeSurface(id); bump((n) => n + 1); }),
+      moveOut: (id) => flushSync(() => { port.moveSurface(id, "right"); bump((n) => n + 1); }),
+      getState: () => port.state,
+    };
+    const tree = port.state.regions.main.tree;
+    if (!tree) return null;
+    return (
+      <TiledRegion
+        renderContext={{ regionId: "main", frame: "workspace" } as never}
+        node={tree}
+        port={port}
+        renderSurface={(surface) => renderBody(surface)}
+        activeSurfaceId={port.state.activeSurfaceId}
+      />
+    );
+  }
+  const view = render(
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider>
+          <Inner />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>,
+  );
+  return { view, getApi: () => api, makeId: createIdFactory() };
+}
+
+it("never keeps chat A visible under label B when switching to a cold chat tab", () => {
+  const entered: string[] = [];
+  const { view, getApi } = makeLeafHost((surface) => (
+    <input
+      data-testid={`body-${surface.title}`}
+      aria-label={`body-${surface.title}`}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") entered.push(surface.title);
+      }}
+    />
+  ));
+  const idA = getApi().openAndFocus(chatInput("chat-a"));
+  expect(screen.getByTestId("body-chat-a")).toBeTruthy();
+
+  const idB = getApi().openAndFocus(chatInput("chat-b"));
+  expect(idB).not.toBe(idA);
+  const frame = view.container.querySelector("[data-surface-frame]") as HTMLElement;
+  expect(frame.dataset.surfaceId).toBe(idB);
+  expect(view.container.querySelector("[data-testid='body-chat-a']")).toBeNull();
+  const inputB = screen.getByTestId("body-chat-b") as HTMLInputElement;
+  inputB.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(entered).toEqual(["chat-b"]);
+});
+
+it("marks any retained or standing-in non-chat body inert while another tab label is active", () => {
+  const { view, getApi } = makeLeafHost((surface) => (
+    <div data-testid={`body-${surface.title}`}>{surface.title}</div>
+  ));
+  const idA = getApi().openAndFocus(pageInput("alpha", "Alpha"));
+  const idB = getApi().openAndFocus(pageInput("beta", "Beta"));
+  const frame = view.container.querySelector("[data-surface-frame]") as HTMLElement;
+  expect(frame.dataset.surfaceId).toBe(idB);
+
+  const panels = [...view.container.querySelectorAll<HTMLElement>("[data-surface-panel-id]")];
+  const panelA = panels.find((el) => el.dataset.surfacePanelId === idA);
+  if (panelA) {
+    expect(panelA.inert).toBe(true);
+  }
+  expect(idA).not.toBe(idB);
+});
+
+it("drops a closed or moved surface immediately instead of falling back to it", async () => {
+  const { view, getApi } = makeLeafHost((surface) => (
+    <div data-testid={`body-${surface.title}`}>{surface.title}</div>
+  ));
+  const idA = getApi().openAndFocus(pageInput("alpha", "Alpha"));
+  const idB = getApi().openAndFocus(pageInput("beta", "Beta"));
+  getApi().focus(idA);
+  await vi.waitFor(() =>
+    expect(view.container.querySelector(`[data-surface-panel-id='${idA}']`)).toBeTruthy(),
+  );
+
+  getApi().close(idA);
+  expect(view.container.querySelector(`[data-surface-panel-id='${idA}']`)).toBeNull();
+  expect((view.container.querySelector("[data-surface-frame]") as HTMLElement).dataset.surfaceId).not.toBe(idA);
+
+  const idC = getApi().openAndFocus(pageInput("gamma", "Gamma"));
+  getApi().focus(idB);
+  await vi.waitFor(() =>
+    expect(view.container.querySelector(`[data-surface-panel-id='${idB}']`)).toBeTruthy(),
+  );
+  getApi().moveOut(idB);
+  expect(view.container.querySelector(`[data-surface-panel-id='${idB}']`)).toBeNull();
+  expect((view.container.querySelector("[data-surface-frame]") as HTMLElement).dataset.surfaceId).not.toBe(idB);
+  expect(idC).not.toBe(idB);
+});

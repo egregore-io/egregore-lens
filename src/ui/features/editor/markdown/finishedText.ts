@@ -97,7 +97,7 @@ function tick(view: EditorView, box: HTMLInputElement) {
   });
 }
 
-type LineLook = { classes: Set<string>; quotes: number; indent: number; hang: boolean };
+type LineLook = { classes: Set<string>; quotes: number; indent: number; hang: boolean; sourceLine?: number };
 
 const HEADING = /^(?:ATX|Setext)Heading([1-6])$/;
 const MARKUP = new Set(["HTMLTag", "Comment", "ProcessingInstruction"]);
@@ -149,7 +149,11 @@ function draw(view: EditorView): DecorationSet {
         const { name, from, to } = node;
         const heading = HEADING.exec(name);
         if (heading) {
-          eachLine(from, to, (start) => line(start).classes.add("lens-md-heading").add(`lens-md-h${heading[1]}`));
+          eachLine(from, to, (start) => {
+            const own = line(start);
+            own.classes.add("lens-md-heading").add(`lens-md-h${heading[1]}`);
+            own.sourceLine = doc.lineAt(start).number;
+          });
           return;
         }
         const word = WORD_MARKS[name];
@@ -320,12 +324,20 @@ function draw(view: EditorView): DecorationSet {
       },
     });
   }
-  for (const [at, { classes, quotes, indent, hang }] of lines) {
+  for (const [at, { classes, quotes, indent, hang, sourceLine }] of lines) {
     const style = [
       quotes ? `--quotes:${quotes}` : "",
       classes.has("lens-md-item") ? `--indent:${indent};--hang:${hang ? 1 : 0}` : "",
     ].filter(Boolean).join(";");
-    ranges.push(Decoration.line({ class: [...classes].join(" "), ...(style ? { attributes: { style } } : {}) }).range(at));
+    const attributes: Record<string, string> = {};
+    if (style) attributes.style = style;
+    if (sourceLine !== undefined) attributes["data-source-line"] = String(sourceLine);
+    ranges.push(
+      Decoration.line({
+        class: [...classes].join(" "),
+        ...(Object.keys(attributes).length ? { attributes } : {}),
+      }).range(at),
+    );
   }
   const drawn = RangeSet.of(ranges, true);
   lastDrawn.set(doc, drawn);

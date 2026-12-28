@@ -64,6 +64,11 @@ export function foldLevelForWidth(width: number): FoldLevel {
 export const toolbarFoldLevel = (width: number): FoldLevel => foldLevelForWidth(width / 2);
 
 
+/** A page that names itself needs no row: only its controls stand in the pane's corner. */
+export const isCornerRow = ({ quiet, decl, tabStrip, identityFallback }: {
+  quiet?: boolean; decl: unknown; tabStrip?: ReactNode; identityFallback?: ReactNode;
+}) => Boolean(quiet && !decl && !tabStrip && !identityFallback);
+
 /** Items still in the row at this fold level, and those moved into ⋯. */
 export function splitFoldedItems(
   items: readonly SurfaceHeaderItem[],
@@ -471,7 +476,8 @@ export function SurfaceFrameRow({
   const useFallback = identity === undefined && identityFallback !== undefined;
   const hasCenter = centerItems.length > 0;
   // What a surface or a tab puts into the row needs the row.
-  const corner = quiet && !decl && !tabStrip && !identityFallback;
+  const corner = isCornerRow({ quiet, decl, tabStrip, identityFallback });
+  const holdsGrowing = shown.some((item) => item.grow) ? "" : undefined;
 
   const identityNode = tabStrip ? (
     <>
@@ -511,7 +517,7 @@ export function SurfaceFrameRow({
   ) : null;
 
   const leftItemsNode = leftItems.length > 0 ? (
-    <div className="lens-surface-frame-items" data-frame-items="item">
+    <div className="lens-surface-frame-items" data-frame-items="item" data-holds-growing={leftItems.some((item) => item.grow) ? "" : undefined}>
       {leftItems.map((item) => (
         <ItemView key={item.id} item={item} compact={compact} />
       ))}
@@ -597,6 +603,7 @@ export function SurfaceFrameRow({
       data-placement={placement}
       data-frame-tabbed={tabStrip ? "true" : undefined}
       data-corner={corner ? "" : undefined}
+      data-holds-growing={holdsGrowing}
       data-fold-level={level}
       data-has-center={hasCenter ? "true" : undefined}
       data-general-visible={alwaysVisible ? "true" : undefined}

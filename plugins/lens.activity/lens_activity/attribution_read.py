@@ -10,9 +10,12 @@ ticket it is named after. Otherwise the maker stays unknown (``"?"``).
 from __future__ import annotations
 
 import json
+import os
 import re
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any
 
 _REF_RE = re.compile(r"^T-([1-9][0-9]{0,15})$")
@@ -206,20 +209,129 @@ def _parse_metadata(raw: str | None) -> dict[str, Any]:
         return {}
 
 
+_ATTR_CACHE_LOCK = Lock()
+_ATTR_CACHE: OrderedDict[tuple[Any, ...], AttributionIndex] = OrderedDict()
+_ATTR_GENERATION: dict[str, int] = {}
+_ATTR_GLOBAL_GENERATION = 0
+_MAX_ATTR_CACHE = 32
+
+
+def invalidate_project_attribution(project_id: str | None = None) -> None:
+    """Drop cached attribution when commits, branches, tickets, or links change."""
+    global _ATTR_GLOBAL_GENERATION
+    with _ATTR_CACHE_LOCK:
+        if project_id:
+            _ATTR_GENERATION[project_id] = _ATTR_GENERATION.get(project_id, 0) + 1
+            for key in [k for k in _ATTR_CACHE if k[0] == project_id]:
+                _ATTR_CACHE.pop(key, None)
+        else:
+            _ATTR_GLOBAL_GENERATION += 1
+            _ATTR_CACHE.clear()
+
+
+def _file_sig(path: str) -> tuple[int, int, int] | None:
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _sqlite_attribution_sig(conn: Any, project_id: str) -> tuple[Any, ...] | None:
+    """Cheap signature over the SQLite file + WAL + board/link tables (< 1 ms).
+
+    Returns None for unnamed/in-memory connections so tests never read stale memory state.
+    """
+    try:
+        db_list = conn.execute("PRAGMA database_list").fetchall()
+        db_file = str(db_list[0][2]) if db_list and len(db_list[0]) >= 3 else ""
+    except Exception:
+        return None
+    if not db_file:
+        return None
+    try:
+        data_ver_row = conn.execute("PRAGMA data_version").fetchone()
+        data_ver = int(data_ver_row[0]) if data_ver_row else 0
+    except Exception:
+        data_ver = 0
+    try:
+        ai_row = conn.execute(
+            """
+            SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(MAX(updated_at), 0)
+            FROM action_items
+            WHERE COALESCE(project_id, '') = ? OR COALESCE(project_id, '') = ''
+            """,
+            (project_id,),
+        ).fetchone()
+    except Exception:
+        ai_row = None
+    try:
+        has_links = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'board_links'"
+        ).fetchone()
+    except Exception:
+        has_links = None
+    if has_links is not None:
+        try:
+            bl_row = conn.execute(
+                """
+                SELECT COUNT(*),
+                       SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END),
+                       COALESCE(MAX(rowid), 0),
+                       COALESCE(MAX(created_at), 0)
+                FROM board_links
+                """
+            ).fetchone()
+        except Exception:
+            bl_row = None
+    else:
+        bl_row = None
+    return (
+        db_file,
+        _file_sig(db_file),
+        _file_sig(f"{db_file}-wal"),
+        data_ver,
+        tuple(ai_row) if ai_row else (),
+        tuple(bl_row) if bl_row else (),
+    )
+
+
 def load_project_attribution(
     project_id: str,
     *,
     live_agents: Mapping[str, tuple[str, str]] | None = None,
+    repo_stamp_sig: tuple[Any, ...] | None = None,
 ) -> AttributionIndex:
     """Read known commit, merge, push, and branch links from Action Board tables.
 
     ``live_agents`` maps durable ``agentId`` -> ``(display_name, avatar_seed)``
     from live Nexus members when available so commits storing only ``agentId``
     resolve to their true display name and exact rail avatar seed.
+
+    Results are cached per ``(project_id, sqlite_sig, live_agents_sig, repo_stamp_sig, generation)``
+    so back-to-back reads skip redundant SQLite scans while invalidating immediately when any
+    ticket, link, live agent, commit, or branch changes.
     """
     from lens.domains.board.store import is_person as is_board_person
     from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_agent_display_names_batch
     from lens.domains.projects.action_items import _read_connection
+
+    live_map = live_agents or {}
+    live_sig = tuple(sorted((str(k), str(v[0]), str(v[1])) for k, v in live_map.items()))
+    with _ATTR_CACHE_LOCK:
+        gen = (_ATTR_GLOBAL_GENERATION, _ATTR_GENERATION.get(project_id, 0))
+
+    with _read_connection() as conn:
+        db_sig = _sqlite_attribution_sig(conn, project_id)
+        cache_key = (project_id, db_sig, live_sig, repo_stamp_sig, gen) if db_sig is not None else None
+        if cache_key is not None:
+            with _ATTR_CACHE_LOCK:
+                cached = _ATTR_CACHE.get(cache_key)
+                if cached is not None:
+                    _ATTR_CACHE.move_to_end(cache_key)
+                    return cached
 
     by_sha_tickets: dict[str, dict[str, TicketSummary]] = {}
     by_sha_agents: dict[str, dict[str, AgentAttribution]] = {}
@@ -227,7 +339,6 @@ def load_project_attribution(
     by_branch_agents: dict[str, dict[str, AgentAttribution]] = {}
     tickets_by_ref: dict[str, TicketSummary] = {}
     durable_ids: set[str] = set()
-    live_map = live_agents or {}
     # A name two agents carry names neither of them.
     live_by_name: dict[str, AgentAttribution] = {}
     shared_names: set[str] = set()
@@ -534,7 +645,7 @@ def load_project_attribution(
         branch: (list(by_branch_tickets.get(branch, {}).values()), list(by_branch_agents.get(branch, {}).values()))
         for branch in by_branch_tickets.keys() | by_branch_agents.keys()
     }
-    return AttributionIndex(
+    result = AttributionIndex(
         by_sha=by_sha,
         by_sha_prefix=by_sha_prefix,
         by_branch=by_branch,
@@ -543,3 +654,10 @@ def load_project_attribution(
         owners_by_ref=owners_by_ref,
         live_agents_by_name=live_by_name,
     )
+    if cache_key is not None:
+        with _ATTR_CACHE_LOCK:
+            _ATTR_CACHE[cache_key] = result
+            _ATTR_CACHE.move_to_end(cache_key)
+            while len(_ATTR_CACHE) > _MAX_ATTR_CACHE:
+                _ATTR_CACHE.popitem(last=False)
+    return result

@@ -109,6 +109,8 @@ function Commits({
 }
 
 function changeStatusText(change: ChangeSummary): string {
+  if (change.notNeeded) return "Not needed any more";
+  if (change.mergedAnotherWay) return "Merged · came in another way";
   if (change.inProgress) return "In progress";
   if (change.historical) return change.merged ? "History" : "Older branch";
   const gate = change.gate;

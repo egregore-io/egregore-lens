@@ -16,6 +16,8 @@ import {
   type ProjectLinkPickerHost,
   type ProjectLinkPickerSession,
 } from "@/ui/features/projects/rail/projectLinkPickerHost";
+import { getOperatorProfileStore } from "./operatorProfileStore";
+import type { NexusUi } from "./runtime";
 import {
   agentLifecycleTargetKey,
   exactRuntimeForAgentLifecycle,
@@ -960,13 +962,21 @@ function readProjectNexusOperator(ui: ProjectNexusUi): ProjectOperatorIdentity |
   const source =
     typeof status.gatewayUrl === "string" ? normalizeGatewayUrl(status.gatewayUrl) : "";
   if (!name || !project || !source) return null;
-  return Object.freeze({ name, source });
+  const profileSnap = ui.ctx?.backend ? getOperatorProfileStore(ui as NexusUi).getSnapshot() : null;
+  const effectiveName =
+    profileSnap?.connected &&
+    profileSnap.profile?.name &&
+    (!profileSnap.profile.source || profileSnap.profile.source === source)
+      ? profileSnap.profile.name
+      : name;
+  return Object.freeze({ name: effectiveName, source });
 }
 
 export function createProjectNexusIntegrationBinding(
   ui: ProjectNexusUi,
 ): ProjectIntegrationBinding {
   let cachedOperator: ProjectOperatorIdentity | null = null;
+  const profileStore = ui.ctx?.backend ? getOperatorProfileStore(ui as NexusUi) : null;
   return {
     Render: (props) => <ProjectNexusIntegrationView {...props} ui={ui} />,
     open: (input) => openProjectNexusLink(ui.store.getSnapshot(), input),
@@ -987,7 +997,14 @@ export function createProjectNexusIntegrationBinding(
         cachedOperator = next;
         return cachedOperator;
       },
-      subscribe: (listener) => ui.store.subscribe(listener),
+      subscribe: (listener) => {
+        const offStore = ui.store.subscribe(listener);
+        const offProfile = profileStore ? profileStore.subscribe(listener) : null;
+        return () => {
+          offStore();
+          offProfile?.();
+        };
+      },
     },
     // The plugin's existing roster store is the only source: no second
     // poller and no persisted live state. Refresh is the store's own

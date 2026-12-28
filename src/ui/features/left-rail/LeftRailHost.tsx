@@ -9,6 +9,10 @@ import { BundledMark } from "@/ui/features/app-pages/frame/BundledMark";
 import type { PluginBlockEntry } from "@/ui/features/projects/rail/PluginBlock";
 import type { ProjectRailSurfaceEntry } from "@/ui/features/projects/projectRailSlots";
 import { CompanionTarget, useRailCompanion } from "@/ui/workbench/RailCompanion";
+import {
+  WholeScreenLeftTarget,
+  useSurfaceLeftTabs,
+} from "@/ui/workbench/wholeScreen";
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import { LeftRail, type LeftRailProps, type WindowHalf } from "./LeftRail";
 import { PAGE } from "./leftRailPreferences";
@@ -36,6 +40,8 @@ const LOOK: Readonly<Record<keyof typeof PAGE, { label: string; Icon: ComponentT
 
 type Props = Pick<LeftRailProps, "folded" | "toggle" | "search" | "newSession" | "limits"> & {
   surface: SurfaceInstance | null;
+  /** True when the rail owner is currently expanded into whole-screen mode. */
+  wholeScreen?: boolean;
   /** The open window is a conversation: everything about it is in the Workspace. */
   conversation: boolean;
   own: OwnPages;
@@ -67,12 +73,13 @@ function useStable<T extends (...args: never[]) => void>(run: T): T {
 }
 
 export function LeftRailHost({
-  surface, conversation, own, surfaces, openSurface, openSettings, plugins, project, pluginsPage, chats, blocks, projects, projectsLoading,
+  surface, wholeScreen = false, conversation, own, surfaces, openSurface, openSettings, plugins, project, pluginsPage, chats, blocks, projects, projectsLoading,
   openProject, createProject, ...rail
 }: Props) {
   const facts = useRailPageFacts();
   const agents = useWorkspaceAgentsCount();
   const companion = useRailCompanion(surface?.id ?? null);
+  const declaredLeftTabs = useSurfaceLeftTabs(surface?.id ?? null);
 
   const latest = useRef({ own, openSurface });
   latest.current = { own, openSurface };
@@ -92,32 +99,56 @@ export function LeftRailHost({
   }, [owned, facts, surfaces, openKey, chats]);
 
   const settingsOpen = surface?.kind === "settings";
-  const half = ((): WindowHalf | null => {
-    if (!surface || conversation) return null;
+  const halves = ((): readonly WindowHalf[] => {
+    if (!surface || conversation) return [];
     const page = pages.find((entry) => entry.current);
     const kind = kindOf(surface);
     const owner = surface.extensionId;
-    const Icon = settingsOpen ? Settings : project ? Layers : page?.Icon ?? (owner ? getExtensionSurface(owner, surface.extensionSurfaceId ?? "")?.extension.Icon : undefined) ?? FolderOpen;
+    const FallbackIcon = settingsOpen
+      ? Settings
+      : project
+        ? Layers
+        : page?.Icon ??
+          (owner
+            ? getExtensionSurface(owner, surface.extensionSurfaceId ?? "")
+                ?.extension.Icon
+            : undefined) ??
+          FolderOpen;
+    if (declaredLeftTabs.length > 0) {
+      return declaredLeftTabs.map((tab) => ({
+        id: `${surface.id}/${tab.id}`,
+        label: tab.label,
+        Icon: tab.Icon ?? FallbackIcon,
+        content: (
+          <WholeScreenLeftTarget
+            key={`${surface.id}/${tab.id}`}
+            owner={surface.id}
+            tabId={tab.id}
+          />
+        ),
+      }));
+    }
     if (companion) {
       const label = companion.kind === "files" ? "Files" : settingsOpen ? "Settings" : page && companion.kind === "lists" ? page.label : surface.title || "Contents";
       if (companion.kind === "lists") bringing.set(kind, label);
-      return { id: `${surface.id}/${companion.kind}`, label, Icon: companion.kind === "contents" ? BookOpen : Icon,
-        content: <CompanionTarget key={surface.id} owner={surface.id} kind={companion.kind} /> };
+      return [{ id: `${surface.id}/${companion.kind}`, label, Icon: companion.kind === "contents" ? BookOpen : FallbackIcon,
+        content: <CompanionTarget key={surface.id} owner={surface.id} kind={companion.kind} /> }];
     }
     const coming = bringing.get(kind);
-    if (coming) return { id: `${surface.id}/coming`, label: coming, Icon, content: null };
-    if (pluginsPage) return { id: "plugins", label: "Plugins", Icon: Puzzle, content: plugins.get("plugins")?.content };
+    if (coming) return [{ id: `${surface.id}/coming`, label: coming, Icon: FallbackIcon, content: null }];
+    if (pluginsPage) return [{ id: "plugins", label: "Plugins", Icon: Puzzle, content: plugins.get("plugins")?.content }];
     // A page with no list of its own shows the project it belongs to.
     const brought = owner && owner !== chats?.extension.id ? plugins.get(owner) ?? (project ? plugins.get("lens.projects") : undefined) : undefined;
-    if (!brought) return null;
-    return { id: project ? `lens.projects/${project.id}` : `${owner}/`, label: project?.name ?? brought.label, Icon, content: brought.content };
+    if (!brought) return [];
+    return [{ id: project ? `lens.projects/${project.id}` : `${owner}/`, label: project?.name ?? brought.label, Icon: FallbackIcon, content: brought.content }];
   })();
 
   const spoken = activeConversation(surface ?? undefined);
   const openProjectNow = useStable(openProject);
   const createProjectNow = useStable(createProject);
   return (
-    <LeftRail {...rail} pages={pages} half={half} windowId={`${surface?.id ?? ""}/${project?.id ?? ""}`}
+    <LeftRail {...rail} pages={pages} half={halves[0] ?? null} halves={halves} wholeScreen={wholeScreen}
+      windowId={`${surface?.id ?? ""}/${project?.id ?? ""}/${wholeScreen ? "whole" : "norm"}`}
       settings={{ active: settingsOpen, open: openSettings }}
       workspace={{
         chats, agents, blocks, projects, projectsLoading,

@@ -472,6 +472,27 @@ function WorkbenchShellFrame({
     });
   }, [openChatTab, openSurfaceChatTab, resolvedLastChat]);
 
+  useEffect(() => {
+    if (popout || typeof window === "undefined") return;
+    const electron = (window as unknown as {
+      lensElectron?: { on?: (event: string, fn: (payload: unknown) => void) => () => void };
+    }).lensElectron;
+    return electron?.on?.("lens.open_target", (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const target = (payload as { target?: unknown }).target;
+      if (target === "logs") {
+        runAfterTakeoverExit(() => {
+          layoutRef.current.openSurface({
+            kind: "logs",
+            title: "Logs",
+            regionAffinity: "right",
+            placement: "tab",
+          });
+        });
+      }
+    });
+  }, [popout, runAfterTakeoverExit]);
+
   const cornerTitle =
     resolvedLastChat?.kind === "surface"
       ? resolvedLastChat.surfaceTarget.title

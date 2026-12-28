@@ -13,7 +13,9 @@ import {
 } from "react";
 import {
   isLayoutResizeActive,
+  isMovementActive,
   subscribeLayoutResizeActive,
+  subscribeMovementActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { flushSync } from "react-dom";
 import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
@@ -65,7 +67,15 @@ import {
   turnAnchor,
   type ReadThrough,
 } from "./chatReadingPosition";
-import { expectedTurnHeight, rememberTurnHeight, turnHeights } from "./turnHeights";
+import {
+  expectedTurnHeight,
+  lastColumnWidth,
+  lastViewportHeight,
+  rememberColumnWidth,
+  rememberTurnHeight,
+  rememberViewportHeight,
+  turnHeights,
+} from "./turnHeights";
 import { useChatRowReveal } from "../revealChatRow";
 
 // Eagerly warm the Markdown renderer chunk as soon as the chat view module
@@ -122,6 +132,13 @@ export function LensMessageView({
   topOcclusionPx = 0,
   viewModel,
 }: LensMessageViewProps) {
+  // Land at the bottom when the THREAD identity changes (new session/chat), not
+  // on every row-key change — two sessions can share a first-row shape, and
+  // hydration can swap rows without changing the first key.
+  const threadKey = chatScrollThreadKey({
+    chatId: viewModel.chatId,
+    sessionId: viewModel.sessionId,
+  });
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const rowReveal = useChatRowReveal();
   const [toolLayout, setToolLayout] = useState<ToolLayoutState>(() =>
@@ -131,6 +148,8 @@ export function LensMessageView({
     ReadonlySet<string>
   >(() => new Set());
   const [contentWidth, setContentWidth] = useState(() => {
+    const saved = lastColumnWidth(threadKey);
+    if (saved) return saved;
     if (typeof document === "undefined") return 720;
     const rawWidth =
       document.documentElement?.hasAttribute("data-lens-phone") &&
@@ -142,6 +161,8 @@ export function LensMessageView({
     return width > 0 ? Math.max(MIN_CONTENT_WIDTH_PX, Math.min(720, width)) : 720;
   });
   const [viewportHeight, setViewportHeight] = useState(() => {
+    const saved = lastViewportHeight(threadKey);
+    if (saved) return saved;
     if (typeof document === "undefined") return 0;
     const rawHeight =
       document.documentElement?.hasAttribute("data-lens-phone") &&
@@ -151,6 +172,13 @@ export function LensMessageView({
         : (document.documentElement?.clientHeight ?? 0);
     return Math.max(0, Math.round(rawHeight));
   });
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [rewindSnapshotStatus, setRewindSnapshotStatus] =
     useState<RewindSnapshotStatus>("unavailable");
   // Pinned-to-bottom intent captured from scroll events BEFORE rows grow, so a
@@ -194,14 +222,6 @@ export function LensMessageView({
   // The single inner content wrapper for both the flat and virtual paths; its
   // height growth is the stick-to-bottom signal (see the ResizeObserver below).
   const contentRef = useRef<HTMLDivElement | null>(null);
-
-  // Land at the bottom when the THREAD identity changes (new session/chat), not
-  // on every row-key change — two sessions can share a first-row shape, and
-  // hydration can swap rows without changing the first key.
-  const threadKey = chatScrollThreadKey({
-    chatId: viewModel.chatId,
-    sessionId: viewModel.sessionId,
-  });
 
   const positionKey = JSON.stringify([viewModel.surfaceId, viewModel.sessionId, viewModel.chatId]);
   const [detached, setDetached] = useState(false);
@@ -439,7 +459,7 @@ export function LensMessageView({
   // A long chat draws only what is in view, so it holds all its turns from the start: nothing
   // has to come in piece by piece, or be drawn anew, while somebody scrolls.
   const wholeChat = useRef("");
-  if (turns.length > VIRTUALIZE_THRESHOLD) wholeChat.current = threadKey;
+  if (builtTurns.length > VIRTUALIZE_THRESHOLD || turns.length > VIRTUALIZE_THRESHOLD) wholeChat.current = threadKey;
   const whole = wholeChat.current === threadKey;
   const visibleTurnLimit = whole ? turns.length : firstIndex >= 0
     ? Math.max(requestedLimit, turns.length - firstIndex)
@@ -546,7 +566,12 @@ export function LensMessageView({
     onChange: () => {
       if (!heightTold.current || redrawWaits.current) return;
       redrawWaits.current = true;
-      queueMicrotask(() => { redrawWaits.current = false; flushSync(redraw); });
+      queueMicrotask(() => {
+        redrawWaits.current = false;
+        // Avoid synchronous flushSync during mount or active movement so tab switches never stall.
+        if (!mountedRef.current || isMovementActive()) redraw();
+        else flushSync(redraw);
+      });
     },
     // A zero count still subscribes to scroll and reads offsetWidth on mount.
     enabled: virtualize,
@@ -673,81 +698,107 @@ export function LensMessageView({
     sizedFor.current = heights;
     if (!virtualize || !contentRef.current) return;
     if (!pinnedRef.current) comesBack.current = true;
-    const drawn = contentRef.current.querySelectorAll<HTMLElement>(":scope > [data-index]");
-    const sizes: Array<readonly [string, number, HTMLElement, number]> = [];
-    for (const row of drawn) {
-      const key = row.dataset.turnKey!;
-      const height = row.getBoundingClientRect().height;
-      sizes.push([key, height, row, Number(row.dataset.index)]);
-    }
-    const visibleUpdates: Array<readonly [string, number, HTMLElement]> = [];
-    const deferredUpdates: Array<readonly [string, number, HTMLElement, number]> = [];
-    const scrollerTop = scrollEl ? scrollEl.scrollTop : 0;
-    const scrollerBottom = scrollEl ? scrollerTop + scrollEl.clientHeight : Infinity;
-    for (const entry of sizes) {
-      const [key, height, row, index] = entry;
-      rememberTurnHeight(heights, key, height);
-      if (height > 0) placed.current.sizes.set(key, height);
-      const top = Number.parseFloat(row.style.transform.match(/translateY\(([-\d.]+)px\)/)?.[1] ?? "0");
-      if (!scrollEl || (top + height >= scrollerTop && top <= scrollerBottom)) {
-        visibleUpdates.push([key, height, row]);
-      } else {
-        deferredUpdates.push([key, height, row, index]);
+    const capturedHeights = heights;
+    let cancelled = false;
+    let rafId: number | null = null;
+    let unsubMovement: (() => void) | null = null;
+
+    const runSweep = () => {
+      if (cancelled || !contentRef.current) return;
+      if (sizedFor.current !== capturedHeights || placed.current.heights !== capturedHeights) {
+        return;
       }
-    }
-    for (const [key, height, row] of visibleUpdates) {
-      if (height > 0 && row.hasAttribute("data-virtual-unmeasured")) {
-        measuredVirtualKeysRef.current.keys.add(key);
-        row.removeAttribute("data-virtual-unmeasured");
+      const drawn = contentRef.current.querySelectorAll<HTMLElement>(":scope > [data-index]");
+      const sizes: Array<readonly [string, number, HTMLElement, number]> = [];
+      for (const row of drawn) {
+        const key = row.dataset.turnKey!;
+        const height = row.getBoundingClientRect().height;
+        sizes.push([key, height, row, Number(row.dataset.index)]);
       }
-    }
-    virtualizerRef.current.measure();
-    if (deferredUpdates.length === 0 || typeof window === "undefined") {
-      for (const [key, height, row] of deferredUpdates) {
+      const visibleUpdates: Array<readonly [string, number, HTMLElement]> = [];
+      const deferredUpdates: Array<readonly [string, number, HTMLElement, number]> = [];
+      const scrollerTop = scrollEl ? scrollEl.scrollTop : 0;
+      const scrollerBottom = scrollEl ? scrollerTop + scrollEl.clientHeight : Infinity;
+      for (const entry of sizes) {
+        const [key, height, row, index] = entry;
+        rememberTurnHeight(capturedHeights, key, height);
+        if (height > 0) placed.current.sizes.set(key, height);
+        const top = Number.parseFloat(row.style.transform.match(/translateY\(([-\d.]+)px\)/)?.[1] ?? "0");
+        if (!scrollEl || (top + height >= scrollerTop && top <= scrollerBottom)) {
+          visibleUpdates.push([key, height, row]);
+        } else {
+          deferredUpdates.push([key, height, row, index]);
+        }
+      }
+      for (const [key, height, row] of visibleUpdates) {
         if (height > 0 && row.hasAttribute("data-virtual-unmeasured")) {
           measuredVirtualKeysRef.current.keys.add(key);
           row.removeAttribute("data-virtual-unmeasured");
         }
       }
-      return;
-    }
-    let rafId: number | null = null;
-    let cursor = 0;
-    const capturedHeights = heights;
-    const flushBatch = () => {
-      rafId = null;
-      // Bail immediately if the width/version map changed since measurement.
-      if (sizedFor.current !== capturedHeights || placed.current.heights !== capturedHeights) {
+      virtualizerRef.current.measure();
+      if (deferredUpdates.length === 0 || typeof window === "undefined") {
+        for (const [key, height, row] of deferredUpdates) {
+          if (height > 0 && row.hasAttribute("data-virtual-unmeasured")) {
+            measuredVirtualKeysRef.current.keys.add(key);
+            row.removeAttribute("data-virtual-unmeasured");
+          }
+        }
         return;
       }
-      const end = Math.min(deferredUpdates.length, cursor + 6);
-      for (; cursor < end; cursor += 1) {
-        const [key, height, row, index] = deferredUpdates[cursor]!;
-        if (
-          !(height > 0) ||
-          !row.isConnected ||
-          row.dataset.turnKey !== key ||
-          Number(row.dataset.index) !== index ||
-          turnKeyAtRef.current(index) !== key ||
-          placed.current.sizes.get(key) !== height
-        ) {
-          continue;
+      let cursor = 0;
+      const flushBatch = () => {
+        rafId = null;
+        // Bail immediately if the width/version map changed since measurement.
+        if (sizedFor.current !== capturedHeights || placed.current.heights !== capturedHeights) {
+          return;
         }
-        // `placed.current.sizes` and `virtualizerRef.current.measure()` already
-        // applied this height synchronously; avoid a redundant deferred
-        // `resizeItem(index, height)` that could write to a shifted index.
-        if (row.hasAttribute("data-virtual-unmeasured")) {
-          measuredVirtualKeysRef.current.keys.add(key);
-          row.removeAttribute("data-virtual-unmeasured");
+        const end = Math.min(deferredUpdates.length, cursor + 6);
+        for (; cursor < end; cursor += 1) {
+          const [key, height, row, index] = deferredUpdates[cursor]!;
+          if (
+            !(height > 0) ||
+            !row.isConnected ||
+            row.dataset.turnKey !== key ||
+            Number(row.dataset.index) !== index ||
+            turnKeyAtRef.current(index) !== key ||
+            placed.current.sizes.get(key) !== height
+          ) {
+            continue;
+          }
+          // `placed.current.sizes` and `virtualizerRef.current.measure()` already
+          // applied this height synchronously; avoid a redundant deferred
+          // `resizeItem(index, height)` that could write to a shifted index.
+          if (row.hasAttribute("data-virtual-unmeasured")) {
+            measuredVirtualKeysRef.current.keys.add(key);
+            row.removeAttribute("data-virtual-unmeasured");
+          }
         }
-      }
-      if (cursor < deferredUpdates.length) {
-        rafId = window.requestAnimationFrame(flushBatch);
-      }
+        if (cursor < deferredUpdates.length) {
+          rafId = window.requestAnimationFrame(flushBatch);
+        }
+      };
+      rafId = window.requestAnimationFrame(flushBatch);
     };
-    rafId = window.requestAnimationFrame(flushBatch);
+
+    // Defer the width/version row sweep while movement is active when ResizeObserver
+    // is available; re-measure the current rows once movement settles.
+    if (typeof ResizeObserver !== "undefined" && isMovementActive()) {
+      unsubMovement = subscribeMovementActive((active) => {
+        if (!active) {
+          unsubMovement?.();
+          unsubMovement = null;
+          runSweep();
+        }
+      });
+    } else {
+      runSweep();
+    }
+
     return () => {
+      cancelled = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      unsubMovement?.();
     };
   }, [heights, virtualize, scrollEl]);
 
@@ -757,24 +808,44 @@ export function LensMessageView({
   // which ones were measured is noted here.
   useLayoutEffect(() => {
     if (!virtualize || !contentRef.current) return;
-    const rows = contentRef.current.querySelectorAll<HTMLElement>(
-      ".lens-copilot__virtual-row[data-virtual-unmeasured]",
-    );
-    if (rows.length === 0) return;
-    // Batch all layout reads before DOM attribute writes to avoid forced-reflow thrash.
-    const measured: Array<{ row: HTMLElement; key: string; height: number; index: number }> = [];
-    for (const row of rows) {
-      const key = row.dataset.turnKey;
-      if (!key) continue;
-      const { height } = row.getBoundingClientRect();
-      if (height > 0) measured.push({ row, key, height, index: Number(row.dataset.index) });
+    const measureUnmeasured = () => {
+      const content = contentRef.current;
+      if (!content) return;
+      const rows = content.querySelectorAll<HTMLElement>(
+        ".lens-copilot__virtual-row[data-virtual-unmeasured]",
+      );
+      if (rows.length === 0) return;
+      // Batch all layout reads before DOM attribute writes to avoid forced-reflow thrash.
+      const measured: Array<{ row: HTMLElement; key: string; height: number; index: number }> = [];
+      for (const row of rows) {
+        const key = row.dataset.turnKey;
+        if (!key || heights.has(key)) continue;
+        const { height } = row.getBoundingClientRect();
+        if (height > 0) measured.push({ row, key, height, index: Number(row.dataset.index) });
+      }
+      for (const { row, key, height, index } of measured) {
+        measuredVirtualKeysRef.current.keys.add(key);
+        rememberTurnHeight(heights, key, height);
+        row.removeAttribute("data-virtual-unmeasured");
+        virtualizerRef.current.resizeItem(index, height);
+      }
+    };
+    // When ResizeObserver is active during a tab switch / movement, let it deliver
+    // borderBoxSize heights asynchronously instead of forcing layout inside the click frame.
+    if (typeof ResizeObserver !== "undefined" && isMovementActive()) {
+      let unsub: (() => void) | null = null;
+      unsub = subscribeMovementActive((active) => {
+        if (!active) {
+          unsub?.();
+          unsub = null;
+          measureUnmeasured();
+        }
+      });
+      return () => {
+        unsub?.();
+      };
     }
-    for (const { row, key, height, index } of measured) {
-      measuredVirtualKeysRef.current.keys.add(key);
-      rememberTurnHeight(heights, key, height);
-      row.removeAttribute("data-virtual-unmeasured");
-      virtualizerRef.current.resizeItem(index, height);
-    }
+    measureUnmeasured();
   }, [heights, virtualize, threadKey, virtualItemKeySignature, virtualTotalSize]);
 
   // A first answer can arrive whole. It is then read from its start, and the message
@@ -829,10 +900,12 @@ export function LensMessageView({
     if (!scrollEl || !column) return;
     let pendingAfterDrag = false;
     const applyMeasured = (rawWidth: number, rawHeight: number) => {
-      const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, rawWidth);
+      const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, Math.round(rawWidth));
+      rememberColumnWidth(threadKey, nextWidth);
       setContentWidth((prev) => (prev === nextWidth ? prev : nextWidth));
       const nextHeight = Math.max(0, Math.round(rawHeight));
       if (nextHeight > 0) {
+        rememberViewportHeight(threadKey, nextHeight);
         setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
       }
     };
@@ -850,12 +923,14 @@ export function LensMessageView({
         for (const entry of entries) {
           if (entry.target === column && entry.contentRect) {
             sawColumn = true;
-            const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, entry.contentRect.width);
+            const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, Math.round(entry.contentRect.width));
+            rememberColumnWidth(threadKey, nextWidth);
             setContentWidth((prev) => (prev === nextWidth ? prev : nextWidth));
           } else if (entry.target === scrollEl && entry.contentRect) {
             sawScroll = true;
             const nextHeight = Math.max(0, Math.round(entry.contentRect.height));
             if (nextHeight > 0) {
+              rememberViewportHeight(threadKey, nextHeight);
               setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
             }
           }
@@ -883,7 +958,7 @@ export function LensMessageView({
       observer.disconnect();
       unsubDrag();
     };
-  }, [scrollEl]);
+  }, [scrollEl, threadKey]);
 
   // One long answer can take many pages. `canAutoFillBefore` is what bounds the rows that are held.
   const MAX_PINNED_AUTO_FILL_PAGES = 75;
@@ -1444,31 +1519,85 @@ export function LensMessageView({
 
   // Hydrated transcripts can replace an entire virtual window at the same
   // row count, and Markdown/tool renderers can expand after the first ref
-  // measurement. Measure once more after paint and after renderer layout
-  // settles so tall adjacent turns never collide.
+  // measurement. ResizeObserver tracks size changes without polling every
+  // mounted row; here we only sweep genuinely unmeasured rows (or rows after
+  // width/tool layout changes), and never while a tab/pane movement is active.
+  const settledMeasureDepsRef = useRef({
+    threadKey,
+    contentWidth,
+    toolLayout,
+    minimizedAuxiliaryRows,
+  });
   useLayoutEffect(() => {
     if (!virtualize) return;
+    const prev = settledMeasureDepsRef.current;
+    const layoutChanged =
+      prev.threadKey === threadKey &&
+      (prev.contentWidth !== contentWidth ||
+        prev.toolLayout !== toolLayout ||
+        prev.minimizedAuxiliaryRows !== minimizedAuxiliaryRows);
+    settledMeasureDepsRef.current = {
+      threadKey,
+      contentWidth,
+      toolLayout,
+      minimizedAuxiliaryRows,
+    };
     const measureMountedRows = () => {
       const content = contentRef.current;
       if (!content) return;
-      measureRenderedVirtualRows(
-        content.querySelectorAll<HTMLElement>(":scope > [data-index]"),
-        (index, size) => virtualizerRef.current.resizeItem(index, size),
-      );
+      // Under ResizeObserver every mounted row already reports size changes
+      // via borderBoxSize; only sweep rows that are still unmeasured.
+      const selector =
+        typeof ResizeObserver === "undefined"
+          ? ":scope > [data-index]"
+          : ":scope > [data-index][data-virtual-unmeasured]";
+      const rows = content.querySelectorAll<HTMLElement>(selector);
+      if (rows.length > 0) {
+        measureRenderedVirtualRows(
+          rows,
+          (index, size) => virtualizerRef.current.resizeItem(index, size),
+        );
+      }
       if (pinnedRef.current && performance.now() < initialSettleUntilRef.current) scrollToBottom();
     };
-    const cancelFrames = scheduleSettledLayoutMeasure(
-      window.requestAnimationFrame,
-      window.cancelAnimationFrame,
-      measureMountedRows,
-    );
-    // Streamdown is lazy-loaded on a cold boot. Its resolved Markdown can land
-    // after two frames without changing the turn count, so take one bounded
-    // post-chunk measurement as well.
-    const timeout = window.setTimeout(measureMountedRows, 250);
+    let cancelled = false;
+    let cancelFrames: (() => void) | null = null;
+    let timeout: number | null = null;
+    let unsubMovement: (() => void) | null = null;
+    const schedule = () => {
+      if (cancelled) return;
+      if (typeof ResizeObserver !== "undefined" && isMovementActive()) {
+        if (!unsubMovement) {
+          unsubMovement = subscribeMovementActive((active) => {
+            if (!active) {
+              unsubMovement?.();
+              unsubMovement = null;
+              schedule();
+            }
+          });
+        }
+        return;
+      }
+      const needsSweep =
+        typeof ResizeObserver === "undefined" ||
+        layoutChanged ||
+        Boolean(contentRef.current?.querySelector(":scope > [data-index][data-virtual-unmeasured]"));
+      if (!needsSweep) return;
+      cancelFrames = scheduleSettledLayoutMeasure(
+        window.requestAnimationFrame,
+        window.cancelAnimationFrame,
+        measureMountedRows,
+      );
+      if (typeof ResizeObserver === "undefined") {
+        timeout = window.setTimeout(measureMountedRows, 250);
+      }
+    };
+    schedule();
     return () => {
-      cancelFrames();
-      window.clearTimeout(timeout);
+      cancelled = true;
+      cancelFrames?.();
+      if (timeout !== null) window.clearTimeout(timeout);
+      unsubMovement?.();
     };
   }, [
     contentWidth,

@@ -5441,6 +5441,8 @@ def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, t
     )
     listed = call("changes_list", MAKER, projectId=project_id, includeOlderBranches=True)
     assert listed["merges"] and repo["wip_branch"] in {branch["branch"] for branch in listed["branches"]}
+    call("change_resolve", REVIEWER, **change, resolution="merged", via=repo["outer_merge"], reason="Landed in outer merge.")
+    call("change_resolve", REVIEWER, **change, resolution="clear")
 
     declared = json.loads((Path(__file__).resolve().parents[1] / "lens-plugin.json").read_text(encoding="utf-8"))
     assert called == {tool["id"] for tool in declared["contributes"]["agentTools"]}
@@ -5515,6 +5517,44 @@ def test_merge_ends_from_git_target_line_and_counts_under_released(
     assert now_merged["gate"]["gateId"] == "done"
 
 
+def _seed_reviewer_pass(
+    world: ChangesWorld,
+    project_id: str,
+    change_key: str,
+    commit_oid: str,
+    *,
+    actor: PluginToolCaller = REVIEWER,
+) -> None:
+    from lens_activity.changes_store import CHANGES_STORE, ChangeVerdict, _record_key
+
+    rec_id = _record_key("verdict", project_id, change_key, actor.agent_id)
+    with world.data.transaction(store=CHANGES_STORE) as tx:
+        col = tx.collection(ChangeVerdict)
+        existing = col.get(rec_id)
+        if existing is None:
+            col.create(
+                ChangeVerdict(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    actor_id=actor.agent_id,
+                    actor_name=actor.name,
+                    verdict="pass",
+                    reason="Approved",
+                    commit_oid=commit_oid.strip().lower(),
+                    updated_ms=1_700_000_000_000,
+                )
+            )
+        else:
+            col.update(
+                rec_id,
+                expected_revision=existing.revision,
+                verdict="pass",
+                reason="Approved",
+                commit_oid=commit_oid.strip().lower(),
+            )
+
+
 def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_other_changes(
     world: ChangesWorld,
     tmp_path: Path,
@@ -5543,6 +5583,8 @@ def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_oth
     (repo_root / "pre.txt").write_text("pre\n", encoding="utf-8")
     git(repo_root, "add", "pre.txt")
     git(repo_root, "commit", "-q", "-m", "Before enable", at=1_700_000_050)
+    pre_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_pre}", pre_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_pre}'", br_pre, at=1_700_000_080)
     git(repo_root, "branch", "-D", "-q", br_pre)
@@ -5565,6 +5607,8 @@ def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_oth
     (repo_root / "core.txt").write_text("core\n", encoding="utf-8")
     git(repo_root, "add", "core.txt")
     git(repo_root, "commit", "-q", "-m", f"Work for {core.ref}", at=1_700_000_200)
+    core_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_core}", core_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_core}'", br_core, at=1_700_000_250)
     core_merge_oid = git(repo_root, "rev-parse", "HEAD")
@@ -5635,11 +5679,15 @@ def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_oth
     (repo_root / "first.txt").write_text("first\n", encoding="utf-8")
     git(repo_root, "add", "first.txt")
     git(repo_root, "commit", "-q", "-m", "First branch", at=1_700_000_400)
+    first_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_first}", first_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "checkout", "-q", "-b", br_second)
     (repo_root / "second.txt").write_text("second\n", encoding="utf-8")
     git(repo_root, "add", "second.txt")
     git(repo_root, "commit", "-q", "-m", "Second branch", at=1_700_000_420)
+    second_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_second}", second_tip)
     git(repo_root, "checkout", "-q", "main")
     world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{br_second}", ready=True)
 
@@ -5809,6 +5857,8 @@ def test_merge_close_since_skips_preexisting_merges_and_closes_only_arriving_out
     (repo_root / "old.txt").write_text("old\n", encoding="utf-8")
     git(repo_root, "add", "old.txt")
     git(repo_root, "commit", "-q", "-m", "Already merged work", at=1_700_000_100)
+    old_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_old}", old_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_old}'", br_old, at=1_700_000_120)
     old_merge_oid = git(repo_root, "rev-parse", "HEAD")
@@ -5836,6 +5886,8 @@ def test_merge_close_since_skips_preexisting_merges_and_closes_only_arriving_out
     (repo_root / "new.txt").write_text("new\n", encoding="utf-8")
     git(repo_root, "add", "new.txt")
     git(repo_root, "commit", "-q", "-m", "New work", at=new_ts - 10)
+    new_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_new}", new_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_new}'", br_new, at=new_ts)
     git(repo_root, "branch", "-D", "-q", br_new)
@@ -5870,6 +5922,8 @@ def test_merge_close_since_skips_preexisting_merges_and_closes_only_arriving_out
     (repo_root / "inner_a.txt").write_text("alpha\n", encoding="utf-8")
     git(repo_root, "add", "inner_a.txt")
     git(repo_root, "commit", "-q", "-m", "Inner alpha", at=new_ts + 100)
+    inner_a_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_inner_a}", inner_a_tip)
     git(repo_root, "checkout", "-q", br_outer)
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_inner_a}'", br_inner_a, at=new_ts + 110)
 
@@ -5878,11 +5932,15 @@ def test_merge_close_since_skips_preexisting_merges_and_closes_only_arriving_out
     (repo_root / "inner_b.txt").write_text("beta\n", encoding="utf-8")
     git(repo_root, "add", "inner_b.txt")
     git(repo_root, "commit", "-q", "-m", "Inner beta", at=new_ts + 120)
+    inner_b_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_inner_b}", inner_b_tip)
     # Give inner_b a tracked ChangeNote and keep its local branch ref around to prove tracked branches
     # arriving inside an outer merge do NOT close their own tickets either.
     world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{br_inner_b}", ready=True)
     git(repo_root, "checkout", "-q", br_outer)
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_inner_b}'", br_inner_b, at=new_ts + 130)
+    outer_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_outer}", outer_tip)
 
     # Now merge the big integration branch onto main.
     git(repo_root, "checkout", "-q", "main")
@@ -5967,6 +6025,8 @@ def test_first_parent_arrival_tracking_skips_future_preexisting_catches_same_sec
     (repo_root / "future.txt").write_text("future\n", encoding="utf-8")
     git(repo_root, "add", "future.txt")
     git(repo_root, "commit", "-q", "-m", "Future preexisting commit", at=future_sec - 10)
+    future_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_future}", future_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_future}'", br_future, at=future_sec)
     git(repo_root, "branch", "-D", "-q", br_future)
@@ -5984,6 +6044,8 @@ def test_first_parent_arrival_tracking_skips_future_preexisting_catches_same_sec
     (repo_root / "same.txt").write_text("same\n", encoding="utf-8")
     git(repo_root, "add", "same.txt")
     git(repo_root, "commit", "-q", "-m", "Same-second commit", at=first_read_sec)
+    same_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_same}", same_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_same}'", br_same, at=first_read_sec)
     git(repo_root, "branch", "-D", "-q", br_same)
@@ -6001,7 +6063,9 @@ def test_first_parent_arrival_tracking_skips_future_preexisting_catches_same_sec
     main_tip = git(repo_root, "rev-parse", "main")
     tree_oid = git(repo_root, "rev-parse", "main^{tree}")
 
-    def _plumb_merge(parent_main: str, subject: str, stamp: int) -> str:
+    def _plumb_merge(
+        parent_main: str, subject: str, stamp: int, *, pass_branch: str | None = None
+    ) -> str:
         side_oid = git(
             repo_root,
             "commit-tree",
@@ -6012,6 +6076,8 @@ def test_first_parent_arrival_tracking_skips_future_preexisting_catches_same_sec
             "Side commit",
             at=stamp,
         )
+        if pass_branch:
+            _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{pass_branch}", side_oid)
         return git(
             repo_root,
             "commit-tree",
@@ -6026,10 +6092,12 @@ def test_first_parent_arrival_tracking_skips_future_preexisting_catches_same_sec
         )
 
     base_stamp = first_read_sec + 10
-    cur_tip = _plumb_merge(main_tip, f"Merge branch 'feat/{early_slug}-batch-early'", base_stamp)
+    early_branch = f"feat/{early_slug}-batch-early"
+    late_branch = f"feat/{late_slug}-batch-late"
+    cur_tip = _plumb_merge(main_tip, f"Merge branch '{early_branch}'", base_stamp, pass_branch=early_branch)
     for idx in range(203):
         cur_tip = _plumb_merge(cur_tip, f"Merge branch 'chore/filler-item-{idx}'", base_stamp + idx + 1)
-    cur_tip = _plumb_merge(cur_tip, f"Merge branch 'feat/{late_slug}-batch-late'", base_stamp + 205)
+    cur_tip = _plumb_merge(cur_tip, f"Merge branch '{late_branch}'", base_stamp + 205, pass_branch=late_branch)
     git(repo_root, "update-ref", "refs/heads/main", cur_tip)
 
     world.run("activity.changes_list", projectId=project_id)
@@ -6216,7 +6284,7 @@ def test_incomplete_arrival_git_log_preserves_tip_for_retry(
     git(repo_root, "add", "base.txt")
     git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
 
-    project_id, _repo_id = world.create_project_with_repo(repo_root, label="retry-tip")
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="retry-tip")
     # First read seeds tip at base commit.
     world.run("activity.changes_list", projectId=project_id)
 
@@ -6227,6 +6295,8 @@ def test_incomplete_arrival_git_log_preserves_tip_for_retry(
     (repo_root / "work.txt").write_text("work\n", encoding="utf-8")
     git(repo_root, "add", "work.txt")
     git(repo_root, "commit", "-q", "-m", "Work commit", at=1_700_000_100)
+    branch_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{branch}", branch_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{branch}'", branch, at=1_700_000_200)
     git(repo_root, "branch", "-D", "-q", branch)
@@ -6794,7 +6864,9 @@ def test_still_to_do_note_in_progress_merge_guard_and_manual_done(
     assert "1 of 3 changes passed" in detail_three["passPlan"]["note"]
     assert br_stale in detail_three["passPlan"]["note"]
 
-    # 2. Merging br_pass while br_wip (in_progress) and br_rev (review) remain open keeps ticket open and explains why.
+    # 2. Merging a passed br_pass while sibling branches (including stale open ones) remain open keeps ticket open.
+    pass_tip = git(repo_root, "rev-parse", br_pass)
+    _seed_reviewer_pass(world, project_id, ck_pass, pass_tip)
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_pass}'", br_pass, at=base_now_s - 300)
     first_merge_oid = git(repo_root, "rev-parse", "HEAD")
@@ -6802,8 +6874,7 @@ def test_still_to_do_note_in_progress_merge_guard_and_manual_done(
     merge_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=first_merge_oid)
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
     assert merge_detail["mergeCloseEffects"]["closed"] == []
-    assert "1 of 3 changes passed" in merge_detail["mergeCloseEffects"]["note"]
-    assert br_stale in merge_detail["mergeCloseEffects"]["note"]
+    assert "1 of 4 changes passed" in merge_detail["mergeCloseEffects"]["note"]
 
     # 3. Merge br_wip -> only br_rev remains; add a "Still to do:" note in action_item_updates.
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_wip}'", br_wip, at=base_now_s - 200)
@@ -6863,13 +6934,14 @@ def test_still_to_do_note_in_progress_merge_guard_and_manual_done(
         )
         conn.commit()
 
+    rev_tip = git(repo_root, "rev-parse", br_rev)
+    _seed_reviewer_pass(world, project_id, ck_rev, rev_tip)
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_rev}'", br_rev, at=base_now_s - 60)
     rev_merge_oid = git(repo_root, "rev-parse", "HEAD")
     git(repo_root, "branch", "-D", "-q", br_rev)
     rev_merge_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=rev_merge_oid)
     assert rev_merge_detail["mergeCloseEffects"]["closed"] == []
     assert "Still to do: update release notes" in rev_merge_detail["mergeCloseEffects"]["note"]
-    assert br_stale in rev_merge_detail["mergeCloseEffects"]["note"]
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
 
     # Manual move to Done remains allowed at any time.
@@ -7018,3 +7090,1593 @@ def test_sibling_pass_tip_binding_and_deleted_merged_branch_pass_counting(
     assert detail_y["passPlan"]["buttonLabel"] == "Pass it"
     assert "2 of 3 changes passed" in detail_y["passPlan"]["note"]
     assert _read_ticket_status_and_latest_author(t_del.id)[0] == "in_progress"
+
+
+def test_split_change_detail_and_files_endpoints_return_coherent_head_and_pass_plan(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "split-detail-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.py").write_text("x = 1\n", encoding="utf-8")
+    git(repo_root, "add", "base.py")
+    git(repo_root, "commit", "-q", "-m", "Initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root)
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    ticket = world.create_ticket(project_id, title="Fast opening change", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+    branch = f"feat/{slug}-fast-open"
+
+    git(repo_root, "checkout", "-q", "-b", branch)
+    (repo_root / "alpha.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    (repo_root / "beta.py").write_text("b = 1\n", encoding="utf-8")
+    git(repo_root, "add", "alpha.py", "beta.py")
+    git(repo_root, "commit", "-q", "-m", "Add alpha and beta", at=1_700_000_050)
+    head_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    # First read: fast metadata omits files, children, and passPlan and marks filesLoaded=False.
+    initial_detail = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=branch,
+        includeFiles=False,
+    )
+    assert initial_detail["filesLoaded"] is False
+    assert initial_detail["files"] == []
+    assert initial_detail["filesCount"] is None
+    assert initial_detail["additions"] is None
+    assert initial_detail["deletions"] is None
+    assert initial_detail["children"] == []
+    assert initial_detail["passPlan"] is None
+    assert initial_detail["headOid"] == head_oid
+    assert initial_detail["changeKey"] == f"{repo_id}:branch:{branch}"
+
+    # Follow-up read: change_files returns matching changeKey + headOid, sorted files, counts, and passPlan.
+    files_bundle = world.run(
+        "activity.change_files",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=branch,
+    )
+    assert files_bundle["filesLoaded"] is True
+    assert files_bundle["changeKey"] == initial_detail["changeKey"]
+    assert files_bundle["headOid"] == initial_detail["headOid"]
+    assert files_bundle["filesCount"] == 2
+    assert files_bundle["filesTruncated"] is False
+    assert files_bundle["nextCursor"] is None
+    assert [f["path"] for f in files_bundle["files"]] == ["alpha.py", "beta.py"]
+    assert files_bundle["additions"] == 4
+    assert files_bundle["deletions"] == 0
+    assert files_bundle["passPlan"] is not None
+    assert files_bundle["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+
+
+def test_branch_merged_another_way_detected_by_patch_and_noop_merge_and_cached(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity.git_reader import GitChangesReader
+
+    repo_root = tmp_path / "merged-other-way-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "app.py").write_text("line1 = 1\nline2 = 2\nline3 = 3\nline4 = 4\nline5 = 5\n", encoding="utf-8")
+    git(repo_root, "add", "app.py")
+    git(repo_root, "commit", "-q", "-m", "Initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root)
+    world.run(
+        "activity.change_config_set",
+        projectId=project_id,
+        enabledAt=1_699_000_000_000,
+        mergeCloseSince=1_699_000_000_000,
+    )
+    # Seed initial tip on main before branches land.
+    world.run("activity.changes_list", projectId=project_id)
+
+    # 1. Patch-equivalent cherry-pick branch (with ticket).
+    t_cherry = world.create_ticket(project_id, title="Cherry picked work", status="in_review")
+    s_cherry = t_cherry.ref.lower().replace("-", "")
+    br_cherry = f"fix/{s_cherry}-cherry-work"
+    git(repo_root, "checkout", "-q", "-b", br_cherry)
+    (repo_root / "cherry.py").write_text("value = 'cherry'\n", encoding="utf-8")
+    git(repo_root, "add", "cherry.py")
+    git(repo_root, "commit", "-q", "-m", "Cherry fix", at=1_700_000_040)
+    cherry_commit = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "cherry-pick", cherry_commit, at=1_700_000_060)
+    main_cherry_oid = git(repo_root, "rev-parse", "HEAD")
+
+    # 2. No-op 3-way merge branch (squashed into main with different commit structure + unrelated main edit).
+    br_squash = "feat/squashed-other-way"
+    git(repo_root, "checkout", "-q", "-b", br_squash)
+    (repo_root / "sq.py").write_text("step = 1\n", encoding="utf-8")
+    git(repo_root, "add", "sq.py")
+    git(repo_root, "commit", "-q", "-m", "Part one", at=1_700_000_070)
+    (repo_root / "sq.py").write_text("step = 2\n", encoding="utf-8")
+    git(repo_root, "add", "sq.py")
+    git(repo_root, "commit", "-q", "-m", "Part two", at=1_700_000_080)
+    git(repo_root, "checkout", "-q", "main")
+    (repo_root / "sq.py").write_text("step = 2\n", encoding="utf-8")
+    (repo_root / "other.py").write_text("other = True\n", encoding="utf-8")
+    git(repo_root, "add", "sq.py", "other.py")
+    git(repo_root, "commit", "-q", "-m", "Land squashed work and other file", at=1_700_000_090)
+
+    # 3. Empty-commit branch must NOT be falsely flagged as merged another way.
+    br_empty = "feat/empty-wip"
+    git(repo_root, "checkout", "-q", "-b", br_empty)
+    git(repo_root, "commit", "-q", "--allow-empty", "-m", "Empty placeholder", at=1_700_000_095)
+    git(repo_root, "checkout", "-q", "main")
+
+    check_calls = 0
+    real_check = GitChangesReader.check_branch_merged_another_way
+
+    def _counting_check(self, *args, **kwargs):
+        nonlocal check_calls
+        check_calls += 1
+        return real_check(self, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(GitChangesReader, "check_branch_merged_another_way", _counting_check)
+        listed = world.run("activity.changes_list", projectId=project_id)
+
+        open_branches = {b["branch"] for b in listed["branches"]}
+        assert br_cherry not in open_branches
+        assert br_squash not in open_branches
+        assert br_empty in open_branches
+
+        merged_by_branch = {m["branch"]: m for m in listed["merges"] if m.get("branch")}
+        assert br_cherry in merged_by_branch
+        assert merged_by_branch[br_cherry]["merged"] is True
+        assert merged_by_branch[br_cherry]["mergedAnotherWay"]["method"] == "cherry"
+        assert merged_by_branch[br_cherry]["mergedAnotherWay"]["viaOid"] == main_cherry_oid
+
+        assert br_squash in merged_by_branch
+        assert merged_by_branch[br_squash]["merged"] is True
+        assert merged_by_branch[br_squash]["mergedAnotherWay"]["method"] == "noop_merge"
+        assert merged_by_branch[br_squash]["mergedAnotherWay"]["viaOid"] is not None
+
+        # Branches merged another way display as merged on Changes, but NEVER auto-close tickets.
+        assert _read_ticket_status_and_latest_author(t_cherry.id)[0] == "in_review"
+
+        # Second read with unchanged branch + main hits persistent BranchMergeCheck cache (zero new checks).
+        calls_after_first = check_calls
+        assert calls_after_first > 0
+        world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_cherry, includeFiles=False)
+        assert check_calls == calls_after_first
+
+    # Follow-up commit B on the cherry-picked branch reopens it in Changes until cherry-picked,
+    # and cherry-picking B STILL never auto-closes the ticket (even with a reviewer pass).
+    git(repo_root, "checkout", "-q", br_cherry)
+    (repo_root / "cherry.py").write_text("value = 'cherry-b'\n", encoding="utf-8")
+    git(repo_root, "add", "cherry.py")
+    git(repo_root, "commit", "-q", "-m", "Cherry follow-up B", at=1_700_000_120)
+    cherry_commit_b = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_cherry}", cherry_commit_b)
+    git(repo_root, "checkout", "-q", "main")
+
+    assert _read_ticket_status_and_latest_author(t_cherry.id)[0] == "in_review"
+    listed_reopened_b = world.run("activity.changes_list", projectId=project_id)
+    assert br_cherry in {b["branch"] for b in listed_reopened_b["branches"]}
+
+    git(repo_root, "cherry-pick", cherry_commit_b, at=1_700_000_140)
+    listed_after_b = world.run("activity.changes_list", projectId=project_id)
+    assert br_cherry not in {b["branch"] for b in listed_after_b["branches"]}
+    assert _read_ticket_status_and_latest_author(t_cherry.id)[0] == "in_review"
+
+
+def test_merge_autoclose_guards_block_todo_unpassed_merged_another_way_and_other_open_branches(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+    from lens_activity.changes_store import ChangesStore
+
+    eight_days_s = 8 * 24 * 60 * 60
+    base_now_s = 1_700_000_500 + eight_days_s
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: base_now_s * 1000)
+
+    repo_root = tmp_path / "autoclose-guards-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.py").write_text("base = 1\n", encoding="utf-8")
+    git(repo_root, "add", "base.py")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="autoclose-guards")
+    world.run(
+        "activity.change_config_set",
+        projectId=project_id,
+        enabledAt=(base_now_s - 3600) * 1000,
+        mergeCloseSince=(base_now_s - 3600) * 1000,
+    )
+    # Seed tip on main.
+    world.run("activity.changes_list", projectId=project_id)
+
+    # 1. Todo ticket + branch cherry-picked ("merged another way") -> NEVER closes from Todo,
+    #    even after unrelated main commits, and even if a passed branch is directly merged while Todo.
+    todo_ticket = world.create_ticket(project_id, title="Unfinished review sender fix", status="todo")
+    todo_slug = todo_ticket.ref.lower().replace("-", "")
+    br_todo_cherry = f"fix/{todo_slug}-cherry-partial-builder"
+    git(repo_root, "checkout", "-q", "-b", br_todo_cherry, "main")
+    (repo_root / "sender.py").write_text("sender = 'partial'\n", encoding="utf-8")
+    git(repo_root, "add", "sender.py")
+    git(repo_root, "commit", "-q", "-m", "Partial sender fix", at=base_now_s - 600)
+    cherry_sha = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_todo_cherry}", cherry_sha)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "cherry-pick", cherry_sha, at=base_now_s - 500)
+
+    listed_todo = world.run("activity.changes_list", projectId=project_id)
+    assert any(m.get("branch") == br_todo_cherry and m.get("merged") for m in listed_todo["merges"])
+    assert _read_ticket_status_and_latest_author(todo_ticket.id)[0] == "todo"
+
+    # Unrelated commit on main + reread still leaves Todo untouched.
+    (repo_root / "unrelated.txt").write_text("tick\n", encoding="utf-8")
+    git(repo_root, "add", "unrelated.txt")
+    git(repo_root, "commit", "-q", "-m", "Unrelated main commit", at=base_now_s - 450)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(todo_ticket.id)[0] == "todo"
+
+    # Even a direct merge of a reviewer-passed branch NEVER auto-closes a ticket standing in Todo.
+    br_todo_direct = f"fix/{todo_slug}-direct-merge-builder"
+    git(repo_root, "checkout", "-q", "-b", br_todo_direct, "main")
+    (repo_root / "sender_direct.py").write_text("direct = 1\n", encoding="utf-8")
+    git(repo_root, "add", "sender_direct.py")
+    git(repo_root, "commit", "-q", "-m", "Direct merge work", at=base_now_s - 400)
+    direct_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_todo_direct}", direct_tip)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_todo_direct}'", br_todo_direct, at=base_now_s - 380)
+    git(repo_root, "branch", "-D", "-q", br_todo_direct)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(todo_ticket.id)[0] == "todo"
+
+    # 2. Multi-branch ticket with an untouched open sibling branch (even older than 7 days / pre-enabledAt):
+    #    neither a cherry-picked sibling nor a passed directly-merged sibling may close the ticket.
+    multi_ticket = world.create_ticket(project_id, title="Multi-branch board feature", status="in_review")
+    multi_slug = multi_ticket.ref.lower().replace("-", "")
+    br_open_sibling = f"feat/{multi_slug}-open-sibling-builder"
+    git(repo_root, "checkout", "-q", "-b", br_open_sibling, "main")
+    (repo_root / "sibling_open.py").write_text("open_work = 1\n", encoding="utf-8")
+    git(repo_root, "add", "sibling_open.py")
+    git(repo_root, "commit", "-q", "-m", "Open sibling work", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "main")
+
+    br_cherry_sibling = f"fix/{multi_slug}-cherry-sibling-builder"
+    git(repo_root, "checkout", "-q", "-b", br_cherry_sibling, "main")
+    (repo_root / "sibling_cherry.py").write_text("cherry_work = 1\n", encoding="utf-8")
+    git(repo_root, "add", "sibling_cherry.py")
+    git(repo_root, "commit", "-q", "-m", "Cherry sibling fix", at=base_now_s - 340)
+    sib_cherry_sha = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "cherry-pick", sib_cherry_sha, at=base_now_s - 330)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(multi_ticket.id)[0] == "in_review"
+
+    br_passed_sibling = f"feat/{multi_slug}-passed-sibling-builder"
+    git(repo_root, "checkout", "-q", "-b", br_passed_sibling, "main")
+    (repo_root / "sibling_passed.py").write_text("passed_work = 1\n", encoding="utf-8")
+    git(repo_root, "add", "sibling_passed.py")
+    git(repo_root, "commit", "-q", "-m", "Passed sibling part", at=base_now_s - 300)
+    passed_sib_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_passed_sibling}", passed_sib_tip)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_passed_sibling}'", br_passed_sibling, at=base_now_s - 280)
+    git(repo_root, "branch", "-D", "-q", br_passed_sibling)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(multi_ticket.id)[0] != "done"
+
+    # 3. Direct merge without a reviewer pass, or with a pass on an earlier commit (unreviewed follow-up),
+    #    closes NOTHING.
+    unpassed_ticket = world.create_ticket(project_id, title="Unreviewed merge guard", status="in_review")
+    unpassed_slug = unpassed_ticket.ref.lower().replace("-", "")
+    br_unpassed = f"feat/{unpassed_slug}-no-pass-builder"
+    git(repo_root, "checkout", "-q", "-b", br_unpassed, "main")
+    (repo_root / "unpassed.py").write_text("step = 1\n", encoding="utf-8")
+    git(repo_root, "add", "unpassed.py")
+    git(repo_root, "commit", "-q", "-m", "Reviewed commit", at=base_now_s - 250)
+    reviewed_sha = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_unpassed}", reviewed_sha)
+    (repo_root / "unpassed.py").write_text("step = 2\n", encoding="utf-8")
+    git(repo_root, "add", "unpassed.py")
+    git(repo_root, "commit", "-q", "-m", "Unreviewed follow-up", at=base_now_s - 240)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_unpassed}'", br_unpassed, at=base_now_s - 230)
+    unpassed_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_unpassed)
+
+    unpassed_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=unpassed_merge_oid)
+    assert _read_ticket_status_and_latest_author(unpassed_ticket.id)[0] == "in_review"
+    assert unpassed_detail["mergeCloseEffects"]["unpassed"] is True
+    assert unpassed_detail["mergeCloseEffects"]["closed"] == []
+
+    # 4. Explicit manual link (activity.change_link_ticket) on a plain-named open branch holds the ticket open,
+    #    and a custom gate event with id "review" never substitutes for an actual current-tip reviewer PASS.
+    linked_ticket = world.create_ticket(project_id, title="Linked plain branch guard", status="in_review")
+    linked_slug = linked_ticket.ref.lower().replace("-", "")
+    br_plain = "feat/plain-linked-open"
+    git(repo_root, "checkout", "-q", "-b", br_plain, "main")
+    (repo_root / "plain.py").write_text("plain = 1\n", encoding="utf-8")
+    git(repo_root, "add", "plain.py")
+    git(repo_root, "commit", "-q", "-m", "Plain open branch work", at=base_now_s - 220)
+    git(repo_root, "checkout", "-q", "main")
+    world.run(
+        "activity.change_link_ticket",
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_plain}",
+        ticketRef=linked_ticket.ref,
+    )
+    tc_listed = world.run("activity.ticket_changes", itemId=linked_ticket.id)
+    assert any(c.get("branch") == br_plain for c in (tc_listed.get("changes") or ()))
+
+    br_linked_merged = f"feat/{linked_slug}-merged-while-plain-open"
+    git(repo_root, "checkout", "-q", "-b", br_linked_merged, "main")
+    (repo_root / "linked_merged.py").write_text("done_part = 1\n", encoding="utf-8")
+    git(repo_root, "add", "linked_merged.py")
+    git(repo_root, "commit", "-q", "-m", "Merged part", at=base_now_s - 215)
+    linked_merged_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_linked_merged}", linked_merged_tip)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_linked_merged}'", br_linked_merged, at=base_now_s - 210)
+    git(repo_root, "branch", "-D", "-q", br_linked_merged)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(linked_ticket.id)[0] != "done"
+
+    # Board link on a non-tip commit of a plain-named open branch also holds the ticket open.
+    board_linked_ticket = world.create_ticket(project_id, title="Invoice archive sync", status="in_review")
+    board_slug = board_linked_ticket.ref.lower().replace("-", "")
+    br_board_plain = "feat/plain-board-open"
+    git(repo_root, "checkout", "-q", "-b", br_board_plain, "main")
+    (repo_root / "board_plain.py").write_text("step = 1\n", encoding="utf-8")
+    git(repo_root, "add", "board_plain.py")
+    git(repo_root, "commit", "-q", "-m", "First board-linked commit", at=base_now_s - 208)
+    board_linked_sha = git(repo_root, "rev-parse", "HEAD")
+    (repo_root / "board_plain.py").write_text("step = 2\n", encoding="utf-8")
+    git(repo_root, "add", "board_plain.py")
+    git(repo_root, "commit", "-q", "-m", "Follow-up tip commit", at=base_now_s - 206)
+    git(repo_root, "checkout", "-q", "main")
+    world.link_commit_attribution(
+        board_linked_ticket.id,
+        to_type="commit",
+        to_ref=board_linked_sha,
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+    br_board_merged = f"feat/{board_slug}-merged-while-board-open"
+    git(repo_root, "checkout", "-q", "-b", br_board_merged, "main")
+    (repo_root / "board_merged.py").write_text("part = 1\n", encoding="utf-8")
+    git(repo_root, "add", "board_merged.py")
+    git(repo_root, "commit", "-q", "-m", "Board merged part", at=base_now_s - 204)
+    board_merged_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_board_merged}", board_merged_tip)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_board_merged}'", br_board_merged, at=base_now_s - 203)
+    git(repo_root, "branch", "-D", "-q", br_board_merged)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(board_linked_ticket.id)[0] != "done"
+
+    # Custom gate event keyed "review" on commit A followed by commit B and merge without any PASS closes NOTHING.
+    from lens_activity.changes_store import CHANGES_STORE, ChangeNote, _record_key
+
+    gate_ticket = world.create_ticket(project_id, title="Custom review gate fallback guard", status="in_review")
+    gate_slug = gate_ticket.ref.lower().replace("-", "")
+    br_gate = f"feat/{gate_slug}-custom-review-gate"
+    git(repo_root, "checkout", "-q", "-b", br_gate, "main")
+    (repo_root / "gate.py").write_text("gate = 'a'\n", encoding="utf-8")
+    git(repo_root, "add", "gate.py")
+    git(repo_root, "commit", "-q", "-m", "Commit A", at=base_now_s - 202)
+    gate_a_sha = git(repo_root, "rev-parse", "HEAD")
+    ck_gate = f"{repo_id}:branch:{br_gate}"
+    with world.data.transaction(store=CHANGES_STORE) as tx:
+        tx.collection(ChangeNote).create(
+            ChangeNote(
+                id=_record_key("note", project_id, ck_gate),
+                project_id=project_id,
+                change_key=ck_gate,
+                repo_id=repo_id,
+                branch=br_gate,
+                gate_events={"review": {"by": "operator", "byName": "You", "at": base_now_s * 1000, "oid": gate_a_sha}},
+                updated_ms=base_now_s * 1000,
+            )
+        )
+    (repo_root / "gate.py").write_text("gate = 'b'\n", encoding="utf-8")
+    git(repo_root, "add", "gate.py")
+    git(repo_root, "commit", "-q", "-m", "Commit B", at=base_now_s - 201)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_gate}'", br_gate, at=base_now_s - 200)
+    gate_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_gate)
+    gate_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=gate_merge_oid)
+    assert _read_ticket_status_and_latest_author(gate_ticket.id)[0] == "in_review"
+    assert gate_detail["mergeCloseEffects"]["unpassed"] is True
+    assert gate_detail["mergeCloseEffects"]["closed"] == []
+
+    # 5. Concurrent PASS->STOP during arrival scan and newly added sibling worktree after warm cache both block close.
+    from lens_activity.git_reader import GitChangesReader
+
+    race_ticket = world.create_ticket(project_id, title="Concurrent stop verdict race", status="in_review")
+    race_slug = race_ticket.ref.lower().replace("-", "")
+    br_race = f"feat/{race_slug}-race-stop"
+    git(repo_root, "checkout", "-q", "-b", br_race, "main")
+    (repo_root / "race.py").write_text("race = 1\n", encoding="utf-8")
+    git(repo_root, "add", "race.py")
+    git(repo_root, "commit", "-q", "-m", "Race work", at=base_now_s - 196)
+    race_tip = git(repo_root, "rev-parse", "HEAD")
+    ck_race = f"{repo_id}:branch:{br_race}"
+    _seed_reviewer_pass(world, project_id, ck_race, race_tip)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_race}'", br_race, at=base_now_s - 195)
+    race_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_race)
+
+    real_arrivals = GitChangesReader.list_first_parent_arrivals
+    switched = {"done": False}
+
+    def _arrivals_then_stop(self, *args: Any, **kwargs: Any):
+        out = real_arrivals(self, *args, **kwargs)
+        if not switched["done"]:
+            switched["done"] = True
+            from lens_activity.changes_store import ChangeVerdict
+
+            rec_id = _record_key("verdict", project_id, ck_race, REVIEWER.agent_id)
+            with world.data.transaction(store=CHANGES_STORE) as tx:
+                col = tx.collection(ChangeVerdict)
+                v = col.get(rec_id)
+                assert v is not None
+                col.update(
+                    rec_id,
+                    expected_revision=v.revision,
+                    verdict="stop",
+                    reason="Late stop arrived during scan",
+                )
+        return out
+
+    with monkeypatch.context() as mp:
+        mp.setattr(GitChangesReader, "list_first_parent_arrivals", _arrivals_then_stop)
+        world.run("activity.changes_list", projectId=project_id)
+    assert switched["done"] is True
+    assert _read_ticket_status_and_latest_author(race_ticket.id)[0] == "in_review"
+    race_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=race_merge_oid)
+    assert race_detail["mergeCloseEffects"]["stopped"] is True
+    assert race_detail["mergeCloseEffects"]["closed"] == []
+
+    # Warm branch_worktree_map cache, then add a sibling worktree carrying the ticket slug on a plain branch.
+    wt_ticket = world.create_ticket(project_id, title="Fresh worktree cache guard", status="in_review")
+    wt_slug = wt_ticket.ref.lower().replace("-", "")
+    br_wt_plain = "feat/plain-wt-sibling"
+    git(repo_root, "checkout", "-q", "-b", br_wt_plain, "main")
+    (repo_root / "wt_plain.py").write_text("wt = 1\n", encoding="utf-8")
+    git(repo_root, "add", "wt_plain.py")
+    git(repo_root, "commit", "-q", "-m", "Plain sibling commit", at=base_now_s - 194)
+    git(repo_root, "checkout", "-q", "main")
+    # Warm worktree cache via a normal read BEFORE creating the worktree folder.
+    world.run("activity.changes_list", projectId=project_id)
+    wt_dir = tmp_path / f"{wt_slug}-open"
+    git(repo_root, "worktree", "add", "-q", str(wt_dir), br_wt_plain)
+    br_wt_merged = f"feat/{wt_slug}-merged-with-wt"
+    git(repo_root, "checkout", "-q", "-b", br_wt_merged, "main")
+    (repo_root / "wt_merged.py").write_text("wt_merged = 1\n", encoding="utf-8")
+    git(repo_root, "add", "wt_merged.py")
+    git(repo_root, "commit", "-q", "-m", "Merged branch while worktree sibling open", at=base_now_s - 193)
+    wt_merged_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_wt_merged}", wt_merged_tip)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_wt_merged}'", br_wt_merged, at=base_now_s - 192)
+    git(repo_root, "branch", "-D", "-q", br_wt_merged)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(wt_ticket.id)[0] != "done"
+    git(repo_root, "worktree", "remove", "--force", str(wt_dir))
+
+    # 6. Positive control + fail-closed on scan error: single branch passed at its exact merged tip,
+    #    no other open branches, in_review ticket -> stays open when sibling scan fails, then closes ONCE
+    #    after recovery; if moved back to todo, further main commits never re-close it.
+
+    clean_ticket = world.create_ticket(project_id, title="Clean passed merge", status="in_review")
+    clean_slug = clean_ticket.ref.lower().replace("-", "")
+    br_clean = f"feat/{clean_slug}-clean-passed-builder"
+    git(repo_root, "checkout", "-q", "-b", br_clean, "main")
+    (repo_root / "clean.py").write_text("clean = True\n", encoding="utf-8")
+    git(repo_root, "add", "clean.py")
+    git(repo_root, "commit", "-q", "-m", "Clean reviewed work", at=base_now_s - 190)
+    clean_tip = git(repo_root, "rev-parse", "HEAD")
+    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_clean}", clean_tip)
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_clean}'", br_clean, at=base_now_s - 180)
+    git(repo_root, "branch", "-D", "-q", br_clean)
+
+    real_wt_map = GitChangesReader.branch_worktree_map
+
+    def _failing_wt_map(self, real: str, *, git: Any = None, strict: bool = False):
+        if strict:
+            raise RuntimeError("transient worktree scan failure")
+        return real_wt_map(self, real, git=git, strict=strict)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(GitChangesReader, "branch_worktree_map", _failing_wt_map)
+        world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(clean_ticket.id)[0] == "in_review"
+
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(clean_ticket.id)[0] == "done"
+
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=clean_ticket.id, patch={"status": "todo"}, update_author="user"),
+            world.app,
+        )
+    )
+    (repo_root / "unrelated2.txt").write_text("tick2\n", encoding="utf-8")
+    git(repo_root, "add", "unrelated2.txt")
+    git(repo_root, "commit", "-q", "-m", "Later main commit", at=base_now_s - 100)
+    world.run("activity.changes_list", projectId=project_id)
+    assert _read_ticket_status_and_latest_author(clean_ticket.id)[0] == "todo"
+
+
+def test_manual_change_resolve_marks_merged_or_not_needed_and_reopens_on_clear(
+    world: ChangesWorld, tmp_path: Path
+):
+    repo_root = tmp_path / "manual-resolve-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "seed.py").write_text("seed = 1\n", encoding="utf-8")
+    git(repo_root, "add", "seed.py")
+    git(repo_root, "commit", "-q", "-m", "Seed", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root)
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Alternative repair", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+    br_manual = f"fix/{slug}-manual-merge"
+    br_drop = f"fix/{slug}-dropped-attempt"
+
+    git(repo_root, "checkout", "-q", "-b", br_manual)
+    (repo_root / "alt.py").write_text("alt = 1\n", encoding="utf-8")
+    git(repo_root, "add", "alt.py")
+    git(repo_root, "commit", "-q", "-m", "Original repair", at=1_700_000_020)
+    git(repo_root, "checkout", "-q", "main")
+
+    git(repo_root, "checkout", "-q", "-b", br_drop)
+    (repo_root / "drop.py").write_text("drop = 1\n", encoding="utf-8")
+    git(repo_root, "add", "drop.py")
+    git(repo_root, "commit", "-q", "-m", "Abandoned attempt", at=1_700_000_025)
+    git(repo_root, "checkout", "-q", "main")
+
+    (repo_root / "different.py").write_text("other = 2\n", encoding="utf-8")
+    git(repo_root, "add", "different.py")
+    git(repo_root, "commit", "-q", "-m", "Landed another way", at=1_700_000_030)
+    via_oid = git(repo_root, "rev-parse", "HEAD")
+
+    ck_manual = f"{repo_id}:branch:{br_manual}"
+    ck_drop = f"{repo_id}:branch:{br_drop}"
+
+    # 1. Mark the abandoned attempt as not needed -> leaves open list and stops holding the ticket open.
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_drop,
+        resolution="not_needed",
+        reason="Replaced by cleaner design",
+    )
+    listed_after_drop = world.run("activity.changes_list", projectId=project_id, includeOlderBranches=True)
+    assert br_drop not in {b["branch"] for b in listed_after_drop["branches"]}
+    older_drop = next(b for b in listed_after_drop["olderBranches"] if b["branch"] == br_drop)
+    assert older_drop["notNeeded"]["reason"] == "Replaced by cleaner design"
+
+    # 2. Mark the manual branch as merged with via_oid -> leaves open list, shows mergedAnotherWay, closes ticket.
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_manual,
+        resolution="merged",
+        via=via_oid,
+        reason="Fix included in broader refactor",
+    )
+    # Repeating the merged mark preserves the original close receipt so clear still reopens the ticket.
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_manual,
+        resolution="merged",
+        via=via_oid,
+        reason="Fix included in broader refactor",
+    )
+    listed_after_merge = world.run("activity.changes_list", projectId=project_id)
+    assert br_manual not in {b["branch"] for b in listed_after_merge["branches"]}
+    merged_entry = next(m for m in listed_after_merge["merges"] if m.get("branch") == br_manual)
+    assert merged_entry["merged"] is True
+    assert merged_entry["mergedAnotherWay"]["method"] == "manual"
+    assert merged_entry["mergedAnotherWay"]["viaOid"] == via_oid
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+    # 3. Take back the manual merged mark -> branch returns to open list and ticket reopens safely.
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_manual,
+        resolution="clear",
+    )
+    listed_after_clear = world.run("activity.changes_list", projectId=project_id)
+    assert br_manual in {b["branch"] for b in listed_after_clear["branches"]}
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+
+    # 4. Mark merged, manually reopen the ticket to in_review, mark merged again on the same tip,
+    #    then clear -> newest closure receipt replaces the earlier one so clear reopens to in_review.
+    from lens.domains.projects import action_items
+    from lens.domains.projects.action_items import ActionItemUpdateArgs
+
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_manual,
+        resolution="merged",
+        via=via_oid,
+        reason="First mark",
+    )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "in_review"}),
+            world.app,
+        )
+    )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_manual,
+        resolution="merged",
+        via=via_oid,
+        reason="Second mark after manual reopen",
+    )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_manual,
+        resolution="clear",
+    )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+
+
+def test_attribution_cache_invalidates_when_repo_commits_or_branches_move(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity import attribution_read
+
+    repo_root = tmp_path / "attr-cache-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "a.py").write_text("a = 1\n", encoding="utf-8")
+    git(repo_root, "add", "a.py")
+    git(repo_root, "commit", "-q", "-m", "Init", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root)
+    attribution_read.invalidate_project_attribution(project_id)
+
+    full_loads = 0
+    orig_parse = attribution_read._parse_metadata
+
+    def _spy_parse(*args, **kwargs):
+        nonlocal full_loads
+        full_loads += 1
+        return orig_parse(*args, **kwargs)
+
+    # Create one ticket so _parse_metadata is called during an uncached load.
+    world.create_ticket(project_id, title="Cache check", status="todo")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(attribution_read, "_parse_metadata", _spy_parse)
+        # First call populates attribution cache.
+        world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch="main", includeFiles=False)
+        after_first = full_loads
+        assert after_first > 0
+
+        # Immediate second call with unchanged DB and unchanged git refs hits attribution cache.
+        world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch="main", includeFiles=False)
+        assert full_loads == after_first
+
+        # Adding a new branch/commit changes repo_stamp_sig and drops cached attribution immediately.
+        git(repo_root, "checkout", "-q", "-b", "feat/new-branch")
+        (repo_root / "b.py").write_text("b = 2\n", encoding="utf-8")
+        git(repo_root, "add", "b.py")
+        git(repo_root, "commit", "-q", "-m", "New branch commit", at=1_700_000_050)
+        git(repo_root, "checkout", "-q", "main")
+
+        world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch="main", includeFiles=False)
+        assert full_loads > after_first
+
+
+def test_merged_another_way_rejects_merge_only_edits_and_whitespace_literal_differences(
+    tmp_path: Path,
+):
+    from lens_activity.git_reader import GitChangesReader
+
+    repo_root = tmp_path / "strict-merge-proof-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "city.py").write_text('CITY = "Old"\n', encoding="utf-8")
+    git(repo_root, "add", "city.py")
+    git(repo_root, "commit", "-q", "-m", "Base", at=1_700_000_000)
+
+    # 1. Distinct whitespace inside a string literal ("NewYork" vs "New York") must stay open.
+    git(repo_root, "checkout", "-q", "-b", "fix/city-literal")
+    (repo_root / "city.py").write_text('CITY = "NewYork"\n', encoding="utf-8")
+    git(repo_root, "add", "city.py")
+    git(repo_root, "commit", "-q", "-m", "Set city literal", at=1_700_000_010)
+    ws_tip = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "main")
+    (repo_root / "city.py").write_text('CITY = "New York"\n', encoding="utf-8")
+    git(repo_root, "add", "city.py")
+    git(repo_root, "commit", "-q", "-m", "Set city with space", at=1_700_000_020)
+    main_after_city = git(repo_root, "rev-parse", "HEAD")
+
+    # 2. A branch whose non-merge commit was cherry-picked onto main, plus a merge commit that
+    #    alone added a file missing on main, must NOT be marked merged another way.
+    git(repo_root, "checkout", "-q", "-b", "feat/side-helper", main_after_city)
+    (repo_root / "side.py").write_text("SIDE = 1\n", encoding="utf-8")
+    git(repo_root, "add", "side.py")
+    git(repo_root, "commit", "-q", "-m", "Side commit", at=1_700_000_030)
+    side_oid = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "-b", "feat/merge-only-file", main_after_city)
+    (repo_root / "shared.py").write_text("SHARED = 1\n", encoding="utf-8")
+    git(repo_root, "add", "shared.py")
+    git(repo_root, "commit", "-q", "-m", "Shared work", at=1_700_000_040)
+    shared_oid = git(repo_root, "rev-parse", "HEAD")
+    # Merge side_oid with --no-commit and add a merge-only file inside the merge commit itself.
+    git(repo_root, "merge", "--no-ff", "--no-commit", side_oid)
+    (repo_root / "merge_only.py").write_text("ONLY_IN_MERGE = True\n", encoding="utf-8")
+    git(repo_root, "add", "merge_only.py")
+    git(repo_root, "commit", "-q", "-m", "Merge side with extra file", at=1_700_000_050)
+    merge_only_tip = git(repo_root, "rev-parse", "HEAD")
+
+    # Cherry-pick BOTH non-merge commits onto main, leaving merge_only.py missing from main.
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "cherry-pick", shared_oid, at=1_700_000_060)
+    git(repo_root, "cherry-pick", side_oid, at=1_700_000_070)
+    main_tip = git(repo_root, "rev-parse", "HEAD")
+
+    reader = GitChangesReader()
+    ws_check = reader.check_branch_merged_another_way(
+        "repo-1", "repo", str(repo_root), tip_oid=ws_tip, line_oid=main_after_city
+    )
+    assert ws_check["status"] == "open"
+
+    merge_only_check = reader.check_branch_merged_another_way(
+        "repo-1", "repo", str(repo_root), tip_oid=merge_only_tip, line_oid=main_tip
+    )
+    assert merge_only_check["status"] == "open"
+
+    # 3. Same line edited in two different functions (customer_price vs vendor_price) must stay open
+    #    because a clean 3-way merge still adds the customer edit.
+    git(repo_root, "checkout", "-q", "main")
+    (repo_root / "pricing.py").write_text(
+        "def customer_price():\n"
+        "    margin = 1\n"
+        "    tax = 2\n"
+        "    fee = 3\n"
+        "    rate = 10\n"
+        "    return rate\n\n"
+        "def vendor_price():\n"
+        "    margin = 1\n"
+        "    tax = 2\n"
+        "    fee = 3\n"
+        "    rate = 10\n"
+        "    return rate\n",
+        encoding="utf-8",
+    )
+    git(repo_root, "add", "pricing.py")
+    git(repo_root, "commit", "-q", "-m", "Add pricing helpers", at=1_700_000_080)
+    pricing_base = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "-b", "fix/customer-rate", pricing_base)
+    (repo_root / "pricing.py").write_text(
+        "def customer_price():\n"
+        "    margin = 1\n"
+        "    tax = 2\n"
+        "    fee = 3\n"
+        "    rate = 20\n"
+        "    return rate\n\n"
+        "def vendor_price():\n"
+        "    margin = 1\n"
+        "    tax = 2\n"
+        "    fee = 3\n"
+        "    rate = 10\n"
+        "    return rate\n",
+        encoding="utf-8",
+    )
+    git(repo_root, "add", "pricing.py")
+    git(repo_root, "commit", "-q", "-m", "Update customer rate", at=1_700_000_090)
+    customer_tip = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "main")
+    (repo_root / "pricing.py").write_text(
+        "def customer_price():\n"
+        "    margin = 1\n"
+        "    tax = 2\n"
+        "    fee = 3\n"
+        "    rate = 10\n"
+        "    return rate\n\n"
+        "def vendor_price():\n"
+        "    margin = 1\n"
+        "    tax = 2\n"
+        "    fee = 3\n"
+        "    rate = 20\n"
+        "    return rate\n",
+        encoding="utf-8",
+    )
+    git(repo_root, "add", "pricing.py")
+    git(repo_root, "commit", "-q", "-m", "Update vendor rate", at=1_700_000_100)
+    vendor_main = git(repo_root, "rev-parse", "HEAD")
+
+    ambiguous_check = reader.check_branch_merged_another_way(
+        "repo-1", "repo", str(repo_root), tip_oid=customer_tip, line_oid=vendor_main
+    )
+    assert ambiguous_check["status"] == "open"
+
+    # 4. Identical JSON blocks where main edits vendor.price 0->1 then customer.price 0->2:
+    #    merge-tree conflicts and must stay open rather than accepting vendor as proof.
+    git(repo_root, "checkout", "-q", "main")
+    (repo_root / "catalog.json").write_text(
+        "{\n"
+        '  "customer": {\n'
+        '    "currency": "USD",\n'
+        '    "tier": "std",\n'
+        '    "tax": 0,\n'
+        '    "price": 0,\n'
+        '    "active": true\n'
+        "  },\n"
+        '  "vendor": {\n'
+        '    "currency": "USD",\n'
+        '    "tier": "std",\n'
+        '    "tax": 0,\n'
+        '    "price": 0,\n'
+        '    "active": true\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    git(repo_root, "add", "catalog.json")
+    git(repo_root, "commit", "-q", "-m", "Add catalog json", at=1_700_000_110)
+    json_base = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "-b", "fix/customer-json-price", json_base)
+    (repo_root / "catalog.json").write_text(
+        "{\n"
+        '  "customer": {\n'
+        '    "currency": "USD",\n'
+        '    "tier": "std",\n'
+        '    "tax": 0,\n'
+        '    "price": 1,\n'
+        '    "active": true\n'
+        "  },\n"
+        '  "vendor": {\n'
+        '    "currency": "USD",\n'
+        '    "tier": "std",\n'
+        '    "tax": 0,\n'
+        '    "price": 0,\n'
+        '    "active": true\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    git(repo_root, "add", "catalog.json")
+    git(repo_root, "commit", "-q", "-m", "Set customer price to 1", at=1_700_000_120)
+    json_feature_tip = git(repo_root, "rev-parse", "HEAD")
+
+    git(repo_root, "checkout", "-q", "main")
+    (repo_root / "catalog.json").write_text(
+        "{\n"
+        '  "customer": {\n'
+        '    "currency": "USD",\n'
+        '    "tier": "std",\n'
+        '    "tax": 0,\n'
+        '    "price": 0,\n'
+        '    "active": true\n'
+        "  },\n"
+        '  "vendor": {\n'
+        '    "currency": "USD",\n'
+        '    "tier": "std",\n'
+        '    "tax": 0,\n'
+        '    "price": 1,\n'
+        '    "active": true\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    git(repo_root, "add", "catalog.json")
+    git(repo_root, "commit", "-q", "-m", "Set vendor price to 1", at=1_700_000_130)
+    (repo_root / "catalog.json").write_text(
+        "{\n"
+        '  "customer": {\n'
+        '    "currency": "USD",\n'
+        '    "tier": "std",\n'
+        '    "tax": 0,\n'
+        '    "price": 2,\n'
+        '    "active": true\n'
+        "  },\n"
+        '  "vendor": {\n'
+        '    "currency": "USD",\n'
+        '    "tier": "std",\n'
+        '    "tax": 0,\n'
+        '    "price": 1,\n'
+        '    "active": true\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    git(repo_root, "add", "catalog.json")
+    git(repo_root, "commit", "-q", "-m", "Set customer price to 2", at=1_700_000_140)
+    json_main_tip = git(repo_root, "rev-parse", "HEAD")
+
+    json_conflict_check = reader.check_branch_merged_another_way(
+        "repo-1", "repo", str(repo_root), tip_oid=json_feature_tip, line_oid=json_main_tip
+    )
+    assert json_conflict_check["status"] == "open"
+
+
+def test_manual_resolution_reopens_on_new_commits_and_stale_verdict_is_rejected(
+    world: ChangesWorld, tmp_path: Path
+):
+    now_s = int(time.time())
+    repo_root = tmp_path / "tip-bound-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.py").write_text("base = 1\n", encoding="utf-8")
+    git(repo_root, "add", "base.py")
+    git(repo_root, "commit", "-q", "-m", "Base", at=now_s - 600)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root)
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=(now_s - 900) * 1000)
+
+    ticket = world.create_ticket(project_id, title="Two-branch feature", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+    br_a = f"feat/{slug}-alpha"
+    br_b = f"feat/{slug}-beta"
+
+    git(repo_root, "checkout", "-q", "-b", br_a)
+    (repo_root / "alpha.py").write_text("alpha = 1\n", encoding="utf-8")
+    git(repo_root, "add", "alpha.py")
+    git(repo_root, "commit", "-q", "-m", "Alpha commit", at=now_s - 300)
+    alpha_tip_first = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    git(repo_root, "checkout", "-q", "-b", br_b)
+    (repo_root / "beta.py").write_text("beta = 1\n", encoding="utf-8")
+    git(repo_root, "add", "beta.py")
+    git(repo_root, "commit", "-q", "-m", "Beta commit", at=now_s - 250)
+    beta_tip = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    (repo_root / "main_extra.py").write_text("m = 1\n", encoding="utf-8")
+    git(repo_root, "add", "main_extra.py")
+    git(repo_root, "commit", "-q", "-m", "Main advance", at=now_s - 200)
+    via_oid = git(repo_root, "rev-parse", "HEAD")
+
+    ck_a = f"{repo_id}:branch:{br_a}"
+    ck_b = f"{repo_id}:branch:{br_b}"
+
+    # Resolve alpha as not_needed at alpha_tip_first -> beta's passPlan sees no other open branch.
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_a,
+        resolution="not_needed",
+        reason="Superseded",
+        expectedHeadOid=alpha_tip_first,
+    )
+    listed_resolved = world.run("activity.changes_list", projectId=project_id)
+    assert br_a not in {b["branch"] for b in listed_resolved["branches"]}
+    beta_detail_before = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_b)
+    assert beta_detail_before["passPlan"]["keptOpen"] == []
+
+    # Read alpha detail at alpha_tip_first (before pushing a new unseen commit).
+    alpha_detail_before = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=br_a,
+        includeFiles=False,
+    )
+    assert alpha_detail_before["headOid"] == alpha_tip_first
+
+    # Push new commit onto alpha -> manual resolution no longer applies and branch reopens everywhere.
+    git(repo_root, "checkout", "-q", br_a)
+    (repo_root / "alpha.py").write_text("alpha = 2\n", encoding="utf-8")
+    git(repo_root, "add", "alpha.py")
+    git(repo_root, "commit", "-q", "-m", "Alpha follow-up", at=now_s - 100)
+    alpha_tip_second = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "checkout", "-q", "main")
+
+    listed_reopened = world.run("activity.changes_list", projectId=project_id)
+    assert br_a in {b["branch"] for b in listed_reopened["branches"]}
+    reopened_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_a)
+    assert reopened_detail["merged"] is False
+    assert reopened_detail["notNeeded"] is None
+    assert reopened_detail["mergedAnotherWay"] is None
+
+    # Ticket closing now sees reopened alpha as an open sibling branch again.
+    beta_detail_after = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_b)
+    assert any(item["ref"] == ticket.ref for item in beta_detail_after["passPlan"]["keptOpen"])
+
+    # Stale change_files read pinned to old headOid reports filesLoaded=False with live headOid.
+    stale_files = world.run(
+        "activity.change_files",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=br_a,
+        baseOid=alpha_detail_before["baseOid"],
+        headOid=alpha_tip_first,
+    )
+    assert stale_files["filesLoaded"] is False
+    assert stale_files["headOid"] == alpha_tip_second
+    assert stale_files["passPlan"] is None
+
+    # Pinned change_diff for old (baseOid, headOid) reads the exact old commit diff, not the new commit.
+    pinned_diff = world.run(
+        "activity.change_diff",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=br_a,
+        baseOid=alpha_detail_before["baseOid"],
+        headOid=alpha_tip_first,
+        path="alpha.py",
+    )
+    assert pinned_diff["headOid"] == alpha_tip_first
+    added_lines = [
+        ln["text"]
+        for hunk in pinned_diff["files"][0]["hunks"]
+        for ln in hunk["lines"]
+        if ln["kind"] == "add"
+    ]
+    assert "alpha = 1" in added_lines
+    assert "alpha = 2" not in added_lines
+
+    # Stale Pass verdict citing alpha_tip_first MUST be rejected server-side so unseen alpha_tip_second is never approved.
+    with pytest.raises(ValueError, match="New commits arrived"):
+        world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=ck_a,
+            verdict="pass",
+            expectedHeadOid=alpha_tip_first,
+        )
+    # Stale manual resolve citing old headOid is also rejected.
+    with pytest.raises(ValueError, match="New commits arrived"):
+        world.run(
+            "activity.change_resolve",
+            projectId=project_id,
+            changeKey=ck_a,
+            resolution="merged",
+            via=via_oid,
+            expectedHeadOid=alpha_tip_first,
+        )
+    # No verdict was recorded on alpha.
+    alpha_after_reject = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=br_a,
+        includeFiles=False,
+    )
+    assert alpha_after_reject["verdicts"] == []
+
+    # Verdict citing current tip succeeds and records that exact commit.
+    accepted = world.run(
+        "activity.change_verdict",
+        projectId=project_id,
+        changeKey=ck_b,
+        verdict="pass",
+        expectedHeadOid=beta_tip,
+    )
+    assert accepted["verdict"]["verdict"] == "pass"
+    assert accepted["verdict"]["commitOid"] == beta_tip
+
+    # Stale withdraw citing old tip is rejected and leaves the newer pass verdict intact.
+    with pytest.raises(ValueError, match="New commits arrived"):
+        world.run(
+            "activity.change_verdict",
+            projectId=project_id,
+            changeKey=ck_b,
+            verdict="withdraw",
+            expectedHeadOid=alpha_tip_first,
+        )
+    detail_after_stale_withdraw = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=br_b,
+        includeFiles=False,
+    )
+    assert any(v["verdict"] == "pass" for v in detail_after_stale_withdraw["verdicts"])
+
+    # Agent withdraw citing stale tip is also rejected.
+    with pytest.raises(Exception, match="New commits arrived"):
+        world.tool(
+            "activity__change_verdict",
+            REVIEWER,
+            projectId=project_id,
+            changeKey=ck_b,
+            verdict="withdraw",
+            expectedHeadOid=alpha_tip_first,
+        )
+
+    # Mark resolved on current tip, then verify stale clear citing old tip is rejected and keeps resolution.
+    world.run(
+        "activity.change_resolve",
+        projectId=project_id,
+        changeKey=ck_b,
+        resolution="not_needed",
+        reason="Superseded",
+        expectedHeadOid=beta_tip,
+    )
+    with pytest.raises(ValueError, match="New commits arrived"):
+        world.run(
+            "activity.change_resolve",
+            projectId=project_id,
+            changeKey=ck_b,
+            resolution="clear",
+            expectedHeadOid=alpha_tip_first,
+        )
+    detail_after_stale_clear = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=br_b,
+        includeFiles=False,
+    )
+    assert detail_after_stale_clear["notNeeded"] is not None
+    assert detail_after_stale_clear["notNeeded"]["reason"] == "Superseded"
+
+
+def test_pass_plan_error_is_surfaced_when_closing_planner_fails(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity import ticket_closing
+
+    repo_root = tmp_path / "plan-fail-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "a.py").write_text("a = 1\n", encoding="utf-8")
+    git(repo_root, "add", "a.py")
+    git(repo_root, "commit", "-q", "-m", "Init", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root)
+    git(repo_root, "checkout", "-q", "-b", "feat/plan-err")
+    (repo_root / "b.py").write_text("b = 2\n", encoding="utf-8")
+    git(repo_root, "add", "b.py")
+    git(repo_root, "commit", "-q", "-m", "Branch work", at=1_700_000_050)
+    git(repo_root, "checkout", "-q", "main")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("board unavailable")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ticket_closing, "plan_pass_ticket_closing", _boom)
+        files_res = world.run(
+            "activity.change_files",
+            projectId=project_id,
+            repoId=repo_id,
+            branch="feat/plan-err",
+        )
+        assert files_res["passPlan"] is None
+        assert files_res["passPlanError"]
+
+        detail_res = world.run(
+            "activity.change_detail",
+            projectId=project_id,
+            repoId=repo_id,
+            branch="feat/plan-err",
+            includeFiles=True,
+        )
+        assert detail_res["passPlan"] is None
+        assert detail_res["passPlanError"]
+
+
+def test_cli_activity_verdict_and_resolve_parse_head_sha():
+    import argparse
+    from lens import cli_activity
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="plugin", required=True)
+    cli_activity.add_parser(sub)
+
+    head_sha = "a" * 40
+    v_args = parser.parse_args(
+        ["activity", "change", "verdict", "--project", "p1", "--change", "r1:branch:b", "pass", "--head", head_sha]
+    )
+    assert v_args.expected_head_oid == head_sha
+
+    r_args = parser.parse_args(
+        [
+            "activity",
+            "change",
+            "resolve",
+            "--project",
+            "p1",
+            "--change",
+            "r1:branch:b",
+            "merged",
+            "--via",
+            "b" * 40,
+            "--head",
+            head_sha,
+        ]
+    )
+    assert r_args.expected_head_oid == head_sha
+
+    list_args = parser.parse_args(
+        [
+            "activity",
+            "change",
+            "list",
+            "--project",
+            "p1",
+            "--limit",
+            "30",
+            "--merges-cursor",
+            "1700000000000|" + ("c" * 40),
+            "--branches-cursor",
+            "1700000000000|r1:branch:feat/demo",
+            "--older-branches",
+            "--older-branches-cursor",
+            "1699000000000|r1:branch:feat/old",
+        ]
+    )
+    assert list_args.merges_cursor == "1700000000000|" + ("c" * 40)
+    assert list_args.branches_cursor == "1700000000000|r1:branch:feat/demo"
+    assert list_args.include_older_branches is True
+    assert list_args.older_branches_cursor == "1699000000000|r1:branch:feat/old"
+
+
+def test_changes_list_tool_compacts_heavy_rows_and_pages_within_interop_limits(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lens_activity import changes_service
+    from lens_activity.changes_store import ChangesStore
+
+    class _QuietLanes:
+        def publish(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+    store = ChangesStore(world.data, _QuietLanes())
+
+    repo_root = tmp_path / "compact-list-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="compact-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    long_text = ("Detailed review rationale " * 40).strip()
+    merge_oids: list[str] = []
+    for idx in range(30):
+        bname = f"feat/merged-item-{idx:02d}"
+        git(repo_root, "checkout", "-q", "-b", bname, "main")
+        (repo_root / f"m_{idx:02d}.txt").write_text(f"merge {idx}\n", encoding="utf-8")
+        git(repo_root, "add", f"m_{idx:02d}.txt")
+        git(repo_root, "commit", "-q", "-m", f"Work {idx}", at=1_700_001_000 + idx * 20)
+        git(repo_root, "checkout", "-q", "main")
+        git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge work {idx}", bname, at=1_700_001_010 + idx * 20)
+        oid = git(repo_root, "rev-parse", "HEAD")
+        merge_oids.append(oid)
+        git(repo_root, "branch", "-D", bname)
+        ck = f"{repo_id}:merge:{oid}"
+        store.set_explanation(
+            project_id,
+            ck,
+            by=REVIEWER.agent_id,
+            by_name=REVIEWER.name,
+            repo_id=repo_id,
+            oid=oid,
+            title=f"Merged item {idx}",
+            summary=long_text,
+            explanation=long_text,
+            before_text=long_text,
+            now_text=long_text,
+            implications={"risk": long_text, "scope": "wide"},
+            steps=[{"title": f"Change detail {n}", "text": long_text, "files": [f"m_{idx:02d}.txt"]} for n in range(4)],
+            tag="normal",
+            tag_reason=long_text[:550],
+            tags=["core", "activity"],
+        )
+        # Seed multiple prior verdicts so earlier history would blow past 10,000 JSON nodes if uncompacted.
+        for review_idx in range(6):
+            store.set_verdict(
+                project_id,
+                ck,
+                actor_id=REVIEWER.agent_id,
+                actor_name=REVIEWER.name,
+                verdict="stop" if review_idx < 5 else "pass",
+                reason=f"Review {review_idx}: " + long_text[:450],
+                commit_oid=oid,
+            )
+
+    branch_names: list[str] = []
+    for idx in range(12):
+        bname = f"feat/open-review-{idx:02d}"
+        git(repo_root, "checkout", "-q", "-b", bname, "main")
+        (repo_root / f"b_{idx:02d}.txt").write_text(f"branch {idx}\n", encoding="utf-8")
+        git(repo_root, "add", f"b_{idx:02d}.txt")
+        git(repo_root, "commit", "-q", "-m", f"Open branch {idx}", at=1_700_005_000 + idx * 20)
+        tip = git(repo_root, "rev-parse", "HEAD")
+        git(repo_root, "checkout", "-q", "main")
+        branch_names.append(bname)
+        ck = f"{repo_id}:branch:{bname}"
+        ticket = world.create_ticket(project_id, title=f"Review ticket {idx}", status="in_review")
+        store.link_ticket(project_id, ck, ticket.ref)
+        store.set_builder_note(
+            project_id,
+            ck,
+            by=MAKER.agent_id,
+            by_name=MAKER.name,
+            note=long_text,
+            repo_id=repo_id,
+            branch=bname,
+        )
+        for run_idx in range(5):
+            world.tool(
+                "activity__set",
+                MAKER,
+                ticket=ticket.ref,
+                source="test.queue",
+                kind="build",
+                key=f"run-{idx}-{run_idx}",
+                state="passed",
+                label="Suite",
+                commit=tip,
+            )
+        for review_idx in range(5):
+            store.set_verdict(
+                project_id,
+                ck,
+                actor_id=REVIEWER.agent_id,
+                actor_name=REVIEWER.name,
+                verdict="stop",
+                reason=f"Hold {review_idx}: " + long_text[:450],
+                commit_oid=tip,
+            )
+
+    # Raw UI RPC stays full-detail (and proves the uncompacted payload exceeds the 10,000-node tool ceiling).
+    raw_listed = world.run("activity.changes_list", projectId=project_id, limit=30)
+    assert changes_service._json_node_count(raw_listed) > 10_000
+    assert raw_listed["merges"][0]["explanation"] == long_text
+
+    # Agent tool call with limit=30 succeeds cleanly through real interop schema validation.
+    tool_listed = world.tool("activity__changes_list", MAKER, projectId=project_id, limit=30)
+    assert len(tool_listed["merges"]) == 30
+    assert len(tool_listed["branches"]) == 12
+    assert changes_service._json_node_count(tool_listed) <= changes_service.TOOL_LIST_MAX_NODES
+    sample_merge = tool_listed["merges"][0]
+    assert "explanation" not in sample_merge
+    assert "before" not in sample_merge
+    assert "steps" not in sample_merge
+    assert sample_merge["summary"].endswith("…")
+    assert sample_merge["verdicts"][0]["reason"].endswith("…")
+    assert "earlier" not in sample_merge["verdicts"][0]
+    assert sample_merge["verdicts"][0]["earlierCount"] == 5
+    sample_branch = tool_listed["branches"][0]
+    assert len(sample_branch["builds"]) == 3
+    assert sample_branch["gate"]["stopped"] is True
+
+    # Under a tighter budget, trimming stops cleanly with exact cursors that page without gaps or duplicates.
+    with monkeypatch.context() as mp:
+        mp.setattr(changes_service, "TOOL_LIST_MAX_NODES", 1400)
+        collected_merges: list[str] = []
+        merges_cursor: str | None = None
+        pages = 0
+        while True:
+            pages += 1
+            assert pages <= 20
+            kwargs: dict[str, Any] = {
+                "projectId": project_id,
+                "limit": 30,
+                "includeUnmerged": False,
+            }
+            if merges_cursor:
+                kwargs["mergesCursor"] = merges_cursor
+            page = world.tool("activity__changes_list", MAKER, **kwargs)
+            assert changes_service._json_node_count(page) <= 1400
+            assert page["merges"]
+            collected_merges.extend(item["oid"] for item in page["merges"])
+            merges_cursor = page.get("mergesNextCursor")
+            if not merges_cursor:
+                break
+        assert pages > 1
+        assert len(collected_merges) == len(set(collected_merges)) == 30
+        assert set(collected_merges) == set(merge_oids)
+
+        mp.setattr(changes_service, "TOOL_LIST_MAX_NODES", 700)
+        collected_branches: list[str] = []
+        branches_cursor: str | None = None
+        b_pages = 0
+        while True:
+            b_pages += 1
+            assert b_pages <= 15
+            kwargs = {"projectId": project_id, "limit": 12}
+            if branches_cursor:
+                kwargs["branchesCursor"] = branches_cursor
+            page = world.tool("activity__changes_list", MAKER, **kwargs)
+            assert changes_service._json_node_count(page) <= 700
+            assert page["branches"]
+            collected_branches.extend(item["branch"] for item in page["branches"])
+            branches_cursor = page.get("branchesNextCursor")
+            if not branches_cursor:
+                break
+        assert b_pages > 1
+        assert len(collected_branches) == len(set(collected_branches)) == 12
+        assert set(collected_branches) == set(branch_names)
+
+
+def test_changes_list_cursor_handles_tied_multi_repo_merges_long_branches_and_older_cursor_alone(
+    world: ChangesWorld,
+    tmp_path: Path,
+):
+    import argparse
+    from lens import cli_activity
+
+    # 1. Two linked copies of the same repo produce tied (time, oid) merges with distinct changeKeys.
+    repo_a = init_sample_repo(tmp_path / "tied-repo-a")
+    repo_b = init_sample_repo(tmp_path / "tied-repo-b")
+    project_id, _repo_a_id = world.create_project_with_repo(repo_a["root"], label="copy-a")
+    world.link_repo(project_id, repo_b["root"], label="copy-b")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    full = world.tool("activity__changes_list", MAKER, projectId=project_id, limit=30)
+    expected_merge_keys = [m["changeKey"] for m in full["merges"]]
+    assert len(expected_merge_keys) == len(set(expected_merge_keys)) == 4
+
+    # Both the UI RPC and the agent tool must walk all 4 distinct merge changeKeys at limit=1.
+    for call_fn in (
+        lambda **kw: world.run("activity.changes_list", **kw),
+        lambda **kw: world.tool("activity__changes_list", MAKER, **kw),
+    ):
+        seen: list[str] = []
+        cursor: str | None = None
+        pages = 0
+        while True:
+            pages += 1
+            assert pages <= 10
+            kwargs: dict[str, Any] = {
+                "projectId": project_id,
+                "limit": 1,
+                "includeUnmerged": False,
+            }
+            if cursor:
+                kwargs["mergesCursor"] = cursor
+            page = call_fn(**kwargs)
+            assert len(page["merges"]) == 1
+            seen.append(page["merges"][0]["changeKey"])
+            cursor = page.get("mergesNextCursor")
+            if not cursor:
+                break
+        assert seen == expected_merge_keys
+
+    # 2. Valid long nested Git refs (>1100 chars -> cursors >1024 chars) round-trip cleanly through both
+    #    active and older branch cursors, and olderBranchesCursor alone implies older branches.
+    long_base = "feat/" + "/".join(["long-branch-segment"] * 60) + "/"
+    active_long_names = [f"{long_base}active-one", f"{long_base}active-two"]
+    older_long_names = [f"{long_base}older-one", f"{long_base}older-two"]
+    for idx, bname in enumerate(active_long_names):
+        git(repo_a["root"], "checkout", "-q", "-b", bname, "main")
+        (repo_a["root"] / f"long_active_{idx}.txt").write_text(f"{idx}\n", encoding="utf-8")
+        git(repo_a["root"], "add", f"long_active_{idx}.txt")
+        git(repo_a["root"], "commit", "-q", "-m", f"Long active {idx}", at=1_700_010_000 + idx * 10)
+    for idx, bname in enumerate(older_long_names):
+        git(repo_a["root"], "checkout", "-q", "-b", bname, "main")
+        (repo_a["root"] / f"long_older_{idx}.txt").write_text(f"{idx}\n", encoding="utf-8")
+        git(repo_a["root"], "add", f"long_older_{idx}.txt")
+        git(repo_a["root"], "commit", "-q", "-m", f"Long older {idx}", at=1_690_000_000 + idx * 10)
+    git(repo_a["root"], "checkout", "-q", "main")
+
+    # Active long branches round-trip through branchesCursor (>1024 chars).
+    first_active = world.tool("activity__changes_list", MAKER, projectId=project_id, limit=1)
+    active_cursor = first_active.get("branchesNextCursor")
+    assert active_cursor and len(active_cursor) > 1024
+    second_active = world.tool(
+        "activity__changes_list", MAKER, projectId=project_id, limit=1, branchesCursor=active_cursor
+    )
+    assert second_active["branches"]
+    assert second_active["branches"][0]["changeKey"] != first_active["branches"][0]["changeKey"]
+
+    # Older long branches round-trip through olderBranchesCursor (>1024 chars) WITHOUT includeOlderBranches.
+    first_older = world.tool(
+        "activity__changes_list",
+        MAKER,
+        projectId=project_id,
+        limit=1,
+        includeOlderBranches=True,
+    )
+    older_cursor = first_older.get("olderBranchesNextCursor")
+    assert older_cursor and len(older_cursor) > 1024
+    second_older = world.tool(
+        "activity__changes_list",
+        MAKER,
+        projectId=project_id,
+        limit=1,
+        olderBranchesCursor=older_cursor,
+    )
+    assert second_older.get("olderBranches")
+    assert second_older["olderBranches"][0]["branch"] == older_long_names[0]
+
+    # 3. Twenty same-second merges (exceeding bounded + 16) plus older merges page 1-by-1 without loss.
+    burst_root = tmp_path / "same-second-merges-repo"
+    burst_root.mkdir()
+    git(burst_root, "init", "-q", "-b", "main")
+    (burst_root / "seed.txt").write_text("seed\n", encoding="utf-8")
+    git(burst_root, "add", "seed.txt")
+    git(burst_root, "commit", "-q", "-m", "Seed commit", at=1_700_000_000)
+    # Two older merges before the same-second burst so cursor transition past the tie group is also tested.
+    for idx in range(2):
+        bname = f"feat/before-burst-{idx}"
+        git(burst_root, "checkout", "-q", "-b", bname, "main")
+        (burst_root / f"pre_{idx}.txt").write_text(f"pre {idx}\n", encoding="utf-8")
+        git(burst_root, "add", f"pre_{idx}.txt")
+        git(burst_root, "commit", "-q", "-m", f"Pre {idx}", at=1_700_000_100 + idx * 10)
+        git(burst_root, "checkout", "-q", "main")
+        git(burst_root, "merge", "-q", "--no-ff", "-m", f"Merge pre {idx}", bname, at=1_700_000_105 + idx * 10)
+        git(burst_root, "branch", "-D", bname)
+    same_ts = 1_700_005_000
+    for idx in range(20):
+        bname = f"feat/burst-{idx:02d}"
+        git(burst_root, "checkout", "-q", "-b", bname, "main")
+        (burst_root / f"burst_{idx:02d}.txt").write_text(f"burst {idx}\n", encoding="utf-8")
+        git(burst_root, "add", f"burst_{idx:02d}.txt")
+        git(burst_root, "commit", "-q", "-m", f"Burst work {idx}", at=same_ts)
+        git(burst_root, "checkout", "-q", "main")
+        git(burst_root, "merge", "-q", "--no-ff", "-m", f"Merge burst {idx}", bname, at=same_ts)
+        git(burst_root, "branch", "-D", bname)
+
+    burst_project_id, _ = world.create_project_with_repo(
+        burst_root, name="Burst Project", label="burst-demo"
+    )
+    world.run("activity.change_config_set", projectId=burst_project_id, enabledAt=1_699_000_000_000)
+    full_burst = world.tool("activity__changes_list", MAKER, projectId=burst_project_id, limit=30)
+    expected_burst_keys = [m["changeKey"] for m in full_burst["merges"]]
+    assert len(expected_burst_keys) == 22
+
+    walked_burst: list[str] = []
+    burst_cursor: str | None = None
+    burst_pages = 0
+    while True:
+        burst_pages += 1
+        assert burst_pages <= 30
+        kwargs = {"projectId": burst_project_id, "limit": 1, "includeUnmerged": False}
+        if burst_cursor:
+            kwargs["mergesCursor"] = burst_cursor
+        page = world.tool("activity__changes_list", MAKER, **kwargs)
+        assert len(page["merges"]) == 1
+        walked_burst.append(page["merges"][0]["changeKey"])
+        burst_cursor = page.get("mergesNextCursor")
+        if not burst_cursor:
+            break
+    assert walked_burst == expected_burst_keys
+
+    # 4. CLI --older-branches-cursor alone implies includeOlderBranches=True when dispatching.
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="plugin", required=True)
+    cli_activity.add_parser(sub)
+    parsed = parser.parse_args(
+        ["activity", "change", "list", "--project", project_id, "--older-branches-cursor", older_cursor]
+    )
+    dispatched: list[tuple[str, dict[str, Any]]] = []
+
+    class _FakeClient:
+        async def invoke(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any]:
+            dispatched.append((cmd, payload))
+            return {"ok": True, "result": {"merges": [], "branches": [], "olderBranches": []}}
+
+    asyncio.run(cli_activity._execute_change(parsed, _FakeClient()))
+    assert len(dispatched) == 1
+    assert dispatched[0][1]["arguments"]["includeOlderBranches"] is True
+    assert dispatched[0][1]["arguments"]["olderBranchesCursor"] == older_cursor

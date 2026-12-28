@@ -138,6 +138,36 @@ describe("flowLayout", () => {
     expect(seen.x).toBeCloseTo(point.x, 5);
     expect(seen.y).toBeCloseTo(point.y, 5);
   });
+
+  it("keeps B1-B2-B3 left-to-right and keeps A beside B when a right drawer narrows the stage", () => {
+    const twoDir = {
+      directions: [
+        { id: "dir-a", revisions: ["a1"] },
+        { id: "dir-b", revisions: ["b1", "b2", "b3"] },
+      ],
+      parents: { a1: null, b1: null, b2: "b1", b3: "b2" },
+      board: { width: 1280, height: 800 },
+      compact: false,
+      zoom: 1,
+    };
+    for (const [width, height] of [
+      [1960, 1140],
+      [1684, 1140],
+      [1010, 700],
+      [734, 700],
+    ] as const) {
+      const layout = flowLayout({ ...twoDir, width, height });
+      const frameA = layout.frames.find((f) => f.direction === "dir-a")!;
+      const frameB = layout.frames.find((f) => f.direction === "dir-b")!;
+      expect(frameA.x).toBeLessThan(frameB.x);
+      expect(Math.abs(frameA.y - frameB.y)).toBeLessThan(1);
+      const b1 = layout.tiles.find((t) => t.revision === "b1")!;
+      const b2 = layout.tiles.find((t) => t.revision === "b2")!;
+      const b3 = layout.tiles.find((t) => t.revision === "b3")!;
+      expect(b1.x).toBeLessThan(b2.x);
+      expect(b2.x).toBeLessThan(b3.x);
+    }
+  });
 });
 
 it("knows the line of a version back to the first idea, once", () => {

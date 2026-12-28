@@ -244,6 +244,8 @@ export function useFileReaderComments({
   onScreen = true,
   requestedThreadFocus = null,
   column = null,
+  alwaysOpenOverview = false,
+  onCloseHost,
 }: {
   file: WorkspaceFileReadResult | null;
   /** An earlier version is shown: no comments on it. */
@@ -258,6 +260,10 @@ export function useFileReaderComments({
     openPaths: readonly string[];
     onOpenFile: (path: string) => void;
   }> | null;
+  /** Keep the comments overview built while hosted inside the whole-screen right drawer. */
+  alwaysOpenOverview?: boolean;
+  /** Optional host callback invoked when the panel closes while externally hosted. */
+  onCloseHost?: () => void;
 }): {
   margin: FileReaderComments | null;
   panel: ReactNode;
@@ -435,7 +441,8 @@ export function useFileReaderComments({
     setFocus(null);
     setOverviewOpenPath(null);
     setColumnOpen(false);
-  }, []);
+    onCloseHost?.();
+  }, [onCloseHost]);
   // A fresh read of the saved file (also refreshing what the reader shows).
   const readSaved = useCallback(async () => {
     if (!path) return null;
@@ -503,8 +510,10 @@ export function useFileReaderComments({
     : null;
   const operator = useOperatorIdentity();
   const unfinished = useUnfinishedComments(port, path, comments.marks, panelFocus ?? current);
-  const elsewhere = useWaitingElsewhere(inColumn && columnOpen ? port : null,
-    column ? otherPlaces(column.openPaths, path) : []);
+  const elsewhere = useWaitingElsewhere(
+    inColumn && (columnOpen || alwaysOpenOverview) ? port : null,
+    column ? otherPlaces(column.openPaths, path) : [],
+  );
   const waiting = useMemo(() => new Set(ownership.unsent.map(({ thread }) => thread.id)), [ownership.unsent]);
   const resolvedFold = useResolvedFold(path ?? "");
   const cards = useMemo(() => (inColumn ? { waiting, notSent: ownership.notSent, resolvedFold, onUnpick: () => setFocus(null) } : null),
@@ -550,7 +559,7 @@ export function useFileReaderComments({
       onClose={close}
       onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />
-  ) : path && (overviewOpenPath === path || (inColumn && columnOpen)) ? (
+  ) : path && (alwaysOpenOverview || overviewOpenPath === path || (inColumn && columnOpen)) ? (
     <FileNotesRail key={path} marks={comments.marks} operatorName={operator?.name} unfinished={unfinished} column={cards}
       earlier={comments.earlier && <EarlierFileComments path={path} port={port} marks={comments.marks} earlier={comments.earlier} />} onUnfinished={(next) => {
       setOverviewOpenPath(null);

@@ -96,6 +96,33 @@
       &[aria-selected="true"] { color: var(--lens-text-primary); background: var(--set-wash); }
     }
   }
+  .lens-page-line.lens-page-me {
+    min-height: 3.25rem;
+    margin-bottom: 0.25rem;
+  }
+  .lens-page-line.lens-page-me .lens-page-me-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+  .lens-page-line.lens-page-me .lens-page-me-name {
+    font-weight: 500;
+    color: var(--lens-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-page-line.lens-page-me .lens-page-me-sub {
+    margin-inline-start: 0;
+    font-size: 0.8125rem;
+    color: var(--lens-text-faint);
+  }
+  .lens-page-me-sep {
+    border: 0;
+    border-top: 1px solid var(--set-line, var(--lens-border-subtle));
+    margin: 0.5rem 0.75rem 0.625rem;
+  }
   .lens-page-list-foot { padding: 0.75rem 1.25rem 0.875rem; border-block-start: 1px solid var(--set-line); font-size: 0.8125rem; color: var(--lens-text-faint); }
 
   /* The page */

@@ -32,6 +32,20 @@ import { BranchesTile, StageRings } from "./StageRings";
 type ScopeView = "gates" | "all";
 
 function rowSubtitle(change: ChangeSummary): { text: string; stopped: boolean } {
+  if (change.notNeeded) {
+    return {
+      text: change.notNeeded.reason ? `Not needed · ${change.notNeeded.reason}` : "Not needed any more",
+      stopped: false,
+    };
+  }
+  if (change.mergedAnotherWay) {
+    return {
+      text: change.mergedAnotherWay.viaShortOid
+        ? `Came in another way (${change.mergedAnotherWay.viaShortOid})`
+        : "Came in another way",
+      stopped: false,
+    };
+  }
   if (change.gate?.stopped) {
     return { text: change.gate.reason || "Stopped", stopped: true };
   }
@@ -54,7 +68,15 @@ function historySubtitle(change: ChangeSummary): string {
   const parts: string[] = [];
   if (change.repoLabel) parts.push(change.repoLabel);
   if (change.tag === "critical") parts.push("critical");
-  if (change.gate?.stopped) {
+  if (change.notNeeded) {
+    parts.push(change.notNeeded.reason ? `not needed · ${change.notNeeded.reason}` : "not needed any more");
+  } else if (change.mergedAnotherWay) {
+    parts.push(
+      change.mergedAnotherWay.viaShortOid
+        ? `came in another way (${change.mergedAnotherWay.viaShortOid})`
+        : "came in another way",
+    );
+  } else if (change.gate?.stopped) {
     parts.push(change.gate.reason || `Stopped by ${change.gate.stoppedBy ?? "reviewer"}`);
   } else if (change.gate?.gateName && !change.historical) {
     parts.push(change.gate.reason || change.gate.gateName);
@@ -359,8 +381,8 @@ export function ChangesTab({
           store={store}
           projectId={projectId}
           repoId={selected.repoId}
-          oid={selected.merged ? selected.oid : null}
-          branch={selected.merged ? null : selected.branch}
+          oid={selected.kind === "branch" && selected.branch ? null : selected.oid}
+          branch={selected.kind === "branch" && selected.branch ? selected.branch : null}
           backLabel={scope === "all" ? "History" : "Changes"}
           onBack={() => navigateSelected(null)}
         />

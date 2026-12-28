@@ -10,11 +10,31 @@
  * Every mark flows through `recordLensPerfMark` -> `logs.append_perf_marks` -> unified `logs.db`.
  */
 
-import { recordLensPerfMark } from "./perfMarks";
+import { flushLensPerfMarks, recordLensPerfMark } from "./perfMarks";
 import { logRendererEvent } from "./rendererLog";
 
 const INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, [role='button'], [role='tab'], [role='menuitem'], [role='option'], [data-lens-pane]";
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "hidden",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+const TYPING_SUMMARY_INTERVAL_MS = 2000;
+const MAX_TYPING_SAMPLES = 256;
+
+type TypingSample = {
+  totalMs: number;
+  queueWaitMs: number;
+  handlerToPaintMs: number;
+};
 
 // What was pressed, from the program's own names. Never a label or a text.
 const CONTROLS: readonly (readonly [selector: string, name: string])[] = [
@@ -57,6 +77,11 @@ let loafObserver: PerformanceObserver | null = null;
 let roErrorListener: ((event: ErrorEvent) => void) | null = null;
 let pointerListener: ((event: Event) => void) | null = null;
 let keyListener: ((event: Event) => void) | null = null;
+let pageHideListener: (() => void) | null = null;
+let visibilityListener: (() => void) | null = null;
+let typingSamples: TypingSample[] = [];
+let typingFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let paintEpoch = 0;
 let lastLoafLogAt = 0;
 let lastRoLoopLogAt = 0;
 const RO_LOOP_RE = /ResizeObserver loop/i;
@@ -221,13 +246,123 @@ function describeInteractiveTarget(target: EventTarget | null): {
   };
 }
 
-function scheduleInteractionPaint(trigger: "click" | "keydown", target: EventTarget | null): void {
-  const info = describeInteractiveTarget(target);
+function isTextInputTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLTextAreaElement) return true;
+  if (target instanceof HTMLInputElement) {
+    return !NON_TEXT_INPUT_TYPES.has((target.type || "text").toLowerCase());
+  }
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return target.closest("[contenteditable='true'], [role='textbox']") !== null;
+}
+
+function measureEventStart(event: Event): { startedAt: number; queueWaitMs: number; handlerStart: number } {
+  const handlerStart = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const rawTs = event.timeStamp;
+  const startedAt =
+    typeof rawTs === "number" && Number.isFinite(rawTs) && rawTs >= 0 && rawTs <= handlerStart + 1
+      ? rawTs
+      : handlerStart;
+  return {
+    startedAt,
+    handlerStart,
+    queueWaitMs: Math.max(0, handlerStart - startedAt),
+  };
+}
+
+function percentileMs(values: readonly number[], p: number): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
+  return +sorted[idx]!.toFixed(1);
+}
+
+/** Flush accumulated text-field keystroke timings as one summary mark (zero keys or text). */
+export function flushTypingSummary(): void {
+  if (typingFlushTimer !== null) {
+    clearTimeout(typingFlushTimer);
+    typingFlushTimer = null;
+  }
+  if (typingSamples.length === 0) return;
+  const batch = typingSamples;
+  typingSamples = [];
+  const totals = batch.map((s) => s.totalMs);
+  const queues = batch.map((s) => s.queueWaitMs);
+  const handlers = batch.map((s) => s.handlerToPaintMs);
+  const p50 = percentileMs(totals, 50);
+  const surface = viewportSurface();
+  recordLensPerfMark("interaction_paint", p50, {
+    source: surface,
+    trace_id: mintClientTraceId(),
+    details: {
+      trigger: "typing_summary",
+      surface,
+      count: batch.length,
+      p50_ms: p50,
+      p95_ms: percentileMs(totals, 95),
+      max_ms: +Math.max(...totals).toFixed(1),
+      queue_wait_p50_ms: percentileMs(queues, 50),
+      queue_wait_p95_ms: percentileMs(queues, 95),
+      queue_wait_max_ms: +Math.max(...queues).toFixed(1),
+      handler_to_paint_p50_ms: percentileMs(handlers, 50),
+      handler_to_paint_p95_ms: percentileMs(handlers, 95),
+      over_16_count: totals.filter((v) => v > 16).length,
+      over_50_count: totals.filter((v) => v > 50).length,
+    },
+  });
+}
+
+function recordTypingSample(sample: TypingSample): void {
+  if (typingSamples.length >= MAX_TYPING_SAMPLES) typingSamples.shift();
+  typingSamples.push(sample);
+  if (typingFlushTimer === null) {
+    typingFlushTimer = setTimeout(flushTypingSummary, TYPING_SUMMARY_INTERVAL_MS);
+  }
+}
+
+function flushOnHide(): void {
+  paintEpoch += 1;
+  flushTypingSummary();
+  void flushLensPerfMarks();
+}
+
+function scheduleAfterPaint(callback: () => void): void {
+  const capturedEpoch = paintEpoch;
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      if (capturedEpoch !== paintEpoch) return;
+      requestAnimationFrame(() => {
+        if (capturedEpoch !== paintEpoch) return;
+        callback();
+      });
+    });
+  } else {
+    setTimeout(() => {
+      if (capturedEpoch !== paintEpoch) return;
+      callback();
+    }, 0);
+  }
+}
+
+function scheduleTypingKeyPaint(event: Event): void {
+  const { startedAt, handlerStart, queueWaitMs } = measureEventStart(event);
+  scheduleAfterPaint(() => {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    recordTypingSample({
+      totalMs: Math.max(0, now - startedAt),
+      queueWaitMs,
+      handlerToPaintMs: Math.max(0, now - handlerStart),
+    });
+  });
+}
+
+function scheduleInteractionPaint(trigger: "click" | "keydown", event: Event): void {
+  const info = describeInteractiveTarget(event.target);
   if (!info) return;
-  const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const { startedAt, handlerStart, queueWaitMs } = measureEventStart(event);
   const traceId = mintClientTraceId();
   const surface = viewportSurface();
-  const finish = () => {
+  scheduleAfterPaint(() => {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     recordLensPerfMark("interaction_paint", Math.max(0, now - startedAt), {
       source: surface,
@@ -237,18 +372,13 @@ function scheduleInteractionPaint(trigger: "click" | "keydown", target: EventTar
         surface,
         tag: info.tag,
         role: info.role,
+        queue_wait_ms: +queueWaitMs.toFixed(1),
+        handler_to_paint_ms: +Math.max(0, now - handlerStart).toFixed(1),
         ...(info.pane ? { pane: info.pane } : {}),
         ...(info.control ? { control: info.control } : {}),
       },
     });
-  };
-  if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(finish);
-    });
-  } else {
-    setTimeout(finish, 0);
-  }
+  });
 }
 
 /** Install always-on click/keypress-to-paint and main-thread longtask observers (idempotent). */
@@ -259,16 +389,26 @@ export function installResponsivenessObserver(): void {
   installed = true;
 
   pointerListener = (event: Event) => {
-    scheduleInteractionPaint("click", event.target);
+    scheduleInteractionPaint("click", event);
   };
   keyListener = (event: Event) => {
+    if (isTextInputTarget(event.target)) {
+      scheduleTypingKeyPaint(event);
+      return;
+    }
     const keyEvent = event as KeyboardEvent;
     if (keyEvent.key === "Enter" || keyEvent.key === "Escape" || keyEvent.key === " " || keyEvent.key === "Tab") {
-      scheduleInteractionPaint("keydown", event.target);
+      scheduleInteractionPaint("keydown", event);
     }
+  };
+  pageHideListener = () => flushOnHide();
+  visibilityListener = () => {
+    if (document.visibilityState === "hidden") flushOnHide();
   };
   document.addEventListener("pointerdown", pointerListener, { capture: true, passive: true });
   document.addEventListener("keydown", keyListener, { capture: true, passive: true });
+  window.addEventListener("pagehide", pageHideListener);
+  document.addEventListener("visibilitychange", visibilityListener);
 
   if (typeof PerformanceObserver !== "undefined") {
     try {
@@ -409,6 +549,18 @@ export function resetResponsivenessObserverForTest(): void {
   if (keyListener && typeof document !== "undefined") {
     document.removeEventListener("keydown", keyListener, { capture: true });
   }
+  if (pageHideListener && typeof window !== "undefined") {
+    window.removeEventListener("pagehide", pageHideListener);
+  }
+  if (visibilityListener && typeof document !== "undefined") {
+    document.removeEventListener("visibilitychange", visibilityListener);
+  }
+  paintEpoch += 1;
+  if (typingFlushTimer !== null) {
+    clearTimeout(typingFlushTimer);
+    typingFlushTimer = null;
+  }
+  typingSamples = [];
   if (longTaskObserver) {
     try {
       longTaskObserver.disconnect();
@@ -418,6 +570,8 @@ export function resetResponsivenessObserverForTest(): void {
   }
   pointerListener = null;
   keyListener = null;
+  pageHideListener = null;
+  visibilityListener = null;
   longTaskObserver = null;
   installed = false;
 }

@@ -233,6 +233,14 @@
       "violation": "maxEditBytes must be a positive integer up to 1073741824",
       "fix": "Use a positive byte ceiling such as 52428800"
     },
+    "surfaceWholeScreenInvalid": {
+      "violation": "surface wholeScreen declaration is invalid",
+      "fix": "Use { eligible?: boolean, leftTabs?: (up to 2), rightTabs?: (up to 3) } with unique id and label on each tab"
+    },
+    "fileEditorWholeScreenInvalid": {
+      "violation": "file editor wholeScreen declaration is invalid",
+      "fix": "Use { eligible?: boolean, leftTab?: { id, label, icon? }, rightTabs?: (up to 3) } with unique id and label on each tab"
+    },
     "panePickerRegionInvalid": {
       "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
       "fix": "Use \"main\", \"right\", or \"floating\""

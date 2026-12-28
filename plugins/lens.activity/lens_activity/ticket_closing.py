@@ -252,6 +252,8 @@ def _change_stands_passed(
     notes: Mapping[str, Any],
     live_agents: Mapping[str, tuple[str, str]] | None = None,
     expected_tip_oid: str | None = None,
+    allow_gate_event_fallback: bool = True,
+    require_tip_match: bool = False,
 ) -> bool:
     note_rec = notes.get(change_key)
     rev_id, rev_name, builder_ids, builder_names = _participants_for_raw(
@@ -267,6 +269,8 @@ def _change_stands_passed(
         builder_names=builder_names,
         live_agents=live_agents,
         expected_tip_oid=expected_tip_oid,
+        allow_gate_event_fallback=allow_gate_event_fallback,
+        require_tip_match=require_tip_match,
     )
 
 
@@ -311,6 +315,7 @@ def resolve_core_ticket_refs(
     raw_detail: Mapping[str, Any],
     repo_real: str | None,
     conn: Any,
+    strict_worktree: bool = False,
 ) -> tuple[str, list[str]]:
     """Return ``(status, refs)`` where status is ``'clear'``, ``'none'``, or ``'ambiguous'``."""
     kind = str(raw_detail.get("kind") or "")
@@ -320,7 +325,7 @@ def resolve_core_ticket_refs(
     if kind == "branch" or branch:
         worktree_base: str | None = None
         if branch and repo_real:
-            wt_map = service.reader.branch_worktree_map(repo_real)
+            wt_map = service.reader.branch_worktree_map(repo_real, strict=strict_worktree)
             worktree_base = wt_map.get(branch)
         refs = _core_refs_for_branch(branch, worktree_base)
     elif kind == "merge":
@@ -415,6 +420,7 @@ def _inspect_other_changes(
     needs_you_by_change: Mapping[str, list[dict[str, Any]]],
     live_agents: Mapping[str, tuple[str, str]] | None = None,
     now_ms: int | None = None,
+    strict_open_branches: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Inspect sibling changes per ticket: unpassed active, already passed, and stale (>7d) branches."""
     from lens.domains.projects.action_items import _read_connection
@@ -428,6 +434,15 @@ def _inspect_other_changes(
     config = service.store.ensure_config(project_id)
     repos = _linked_repos(project_id)
     seen_keys: set[str] = {current_change_key}
+
+    linked_refs_by_target: dict[str, tuple[set[str], set[str]]] = {}
+    if strict_open_branches:
+        for ref in target_refs:
+            ticket = attribution.tickets_by_ref.get(ref)
+            linked_refs_by_target[ref] = attribution.refs_for_ticket(
+                ticket.item_id if ticket is not None else "",
+                ref,
+            )
 
     with _read_connection() as conn:
         for repo in repos:
@@ -445,29 +460,99 @@ def _inspect_other_changes(
                     line_ref=line_ref,
                     line_oid=line_oid,
                 )
-                wt_map = service.reader.branch_worktree_map(repo.real)
-            except ValueError:
+                wt_map = service.reader.branch_worktree_map(
+                    repo.real, strict=strict_open_branches
+                )
+            except (ValueError, RuntimeError, OSError):
+                if strict_open_branches:
+                    raise
                 continue
 
             # 1. Unmerged branches standing in Review or In progress (never Older branches).
-            #    Branches with no commit for 7 days no longer hold a ticket; they are only named.
+            #    Branches merged another way, marked merged, marked not needed, or stale (> 7 days)
+            #    no longer hold a ticket open.
+            line_oid_val = (listed.get("repo") or {}).get("lineOid")
             for item in listed.get("unmerged") or ():
                 other_key = str(item.get("changeKey") or "")
                 if not other_key or other_key in seen_keys:
                     continue
+                other_note = notes.get(other_key)
+                other_tip = str(item.get("branchTipOid") or item.get("oid") or "").strip().lower() or None
+                from lens_activity.changes_store import effective_manual_resolution
+
+                if effective_manual_resolution(other_note, other_tip) in ("merged", "not_needed"):
+                    seen_keys.add(other_key)
+                    continue
                 other_branch = item.get("branch") if isinstance(item.get("branch"), str) else None
                 other_refs = _core_refs_for_branch(other_branch, wt_map.get(other_branch) if other_branch else None)
+                if strict_open_branches:
+                    matched_set: set[str] = {ref for ref in other_refs if ref in result}
+                    extra_refs = tuple(other_note.extra_tickets) if other_note is not None else ()
+                    for raw_extra in extra_refs:
+                        clean_extra = str(raw_extra or "").strip().upper()
+                        if clean_extra in result:
+                            matched_set.add(clean_extra)
+                    attr = attribution.resolve(
+                        oid=item.get("oid"),
+                        tip_oid=other_tip,
+                        commit_oids=item.get("commitOids") or (),
+                        own_oids=item.get("ownCommitOids"),
+                        branch=other_branch,
+                        subject=item.get("subject"),
+                        extra_refs=extra_refs,
+                    )
+                    for linked_ticket in attr.get("tickets") or ():
+                        t_ref = str(linked_ticket.get("ref") or "").strip().upper()
+                        if t_ref in result:
+                            matched_set.add(t_ref)
+                    for ref in target_refs:
+                        if ref in matched_set:
+                            continue
+                        linked_shas, linked_branches = linked_refs_by_target.get(ref, (set(), set()))
+                        if other_branch and other_branch in linked_branches:
+                            matched_set.add(ref)
+                            continue
+                        if linked_shas and other_tip and service.reader.branch_contains_any_sha(
+                            repo.real,
+                            tip_oid=other_tip,
+                            line_oid=str(line_oid_val) if line_oid_val else None,
+                            shas=linked_shas,
+                        ):
+                            matched_set.add(ref)
+                    if not matched_set:
+                        continue
+                    seen_keys.add(other_key)
+                    for ref in matched_set:
+                        result[ref]["unpassed"] += 1
+                    continue
                 if len(other_refs) != 1:
                     continue
                 only_ref = other_refs[0]
                 if only_ref not in result:
                     continue
                 seen_keys.add(other_key)
+                if (
+                    line_oid_val
+                    and other_branch
+                    and item.get("oid")
+                    and service.resolve_branch_merged_another_way(
+                        project_id,
+                        repo.id,
+                        label,
+                        repo.real,
+                        branch=other_branch,
+                        tip_oid=str(item["oid"]),
+                        line_oid=str(line_oid_val),
+                    )
+                    is not None
+                ):
+                    result[only_ref]["passed"] += 1
+                    continue
                 stage = classify_branch_stage(
                     item,
                     enabled_at=enabled_at,
                     attribution=attribution,
-                    note_rec=notes.get(other_key),
+                    note_rec=other_note,
                     verdicts=list(verdicts_by_change.get(other_key, ())),
                     needs_you=list(needs_you_by_change.get(other_key, ())),
                 )
@@ -522,7 +607,9 @@ def _inspect_other_changes(
                         line_ref=line_ref,
                         line_oid=line_oid,
                     )
-                except ValueError:
+                except (ValueError, RuntimeError, OSError):
+                    if strict_open_branches:
+                        raise
                     continue
                 for merge_item in found.get("merges") or ():
                     other_key = str(merge_item.get("changeKey") or "")
@@ -718,6 +805,7 @@ def plan_pass_ticket_closing(
     needs_you_by_change: Mapping[str, list[dict[str, Any]]],
     for_actor_id: str | None = None,
     live_agents: Mapping[str, tuple[str, str]] | None = None,
+    auto_close: bool = False,
 ) -> dict[str, Any]:
     """Compute which tickets a pass would close, and the exact button label and plain-word notes."""
     from lens.domains.projects.action_column_rules import read_scope_columns
@@ -750,6 +838,7 @@ def plan_pass_ticket_closing(
             raw_detail=raw_detail,
             repo_real=repo_real,
             conn=conn,
+            strict_worktree=auto_close,
         )
         if status_kind == "ambiguous":
             joined = ", ".join(refs)
@@ -819,7 +908,19 @@ def plan_pass_ticket_closing(
         }
 
     open_children = open_children_rows
-    core_open = scope_cols.kind_of(scope_cols.serve(core.status)) not in ("done", "dropped")
+    core_served_status = scope_cols.serve(core.status)
+    core_kind = scope_cols.kind_of(core_served_status)
+    if auto_close and core_kind not in ("active", "review", "done", "dropped"):
+        return {
+            "coreStatus": "clear",
+            "coreTicket": core_wire,
+            "ambiguousRefs": [],
+            "willClose": [],
+            "keptOpen": [],
+            "buttonLabel": "Pass it",
+            "note": f"{core.ref} is not in progress or review, so it does not close automatically.",
+        }
+    core_open = core_kind not in ("done", "dropped")
 
     check_refs = {core.ref, *(c.ref for c in open_children)}
     other_info = _inspect_other_changes(
@@ -833,6 +934,7 @@ def plan_pass_ticket_closing(
         notes=notes,
         needs_you_by_change=needs_you_by_change,
         live_agents=live_agents,
+        strict_open_branches=auto_close,
     )
 
     will_close: list[dict[str, Any]] = []
@@ -883,6 +985,9 @@ def plan_pass_ticket_closing(
             }
         )
     for child in open_children:
+        child_served_status = scope_cols.serve(child.status)
+        if auto_close and scope_cols.kind_of(child_served_status) not in ("active", "review"):
+            continue
         child_info = other_info.get(child.ref) or {"unpassed": 0, "passed": 0, "staleBranches": []}
         child_other = int(child_info["unpassed"])
         child_passed = 1 + int(child_info["passed"])
@@ -912,7 +1017,7 @@ def plan_pass_ticket_closing(
                     "itemId": child.item_id,
                     "ref": child.ref,
                     "projectId": child.project_id,
-                    "previousStatus": scope_cols.serve(child.status),
+                    "previousStatus": child_served_status,
                     "updatedAt": child.updated_at,
                     "isChild": True,
                 }
@@ -2215,12 +2320,22 @@ async def _close_planned_tickets(
         ref = str(target["ref"])
         target_project_id = str(target.get("projectId") or "")
 
-        def _done_col_for(pid: str = target_project_id) -> str | None:
+        def _check_target(iid: str = item_id, pid: str = target_project_id) -> tuple[str | None, bool]:
             with _read_connection() as conn:
-                return _done_column_id(read_scope_columns(conn, pid))
+                scope_cols = read_scope_columns(conn, pid)
+                done = _done_column_id(scope_cols)
+                if source == "git_merge":
+                    row = _lookup_ticket_by_id(conn, iid)
+                    if row is None or row.archived:
+                        return done, False
+                    if scope_cols.kind_of(scope_cols.serve(row.status)) not in ("active", "review"):
+                        return done, False
+                return done, True
 
         try:
-            done_col = await run_blocking(_done_col_for)
+            done_col, eligible = await run_blocking(_check_target)
+            if not eligible:
+                continue
             if not done_col:
                 refused.append({"ref": ref, "message": f"{ref} was not closed. The board has no Done column."})
                 continue
@@ -2309,42 +2424,11 @@ async def reconcile_merged_ticket_closing(
         repos = _linked_repos(project_id)
         if not repos:
             return {"candidates": [], "tipsToAdvance": {}}
-        notes = service.store.list_notes(project_id)
-        verdicts_by_change = service.store.list_verdicts(project_id)
-        needs_you_by_change = service._open_needs_you_by_change(project_id, live_agents=live_agents)
-        attribution = load_project_attribution(project_id, live_agents=live_agents)
         known_tips = dict(config.merge_close_tips or {})
-        tracked_branches_by_repo: dict[str, list[tuple[str, str]]] = {}
-        for bkey in sorted({ck for ck in (*notes.keys(), *verdicts_by_change.keys()) if ":branch:" in ck}):
-            note_rec = notes.get(bkey)
-            if (
-                note_rec is not None
-                and isinstance(note_rec.merge_close_effects, dict)
-                and note_rec.merge_close_effects.get("handled")
-            ):
-                continue
-            try:
-                rid, kind, target = _parse_change_key(bkey)
-            except ValueError:
-                continue
-            if kind == "branch":
-                tracked_branches_by_repo.setdefault(rid, []).append((bkey, target))
-
-        candidates: list[tuple[dict[str, Any], str, str]] = []
-        seen_keys: set[str] = set()
         tips_to_seed: dict[str, str] = {}
-        tips_to_advance: dict[str, str] = {}
+        moved_repos: list[tuple[Any, str, str | None, str | None, str, str, str]] = []
 
-        def _maybe_add(raw_item: dict[str, Any], repo_real: str, tip_key: str) -> None:
-            ck = str(raw_item.get("changeKey") or "")
-            if not ck or ck in seen_keys or not raw_item.get("merged"):
-                return
-            note_rec = notes.get(ck)
-            if note_rec is not None and isinstance(note_rec.merge_close_effects, dict) and note_rec.merge_close_effects.get("handled"):
-                return
-            seen_keys.add(ck)
-            candidates.append((dict(raw_item), repo_real, tip_key))
-
+        # Fast path: check each repo's current line tip first before loading attribution/notes/verdicts.
         for repo in repos:
             label = repo.label or os.path.basename(repo.real)
             line_cfg = config.lines.get(repo.id, {}) if isinstance(config.lines, dict) else {}
@@ -2368,6 +2452,59 @@ async def reconcile_merged_ticket_closing(
                 continue
             if prev_tip == current_tip:
                 continue
+            moved_repos.append((repo, label, line_ref, line_oid, tip_key, prev_tip, current_tip))
+
+        if tips_to_seed:
+            service.store.set_merge_close_tips(project_id, tips_to_seed, only_missing=True)
+        if not moved_repos:
+            return {"candidates": [], "tipsToAdvance": {}}
+
+        notes = service.store.list_notes(project_id)
+        verdicts_by_change = service.store.list_verdicts(project_id)
+        def _merge_effects_already_handled(
+            note_rec: Any,
+            *,
+            kind: str,
+            head_oid: str | None = None,
+        ) -> bool:
+            if note_rec is None or not isinstance(note_rec.merge_close_effects, dict):
+                return False
+            if not note_rec.merge_close_effects.get("handled"):
+                return False
+            if kind != "branch":
+                return True
+            clean_head = (head_oid or "").strip().lower()
+            recorded_head = str(note_rec.merge_close_effects.get("headOid") or "").strip().lower()
+            if not recorded_head:
+                return True
+            return bool(clean_head) and recorded_head == clean_head
+
+        tracked_branches_by_repo: dict[str, list[tuple[str, str]]] = {}
+        for bkey in sorted({ck for ck in (*notes.keys(), *verdicts_by_change.keys()) if ":branch:" in ck}):
+            try:
+                rid, kind, target = _parse_change_key(bkey)
+            except ValueError:
+                continue
+            if kind == "branch":
+                tracked_branches_by_repo.setdefault(rid, []).append((bkey, target))
+
+        candidates: list[tuple[dict[str, Any], str, str]] = []
+        seen_keys: set[str] = set()
+        tips_to_advance: dict[str, str] = {}
+
+        def _maybe_add(raw_item: dict[str, Any], repo_real: str, tip_key: str) -> None:
+            ck = str(raw_item.get("changeKey") or "")
+            if not ck or ck in seen_keys or not raw_item.get("merged"):
+                return
+            note_rec = notes.get(ck)
+            item_kind = str(raw_item.get("kind") or ("branch" if ":branch:" in ck else "merge"))
+            item_head = str(raw_item.get("headOid") or raw_item.get("oid") or "")
+            if _merge_effects_already_handled(note_rec, kind=item_kind, head_oid=item_head):
+                return
+            seen_keys.add(ck)
+            candidates.append((dict(raw_item), repo_real, tip_key))
+
+        for repo, label, line_ref, line_oid, tip_key, prev_tip, current_tip in moved_repos:
             try:
                 arriving_merges, direct_oids = service.reader.list_first_parent_arrivals(
                     repo.id,
@@ -2398,6 +2535,7 @@ async def reconcile_merged_ticket_closing(
                             branch=target,
                             line_ref=line_ref,
                             line_oid=line_oid,
+                            include_files=False,
                         )
                     except ValueError:
                         continue
@@ -2408,20 +2546,14 @@ async def reconcile_merged_ticket_closing(
                     tip_oid = str(br_detail.get("oid") or "")
                     if br_detail.get("merged") and tip_oid in direct_oids:
                         _maybe_add(br_detail, repo.real, tip_key)
+
             if not direct_read_incomplete:
                 tips_to_advance[tip_key] = current_tip
-
-        if tips_to_seed:
-            service.store.set_merge_close_tips(project_id, tips_to_seed, only_missing=True)
 
         return {
             "enabledAt": enabled_at,
             "candidates": candidates,
             "tipsToAdvance": tips_to_advance,
-            "notes": notes,
-            "verdictsByChange": verdicts_by_change,
-            "needsYouByChange": needs_you_by_change,
-            "attribution": attribution,
         }
 
     collected = await run_blocking(_collect_candidates)
@@ -2433,10 +2565,6 @@ async def reconcile_merged_ticket_closing(
         return []
 
     enabled_at = int(collected["enabledAt"])
-    notes = collected["notes"]
-    verdicts_by_change = collected["verdictsByChange"]
-    needs_you_by_change = collected["needsYouByChange"]
-    attribution = collected["attribution"]
     results: list[dict[str, Any]] = []
     incomplete_tip_keys: set[str] = set()
 
@@ -2448,44 +2576,116 @@ async def reconcile_merged_ticket_closing(
             continue
         _IN_FLIGHT_MERGE_CLOSES.add(flight_key)
         try:
-            # Re-check note inside lock guard so concurrent callers never double-close.
+            # Re-check note inside lock guard so concurrent callers never double-close,
+            # scoped to the current branch tip when handling a branch change.
             fresh_note = await run_blocking(service.store.get_note, project_id, ck)
+            item_kind = str(raw_item.get("kind") or ("branch" if ":branch:" in ck else "merge"))
+            item_head = str(raw_item.get("headOid") or raw_item.get("oid") or "").strip().lower()
             if (
                 fresh_note is not None
                 and isinstance(fresh_note.merge_close_effects, dict)
                 and fresh_note.merge_close_effects.get("handled")
             ):
-                continue
+                if item_kind != "branch":
+                    continue
+                recorded_head = str(fresh_note.merge_close_effects.get("headOid") or "").strip().lower()
+                if not recorded_head or (item_head and recorded_head == item_head):
+                    continue
 
             def _check_stop_and_plan() -> dict[str, Any]:
-                stopped = _change_has_other_stop(
-                    ck,
-                    raw_item,
-                    attribution=attribution,
-                    verdicts_by_change=verdicts_by_change,
-                    notes=notes,
-                    live_agents=live_agents,
+                current_repos = _linked_repos(project_id)
+                fresh_notes = service.store.list_notes(project_id)
+                fresh_verdicts = service.store.list_verdicts(project_id)
+                fresh_needs_you = service._open_needs_you_by_change(project_id, live_agents=live_agents)
+                fresh_attribution = service._load_attribution(
+                    project_id, current_repos, live_agents=live_agents
                 )
-                if not stopped and raw_item.get("kind") == "merge":
+                merge_branch: str | None = None
+                branch_key: str | None = None
+                branch_stub: dict[str, Any] | None = None
+                merge_tip_oid = (
+                    str(raw_item.get("branchTipOid") or raw_item.get("oid") or "").strip().lower() or None
+                )
+                if raw_item.get("kind") == "merge":
                     with _read_connection() as conn:
                         merge_branch = _merge_branch_from_board_links(
                             conn, raw_item.get("oid")
                         ) or extract_merge_branch_name(raw_item.get("subject"))
                     if merge_branch:
                         branch_key = f"{raw_item['repoId']}:branch:{merge_branch}"
-                        if branch_key in verdicts_by_change:
-                            branch_stub = {"kind": "branch", "changeKey": branch_key, "branch": merge_branch}
-                            if _change_has_other_stop(
-                                branch_key,
-                                branch_stub,
-                                attribution=attribution,
-                                verdicts_by_change=verdicts_by_change,
-                                notes=notes,
-                                live_agents=live_agents,
-                            ):
-                                stopped = True
+                        branch_stub = {
+                            "kind": "branch",
+                            "changeKey": branch_key,
+                            "branch": merge_branch,
+                            "branchTipOid": merge_tip_oid,
+                            "oid": merge_tip_oid,
+                            "commitOids": raw_item.get("commitOids") or (),
+                            "ownCommitOids": raw_item.get("ownCommitOids"),
+                        }
+
+                own_expected_tip = (
+                    merge_tip_oid
+                    if raw_item.get("kind") == "branch"
+                    else (str(raw_item.get("oid") or "").strip().lower() or None)
+                )
+
+                def _evaluate_verdicts(
+                    v_map: Mapping[str, list[Any]],
+                    n_map: Mapping[str, Any],
+                    attr_idx: AttributionIndex,
+                ) -> tuple[bool, bool]:
+                    is_stopped = _change_has_other_stop(
+                        ck,
+                        raw_item,
+                        attribution=attr_idx,
+                        verdicts_by_change=v_map,
+                        notes=n_map,
+                        live_agents=live_agents,
+                    )
+                    if not is_stopped and branch_key and branch_stub is not None and branch_key in v_map:
+                        if _change_has_other_stop(
+                            branch_key,
+                            branch_stub,
+                            attribution=attr_idx,
+                            verdicts_by_change=v_map,
+                            notes=n_map,
+                            live_agents=live_agents,
+                        ):
+                            is_stopped = True
+                    if is_stopped:
+                        return True, False
+
+                    is_passed = _change_stands_passed(
+                        ck,
+                        raw_item,
+                        attribution=attr_idx,
+                        verdicts_by_change=v_map,
+                        notes=n_map,
+                        live_agents=live_agents,
+                        expected_tip_oid=own_expected_tip,
+                        allow_gate_event_fallback=False,
+                        require_tip_match=True,
+                    )
+                    if not is_passed and branch_key and branch_stub is not None and branch_key in v_map:
+                        is_passed = _change_stands_passed(
+                            branch_key,
+                            branch_stub,
+                            attribution=attr_idx,
+                            verdicts_by_change=v_map,
+                            notes=n_map,
+                            live_agents=live_agents,
+                            expected_tip_oid=merge_tip_oid,
+                            allow_gate_event_fallback=False,
+                            require_tip_match=True,
+                        )
+                    return False, is_passed
+
+                stopped, passed = _evaluate_verdicts(fresh_verdicts, fresh_notes, fresh_attribution)
                 if stopped:
-                    return {"stopped": True, "plan": None}
+                    return {"stopped": True, "unpassed": False, "plan": None}
+                if not passed:
+                    return {"stopped": False, "unpassed": True, "plan": None}
+
                 plan = plan_pass_ticket_closing(
                     service,
                     project_id,
@@ -2493,14 +2693,27 @@ async def reconcile_merged_ticket_closing(
                     raw_detail=raw_item,
                     repo_real=repo_real,
                     enabled_at=enabled_at,
-                    attribution=attribution,
-                    verdicts_by_change=verdicts_by_change,
-                    notes=notes,
-                    needs_you_by_change=needs_you_by_change,
+                    attribution=fresh_attribution,
+                    verdicts_by_change=fresh_verdicts,
+                    notes=fresh_notes,
+                    needs_you_by_change=fresh_needs_you,
                     for_actor_id=None,
                     live_agents=live_agents,
+                    auto_close=True,
                 )
-                return {"stopped": False, "plan": plan}
+
+                # Recheck verdicts after planning and right before any board write so a concurrent
+                # STOP or withdrawn PASS never closes a ticket.
+                post_notes = service.store.list_notes(project_id)
+                post_verdicts = service.store.list_verdicts(project_id)
+                post_stopped, post_passed = _evaluate_verdicts(
+                    post_verdicts, post_notes, fresh_attribution
+                )
+                if post_stopped:
+                    return {"stopped": True, "unpassed": False, "plan": None}
+                if not post_passed:
+                    return {"stopped": False, "unpassed": True, "plan": None}
+                return {"stopped": False, "unpassed": False, "plan": plan}
 
             checked = await run_blocking(_check_stop_and_plan)
             now_ms = service.store.now_ms()
@@ -2508,12 +2721,26 @@ async def reconcile_merged_ticket_closing(
                 effects: dict[str, Any] = {
                     "handled": True,
                     "action": "merge",
+                    "headOid": raw_item.get("headOid") or raw_item.get("oid"),
                     "stopped": True,
                     "at": now_ms,
                     "closed": [],
                     "keptOpen": [],
                     "refused": [],
                     "note": "This change was merged while stopped, so no ticket was closed.",
+                }
+            elif checked["unpassed"]:
+                effects = {
+                    "handled": True,
+                    "action": "merge",
+                    "headOid": raw_item.get("headOid") or raw_item.get("oid"),
+                    "stopped": False,
+                    "unpassed": True,
+                    "at": now_ms,
+                    "closed": [],
+                    "keptOpen": [],
+                    "refused": [],
+                    "note": "This change was merged without a reviewer pass, so no ticket was closed.",
                 }
             else:
                 plan = checked["plan"]
@@ -2535,6 +2762,7 @@ async def reconcile_merged_ticket_closing(
                 effects = {
                     "handled": True,
                     "action": "merge",
+                    "headOid": raw_item.get("headOid") or raw_item.get("oid"),
                     "stopped": False,
                     "at": now_ms,
                     "coreStatus": plan.get("coreStatus"),
@@ -2570,6 +2798,223 @@ async def reconcile_merged_ticket_closing(
         await run_blocking(service.store.set_merge_close_tips, project_id, completed_tips)
 
     return results
+
+
+async def apply_resolution_ticket_effects(
+    service: Any,
+    app_handle: Any,
+    *,
+    project_id: str,
+    change_key: str,
+    resolution: str | None,
+    previous_note: Any,
+    actor_id: str,
+    actor_name: str,
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> dict[str, Any] | None:
+    """Apply ticket-closing or safe-reopening effects when a branch is marked merged or taken back."""
+    from lens.stores.blocking import run_blocking
+
+    clean_res = (resolution or "").strip().lower() or None
+    if clean_res == "clear":
+        clean_res = None
+
+    if clean_res == "merged":
+        def _prepare() -> dict[str, Any] | None:
+            try:
+                repo_id, kind, target = _parse_change_key(change_key)
+            except ValueError:
+                return None
+            try:
+                repo = service._find_repo(project_id, repo_id)
+            except ValueError:
+                return None
+            config = service.store.ensure_config(project_id)
+            enabled_at = int(config.enabled_at or 0)
+            line_cfg = config.lines.get(repo.id, {}) if isinstance(config.lines, dict) else {}
+            label = repo.label or os.path.basename(repo.real)
+            try:
+                raw_item = service.reader.read_change_detail(
+                    repo.id,
+                    label,
+                    repo.real,
+                    oid=target if kind in ("merge", "commit") else None,
+                    branch=target if kind == "branch" else None,
+                    line_ref=line_cfg.get("ref") if isinstance(line_cfg, dict) else None,
+                    line_oid=line_cfg.get("oid") if isinstance(line_cfg, dict) else None,
+                    include_files=False,
+                )
+            except ValueError:
+                raw_item = {
+                    "kind": kind,
+                    "changeKey": change_key,
+                    "repoId": repo.id,
+                    "branch": target if kind == "branch" else None,
+                    "oid": target if kind in ("merge", "commit") else None,
+                    "merged": True,
+                }
+            notes = service.store.list_notes(project_id)
+            verdicts_by_change = service.store.list_verdicts(project_id)
+            needs_you_by_change = service._open_needs_you_by_change(project_id, live_agents=live_agents)
+            attribution = service._load_attribution(project_id, (repo,), live_agents=live_agents)
+            stopped = _change_has_other_stop(
+                change_key,
+                raw_item,
+                attribution=attribution,
+                verdicts_by_change=verdicts_by_change,
+                notes=notes,
+                live_agents=live_agents,
+            )
+            if stopped:
+                return {"stopped": True, "plan": None, "raw": raw_item}
+            plan = plan_pass_ticket_closing(
+                service,
+                project_id,
+                change_key,
+                raw_detail=raw_item,
+                repo_real=repo.real,
+                enabled_at=enabled_at,
+                attribution=attribution,
+                verdicts_by_change=verdicts_by_change,
+                notes=notes,
+                needs_you_by_change=needs_you_by_change,
+                for_actor_id=None,
+                live_agents=live_agents,
+            )
+            return {"stopped": False, "plan": plan, "raw": raw_item}
+
+        prepared = await run_blocking(_prepare)
+        if prepared is None:
+            return None
+        now_ms = service.store.now_ms()
+        raw_item = prepared["raw"]
+        current_head = str(raw_item.get("headOid") or raw_item.get("oid") or "").strip().lower()
+        prev_effects = (
+            getattr(previous_note, "merge_close_effects", None)
+            if previous_note is not None and getattr(previous_note, "resolution", None) == "merged"
+            else None
+        )
+        prev_head = (
+            str(
+                getattr(previous_note, "resolution_head_oid", None)
+                or (prev_effects.get("headOid") if isinstance(prev_effects, dict) else "")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
+        same_tip_retry = (
+            isinstance(prev_effects, dict)
+            and bool(prev_effects.get("handled"))
+            and bool(prev_effects.get("manualResolution"))
+            and (not prev_head or not current_head or prev_head == current_head)
+        )
+        author = actor_name or actor_id or "operator"
+        if prepared["stopped"]:
+            if same_tip_retry:
+                return dict(prev_effects)
+            effects: dict[str, Any] = {
+                "handled": True,
+                "action": "merge",
+                "manualResolution": True,
+                "headOid": raw_item.get("headOid") or raw_item.get("oid"),
+                "stopped": True,
+                "at": now_ms,
+                "closed": [],
+                "keptOpen": [],
+                "refused": [],
+                "note": "This change was merged while stopped, so no ticket was closed.",
+            }
+        else:
+            plan = prepared["plan"]
+            closed, refused = await _close_planned_tickets(
+                app_handle,
+                plan=plan,
+                author=author,
+                source="manual_merge",
+            )
+            if plan.get("keptOpen"):
+                _, held_refused = await _move_kept_open_tickets_to_in_progress(
+                    app_handle,
+                    project_id=project_id,
+                    plan=plan,
+                    author=author,
+                    source="manual_merge",
+                )
+                refused.extend(held_refused)
+            if same_tip_retry:
+                # Retain untouched close receipts from earlier marks on this tip, while replacing
+                # any re-closed item's receipt with its newest actual closure so taking the mark
+                # back still matches the latest closedUpdatedAt.
+                if not closed and not refused:
+                    return dict(prev_effects)
+                by_item: dict[str, dict[str, Any]] = {}
+                order: list[str] = []
+                for entry in list(prev_effects.get("closed") or ()):
+                    eid = str(entry.get("itemId") or "")
+                    if eid:
+                        if eid not in by_item:
+                            order.append(eid)
+                        by_item[eid] = entry
+                for entry in closed:
+                    eid = str(entry.get("itemId") or "")
+                    if eid:
+                        if eid not in by_item:
+                            order.append(eid)
+                        by_item[eid] = entry
+                closed = [by_item[eid] for eid in order]
+            effects = {
+                "handled": True,
+                "action": "merge",
+                "manualResolution": True,
+                "headOid": raw_item.get("headOid") or raw_item.get("oid"),
+                "stopped": False,
+                "at": now_ms,
+                "coreStatus": plan.get("coreStatus"),
+                "coreRef": (plan.get("coreTicket") or {}).get("ref") if plan.get("coreTicket") else None,
+                "closed": closed,
+                "keptOpen": plan.get("keptOpen") or [],
+                "refused": refused,
+                "note": plan.get("note")
+                if (plan.get("keptOpen") or refused or (plan.get("coreStatus") == "clear" and plan.get("note")))
+                else None,
+            }
+        await run_blocking(
+            lambda: service.store.set_merge_close_effects(
+                project_id,
+                change_key,
+                effects,
+                repo_id=str(raw_item.get("repoId") or ""),
+                oid=raw_item.get("oid"),
+                branch=raw_item.get("branch"),
+                publish=True,
+            )
+        )
+        return effects
+
+    if clean_res is None and previous_note is not None and getattr(previous_note, "resolution", None) == "merged":
+        prev_effects = getattr(previous_note, "merge_close_effects", None)
+        if isinstance(prev_effects, dict) and prev_effects.get("manualResolution"):
+            closed_entries = list(prev_effects.get("closed") or ())
+            reopened: list[dict[str, Any]] = []
+            skipped: list[dict[str, Any]] = []
+            refused: list[dict[str, Any]] = []
+            if closed_entries:
+                reopened, skipped, refused = await _reopen_closed_entries(
+                    app_handle,
+                    project_id=project_id,
+                    entries=closed_entries,
+                    author=actor_name or actor_id or "operator",
+                    source="manual_merge_clear",
+                )
+            await run_blocking(service.store.clear_merge_close_effects, project_id, change_key)
+            return {
+                "action": "withdraw",
+                "reopened": reopened,
+                "skipped": skipped,
+                "refused": refused,
+            }
+    return None
 
 
 async def apply_manual_gate_event(

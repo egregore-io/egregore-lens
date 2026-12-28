@@ -4,6 +4,8 @@ export {
   hasSurfaceContribution,
   listSurfaceContributions,
   registerSurface,
+  subscribeSurfaceContribution,
+  subscribeSurfaceRegistry,
   unregisterSurface,
 } from "./surfaceRegistry";
 export { resolveSurface } from "./SurfaceResolver";

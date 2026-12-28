@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
+import type { PluginFileEditorWholeScreenDeclaration } from "@/plugin/manifest";
 
 export type BinaryEditSession = Readonly<{
   grantId: string;
@@ -61,6 +62,7 @@ export type SeatedFileEditorRegistration = Readonly<{
   extensions: readonly string[];
   binaryCapable: boolean;
   maxEditBytes: number;
+  wholeScreen?: PluginFileEditorWholeScreenDeclaration;
   Component: SeatedFileEditorComponent;
 }>;
 

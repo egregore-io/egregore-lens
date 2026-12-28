@@ -10,6 +10,7 @@ export type LookedAt = Readonly<{ icon: LucideIcon; words: string; title: string
 
 /** The files of each agent's unsent words. Like the words, they stay when the chat closes. */
 const unsentFiles = new Map<string, ComposerDraft>();
+const scrollMemory = new Map<string, { scrollTop: number; atEnd: boolean }>();
 const filesFor = (key: string) => {
   const known = unsentFiles.get(key);
   if (known) return known;
@@ -25,17 +26,22 @@ const nothing = () => () => {};
  * line and the field; opened, the chat above it. The messages and the way to
  * send are the agent's live chat, the unsent words stay when it closes.
  */
-export function SmallChat({ reach, agent, lookedAt, quiet = false, open, setOpen, pin, others, back, somebodyElse, openChat, dock }: {
+export function SmallChat({ reach, agent, lookedAt, quiet = false, open, visible = true, setOpen, pin, others, back, somebodyElse, openChat, dock, docked = false }: {
   reach: AgentReach; agent: ReachableAgent; lookedAt: LookedAt | null;
   /** It came by itself: the person goes on with what they do. */
   quiet?: boolean;
-  open: boolean; setOpen(open: boolean): void;
+  open: boolean;
+  /** Whether the panel is currently shown (e.g. active right-drawer tab). */
+  visible?: boolean;
+  setOpen(open: boolean): void;
   /** Absent where there is nothing to hold it for. */
   pin?: Readonly<{ held: boolean; toggle(): void }>;
   /** How many things need the person, at the key that leads to the menu. Null: there is no menu. */
   others: number | null; back(): void; somebodyElse(): void; openChat(): void;
   /** Absent where the page keeps the right rail closed. */
   dock?(unsent: UnsentWords): boolean;
+  /** Rendered inside the whole-screen right drawer (drawer header owns title & undock). */
+  docked?: boolean;
 }) {
   const session = useMemo(() => reach.openSession(agent.key), [reach, agent.key, agent.seat]);
   const read = useCallback(() => session?.getSnapshot() ?? null, [session]);
@@ -67,11 +73,24 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, setOpen
   const working = chat?.turnActive ?? agent.working;
   const refused = !chat ? "Connecting…" : chat.canSend === false || !chat.send ? chat.cannotSendReason ?? "It takes no messages now" : null;
 
-  useEffect(() => { if (!quiet) field.current?.focus({ preventScroll: true }); }, [agent.key, open, quiet, refused]);
-  useLayoutEffect(() => { atEnd.current = true; }, [agent.key, open]);
+  useEffect(() => { if (!quiet && visible) field.current?.focus({ preventScroll: true }); }, [agent.key, open, quiet, refused, visible]);
   useLayoutEffect(() => {
-    if (open && atEnd.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [agent.key, last?.body, last?.id, open, working]);
+    if (!open || !visible) return;
+    const saved = scrollMemory.get(agent.key);
+    atEnd.current = saved ? saved.atEnd : true;
+    if (log.current) {
+      if (saved && !saved.atEnd) {
+        log.current.scrollTop = saved.scrollTop;
+      } else {
+        log.current.scrollTop = log.current.scrollHeight;
+      }
+    }
+  }, [agent.key, open, visible]);
+  useLayoutEffect(() => {
+    if (open && visible && atEnd.current && log.current) {
+      log.current.scrollTop = log.current.scrollHeight;
+    }
+  }, [agent.key, last?.body, last?.id, open, visible, working]);
 
   const send = async () => {
     const text = words.trim();
@@ -107,18 +126,22 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, setOpen
   </IconButton>;
   const Along = along?.icon;
 
-  return <section className="lens-access-chat" aria-label={`Chat with ${name}`} data-choosing={choosing || undefined} onPaste={box.handlePaste} onDragOver={box.handleDragOver} onDrop={box.handleDrop}>
+  return <section className={`lens-access-chat${docked ? " is-docked" : ""}`} aria-label={`Chat with ${name}`} data-choosing={choosing || undefined} onPaste={box.handlePaste} onDragOver={box.handleDragOver} onDrop={box.handleDrop}>
     {open ? <>
-      <header>
+      {!docked ? <header>
         <Identicon seed={agent.seed} /><h2>{name}</h2>
         <Button variant="ghost" size="sm" className="lens-access-to-chat" onClick={openChat}><span>Open chat</span><ChevronRight aria-hidden="true" /></Button>
         {dock && <IconButton variant="ghost" size="icon-sm" aria-label="Dock to right rail" title="Dock to right rail"
           onClick={() => { if (!dock({ text: words, files, clear: () => setAgentPeekDraft(draftKey, "") })) setTrouble(`The chat with ${name} cannot be opened there right now. Try again in a moment.`); }}><PanelRight aria-hidden="true" /></IconButton>}
         {pinKey}
         <IconButton variant="ghost" size="icon-sm" aria-label="Hide the chat" title="Hide the chat" onClick={() => setOpen(false)}><ChevronDown aria-hidden="true" /></IconButton>
-      </header>
+      </header> : null}
       <div ref={log} className="lens-access-said" role="log" tabIndex={0} aria-label={`Messages with ${name}`}
-        onScroll={({ currentTarget: at }) => { atEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < 28; }}>
+        onScroll={({ currentTarget: at }) => {
+          if (at.clientHeight === 0 && at.scrollHeight === 0) return;
+          atEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < 28;
+          scrollMemory.set(agent.key, { scrollTop: at.scrollTop, atEnd: atEnd.current });
+        }}>
         {messages.map(({ id, mine, body, streaming, aside }) => aside ? <p key={id} className="lens-access-aside">{body}</p> : <div key={id} data-mine={mine || undefined}>
           <PeekMessageBody content={body} mine={mine} streaming={streaming} alreadyDecoded />
         </div>)}

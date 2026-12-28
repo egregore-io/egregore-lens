@@ -54,11 +54,11 @@ class ChangesListBody(_Body):
     projectId: str = Field(min_length=1, max_length=128)
     repoId: str | None = Field(default=None, max_length=128)
     limit: int = Field(default=30, ge=1, le=100)
-    mergesCursor: str | None = Field(default=None, max_length=300)
-    branchesCursor: str | None = Field(default=None, max_length=300)
+    mergesCursor: str | None = Field(default=None, max_length=8192)
+    branchesCursor: str | None = Field(default=None, max_length=8192)
     includeUnmerged: bool = True
     includeOlderBranches: bool = False
-    olderBranchesCursor: str | None = Field(default=None, max_length=300)
+    olderBranchesCursor: str | None = Field(default=None, max_length=8192)
     watch: bool = False
 
 
@@ -72,6 +72,26 @@ class ChangeDetailBody(_Body):
     oid: str | None = Field(default=None, max_length=64)
     branch: str | None = Field(default=None, max_length=256)
     watch: bool = False
+    includeFiles: bool = True
+
+
+class ChangeFilesBody(_Body):
+    projectId: str = Field(min_length=1, max_length=128)
+    repoId: str = Field(min_length=1, max_length=128)
+    oid: str | None = Field(default=None, max_length=64)
+    branch: str | None = Field(default=None, max_length=256)
+    baseOid: str | None = Field(default=None, max_length=64)
+    headOid: str | None = Field(default=None, max_length=64)
+    cursor: str | None = Field(default=None, max_length=64)
+
+
+class ChangeResolveBody(_Body):
+    projectId: str = Field(min_length=1, max_length=128)
+    changeKey: str = Field(min_length=1, max_length=300)
+    resolution: str = Field(min_length=1, max_length=32)
+    via: str | None = Field(default=None, max_length=300)
+    reason: str | None = Field(default=None, max_length=600)
+    expectedHeadOid: str | None = Field(default=None, max_length=64)
 
 
 class ChangeDiffBody(_Body):
@@ -79,6 +99,8 @@ class ChangeDiffBody(_Body):
     repoId: str = Field(min_length=1, max_length=128)
     oid: str | None = Field(default=None, max_length=64)
     branch: str | None = Field(default=None, max_length=256)
+    baseOid: str | None = Field(default=None, max_length=64)
+    headOid: str | None = Field(default=None, max_length=64)
     path: str | None = Field(default=None, max_length=512)
 
 
@@ -96,6 +118,7 @@ class ChangeVerdictBody(_Body):
     reason: str | None = Field(default=None, max_length=1000)
     commentId: str | None = Field(default=None, max_length=128)
     commentCount: int = Field(default=0, ge=0, le=1000)
+    expectedHeadOid: str | None = Field(default=None, max_length=64)
 
 
 class ChangeLinkTicketBody(_Body):
@@ -410,26 +433,55 @@ def register(host: Any) -> None:
         except RuntimeError:
             pass
 
-    def _schedule_merge_reconcile(project_id: str, _repo_real: str) -> None:
+    reconcile_tasks: dict[str, Any] = {}
+    reconcile_rerun: set[str] = set()
+
+    def _start_merge_reconcile_on_loop(project_id: str, app_handle: Any) -> None:
         import asyncio
+        from lens_activity.attribution_read import invalidate_project_attribution
         from lens_activity.ticket_closing import reconcile_merged_ticket_closing
 
+        if not project_id:
+            return
+        existing = reconcile_tasks.get(project_id)
+        if existing is not None and not existing.done():
+            reconcile_rerun.add(project_id)
+            return
+
+        async def _run() -> None:
+            while True:
+                reconcile_rerun.discard(project_id)
+                try:
+                    live = await _live_nexus_agents(app_handle)
+                    outcomes = await reconcile_merged_ticket_closing(
+                        changes_service, app_handle, project_id, live_agents=live
+                    )
+                    if outcomes:
+                        invalidate_project_attribution(project_id)
+                        await run_blocking(changes_store.publish_repo_refresh, project_id, "")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Background merge ticket reconciliation failed for %s: %s", project_id, exc)
+                if project_id not in reconcile_rerun:
+                    break
+
+        task = asyncio.create_task(_run())
+        reconcile_tasks[project_id] = task
+
+        def _cleanup(_t: Any) -> None:
+            if reconcile_tasks.get(project_id) is _t:
+                reconcile_tasks.pop(project_id, None)
+
+        task.add_done_callback(_cleanup)
+
+    def _schedule_merge_reconcile(project_id: str, _repo_real: str) -> None:
         loop = watch_runtime.get("loop")
         app = watch_runtime.get("app_handle")
         if loop is None or loop.is_closed():
             return
-
-        async def _run() -> None:
-            try:
-                live = await _live_nexus_agents(app)
-                await reconcile_merged_ticket_closing(
-                    changes_service, app, project_id, live_agents=live
-                )
-            except Exception as exc:
-                logger.warning("Background merge ticket reconciliation failed for %s: %s", project_id, exc)
-
         try:
-            asyncio.run_coroutine_threadsafe(_run(), loop)
+            loop.call_soon_threadsafe(_start_merge_reconcile_on_loop, project_id, app)
         except RuntimeError:
             pass
 
@@ -525,6 +577,11 @@ def register(host: Any) -> None:
     )
 
     async def _shutdown() -> None:
+        for task in list(reconcile_tasks.values()):
+            if not task.done():
+                task.cancel()
+        reconcile_tasks.clear()
+        reconcile_rerun.clear()
         board_hooks.unregister_review_message_enricher("lens.activity")
         board_hooks.unregister_review_state_observer("lens.activity")
         changes_service.close()
@@ -592,9 +649,14 @@ def register(host: Any) -> None:
 
         _capture_watch_runtime(app_handle)
         live_agents = await _live_nexus_agents(app_handle)
-        await reconcile_merged_ticket_closing(
-            changes_service, app_handle, body.projectId, live_agents=live_agents
-        )
+        if body.includeFiles:
+            await reconcile_merged_ticket_closing(
+                changes_service, app_handle, body.projectId, live_agents=live_agents
+            )
+        else:
+            # Keep the initial open fast (< 300 ms): run merge ticket closing in the background
+            # and publish the normal change event when anything closes (no timer).
+            _start_merge_reconcile_on_loop(body.projectId, app_handle)
         return await run_blocking(
             lambda: changes_service.read_detail(
                 body.projectId,
@@ -602,14 +664,73 @@ def register(host: Any) -> None:
                 oid=body.oid,
                 branch=body.branch,
                 watch=body.watch,
+                include_files=body.includeFiles,
                 live_agents=live_agents,
             )
         )
 
+    async def change_files(body: ChangeFilesBody, app_handle: Any) -> dict[str, Any]:
+        _capture_watch_runtime(app_handle)
+        live_agents = await _live_nexus_agents(app_handle)
+        has_base_oid = "baseOid" in body.model_fields_set
+        return await run_blocking(
+            lambda: changes_service.read_files(
+                body.projectId,
+                body.repoId,
+                oid=body.oid,
+                branch=body.branch,
+                base_oid=body.baseOid,
+                head_oid=body.headOid,
+                has_base_oid=has_base_oid,
+                cursor=body.cursor,
+                live_agents=live_agents,
+            )
+        )
+
+    async def change_resolve(body: ChangeResolveBody, app_handle: Any) -> dict[str, Any]:
+        from lens_activity.ticket_closing import apply_resolution_ticket_effects
+
+        _capture_watch_runtime(app_handle)
+        previous_note = await run_blocking(changes_store.get_note, body.projectId, body.changeKey)
+        record = await run_blocking(
+            lambda: changes_service.set_resolution(
+                body.projectId,
+                body.changeKey,
+                resolution=body.resolution,
+                via=body.via,
+                reason=body.reason,
+                by="operator",
+                by_name="You",
+                expected_head_oid=body.expectedHeadOid,
+            )
+        )
+        live_agents = await _live_nexus_agents(app_handle)
+        effects = await apply_resolution_ticket_effects(
+            changes_service,
+            app_handle,
+            project_id=body.projectId,
+            change_key=body.changeKey,
+            resolution=body.resolution,
+            previous_note=previous_note,
+            actor_id="operator",
+            actor_name="You",
+            live_agents=live_agents,
+        )
+        updated = await run_blocking(changes_store.get_note, body.projectId, body.changeKey)
+        return {"note": note_to_wire(updated or record), "ticketEffects": effects}
+
     async def change_diff(body: ChangeDiffBody, app_handle: Any) -> dict[str, Any]:
+        has_base_oid = "baseOid" in body.model_fields_set
         return await run_blocking(
             lambda: changes_service.read_diff(
-                body.projectId, body.repoId, oid=body.oid, branch=body.branch, path=body.path
+                body.projectId,
+                body.repoId,
+                oid=body.oid,
+                branch=body.branch,
+                base_oid=body.baseOid,
+                head_oid=body.headOid,
+                has_base_oid=has_base_oid,
+                path=body.path,
             )
         )
 
@@ -645,6 +766,7 @@ def register(host: Any) -> None:
                 comment_id=body.commentId,
                 comment_count=body.commentCount,
                 thread_page=thread_page,
+                expected_head_oid=body.expectedHeadOid,
             )
         )
         live_agents = await _live_nexus_agents(app_handle)
@@ -985,6 +1107,7 @@ def register(host: Any) -> None:
         return {"entry": entry}
 
     async def changes_list_tool(arguments: dict[str, Any], _caller: Any, app_handle: Any) -> dict[str, Any]:
+        from lens_activity.changes_service import compact_changes_list_for_tool
         from lens_activity.ticket_closing import reconcile_merged_ticket_closing
 
         live_agents = await _live_nexus_agents(app_handle)
@@ -1008,9 +1131,8 @@ def register(host: Any) -> None:
             )
         except ValueError as error:
             raise ToolInvalidInputError(str(error)) from error
-        # Kept for the page and for closing tickets; an agent is told only what the tool declares.
-        listed.pop("mergeCloseSince", None)
-        return listed
+        # Compact rows and enforce interop JSON limits with exact cursors; full text stays on change_detail.
+        return compact_changes_list_for_tool(listed)
 
     async def change_builder_note_tool(arguments: dict[str, Any], caller: Any, app_handle: Any) -> dict[str, Any]:
         if caller.agent_id == "local-cli":
@@ -1108,6 +1230,7 @@ def register(host: Any) -> None:
                     comment_id=arguments.get("commentId"),
                     thread_page=thread_page,
                     live_agents=live_agents,
+                    expected_head_oid=arguments.get("expectedHeadOid"),
                 )
             )
         except ValueError as error:
@@ -1160,6 +1283,49 @@ def register(host: Any) -> None:
         except ValueError as error:
             raise ToolInvalidInputError(str(error)) from error
 
+    async def change_resolve_tool(arguments: dict[str, Any], caller: Any, app_handle: Any) -> dict[str, Any]:
+        from lens_activity.ticket_closing import apply_resolution_ticket_effects
+
+        actor_id = "operator" if caller.agent_id == "local-cli" else caller.agent_id
+        actor_name = "You" if caller.agent_id == "local-cli" else caller.name
+        previous_note = await run_blocking(
+            changes_store.get_note, arguments["projectId"], arguments["changeKey"]
+        )
+        try:
+            record = await run_blocking(
+                lambda: changes_service.set_resolution(
+                    arguments["projectId"],
+                    arguments["changeKey"],
+                    resolution=arguments["resolution"],
+                    via=arguments.get("via"),
+                    reason=arguments.get("reason"),
+                    by=actor_id,
+                    by_name=actor_name,
+                    expected_head_oid=arguments.get("expectedHeadOid"),
+                )
+            )
+        except ValueError as error:
+            raise ToolInvalidInputError(str(error)) from error
+        live_agents = await _live_nexus_agents(app_handle)
+        effects = await apply_resolution_ticket_effects(
+            changes_service,
+            app_handle,
+            project_id=arguments["projectId"],
+            change_key=arguments["changeKey"],
+            resolution=arguments["resolution"],
+            previous_note=previous_note,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            live_agents=live_agents,
+        )
+        updated = await run_blocking(
+            changes_store.get_note, arguments["projectId"], arguments["changeKey"]
+        )
+        out: dict[str, Any] = {"note": note_to_wire(updated or record)}
+        if effects is not None:
+            out["ticketEffects"] = effects
+        return out
+
     for command in (
         strips,
         entries,
@@ -1168,7 +1334,9 @@ def register(host: Any) -> None:
         changes_list,
         changes_unwatch,
         change_detail,
+        change_files,
         change_diff,
+        change_resolve,
         commit_detail,
         change_verdict,
         change_link_ticket,
@@ -1192,3 +1360,4 @@ def register(host: Any) -> None:
     host.tool("change_proof_add", change_proof_add_tool)
     host.tool("change_verdict", change_verdict_tool)
     host.tool("change_assign", change_assign_tool)
+    host.tool("change_resolve", change_resolve_tool)

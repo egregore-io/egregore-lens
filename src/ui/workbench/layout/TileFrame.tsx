@@ -15,6 +15,8 @@ import { cn } from "@/lib/utils";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { useDecoTheme } from "@/lib/lensTheme";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { useRailShell } from "@/stores/workbench/railShell";
+import { useCanTakeWholeScreen } from "@/ui/workbench/wholeScreen";
 import { CompanionControls } from "@/ui/workbench/frame/CompanionControls";
 import { useTileRowExtras } from "@/ui/workbench/frame/tileRowExtras";
 
@@ -66,6 +68,13 @@ export function TileFrame({
   const chat = surface.presentation === "chat" || (surface.kind === "chat" && egregoreChatEnabled);
   const deco = useDecoTheme();
   const phone = usePhoneLayout();
+  const railShell = useRailShell();
+  const wholeScreenEligible = useCanTakeWholeScreen(surface);
+  const wholeScreen =
+    expanded === true &&
+    !phone &&
+    railShell.narrow !== true &&
+    wholeScreenEligible;
   const quietRow = deco && !phone && paneRow && placement === "main" && !chat;
   const handleMouseDownCapture = (event: ReactMouseEvent<HTMLElement>) => {
     const target = event.target;
@@ -100,6 +109,7 @@ export function TileFrame({
       // always on screen and clickable, including after a reload restores the
       // expanded state with no pointer over the row.
       generalAlwaysVisible={expanded === true}
+      wholeScreen={wholeScreen}
       // Work-area panes only: the rail keeps today's rows until story 5.
       identityFallback={paneRow ? rowExtras?.identityFallback?.(surface) : undefined}
       extraTools={paneRow ? rowExtras?.extraTools?.(surface) : undefined}

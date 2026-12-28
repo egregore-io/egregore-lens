@@ -8,7 +8,10 @@ import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { resetSurfaceHeadersForTest, useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { createDefaultLayout, createIdFactory, openSurface } from "@/ui/workbench/protocol";
-import { isPanelDragActive } from "@/ui/workbench/routing/panelDragSignals";
+import {
+  isMovementActive,
+  isPanelDragActive,
+} from "@/ui/workbench/routing/panelDragSignals";
 import * as railShell from "@/stores/workbench/railShell";
 import { TiledLayout } from "../TiledLayout";
 import { useGrowInPlace } from "../useGrowInPlace";
@@ -17,7 +20,14 @@ const TWO_SIZES = { growsInPlace: true };
 const CENTRE = 1200;
 const PLACE = 340;
 
-type Moved = { from: string; to: string; animation: { onfinish: (() => void) | null; cancel: ReturnType<typeof vi.fn> } };
+type Moved = {
+  frames: Keyframe[];
+  animation: {
+    onfinish: (() => void) | null;
+    oncancel: (() => void) | null;
+    cancel: ReturnType<typeof vi.fn>;
+  };
+};
 let moves: Moved[] = [];
 let calm = false;
 let painted: number | null = null;
@@ -31,9 +41,15 @@ beforeEach(() => {
     matches: calm && query.includes("reduced-motion"), addEventListener() {}, removeEventListener() {},
   }));
   Element.prototype.animate = function animate(frames) {
-    const [first, last] = frames as { width: string }[];
-    const animation = { onfinish: null, cancel: vi.fn() };
-    moves.push({ from: first!.width, to: last!.width, animation });
+    const list = Array.isArray(frames) ? (frames as Keyframe[]) : [];
+    const animation = {
+      onfinish: null as (() => void) | null,
+      oncancel: null as (() => void) | null,
+      cancel: vi.fn(function (this: { oncancel: (() => void) | null }) {
+        this.oncancel?.();
+      }),
+    };
+    moves.push({ frames: list, animation });
     return animation as unknown as Animation;
   };
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(CENTRE);
@@ -99,10 +115,18 @@ it("grows out of its place and back as one mounted pane, with its row and text",
   expect(button.closest("[data-frame-general]")).toBeNull();
 
   fireEvent.click(button);
-  expect(moves.map(({ from, to }) => [from, to])).toEqual([[`${PLACE}px`, `${CENTRE}px`]]);
+  expect(moves).toHaveLength(1);
+  // Compositor-only transform + opacity (no layout width/height animation).
+  for (const frame of moves[0]!.frames) {
+    expect(frame.width).toBeUndefined();
+    expect(frame.height).toBeUndefined();
+    expect(frame.transform).toBeTypeOf("string");
+  }
+  expect(isMovementActive()).toBe(true);
   expect(pane.slot().dataset.inPlace).toBe("growing");
   expect(pane.content().dataset.sideMotion).toBe("growing");
   pane.finish();
+  expect(isMovementActive()).toBe(false);
   expect(pane.slot().dataset.inPlace).toBe("large");
   expect(pane.content().dataset.sideMotion).toBeUndefined();
   expect(pane.size()!.getAttribute("aria-label")).toBe("Restore");
@@ -110,11 +134,14 @@ it("grows out of its place and back as one mounted pane, with its row and text",
   expect(pane.container.querySelector(".lens-tiled-side [data-surface-frame-row]")).toBeNull();
 
   fireEvent.click(pane.size()!);
-  expect([moves[1]!.from, moves[1]!.to]).toEqual([`${CENTRE}px`, `${PLACE}px`]);
+  expect(moves).toHaveLength(2);
+  expect(moves[1]!.frames[0]!.transform).toMatch(/^translateX\(-\d+px\)$/);
+  expect(moves[1]!.frames[1]!.transform).toBe("translateX(0)");
   expect(pane.slot().dataset.inPlace).toBe("shrinking");
   // What it holds can give way before the pane is too narrow for it.
   expect(pane.content().style.getPropertyValue("--side-motion-end")).toBe(`${PLACE}px`);
   pane.finish();
+  expect(isMovementActive()).toBe(false);
   expect(pane.content().style.getPropertyValue("--side-motion-end")).toBe("");
   expect(pane.slot().dataset.inPlace).toBeUndefined();
   expect(screen.getByRole("textbox", { name: "Draft" })).toBe(draft);
@@ -127,7 +154,10 @@ it("turns round from where it is", () => {
   painted = 700;
   fireEvent.click(pane.size()!);
   expect(moves[0]!.animation.cancel).toHaveBeenCalledOnce();
-  expect([moves[1]!.from, moves[1]!.to]).toEqual(["700px", `${PLACE}px`]);
+  expect(moves[1]!.frames[0]!.transform).toBe("translateX(-48px)");
+  expect(moves[1]!.frames[1]!.transform).toBe("translateX(0)");
+  pane.finish();
+  expect(isMovementActive()).toBe(false);
 });
 
 it("changes at once with reduced motion", () => {
@@ -161,7 +191,8 @@ it("gives the centre back when its edge is pulled, and keeps it after a small pu
   pull(480);
   expect(pane.layout.state.maximized).toBeNull();
   expect(pane.layout.state.regions.right.size).toBeCloseTo(0.6);
-  expect(moves.at(-1)).toMatchObject({ from: "720px", to: `${PLACE}px` });
+  expect(moves.at(-1)!.frames[0]!.transform).toMatch(/^translateX\(-\d+px\)$/);
+  expect(moves.at(-1)!.frames[1]!.transform).toBe("translateX(0)");
 });
 
 it("leaves nothing of a pull behind when the pane shrinks or goes away under it", () => {
@@ -183,8 +214,9 @@ it("leaves nothing of a pull behind when the pane shrinks or goes away under it"
   fireEvent.click(pane.size()!);
   expect(isPanelDragActive()).toBe(false);
   expect(edge.style.translate).toBe("");
-  // It goes on from where it was pulled to.
-  expect(moves.at(-1)).toMatchObject({ from: "800px", to: `${PLACE}px` });
+  // It goes on from where it was pulled to on the compositor.
+  expect(moves.at(-1)!.frames[0]!.transform).toMatch(/^translateX\(-\d+px\)$/);
+  expect(moves.at(-1)!.frames[1]!.transform).toBe("translateX(0)");
   pane.finish();
   expect(pane.content().dataset.sideMotion).toBeUndefined();
   expect(pane.slot().style.width).toBe("");

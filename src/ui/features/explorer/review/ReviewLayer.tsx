@@ -20,6 +20,7 @@ import { ReviewNoteCard } from "./ReviewNoteCard";
 import { withMentionOwner } from "@/ui/features/comments/CommentMentions";
 import { sayUnseen } from "@/ui/features/comments/unseenResult";
 import { Identicon } from "@/ui/design/primitives";
+import { useWholeScreenRightControls, WholeScreenRightTab } from "@/ui/workbench/wholeScreen";
 import { reviewSentToAll } from "./reviewMentions";
 import { ReviewSendIsland, useReviewSendIsland } from "./ReviewSendIsland";
 import { reviewSendReportLines } from "./sendReviewNote";
@@ -74,7 +75,9 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     props.onZoomChange?.(next);
   };
   const floatingNotes = props.notesLayout === "floating";
-  const showNotes = floatingNotes ? Boolean(props.notesOpen) : true;
+  const rightControls = useWholeScreenRightControls();
+  const drawerHostedNotes = Boolean(props.notesInWholeScreenDrawer);
+  const showNotes = drawerHostedNotes ? rightControls.open : floatingNotes ? Boolean(props.notesOpen) : true;
   const placement = useNotesPlacement(props.mockupDock === "desktop", props.notesOperator);
   const dock = placement.floating ? undefined : props.mockupDock;
   const [missing, setMissing] = useState<{ version: number; ids: Set<string> }>();
@@ -408,7 +411,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   }
 
   function open(noteId: string, jump = false) {
-    if (dock && !showNotes) props.onNotesOpenChange?.(true);
+    if (drawerHostedNotes) rightControls.openTab("notes");
+    else if (dock && !showNotes) props.onNotesOpenChange?.(true);
     if (noteId !== id) {
       setReplyVersion(null);
       leaveDraft();
@@ -940,12 +944,22 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
           onSend={sendWaiting}
         />
       </section>
-      {showNotes &&
+      {drawerHostedNotes ? (
+        <WholeScreenRightTab
+          id="notes"
+          label="Notes"
+          badge={notes.filter((n) => !n.resolved).length}
+        >
+          {notesRail}
+        </WholeScreenRightTab>
+      ) : (
+        showNotes &&
         (floatingNotes ? (
           <div className="review-floating-notes">{notesRail}</div>
         ) : (
           notesRail
-        ))}
+        ))
+      )}
     </div>
   );
 }

@@ -186,6 +186,25 @@ export type ChangeBuild = Readonly<{
   commit?: string | null;
 }>;
 
+export type ChangeMergedAnotherWay = Readonly<{
+  method: "cherry" | "noop_merge" | "manual";
+  viaOid: string | null;
+  viaShortOid: string | null;
+  viaChangeKey: string | null;
+  viaTitle: string | null;
+  reason: string | null;
+  by: string | null;
+  byName: string | null;
+  at: number | null;
+}>;
+
+export type ChangeNotNeeded = Readonly<{
+  reason: string;
+  by: string | null;
+  byName: string | null;
+  at: number | null;
+}>;
+
 export type ChangeSummary = Readonly<{
   kind: "merge" | "branch" | "commit";
   changeKey: string;
@@ -198,6 +217,8 @@ export type ChangeSummary = Readonly<{
   branchTipOid: string | null;
   branch: string | null;
   merged: boolean;
+  mergedAnotherWay?: ChangeMergedAnotherWay | null;
+  notNeeded?: ChangeNotNeeded | null;
   historical: boolean;
   inProgress?: boolean;
   readyForReview?: boolean;
@@ -258,15 +279,34 @@ export type ChangeDetail = ChangeSummary & Readonly<{
   commitsCount?: number;
   commitOids?: readonly string[];
   beganAt?: number;
+  filesLoaded?: boolean;
   files: readonly ChangeFileMeta[];
   filesTruncated: boolean;
+  filesNextCursor?: string | null;
   children: readonly ChangeSummary[];
   gates: readonly GateDef[];
   passPlan?: ChangePassPlan | null;
+  passPlanError?: string | null;
   /** Commits that came after the explanation was written. */
   newerThanWords?: number;
   /** What of it the running program has. Null: it does not come from this repository. */
   release?: Readonly<{ state: "all" | "part" | "none"; newer: number }> | null;
+}>;
+
+export type ChangeFilesResponse = Readonly<{
+  changeKey: string;
+  headOid: string;
+  baseOid: string | null;
+  filesLoaded: boolean;
+  files: readonly ChangeFileMeta[];
+  filesCount: number;
+  filesTruncated: boolean;
+  nextCursor: string | null;
+  additions: number;
+  deletions: number;
+  children: readonly ChangeSummary[];
+  passPlan: ChangePassPlan | null;
+  passPlanError?: string | null;
 }>;
 
 export type DiffLineKind = "context" | "add" | "del" | "moved_from" | "moved_to";
@@ -301,6 +341,8 @@ export type FileDiff = Readonly<{
 
 export type ChangeDiffResponse = Readonly<{
   changeKey: string;
+  baseOid?: string | null;
+  headOid?: string;
   files: readonly FileDiff[];
   truncated: boolean;
 }>;
@@ -898,7 +940,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
   async function readDetail(
     projectId: string,
     repoId: string,
-    target: { oid?: string | null; branch?: string | null; watch?: boolean },
+    target: { oid?: string | null; branch?: string | null; watch?: boolean; includeFiles?: boolean },
   ): Promise<ChangeDetail> {
     return backend.invoke<ChangeDetail>(
       "change_detail",
@@ -907,18 +949,76 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
         repoId,
         ...(target.branch ? { branch: target.branch } : target.oid ? { oid: target.oid } : {}),
         ...(target.watch ? { watch: true } : {}),
+        ...(target.includeFiles === false ? { includeFiles: false } : {}),
       },
       { read: true },
     );
   }
 
+  async function readFiles(
+    projectId: string,
+    repoId: string,
+    target: {
+      oid?: string | null;
+      branch?: string | null;
+      baseOid?: string | null;
+      headOid?: string | null;
+      cursor?: string | null;
+    },
+  ): Promise<ChangeFilesResponse> {
+    return backend.invoke<ChangeFilesResponse>(
+      "change_files",
+      {
+        projectId,
+        repoId,
+        ...(target.branch ? { branch: target.branch } : target.oid ? { oid: target.oid } : {}),
+        ...(target.baseOid !== undefined ? { baseOid: target.baseOid } : {}),
+        ...(target.headOid ? { headOid: target.headOid } : {}),
+        ...(target.cursor ? { cursor: target.cursor } : {}),
+      },
+      { read: true },
+    );
+  }
+
+  async function resolveChange(
+    projectId: string,
+    changeKey: string,
+    input: {
+      resolution: "merged" | "not_needed" | "clear";
+      via?: string | null;
+      reason?: string | null;
+      expectedHeadOid?: string | null;
+    },
+  ): Promise<void> {
+    await backend.invoke("change_resolve", {
+      projectId,
+      changeKey,
+      resolution: input.resolution,
+      ...(input.via ? { via: input.via } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
+      ...(input.expectedHeadOid ? { expectedHeadOid: input.expectedHeadOid } : {}),
+    });
+    const channel = channels.get(projectId);
+    if (channel) {
+      if (channel.listeners.size > 0) requestReload(channel);
+      notifyEventListeners(channel);
+    }
+  }
+
   async function readDiff(
     projectId: string,
     repoId: string,
-    target: { oid?: string | null; branch?: string | null; headOid?: string | null; path?: string | null },
+    target: {
+      oid?: string | null;
+      branch?: string | null;
+      baseOid?: string | null;
+      headOid?: string | null;
+      path?: string | null;
+    },
   ): Promise<ChangeDiffResponse> {
     const effectiveOid = target.headOid ?? target.oid ?? null;
-    const cacheKey = `${projectId}|${repoId}|${effectiveOid ?? ""}|${target.branch ?? ""}|${target.path ?? ""}`;
+    const baseKey = target.baseOid === undefined ? "" : (target.baseOid ?? "root");
+    const cacheKey = `${projectId}|${repoId}|${baseKey}|${effectiveOid ?? ""}|${target.branch ?? ""}|${target.path ?? ""}`;
     const cached = diffCache.get(cacheKey);
     if (cached) return cached;
     const loaded = await backend.invoke<ChangeDiffResponse>(
@@ -928,6 +1028,8 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
         repoId,
         ...(target.branch ? { branch: target.branch } : {}),
         ...(effectiveOid ? { oid: effectiveOid } : {}),
+        ...(target.baseOid !== undefined ? { baseOid: target.baseOid } : {}),
+        ...(target.headOid ? { headOid: target.headOid } : {}),
         ...(target.path ? { path: target.path } : {}),
       },
       { read: true },
@@ -979,6 +1081,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
       reason?: string | null;
       commentId?: string | null;
       commentCount?: number;
+      expectedHeadOid?: string | null;
     },
   ): Promise<void> {
     await backend.invoke("change_verdict", {
@@ -987,6 +1090,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
       verdict: input.verdict,
       ...(input.reason ? { reason: input.reason } : {}),
       ...(input.commentId ? { commentId: input.commentId } : {}),
+      ...(input.expectedHeadOid ? { expectedHeadOid: input.expectedHeadOid } : {}),
       commentCount: input.commentCount ?? 0,
     });
     const channel = channels.get(projectId);
@@ -1115,12 +1219,14 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
     loadMoreBranches,
     loadOlderBranches,
     readDetail,
+    readFiles,
     readDiff,
     readTicketChanges,
     readCommitDetail,
     linkTicket,
     assign,
     setVerdict,
+    resolveChange,
     recordGateEvent,
     answerNeedsYou,
     answerDecision,
@@ -1256,17 +1362,123 @@ export function useChangeDetailTarget(
     key: string | null;
     detail: ChangeDetail | null;
     loading: boolean;
+    loadingFiles: boolean;
+    loadingMoreFiles: boolean;
     error: string | null;
-  }>({ key: null, detail: null, loading: false, error: null });
+    filesError: string | null;
+  }>({
+    key: null,
+    detail: null,
+    loading: false,
+    loadingFiles: false,
+    loadingMoreFiles: false,
+    error: null,
+    filesError: null,
+  });
+
+  const retryFilesRef = useRef<(() => void) | null>(null);
+  const loadMoreFilesRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!targetKey) {
-      setState({ key: null, detail: null, loading: false, error: null });
+      retryFilesRef.current = null;
+      loadMoreFilesRef.current = null;
+      setState({
+        key: null,
+        detail: null,
+        loading: false,
+        loadingFiles: false,
+        loadingMoreFiles: false,
+        error: null,
+        filesError: null,
+      });
       return;
     }
     let alive = true;
     let inFlight = false;
     let pending = false;
+    let runSeq = 0;
+    let mismatchRetries = 0;
+
+    const loadChangeFiles = (baseDetail: ChangeDetail, seq: number) => {
+      if (!alive || seq !== runSeq) return;
+      setState((prev) =>
+        prev.key === targetKey ? { ...prev, loadingFiles: true, filesError: null } : prev,
+      );
+      void store
+        .readFiles(projectId, repoId, {
+          oid,
+          branch,
+          baseOid: baseDetail.baseOid,
+          headOid: baseDetail.headOid,
+        })
+        .then((filesRes) => {
+          if (!alive || seq !== runSeq) return;
+          const sameBase = (filesRes.baseOid ?? null) === (baseDetail.baseOid ?? null);
+          if (
+            filesRes.filesLoaded === false ||
+            filesRes.changeKey !== baseDetail.changeKey ||
+            filesRes.headOid !== baseDetail.headOid ||
+            !sameBase
+          ) {
+            // A commit or base shift arrived between detail and files reads: re-read cleanly and never mix states.
+            if (mismatchRetries < 2) {
+              mismatchRetries += 1;
+              runRead();
+            } else {
+              setState((prev) =>
+                prev.key === targetKey
+                  ? {
+                      ...prev,
+                      loadingFiles: false,
+                      filesError: "This change moved while reading. Try again.",
+                    }
+                  : prev,
+              );
+            }
+            return;
+          }
+          mismatchRetries = 0;
+          setState((prev) => {
+            if (prev.key !== targetKey || !prev.detail) return prev;
+            if (
+              prev.detail.changeKey !== filesRes.changeKey ||
+              prev.detail.headOid !== filesRes.headOid ||
+              (prev.detail.baseOid ?? null) !== (filesRes.baseOid ?? null)
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              detail: {
+                ...prev.detail,
+                filesLoaded: true,
+                files: filesRes.files,
+                filesCount: filesRes.filesCount,
+                filesTruncated: filesRes.filesTruncated,
+                filesNextCursor: filesRes.nextCursor ?? null,
+                additions: filesRes.additions,
+                deletions: filesRes.deletions,
+                children: filesRes.children,
+                passPlan: filesRes.passPlan,
+                passPlanError: filesRes.passPlanError ?? null,
+              },
+              loadingFiles: false,
+              filesError: null,
+            };
+          });
+        })
+        .catch((err) => {
+          if (!alive || seq !== runSeq) return;
+          const message =
+            err instanceof Error && err.message ? err.message : "Could not read code changes.";
+          setState((prev) =>
+            prev.key === targetKey
+              ? { ...prev, loadingFiles: false, filesError: message }
+              : prev,
+          );
+        });
+    };
 
     const runRead = () => {
       if (!alive) return;
@@ -1275,25 +1487,84 @@ export function useChangeDetailTarget(
         return;
       }
       inFlight = true;
+      const seq = ++runSeq;
       setState((prev) =>
         prev.key === targetKey
           ? { ...prev, loading: true, error: null }
-          : { key: targetKey, detail: null, loading: true, error: null },
+          : {
+              key: targetKey,
+              detail: null,
+              loading: true,
+              loadingFiles: false,
+              loadingMoreFiles: false,
+              error: null,
+              filesError: null,
+            },
       );
       void store
-        .readDetail(projectId, repoId, { oid, branch, watch: true })
+        .readDetail(projectId, repoId, { oid, branch, watch: true, includeFiles: false })
         .then((loaded) => {
-          if (!alive) return;
-          setState({ key: targetKey, detail: loaded, loading: false, error: null });
+          if (!alive || seq !== runSeq) return;
+          const needsFilesRead = loaded.filesLoaded === false;
+          setState((prev) => {
+            const sameRevision =
+              prev.key === targetKey &&
+              prev.detail &&
+              prev.detail.changeKey === loaded.changeKey &&
+              prev.detail.headOid === loaded.headOid &&
+              (prev.detail.baseOid ?? null) === (loaded.baseOid ?? null) &&
+              prev.detail.files.length > 0;
+            // On a same-revision refresh, keep displayed files so the list never flashes empty,
+            // while keeping filesLoaded=false and passPlan=null until the fresh files read settles.
+            const mergedDetail: ChangeDetail =
+              needsFilesRead && sameRevision && prev.detail
+                ? {
+                    ...loaded,
+                    filesLoaded: false,
+                    files: prev.detail.files,
+                    filesCount: prev.detail.filesCount,
+                    filesTruncated: prev.detail.filesTruncated,
+                    filesNextCursor: prev.detail.filesNextCursor ?? null,
+                    additions: prev.detail.additions,
+                    deletions: prev.detail.deletions,
+                    children: prev.detail.children,
+                    passPlan: null,
+                    passPlanError: null,
+                  }
+                : loaded;
+            return {
+              key: targetKey,
+              detail: mergedDetail,
+              loading: false,
+              loadingFiles: needsFilesRead,
+              loadingMoreFiles: false,
+              error: null,
+              filesError: null,
+            };
+          });
+          if (needsFilesRead) {
+            retryFilesRef.current = () => loadChangeFiles(loaded, seq);
+            loadChangeFiles(loaded, seq);
+          } else {
+            retryFilesRef.current = null;
+          }
         })
         .catch((err) => {
-          if (!alive) return;
+          if (!alive || seq !== runSeq) return;
           const message =
             err instanceof Error && err.message ? err.message : "Could not read change details.";
           setState((prev) =>
             prev.key === targetKey && prev.detail
               ? { ...prev, loading: false, error: message }
-              : { key: targetKey, detail: null, loading: false, error: message },
+              : {
+                  key: targetKey,
+                  detail: null,
+                  loading: false,
+                  loadingFiles: false,
+                  loadingMoreFiles: false,
+                  error: message,
+                  filesError: null,
+                },
           );
         })
         .finally(() => {
@@ -1305,21 +1576,99 @@ export function useChangeDetailTarget(
         });
     };
 
+    loadMoreFilesRef.current = () => {
+      setState((prev) => {
+        if (
+          prev.key !== targetKey ||
+          !prev.detail ||
+          !prev.detail.filesNextCursor ||
+          prev.loadingMoreFiles
+        ) {
+          return prev;
+        }
+        const expectedKey = prev.detail.changeKey;
+        const expectedBase = prev.detail.baseOid ?? null;
+        const expectedHead = prev.detail.headOid;
+        const cursor = prev.detail.filesNextCursor;
+        const seq = runSeq;
+        void store
+          .readFiles(projectId, repoId, {
+            oid,
+            branch,
+            baseOid: expectedBase,
+            headOid: expectedHead,
+            cursor,
+          })
+          .then((more) => {
+            if (!alive || seq !== runSeq) return;
+            if (
+              more.filesLoaded === false ||
+              more.changeKey !== expectedKey ||
+              more.headOid !== expectedHead ||
+              (more.baseOid ?? null) !== expectedBase
+            ) {
+              runRead();
+              return;
+            }
+            setState((cur) => {
+              if (cur.key !== targetKey || !cur.detail) return cur;
+              const seen = new Set(cur.detail.files.map((f) => f.path));
+              const appended = [
+                ...cur.detail.files,
+                ...more.files.filter((f) => !seen.has(f.path)),
+              ];
+              return {
+                ...cur,
+                detail: {
+                  ...cur.detail,
+                  files: appended,
+                  filesCount: more.filesCount,
+                  filesTruncated: more.filesTruncated,
+                  filesNextCursor: more.nextCursor ?? null,
+                },
+                loadingMoreFiles: false,
+              };
+            });
+          })
+          .catch(() => {
+            if (!alive) return;
+            setState((cur) =>
+              cur.key === targetKey ? { ...cur, loadingMoreFiles: false } : cur,
+            );
+          });
+        return { ...prev, loadingMoreFiles: true };
+      });
+    };
+
     runRead();
     const unsub = store.subscribeProjectEvents(projectId, runRead);
     return () => {
       alive = false;
+      retryFilesRef.current = null;
+      loadMoreFilesRef.current = null;
       unsub();
     };
   }, [store, projectId, repoId, oid, branch, targetKey, reloadTick]);
 
   const reload = useCallback(() => setReloadTick((n) => n + 1), []);
+  const retryFiles = useCallback(() => {
+    if (retryFilesRef.current) retryFilesRef.current();
+    else setReloadTick((n) => n + 1);
+  }, []);
+  const loadMoreFiles = useCallback(() => {
+    loadMoreFilesRef.current?.();
+  }, []);
   const matches = state.key === targetKey;
   return {
     detail: matches ? state.detail : null,
     loading: matches ? state.loading : Boolean(targetKey),
+    loadingFiles: matches ? state.loadingFiles : false,
+    loadingMoreFiles: matches ? state.loadingMoreFiles : false,
     error: matches ? state.error : null,
+    filesError: matches ? state.filesError : null,
     reload,
+    retryFiles,
+    loadMoreFiles,
   };
 }
 
@@ -1329,8 +1678,9 @@ export function useChangeDetail(
   change: ChangeSummary | null,
 ) {
   const repoId = change?.repoId ?? "";
-  const oid = change && change.merged ? change.oid : null;
-  const branch = change && !change.merged ? change.branch : null;
+  const isBranch = change?.kind === "branch" && Boolean(change.branch);
+  const oid = change && !isBranch ? change.oid : null;
+  const branch = change && isBranch ? change.branch : null;
   return useChangeDetailTarget(
     store,
     projectId,
@@ -1343,11 +1693,17 @@ export function useChangeDiff(
   store: ChangesStore,
   projectId: string,
   repoId: string,
-  target: { oid?: string | null; branch?: string | null; headOid?: string | null } | null,
+  target: {
+    oid?: string | null;
+    branch?: string | null;
+    baseOid?: string | null;
+    headOid?: string | null;
+  } | null,
   enabled: boolean,
 ) {
   const oid = target?.oid ?? null;
   const branch = target?.branch ?? null;
+  const baseOid = target?.baseOid;
   const headOid = target?.headOid ?? null;
   const effectiveOid = headOid ?? oid;
   const changeIdentity =
@@ -1356,7 +1712,9 @@ export function useChangeDiff(
       : null;
   // For a branch, wait until the detail has supplied headOid so the cache is always pinned to a commit.
   const readyToRead = Boolean(changeIdentity && (branch ? effectiveOid : true));
-  const revisionKey = readyToRead ? `${changeIdentity}|${effectiveOid ?? ""}` : null;
+  const revisionKey = readyToRead
+    ? `${changeIdentity}|${baseOid === undefined ? "" : (baseOid ?? "root")}|${effectiveOid ?? ""}`
+    : null;
 
   const [state, setState] = useState<{
     identity: string | null;
@@ -1420,7 +1778,7 @@ export function useChangeDiff(
           },
     );
     void store
-      .readDiff(projectId, repoId, { oid, branch, headOid: effectiveOid })
+      .readDiff(projectId, repoId, { oid, branch, baseOid, headOid: effectiveOid })
       .then((loaded) => {
         if (!alive) return;
         setState((prev) =>
@@ -1457,7 +1815,7 @@ export function useChangeDiff(
     return () => {
       alive = false;
     };
-  }, [store, projectId, repoId, oid, branch, effectiveOid, changeIdentity, revisionKey]);
+  }, [store, projectId, repoId, oid, branch, baseOid, effectiveOid, changeIdentity, revisionKey]);
 
   const loadFile = useCallback(
     async (path: string) => {
@@ -1467,6 +1825,7 @@ export function useChangeDiff(
         const res = await store.readDiff(projectId, repoId, {
           oid,
           branch,
+          baseOid,
           headOid: effectiveOid,
           path,
         });
@@ -1487,7 +1846,7 @@ export function useChangeDiff(
         );
       }
     },
-    [store, projectId, repoId, oid, branch, effectiveOid, revisionKey],
+    [store, projectId, repoId, oid, branch, baseOid, effectiveOid, revisionKey],
   );
 
   const matches = state.identity === changeIdentity;

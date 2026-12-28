@@ -13,7 +13,10 @@ import type {
   WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import { Identicon } from "@/plugin/presentation/identicon";
-import { subscribeRegisteredExtensions } from "./extensionHost";
+import {
+  registeredExtensionIsDisabled,
+  subscribeRegisteredExtensions,
+} from "./extensionHost";
 import { getExtensionSurface } from "./extensionStore";
 import { useSurfaceHeaderDescriptor, type SurfaceHeaderRegistration } from "./surfaceHeaderOwners";
 import {
@@ -35,7 +38,10 @@ let registered = false;
 export function registerExtensionPaneContributions(): void {
   if (registered) return;
   registered = true;
-  registerPaneContributionResolver(resolveExtensionPaneContribution);
+  registerPaneContributionResolver(
+    resolveExtensionPaneContribution,
+    subscribeRegisteredExtensions,
+  );
 }
 
 // One stable PaneContribution per registered surface. Rebuilding the
@@ -53,6 +59,9 @@ function resolveExtensionPaneContribution(
 ): PaneContribution | null {
   const extensionSurfaceId = pane.extensionSurfaceId ?? pane.surfaceId;
   if (pane.kind !== "extension" || !pane.extensionId || !extensionSurfaceId) {
+    return null;
+  }
+  if (registeredExtensionIsDisabled(pane.extensionId)) {
     return null;
   }
 
@@ -77,6 +86,7 @@ function resolveExtensionPaneContribution(
   // Removal or replacement retires them through the registry.
   const headerRegistration: SurfaceHeaderRegistration = Object.freeze({
     isCurrent: () => {
+      if (registeredExtensionIsDisabled(match.extension.id)) return false;
       const current = getExtensionSurface(match.extension.id, match.surface.id);
       return current?.extension === match.extension && current.surface === match.surface;
     },

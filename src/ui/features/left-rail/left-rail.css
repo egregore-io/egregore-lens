@@ -128,6 +128,125 @@
   & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
+/* Workspace button separated from a whole-screen or multi-tab surface's own tabs. */
+.lens-lr-where {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+  min-width: 0;
+  margin: 0.375rem 0.625rem 0.5rem;
+  overflow: hidden;
+}
+.lens-lr-where hr {
+  flex: none;
+  width: 1px;
+  height: 1.25rem;
+  margin: 0;
+  border: 0;
+  background: var(--lens-border-default);
+}
+.lens-lr-home {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--lens-radius-lg);
+  color: var(--lr-faint);
+  transition: color var(--lens-duration-standard), background var(--lens-duration-standard);
+}
+.lens-lr-home:hover { background: var(--lr-wash); color: var(--lens-text-primary); }
+.lens-lr-home[aria-pressed="true"] {
+  background: var(--lr-ground);
+  color: var(--lens-text-primary);
+  box-shadow: inset 0 0 0 1px var(--lens-border-default);
+}
+.lens-lr-home svg { width: 1.0625rem; height: 1.0625rem; flex: none; }
+
+.lens-lr-own {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  contain: layout paint;
+  display: grid;
+  grid-template-columns: repeat(var(--lr-n, 1), minmax(0, 1fr));
+  padding: 3px;
+  border-radius: var(--lens-radius-xl);
+  background: var(--lr-well);
+  box-shadow: inset 0 0 0 1px var(--lr-line);
+  isolation: isolate;
+  overflow: hidden;
+}
+.lens-lr-own > i {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  z-index: -1;
+  width: calc((100% - 6px) / var(--lr-n, 1));
+  border-radius: var(--lens-radius-row);
+  background: var(--lr-ground);
+  box-shadow: inset 0 0 0 1px var(--lens-border-default);
+  transform: translateX(calc(100% * var(--lr-at, 0)));
+  transition: transform var(--lens-duration-slow) var(--lens-easing-standard), opacity var(--lens-duration-fast);
+}
+.lens-lr-own[data-none="true"] > i { opacity: 0; }
+.lens-lr-own button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 2rem;
+  min-width: 0;
+  padding: 0 0.4375rem;
+  overflow: hidden;
+  border-radius: var(--lens-radius-row);
+  color: var(--lr-faint);
+  font-size: 0.84375rem;
+  transition: color var(--lens-duration-standard);
+}
+.lens-lr-own button:hover, .lens-lr-own button[aria-pressed="true"] { color: var(--lens-text-primary); }
+.lens-lr-own svg { width: 0.9375rem; height: 0.9375rem; flex: none; }
+.lens-lr-own span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Folded rail stack: Workspace + own tab icons. */
+.lens-lr-stack {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  margin: 0.25rem auto 0.375rem;
+  padding: 4px;
+  border-radius: var(--lens-radius-xl);
+  background: var(--lr-well);
+  box-shadow: inset 0 0 0 1px var(--lr-line);
+}
+.lens-lr-stack hr {
+  width: 1.25rem;
+  height: 1px;
+  margin: 2px 0;
+  border: 0;
+  background: var(--lens-border-default);
+}
+.lens-lr-stack-btn {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--lens-radius-lg);
+  color: var(--lr-faint);
+}
+.lens-lr-stack-btn:hover { background: var(--lr-wash); color: var(--lens-text-primary); }
+.lens-lr-stack-btn[aria-pressed="true"] {
+  background: var(--lr-ground);
+  color: var(--lens-text-primary);
+  box-shadow: inset 0 0 0 1px var(--lens-border-default);
+}
+.lens-lr-stack-btn svg { width: 1rem; height: 1rem; flex: none; }
+
 .lens-lr-deck { flex: 1; min-height: 0; position: relative; contain: strict; }
 .lens-lr-side { position: absolute; inset: 0; visibility: hidden; }
 .lens-lr-side[data-shown] { visibility: visible; }
@@ -255,6 +374,7 @@
   flex: none;
 
   & .lens-lr-top { justify-content: center; padding: 0.625rem 0 0.25rem; }
+  & .lens-lr-side:not([data-shown]) { display: none; }
   & :is(.lens-lr-top h2, .lens-lr-search, .lens-lr-row > span, .lens-lr-row > small, .lens-lr-heading, .lens-lr-rest, .lens-lr-pull, .lens-lr-lift) { display: none; }
   & button.lens-lr-row { justify-content: center; padding: 0; }
   & button.lens-lr-new { width: calc(100% - 1rem); margin-block-end: 0.375rem; }

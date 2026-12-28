@@ -12,7 +12,7 @@ export function useKnownChange(store: ChangesStore, projectId: string, { repoId,
   return useMemo(() => {
     const { merges, branches, olderBranches, gates } = store.getSnapshot(projectId);
     const known = [...parts, ...merges, ...branches, ...(olderBranches ?? [])].find((change) =>
-      change.repoId === repoId && (oid ? change.oid === oid : Boolean(branch) && !change.merged && change.branch === branch));
+      change.repoId === repoId && (oid ? change.oid === oid : Boolean(branch) && change.branch === branch));
     return { known: known ?? null, gates };
   }, [store, projectId, repoId, oid, branch, parts]);
 }

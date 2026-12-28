@@ -12,6 +12,7 @@ from typing import Any
 
 from lens_activity.attribution_read import (
     AttributionIndex,
+    invalidate_project_attribution,
     is_opaque_agent_id,
     load_project_attribution,
 )
@@ -19,6 +20,7 @@ from lens_activity.attribution_read import (
 logger = logging.getLogger(__name__)
 from lens_activity.changes_store import (
     ChangesStore,
+    effective_manual_resolution,
     evaluate_gate,
     matches_named_reviewer,
     missing_pass_fields,
@@ -27,7 +29,7 @@ from lens_activity.changes_store import (
     verdict_to_wire,
 )
 from lens_activity.entries import Entries, as_wire
-from lens_activity.git_reader import DEFAULT_PAGE_LIMIT, GitChangesReader, MAX_PAGE_LIMIT
+from lens_activity.git_reader import DEFAULT_PAGE_LIMIT, GitChangesReader, MAX_PAGE_LIMIT, repo_stamp
 from lens_activity.git_watch import GitRefWatcher
 
 _CLOSED_TICKET_STATUSES = frozenset({"done", "cancelled", "abandoned", "archived", "unknown"})
@@ -197,12 +199,343 @@ def _parse_cursor(cursor: str | None) -> tuple[int, str] | None:
     return int(ts_s), key
 
 
-def _merge_sort_key(item: dict[str, Any]) -> tuple[int, str]:
-    return (int(item.get("endedAt") or item.get("startedAt") or 0), str(item.get("oid") or ""))
+def _parse_merge_cursor(cursor: str | None) -> tuple[int, str, str | None] | None:
+    if not cursor:
+        return None
+    ts_s, sep, rest = cursor.partition("|")
+    if not sep or not ts_s.isdigit() or not rest:
+        raise ValueError("cursor is not valid")
+    oid, sep2, change_key = rest.partition("|")
+    if sep2:
+        if not oid or not change_key:
+            raise ValueError("cursor is not valid")
+        return int(ts_s), oid, change_key
+    return int(ts_s), rest, None
+
+
+def _merge_sort_key(item: dict[str, Any]) -> tuple[int, str, str]:
+    return (
+        int(item.get("endedAt") or item.get("startedAt") or 0),
+        str(item.get("oid") or ""),
+        str(item.get("changeKey") or ""),
+    )
+
+
+def _format_merge_cursor(item: dict[str, Any]) -> str:
+    ts, oid, change_key = _merge_sort_key(item)
+    return f"{ts}|{oid}|{change_key}" if change_key else f"{ts}|{oid}"
+
+
+def _merge_before_cursor(
+    item: dict[str, Any],
+    parsed: tuple[int, str, str | None],
+) -> bool:
+    ts, oid, change_key = _merge_sort_key(item)
+    c_ts, c_oid, c_key = parsed
+    if c_key is None:
+        return (ts, oid) < (c_ts, c_oid)
+    return (ts, oid, change_key) < (c_ts, c_oid, c_key)
 
 
 def _branch_sort_key(item: dict[str, Any]) -> tuple[int, str]:
     return (int(item.get("startedAt") or 0), str(item.get("changeKey") or ""))
+
+
+# Strict safety margins below lens.plugin.interop_schema._plain (10_000 nodes, 262_144 bytes).
+TOOL_LIST_MAX_NODES = 9000
+TOOL_LIST_MAX_BYTES = 240000
+_TOOL_MAX_TITLE = 160
+_TOOL_MAX_REASON = 160
+_TOOL_MAX_SUMMARY = 200
+_TOOL_MAX_TICKET_TITLE = 80
+_TOOL_MAX_TAGS = 6
+_TOOL_MAX_MAKERS = 4
+_TOOL_MAX_TICKETS = 8
+_TOOL_MAX_VERDICTS = 6
+_TOOL_MAX_BUILDS = 3
+
+
+def _clip_text(value: Any, max_len: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    clean = " ".join(value.split())
+    if not clean:
+        return None
+    if len(clean) <= max_len:
+        return clean
+    return clean[: max(1, max_len - 1)].rstrip() + "…"
+
+
+def _json_node_count(value: Any) -> int:
+    nodes = 1
+    if type(value) is dict:
+        for k, v in value.items():
+            nodes += 1 + _json_node_count(v)
+    elif type(value) is list:
+        for v in value:
+            nodes += _json_node_count(v)
+    return nodes
+
+
+def _json_byte_size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+
+
+def _compact_change_for_tool(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Compact one change row for the agent list tool; full text lives on change_detail."""
+    out: dict[str, Any] = {
+        "changeKey": str(item.get("changeKey") or ""),
+        "kind": str(item.get("kind") or ""),
+        "repoId": str(item.get("repoId") or ""),
+        "repoLabel": str(item.get("repoLabel") or ""),
+        "oid": str(item.get("oid") or ""),
+        "shortOid": str(item.get("shortOid") or ""),
+        "merged": bool(item.get("merged")),
+        "title": _clip_text(item.get("title"), _TOOL_MAX_TITLE) or "",
+        "startedAt": int(item.get("startedAt") or 0),
+    }
+    if item.get("headOid"):
+        out["headOid"] = str(item["headOid"])
+    if item.get("endedAt"):
+        out["endedAt"] = int(item["endedAt"])
+    if item.get("branch"):
+        out["branch"] = str(item["branch"])
+    for flag in ("historical", "inProgress", "readyForReview", "explained"):
+        if item.get(flag):
+            out[flag] = True
+
+    subject = _clip_text(item.get("subject"), _TOOL_MAX_TITLE)
+    if subject:
+        out["subject"] = subject
+    summary = _clip_text(item.get("summary"), _TOOL_MAX_SUMMARY)
+    if summary:
+        out["summary"] = summary
+    builder_note = _clip_text(item.get("builderNote"), _TOOL_MAX_SUMMARY)
+    if builder_note:
+        out["builderNote"] = builder_note
+
+    importance = item.get("importance")
+    if isinstance(importance, str) and importance:
+        out["importance"] = importance
+    tag = item.get("tag")
+    if isinstance(tag, str) and tag and tag != importance:
+        out["tag"] = tag
+    tag_reason = _clip_text(item.get("tagReason"), _TOOL_MAX_REASON)
+    if tag_reason:
+        out["tagReason"] = tag_reason
+    tags = [
+        clipped
+        for t in (item.get("tags") or ())[:_TOOL_MAX_TAGS]
+        if (clipped := _clip_text(t, 24))
+    ]
+    if tags:
+        out["tags"] = tags
+
+    for count_key in ("filesCount", "additions", "deletions"):
+        val = item.get(count_key)
+        if type(val) is int:
+            out[count_key] = val
+
+    makers = [
+        clipped
+        for m in (item.get("makers") or ())[:_TOOL_MAX_MAKERS]
+        if (clipped := _clip_text(m, 64))
+    ]
+    if makers:
+        out["makers"] = makers
+    if item.get("reviewerId"):
+        out["reviewerId"] = str(item["reviewerId"])
+    if item.get("reviewerName"):
+        out["reviewerName"] = str(item["reviewerName"])
+
+    tickets_out: list[dict[str, Any]] = []
+    for ticket in (item.get("tickets") or ())[:_TOOL_MAX_TICKETS]:
+        if not isinstance(ticket, Mapping):
+            continue
+        compact_ticket: dict[str, Any] = {}
+        if ticket.get("ref"):
+            compact_ticket["ref"] = str(ticket["ref"])
+        if ticket.get("status"):
+            compact_ticket["status"] = str(ticket["status"])
+        t_title = _clip_text(ticket.get("title"), _TOOL_MAX_TICKET_TITLE)
+        if t_title:
+            compact_ticket["title"] = t_title
+        if compact_ticket:
+            tickets_out.append(compact_ticket)
+    if tickets_out:
+        out["tickets"] = tickets_out
+
+    verdicts_out: list[dict[str, Any]] = []
+    raw_verdicts = [v for v in (item.get("verdicts") or ()) if isinstance(v, Mapping)]
+    raw_verdicts.sort(key=lambda v: (1 if v.get("fromBefore") else 0, -(int(v.get("updatedAt") or 0))))
+    for verdict in raw_verdicts[:_TOOL_MAX_VERDICTS]:
+        compact_verdict: dict[str, Any] = {
+            "actorId": str(verdict.get("actorId") or ""),
+            "actorName": str(verdict.get("actorName") or ""),
+            "verdict": str(verdict.get("verdict") or ""),
+        }
+        if verdict.get("commitOid"):
+            compact_verdict["commitOid"] = str(verdict["commitOid"])
+        if verdict.get("fromBefore"):
+            compact_verdict["fromBefore"] = True
+        v_reason = _clip_text(verdict.get("reason"), _TOOL_MAX_REASON)
+        if v_reason:
+            compact_verdict["reason"] = v_reason
+        if verdict.get("updatedAt"):
+            compact_verdict["updatedAt"] = int(verdict["updatedAt"])
+        earlier = verdict.get("earlier")
+        if isinstance(earlier, list) and earlier:
+            compact_verdict["earlierCount"] = len(earlier)
+        verdicts_out.append(compact_verdict)
+    if verdicts_out:
+        out["verdicts"] = verdicts_out
+
+    builds_out: list[dict[str, Any]] = []
+    for build in (item.get("builds") or ())[:_TOOL_MAX_BUILDS]:
+        if not isinstance(build, Mapping):
+            continue
+        compact_build: dict[str, Any] = {}
+        if build.get("key"):
+            compact_build["key"] = str(build["key"])
+        if build.get("state"):
+            compact_build["state"] = str(build["state"])
+        if build.get("commit"):
+            compact_build["commit"] = str(build["commit"])
+        if compact_build:
+            builds_out.append(compact_build)
+    if builds_out:
+        out["builds"] = builds_out
+
+    gate = item.get("gate")
+    if isinstance(gate, Mapping):
+        compact_gate: dict[str, Any] = {
+            "gateId": str(gate.get("gateId") or ""),
+            "gateName": str(gate.get("gateName") or ""),
+            "stopped": bool(gate.get("stopped")),
+        }
+        if gate.get("turn"):
+            compact_gate["turn"] = str(gate["turn"])
+        if gate.get("stoppedBy"):
+            compact_gate["stoppedBy"] = str(gate["stoppedBy"])
+        g_reason = _clip_text(gate.get("reason"), _TOOL_MAX_REASON)
+        if g_reason:
+            compact_gate["reason"] = g_reason
+        if gate.get("waitingForAnswer"):
+            compact_gate["waitingForAnswer"] = True
+        out["gate"] = compact_gate
+
+    maw = item.get("mergedAnotherWay")
+    if isinstance(maw, Mapping):
+        compact_maw: dict[str, Any] = {}
+        if maw.get("method"):
+            compact_maw["method"] = str(maw["method"])
+        if maw.get("viaOid"):
+            compact_maw["viaOid"] = str(maw["viaOid"])
+        m_reason = _clip_text(maw.get("reason"), _TOOL_MAX_REASON)
+        if m_reason:
+            compact_maw["reason"] = m_reason
+        if compact_maw:
+            out["mergedAnotherWay"] = compact_maw
+
+    nn = item.get("notNeeded")
+    if isinstance(nn, Mapping):
+        compact_nn: dict[str, Any] = {}
+        if nn.get("byName"):
+            compact_nn["byName"] = str(nn["byName"])
+        nn_reason = _clip_text(nn.get("reason"), _TOOL_MAX_REASON)
+        if nn_reason:
+            compact_nn["reason"] = nn_reason
+        if nn.get("at"):
+            compact_nn["at"] = int(nn["at"])
+        if compact_nn:
+            out["notNeeded"] = compact_nn
+
+    return out
+
+
+def compact_changes_list_for_tool(
+    listed: Mapping[str, Any],
+    *,
+    max_nodes: int | None = None,
+    max_bytes: int | None = None,
+) -> dict[str, Any]:
+    """Return a compact tool payload guaranteed to fit within plugin interop JSON limits.
+
+    When even compacted rows exceed ``max_nodes`` or ``max_bytes``, tail items are trimmed
+    (older branches first, then merges, then active branches) and the matching ``*NextCursor``
+    is updated so the caller can fetch the remaining items without gaps or duplicates.
+    """
+    node_budget = TOOL_LIST_MAX_NODES if max_nodes is None else max_nodes
+    byte_budget = TOOL_LIST_MAX_BYTES if max_bytes is None else max_bytes
+
+    out: dict[str, Any] = {
+        k: v
+        for k, v in listed.items()
+        if k not in ("mergeCloseSince", "merges", "branches", "olderBranches")
+    }
+    merges = [_compact_change_for_tool(item) for item in (listed.get("merges") or ())]
+    branches = [_compact_change_for_tool(item) for item in (listed.get("branches") or ())]
+    out["merges"] = merges
+    out["branches"] = branches
+    has_older_key = "olderBranches" in listed
+    older_branches = (
+        [_compact_change_for_tool(item) for item in (listed.get("olderBranches") or ())]
+        if has_older_key
+        else []
+    )
+    if has_older_key:
+        out["olderBranches"] = older_branches
+
+    def _set_cursor(list_key: str, cursor_key: str) -> None:
+        items = out.get(list_key)
+        if not items:
+            out.pop(cursor_key, None)
+            return
+        tail = items[-1]
+        if list_key == "merges":
+            out[cursor_key] = _format_merge_cursor(tail)
+        else:
+            ts, key = _branch_sort_key(tail)
+            out[cursor_key] = f"{ts}|{key}"
+
+    def _fits() -> bool:
+        return _json_node_count(out) <= node_budget and _json_byte_size(out) <= byte_budget
+
+    if _fits():
+        return out
+
+    # Trim tails while keeping at least one item in every non-empty list so its NextCursor stays exact.
+    trim_order: tuple[tuple[str, str], ...] = (
+        ("olderBranches", "olderBranchesNextCursor"),
+        ("merges", "mergesNextCursor"),
+        ("branches", "branchesNextCursor"),
+    )
+    for list_key, cursor_key in trim_order:
+        items = out.get(list_key)
+        if not isinstance(items, list):
+            continue
+        trimmed = False
+        while len(items) > 1 and not _fits():
+            items.pop()
+            trimmed = True
+            _set_cursor(list_key, cursor_key)
+        if trimmed:
+            _set_cursor(list_key, cursor_key)
+        if _fits():
+            return out
+
+    # Last resort only if single-item lists still exceed a tiny budget: drop emptyable tails cleanly.
+    for list_key, cursor_key in trim_order:
+        items = out.get(list_key)
+        if not isinstance(items, list) or not items:
+            continue
+        if not _fits():
+            items.clear()
+            out.pop(cursor_key, None)
+        if _fits():
+            return out
+
+    return out
 
 
 def _has_open_ticket(tickets: list[dict[str, Any]]) -> bool:
@@ -452,6 +785,65 @@ def _commit_matches(candidate: str, commits: set[str]) -> bool:
     return any(c.startswith(low) or low.startswith(c) for c in commits)
 
 
+def _merged_another_way_wire(
+    *,
+    method: str,
+    via_oid: str | None = None,
+    via_change_key: str | None = None,
+    via_title: str | None = None,
+    reason: str | None = None,
+    by: str | None = None,
+    by_name: str | None = None,
+    at: int | None = None,
+) -> dict[str, Any]:
+    clean_oid = (via_oid or "").strip().lower() or None
+    clean_ck = (via_change_key or "").strip() or None
+    if clean_ck and not clean_oid:
+        try:
+            _rid, kind, target = _parse_change_key(clean_ck)
+            if kind in ("merge", "commit") and re.fullmatch(r"[0-9a-f]{7,64}", target.lower()):
+                clean_oid = target.lower()
+        except ValueError:
+            pass
+    return {
+        "method": method,
+        "viaOid": clean_oid,
+        "viaShortOid": clean_oid[:9] if clean_oid else None,
+        "viaChangeKey": clean_ck,
+        "viaTitle": via_title,
+        "reason": reason,
+        "by": by,
+        "byName": by_name,
+        "at": at,
+    }
+
+
+def _manual_merged_wire(
+    note_wire: Mapping[str, Any],
+    *,
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    raw_via = str(note_wire.get("resolutionVia") or "").strip()
+    via_oid: str | None = None
+    via_ck: str | None = None
+    if ":" in raw_via:
+        via_ck = raw_via
+    elif re.fullmatch(r"[0-9a-fA-F]{7,64}", raw_via):
+        via_oid = raw_via.lower()
+    else:
+        via_ck = raw_via or None
+    return _merged_another_way_wire(
+        method="manual",
+        via_oid=via_oid,
+        via_change_key=via_ck,
+        via_title=None,
+        reason=note_wire.get("resolutionReason"),
+        by=note_wire.get("resolutionBy"),
+        by_name=_safe_user_label(note_wire.get("resolutionByName"), note_wire.get("resolutionBy"), live_agents=live_agents),
+        at=note_wire.get("resolutionAt"),
+    )
+
+
 class ChangesService:
     """Combines read-only git data, known attribution, builds, and stored annotations."""
 
@@ -470,12 +862,124 @@ class ChangesService:
     def _on_repo_refs_changed(self, repo_real: str, project_ids: set[str]) -> None:
         self.reader.invalidate(repo_real)
         for project_id in sorted(project_ids):
+            invalidate_project_attribution(project_id)
             self.store.publish_repo_refresh(project_id, repo_real)
             for cb in list(self._on_refs_callbacks):
                 try:
                     cb(project_id, repo_real)
                 except Exception as exc:
                     logger.warning("Ref-change callback failed for %s: %s", project_id, exc)
+
+    def _repo_stamp_sig(self, repos: Iterable[Any]) -> tuple[Any, ...]:
+        stamps: list[tuple[str, tuple[Any, ...]]] = []
+        for repo in repos:
+            try:
+                label = repo.label or os.path.basename(repo.real)
+                info = self.reader.repo_info(repo.id, label, repo.real)
+                stamps.append((repo.id, repo_stamp(info.git_dir, info.common_dir)))
+            except Exception:
+                stamps.append((getattr(repo, "id", ""), ()))
+        return tuple(stamps)
+
+    def _load_attribution(
+        self,
+        project_id: str,
+        repos: Iterable[Any],
+        *,
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+    ) -> AttributionIndex:
+        return load_project_attribution(
+            project_id,
+            live_agents=live_agents,
+            repo_stamp_sig=self._repo_stamp_sig(repos),
+        )
+
+    def resolve_branch_merged_another_way(
+        self,
+        project_id: str,
+        repo_id: str,
+        label: str,
+        real: str,
+        *,
+        branch: str,
+        tip_oid: str,
+        line_oid: str,
+        stored_checks: Mapping[tuple[str, str], Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Return wire ``mergedAnotherWay`` dict if ``branch``'s work came into ``line_oid`` another way, else None.
+
+        Cached in ``BranchMergeCheck`` until either ``tip_oid`` (branch) or ``line_oid`` (main) moves.
+        """
+        if not branch or not tip_oid or not line_oid:
+            return None
+        cached = (
+            stored_checks.get((repo_id, branch))
+            if stored_checks is not None
+            else self.store.get_branch_merge_check(project_id, repo_id, branch)
+        )
+        if cached is not None and cached.tip_oid == tip_oid:
+            if cached.line_oid == line_oid:
+                if cached.status in ("cherry", "noop_merge"):
+                    return _merged_another_way_wire(
+                        method=cached.status,
+                        via_oid=cached.via_oid,
+                        via_title=clean_subject_title(cached.via_subject) if cached.via_subject else None,
+                    )
+                return None
+            # Already confirmed merged another way onto an ancestor of the new line: carry forward cheaply.
+            if cached.status in ("cherry", "noop_merge") and cached.line_oid:
+                try:
+                    if self.reader.is_commit_ancestor(real, cached.line_oid, line_oid):
+                        self.store.save_branch_merge_check(
+                            project_id,
+                            repo_id,
+                            branch,
+                            tip_oid=tip_oid,
+                            line_oid=line_oid,
+                            status=cached.status,
+                            via_oid=cached.via_oid,
+                            via_subject=cached.via_subject,
+                        )
+                        return _merged_another_way_wire(
+                            method=cached.status,
+                            via_oid=cached.via_oid,
+                            via_title=clean_subject_title(cached.via_subject) if cached.via_subject else None,
+                        )
+                except Exception:
+                    pass
+
+        try:
+            checked = self.reader.check_branch_merged_another_way(
+                repo_id, label, real, tip_oid=tip_oid, line_oid=line_oid
+            )
+        except Exception as exc:
+            logger.warning("Could not check merged-another-way for %s (%s): %s", branch, repo_id, exc)
+            return None
+
+        status = str(checked.get("status") or "open")
+        via_oid = checked.get("viaOid")
+        via_subject = checked.get("viaSubject")
+        try:
+            self.store.save_branch_merge_check(
+                project_id,
+                repo_id,
+                branch,
+                tip_oid=tip_oid,
+                line_oid=line_oid,
+                status=status,
+                via_oid=via_oid,
+                via_subject=via_subject,
+            )
+        except Exception as exc:
+            logger.warning("Could not persist branch merge check for %s: %s", branch, exc)
+
+        if status in ("cherry", "noop_merge"):
+            return _merged_another_way_wire(
+                method=status,
+                via_oid=via_oid,
+                via_title=clean_subject_title(via_subject) if via_subject else None,
+            )
+        return None
 
     def notify_entry_changed(self, project_id: str) -> None:
         if project_id:
@@ -741,17 +1245,48 @@ class ChangesService:
         builds = self._match_builds(raw_change, attr["tickets"], builds_by_item)
         needs_you_items = list((needs_you_by_change or {}).get(change_key, ()))
 
+        current_tip_oid = (
+            str(raw_change.get("branchTipOid") or raw_change.get("oid") or "").strip().lower() or None
+        )
+        manual_res = effective_manual_resolution(note_rec, current_tip_oid)
+        not_needed_wire: dict[str, Any] | None = None
+        merged_another_way: dict[str, Any] | None = None
+        effective_merged = bool(raw_change.get("merged"))
+        if manual_res == "not_needed":
+            effective_merged = False
+            not_needed_wire = {
+                "reason": note_wire.get("resolutionReason") or "",
+                "by": note_wire.get("resolutionBy"),
+                "byName": _safe_user_label(
+                    note_wire.get("resolutionByName"), note_wire.get("resolutionBy"), live_agents=live_agents
+                ),
+                "at": note_wire.get("resolutionAt"),
+            }
+        elif manual_res == "merged":
+            effective_merged = True
+            merged_another_way = _manual_merged_wire(note_wire, live_agents=live_agents)
+        elif raw_change.get("mergedAnotherWay"):
+            effective_merged = True
+            merged_another_way = dict(raw_change["mergedAnotherWay"])
+
         has_gate_activity = bool(verdict_list or note_wire["gateEvents"] or needs_you_items)
+        effective_ended_at = raw_change.get("endedAt")
+        if effective_merged and effective_ended_at is None:
+            effective_ended_at = (
+                note_wire.get("resolutionAt")
+                if manual_res == "merged" and note_wire.get("resolutionAt")
+                else raw_change.get("startedAt")
+            )
         when = int(
-            (raw_change.get("endedAt") or raw_change.get("startedAt") or 0)
-            if raw_change.get("merged")
+            (effective_ended_at or raw_change.get("startedAt") or 0)
+            if effective_merged
             else (raw_change.get("startedAt") or 0)
         )
-        if force_historical:
+        if force_historical or not_needed_wire is not None:
             is_historical = True
-        elif raw_change.get("merged"):
+        elif effective_merged:
             is_historical = is_merge_historical(
-                raw_change,
+                {**raw_change, "endedAt": effective_ended_at, "merged": True},
                 enabled_at=enabled_at,
                 note_rec=note_rec,
                 verdicts=verdict_list,
@@ -813,18 +1348,24 @@ class ChangesService:
                     v["fromBefore"] = True
 
         branch_ready_for_review = (
-            bool(raw_change.get("merged"))
+            effective_merged
             or _has_review_ticket(attr["tickets"])
             or bool(note_wire["explained"])
             or bool(note_wire["readyForReview"])
             or bool(effective_rev_id or effective_rev_name)
             or has_gate_activity
         )
-        in_progress = not is_historical and not raw_change.get("merged") and not branch_ready_for_review
+        in_progress = not is_historical and not effective_merged and not branch_ready_for_review
 
         merge_effects = note_wire.get("mergeCloseEffects")
+        if (
+            isinstance(merge_effects, dict)
+            and merge_effects.get("manualResolution")
+            and manual_res != "merged"
+        ):
+            merge_effects = None
         merged_while_stopped = bool(
-            raw_change.get("merged")
+            effective_merged
             and isinstance(merge_effects, dict)
             and merge_effects.get("stopped")
         )
@@ -838,7 +1379,7 @@ class ChangesService:
                 proofs=note_wire["proofs"],
                 gate_events=note_wire["gateEvents"],
                 makers=effective_makers,
-                merged=bool(raw_change.get("merged")),
+                merged=effective_merged,
                 merged_while_stopped=merged_while_stopped,
                 reviewer_id=effective_rev_id,
                 reviewer_name=effective_rev_name,
@@ -870,7 +1411,7 @@ class ChangesService:
             gate_state["turnAvatarSeed"] = turn_seed
         if note_wire["title"]:
             title = note_wire["title"]
-        elif not raw_change.get("merged") and raw_change.get("branch"):
+        elif raw_change.get("branch"):
             title = (
                 humanize_branch_title(
                     str(raw_change["branch"]),
@@ -880,9 +1421,17 @@ class ChangesService:
             )
         else:
             title = clean_subject_title(raw_change["subject"])
-        wire_base = {k: v for k, v in raw_change.items() if k not in ("commitOids", "ownCommitOids")}
+        wire_base = {
+            k: v
+            for k, v in raw_change.items()
+            if k not in ("commitOids", "ownCommitOids", "_resolvedLineOid", "mergedAnotherWay")
+        }
         return {
             **wire_base,
+            "merged": effective_merged,
+            "endedAt": effective_ended_at,
+            "mergedAnotherWay": merged_another_way,
+            "notNeeded": not_needed_wire,
             "title": title,
             "historical": is_historical,
             "inProgress": in_progress,
@@ -1056,11 +1605,12 @@ class ChangesService:
         live_agents: Mapping[str, tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         bounded = max(1, min(MAX_PAGE_LIMIT, int(limit)))
-        parsed_merges_cursor = _parse_cursor(merges_cursor)
+        parsed_merges_cursor = _parse_merge_cursor(merges_cursor)
         parsed_branches_cursor = _parse_cursor(branches_cursor)
         parsed_older_cursor = _parse_cursor(older_branches_cursor)
+        effective_include_older = bool(include_older_branches or parsed_older_cursor is not None)
         before_ts = (parsed_merges_cursor[0] // 1000) if parsed_merges_cursor else None
-        merge_fetch_limit = min(MAX_PAGE_LIMIT, bounded + 16) if parsed_merges_cursor else bounded
+        merge_fetch_limit = bounded
 
         config = self.store.ensure_config(project_id)
         enabled_at = int(config.enabled_at or 0)
@@ -1089,6 +1639,7 @@ class ChangesService:
         any_more_merges = False
         total_merges: int | None = 0 if parsed_merges_cursor is None else None
         watched_results: list[bool] = []
+        repo_meta_by_id: dict[str, dict[str, Any]] = {}
 
         for repo in repos:
             label = repo.label or os.path.basename(repo.real)
@@ -1101,11 +1652,12 @@ class ChangesService:
                 repo.real,
                 limit=merge_fetch_limit,
                 before_ts=before_ts,
-                include_unmerged=include_unmerged or include_older_branches,
+                include_unmerged=include_unmerged or effective_include_older,
                 line_ref=line_ref,
                 line_oid=line_oid,
             )
             repo_meta = data["repo"]
+            repo_meta_by_id[repo_meta["id"]] = repo_meta
             if watch:
                 watched_results.append(
                     self.watcher.watch_repo(project_id, repo_meta["real"], repo_meta["gitDir"], repo_meta["commonDir"])
@@ -1126,36 +1678,84 @@ class ChangesService:
 
         live = all(watched_results) if watch else self.watcher.supported
 
-        if parsed_merges_cursor is not None:
-            raw_merges = [item for item in raw_merges if _merge_sort_key(item) < parsed_merges_cursor]
-        raw_merges.sort(key=_merge_sort_key, reverse=True)
-        has_more_merges = any_more_merges or len(raw_merges) > bounded
-        page_merges = raw_merges[:bounded]
-
-        attribution = load_project_attribution(project_id, live_agents=live_agents)
+        attribution = self._load_attribution(project_id, repos, live_agents=live_agents)
         notes = self.store.list_notes(project_id)
         verdicts_by_change = self.store.list_verdicts(project_id)
         needs_you_by_change = self._open_needs_you_by_change(project_id, live_agents=live_agents)
+        stored_checks = self.store.list_branch_merge_checks(project_id) if raw_branches else {}
 
         active_branches: list[dict[str, Any]] = []
         older_branches: list[dict[str, Any]] = []
         total_in_progress = 0
+        extra_merged_count = 0
         for item in raw_branches:
             change_key = item["changeKey"]
+            note_rec = notes.get(change_key)
+            current_tip = str(item.get("branchTipOid") or item.get("oid") or "").strip().lower() or None
+            manual_res = effective_manual_resolution(note_rec, current_tip)
+            if manual_res == "not_needed":
+                older_branches.append(item)
+                continue
+            if manual_res == "merged":
+                merged_branch = {
+                    **item,
+                    "merged": True,
+                    "endedAt": (note_rec.resolution_at if note_rec and note_rec.resolution_at else item.get("startedAt")),
+                }
+                raw_merges.append(merged_branch)
+                extra_merged_count += 1
+                continue
+
             stage = classify_branch_stage(
                 item,
                 enabled_at=enabled_at,
                 attribution=attribution,
-                note_rec=notes.get(change_key),
+                note_rec=note_rec,
                 verdicts=verdicts_by_change.get(change_key, []),
                 needs_you=needs_you_by_change.get(change_key, []),
             )
             if stage == "older":
                 older_branches.append(item)
-            else:
-                active_branches.append(item)
-                if stage == "in_progress":
-                    total_in_progress += 1
+                continue
+
+            rmeta = repo_meta_by_id.get(item["repoId"])
+            line_oid_val = rmeta.get("lineOid") if rmeta else None
+            auto_merged = (
+                self.resolve_branch_merged_another_way(
+                    project_id,
+                    item["repoId"],
+                    rmeta["label"],
+                    rmeta["real"],
+                    branch=str(item.get("branch") or ""),
+                    tip_oid=str(item.get("oid") or ""),
+                    line_oid=str(line_oid_val),
+                    stored_checks=stored_checks,
+                )
+                if rmeta and line_oid_val and item.get("branch") and item.get("oid")
+                else None
+            )
+            if auto_merged is not None:
+                merged_branch = {
+                    **item,
+                    "merged": True,
+                    "endedAt": item.get("startedAt"),
+                    "mergedAnotherWay": auto_merged,
+                }
+                raw_merges.append(merged_branch)
+                extra_merged_count += 1
+                continue
+
+            active_branches.append(item)
+            if stage == "in_progress":
+                total_in_progress += 1
+
+        if total_merges is not None:
+            total_merges += extra_merged_count
+        if parsed_merges_cursor is not None:
+            raw_merges = [item for item in raw_merges if _merge_before_cursor(item, parsed_merges_cursor)]
+        raw_merges.sort(key=_merge_sort_key, reverse=True)
+        has_more_merges = any_more_merges or len(raw_merges) > bounded
+        page_merges = raw_merges[:bounded]
 
         active_branches.sort(key=_branch_sort_key, reverse=True)
         total_active_branches = len(active_branches)
@@ -1168,7 +1768,7 @@ class ChangesService:
         older_branches_count = len(older_branches)
         page_older: list[dict[str, Any]] = []
         has_more_older = False
-        if include_older_branches:
+        if effective_include_older:
             filtered_older = (
                 [item for item in older_branches if _branch_sort_key(item) < parsed_older_cursor]
                 if parsed_older_cursor is not None
@@ -1241,13 +1841,12 @@ class ChangesService:
             out["totalMerges"] = total_merges
         if has_more_merges and page_merges:
             tail = page_merges[-1]
-            ts, oid = _merge_sort_key(tail)
-            out["mergesNextCursor"] = f"{ts}|{oid}"
+            out["mergesNextCursor"] = _format_merge_cursor(tail)
         if include_unmerged and has_more_branches and page_branches:
             tail = page_branches[-1]
             ts, key = _branch_sort_key(tail)
             out["branchesNextCursor"] = f"{ts}|{key}"
-        if include_older_branches:
+        if effective_include_older:
             out["olderBranches"] = [
                 self._enrich_change(
                     item,
@@ -1284,6 +1883,7 @@ class ChangesService:
         oid: str | None = None,
         branch: str | None = None,
         watch: bool = False,
+        include_files: bool = True,
         live_agents: Mapping[str, tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         repo = self._find_repo(project_id, repo_id)
@@ -1302,12 +1902,36 @@ class ChangesService:
             branch=branch,
             line_ref=line_cfg.get("ref") if isinstance(line_cfg, dict) else None,
             line_oid=line_cfg.get("oid") if isinstance(line_cfg, dict) else None,
+            include_files=include_files,
         )
         gates = self.store.get_gates(project_id)
-        attribution = load_project_attribution(project_id, live_agents=live_agents)
+        attribution = self._load_attribution(project_id, (repo,), live_agents=live_agents)
         notes = self.store.list_notes(project_id)
         verdicts_by_change = self.store.list_verdicts(project_id)
         needs_you_by_change = self._open_needs_you_by_change(project_id, live_agents=live_agents)
+
+        note_rec_main = notes.get(raw["changeKey"])
+        raw_tip_oid = str(raw.get("branchTipOid") or raw.get("oid") or "").strip().lower() or None
+        if (
+            raw.get("kind") == "branch"
+            and not raw.get("merged")
+            and effective_manual_resolution(note_rec_main, raw_tip_oid) is None
+            and raw.get("_resolvedLineOid")
+            and raw.get("branch")
+            and raw.get("oid")
+        ):
+            auto_merged = self.resolve_branch_merged_another_way(
+                project_id,
+                repo.id,
+                label,
+                repo.real,
+                branch=str(raw["branch"]),
+                tip_oid=str(raw["oid"]),
+                line_oid=str(raw["_resolvedLineOid"]),
+            )
+            if auto_merged is not None:
+                raw["merged"] = True
+                raw["mergedAnotherWay"] = auto_merged
 
         ticket_ids: set[str] = set()
         for item in [raw, *raw.get("children", ())]:
@@ -1327,20 +1951,24 @@ class ChangesService:
                     ticket_ids.add(ticket["itemId"])
         builds_by_item = self._builds_by_item(ticket_ids, live_agents=live_agents)
 
-        enriched_children = [
-            self._enrich_change(
-                child,
-                gates=gates,
-                enabled_at=enabled_at,
-                attribution=attribution,
-                notes=notes,
-                verdicts_by_change=verdicts_by_change,
-                builds_by_item=builds_by_item,
-                needs_you_by_change=needs_you_by_change,
-                live_agents=live_agents,
-            )
-            for child in raw.get("children", ())
-        ]
+        enriched_children = (
+            [
+                self._enrich_change(
+                    child,
+                    gates=gates,
+                    enabled_at=enabled_at,
+                    attribution=attribution,
+                    notes=notes,
+                    verdicts_by_change=verdicts_by_change,
+                    builds_by_item=builds_by_item,
+                    needs_you_by_change=needs_you_by_change,
+                    live_agents=live_agents,
+                )
+                for child in raw.get("children", ())
+            ]
+            if include_files
+            else []
+        )
         detail = self._enrich_change(
             raw,
             gates=gates,
@@ -1370,27 +1998,145 @@ class ChangesService:
         detail["beganAt"] = int(raw.get("beganAt") or raw.get("startedAt") or 0)
         detail["children"] = enriched_children
         detail["gates"] = gates
-        try:
-            from lens_activity.ticket_closing import plan_pass_ticket_closing
+        detail["filesLoaded"] = bool(include_files)
+        if include_files:
+            try:
+                from lens_activity.ticket_closing import plan_pass_ticket_closing
 
-            detail["passPlan"] = plan_pass_ticket_closing(
-                self,
-                project_id,
-                detail["changeKey"],
-                raw_detail=raw,
-                repo_real=repo.real,
-                enabled_at=enabled_at,
-                attribution=attribution,
-                verdicts_by_change=verdicts_by_change,
-                notes=notes,
-                needs_you_by_change=needs_you_by_change,
-                for_actor_id="operator",
-                live_agents=live_agents,
-            )
-        except Exception as exc:
-            logger.warning("Could not plan ticket closing for %s: %s", detail["changeKey"], exc)
+                detail["passPlan"] = plan_pass_ticket_closing(
+                    self,
+                    project_id,
+                    detail["changeKey"],
+                    raw_detail=raw,
+                    repo_real=repo.real,
+                    enabled_at=enabled_at,
+                    attribution=attribution,
+                    verdicts_by_change=verdicts_by_change,
+                    notes=notes,
+                    needs_you_by_change=needs_you_by_change,
+                    for_actor_id="operator",
+                    live_agents=live_agents,
+                )
+                detail["passPlanError"] = None
+            except Exception as exc:
+                logger.warning("Could not plan ticket closing for %s: %s", detail["changeKey"], exc)
+                detail["passPlan"] = None
+                detail["passPlanError"] = "Could not check which tickets this closes. Try again."
+        else:
             detail["passPlan"] = None
+            detail["passPlanError"] = None
         return detail
+
+    def read_files(
+        self,
+        project_id: str,
+        repo_id: str,
+        *,
+        oid: str | None = None,
+        branch: str | None = None,
+        base_oid: str | None = None,
+        head_oid: str | None = None,
+        has_base_oid: bool = False,
+        cursor: str | None = None,
+        live_agents: Mapping[str, tuple[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Second-phase read for a change: files, counts, child merges, and passPlan."""
+        repo = self._find_repo(project_id, repo_id)
+        config = self.store.ensure_config(project_id)
+        enabled_at = int(config.enabled_at or 0)
+        line_cfg = config.lines.get(repo.id, {}) if isinstance(config.lines, dict) else {}
+        label = repo.label or os.path.basename(repo.real)
+        bundle = self.reader.read_change_files_bundle(
+            repo.id,
+            label,
+            repo.real,
+            oid=oid,
+            branch=branch,
+            base_oid=base_oid,
+            head_oid=head_oid,
+            has_base_oid=has_base_oid,
+            line_ref=line_cfg.get("ref") if isinstance(line_cfg, dict) else None,
+            line_oid=line_cfg.get("oid") if isinstance(line_cfg, dict) else None,
+            cursor=cursor,
+        )
+        raw = bundle.pop("_rawChange")
+        stale = bool(bundle.pop("_stale", False))
+        if stale:
+            bundle["children"] = []
+            bundle["passPlan"] = None
+            bundle["passPlanError"] = None
+            return bundle
+        is_first_page = cursor is None
+        enriched_children: list[dict[str, Any]] = []
+        pass_plan: dict[str, Any] | None = None
+        pass_plan_error: str | None = None
+
+        if is_first_page:
+            gates = self.store.get_gates(project_id)
+            attribution = self._load_attribution(project_id, (repo,), live_agents=live_agents)
+            notes = self.store.list_notes(project_id)
+            verdicts_by_change = self.store.list_verdicts(project_id)
+            needs_you_by_change = self._open_needs_you_by_change(project_id, live_agents=live_agents)
+
+            child_list = bundle.get("children") or []
+            if child_list:
+                ticket_ids: set[str] = set()
+                for item in child_list:
+                    note_rec = notes.get(item["changeKey"])
+                    extra = note_rec.extra_tickets if note_rec else ()
+                    attr = attribution.resolve(
+                        oid=item.get("oid"),
+                        tip_oid=item.get("branchTipOid"),
+                        commit_oids=item.get("commitOids") or (),
+                        own_oids=item.get("ownCommitOids"),
+                        branch=item.get("branch"),
+                        subject=item.get("subject"),
+                        extra_refs=extra,
+                    )
+                    for ticket in attr["tickets"]:
+                        if ticket["itemId"]:
+                            ticket_ids.add(ticket["itemId"])
+                builds_by_item = self._builds_by_item(ticket_ids, live_agents=live_agents)
+                enriched_children = [
+                    self._enrich_change(
+                        child,
+                        gates=gates,
+                        enabled_at=enabled_at,
+                        attribution=attribution,
+                        notes=notes,
+                        verdicts_by_change=verdicts_by_change,
+                        builds_by_item=builds_by_item,
+                        needs_you_by_change=needs_you_by_change,
+                        live_agents=live_agents,
+                    )
+                    for child in child_list
+                ]
+            try:
+                from lens_activity.ticket_closing import plan_pass_ticket_closing
+
+                pass_plan = plan_pass_ticket_closing(
+                    self,
+                    project_id,
+                    bundle["changeKey"],
+                    raw_detail=raw,
+                    repo_real=repo.real,
+                    enabled_at=enabled_at,
+                    attribution=attribution,
+                    verdicts_by_change=verdicts_by_change,
+                    notes=notes,
+                    needs_you_by_change=needs_you_by_change,
+                    for_actor_id="operator",
+                    live_agents=live_agents,
+                )
+            except Exception as exc:
+                logger.warning("Could not plan ticket closing for %s: %s", bundle["changeKey"], exc)
+                pass_plan = None
+                pass_plan_error = "Could not check which tickets this closes. Try again."
+
+        bundle["children"] = enriched_children
+        bundle["passPlan"] = pass_plan
+        bundle["passPlanError"] = pass_plan_error
+        return bundle
 
     def list_ticket_changes(
         self,
@@ -1672,6 +2418,73 @@ class ChangesService:
             raise ValueError("To stop a change, write an open comment on this change since it began")
         return thread_id
 
+    def _verify_expected_head(
+        self,
+        project_id: str,
+        change_key: str,
+        expected_head_oid: str | None,
+    ) -> str:
+        """Return live head OID of ``change_key``; reject if ``expected_head_oid`` no longer matches."""
+        live_head = self._head_of_change(project_id, change_key)
+        if expected_head_oid is None:
+            return live_head
+        clean_expected = expected_head_oid.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{7,64}", clean_expected):
+            raise ValueError("expectedHeadOid is not valid")
+        if not live_head:
+            raise ValueError("This change is no longer available. Refresh and try again.")
+        matched = (
+            live_head == clean_expected
+            if len(clean_expected) >= 40
+            else live_head.startswith(clean_expected)
+        )
+        if not matched:
+            raise ValueError(
+                "New commits arrived on this change since you opened it. "
+                "Refresh and review the latest commit first."
+            )
+        return live_head
+
+    def set_resolution(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        resolution: str | None,
+        via: str | None = None,
+        reason: str | None = None,
+        by: str,
+        by_name: str = "",
+        expected_head_oid: str | None = None,
+    ) -> Any:
+        """Record or clear a manual resolution, bound to the exact reviewed branch tip."""
+        clean_res = (resolution or "").strip().lower() or None
+        if clean_res == "clear":
+            clean_res = None
+        repo_id = ""
+        branch_name: str | None = None
+        try:
+            parsed_repo, kind, target = _parse_change_key(change_key)
+            repo_id = parsed_repo
+            if kind == "branch":
+                branch_name = target
+        except ValueError:
+            pass
+        verified_head = self._verify_expected_head(project_id, change_key, expected_head_oid)
+        head_oid: str | None = (verified_head or None) if clean_res in ("merged", "not_needed") else None
+        return self.store.set_resolution(
+            project_id,
+            change_key,
+            resolution=resolution,
+            via=via,
+            reason=reason,
+            by=by,
+            by_name=by_name,
+            repo_id=repo_id,
+            branch=branch_name,
+            head_oid=head_oid,
+        )
+
     def set_operator_verdict(
         self,
         project_id: str,
@@ -1682,7 +2495,9 @@ class ChangesService:
         comment_id: str | None = None,
         comment_count: int = 0,
         thread_page: dict[str, Any] | None = None,
+        expected_head_oid: str | None = None,
     ) -> Any:
+        verified_head = self._verify_expected_head(project_id, change_key, expected_head_oid)
         verified_comment_id: str | None = None
         if verdict == "stop":
             verified_comment_id = self.verify_stop_comment(
@@ -1697,7 +2512,7 @@ class ChangesService:
             reason=reason,
             comment_id=verified_comment_id,
             comment_count=1 if verified_comment_id else 0,
-            commit_oid=self._head_of_change(project_id, change_key) or None,
+            commit_oid=verified_head or None,
         )
 
     def _resolve_change_context(
@@ -1891,8 +2706,10 @@ class ChangesService:
         comment_id: str | None = None,
         thread_page: dict[str, Any] | None = None,
         live_agents: Mapping[str, tuple[str, str]] | None = None,
+        expected_head_oid: str | None = None,
     ) -> Any:
         """Record an agent reviewer verdict; enforce named reviewer, no self-pass, and real stop evidence."""
+        verified_head = self._verify_expected_head(project_id, change_key, expected_head_oid)
         verified_comment_id: str | None = None
         if verdict == "pass":
             if self.is_change_builder(
@@ -1950,7 +2767,7 @@ class ChangesService:
             reason=reason,
             comment_id=verified_comment_id,
             comment_count=1 if verified_comment_id else 0,
-            commit_oid=self._head_of_change(project_id, change_key) or None,
+            commit_oid=verified_head or None,
         )
 
     def read_diff(
@@ -1960,6 +2777,9 @@ class ChangesService:
         *,
         oid: str | None = None,
         branch: str | None = None,
+        base_oid: str | None = None,
+        head_oid: str | None = None,
+        has_base_oid: bool = False,
         path: str | None = None,
     ) -> dict[str, Any]:
         repo = self._find_repo(project_id, repo_id)
@@ -1972,6 +2792,9 @@ class ChangesService:
             repo.real,
             oid=oid,
             branch=branch,
+            base_oid=base_oid,
+            head_oid=head_oid,
+            has_base_oid=has_base_oid,
             path=path,
             line_ref=line_cfg.get("ref") if isinstance(line_cfg, dict) else None,
             line_oid=line_cfg.get("oid") if isinstance(line_cfg, dict) else None,

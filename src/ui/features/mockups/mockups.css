@@ -873,3 +873,51 @@
   overflow: hidden;
   border-radius: inherit;
 }
+
+.mockups-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  min-width: 0;
+}
+
+.mockups-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--lens-radius-lg);
+  background: none;
+  color: var(--lens-text-secondary);
+  font: 450 0.875rem/1.2 var(--lens-font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.mockups-rail-item svg {
+  flex: none;
+  color: var(--lens-text-muted);
+}
+
+.mockups-rail-item span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mockups-rail-item:hover {
+  color: var(--lens-text-primary);
+  background: var(--lens-ws-hover);
+}
+
+.mockups-rail-item.is-active {
+  color: var(--lens-text-primary);
+  background: var(--lens-surface-current, var(--lens-surface-raised));
+  box-shadow: inset 0 1px 0 var(--lens-border-strong);
+}

@@ -53,7 +53,7 @@
 .camera-brand path { transform-origin: 50px 50px; }
 
 /* Keep the rail button usable while its moving mark occupies the canvas. */
-body:has(> [data-lens-opening="later"][data-moving="true"]) .lens-rail-mark svg {
+.lens-rail-mark[data-mark-away] svg {
   opacity: 0;
 }
 

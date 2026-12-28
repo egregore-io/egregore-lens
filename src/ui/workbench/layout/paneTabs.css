@@ -36,6 +36,11 @@
   color: var(--lens-text-secondary);
 }
 
+.lens-pane-tabs .lens-pane-tab[data-whole-screen-tab="true"] {
+  flex: 0 1 auto;
+  max-width: min(100%, 17.5rem);
+}
+
 /* Both locations use Button xs. Let the shared minimum grow with text. */
 .lens-pane-tabs .lens-pane-tab,
 .lens-header-side-tabs .lens-button {

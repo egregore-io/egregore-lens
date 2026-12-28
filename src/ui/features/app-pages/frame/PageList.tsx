@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ChevronDown, PanelLeft, Search, X } from "lucide-react";
 import { ModalDialog } from "@/ui/design/patterns";
 import { RowButton } from "@/ui/design/patterns/settingRows";
@@ -7,6 +7,10 @@ import "./pageFrame.css";
 export type PageListItem = Readonly<{
   id: string;
   label: string;
+  /** Secondary line shown beneath the label on a featured profile entry. */
+  subtitle?: string;
+  /** Renders at the top of the list as a taller identity entry followed by a divider. */
+  featured?: boolean;
   icon?: ReactNode;
   /** A word at the end of the line, such as Off or Later. */
   note?: ReactNode;
@@ -99,11 +103,30 @@ export function PageList({ title, back, onBack, find, groups, search, foot, shor
             <div key={group.id} data-group={group.id} className="lens-page-group">
               {group.label ? <h3>{group.label}</h3> : null}
               {group.items.map((item) => item.onOpen ? (
-                <button key={item.id} type="button" className="lens-page-line" aria-current={item.current ? "page" : undefined}
-                  data-indented={item.indented ? "true" : undefined}
-                  data-testid={item.testid} onClick={() => open(item.onOpen)}>
-                  {item.icon}<span>{item.label}</span>{item.note ? <small>{item.note}</small> : null}
-                </button>
+                <Fragment key={item.id}>
+                  <button
+                    type="button"
+                    className={item.featured ? "lens-page-line lens-page-me" : "lens-page-line"}
+                    aria-current={item.current ? "page" : undefined}
+                    data-indented={item.indented ? "true" : undefined}
+                    data-testid={item.testid}
+                    onClick={() => open(item.onOpen)}
+                  >
+                    {item.icon}
+                    {item.featured ? (
+                      <span className="lens-page-me-text">
+                        <span className="lens-page-me-name">{item.label}</span>
+                        {item.subtitle ? <small className="lens-page-me-sub">{item.subtitle}</small> : null}
+                      </span>
+                    ) : (
+                      <>
+                        <span>{item.label}</span>
+                        {item.note ? <small>{item.note}</small> : null}
+                      </>
+                    )}
+                  </button>
+                  {item.featured ? <hr className="lens-page-me-sep" /> : null}
+                </Fragment>
               ) : (
                 <div key={item.id} className="lens-page-line" data-later="" data-indented={item.indented ? "true" : undefined}>
                   {item.icon}<span>{item.label}</span>{item.note ? <small>{item.note}</small> : null}

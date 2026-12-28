@@ -24,6 +24,7 @@ import {
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { buildEscapeCoordinator, isTopModalLayer } from "./escapeCoordinator";
 import { workbenchShortcutOwner } from "./workbenchShortcutOwner";
+import { canTakeWholeScreen } from "@/ui/workbench/wholeScreen";
 import "./overlays.css";
 
 // L7 I1 — single-mount counter. OverlayHost owns the one escape coordinator over
@@ -201,12 +202,31 @@ export function OverlayHost() {
 
     function getLargePaneExit(event: KeyboardEvent): (() => void) | null {
       const port = layoutRef.current;
-      if (!port || phoneRef.current || port.state.maximized?.regionId !== "right") return null;
+      const maximized = port?.state.maximized;
+      if (!port || phoneRef.current || !maximized) return null;
+      const surface = port.state.surfaces[maximized.surfaceId];
+      // Eligible whole-screen surfaces (any non-chat, non-brief surface) and
+      // expanded right-rail panes restore on Escape when nothing inside owns it.
+      if (maximized.regionId !== "right" && !canTakeWholeScreen(surface)) return null;
       // A field that Escape has just taken away used the key, whether or not it said so.
       if (event.target instanceof Node && !event.target.isConnected) return null;
-      // A field beside the pane (the Workspace rail's) keeps its own Escape.
-      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable]") &&
-        !event.target.closest('.lens-tile-maximized-layer[data-region="right"], [data-in-place]')) return null;
+      if (event.target instanceof Element) {
+        // A field beside the maximized pane (e.g. in the Workspace rail) keeps its own Escape.
+        if (
+          event.target.closest("input, textarea, [contenteditable]") &&
+          !event.target.closest(".lens-tile-maximized-layer, [data-in-place]")
+        ) {
+          return null;
+        }
+        // Inside the pane, yield to search boxes, code/rich/multi-line editors, and open menus/listboxes.
+        if (
+          event.target.closest(
+            'input[type="search"], [role="searchbox"], [role="search"], textarea, select, [contenteditable="true"], [contenteditable=""], [role="combobox"], [role="menu"], [role="listbox"], .cm-editor',
+          )
+        ) {
+          return null;
+        }
+      }
       return workbenchShortcutOwner(event.target) === "pane" ? port.restoreMaximizedSurface : null;
     }
 

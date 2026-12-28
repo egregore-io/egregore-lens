@@ -19,12 +19,14 @@ const DRAWER_MOST = 0.94;
  * less room the aside, and with little the list too, is a drawer over the
  * content, under the bar, which stays in sight.
  */
-export function ListPane({ pane, bar, list, listName, aside, asideName, onAsideClose, children }: {
+export function ListPane({ pane, bar, list, listName, listHosted = false, aside, asideName, onAsideClose, children }: {
   pane: ListPaneState;
   bar: ReactNode;
   list: ReactNode;
   /** What the list is called in "Width of …" and "Dismiss …". */
   listName: string;
+  /** True when the list is hosted in the workbench left rail (whole-screen mode). */
+  listHosted?: boolean;
   /** At the right: comments on the content, for instance. Null while it is shut. */
   aside?: ReactNode;
   asideName?: string;
@@ -33,7 +35,8 @@ export function ListPane({ pane, bar, list, listName, aside, asideName, onAsideC
 }) {
   const root = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const { place, wide, widths } = pane;
+  const { place: rawPlace, wide, widths } = pane;
+  const place = listHosted ? "hidden" : rawPlace;
   // The first picture stands still; only changes move.
   const [settled, setSettled] = useState(false);
   useEffect(() => setSettled(true), []);
@@ -72,7 +75,7 @@ export function ListPane({ pane, bar, list, listName, aside, asideName, onAsideC
         event.stopPropagation();
       }}
     >
-      {pane.visited || pane.shown ? (
+      {!listHosted && (pane.visited || pane.shown) ? (
         <div className="list-pane-list" {...(pane.shown ? {} : { inert: "", "aria-hidden": true })}>{list}</div>
       ) : null}
       <div className="list-pane-work">

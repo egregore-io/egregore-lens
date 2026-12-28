@@ -10,6 +10,10 @@ const os = require("node:os");
 const path = require("node:path");
 const { bundledPluginEnv, ensureBundledPlugins } = require("./bundledPlugins.cjs");
 const { stopChildGracefully } = require("./bridgeShutdown.cjs");
+const {
+  createWindowsServiceController,
+  resolveRuntimeRoot,
+} = require("./nexusRuntimeStore.cjs");
 
 const MAX_STDERR_TAIL_BYTES = 8192;
 const MAX_HEALTH_BODY_BYTES = 8192;
@@ -467,9 +471,44 @@ function askDaemonToStop(nexusHome, pid) {
  */
 function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS) {
   const endpointPath = path.join(nexusHome, "daemon-ipc-endpoint.json");
-  const info = readJsonFileSync(endpointPath);
+  let rawText;
+  try {
+    rawText = fs.readFileSync(endpointPath, "utf8");
+  } catch (err) {
+    const code = err && typeof err.code === "string" ? err.code : "";
+    if (code === "ENOENT") {
+      return Promise.resolve({ ok: false, reason: "endpoint_missing" });
+    }
+    if (code === "EACCES" || code === "EPERM") {
+      return Promise.resolve({
+        ok: false,
+        reason: code,
+        indeterminate: true,
+        manifestUnreadable: true,
+      });
+    }
+    return Promise.resolve({
+      ok: false,
+      reason: code || "endpoint_read_error",
+      indeterminate: true,
+    });
+  }
+  let info;
+  try {
+    info = JSON.parse(rawText);
+  } catch {
+    return Promise.resolve({
+      ok: false,
+      reason: "endpoint_malformed",
+      indeterminate: true,
+    });
+  }
   if (!info || typeof info !== "object") {
-    return Promise.resolve({ ok: false, reason: "endpoint_missing" });
+    return Promise.resolve({
+      ok: false,
+      reason: "endpoint_malformed",
+      indeterminate: true,
+    });
   }
   // Real Nexus `daemon-ipc-endpoint.json` (revision 1) uses `path`; accept legacy
   // `socketPath` / `socket_path` and Windows `pipe` / `pipePath` / `pipe_path` as fallbacks.
@@ -489,7 +528,7 @@ function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS
                 : "";
   const socketPath = rawPath;
   if (!isValidIpcEndpointPath(socketPath)) {
-    return Promise.resolve({ ok: false, reason: "endpoint_invalid" });
+    return Promise.resolve({ ok: false, reason: "endpoint_invalid", indeterminate: true });
   }
 
   return new Promise((resolve) => {
@@ -508,7 +547,14 @@ function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS
 
     const socket = net.createConnection({ path: socketPath });
     const timer = setTimeout(() => {
-      finish({ ok: false, reason: "ipc_timeout", socketPath });
+      finish({
+        ok: false,
+        reason: "ipc_timeout",
+        indeterminate: true,
+        socketPath,
+        daemonBootId: info.daemonBootId || info.daemon_boot_id || null,
+        pid: typeof info.pid === "number" ? info.pid : null,
+      });
     }, timeoutMs);
     if (typeof timer.unref === "function") timer.unref();
 
@@ -518,12 +564,29 @@ function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS
         socketPath,
         daemonBootId: info.daemonBootId || info.daemon_boot_id || null,
         pid: typeof info.pid === "number" ? info.pid : null,
+        nexusHome:
+          typeof info.nexusHome === "string" && info.nexusHome.trim()
+            ? info.nexusHome.trim()
+            : typeof info.nexus_home === "string" && info.nexus_home.trim()
+              ? info.nexus_home.trim()
+              : null,
+        user:
+          typeof info.user === "string" && info.user.trim()
+            ? info.user.trim()
+            : typeof info.ownerUser === "string" && info.ownerUser.trim()
+              ? info.ownerUser.trim()
+              : typeof info.owner === "string" && info.owner.trim()
+                ? info.owner.trim()
+                : null,
       });
     });
     socket.once("error", (err) => {
+      const code = err?.code || "ipc_connect_failed";
+      const confirmedDown = code === "ENOENT" || code === "ECONNREFUSED";
       finish({
         ok: false,
-        reason: err?.code || "ipc_connect_failed",
+        reason: code,
+        indeterminate: !confirmedDown && code !== "EACCES" && code !== "EPERM",
         socketPath,
       });
     });
@@ -756,6 +819,7 @@ function detectExternalSystemdInstall({ env = process.env, nexusHome } = {}) {
  */
 function createNexusSupervisor(options = {}) {
   const rootDir = options.rootDir || path.resolve(__dirname, "..");
+  const resourcesPath = options.resourcesPath ?? process.resourcesPath ?? "";
   const env = options.env || process.env;
   const dataHome = options.dataHome || null;
   const nexusHome = path.resolve(
@@ -784,6 +848,14 @@ function createNexusSupervisor(options = {}) {
   const probeDaemonVersionFn = options.probeDaemonVersion || probeDaemonVersion;
   const resolveRuntimeFn = options.resolveRuntime || resolveBundledNexusRuntime;
   const stopExternalPidFn = options.stopExternalPid || null;
+  const injectedWindowsService = options.windowsServiceController || null;
+  const queryWorkingAgentsFn =
+    typeof options.queryWorkingAgents === "function" ? options.queryWorkingAgents : null;
+  const confirmUpgradeWithActiveAgentsFn =
+    typeof options.confirmUpgradeWithActiveAgents === "function"
+      ? options.confirmUpgradeWithActiveAgents
+      : null;
+  const windowsRuntimeRoot = options.windowsRuntimeRoot || null;
   const onStatusChange =
     typeof options.onStatusChange === "function" ? options.onStatusChange : null;
 
@@ -820,7 +892,11 @@ function createNexusSupervisor(options = {}) {
   const log = createJsonlLogger(logFilePath, writeStderr);
 
   let state = "idle";
-  let ownership = "none"; // "none" | "adopted" | "supervised"
+  let ownership = "none"; // "none" | "adopted" | "supervised" | "service"
+  let windowsService = injectedWindowsService;
+  let serviceRuntimeInfo = null;
+  let serviceUpgradeDeferred = false;
+  let serviceForeignRefused = false;
   let child = null;
   let gatewayChild = null;
   let gatewayDrain = null;
@@ -907,10 +983,15 @@ function createNexusSupervisor(options = {}) {
       state,
       ownership,
       nexusHome,
-      bundleDir: resolvedRuntime?.bundleDir || null,
-      binaryPath: resolvedRuntime?.binaryPath || null,
+      bundleDir: serviceRuntimeInfo?.activeDir || resolvedRuntime?.bundleDir || null,
+      binaryPath: serviceRuntimeInfo?.binaryPath || resolvedRuntime?.binaryPath || null,
       lensVersion: manifest?.lensVersion || lock?.lensVersion || null,
-      nexusVersion: manifest?.nexusVersion || lock?.nexusVersion || null,
+      nexusVersion:
+        serviceRuntimeInfo?.activeVersion ||
+        serviceRuntimeInfo?.version ||
+        manifest?.nexusVersion ||
+        lock?.nexusVersion ||
+        null,
       expectedNexusVersion: lock?.nexusVersion || null,
       pid: ownership === "supervised" ? (child?.pid ?? null) : adoptedPid,
       daemonBootId,
@@ -925,6 +1006,7 @@ function createNexusSupervisor(options = {}) {
       failureDetail: lastFailureDetail,
       olderDaemon,
       incompatibleStore,
+      upgradeDeferred: serviceUpgradeDeferred,
       lastHealth,
       logFilePath,
     };
@@ -1160,7 +1242,9 @@ function createNexusSupervisor(options = {}) {
     const httpProbe = !url && gatewayChild
       ? { ok: false, reason: "gateway_not_published" }
       : await probeHttpFn(url || "", healthPathForRuntime(), healthTimeoutMs);
-    const ok = Boolean(ipc.ok && httpProbe && httpProbe.ok);
+    const ok = ownership === "service"
+      ? Boolean(ipc.ok)
+      : Boolean(ipc.ok && httpProbe && httpProbe.ok);
     if (ok && !stopping && !gatewayUrl && worker && worker === gatewayChild &&
         bundledOrigin(url) && gatewayRecord()?.url === url &&
         (child || matchesBundledDaemon(ipc))) {
@@ -1176,10 +1260,11 @@ function createNexusSupervisor(options = {}) {
       checkedAt: new Date().toISOString(),
       ipc,
       http: httpProbe,
+      gatewayDegraded: ownership === "service" ? !Boolean(httpProbe && httpProbe.ok) : false,
       reason: ok ? null : httpProbe?.reason || "http_unhealthy",
     };
     if (ipc.daemonBootId) daemonBootId = ipc.daemonBootId;
-    if (ownership === "adopted" && typeof ipc.pid === "number") {
+    if ((ownership === "adopted" || ownership === "service") && typeof ipc.pid === "number") {
       adoptedPid = ipc.pid;
     }
     lastHealth = result;
@@ -1844,6 +1929,21 @@ function createNexusSupervisor(options = {}) {
       if (stopping || gen !== generation) return statusSnapshot();
     }
 
+    // On Windows with a bundled native nexus-tray.exe (or injected service controller), manage
+    // Nexus as the user's persistent Task Scheduler background service outside Lens's program dir.
+    const bundledLauncherPath = resolvedRuntime.ok && resolvedRuntime.bundleDir
+      ? path.join(resolvedRuntime.bundleDir, "bin", "nexus-tray.exe")
+      : "";
+    const shouldUseWindowsService = Boolean(
+      !adoptOnly &&
+        !forceSupervise &&
+        resolvedRuntime.ok &&
+        (injectedWindowsService || (platform === "win32" && bundledLauncherPath && fs.existsSync(bundledLauncherPath))),
+    );
+    if (shouldUseWindowsService) {
+      return ensureWindowsService(gen, "initial_start");
+    }
+
     // Adopt an already-healthy daemon in `nexusHome` unless forced to supervise.
     // A dead or foreign PID in gateway.json, or a Gateway that does not answer like ours, never counts.
     if (!forceSupervise) {
@@ -1854,11 +1954,199 @@ function createNexusSupervisor(options = {}) {
     return spawnSupervised(gen, "initial_start");
   }
 
+  async function ensureWindowsService(gen, triggerReason = "initial_start") {
+    if (!windowsService) {
+      const inferredInstallDir = resourcesPath
+        ? path.dirname(path.resolve(resourcesPath))
+        : "";
+      windowsService = createWindowsServiceController({
+        runtimeRoot: windowsRuntimeRoot || resolveRuntimeRoot({ platform, env }),
+        nexusHome,
+        installDir: inferredInstallDir,
+        platform,
+        env,
+        execFileFn,
+        spawnFn,
+        probeHealth: () => probeIpcFn(nexusHome, healthTimeoutMs),
+        queryWorkingAgents: queryWorkingAgentsFn,
+        confirmUpgradeWithActiveAgents: confirmUpgradeWithActiveAgentsFn,
+        healthTimeoutMs: startupTimeoutMs,
+        healthPollMs: startupPollMs,
+        log: (event, extra) => emitLog(event, extra),
+      });
+    }
+    ownership = "service";
+    setState("starting", "lens.nexus.supervisor.service_ensure", {
+      bundleDir: resolvedRuntime.bundleDir,
+      trigger: triggerReason,
+    });
+    const rawVersion =
+      resolvedRuntime.manifest?.nexusVersion ||
+      resolvedRuntime.versionLock?.nexusVersion ||
+      "current";
+    const rawCommit = String(
+      resolvedRuntime.manifest?.sourceCommit ||
+      resolvedRuntime.versionLock?.sourceCommit ||
+      "",
+    ).trim().slice(0, 12);
+    const version = rawCommit ? `${rawVersion}-${rawCommit}` : rawVersion;
+    let outcome;
+    try {
+      outcome = await windowsService.installOrUpdate({
+        sourceBundleDir: resolvedRuntime.bundleDir,
+        version,
+      });
+    } catch (err) {
+      if (stopping || gen !== generation) return statusSnapshot();
+      serviceUpgradeDeferred = false;
+      lastError = `Nexus Windows service setup failed: ${err && err.message ? err.message : String(err)}`;
+      setState("unhealthy", "lens.nexus.supervisor.service_setup_error", {
+        error: lastError,
+      });
+      startHealthLoop(gen);
+      return statusSnapshot();
+    }
+    if (stopping || gen !== generation) return statusSnapshot();
+    serviceRuntimeInfo = outcome;
+    if (outcome.ok) {
+      serviceUpgradeDeferred = false;
+      serviceForeignRefused = false;
+      daemonBootId = outcome.probe?.daemonBootId || outcome.probe?.bootId || daemonBootId;
+      adoptedPid = outcome.probe?.pid || null;
+      lastError = outcome.autostartWarning || null;
+      lastFailureDetail = null;
+      healthySinceMs = Date.now();
+      setState("healthy", "lens.nexus.supervisor.service_healthy", {
+        action: outcome.action,
+        version: outcome.version,
+        activeDir: outcome.activeDir,
+        autostartRegistered: outcome.autostartRegistered !== false,
+        autostartWarning: outcome.autostartWarning || null,
+      });
+      startHealthLoop(gen);
+      return statusSnapshot();
+    }
+    if (outcome.deferred) {
+      serviceUpgradeDeferred = true;
+      serviceForeignRefused = false;
+      daemonBootId = outcome.probe?.daemonBootId || outcome.probe?.bootId || daemonBootId;
+      adoptedPid = outcome.probe?.pid || null;
+      lastError =
+        outcome.message ||
+        "Nexus update postponed while agents are working; restart Nexus when ready.";
+      lastFailureDetail = null;
+      healthySinceMs = Date.now();
+      setState("healthy", "lens.nexus.supervisor.service_upgrade_deferred", {
+        reason: outcome.reason || "upgrade_deferred_active_agents",
+        workingAgents: outcome.workingAgents || [],
+        unknownActivity: Boolean(outcome.unknownActivity),
+      });
+      startHealthLoop(gen);
+      return statusSnapshot();
+    }
+    if (
+      outcome.foreignTaskDetected ||
+      outcome.taskQueryUnverified ||
+      outcome.foreignDaemonDetected ||
+      outcome.daemonOwnerUnverified
+    ) {
+      serviceUpgradeDeferred = false;
+      serviceForeignRefused = true;
+      ownership = "none";
+      lastError =
+        outcome.message ||
+        `A Nexus instance outside this Lens installation was left untouched (${outcome.reason || "foreign"}).`;
+      lastFailureDetail = buildFailureDetail(lastError, outcome.reason || "foreign_nexus");
+      setState("unhealthy", "lens.nexus.supervisor.service_foreign_refused", {
+        reason: outcome.reason || "foreign_nexus",
+        foreignTaskDetected: Boolean(outcome.foreignTaskDetected),
+        taskQueryUnverified: Boolean(outcome.taskQueryUnverified),
+        foreignDaemonDetected: Boolean(outcome.foreignDaemonDetected),
+        daemonOwnerUnverified: Boolean(outcome.daemonOwnerUnverified),
+      });
+      startHealthLoop(gen);
+      return statusSnapshot();
+    }
+    if (outcome.rolledBack && outcome.rollbackHealthy) {
+      serviceUpgradeDeferred = false;
+      serviceForeignRefused = false;
+      lastError = outcome.autostartWarning
+        ? `Nexus ${outcome.failedVersion} failed health check; rolled back to ${outcome.activeVersion}. ${outcome.autostartWarning}`
+        : `Nexus ${outcome.failedVersion} failed health check; rolled back to ${outcome.activeVersion}.`;
+      healthySinceMs = Date.now();
+      setState("healthy", "lens.nexus.supervisor.service_rolled_back", {
+        failedVersion: outcome.failedVersion,
+        activeVersion: outcome.activeVersion,
+        autostartWarning: outcome.autostartWarning || null,
+      });
+      startHealthLoop(gen);
+      return statusSnapshot();
+    }
+    serviceUpgradeDeferred = false;
+    serviceForeignRefused = false;
+    lastError = `Nexus Windows service failed to become healthy (${outcome.reason || "unknown"}).`;
+    setState("unhealthy", "lens.nexus.supervisor.service_unhealthy", {
+      reason: outcome.reason || "unknown",
+      rolledBack: Boolean(outcome.rolledBack),
+    });
+    startHealthLoop(gen);
+    return statusSnapshot();
+  }
+
   async function restart(opts = {}) {
     const reason = (opts && typeof opts.reason === "string" && opts.reason.trim())
       ? opts.reason.trim()
       : "manual_restart";
     if (disabled) {
+      return statusSnapshot();
+    }
+
+    if ((ownership === "service" || serviceForeignRefused) && windowsService) {
+      stopping = false;
+      generation += 1;
+      const gen = generation;
+      clearTimers();
+      consecutiveFailures = 0;
+      healthySinceMs = null;
+      restartCount += 1;
+      if ((serviceUpgradeDeferred || serviceForeignRefused) && resolvedRuntime?.ok) {
+        return ensureWindowsService(gen, reason);
+      }
+      setState("restarting", "lens.nexus.supervisor.service_restart", { reason });
+      const res = await windowsService.restartService({
+        sourceBundleDir: resolvedRuntime?.bundleDir || "",
+      });
+      if (stopping || gen !== generation) return statusSnapshot();
+      if (
+        res &&
+        (res.foreignTaskDetected ||
+          res.taskQueryUnverified ||
+          res.foreignDaemonDetected ||
+          res.daemonOwnerUnverified)
+      ) {
+        serviceUpgradeDeferred = false;
+        serviceForeignRefused = true;
+        ownership = "none";
+        lastError =
+          res.message ||
+          `A Nexus instance outside this Lens installation was left untouched (${res.reason || "foreign"}).`;
+        lastFailureDetail = buildFailureDetail(lastError, res.reason || "foreign_nexus");
+        setState("unhealthy", "lens.nexus.supervisor.service_foreign_refused", {
+          reason: res.reason || "foreign_nexus",
+        });
+        startHealthLoop(gen);
+        return statusSnapshot();
+      }
+      if (res && res.ok) {
+        daemonBootId = res.probe?.daemonBootId || res.probe?.bootId || daemonBootId;
+        lastError = null;
+        healthySinceMs = Date.now();
+        setState("healthy", "lens.nexus.supervisor.service_restarted", { reason });
+      } else {
+        lastError = "Nexus Windows service did not become healthy after restart.";
+        setState("unhealthy", "lens.nexus.supervisor.service_restart_unhealthy", { reason });
+      }
+      startHealthLoop(gen);
       return statusSnapshot();
     }
 
@@ -1944,6 +2232,7 @@ function createNexusSupervisor(options = {}) {
 
     const activeChild = ownership === "supervised" ? child : null;
     const wasAdopted = ownership === "adopted";
+    const wasService = ownership === "service";
     if (activeChild && !gatewayUrl) {
       saveHandoff({ stoppingAt: Date.now(), daemonPid: activeChild.pid, gatewayPid: gatewayChild?.pid });
     }
@@ -1959,10 +2248,12 @@ function createNexusSupervisor(options = {}) {
       setState("stopped", "lens.nexus.supervisor.stopped", {
         forced: Boolean(outcome.forced),
         adoptedLeftRunning: wasAdopted,
+        serviceLeftRunning: wasService,
       });
       return {
         ...outcome,
         adoptedLeftRunning: wasAdopted,
+        serviceLeftRunning: wasService,
       };
     })().finally(() => {
       if (stopPromise === run) {
@@ -1974,10 +2265,55 @@ function createNexusSupervisor(options = {}) {
     return run;
   }
 
+  async function stopService() {
+    if (serviceForeignRefused) {
+      return {
+        ...statusSnapshot(),
+        ok: false,
+        stoppedService: false,
+        foreignRefused: true,
+      };
+    }
+    if (ownership === "service" && windowsService) {
+      clearTimers();
+      const res = await windowsService.stopService({
+        sourceBundleDir: resolvedRuntime?.bundleDir || "",
+      });
+      if (
+        res &&
+        (res.foreignTaskDetected ||
+          res.taskQueryUnverified ||
+          res.foreignDaemonDetected ||
+          res.daemonOwnerUnverified)
+      ) {
+        serviceUpgradeDeferred = false;
+        serviceForeignRefused = true;
+        ownership = "none";
+        lastError =
+          res.message ||
+          `A Nexus instance outside this Lens installation was left untouched (${res.reason || "foreign"}).`;
+        lastFailureDetail = buildFailureDetail(lastError, res.reason || "foreign_nexus");
+        setState("unhealthy", "lens.nexus.supervisor.service_foreign_refused", {
+          reason: res.reason || "foreign_nexus",
+        });
+        return {
+          ...statusSnapshot(),
+          ok: false,
+          stoppedService: false,
+          foreignRefused: true,
+        };
+      }
+      setState("stopped", "lens.nexus.supervisor.service_stopped", {});
+      return { ok: true, stoppedService: true };
+    }
+    return stop();
+  }
+
   return {
     start,
     restart,
     stop,
+    stopService,
     checkHealth,
     isRunning,
     getStatus: statusSnapshot,

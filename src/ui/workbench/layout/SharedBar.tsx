@@ -60,13 +60,19 @@ function lookUp(row: HTMLElement): Things | null {
   const { own, local } = boxIn(row);
   if (!own.width || !own.height) return null;
   const center = row.querySelector<HTMLElement>(MAIN);
-  const large = center?.querySelector<HTMLElement>(LARGE) ?? null;
-  const main = large ?? center;
-  const side = large ? null : row.querySelector<HTMLElement>(SIDE);
+  const sideRegion = row.querySelector<HTMLElement>(SIDE);
+  const largeMain = center?.querySelector<HTMLElement>(LARGE) ?? null;
+  const largeSide = sideRegion?.querySelector<HTMLElement>(LARGE) ?? null;
+  const main = largeMain ?? (largeSide ? null : center);
+  const side = largeMain ? null : largeSide ?? sideRegion;
   const active = row.ownerDocument.activeElement;
+  const sideStrip = largeSide
+    ? (largeSide.querySelector<HTMLElement>(".lens-surface-frame-row:not([data-corner])") ??
+       row.ownerDocument.querySelector<HTMLElement>(SIDE_STRIP))
+    : row.ownerDocument.querySelector<HTMLElement>(SIDE_STRIP);
   const found = [
     main ? { key: "main" as const, plate: main, strip: main.querySelector<HTMLElement>(".lens-surface-frame-row:not([data-corner])") } : null,
-    side ? { key: "side" as const, plate: side, strip: row.ownerDocument.querySelector<HTMLElement>(SIDE_STRIP) } : null,
+    side ? { key: "side" as const, plate: side, strip: sideStrip } : null,
   ].filter((entry) => entry !== null);
   const plates = found.map(({ key, plate, strip }): Plate => {
     const tab = strip?.querySelector(OPEN_TAB) ?? null;
@@ -155,7 +161,22 @@ export function SharedBar({ stamp }: { stamp: unknown }) {
     if (!isDrawingHeld()) draw(pictureOf(known), true);
   }, [draw, look]);
 
-  useLayoutEffect(() => look(), [look, stamp]);
+  /** Asked once the page has its places anyway, before it is painted: asking in between would lay it out twice. */
+  const waiting = useRef<ResizeObserver | null>(null);
+  const lookWhenPlaced = useCallback(() => {
+    const row = own.current?.parentElement;
+    if (!row || typeof ResizeObserver === "undefined") return look();
+    waiting.current?.disconnect();
+    waiting.current = new ResizeObserver(() => {
+      waiting.current?.disconnect();
+      look(true);
+    });
+    waiting.current.observe(row);
+  }, [look]);
+  useLayoutEffect(() => {
+    lookWhenPlaced();
+    return () => waiting.current?.disconnect();
+  }, [lookWhenPlaced, stamp]);
 
   useEffect(() => {
     const row = own.current?.parentElement;
@@ -171,7 +192,7 @@ export function SharedBar({ stamp }: { stamp: unknown }) {
     const rested = subscribeLayoutResizeActive((active) => { if (!active) now(); });
     // An edge that moves says so itself, also while the rail folds.
     const unfollow = followEdge("draw", () => { if (isLayoutResizeActive()) follow(); else look(true); });
-    const focused = () => look();
+    const focused = lookWhenPlaced;
     const sizes = new ResizeObserver(told);
     const strip = row.ownerDocument.querySelector(SIDE_STRIP);
     for (const element of [row, ...row.querySelectorAll(`${MAIN}, ${SIDE}`), ...(strip ? [strip] : [])]) sizes.observe(element);
@@ -191,7 +212,7 @@ export function SharedBar({ stamp }: { stamp: unknown }) {
       forget();
       row.removeEventListener("focusin", focused);
     };
-  }, [follow, look, stamp]);
+  }, [follow, look, lookWhenPlaced, stamp]);
 
   // The lines are made once for a height and only stretched to the width, so an edge
   // that is dragged costs no new lines.

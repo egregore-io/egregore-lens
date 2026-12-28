@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
+import { PageComing } from "@/ui/design/patterns/layout";
 import { ArrowLeft, Check, ChevronRight, GitBranch, MessageSquare, Plus } from "lucide-react";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
@@ -491,9 +492,15 @@ function EarlierReviews({ verdicts, seedByName, onOpenComments }: {
 
 function ExplainedPane({
   detail,
+  refreshing = false,
+  refreshError = null,
+  filesError = null,
+  loadingMoreFiles = false,
   activeDiffPath,
   viewedPaths,
   onSelectFile,
+  onRetryFiles,
+  onLoadMoreFiles,
   onOpenChild,
   onOpenTicket,
   onLinkTicket,
@@ -502,15 +509,22 @@ function ExplainedPane({
   commentCount = 0,
   onOpenComments,
   onVerdict,
+  onResolve,
   onGateEvent,
   onAnswerNeedsYou,
   onAnswerDecision,
 }: {
   onOpenComments?: () => void;
   detail: ChangeDetail;
+  refreshing?: boolean;
+  refreshError?: string | null;
+  filesError?: string | null;
+  loadingMoreFiles?: boolean;
   activeDiffPath: string | null;
   viewedPaths: ReadonlySet<string>;
   onSelectFile: (path: string) => void;
+  onRetryFiles?: () => void;
+  onLoadMoreFiles?: () => void;
   onOpenChild: (child: ChangeSummary) => void;
   onOpenTicket?: (ticket: ChangeTicket, from: Element | null) => void;
   onLinkTicket: (ticketRef: string) => Promise<void>;
@@ -519,6 +533,11 @@ function ExplainedPane({
   onZoomPicture: (pic: { src: string; label: string }) => void;
   commentCount?: number;
   onVerdict?: (verdict: "pass" | "stop" | "withdraw") => Promise<void>;
+  onResolve?: (input: {
+    resolution: "merged" | "not_needed" | "clear";
+    via?: string | null;
+    reason?: string | null;
+  }) => Promise<void>;
   onGateEvent?: (gateId: string, undo: boolean) => Promise<void>;
   onAnswerNeedsYou?: (
     needsYouId: string,
@@ -541,6 +560,11 @@ function ExplainedPane({
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
   const [stageBusy, setStageBusy] = useState(false);
   const [stageError, setStageError] = useState<string | null>(null);
+  const [resolveMode, setResolveMode] = useState<"merged" | "not_needed" | null>(null);
+  const [resolveVia, setResolveVia] = useState("");
+  const [resolveReason, setResolveReason] = useState("");
+  const [resolveBusy, setResolveBusy] = useState(false);
+  const [resolveError, setResolveError] = useState<string | null>(null);
   const [reviewingSelf, setReviewingSelf] = useState(false);
   const [wrongForId, setWrongForId] = useState<string | null>(null);
   const [wrongText, setWrongText] = useState("");
@@ -558,6 +582,11 @@ function ExplainedPane({
     setSelectedStageId(null);
     setStageBusy(false);
     setStageError(null);
+    setResolveMode(null);
+    setResolveVia("");
+    setResolveReason("");
+    setResolveBusy(false);
+    setResolveError(null);
     setWrongForId(null);
     setWrongText("");
     setAnswerError(null);
@@ -615,6 +644,11 @@ function ExplainedPane({
   const reviewerId = detail.reviewerId ?? (detail.reviewerName ? null : lastVerdict?.actorId ?? null);
   const reviewerDone = Boolean(lastVerdict && (reviewerId ? lastVerdict.actorId === reviewerId : displayAgentName(lastVerdict.actorName) === reviewer));
   const isOperatorReviewing = reviewingSelf || detail.reviewerId === "operator";
+  const filesLoaded = detail.filesLoaded !== false;
+  const passPlanError = detail.passPlanError ?? null;
+  const passPlanFailure = refreshError || filesError || passPlanError;
+  const passPlanReady = filesLoaded && !refreshing && !passPlanFailure;
+  const hasFilesSnapshot = filesLoaded || detail.files.length > 0;
   const totalAdditions = detail.additions ?? 0;
   const totalDeletions = detail.deletions ?? 0;
   const implRows = [
@@ -1268,7 +1302,7 @@ function ExplainedPane({
                 ) : null;
               })()
             : null}
-          {!through && !activeVerdicts.some((v) => v.verdict === "pass" && !v.fromBefore) && detail.passPlan ? (
+          {!through && !activeVerdicts.some((v) => v.verdict === "pass" && !v.fromBefore) && passPlanReady && detail.passPlan ? (
             <>
               {detail.passPlan.keptOpen.map((item) => (
                 <p key={`plan-kept-${item.ref}`} className="chg-sm">
@@ -1281,6 +1315,19 @@ function ExplainedPane({
                 <p className="chg-sm">{detail.passPlan.note}</p>
               ) : null}
             </>
+          ) : !through && !activeVerdicts.some((v) => v.verdict === "pass" && !v.fromBefore) && !passPlanReady && isOperatorReviewing ? (
+            <div className="chg-files-err" role={passPlanFailure ? "alert" : "status"}>
+              <span className="chg-sm">
+                {passPlanFailure
+                  ? passPlanError || "Could not check which tickets this closes. Try again before passing."
+                  : "Still reading which tickets this closes…"}
+              </span>
+              {passPlanFailure && onRetryFiles ? (
+                <button type="button" className="chg-btn chg-btn-sm" onClick={onRetryFiles}>
+                  Try again
+                </button>
+              ) : null}
+            </div>
           ) : null}
           {!through && onVerdict && !activeVerdicts.some((v) => v.actorId === "operator" && !v.fromBefore) ? (
             isOperatorReviewing ? (
@@ -1288,8 +1335,9 @@ function ExplainedPane({
                 <button
                   type="button"
                   className="chg-btn chg-btn-main"
-                  disabled={verdictBusy}
+                  disabled={verdictBusy || !passPlanReady}
                   onClick={() => {
+                    if (!passPlanReady) return;
                     setVerdictBusy(true);
                     setVerdictError(null);
                     void onVerdict("pass")
@@ -1299,7 +1347,11 @@ function ExplainedPane({
                       .finally(() => setVerdictBusy(false));
                   }}
                 >
-                  {detail.passPlan?.buttonLabel || "Pass it"}
+                  {!passPlanReady
+                    ? passPlanFailure
+                      ? "Pass it"
+                      : "Still reading…"
+                    : detail.passPlan?.buttonLabel || "Pass it"}
                 </button>
                 <button
                   type="button"
@@ -1338,6 +1390,181 @@ function ExplainedPane({
           {verdictError ? (
             <p className="chg-sm chg-bad" role="alert">
               {verdictError}
+            </p>
+          ) : null}
+
+          {detail.mergedAnotherWay ? (
+            <div className="chg-res-note" role="status">
+              <span className="chg-res-text">
+                <b>Merged</b> · came in another way
+                {detail.mergedAnotherWay.viaShortOid ? (
+                  <>
+                    {" "}in <span className="chg-oid">{detail.mergedAnotherWay.viaShortOid}</span>
+                  </>
+                ) : detail.mergedAnotherWay.viaChangeKey ? (
+                  <>
+                    {" "}with <span className="chg-oid">{detail.mergedAnotherWay.viaChangeKey}</span>
+                  </>
+                ) : null}
+                {detail.mergedAnotherWay.viaTitle ? ` (${detail.mergedAnotherWay.viaTitle})` : ""}
+                {detail.mergedAnotherWay.reason ? ` — ${detail.mergedAnotherWay.reason}` : ""}
+              </span>
+              {detail.mergedAnotherWay.method === "manual" && onResolve ? (
+                <button
+                  type="button"
+                  className="chg-btn chg-btn-sm"
+                  disabled={resolveBusy}
+                  onClick={() => {
+                    setResolveBusy(true);
+                    setResolveError(null);
+                    void onResolve({ resolution: "clear" })
+                      .catch((err) =>
+                        setResolveError(err instanceof Error ? err.message : "Could not update status."),
+                      )
+                      .finally(() => setResolveBusy(false));
+                  }}
+                >
+                  Take it back
+                </button>
+              ) : null}
+            </div>
+          ) : detail.notNeeded ? (
+            <div className="chg-res-note" role="status">
+              <span className="chg-res-text">
+                <b>Not needed any more</b>
+                {detail.notNeeded.reason ? ` — ${detail.notNeeded.reason}` : ""}
+                {detail.notNeeded.byName ? (
+                  <>
+                    {" "}· by <b>{displayAgentName(detail.notNeeded.byName, "You")}</b>
+                  </>
+                ) : null}
+              </span>
+              {onResolve ? (
+                <button
+                  type="button"
+                  className="chg-btn chg-btn-sm"
+                  disabled={resolveBusy}
+                  onClick={() => {
+                    setResolveBusy(true);
+                    setResolveError(null);
+                    void onResolve({ resolution: "clear" })
+                      .catch((err) =>
+                        setResolveError(err instanceof Error ? err.message : "Could not update status."),
+                      )
+                      .finally(() => setResolveBusy(false));
+                  }}
+                >
+                  Take it back
+                </button>
+              ) : null}
+            </div>
+          ) : detail.kind === "branch" && !detail.merged && onResolve && selectedStageId === null ? (
+            <div className="chg-res-wrap">
+              {resolveMode ? (
+                <form
+                  className="chg-res-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (resolveMode === "merged" && !resolveVia.trim()) {
+                      setResolveError("Name the commit or change it came in with.");
+                      return;
+                    }
+                    if (resolveMode === "not_needed" && !resolveReason.trim()) {
+                      setResolveError("Write why this branch is not needed any more.");
+                      return;
+                    }
+                    setResolveBusy(true);
+                    setResolveError(null);
+                    void onResolve({
+                      resolution: resolveMode,
+                      via: resolveMode === "merged" ? resolveVia.trim() : null,
+                      reason: resolveReason.trim() || null,
+                    })
+                      .then(() => {
+                        setResolveMode(null);
+                        setResolveVia("");
+                        setResolveReason("");
+                      })
+                      .catch((err) =>
+                        setResolveError(err instanceof Error ? err.message : "Could not save status."),
+                      )
+                      .finally(() => setResolveBusy(false));
+                  }}
+                >
+                  {resolveMode === "merged" ? (
+                    <>
+                      <input
+                        type="text"
+                        aria-label="Commit or change it came in with"
+                        placeholder="Commit or change it came in with"
+                        value={resolveVia}
+                        onChange={(e) => setResolveVia(e.target.value)}
+                        autoFocus
+                      />
+                      <input
+                        type="text"
+                        aria-label="Optional note"
+                        placeholder="Note (optional)"
+                        value={resolveReason}
+                        onChange={(e) => setResolveReason(e.target.value)}
+                      />
+                    </>
+                  ) : (
+                    <input
+                      type="text"
+                      aria-label="Reason it is not needed any more"
+                      placeholder="Why is this branch not needed any more?"
+                      value={resolveReason}
+                      onChange={(e) => setResolveReason(e.target.value)}
+                      autoFocus
+                    />
+                  )}
+                  <div className="chg-res-actions">
+                    <button type="submit" className="chg-btn chg-btn-sm chg-btn-main" disabled={resolveBusy}>
+                      {resolveMode === "merged" ? "Mark as merged" : "Mark not needed"}
+                    </button>
+                    <button
+                      type="button"
+                      className="chg-btn chg-btn-sm"
+                      disabled={resolveBusy}
+                      onClick={() => {
+                        setResolveMode(null);
+                        setResolveError(null);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="chg-res-actions">
+                  <button
+                    type="button"
+                    className="chg-btn chg-btn-sm"
+                    onClick={() => {
+                      setResolveMode("merged");
+                      setResolveError(null);
+                    }}
+                  >
+                    Mark as merged
+                  </button>
+                  <button
+                    type="button"
+                    className="chg-btn chg-btn-sm"
+                    onClick={() => {
+                      setResolveMode("not_needed");
+                      setResolveError(null);
+                    }}
+                  >
+                    Not needed any more
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : null}
+          {resolveError ? (
+            <p className="chg-sm chg-bad" role="alert">
+              {resolveError}
             </p>
           ) : null}
         </section>
@@ -1403,22 +1630,29 @@ function ExplainedPane({
                 type="button"
                 className="chg-h-open"
                 title="Open all changes under each other"
-                disabled={!orderedFiles.length}
+                disabled={!hasFilesSnapshot || !orderedFiles.length}
                 onClick={() => orderedFiles[0] && onSelectFile(orderedFiles[0].path)}
               >
                 Code changes
               </button>
             </h2>
             <span className="chg-sm chg-code-meta">
-              {detail.files.length} {detail.files.length === 1 ? "file" : "files"}
-              {totalAdditions > 0 || totalDeletions > 0 ? (
-                <span className="chg-pmx">
-                  {totalAdditions > 0 ? <b>+{totalAdditions}</b> : null}
-                  {totalDeletions > 0 ? <u>−{totalDeletions}</u> : null}
-                </span>
-              ) : null}
+              {!hasFilesSnapshot ? (
+                filesError ? null : "Reading files…"
+              ) : (
+                <>
+                  {detail.filesCount ?? detail.files.length}{" "}
+                  {(detail.filesCount ?? detail.files.length) === 1 ? "file" : "files"}
+                  {totalAdditions > 0 || totalDeletions > 0 ? (
+                    <span className="chg-pmx">
+                      {totalAdditions > 0 ? <b>+{totalAdditions}</b> : null}
+                      {totalDeletions > 0 ? <u>−{totalDeletions}</u> : null}
+                    </span>
+                  ) : null}
+                </>
+              )}
             </span>
-            {hasSteps ? (
+            {hasFilesSnapshot && hasSteps ? (
               <div className="chg-seg" role="group" aria-label="Code changes order">
                 <button
                   type="button"
@@ -1438,7 +1672,20 @@ function ExplainedPane({
             ) : null}
           </div>
 
-          {effectiveCodeSort === "order" && hasSteps ? (
+          {filesError ? (
+            <div className="chg-files-err" role="alert">
+              <span className="chg-sm">{filesError}</span>
+              {onRetryFiles ? (
+                <button type="button" className="chg-btn chg-btn-sm" onClick={onRetryFiles}>
+                  Try again
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!hasFilesSnapshot && !filesError ? (
+            <PageComing className="chg-coming" shape="rows" label="Reading changed files…" />
+          ) : !hasFilesSnapshot ? null : effectiveCodeSort === "order" && hasSteps ? (
             detail.steps.map((step, idx) => (
               <button
                 key={`summary-step-${idx}`}
@@ -1494,8 +1741,21 @@ function ExplainedPane({
               ) : null}
             </div>
           )}
-          {detail.filesTruncated && allFiles ? (
-            <p className="chg-sm chg-files-cut">Not all changed files are shown.</p>
+          {filesLoaded && detail.filesTruncated && allFiles ? (
+            detail.filesNextCursor && onLoadMoreFiles ? (
+              <div className="chg-files-cut">
+                <button
+                  type="button"
+                  className="chg-btn chg-btn-sm"
+                  disabled={loadingMoreFiles}
+                  onClick={onLoadMoreFiles}
+                >
+                  {loadingMoreFiles ? "Reading more files…" : "Show more changed files"}
+                </button>
+              </div>
+            ) : (
+              <p className="chg-sm chg-files-cut">Not all changed files are shown.</p>
+            )
           ) : null}
         </section>
       </div>
@@ -1663,12 +1923,29 @@ export function ChangeDetailView({
       if (!detail) return;
       await store.setVerdict(projectId, detail.changeKey, {
         verdict,
+        expectedHeadOid: detail.headOid,
         commentId: verdict === "stop" ? codeComments.stopEligibleCommentId : null,
         commentCount: codeComments.userOpenChangeCount,
       });
       activeQuery.reload();
     },
     [store, projectId, detail, codeComments.stopEligibleCommentId, codeComments.userOpenChangeCount, activeQuery],
+  );
+
+  const handleResolve = useCallback(
+    async (input: {
+      resolution: "merged" | "not_needed" | "clear";
+      via?: string | null;
+      reason?: string | null;
+    }) => {
+      if (!detail) return;
+      await store.resolveChange(projectId, detail.changeKey, {
+        ...input,
+        expectedHeadOid: detail.headOid,
+      });
+      activeQuery.reload();
+    },
+    [store, projectId, detail, activeQuery],
   );
 
   const handleGateEvent = useCallback(
@@ -1736,8 +2013,9 @@ export function ChangeDetailView({
       if (!detail || !filePath) return;
       railDismissedRef.current = false;
       setFilesRailActive(true);
-      const targetOid = childOid ?? (detail.merged ? detail.oid : null);
-      const targetBranch = !childOid && !detail.merged ? detail.branch : null;
+      const isBranchTarget = !childOid && detail.kind === "branch" && Boolean(detail.branch);
+      const targetOid = childOid ?? (isBranchTarget ? null : detail.oid);
+      const targetBranch = isBranchTarget ? detail.branch : null;
       const route = requestDiffFile({
         projectId,
         repoId,
@@ -1977,9 +2255,15 @@ export function ChangeDetailView({
         >
           <ExplainedPane
             detail={detail}
+            refreshing={activeQuery.loading || activeQuery.loadingFiles}
+            refreshError={activeQuery.error}
+            filesError={activeQuery.filesError}
+            loadingMoreFiles={activeQuery.loadingMoreFiles}
             activeDiffPath={activeDiffPath}
             viewedPaths={viewedPaths}
             onSelectFile={handleSelectFile}
+            onRetryFiles={activeQuery.retryFiles}
+            onLoadMoreFiles={activeQuery.loadMoreFiles}
             onOpenChild={(child) => chooseChild(child.oid)}
             onOpenTicket={handleOpenTicket}
             onLinkTicket={handleLinkTicket}
@@ -1988,6 +2272,7 @@ export function ChangeDetailView({
             commentCount={codeComments.userOpenChangeCount}
             onOpenComments={() => setCommentsOpen(true)}
             onVerdict={handleVerdict}
+            onResolve={handleResolve}
             onGateEvent={handleGateEvent}
             onAnswerNeedsYou={handleAnswerNeedsYou}
             onAnswerDecision={handleAnswerDecision}

@@ -1,6 +1,11 @@
-import type { ReactNode } from "react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { ViewTransition } from "@/ui/design/primitives";
-import type { SurfaceInstance } from "@/ui/workbench/protocol";
+import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
+import {
+  isRegistryLoading,
+  subscribeRegistryLoading,
+  type SurfaceInstance,
+} from "@/ui/workbench/protocol";
 import {
   surfaceContractFor,
   type BuildSurfaceContractFromInstanceInput,
@@ -9,7 +14,14 @@ import {
 import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { useSurfaceInstanceStateContract } from "@/stores/workbench/engine";
 import { RegionErrorBoundary } from "../layout/RegionErrorBoundary";
-import { getSurfaceContribution } from "./surfaceRegistry";
+import {
+  getSurfaceContribution,
+  subscribeSurfaceContribution,
+} from "./surfaceRegistry";
+import type { SurfaceContribution } from "./types";
+
+const SURFACE_PENDING = Symbol("surface-contribution-pending");
+type SurfaceSnapshot = SurfaceContribution | typeof SURFACE_PENDING | null;
 
 export type ResolveSurfaceOptions =
   | boolean
@@ -40,13 +52,11 @@ function renderResolvedContribution(
   surface: SurfaceInstance,
   options: ResolveSurfaceOptions,
   instanceState: SurfaceInstanceStateContract,
+  contribution: SurfaceSnapshot,
 ): ReactNode {
-  const { active, contract } = resolveSurfaceContract(
-    surface,
-    options,
-    instanceState,
-  );
-  const contribution = getSurfaceContribution(surface.kind);
+  if (contribution === SURFACE_PENDING) {
+    return <SurfacePending />;
+  }
   if (!contribution) {
     return (
       <div className="lens-surface-missing" data-surface-kind={surface.kind}>
@@ -54,6 +64,11 @@ function renderResolvedContribution(
       </div>
     );
   }
+  const { active, contract } = resolveSurfaceContract(
+    surface,
+    options,
+    instanceState,
+  );
   // Slide + fade each surface in when it mounts/swaps. Keyed by surface id so a
   // swap re-triggers the animation; a same-surface re-render does not. This is
   // the single seam for tiled, maximized and floating surfaces.
@@ -71,8 +86,26 @@ function ResolvedSurface({
   surface: SurfaceInstance;
   options: ResolveSurfaceOptions;
 }) {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const offKind = subscribeSurfaceContribution(surface.kind, listener);
+      const offLoading = subscribeRegistryLoading(listener);
+      return () => {
+        offKind();
+        offLoading();
+      };
+    },
+    [surface.kind],
+  );
+  const getSnapshot = useCallback<() => SurfaceSnapshot>(
+    () =>
+      getSurfaceContribution(surface.kind) ??
+      (isRegistryLoading() ? SURFACE_PENDING : null),
+    [surface.kind],
+  );
+  const contribution = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const instanceState = useSurfaceInstanceStateContract(surface.id);
-  return renderResolvedContribution(surface, options, instanceState);
+  return renderResolvedContribution(surface, options, instanceState, contribution);
 }
 
 export function resolveSurfaceContract(

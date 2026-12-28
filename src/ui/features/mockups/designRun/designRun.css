@@ -96,9 +96,9 @@
 .dr-cap { height: 30px; margin-top: 8px; padding-inline: var(--dr-strip) 6px; color: var(--lens-text-muted); font-size: 0.8125rem; }
 .dr-cap .dr-icon { width: 26px; height: 26px; }
 .dr-cap .dr-icon svg { width: 14px; height: 14px; }
-.dr-sidebody .dr-line { justify-content: start; gap: 0; width: 100%; height: 40px; padding: 0 12px 0 0; font-size: 0.875rem; font-weight: 470; text-align: start; border-radius: var(--lens-radius-xl); color: var(--lens-text-secondary); }
-.dr-sidebody .dr-line:hover { background: none; color: var(--lens-text-primary); }
-.dr-sidebody .dr-line > svg:first-child { width: 17px; margin-inline: calc((var(--dr-strip) - 17px) / 2 - 4px) calc((var(--dr-strip) - 17px) / 2 + 4px); }
+:is(.dr-sidebody, .dr-sidefoot) .dr-line { justify-content: start; gap: 0; width: 100%; height: 40px; padding: 0 12px 0 0; font-size: 0.875rem; font-weight: 470; text-align: start; border-radius: var(--lens-radius-xl); color: var(--lens-text-secondary); }
+:is(.dr-sidebody, .dr-sidefoot) .dr-line:hover { background: none; color: var(--lens-text-primary); }
+:is(.dr-sidebody, .dr-sidefoot) .dr-line > svg:first-child { width: 17px; margin-inline: calc((var(--dr-strip) - 17px) / 2 - 4px) calc((var(--dr-strip) - 17px) / 2 + 4px); }
 .dr-line small { margin-inline-start: 8px; font-size: 0.78125rem; font-variant-numeric: tabular-nums; }
 .dr-line svg { color: var(--lens-text-muted); width: 15px; height: 15px; }
 .dr-sidebody .dr-line.is-active { color: var(--lens-text-primary); background: var(--lens-plate-top-light, none), var(--lens-surface-current, var(--lens-surface-raised)); box-shadow: var(--lens-rim, inset 0 1px var(--lens-border-strong)), var(--lens-rail-lift); }
@@ -116,6 +116,33 @@
 .dr-indent .dr-line.is-active::before { box-shadow: 0 0 0 3px var(--lens-bg-active); }
 .dr-sidefoot { padding: 0 8px 10px; }
 .dr-sidefoot .dr-b { width: 100%; }
+
+/* When hosted inside the workbench left rail or right drawer. */
+.lens-ws-left-slot .dr-aside {
+  width: 100%;
+  flex: 1;
+  min-width: 0;
+  --dr-strip: 2.5rem;
+}
+.lens-ws-left-slot .dr-sidebody {
+  padding: 2px 4px 10px;
+}
+.lens-ws-left-slot .dr-sidefoot {
+  padding: 0 4px 8px;
+}
+.lens-ws-right-slot .dr-notes.is-hosted {
+  width: 100%;
+  flex: 1;
+  min-width: 0;
+  border-left: 0;
+  background: transparent;
+}
+.lens-ws-right-slot .dr-notes.is-hosted .dr-notes-top {
+  padding-top: 8px;
+}
+.lens-ws-right-slot .dr-notes.is-hosted .dr-filter {
+  margin-top: 0;
+}
 
 /* Board head */
 .dr-main { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }

@@ -57,6 +57,7 @@ export const EXTENSION_PANE_ADAPTER_FIELD_POLICY = {
   restorableParams: { destination: "launcher-only", required: false },
   headerInset: { destination: "pane-contribution", required: false },
   presentation: { destination: "open-input-only", required: false },
+  wholeScreen: { destination: "not-pane-relevant", required: false },
   Render: { destination: "render-prop", required: true },
 } satisfies Record<
   keyof ExtensionSurfaceContribution,

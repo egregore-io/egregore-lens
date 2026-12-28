@@ -268,6 +268,8 @@ export type NotesDockProps = {
   onEditElement?: (note: RunNote) => void;
   /** the rail shows no peek while the inspector is open (the note is pinned in it). */
   noPeek?: boolean;
+  /** Rendered inside the workbench right drawer (tabs and close live in the drawer header). */
+  hosted?: boolean;
 };
 
 const NOBODY: readonly MentionCandidate[] = [];
@@ -375,19 +377,21 @@ export function NotesDock(props: NotesDockProps) {
     </ResolvedFold>
   );
   return (
-    <aside className={`dr-notes dr-dock-notes${layout === "sheet" ? " is-sheet" : ""}`} aria-label="Notes">
+    <aside className={`dr-notes dr-dock-notes${layout === "sheet" ? " is-sheet" : ""}${props.hosted ? " is-hosted" : ""}`} aria-label="Notes">
       {layout === "sheet" ? <div className="dr-grab" aria-hidden /> : null}
       <div className="dr-notes-top">
-        <div className="dr-between"><h2>Notes · {open.length} open</h2>
-          <div className="dr-row dr-notes-acts">
-            {layout === "panel" ? (
-              <button type="button" className="dr-b dr-icon" data-act="collapse-notes" aria-label="Collapse notes" title="Collapse notes" onClick={props.onCollapse}>
-                <PanelRightClose aria-hidden />
-              </button>
-            ) : null}
-            <button type="button" className="dr-b dr-icon" data-act="notes" aria-label="Close notes" title="Close notes" onClick={props.onClose}><X aria-hidden /></button>
+        {!props.hosted ? (
+          <div className="dr-between"><h2>Notes · {open.length} open</h2>
+            <div className="dr-row dr-notes-acts">
+              {layout === "panel" ? (
+                <button type="button" className="dr-b dr-icon" data-act="collapse-notes" aria-label="Collapse notes" title="Collapse notes" onClick={props.onCollapse}>
+                  <PanelRightClose aria-hidden />
+                </button>
+              ) : null}
+              <button type="button" className="dr-b dr-icon" data-act="notes" aria-label="Close notes" title="Close notes" onClick={props.onClose}><X aria-hidden /></button>
+            </div>
           </div>
-        </div>
+        ) : null}
         <div className="dr-filter" role="group" aria-label="Show">
           {(["open", "all", "mine"] as Filter[]).map((f) => (
             <button key={f} type="button" className={`dr-b${filter === f ? " is-active" : ""}`} aria-pressed={filter === f}

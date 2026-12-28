@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, nativeImage, nativeTheme, screen, session, shell, utilityProcess, webContents } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, nativeImage, nativeTheme, Notification, screen, session, shell, utilityProcess, webContents } = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -74,6 +74,11 @@ const { createMockupPicking } = require("./mockupPicker.cjs");
 const { readChoices, saveChoice } = require("./mockupChoices.cjs");
 const { createWorkbenchWindows } = require("./workbenchWindows.cjs");
 const { createNexusSupervisor } = require("./nexusSupervisor.cjs");
+const {
+  parseOpenTargetFromArgv,
+  recordLensInstallPath,
+  showFirstCloseNoticeOnce,
+} = require("./openTarget.cjs");
 const { answerThreadCli, createSharedDiscussions } = require("./sharedDiscussions.cjs");
 const { createSharedProjects } = require("./sharedProjects.cjs");
 const { createCoreSettingsHost } = require("./coreSettings.cjs");
@@ -395,6 +400,25 @@ const discussions = createSharedDiscussions({
 bridge.invoke = (command, args, readSignal) => discussions.admit(command, () => invokePython(command, args, readSignal), args);
 const shownTakeoverNotices = new Set();
 const pendingTakeoverNotices = [];
+const pendingOpenTargets = [];
+const initialOpenTarget = parseOpenTargetFromArgv(process.argv);
+if (initialOpenTarget && initialOpenTarget.target !== "focus") {
+  pendingOpenTargets.push(initialOpenTarget);
+}
+
+function dispatchOpenTarget(target) {
+  if (!target || target.target === "focus") return;
+  const windows =
+    typeof BrowserWindow.getAllWindows === "function"
+      ? BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed?.())
+      : [];
+  const mainWin = windows.sort((a, b) => (a.id || 0) - (b.id || 0))[0];
+  if (!mainWin || !mainWin.webContents || mainWin.webContents.isDestroyed?.()) {
+    pendingOpenTargets.push(target);
+    return;
+  }
+  sendToWindow(mainWin, "lens:event", { event: "lens.open_target", payload: target });
+}
 function emitTakeoverNotice(kind, notice) {
   if (typeof notice !== "string" || !notice.trim()) return;
   const key = `${kind}:${notice}`;
@@ -465,6 +489,34 @@ const nexusSupervisor = createNexusSupervisor({
   rootDir,
   dataHome: resolveLensDataHome(),
   env: dataHomeOf(process.env).env,
+  async confirmUpgradeWithActiveAgents({ workingAgents = [], unknownActivity = false }) {
+    let message = "Update Nexus now?";
+    let detail =
+      "Lens could not confirm whether agents are still working in the running Nexus. Updating now restarts Nexus and may interrupt an active turn.";
+    if (!unknownActivity && Array.isArray(workingAgents) && workingAgents.length > 0) {
+      const names = workingAgents
+        .slice(0, 3)
+        .map((a) => (a && typeof a.name === "string" && a.name.trim() ? a.name.trim() : "agent"));
+      const extra = workingAgents.length > 3 ? ` and ${workingAgents.length - 3} more` : "";
+      const verb = workingAgents.length === 1 ? "is" : "are";
+      message = "Agents are still working";
+      detail = `${names.join(", ")}${extra} ${verb} working in an older Nexus. Updating now stops their current turn and restarts Nexus.`;
+    }
+    try {
+      const { response } = await dialog.showMessageBox({
+        type: "question",
+        title: "Egregore Lens",
+        message,
+        detail,
+        buttons: ["Keep current Nexus running", "Update Nexus now"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      return response === 1;
+    } catch {
+      return false;
+    }
+  },
   onStatusChange(status) {
     for (const win of BrowserWindow.getAllWindows()) {
       sendToWindow(win, "lens:nexus-status", status);
@@ -782,6 +834,12 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
     while (pendingTakeoverNotices.length > 0) {
       const payload = pendingTakeoverNotices.shift();
       sendToWindow(win, "lens:event", { event: "core.takeover_notice", payload });
+    }
+    if (!popout) {
+      while (pendingOpenTargets.length > 0) {
+        const target = pendingOpenTargets.shift();
+        sendToWindow(win, "lens:event", { event: "lens.open_target", payload: target });
+      }
     }
   });
   if (!popout && openingWindow === undefined) {
@@ -1669,6 +1727,11 @@ ipcMain.handle("lens:nexus-restart", async (event, input) => {
   return nexusSupervisor.restart({ reason });
 });
 
+ipcMain.handle("lens:nexus-stop", async (event) => {
+  assertWorkbenchMainFrame(event, "stop Nexus service");
+  return nexusSupervisor.stopService();
+});
+
 ipcMain.handle("lens:app-quit", (event) => {
   assertWorkbenchMainFrame(event, "quit Lens");
   app.quit();
@@ -1699,6 +1762,12 @@ function startLens() {
       .catch(error => console.warn("Lens launcher installation failed", error.message));
   }
   mockups = installMockupHost(session);
+  if (app?.isPackaged && typeof process.execPath === "string" && process.execPath) {
+    recordLensInstallPath({
+      nexusHome: nexusSupervisor.getStatus().nexusHome,
+      executablePath: process.execPath,
+    });
+  }
   void nexusSupervisor.start().catch((error) => {
     console.error("Lens Nexus supervisor start error:", error?.message || error);
   });
@@ -1813,7 +1882,17 @@ app.on("window-all-closed", () => {
 });
 
 if (profile) {
-  app.on("second-instance", () => { if (!quittingWorkbench) comeForward(BrowserWindow.getAllWindows()); });
+  app.on("second-instance", (_event, argv) => {
+    if (quittingWorkbench) return;
+    const windows = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed?.());
+    if (windows.length > 0) {
+      comeForward(windows);
+    } else {
+      void createWindow().catch((error) => console.error("Could not open Lens window", error));
+    }
+    const target = parseOpenTargetFromArgv(argv);
+    if (target) dispatchOpenTarget(target);
+  });
 }
 
 app.on("activate", () => {
@@ -1825,6 +1904,14 @@ app.on("activate", () => {
 app.on("before-quit", () => {
   // quitting keeps every pop-out (and its tabs) for the next start.
   quittingWorkbench = true;
+  if (!signalQuitRequested && nexusSupervisor.getStatus()?.ownership === "service") {
+    showFirstCloseNoticeOnce({
+      dataHome: resolveLensDataHome(),
+      Notification,
+      platform: process.platform,
+      iconPath: windowIconPath,
+    });
+  }
   gpuRecovery.dispose();
   osWindows.beginQuit();
   stopAttachmentRetention();

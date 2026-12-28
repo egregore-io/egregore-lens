@@ -37,6 +37,7 @@ import { countChangedTextRuns, useSiblingMockupVersions } from "./mockupVersions
 import { useMockupOwner } from "./useMockupOwner";
 import { sendBlocked } from "./sendBlocked";
 import { withOwnerLead } from "@/ui/features/comments/CommentMentions";
+import { useWholeScreenActive, useWholeScreenRightControls } from "@/ui/workbench/wholeScreen";
 
 // (C47 N1): review a mock-up with the file review's own store and layer. Notes, replies,
 // resolve, keep, delete and text edits go through comments.review exactly as Files does; only the
@@ -243,6 +244,9 @@ function MockupReviewVisit({
   const [canvasMode, setCanvasMode] = useState<"look" | "note">(initialCanvasMode);
   const [reviewTool, setReviewTool] = useState<"note" | "edit">(initialReviewTool);
   const [notesOpen, setNotesOpen] = useState(initialNotesOpen);
+  const wholeScreen = useWholeScreenActive();
+  const drawerNotes = wholeScreen && !board;
+  const rightControls = useWholeScreenRightControls();
   const onReviewStateChangeRef = useRef(onReviewStateChange);
   onReviewStateChangeRef.current = onReviewStateChange;
   useEffect(() => {
@@ -313,11 +317,13 @@ function MockupReviewVisit({
   const onToggleNotes = useCallback(() => {
     if (comparingRef.current) {
       exitCompare();
-      setNotesOpen(true);
+      if (drawerNotes) rightControls.openTab("notes");
+      else setNotesOpen(true);
       return;
     }
-    setNotesOpen((open) => !open);
-  }, [exitCompare]);
+    if (drawerNotes) rightControls.toggle();
+    else setNotesOpen((open) => !open);
+  }, [drawerNotes, exitCompare, rightControls]);
   const onToggleEditText = useCallback(() => {
     if (comparingRef.current) {
       exitCompare();
@@ -755,6 +761,7 @@ function MockupReviewVisit({
         notesLayout={inSurfaceFrame ? "floating" : "rail"}
         notesOpen={notesOpen}
         onNotesOpenChange={setNotesOpen}
+        notesInWholeScreenDrawer={drawerNotes}
         hideFloatingCardWhenNotesOpen={true}
         draftPlace={path}
         mentions={mentionControl}

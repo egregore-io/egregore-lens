@@ -2,8 +2,9 @@ import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Identicon,
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Identicon, OperatorFace,
 } from "@/ui/design/primitives";
+import { useOperatorProfile } from "@/ui/extensions/host";
 import { PRIORITY_LABEL, statusLabel, type ActionItem, type ActionPriority, type ActionStatus } from "./actionBoardModel";
 import { boardIntentCurrent, captureBoardIntent, columnsFor, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
 import { isPersonAssignee } from "./actionBoardListModel";
@@ -118,12 +119,16 @@ export function TicketReviewerMenu({ item, name, candidates, onAsk }: {
   onAsk?: (id: string) => void;
 }) {
   const asked = item.activeReview?.reviewerId ?? "";
-  const face = <>{isPersonAssignee(asked) ? <Identicon seed="You" className="lens-task-owner-mark" /> : asked ? <TaskOwnerMark id={asked} /> : null}{name || "Nobody is asked yet"}</>;
+  const { snapshot: operatorProfileSnap } = useOperatorProfile();
+  const operatorProfile = operatorProfileSnap.connected ? operatorProfileSnap.profile : null;
+  const personName = operatorProfile?.name || "You";
+  const shownName = isPersonAssignee(asked) && operatorProfile?.name ? operatorProfile.name : name;
+  const face = <>{isPersonAssignee(asked) ? (operatorProfile ? <OperatorFace avatar={operatorProfile.avatar} identityId={operatorProfile.id} name={operatorProfile.name} size={16} className="lens-task-owner-mark" /> : <Identicon seed="You" className="lens-task-owner-mark" />) : asked ? <TaskOwnerMark id={asked} /> : null}{shownName || "Nobody is asked yet"}</>;
   if (!onAsk) return <span className="ticket-standing-word" data-none={asked ? undefined : ""}>{face}</span>;
-  const choices = [{ id: "you", label: "You" }, ...candidates.filter(({ id }) => id !== item.assignee.id && !isPersonAssignee(id))];
+  const choices = [{ id: "you", label: personName }, ...candidates.filter(({ id }) => id !== item.assignee.id && !isPersonAssignee(id))];
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <button type="button" className="ticket-standing-word" data-none={asked ? undefined : ""} aria-label={`Change who reviews it: ${name || "nobody is asked yet"}`}>{face}</button>
+      <button type="button" className="ticket-standing-word" data-none={asked ? undefined : ""} aria-label={`Change who reviews it: ${shownName || "nobody is asked yet"}`}>{face}</button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start">
       {choices.map((choice) => <DropdownMenuItem key={choice.id} onSelect={() => onAsk(choice.id)}>

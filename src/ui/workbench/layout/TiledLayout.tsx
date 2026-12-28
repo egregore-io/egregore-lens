@@ -45,6 +45,7 @@ import {
   isPanelDragActive,
   isWindowResizeActive,
   subscribeLayoutResizeActive,
+  subscribeMovementActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { applyLastSideWidthToElement, publishRegionWidths } from "./regionWidthVars";
 
@@ -84,11 +85,18 @@ function usePublishRegionWidths(
       // A pane growing in place carries its tab strip with it.
       const sideExtent = sideRef.current?.querySelector("[data-in-place]") ?? sideRef.current;
       const sideRight = rootRect?.right ?? 0;
-      // Over the whole centre there is no gap left of it to reach across.
+      // Over the whole centre there is no gap left of it to reach across, and
+      // an in-place compositor slide must not pull the tab strip right of the edge.
       const room = sideExtent?.closest(".lens-tiled-content")?.getBoundingClientRect().left ?? -Infinity;
+      const inPlace = Boolean(sideExtent?.hasAttribute("data-in-place"));
       const sideWidth =
         showRight && sideExtent
-          ? `${Math.round(sideRight - Math.max(room, sideExtent.getBoundingClientRect().left - gap))}px`
+          ? `${Math.round(
+              sideRight -
+                (inPlace && Number.isFinite(room)
+                  ? room
+                  : Math.max(room, sideExtent.getBoundingClientRect().left - gap)),
+            )}px`
           : "0px";
       // Track per-element writes so a newly mounted .lens-app-header or side
       // element still receives the current CSS variables when widths match.
@@ -123,6 +131,11 @@ function usePublishRegionWidths(
         schedule();
       }
     });
+    const unsubMovement = subscribeMovementActive((active) => {
+      if (!active) {
+        schedule();
+      }
+    });
     const onResize = () => {
       cachedGap = null;
       schedule();
@@ -132,6 +145,7 @@ function usePublishRegionWidths(
     if (typeof ResizeObserver === "undefined") {
       return () => {
         unsubResize();
+        unsubMovement();
         unfollow();
         forget();
       if (rafId != null) window.cancelAnimationFrame(rafId);
@@ -150,6 +164,7 @@ function usePublishRegionWidths(
     window.addEventListener("resize", onResize);
     return () => {
       unsubResize();
+      unsubMovement();
       unfollow();
       forget();
       if (rafId != null) window.cancelAnimationFrame(rafId);
@@ -419,8 +434,8 @@ export function TiledLayout({
     port.state.surfaces[right.activeSurfaceId]?.presentation === "inspector";
   const rightLarge = useRoomToGrow() && rightHasMaximized && rightVisible;
 
-  // Deco: center and right side hang from one bar. A large pane of the side or the foot covers it.
-  const sharedBar = deco && !phone && !rightHasMaximized && !bottomHasMaximized;
+  // Deco: center and right side hang from one bar, including when a right-rail pane takes the whole screen.
+  const sharedBar = deco && !phone && !bottomHasMaximized;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const portRef = useRef(port);
@@ -529,7 +544,7 @@ export function TiledLayout({
   // A stepped-aside rail is hidden (zero width) and reserves no header room; nor
   // does a pane that is large in a narrow window, which has its own row.
   usePublishRegionWidths(rootRef, railRef, sideRef, renderLeftRail && !leftOverlay, showRight && !rightOverlay && !rightStashed && !rightBehindMaximized && !(narrow && rightHasMaximized),
-    `${right.tree?.id ?? ""}:${right.activeSurfaceId ?? ""}`);
+    `${right.tree?.id ?? ""}:${right.activeSurfaceId ?? ""}:${rightHasMaximized ? "1" : "0"}`);
   // buildChromeContract only reads left/right open state and whether right has a
   // tree (not numeric sizes or split ratios). Key on those structural booleans
   // and memoize each region chrome so releasing a drag never invalidates every
@@ -610,11 +625,11 @@ export function TiledLayout({
         {rightLarge ? (
           <GrownPaneEdge
             onLeave={(share) => {
+              port.restoreMaximizedSurface();
               if (share !== null) {
                 setRightDraggedSurfaceId(right.activeSurfaceId ?? null);
                 port.resizeRegion("right", rightPairedSideBySide ? share / 1.75 : share);
               }
-              port.restoreMaximizedSurface();
             }}
           />
         ) : null}

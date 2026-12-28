@@ -84,6 +84,12 @@ import {
   unregisterSettingsContribution,
 } from "@/ui/features/app-pages/settings/settingsContribution";
 import {
+  registerProfileSection,
+} from "@/ui/features/app-pages/settings/profileSectionRegistry";
+import { registerOperatorProfileProvider } from "@/stores/extensions/operatorProfile";
+import { getOperatorProfileStore } from "./operatorProfileStore";
+import { ProfileAccountsSection } from "./ProfileAccountsSection";
+import {
   NEXUS_MACHINES_SETTINGS_PAGE_ID,
   NEXUS_PROVIDERS_SETTINGS_PAGE_ID,
   NEXUS_SETTINGS_PAGE_ID,
@@ -107,6 +113,8 @@ function deferredSurface(load: () => Promise<ComponentType<SurfaceRenderProps>>)
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
+let unregisterOperatorProfile: (() => void) | null = null;
+let unregisterProfileAccountsSection: (() => void) | null = null;
 
 let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
@@ -121,6 +129,7 @@ let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
 let disposeWaitingRequests: (() => void) | null = null;
 let disposePaletteItems: (() => void) | null = null;
+let disposeOpenTarget: (() => void) | null = null;
 let disconnectBannerSilence: (() => void) | null = null;
 let disposeAgentReach: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
@@ -507,6 +516,18 @@ const plugin: LensPlugin = {
       dataBoundary: { kind: "plugin" },
       render: { surfaceId: "extension:lens.nexus:nexus-settings" },
     });
+    unregisterOperatorProfile?.();
+    unregisterOperatorProfile = registerOperatorProfileProvider(
+      getOperatorProfileStore(ui),
+    );
+    unregisterProfileAccountsSection?.();
+    const AccountsProfileSection = () => <ProfileAccountsSection ui={ui} />;
+    unregisterProfileAccountsSection = registerProfileSection({
+      id: "lens.nexus.profile-accounts",
+      owner: "plugin:lens.nexus",
+      order: 10,
+      Render: AccountsProfileSection,
+    });
     ctx.surfaces.bind("nexus-mcps", deferredSurface(async () => {
       const { McpPage } = await import("./toolShelf/McpPage");
       return () => <McpPage ui={ui} />;
@@ -579,9 +600,48 @@ const plugin: LensPlugin = {
       disposePaletteItems = paletteSource.dispose;
       ctx.paletteItems.bind(paletteSource);
     }
+    if (typeof window !== "undefined") {
+      const electron = (window as unknown as {
+        lensElectron?: { on?: (event: string, fn: (payload: unknown) => void) => () => void };
+      }).lensElectron;
+      disposeOpenTarget =
+        electron?.on?.("lens.open_target", (payload) => {
+          if (!payload || typeof payload !== "object") return;
+          const record = payload as {
+            target?: unknown;
+            agentId?: unknown;
+            sessionId?: unknown;
+            name?: unknown;
+          };
+          if (record.target === "needs_you_all") {
+            ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
+            return;
+          }
+          if (record.target === "agent" || record.target === "needs_you") {
+            const name = typeof record.name === "string" ? record.name.trim() : "";
+            const agentId = typeof record.agentId === "string" ? record.agentId.trim() : "";
+            const sessionId = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
+            const snap = ui.store.getSnapshot();
+            const match = snap.members.find(
+              (m) =>
+                (agentId && m.agentId === agentId) ||
+                (sessionId && m.sessionId === sessionId) ||
+                (name && m.name === name),
+            );
+            const targetName = match?.name || name;
+            if (targetName) {
+              ui.openConversation("dm", targetName);
+            } else {
+              ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
+            }
+          }
+        }) ?? null;
+    }
     return bindNexusChat(ctx);
   },
   deactivate() {
+    disposeOpenTarget?.();
+    disposeOpenTarget = null;
     unregisterFirstChat?.();
     unregisterFirstChat = null;
     unregisterCommentVoice?.();
@@ -633,6 +693,10 @@ const plugin: LensPlugin = {
     unregisterTerminalProvider = null;
     unregisterBriefLane?.();
     unregisterBriefLane = null;
+    unregisterOperatorProfile?.();
+    unregisterOperatorProfile = null;
+    unregisterProfileAccountsSection?.();
+    unregisterProfileAccountsSection = null;
     unregisterSettingsContribution(NEXUS_PROVIDERS_SETTINGS_PAGE_ID);
     unregisterSettingsContribution(NEXUS_MACHINES_SETTINGS_PAGE_ID);
   },

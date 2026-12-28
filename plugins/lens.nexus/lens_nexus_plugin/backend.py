@@ -291,6 +291,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusIssuedEnrollmentResult,
     NexusOwnerAuthStateArgs,
     NexusOwnerAuthStateResult,
+    NexusOperatorProfileGetArgs,
+    NexusOperatorProfileResult,
+    NexusOperatorProfileUpdateArgs,
     NexusOwnerPasskeyRevokeArgs,
     NexusOwnerSignupChallengeArgs,
     NexusOwnerSignupChallengeResult,
@@ -11509,6 +11512,191 @@ class NexusBackend:
             ),
         )
 
+    @staticmethod
+    def _clean_operator_display_name(raw: Any, *, strict: bool) -> str | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, str):
+            if strict:
+                raise PluginCommandError("Display name must be text.", kind="user")
+            return None
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > 80 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+            if strict:
+                raise PluginCommandError(
+                    "Display name must be 1 to 80 printable characters.", kind="user"
+                )
+            return None
+        return cleaned
+
+    @staticmethod
+    def _clean_operator_email(raw: Any, *, strict: bool) -> str | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, str):
+            if strict:
+                raise PluginCommandError("Email must be text.", kind="user")
+            return None
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        if (
+            len(cleaned) > 254
+            or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in cleaned)
+            or cleaned.count("@") != 1
+        ):
+            if strict:
+                raise PluginCommandError("Enter a valid email address.", kind="user")
+            return None
+        local_part, domain = cleaned.split("@", 1)
+        if not local_part or not domain or "." not in domain or domain.startswith(".") or domain.endswith("."):
+            if strict:
+                raise PluginCommandError("Enter a valid email address.", kind="user")
+            return None
+        return cleaned
+
+    async def _resolve_operator_identity(
+        self,
+        captured: tuple[str, NexusAuth] | None,
+    ) -> tuple[str, str]:
+        resolved = await self._get(
+            "/api/v1/identities/resolve",
+            params={"subject": "operator"},
+            **({"captured_scope": captured} if captured is not None else {}),
+        )
+        route = resolved.get("route") if isinstance(resolved, dict) else None
+        if not isinstance(route, dict):
+            raise PluginCommandError(
+                "Nexus could not resolve the local operator identity.", kind="upstream"
+            )
+        owner_id = str(route.get("id") or "").strip()
+        internal_name = str(route.get("name") or "").strip()
+        if not owner_id.startswith("h_") or not internal_name:
+            raise PluginCommandError(
+                "Nexus returned an unexpected operator identity.", kind="upstream"
+            )
+        return owner_id, internal_name
+
+    def _build_operator_profile_result(
+        self,
+        *,
+        owner_id: str,
+        internal_name: str,
+        metadata_payload: Any,
+        source: str | None,
+    ) -> NexusOperatorProfileResult:
+        raw_meta = (
+            metadata_payload.get("metadata")
+            if isinstance(metadata_payload, dict) and isinstance(metadata_payload.get("metadata"), dict)
+            else {}
+        )
+        raw_rev = metadata_payload.get("revision") if isinstance(metadata_payload, dict) else 0
+        revision = raw_rev if isinstance(raw_rev, int) and not isinstance(raw_rev, bool) and raw_rev >= 0 else 0
+        display_name = self._clean_operator_display_name(raw_meta.get("displayName"), strict=False)
+        avatar_dict = parse_agent_avatar_safe(raw_meta.get("avatar"))
+        email = self._clean_operator_email(raw_meta.get("email"), strict=False) or ""
+        return NexusOperatorProfileResult(
+            ok=True,
+            id=owner_id,
+            internalName=internal_name,
+            displayName=display_name,
+            name=display_name or internal_name,
+            avatar=(
+                NexusAgentAvatar.model_validate(avatar_dict)
+                if avatar_dict is not None
+                else None
+            ),
+            email=email,
+            revision=revision,
+            source=source.rstrip("/") if isinstance(source, str) and source.strip() else None,
+        )
+
+    async def operator_profile_get(
+        self, body: NexusOperatorProfileGetArgs, app_handle: "AppHandle"
+    ) -> NexusOperatorProfileResult:
+        """Read the local human operator's durable h_* identity and profile metadata from Nexus."""
+        client = await self._source_client(body.expected_gateway_url)
+        captured = (
+            (client.configured_gateway, client.auth)
+            if client.configured_gateway
+            else None
+        )
+        owner_id, internal_name = await self._resolve_operator_identity(captured)
+        meta_payload = await self._get(
+            f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+            **({"captured_scope": captured} if captured is not None else {}),
+        )
+        return self._build_operator_profile_result(
+            owner_id=owner_id,
+            internal_name=internal_name,
+            metadata_payload=meta_payload,
+            source=client.configured_gateway,
+        )
+
+    async def operator_profile_update(
+        self, body: NexusOperatorProfileUpdateArgs, app_handle: "AppHandle"
+    ) -> NexusOperatorProfileResult:
+        """Update displayName, avatar, or email on the durable h_* identity metadata in Nexus."""
+        patch: dict[str, Any] = {}
+        fields = body.model_fields_set
+        if "display_name" in fields:
+            patch["displayName"] = self._clean_operator_display_name(
+                body.display_name, strict=True
+            )
+        if "avatar" in fields:
+            raw_avatar = (
+                body.avatar.model_dump(by_alias=True, exclude_none=True)
+                if body.avatar is not None
+                else None
+            )
+            try:
+                patch["avatar"] = validate_agent_avatar(raw_avatar)
+            except ValueError as error:
+                raise PluginCommandError(str(error), kind="user") from error
+        if "email" in fields:
+            patch["email"] = self._clean_operator_email(body.email, strict=True)
+
+        client = await self._source_client(body.expected_gateway_url)
+        captured = (
+            (client.configured_gateway, client.auth)
+            if client.configured_gateway
+            else None
+        )
+        owner_id, internal_name = await self._resolve_operator_identity(captured)
+        if not patch:
+            meta_payload = await self._get(
+                f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                **({"captured_scope": captured} if captured is not None else {}),
+            )
+            return self._build_operator_profile_result(
+                owner_id=owner_id,
+                internal_name=internal_name,
+                metadata_payload=meta_payload,
+                source=client.configured_gateway,
+            )
+        req_payload: dict[str, Any] = {"metadata": patch}
+        if body.expected_revision is not None:
+            req_payload["expectedRevision"] = body.expected_revision
+        patched = await self._patch_json(
+            f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+            req_payload,
+            **({"captured_scope": captured} if captured is not None else {}),
+        )
+        self._invalidate_affordance_cache(agent_ref=owner_id, reason="operator_profile_update")
+        if not isinstance(patched, dict) or not isinstance(patched.get("metadata"), dict):
+            patched = await self._get(
+                f"/api/v1/agents/{quote(owner_id, safe='')}/metadata",
+                **({"captured_scope": captured} if captured is not None else {}),
+            )
+        return self._build_operator_profile_result(
+            owner_id=owner_id,
+            internal_name=internal_name,
+            metadata_payload=patched,
+            source=client.configured_gateway,
+        )
+
     async def kill_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -14588,6 +14776,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.rename_agent)
     host.command(backend.set_agent_job_role)
     host.command(backend.set_agent_avatar)
+    host.command(backend.operator_profile_get)
+    host.command(backend.operator_profile_update)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)

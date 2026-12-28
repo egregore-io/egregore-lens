@@ -2855,3 +2855,552 @@ it("displays mergeCloseEffects when a stopped change was merged anyway", async (
 
   await screen.findByText("This change was merged while stopped, so no ticket was closed.");
 });
+
+it("loads detail first with Pass disabled until change_files arrives, retries on files failure, and re-reads on headOid mismatch", async () => {
+  const firstOid = "a111111111111111111111111111111111111111";
+  const secondOid = "b222222222222222222222222222222222222222";
+  let detailCalls = 0;
+  let filesCalls = 0;
+  let resolveFiles: ((val: unknown) => void) | null = null;
+  let rejectFiles: ((err: Error) => void) | null = null;
+
+  const invoke = vi.fn(async (verb: string, args: Record<string, unknown>) => {
+    if (verb === "change_detail") {
+      detailCalls += 1;
+      const head = detailCalls === 1 ? firstOid : secondOid;
+      return makeDetail(head, {
+        kind: "branch",
+        changeKey: "repo-1:branch:feat/split-open",
+        oid: head,
+        shortOid: head.slice(0, 9),
+        headOid: head,
+        branchTipOid: head,
+        branch: "feat/split-open",
+        merged: false,
+        verdicts: [],
+        reviewerId: "operator",
+        reviewerName: "You",
+        filesLoaded: args.includeFiles === false ? false : true,
+        files: [],
+        filesCount: null,
+        additions: null,
+        deletions: null,
+        children: [],
+        passPlan: null,
+      });
+    }
+    if (verb === "change_files") {
+      filesCalls += 1;
+      return await new Promise((resolve, reject) => {
+        resolveFiles = resolve;
+        rejectFiles = reject;
+      });
+    }
+    if (verb === "change_diff") return makeDiff();
+    throw new Error(`unexpected ${verb}`);
+  });
+
+  const store = createChangesStore({
+    backend: { invoke },
+    lanes: { subscribe: async () => ({ close() {} }) },
+  } as never);
+
+  render(
+    <ChangeDetailView
+      store={store}
+      projectId="proj-1"
+      repoId="repo-1"
+      branch="feat/split-open"
+      onBack={() => {}}
+    />,
+  );
+
+  // First read renders immediately while files are still reading; Pass stays disabled.
+  await screen.findByText("Reading changed files…");
+  const readingPassBtn = await screen.findByRole("button", { name: "Still reading…" });
+  expect((readingPassBtn as HTMLButtonElement).disabled).toBe(true);
+
+  // Simulate failed second read -> inline Try again appears in place of Code changes.
+  await waitFor(() => expect(rejectFiles).not.toBeNull());
+  act(() => {
+    rejectFiles!(new Error("Files read timed out"));
+    rejectFiles = null;
+    resolveFiles = null;
+  });
+  await screen.findByText("Files read timed out");
+  const retryButtons = await screen.findAllByRole("button", { name: "Try again" });
+  expect((screen.getByRole("button", { name: "Pass it" }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Retry returns a newer headOid -> UI refuses to mix states and triggers a clean re-read.
+  fireEvent.click(retryButtons[0]);
+  await waitFor(() => expect(resolveFiles).not.toBeNull());
+  act(() => {
+    resolveFiles!({
+      changeKey: "repo-1:branch:feat/split-open",
+      headOid: secondOid,
+      baseOid: "0".repeat(40),
+      filesLoaded: true,
+      files: [],
+      filesCount: 0,
+      filesTruncated: false,
+      nextCursor: null,
+      additions: 0,
+      deletions: 0,
+      children: [],
+      passPlan: null,
+    });
+    resolveFiles = null;
+  });
+
+  // Coherent re-read settles with matching secondOid -> files populate and Pass enables with passPlan label.
+  await waitFor(() => expect(detailCalls).toBe(2));
+  await waitFor(() => expect(resolveFiles).not.toBeNull());
+  act(() => {
+    resolveFiles!({
+      changeKey: "repo-1:branch:feat/split-open",
+      headOid: secondOid,
+      baseOid: "0".repeat(40),
+      filesLoaded: true,
+      files: [
+        {
+          path: "src/fast.ts",
+          name: "fast.ts",
+          directory: "src",
+          oldPath: null,
+          additions: 12,
+          deletions: 3,
+          binary: false,
+          isTest: false,
+        },
+      ],
+      filesCount: 1,
+      filesTruncated: false,
+      nextCursor: null,
+      additions: 12,
+      deletions: 3,
+      children: [],
+      passPlan: {
+        coreStatus: "clear",
+        coreTicket: { itemId: "item-1", ref: "T-42", title: "Fast open", status: "in_review" },
+        ambiguousRefs: [],
+        willClose: [{ itemId: "item-1", ref: "T-42", isChild: false }],
+        keptOpen: [],
+        buttonLabel: "Pass and close T-42",
+        note: null,
+      },
+    });
+  });
+
+  await screen.findByRole("button", { name: /fast\.ts/ });
+  const readyPassBtn = await screen.findByRole("button", { name: "Pass and close T-42" });
+  expect((readyPassBtn as HTMLButtonElement).disabled).toBe(false);
+  expect(filesCalls).toBe(3);
+});
+
+it("shows merged another way notice and lets users mark a branch merged or not needed and take it back", async () => {
+  const oid = "c333333333333333333333333333333333333333";
+  const viaOid = "d444444444444444444444444444444444444444";
+  const resolveCalls: Array<Record<string, unknown>> = [];
+  let mode: "open" | "merged" | "not_needed" = "open";
+
+  const invoke = vi.fn(async (verb: string, args: Record<string, unknown>) => {
+    if (verb === "change_detail") {
+      return makeDetail(oid, {
+        kind: "branch",
+        changeKey: "repo-1:branch:fix/manual-branch",
+        oid,
+        shortOid: oid.slice(0, 9),
+        headOid: oid,
+        branchTipOid: oid,
+        branch: "fix/manual-branch",
+        merged: mode === "merged",
+        mergedAnotherWay:
+          mode === "merged"
+            ? {
+                method: "manual",
+                viaOid,
+                viaShortOid: viaOid.slice(0, 9),
+                viaChangeKey: null,
+                viaTitle: null,
+                reason: "Included in refactor",
+                by: "operator",
+                byName: "You",
+                at: NOW,
+              }
+            : null,
+        notNeeded:
+          mode === "not_needed"
+            ? {
+                reason: "Superseded",
+                by: "operator",
+                byName: "You",
+                at: NOW,
+              }
+            : null,
+        verdicts: [],
+      });
+    }
+    if (verb === "change_resolve") {
+      resolveCalls.push(args);
+      if (args.resolution === "merged") mode = "merged";
+      else if (args.resolution === "not_needed") mode = "not_needed";
+      else mode = "open";
+      return { note: {} };
+    }
+    if (verb === "change_diff") return makeDiff();
+    throw new Error(`unexpected ${verb}`);
+  });
+
+  const store = createChangesStore({
+    backend: { invoke },
+    lanes: { subscribe: async () => ({ close() {} }) },
+  } as never);
+
+  render(
+    <ChangeDetailView
+      store={store}
+      projectId="proj-1"
+      repoId="repo-1"
+      branch="fix/manual-branch"
+      onBack={() => {}}
+    />,
+  );
+
+  // Open branch offers Mark as merged and Not needed any more.
+  fireEvent.click(await screen.findByRole("button", { name: "Mark as merged" }));
+  fireEvent.change(screen.getByLabelText("Commit or change it came in with"), {
+    target: { value: viaOid },
+  });
+  fireEvent.change(screen.getByLabelText("Optional note"), {
+    target: { value: "Included in refactor" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Mark as merged" }));
+
+  await waitFor(() =>
+    expect(resolveCalls).toContainEqual({
+      projectId: "proj-1",
+      changeKey: "repo-1:branch:fix/manual-branch",
+      resolution: "merged",
+      via: viaOid,
+      reason: "Included in refactor",
+      expectedHeadOid: oid,
+    }),
+  );
+
+  await screen.findByText(/came in another way/);
+  await screen.findByText(viaOid.slice(0, 9));
+
+  // Taking it back restores the open actions.
+  fireEvent.click(screen.getByRole("button", { name: "Take it back" }));
+  await waitFor(() =>
+    expect(resolveCalls).toContainEqual({
+      projectId: "proj-1",
+      changeKey: "repo-1:branch:fix/manual-branch",
+      resolution: "clear",
+      expectedHeadOid: oid,
+    }),
+  );
+  await screen.findByRole("button", { name: "Not needed any more" });
+});
+
+it("disables Pass on pending or failed refresh, binds reads to base and head, and sends expectedHeadOid on verdict", async () => {
+  const baseFirst = "1".repeat(40);
+  const headFirst = "a".repeat(40);
+  let onEvent: ((event: unknown) => void) | null = null;
+  let detailDeferred: ((val: unknown) => void) | null = null;
+  let detailReject: ((err: Error) => void) | null = null;
+  let filesDeferred: ((val: unknown) => void) | null = null;
+  let filesReject: ((err: Error) => void) | null = null;
+  let detailCalls = 0;
+  let filesCalls = 0;
+  const filesArgs: Array<Record<string, unknown>> = [];
+  const verdictArgs: Array<Record<string, unknown>> = [];
+
+  const buildSplitDetail = () =>
+    makeDetail(headFirst, {
+      kind: "branch",
+      changeKey: "repo-1:branch:feat/refresh-guard",
+      oid: headFirst,
+      shortOid: headFirst.slice(0, 9),
+      baseOid: baseFirst,
+      headOid: headFirst,
+      branchTipOid: headFirst,
+      branch: "feat/refresh-guard",
+      merged: false,
+      verdicts: [],
+      reviewerId: "operator",
+      reviewerName: "You",
+      filesLoaded: false,
+      files: [],
+      filesCount: null,
+      additions: null,
+      deletions: null,
+      children: [],
+      passPlan: null,
+    });
+
+  const buildFilesPayload = (buttonLabel: string) => ({
+    changeKey: "repo-1:branch:feat/refresh-guard",
+    headOid: headFirst,
+    baseOid: baseFirst,
+    filesLoaded: true,
+    files: [
+      {
+        path: "src/guard.ts",
+        name: "guard.ts",
+        directory: "src",
+        oldPath: null,
+        additions: 5,
+        deletions: 1,
+        binary: false,
+        isTest: false,
+      },
+    ],
+    filesCount: 1,
+    filesTruncated: false,
+    nextCursor: null,
+    additions: 5,
+    deletions: 1,
+    children: [],
+    passPlan: {
+      coreStatus: "clear",
+      coreTicket: { itemId: "item-9", ref: "T-99", title: "Guard", status: "in_review" },
+      ambiguousRefs: [],
+      willClose: [{ itemId: "item-9", ref: "T-99", isChild: false }],
+      keptOpen: [],
+      buttonLabel,
+      note: null,
+    },
+  });
+
+  const invoke = vi.fn(async (verb: string, args: Record<string, unknown>) => {
+    if (verb === "change_detail") {
+      detailCalls += 1;
+      if (detailCalls === 1) return buildSplitDetail();
+      return await new Promise((resolve, reject) => {
+        detailDeferred = resolve;
+        detailReject = reject;
+      });
+    }
+    if (verb === "change_files") {
+      filesCalls += 1;
+      filesArgs.push(args);
+      if (filesCalls === 1) return buildFilesPayload("Pass and close T-99");
+      return await new Promise((resolve, reject) => {
+        filesDeferred = resolve;
+        filesReject = reject;
+      });
+    }
+    if (verb === "change_verdict") {
+      verdictArgs.push(args);
+      throw new Error("New commits arrived on this change since you opened it.");
+    }
+    if (verb === "change_diff") return makeDiff();
+    throw new Error(`unexpected ${verb}`);
+  });
+
+  const subscribe = vi.fn(async (_lane: string, listener: (event: unknown) => void) => {
+    onEvent = listener;
+    return { close: vi.fn() };
+  });
+  const store = createChangesStore({ backend: { invoke }, lanes: { subscribe } } as never);
+
+  render(
+    <ChangeDetailView
+      store={store}
+      projectId="proj-1"
+      repoId="repo-1"
+      branch="feat/refresh-guard"
+      onBack={() => {}}
+    />,
+  );
+
+  // Initial load binds change_files to baseOid and headOid and enables Pass once settled.
+  const initialPassBtn = (await screen.findByRole("button", {
+    name: "Pass and close T-99",
+  })) as HTMLButtonElement;
+  expect(initialPassBtn.disabled).toBe(false);
+  expect(filesArgs[0]).toMatchObject({ baseOid: baseFirst, headOid: headFirst });
+
+  // Trigger live refresh: while detail refresh is pending, files remain visible and Pass disables immediately.
+  act(() => {
+    onEvent?.({ payload: { projectId: "proj-1", reason: "git_refs_changed" } });
+  });
+  await waitFor(() => expect(detailDeferred).not.toBeNull());
+  expect(screen.getByRole("button", { name: /guard\.ts/ })).toBeTruthy();
+  const pendingDetailPassBtn = screen.getByRole("button", {
+    name: "Still reading…",
+  }) as HTMLButtonElement;
+  expect(pendingDetailPassBtn.disabled).toBe(true);
+
+  // Resolve detail refresh (filesLoaded=false): Pass MUST stay disabled while files refresh is pending.
+  act(() => {
+    detailDeferred!(buildSplitDetail());
+    detailDeferred = null;
+    detailReject = null;
+  });
+  await waitFor(() => expect(filesDeferred).not.toBeNull());
+  expect(screen.getByRole("button", { name: /guard\.ts/ })).toBeTruthy();
+  expect(
+    (screen.getByRole("button", { name: "Still reading…" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+
+  // Fail files refresh: Pass MUST remain disabled and retry banner appears.
+  act(() => {
+    filesReject!(new Error("Refresh files failed"));
+    filesDeferred = null;
+    filesReject = null;
+  });
+  await screen.findByText("Refresh files failed");
+  expect((screen.getByRole("button", { name: "Pass it" }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Retry files refresh and return passPlanError: Pass MUST still stay disabled with Try again.
+  fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]);
+  await waitFor(() => expect(filesDeferred).not.toBeNull());
+  act(() => {
+    filesDeferred!({
+      ...buildFilesPayload("Pass it"),
+      passPlan: null,
+      passPlanError: "Could not check which tickets this closes. Try again.",
+    });
+    filesDeferred = null;
+    filesReject = null;
+  });
+  await screen.findByText("Could not check which tickets this closes. Try again.");
+  expect((screen.getByRole("button", { name: "Pass it" }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Retry again and succeed with updated passPlan -> Pass enables again.
+  fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]);
+  await waitFor(() => expect(filesDeferred).not.toBeNull());
+  act(() => {
+    filesDeferred!(buildFilesPayload("Pass it"));
+    filesDeferred = null;
+    filesReject = null;
+  });
+  await waitFor(() => {
+    const btn = screen.getByRole("button", { name: "Pass it" }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+  });
+
+  // Trigger another refresh and fail detail itself -> Pass disables while refresh error is active.
+  act(() => {
+    onEvent?.({ payload: { projectId: "proj-1", reason: "git_refs_changed" } });
+  });
+  await waitFor(() => expect(detailReject).not.toBeNull());
+  act(() => {
+    detailReject!(new Error("Refresh detail failed"));
+    detailDeferred = null;
+    detailReject = null;
+  });
+  await screen.findByText("Refresh detail failed");
+  expect((screen.getByRole("button", { name: "Pass it" }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Recover via Try again on refresh error -> Pass enables and sends expectedHeadOid on click.
+  fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]);
+  await waitFor(() => expect(detailDeferred).not.toBeNull());
+  act(() => {
+    detailDeferred!(buildSplitDetail());
+    detailDeferred = null;
+    detailReject = null;
+  });
+  await waitFor(() => expect(filesDeferred).not.toBeNull());
+  act(() => {
+    filesDeferred!(buildFilesPayload("Pass it"));
+    filesDeferred = null;
+    filesReject = null;
+  });
+  await waitFor(() => {
+    const btn = screen.getByRole("button", { name: "Pass it" }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Pass it" }));
+  await waitFor(() => expect(verdictArgs).toHaveLength(1));
+  expect(verdictArgs[0]).toMatchObject({
+    projectId: "proj-1",
+    changeKey: "repo-1:branch:feat/refresh-guard",
+    verdict: "pass",
+    expectedHeadOid: headFirst,
+  });
+  await screen.findByText("New commits arrived on this change since you opened it.");
+});
+
+it("sends expectedHeadOid on verdict withdraw and resolution clear from the detail view", async () => {
+  const headOid = "9".repeat(40);
+  const verdictCalls: Array<Record<string, unknown>> = [];
+  const resolveCalls: Array<Record<string, unknown>> = [];
+
+  const invoke = vi.fn(async (verb: string, payload?: Record<string, unknown>) => {
+    if (verb === "change_detail") {
+      return {
+        ...makeDetail(headOid),
+        kind: "branch",
+        branch: "feat/pin-undo",
+        changeKey: "repo-1:branch:feat/pin-undo",
+        headOid,
+        baseOid: "0".repeat(40),
+        merged: false,
+        filesLoaded: true,
+        verdicts: [
+          {
+            actorId: "operator",
+            actorName: "You",
+            verdict: "pass",
+            commitOid: headOid,
+            at: 1_700_000_000_000,
+          },
+        ],
+        notNeeded: {
+          reason: "Superseded",
+          byName: "You",
+          at: 1_700_000_000_100,
+        },
+      };
+    }
+    if (verb === "change_verdict") {
+      verdictCalls.push(payload ?? {});
+      return { ok: true };
+    }
+    if (verb === "change_resolve") {
+      resolveCalls.push(payload ?? {});
+      return { ok: true };
+    }
+    return { ok: true };
+  });
+
+  const store = createChangesStore({
+    backend: { invoke },
+    lanes: { subscribe: async () => ({ close() {} }) },
+  } as never);
+
+  render(
+    <ChangeDetailView
+      store={store}
+      projectId="proj-1"
+      repoId="repo-1"
+      branch="feat/pin-undo"
+      onOpenDiff={vi.fn()}
+      commentsPort={null}
+      commentDelivery={null}
+    />,
+  );
+
+  const undoButtons = await screen.findAllByRole("button", { name: "Take it back" });
+  expect(undoButtons.length).toBe(2);
+
+  fireEvent.click(undoButtons[0]);
+  await waitFor(() => expect(verdictCalls).toHaveLength(1));
+  expect(verdictCalls[0]).toMatchObject({
+    changeKey: "repo-1:branch:feat/pin-undo",
+    verdict: "withdraw",
+    expectedHeadOid: headOid,
+  });
+
+  fireEvent.click(undoButtons[1]);
+  await waitFor(() => expect(resolveCalls).toHaveLength(1));
+  expect(resolveCalls[0]).toMatchObject({
+    changeKey: "repo-1:branch:feat/pin-undo",
+    resolution: "clear",
+    expectedHeadOid: headOid,
+  });
+});

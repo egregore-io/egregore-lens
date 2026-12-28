@@ -7,7 +7,7 @@ import { AppWindow, Bell, BookOpen, Globe, Inbox, LayoutTemplate, Pin, Users, X,
 import type { LayoutPort } from "@/ports";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import { useUsage } from "@/ports/usage/UsagePort";
-import { useAgentReach, type ReachableAgent } from "@/stores/workbench/agentReach";
+import { useAgentReach, type AgentReach, type ReachableAgent } from "@/stores/workbench/agentReach";
 import { isChatOf, leaveChatPlace, openChatAtPlace, provideChatOrigin, readChatPlace, settleChatPlace, subscribeChatPlace } from "@/stores/workbench/chatPlace";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
@@ -19,6 +19,13 @@ import { currentWindowId, getOsWindows, subscribeOsWindows } from "@/stores/work
 import { bindFloatingEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { useWorkbenchViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
+import { useRailShell } from "@/stores/workbench/railShell";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import {
+  useSurfaceRightState,
+  useWholeScreenSlotsStore,
+  useWholeScreenSurface,
+} from "@/ui/workbench/wholeScreen";
 import { activeWorkbenchViewIdFromSnapshot } from "@/ui/workbench/routing";
 import { chatBehind, coversChat, inSight, surfaceInFront, titleInFront, type InFront } from "@/ui/workbench/surfaces/coveredChat";
 import { AgentRequestCard, NeedsYouCard } from "../NeedsYouCard";
@@ -245,6 +252,10 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     if (itsChat) setStack((faces) => faces.some((open) => open.at === "talk" && open.agent === pinned) ? [] : faces);
   }, [itsChat, pinned]);
   const railClosed = useWorkbenchViewSlotLocks().right?.mode === "locked-closed";
+  const slotsStore = useWholeScreenSlotsStore();
+  const isPhone = usePhoneLayout();
+  const railShell = useRailShell();
+  const wholeScreenOwner = useWholeScreenSurface(layout.state, !isPhone && railShell.narrow !== true);
   const reasons = (waiting.length ? 1 : 0) + (notices.length ? 1 : 0) + (reachable ? 1 : 0);
   const shown = reasons > 0 || face !== null;
 
@@ -404,7 +415,31 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     : partner && reach && <Talk key={partner.key} reach={reach} agent={partner} cover={cover} quiet={byItself} open={chatOpen} setOpen={setChatOpen}
       pin={reachable ? { held: pinned === partner.key, toggle: () => hold(partner.key) } : undefined}
       others={reachable || waiting.length || notices.length ? waiting.length : null} back={everything} somebodyElse={() => go({ at: "team" })} openChat={() => openChat(partner)}
-      dock={railClosed ? undefined : (unsent) => { const docked = reach.dockChat(partner.key, unsent); if (docked) shut(); return docked; }} />;
+      dock={wholeScreenOwner && slotsStore
+        ? () => {
+            const partnerKey = partner.key;
+            const fallbackPartner = partner;
+            slotsStore.dockChat(wholeScreenOwner.id, {
+              id: partnerKey,
+              title: fallbackPartner.name,
+              avatar: <Identicon seed={fallbackPartner.seed} />,
+              content: (
+                <DockedSmallChat
+                  ownerId={wholeScreenOwner.id}
+                  reach={reach}
+                  agentKey={partnerKey}
+                  fallbackAgent={fallbackPartner}
+                  openChat={openChat}
+                />
+              ),
+              onUndock: () => {
+                writeTo(partnerKey, true);
+              },
+            });
+            shut();
+            return true;
+          }
+        : railClosed ? undefined : (unsent) => { const docked = reach.dockChat(partner.key, unsent); if (docked) shut(); return docked; }} />;
 
   return <div ref={corner} className="lens-access" data-face={face?.at ?? "button"} data-looked={face ? "there" : looked}
     onPointerDownCapture={(event: ReactPointerEvent) => { inside.current = event.nativeEvent; if (passes) touch(); }} onKeyDownCapture={passes ? touch : undefined}>
@@ -416,6 +451,42 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     {/* Over a page of its own the pointer is not heard: a thin strip at the edge hears it. */}
     {looked === "gone" && !face && <span className="lens-access-edge" aria-hidden="true" onPointerEnter={wake} />}
   </div>;
+}
+
+/** Docked SmallChat resolves its agent live by key so session restarts reconnect cleanly. */
+function DockedSmallChat({
+  ownerId,
+  reach,
+  agentKey,
+  fallbackAgent,
+  openChat,
+}: {
+  ownerId: string;
+  reach: AgentReach;
+  agentKey: string;
+  fallbackAgent: ReachableAgent;
+  openChat: (agent: ReachableAgent) => void;
+}) {
+  const { agents } = reach.useAgents(true);
+  const liveAgent =
+    agents.find((candidate) => candidate.key === agentKey) ?? fallbackAgent;
+  const rightState = useSurfaceRightState(ownerId);
+  const visible = rightState.open && rightState.activeTabId === "@chat";
+  return (
+    <SmallChat
+      reach={reach}
+      agent={liveAgent}
+      lookedAt={null}
+      open={true}
+      visible={visible}
+      setOpen={() => {}}
+      others={null}
+      back={() => {}}
+      somebodyElse={() => {}}
+      openChat={() => openChat(liveAgent)}
+      docked
+    />
+  );
 }
 
 /** Somebody wrote or asks: one line, with one key. An answer can be ticked off; a question only put aside. */

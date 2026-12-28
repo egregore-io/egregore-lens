@@ -600,6 +600,10 @@
     min-inline-size: min(5em, 100%);
   }
 
+  .lens-header-side-tabs .lens-button[data-whole-screen-tab="true"] {
+    max-inline-size: min(100%, 17.5rem);
+  }
+
   .lens-header-side-tabs .lens-button[role="tab"] .lens-header-pane-tab-label {
     max-inline-size: 100%;
     overflow: hidden;

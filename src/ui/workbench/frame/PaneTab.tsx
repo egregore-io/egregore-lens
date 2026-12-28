@@ -8,6 +8,8 @@
  */
 import {
   forwardRef,
+  useCallback,
+  useSyncExternalStore,
   type ComponentType,
   type SVGProps,
 } from "react";
@@ -16,11 +18,16 @@ import type { LayoutPort } from "@/ports";
 import { Button, type ButtonProps } from "@/ui/design/primitives";
 import { paneTabShortcutTarget } from "@/ui/design/patterns/navigation/tabShortcuts";
 import {
+  paneContributionIdForPane,
   resolvePaneContribution,
+  subscribePaneContribution,
   type SurfaceInstance,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { useRailShell } from "@/stores/workbench/railShell";
+import { useCanTakeWholeScreen } from "@/ui/workbench/wholeScreen";
 import { useSurfaceHeaderDeclaration, type SurfaceHeaderItem } from "./surfaceHeader";
 import { ItemView } from "./SurfaceFrameRow";
 import { useRailTabKeepOpen } from "./SurfaceTabMenu";
@@ -43,6 +50,25 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
 ) {
   const keepOpen = useRailTabKeepOpen(surface, port);
   const decl = useSurfaceHeaderDeclaration(surface?.id ?? "");
+  const phone = usePhoneLayout();
+  const railShell = useRailShell();
+  const wholeScreenEligible = useCanTakeWholeScreen(surface);
+  const wholeScreen = Boolean(
+    surface &&
+      port?.state.maximized?.surfaceId === surface.id &&
+      !phone &&
+      railShell.narrow !== true &&
+      wholeScreenEligible,
+  );
+  const identityTitle = decl?.identity?.title?.trim() ?? "";
+  const identityCrumb = decl?.identity?.crumb?.trim() ?? "";
+  const displayTitle = wholeScreen && identityTitle ? identityTitle : pane.title;
+  const tabTooltip =
+    wholeScreen && identityTitle
+      ? identityCrumb
+        ? `${identityTitle} · ${identityCrumb}`
+        : identityTitle
+      : buttonProps.title;
   const kept = decl?.keepOpen?.kept === true;
   // story 2: what the surface marks for its tab (a chat's presence dot),
   // drawn exactly as its own row draws it.
@@ -50,10 +76,12 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
   return (
     <Button
       {...buttonProps}
+      title={tabTooltip}
       ref={ref}
       {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
       data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
       data-drag-tab={exclusive ? undefined : surface?.id ?? pane.surfaceId ?? pane.id}
+      data-whole-screen-tab={wholeScreen ? "true" : undefined}
       aria-selected={exclusive ? undefined : isActive}
       onClick={() => onSelect(pane.id)}
       onDoubleClick={(event) => {
@@ -63,23 +91,41 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
       role={exclusive ? undefined : "tab"}
       variant={isActive ? "primary" : "ghost"}
     >
-      <PaneTabLabel pane={pane} onClose={onClose} kept={kept} tabItems={tabItems} />
+      <PaneTabLabel
+        pane={pane}
+        displayTitle={displayTitle}
+        onClose={onClose}
+        kept={kept}
+        tabItems={tabItems}
+      />
     </Button>
   );
 });
 
 function PaneTabLabel({
   pane,
+  displayTitle,
   onClose,
   kept = false,
   tabItems = [],
 }: {
   pane: WorkbenchPane;
+  displayTitle: string;
   onClose: (pane: WorkbenchPane) => void;
   kept?: boolean;
   tabItems?: readonly SurfaceHeaderItem[];
 }) {
-  const contribution = resolvePaneContribution(pane);
+  const paneContributionId = paneContributionIdForPane(pane);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      subscribePaneContribution(paneContributionId, listener),
+    [paneContributionId],
+  );
+  const getSnapshot = useCallback(
+    () => resolvePaneContribution(pane) ?? null,
+    [pane],
+  );
+  const contribution = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const Icon = paneTabIcon(contribution?.id, contribution?.Icon);
   const TabMark = contribution?.TabMark;
   const TabStatus = contribution?.TabStatus;
@@ -90,7 +136,7 @@ function PaneTabLabel({
   return (
     <span className="lens-header-pane-tab-label">
       {TabMark ? <TabMark pane={pane} fallback={fallback} /> : fallback}
-      <span className="u-truncate">{pane.title}</span>
+      <span className="u-truncate">{displayTitle}</span>
       {tabItems.length > 0
         ? tabItems.map((item) => (
             <ItemView key={item.id} item={item} compact />
@@ -103,8 +149,8 @@ function PaneTabLabel({
         <span
           role="button"
           tabIndex={-1}
-          aria-label={`Close ${pane.title}`}
-          title={`Close ${pane.title}`}
+          aria-label={`Close ${displayTitle}`}
+          title={`Close ${displayTitle}`}
           className="lens-tab-close u-center u-shrink-0"
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {

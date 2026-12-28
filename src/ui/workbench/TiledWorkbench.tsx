@@ -1,5 +1,14 @@
 import { MainRailOwner, RailCompanions } from "./RailCompanion";
-import { memo, useCallback, useEffect, useMemo } from "react";
+import {
+  WholeScreenOwnerContext,
+  WholeScreenSlotsProvider,
+  useWholeScreenSlotsStore,
+  useWholeScreenSurface,
+} from "./wholeScreen";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
+import { setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type { ScaffoldAssociation, ScaffoldInvocation } from "@/ports";
 import { useScaffoldStateStore } from "@/stores/ai/scaffolds";
 import {
@@ -23,12 +32,19 @@ import {
   type SurfaceCapabilities,
 } from "@/ui/workbench/contracts";
 import { resolveScaffoldAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
-import { getWorkbenchView, viewCompositionForView } from "@/ui/workbench/protocol";
+import {
+  getWorkbenchView,
+  isRegistryLoading,
+  subscribeRegistryLoading,
+  subscribeWorkbenchView,
+  viewCompositionForView,
+} from "@/ui/workbench/protocol";
 import {
   registerDefaultSurfaces,
   resolveSurface,
 } from "@/ui/workbench/surfaces";
 import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
+import { createDrawnPages } from "@/ui/workbench/surfaces/drawnPages";
 import type {
   WorkbenchViewComposition,
   WorkbenchViewDefinition,
@@ -47,6 +63,11 @@ import type {
 // main/right/bottom tiled surfaces, all render from LayoutPort.
 export const TiledWorkbench = memo(function TiledWorkbench() {
   const port = useLayoutPort();
+  const phone = usePhoneLayout();
+  const railShell = useRailShell();
+  const wideDesktop = !phone && railShell.narrow !== true;
+  const wholeScreenOwner = useWholeScreenSurface(port.state, wideDesktop);
+  const wholeScreenOwnerId = wholeScreenOwner?.id ?? null;
   const session = useSessionStore();
   const scaffoldState = useScaffoldStateStore();
   const {
@@ -54,9 +75,10 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
     records: scaffoldRecords,
   } = scaffoldState;
 
-  useEffect(() => {
+  useState(() => {
     registerDefaultSurfaces();
-  }, []);
+    return true;
+  });
 
   const leftPanes = port.state.regions.left.leftPanes ?? [];
   const activeLeftPaneId = port.state.regions.left.activeLeftPaneId ?? null;
@@ -69,7 +91,20 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
     () => createMemoryCompositionBus(activeViewId ?? "workbench"),
     [activeViewId],
   );
-  const activeView = activeViewId ? getWorkbenchView(activeViewId) : null;
+  const subscribeActiveView = useCallback(
+    (listener: () => void) =>
+      activeViewId ? subscribeWorkbenchView(activeViewId, listener) : () => {},
+    [activeViewId],
+  );
+  const readActiveView = useCallback(
+    () => (activeViewId ? getWorkbenchView(activeViewId) : null),
+    [activeViewId],
+  );
+  const activeView = useSyncExternalStore(
+    subscribeActiveView,
+    readActiveView,
+    readActiveView,
+  );
   const activeViewComposition = activeViewCompositionForWorkbenchState(
     activeView,
     port.state,
@@ -195,31 +230,72 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
 
   const layoutCommands = useLayoutCommands(port);
 
-  const capabilitiesBySurface = useMemo(() => {
-    const map = new Map<string, Partial<SurfaceCapabilities>>();
-    for (const surface of Object.values(port.state.surfaces)) {
-      map.set(surface.id, surfaceCapabilities(surface));
-    }
-    return map;
-  }, [port.state.surfaces, surfaceCapabilities]);
+  // Made anew only for a surface that changed, not for all of them at every press.
+  const capabilitiesOf = useMemo(() => {
+    const known = new WeakMap<SurfaceInstance, Partial<SurfaceCapabilities>>();
+    return (surface: SurfaceInstance) => {
+      const before = known.get(surface);
+      if (before) return before;
+      const made = surfaceCapabilities(surface);
+      known.set(surface, made);
+      return made;
+    };
+  }, [surfaceCapabilities]);
+
+  const [drawnPages] = useState(createDrawnPages);
+  useEffect(() => drawnPages.keepOnly((id) => id in port.state.surfaces), [drawnPages, port.state.surfaces]);
 
   const renderSurface = (
     surface: SurfaceInstance,
     context: SurfaceRenderContext,
-  ) =>
-    <MainRailOwner.Provider value={context.regionId === "main" ? surface.id : null}>{resolveSurface(surface, {
-      ["active"]: surface.id === port.state.activeSurfaceId,
-      contractContext: {
-        bus: compositionBus,
-        frame: context.frame,
-        header: context.header,
-        layoutActions: layoutCommands,
-        capabilities:
-          capabilitiesBySurface.get(surface.id) ?? surfaceCapabilities(surface),
-        regionId: context.regionId,
-        safeAreaClassName: context.safeAreaClassName,
-      },
-    })}</MainRailOwner.Provider>;
+  ) => {
+    const active = surface.id === port.state.activeSurfaceId;
+    const capabilities = capabilitiesOf(surface);
+    const { frame, header, regionId, safeAreaClassName } = context;
+    const isWholeScreen = surface.id === wholeScreenOwnerId;
+    const ownsLeftRail = wholeScreenOwnerId ? isWholeScreen : regionId === "main";
+    return drawnPages.draw(
+      surface.id,
+      [
+        surface,
+        active,
+        compositionBus,
+        layoutCommands,
+        capabilities,
+        frame,
+        header,
+        regionId,
+        safeAreaClassName,
+        isWholeScreen,
+        ownsLeftRail,
+      ],
+      () => (
+        <WholeScreenOwnerContext.Provider
+          value={{
+            surfaceId: surface.id,
+            wholeScreen: isWholeScreen,
+            ownsLeftRail,
+            ownsRightDrawer: isWholeScreen,
+          }}
+        >
+          <MainRailOwner.Provider value={ownsLeftRail ? surface.id : null}>
+            {resolveSurface(surface, {
+              ["active"]: active,
+              contractContext: {
+                bus: compositionBus,
+                frame,
+                header,
+                layoutActions: layoutCommands,
+                capabilities,
+                regionId,
+                safeAreaClassName,
+              },
+            })}
+          </MainRailOwner.Provider>
+        </WholeScreenOwnerContext.Provider>
+      ),
+    );
+  };
 
   const renderRailPane = (
     paneSeed: RailPaneSeed,
@@ -227,11 +303,7 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
   ) => {
     const pane = workbenchPaneForRailSeed(context.contract, paneSeed);
     if (!pane) {
-      return (
-        <div className="lens-pane-unknown" data-surface-id={paneSeed.surfaceId}>
-          This view isn&apos;t available right now.
-        </div>
-      );
+      return <MissingRailPane surfaceId={paneSeed.surfaceId} />;
     }
     const railSurface = surfaceInstanceForRailPane(paneSeed, pane);
     // Rail surfaces are synthesized fresh per render (surfaceInstanceForRailPane),
@@ -257,14 +329,74 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
   };
 
   return (
-    <RailCompanions><TiledLayout
-      port={port}
-      renderSurface={renderSurface}
-      railContract={railContract}
-      renderRailPane={renderRailPane}
-    /></RailCompanions>
+    <WholeScreenSlotsProvider>
+      <WholeScreenLifecycleBridge
+        wholeScreenOwnerId={wholeScreenOwnerId}
+        railMode={railShell.mode}
+      />
+      <RailCompanions>
+        <TiledLayout
+          port={port}
+          renderSurface={renderSurface}
+          railContract={railContract}
+          renderRailPane={renderRailPane}
+        />
+      </RailCompanions>
+    </WholeScreenSlotsProvider>
   );
 });
+
+/**
+ * Captures the left rail's fold mode on entering whole-screen and restores it
+ * — plus returns any docked chat to its origin without losing unsent text —
+ * whenever whole-screen exits (Esc, Restore, Close, or Pop-out).
+ */
+function WholeScreenLifecycleBridge({
+  wholeScreenOwnerId,
+  railMode,
+}: {
+  wholeScreenOwnerId: string | null;
+  railMode: "spine" | "expanded";
+}) {
+  const store = useWholeScreenSlotsStore();
+  const prevOwnerRef = useRef<string | null>(null);
+  const savedRailModeRef = useRef<"spine" | "expanded" | null>(null);
+  const railModeRef = useRef(railMode);
+  railModeRef.current = railMode;
+
+  useEffect(() => {
+    const prev = prevOwnerRef.current;
+    prevOwnerRef.current = wholeScreenOwnerId;
+    if (!prev && wholeScreenOwnerId) {
+      savedRailModeRef.current = railModeRef.current;
+    } else if (prev && !wholeScreenOwnerId) {
+      store?.returnAllDockedChats();
+      const saved = savedRailModeRef.current;
+      savedRailModeRef.current = null;
+      if (saved && saved !== railModeRef.current) {
+        setRailShellMode(saved);
+      }
+    }
+  }, [wholeScreenOwnerId, store]);
+
+  return null;
+}
+
+function MissingRailPane({ surfaceId }: { surfaceId: string }) {
+  const loading = useSyncExternalStore(
+    subscribeRegistryLoading,
+    isRegistryLoading,
+    isRegistryLoading,
+  );
+  if (loading) {
+    return <SurfacePending />;
+  }
+  return (
+    <div className="lens-pane-unknown" data-surface-id={surfaceId}>
+      This view isn&apos;t available right now.
+    </div>
+  );
+}
 
 function surfaceInstanceForRailPane(
   paneSeed: RailPaneSeed,

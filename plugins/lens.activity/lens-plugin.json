@@ -155,11 +155,11 @@
             "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "repoId": { "type": "string", "minLength": 1, "maxLength": 128 },
             "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
-            "mergesCursor": { "type": "string", "maxLength": 300 },
-            "branchesCursor": { "type": "string", "maxLength": 300 },
+            "mergesCursor": { "type": "string", "maxLength": 8192 },
+            "branchesCursor": { "type": "string", "maxLength": 8192 },
             "includeUnmerged": { "type": "boolean" },
             "includeOlderBranches": { "type": "boolean" },
-            "olderBranchesCursor": { "type": "string", "maxLength": 300 }
+            "olderBranchesCursor": { "type": "string", "maxLength": 8192 }
           }
         },
         "outputSchema": {
@@ -308,7 +308,8 @@
             "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
             "verdict": { "type": "string", "enum": ["pass", "stop", "withdraw"] },
             "reason": { "type": "string", "maxLength": 1000 },
-            "commentId": { "type": "string", "maxLength": 128 }
+            "commentId": { "type": "string", "maxLength": 128 },
+            "expectedHeadOid": { "type": "string", "minLength": 7, "maxLength": 64 }
           }
         },
         "outputSchema": {
@@ -353,6 +354,37 @@
             "ticketSyncWarning": { "type": "string" }
           }
         }
+      },
+      {
+        "id": "change_resolve",
+        "title": "Mark a branch change as merged another way, not needed any more, or clear it back to open",
+        "description": "Manually mark an unmerged branch as merged (providing the commit or change it came in with), mark it not needed any more (with a reason), or clear the manual mark back to open.",
+        "command": "activity.change_resolve",
+        "effect": "write",
+        "resourceScope": "mcp:activity/write",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "changeKey", "resolution"],
+          "properties": {
+            "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "changeKey": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "resolution": { "type": "string", "enum": ["merged", "not_needed", "clear"] },
+            "via": { "type": "string", "maxLength": 300 },
+            "reason": { "type": "string", "maxLength": 600 },
+            "expectedHeadOid": { "type": "string", "minLength": 7, "maxLength": 64 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note"],
+          "properties": {
+            "note": { "type": "object", "additionalProperties": true },
+            "ticketEffects": { "type": "object", "additionalProperties": true }
+          }
+        }
       }
     ]
   },
@@ -377,7 +409,8 @@
           { "name": "change_verdicts", "base": "LensRecord", "indexes": [["project_id", "change_key"], ["project_id", "updated_ms"]] },
           { "name": "project_gates", "base": "LensRecord", "indexes": [["project_id"]] },
           { "name": "project_config", "base": "LensRecord", "indexes": [["project_id"]] },
-          { "name": "change_reminders", "base": "LensRecord", "indexes": [["project_id", "change_key", "reviewer_id"]] }
+          { "name": "change_reminders", "base": "LensRecord", "indexes": [["project_id", "change_key", "reviewer_id"]] },
+          { "name": "branch_merge_checks", "base": "LensRecord", "indexes": [["project_id"], ["project_id", "repo_id", "branch"]] }
         ]
       }
     ]

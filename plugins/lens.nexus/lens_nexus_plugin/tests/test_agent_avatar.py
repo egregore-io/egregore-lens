@@ -211,3 +211,122 @@ def test_status_propagates_agent_avatar_available_capability(monkeypatch) -> Non
             assert dumped["agentAvatarAvailable"] is True
         else:
             assert "agentAvatarAvailable" not in dumped
+
+
+def test_operator_profile_read_and_update_on_human_identity_metadata(monkeypatch) -> None:
+    from lens_nexus_plugin.bridge_models import (
+        NexusOperatorProfileGetArgs,
+        NexusOperatorProfileUpdateArgs,
+    )
+
+    storage = _MemStorage({"gatewayUrl": "http://127.0.0.1:7777"})
+    host = _FakeHost(storage)
+    backend = backend_module.NexusBackend(host)
+
+    state: dict[str, Any] = {
+        "metadata": {},
+        "revision": 1,
+    }
+    patched_calls: list[tuple[str, dict[str, Any]]] = []
+
+    class _FakeClient:
+        configured_gateway = "http://127.0.0.1:7777"
+        auth = None
+
+    async def _fake_source_client(_url):
+        return _FakeClient()
+
+    async def _fake_get(path: str, params: dict[str, Any] | None = None, **kwargs):
+        if path == "/api/v1/identities/resolve":
+            assert params == {"subject": "operator"}
+            return {
+                "status": "found",
+                "route": {
+                    "id": "h_owner01",
+                    "kind": "person",
+                    "name": "operator-internal",
+                    "node": {"id": "n1", "name": "local", "local": True},
+                },
+            }
+        assert path == "/api/v1/agents/h_owner01/metadata"
+        return {"metadata": dict(state["metadata"]), "revision": state["revision"]}
+
+    async def _fake_patch_json(path: str, payload: dict[str, Any], **kwargs):
+        patched_calls.append((path, payload))
+        assert path == "/api/v1/agents/h_owner01/metadata"
+        if "expectedRevision" in payload:
+            assert payload["expectedRevision"] == state["revision"]
+        for key, value in payload["metadata"].items():
+            if value is None:
+                state["metadata"].pop(key, None)
+            else:
+                state["metadata"][key] = value
+        state["revision"] += 1
+        return {"metadata": dict(state["metadata"]), "revision": state["revision"]}
+
+    monkeypatch.setattr(backend, "_source_client", _fake_source_client)
+    monkeypatch.setattr(backend, "_get", _fake_get)
+    monkeypatch.setattr(backend, "_patch_json", _fake_patch_json)
+
+    initial = asyncio.run(
+        backend.operator_profile_get(
+            NexusOperatorProfileGetArgs(expectedGatewayUrl="http://127.0.0.1:7777"),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert initial.id == "h_owner01"
+    assert initial.internal_name == "operator-internal"
+    assert initial.display_name is None
+    assert initial.name == "operator-internal"
+    assert initial.email == ""
+    assert initial.avatar is None
+    assert initial.revision == 1
+
+    png_b64 = _sample_png_b64()
+    updated = asyncio.run(
+        backend.operator_profile_update(
+            NexusOperatorProfileUpdateArgs(
+                displayName="  Studio Owner  ",
+                email="  owner@example.com  ",
+                avatar=NexusAgentAvatar(kind="image", mime="image/png", data=png_b64),
+                expectedRevision=1,
+                expectedGatewayUrl="http://127.0.0.1:7777",
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert updated.id == "h_owner01"
+    assert updated.internal_name == "operator-internal"
+    assert updated.display_name == "Studio Owner"
+    assert updated.name == "Studio Owner"
+    assert updated.email == "owner@example.com"
+    assert updated.avatar is not None and updated.avatar.kind == "image"
+    assert updated.revision == 2
+
+    # Clearing email and displayName falls back to internal name without touching avatar
+    cleared = asyncio.run(
+        backend.operator_profile_update(
+            NexusOperatorProfileUpdateArgs(
+                displayName="",
+                email="",
+                expectedRevision=2,
+            ),
+            None,  # type: ignore[arg-type]
+        )
+    )
+    assert cleared.display_name is None
+    assert cleared.name == "operator-internal"
+    assert cleared.email == ""
+    assert cleared.avatar is not None and cleared.avatar.kind == "image"
+    assert cleared.revision == 3
+
+    # Invalid email rejected before any Gateway patch
+    before_len = len(patched_calls)
+    with pytest.raises(PluginCommandError):
+        asyncio.run(
+            backend.operator_profile_update(
+                NexusOperatorProfileUpdateArgs(email="not-an-email"),
+                None,  # type: ignore[arg-type]
+            )
+        )
+    assert len(patched_calls) == before_len

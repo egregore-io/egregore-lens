@@ -1,0 +1,596 @@
+/* Settings > Your profile — Layout A (Obsidian Deco + theme tokens). */
+@layer lens-features {
+  .lens-yp {
+    container-type: inline-size;
+    color: var(--lens-text-muted);
+    font-size: 0.9375rem;
+    line-height: 1.45;
+  }
+
+  .lens-yp h2 {
+    margin: 0;
+    font-size: 1.0625rem;
+    font-weight: 540;
+    letter-spacing: -0.01em;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-yp ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-yp-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 0.875rem;
+    margin-top: 1.875rem;
+  }
+
+  @container (max-width: 720px) {
+    .lens-yp-top {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .lens-yp-plate {
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--lens-radius-xl);
+    padding: 1.5rem 1.625rem;
+    background: linear-gradient(
+      150deg,
+      color-mix(in srgb, var(--lens-surface-raised) 92%, var(--lens-text-primary) 8%),
+      var(--lens-surface-panel) 65%
+    );
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+  }
+
+  .lens-yp-plate.lens-yp-hero {
+    display: flex;
+    align-items: center;
+    gap: 1.375rem;
+    min-height: 11.125rem;
+    background: linear-gradient(
+      118deg,
+      color-mix(in srgb, var(--lens-surface-raised) 74%, var(--lens-text-primary) 26%),
+      color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-surface-panel) 6%) 72%
+    );
+  }
+
+  @container (max-width: 520px) {
+    .lens-yp-plate.lens-yp-hero {
+      flex-wrap: wrap;
+    }
+  }
+
+  .lens-yp-fig {
+    position: absolute;
+    right: 0;
+    top: 0;
+    height: 100%;
+    width: 46%;
+    pointer-events: none;
+    -webkit-mask: linear-gradient(90deg, transparent, currentColor 60%);
+    mask: linear-gradient(90deg, transparent, currentColor 60%);
+  }
+
+  .lens-yp-fig path {
+    fill: none;
+    stroke: var(--lens-text-primary);
+    stroke-width: 1;
+    opacity: 0.17;
+  }
+
+  .lens-yp-who {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lens-yp-name-input {
+    width: 100%;
+    max-width: 18.75rem;
+    margin-left: -0.625rem;
+    padding: 0.125rem 0.625rem;
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    background: transparent;
+    color: var(--lens-text-primary);
+    font: 560 1.8125rem/1.25 var(--lens-font-ui);
+    letter-spacing: -0.03em;
+  }
+
+  .lens-yp-name-input:hover,
+  .lens-yp-name-input:focus {
+    background: color-mix(in srgb, var(--lens-surface-inset) 55%, transparent);
+    outline: 0;
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+  }
+
+  .lens-yp-name-note {
+    margin: 0.375rem 0 0;
+    font-size: 0.8125rem;
+    color: var(--lens-text-secondary);
+    max-width: 38ch;
+  }
+
+  .lens-yp-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+
+  .lens-yp-plate.lens-yp-hero .lens-yp-acts {
+    gap: 0.375rem;
+  }
+
+  .lens-yp-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2.125rem;
+    padding: 0 0.9375rem;
+    border: 0;
+    border-radius: var(--lens-radius-pill);
+    background: var(--lens-surface-raised);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    color: var(--lens-text-primary);
+    font: inherit;
+    font-size: 0.90625rem;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .lens-yp-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-surface-raised) 86%, var(--lens-text-primary) 14%);
+  }
+
+  .lens-yp-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .lens-yp-plate.lens-yp-hero .lens-yp-btn {
+    background: color-mix(in srgb, var(--lens-surface-panel) 88%, var(--lens-surface-raised) 12%);
+  }
+
+  .lens-yp-plate.lens-yp-hero .lens-yp-btn:hover:not(:disabled) {
+    background: var(--lens-surface-raised);
+  }
+
+  .lens-yp-btn.lens-yp-btn-q {
+    background: transparent;
+    box-shadow: none;
+    color: var(--lens-text-muted);
+    padding: 0 0.625rem;
+  }
+
+  .lens-yp-btn.lens-yp-btn-q:hover:not(:disabled) {
+    color: var(--lens-text-primary);
+    background: transparent;
+  }
+
+  .lens-yp-plate.lens-yp-hero .lens-yp-btn.lens-yp-btn-q {
+    background: transparent;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-yp-plate.lens-yp-hero .lens-yp-btn.lens-yp-btn-q:hover:not(:disabled) {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-yp-btn.lens-yp-btn-ic {
+    width: 2.125rem;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .lens-yp-btn.lens-yp-btn-danger {
+    color: var(--lens-danger);
+  }
+
+  /* "Where others see it" live preview plate */
+  .lens-yp-seen h2 {
+    margin-bottom: 0.75rem;
+  }
+
+  .lens-yp-seen li {
+    display: flex;
+    gap: 0.6875rem;
+    align-items: center;
+    min-height: 2.625rem;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-yp-seen li + li {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-yp-seen b {
+    font-weight: 520;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-yp-seen small {
+    margin-left: auto;
+    text-align: right;
+    font-size: 0.84375rem;
+    color: var(--lens-text-faint);
+    white-space: nowrap;
+  }
+
+  /* Sections & rows */
+  .lens-yp-sec {
+    margin-top: 2.125rem;
+  }
+
+  .lens-yp-sec h2 small {
+    margin-left: 0.75rem;
+    font-size: 0.84375rem;
+    font-weight: 400;
+    letter-spacing: 0;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-yp-sec > .lens-yp-acts {
+    margin-top: 1rem;
+  }
+
+  .lens-yp-row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-height: 3.875rem;
+    padding: 0.6875rem 0;
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-yp-row:last-child {
+    border-bottom: 0;
+  }
+
+  @container (max-width: 560px) {
+    .lens-yp-row {
+      flex-wrap: wrap;
+    }
+
+    .lens-yp-row > .lens-yp-fld {
+      width: 100%;
+    }
+  }
+
+  .lens-yp-row > .lens-yp-t {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lens-yp-row b {
+    display: block;
+    font-weight: 480;
+    color: var(--lens-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-yp-row small {
+    display: block;
+    font-size: 0.875rem;
+    max-width: 62ch;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-yp-lead {
+    display: grid;
+    place-items: center;
+    width: 2.375rem;
+    height: 2.375rem;
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-surface-raised);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    color: var(--lens-text-secondary);
+    flex: none;
+  }
+
+  .lens-yp-fld {
+    width: 18.125rem;
+    max-width: 100%;
+    height: 2.375rem;
+    padding: 0 0.8125rem;
+    border: 0;
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-surface-inset);
+    box-shadow: var(--set-well), 0 0 0 1px var(--lens-border-default);
+    color: var(--lens-text-primary);
+    font: inherit;
+  }
+
+  .lens-yp-fld:focus {
+    outline: 0;
+    box-shadow: var(--set-well), 0 0 0 1.5px var(--lens-border-strong);
+  }
+
+  .lens-yp-dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-right: 0.4375rem;
+    border-radius: 50%;
+    background: var(--lens-success);
+  }
+
+  .lens-yp-bad {
+    color: var(--lens-danger);
+  }
+
+  .lens-yp-error {
+    margin-top: 0.5rem;
+    font-size: 0.84375rem;
+    color: var(--lens-danger);
+  }
+
+  .lens-yp-error-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-top: 0.5rem;
+  }
+
+  .lens-yp-error-bar .lens-yp-error {
+    margin: 0;
+  }
+
+  .lens-yp-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2.5rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: 0.90625rem;
+    cursor: pointer;
+  }
+
+  .lens-yp-more:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-yp-more svg {
+    transition: rotate 0.18s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .lens-yp-more[aria-expanded="true"] svg {
+    rotate: 180deg;
+  }
+
+  /* Accounts plugin hierarchical branch list */
+  .lens-yp-har {
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-yp-har .lens-yp-hd {
+    border-bottom: 0;
+    gap: 0.5rem;
+  }
+
+  .lens-yp-fold {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    border: 0;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-yp-fold .lens-yp-t {
+    min-width: 0;
+  }
+
+  .lens-yp-fold b {
+    display: block;
+    font-weight: 480;
+    color: var(--lens-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-yp-fold small {
+    display: block;
+    font-size: 0.875rem;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-yp-turn {
+    color: var(--lens-text-faint);
+    display: inline-flex;
+    transition: rotate 0.18s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .lens-yp-fold[aria-expanded="false"] .lens-yp-turn {
+    rotate: -90deg;
+  }
+
+  .lens-yp-fold:hover .lens-yp-turn {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-yp-logo {
+    display: grid;
+    place-items: center;
+    width: 2.375rem;
+    height: 2.375rem;
+    flex: none;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-yp-har ul {
+    position: relative;
+    margin: 0 0 0.75rem 0;
+    padding-left: 3.375rem;
+  }
+
+  .lens-yp-har li {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.875rem;
+    min-height: 3.125rem;
+    padding: 0.375rem 0;
+  }
+
+  .lens-yp-har li + li {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-yp-har li::before {
+    content: "";
+    position: absolute;
+    left: -2.1875rem;
+    top: -0.5rem;
+    bottom: 50%;
+    width: 1.25rem;
+    border: solid var(--lens-border-default);
+    border-width: 0 0 1px 1px;
+    border-bottom-left-radius: 0.5625rem;
+  }
+
+  .lens-yp-har li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    left: -2.1875rem;
+    top: 40%;
+    bottom: -0.5rem;
+    border-left: 1px solid var(--lens-border-default);
+  }
+
+  .lens-yp-har li > .lens-yp-t {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lens-yp-har li > .lens-yp-t::before {
+    content: "";
+    position: absolute;
+    left: -1.0625rem;
+    top: calc(50% - 0.1875rem);
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 50%;
+    background: var(--lens-success);
+  }
+
+  .lens-yp-har li.lens-yp-off > .lens-yp-t::before {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--lens-danger);
+  }
+
+  .lens-yp-har li b {
+    display: block;
+    font-weight: 460;
+    color: var(--lens-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-yp-har li small {
+    display: block;
+    font-size: 0.875rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-yp-har .lens-yp-num {
+    font-size: 0.875rem;
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-yp-har li.lens-yp-rest {
+    min-height: 2.625rem;
+    padding: 0;
+  }
+
+  .lens-yp-har li.lens-yp-rest::before {
+    border-color: transparent;
+  }
+
+  .lens-yp-har li:has(+ .lens-yp-rest)::after {
+    display: none;
+  }
+
+  .lens-yp-har li.lens-yp-rest > .lens-yp-t::before {
+    display: none;
+  }
+
+  /* Passkeys sub-list */
+  .lens-yp-passkey-list {
+    margin-top: 0.25rem;
+    padding-left: 1rem;
+    border-left: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-yp-passkey-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 2.75rem;
+    padding: 0.375rem 0;
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-yp-passkey-row:last-child {
+    border-bottom: 0;
+  }
+
+  .lens-yp-passkey-row > .lens-yp-t {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lens-yp-passkey-row b {
+    display: block;
+    font-weight: 460;
+    color: var(--lens-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-yp-passkey-row small {
+    display: block;
+    font-size: 0.8125rem;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-yp-confirm-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    flex-wrap: wrap;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-yp-more svg,
+    .lens-yp-turn {
+      transition: none;
+    }
+  }
+}

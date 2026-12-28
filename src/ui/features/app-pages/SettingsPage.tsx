@@ -30,9 +30,12 @@ import {
   Puzzle,
   Search,
   Tag,
+  UserRound,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button, Input, Select } from "@/ui/design/primitives";
+import { OperatorFace } from "@/ui/design/primitives/display";
+import { useOperatorProfile } from "@/stores/extensions/operatorProfile";
 import { ModalDialog } from "@/ui/design/patterns";
 import { OneOf, RowTabs, SettingsLookContext } from "@/ui/design/patterns/settingRows";
 import { useDecoTheme } from "@/lib/lensTheme";
@@ -84,6 +87,7 @@ const SETTINGS_ICONS = {
   MessageSquare,
   Network,
   Palette,
+  UserRound,
   "job-roles": Tag,
   // plugin page icons (Projects, Action Board, Video).
   Layers,
@@ -217,17 +221,37 @@ function usePageList(
   setSection: (section: string) => void,
 ): PageListProps {
   const { closeSettings } = useSettings();
+  const { snapshot: profileSnapshot } = useOperatorProfile();
+  const profileName =
+    profileSnapshot.profile?.name ?? profileSnapshot.fallbackName ?? "You";
   const activeId = (settingsRailPageFor(contributions, section) ?? contributions[0])?.id;
   return {
     title: "Settings", back: "Back to Lens", onBack: closeSettings, find: "Find a setting", shortcut: paletteShortcutLabel(),
     foot: `Egregore Lens · ${LENS_VERSION}`,
     groups: groupSettingsContributions(contributions).map((group) => ({
       id: group.id, label: group.label,
-      items: group.items.map((page) => ({
-        id: page.id, label: page.rail.label, icon: settingsNavGraphic(page), current: page.id === activeId,
-        indented: isIndentedSettingsContribution(page, contributions),
-        testid: `settings-nav-${page.route.pageId}`, onOpen: () => setSection(page.route.pageId),
-      })),
+      items: group.items.map((page) => {
+        const isProfile = page.route.pageId === "profile";
+        return {
+          id: page.id,
+          label: isProfile ? profileName : page.rail.label,
+          ...(isProfile ? { subtitle: "Your profile", featured: true } : {}),
+          icon: isProfile ? (
+            <OperatorFace
+              avatar={profileSnapshot.profile?.avatar}
+              identityId={profileSnapshot.profile?.id}
+              name={profileName}
+              size={32}
+            />
+          ) : (
+            settingsNavGraphic(page)
+          ),
+          current: page.id === activeId,
+          indented: isIndentedSettingsContribution(page, contributions),
+          testid: `settings-nav-${page.route.pageId}`,
+          onOpen: () => setSection(page.route.pageId),
+        };
+      }),
     })),
     search: (query) => searchSettings(contributions, query).map((hit) => {
       const page = contributions.find((item) => item.id === hit.contributionId);

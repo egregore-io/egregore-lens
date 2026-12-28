@@ -38,7 +38,7 @@
 }
 
 /* The page names itself: only the controls stand in the pane's corner. */
-.lens-surface-frame:has(> .lens-surface-frame-row[data-corner]) {
+.lens-surface-frame[data-corner-controls] {
   /* What a page draws up there itself ends before them. */
   --lens-corner-room: 56px;
   position: relative;
@@ -140,11 +140,11 @@
 
 /* A row whose items hold a growing one (a ticket's title) gives that room
    up first; otherwise the title (identity) shortens. */
-.lens-surface-frame-items:has(> [data-grow="true"]) {
+.lens-surface-frame-items[data-holds-growing] {
   flex: 0 1000 auto;
 }
 
-.lens-surface-frame-row:has([data-grow="true"]) > .lens-surface-frame-identity {
+.lens-surface-frame-row[data-holds-growing] > .lens-surface-frame-identity {
   flex-shrink: 0;
 }
 
@@ -183,14 +183,14 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  opacity: 0.72;
-  transition: opacity var(--lens-duration-fast, 120ms) var(--lens-easing-standard, ease);
 }
 
-.lens-surface-frame-row:hover .lens-surface-frame-center,
-.lens-surface-frame-row:focus-within .lens-surface-frame-center,
-.lens-surface-frame-center:has([aria-pressed="true"]),
-.lens-surface-frame-center:has([aria-expanded="true"]) {
+/* Quiet until the row is used; what is switched on stands out by itself. */
+.lens-surface-frame-center button:not([aria-pressed="true"], [aria-expanded="true"]) {
+  opacity: 0.72;
+}
+
+.lens-surface-frame-row:is(:hover, :focus-within) .lens-surface-frame-center button {
   opacity: 1;
 }
 

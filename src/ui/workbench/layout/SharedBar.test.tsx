@@ -11,7 +11,11 @@ let resized: (() => void)[] = [];
 beforeEach(() => {
   wide = 1000;
   resized = [];
-  vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { resized.push(run); } observe() {} disconnect() {} });
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private run: () => void) { resized.push(run); }
+    observe() {}
+    disconnect() { resized = resized.filter((run) => run !== this.run); }
+  });
   // Nothing may wait for a later picture.
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", () => {});
@@ -30,14 +34,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const page = () => render(
+/** A browser tells every new observer once, after the page has its places and before it is painted. */
+const painted = <T,>(view: T) => { act(() => [...resized].forEach((run) => run())); return view; };
+
+const page = () => painted(render(
   <div>
     <SharedBar stamp={1} />
     <div className="lens-tiled-main">
       <div className="lens-surface-frame-row"><button role="tab" aria-selected="true">One</button></div>
     </div>
   </div>,
-);
+));
 
 it("draws the open tab and its pane as one outline", () => {
   const { container } = page();
@@ -46,7 +53,7 @@ it("draws the open tab and its pane as one outline", () => {
 });
 
 it("draws only the large pane while one covers the side", () => {
-  const { container } = render(
+  const { container } = painted(render(
     <div>
       <SharedBar stamp={1} />
       <div className="lens-tiled-main"><div className="lens-tile-maximized-layer">
@@ -54,7 +61,7 @@ it("draws only the large pane while one covers the side", () => {
       </div></div>
       <div className="lens-tiled-side" />
     </div>,
-  );
+  ));
   expect(container.querySelectorAll("[data-pane-outline]")).toHaveLength(1);
 });
 

@@ -8,7 +8,7 @@ type Row = RowWords & Readonly<{ into?: string; keywords?: readonly string[] }>;
 type PageWords = Readonly<{
   title?: string;
   say: string;
-  drawing: LineDrawingName;
+  drawing?: LineDrawingName;
   /** The tabs of the page; `within` names the tab that holds a section without one. */
   tabs?: Readonly<Record<string, string>>;
   within?: Readonly<Record<string, string>>;
@@ -24,6 +24,9 @@ const syncRow = (what: string): Row => ({
 
 /** What the settings pages say in the quiet look, by page and row. The registered names stay findable. */
 const PAGES: Readonly<Record<string, PageWords>> = {
+  profile: {
+    say: "Who you are in Lens, for your agents and for people you work with.",
+  },
   appearance: {
     say: "How Lens looks.", drawing: "horizon",
     tabs: { themes: "Theme", layout: "Layout", typography: "Text", colors: "Colours" },

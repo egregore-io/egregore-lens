@@ -11,6 +11,7 @@ import { consumeMockupOpenRequest, useMockupOpenRequest } from "@/stores/workben
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
 import { TicketChip } from "@/ui/features/references/chips/kindChips";
 import { madeForTwoSizes, useSurfaceHeader, type SurfaceHeaderDeclaration, type SurfaceHeaderItem } from "@/ui/workbench/frame/surfaceHeader";
+import { useWholeScreenLeftHosted, useWholeScreenRightHosted, WholeScreenLeftTab } from "@/ui/workbench/wholeScreen";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { MockupApproveControl } from "./MockupApproveControl";
 import { MockupNameMenu } from "./MockupNameMenu";
@@ -575,6 +576,8 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   );
 
   const hasBrowsableProject = projectMockups.projects.length > 0 || projectMockups.catalog.length > 0;
+  const leftHosted = useWholeScreenLeftHosted("mockups");
+  const rightHosted = useWholeScreenRightHosted("notes");
 
   const header = useMemo<SurfaceHeaderDeclaration>(() => {
     if (view === "list") {
@@ -590,15 +593,19 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
       // G1 (Operator: "We don't want double headers"): the run's controls are items of Lens's own pane
       // header; the run draws no header bar. Run options join the frame's ⋯ menu, beside Copy link.
       const items: SurfaceHeaderItem[] = runHeader ? [
-        { id: "navigator", kind: "item", display: "icon", label: "Navigator", icon: <PanelLeft size={14} aria-hidden />,
-          pressed: runHeader.navOpen, onSelect: runHeader.onToggleNav },
+        ...(!leftHosted
+          ? [{ id: "navigator", kind: "item" as const, display: "icon" as const, label: "Navigator", icon: <PanelLeft size={14} aria-hidden />,
+              pressed: runHeader.navOpen, onSelect: runHeader.onToggleNav }]
+          : []),
         { id: "view", kind: "tool", label: "View", fold: 3, options: [
           { id: "canvas", label: "Canvas", icon: <LayoutGrid size={14} aria-hidden />, selected: runHeader.mode === "canvas", onSelect: () => runHeader.onMode("canvas") },
           { id: "structured", label: "Structured", icon: <ListTree size={14} aria-hidden />, selected: runHeader.mode === "structured", onSelect: () => runHeader.onMode("structured") },
         ] },
-        { id: "notes", kind: "tool", label: "Notes", icon: <MessageSquare size={14} aria-hidden />,
-          ...(runHeader.openNotes > 0 ? { state: String(runHeader.openNotes) } : {}),
-          pressed: runHeader.notesOpen, onSelect: runHeader.onToggleNotes },
+        ...(!rightHosted
+          ? [{ id: "notes", kind: "tool" as const, label: "Notes", icon: <MessageSquare size={14} aria-hidden />,
+              ...(runHeader.openNotes > 0 ? { state: String(runHeader.openNotes) } : {}),
+              pressed: runHeader.notesOpen, onSelect: runHeader.onToggleNotes }]
+          : []),
         { id: "approve", kind: "tool", label: runHeader.approved ? "Approved" : "Approve", icon: <Check size={14} aria-hidden />,
           display: "chip", ...(runHeader.approved ? { tone: "positive" as const } : {}), onSelect: runHeader.onApprove },
         { id: "run-history", kind: "tool", label: "Version history", icon: <History size={14} aria-hidden />, fold: "always", onSelect: runHeader.onHistory },
@@ -673,6 +680,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
         ...(ticketChipRef ? { ticket: <TicketChip alias={ticketChipRef} /> } : {}),
         ticketLabel,
         approvalSummary,
+        hideNotesButton: rightHosted,
       });
       if (pages.length > 1 && pageHeader.identity) {
         return {
@@ -733,11 +741,57 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     currentVersionLabel,
     openCatalogEntry,
     hasBrowsableProject,
+    leftHosted,
+    rightHosted,
   ]);
   const hasFrameHeader = useSurfaceHeader(useMemo(() => madeForTwoSizes(header), [header]));
 
   return (
     <section aria-label="Mock-ups" className="mockups-surface" data-testid="mockups-surface" ref={pane}>
+      {!isRun && doc && view === "canvas" && (verifiedCatalog.length > 0 || pages.length > 1) ? (
+        <WholeScreenLeftTab id="mockups" label="Mock-ups" Icon={LayoutGrid}>
+          <div className="mockups-rail-list" role="navigation" aria-label="Mock-ups">
+            {pages.length > 1 ? (
+              pages.map((pagePath) => {
+                const active = normalizeMockupPath(pagePath) === normalizeMockupPath(doc.path);
+                return (
+                  <button
+                    key={pagePath}
+                    type="button"
+                    className={`mockups-rail-item${active ? " is-active" : ""}`}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => {
+                      if (pagePath !== doc.path) {
+                        setHeaderState(null);
+                        setDoc({ ...doc, path: pagePath });
+                      }
+                    }}
+                  >
+                    <LayoutGrid aria-hidden="true" size={15} />
+                    <span>{mockupName(pagePath)}</span>
+                  </button>
+                );
+              })
+            ) : (
+              verifiedCatalog.map((entry) => {
+                const active = normalizeMockupPath(entry.path) === normalizeMockupPath(doc.path);
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className={`mockups-rail-item${active ? " is-active" : ""}`}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => openCatalogEntry(entry)}
+                  >
+                    <LayoutGrid aria-hidden="true" size={15} />
+                    <span>{mockupName(entry.path)}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </WholeScreenLeftTab>
+      ) : null}
       {closeDrawer && doc && isRun ? (
         // G6 (Operator, as G1): Lens's own drawer header; the run's controls sit in it, no header below.
         <header data-phone-drawer-header="mockups">

@@ -221,6 +221,15 @@ export type FloatingOverlay = {
   zIndex: number;
 };
 
+/** Structural rail state captured on entering whole-screen so leaving restores it cleanly. */
+export type WholeScreenRestoreSnapshot = {
+  leftChromeMode?: LeftRailChromeMode;
+  rightMode?: RegionMode;
+  rightSize?: number;
+  previousActiveRegionId?: RegionId;
+  previousActiveSurfaceId?: string;
+};
+
 /** Snapshot of a region's tiling so maximize can restore it exactly. */
 export type MaximizedSurface = {
   surfaceId: string;
@@ -229,6 +238,7 @@ export type MaximizedSurface = {
     tree: TileNode | null;
     activeSurfaceId: string | null;
   };
+  wholeScreenRestore?: WholeScreenRestoreSnapshot;
 };
 
 export type WorkbenchLayoutState = {

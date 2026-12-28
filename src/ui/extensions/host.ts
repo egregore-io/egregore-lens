@@ -362,6 +362,7 @@ export {
   type StoredMention,
 } from "@/ui/features/mentions";
 export { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
+export { useOperatorProfile } from "@/stores/extensions/operatorProfile";
 export { ReplyField as DocumentNoteField } from "@/ui/features/chat/quotes/ReplyField";
 export { useProjectLinkedTargets } from "@/stores/extensions/projectLinkedTargets";
 export { humanErrorMessage } from "@/lib/humanErrors";
@@ -463,6 +464,18 @@ export {
   subscribeMovementActive,
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
+export {
+  WholeScreenLeftTab,
+  WholeScreenRightTab,
+  canTakeWholeScreen,
+  useWholeScreenActive,
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+  type DockedWholeScreenChat,
+  type WholeScreenLeftTabSpec,
+  type WholeScreenRightTabSpec,
+} from "@/ui/workbench/wholeScreen";
 export { projectIconForValue } from "@/ui/features/projects/projectRailData";
 export { pickFolderPath } from "@/ui/features/projects/projectRailFolders";
 export { useProjectProfileNavigation } from "@/ui/features/projects/projectProfileNavigation";

@@ -130,8 +130,20 @@ function formatClock(epochMs: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+let readFor = "";
+const readColors = new Map<string, string>();
+
 function readTokenColor(el: HTMLElement | null, token: string): string {
   if (!el || typeof window === "undefined") return "currentColor";
+  // Asked once for each look: every question lays the page out anew.
+  const { className, dataset, style } = document.documentElement;
+  const look = [className, dataset.theme, dataset.lensTheme, style.cssText].join("|");
+  if (look !== readFor) {
+    readFor = look;
+    readColors.clear();
+  }
+  const known = readColors.get(token);
+  if (known) return known;
   const probe = document.createElement("span");
   probe.style.color = `var(${token})`;
   probe.style.position = "absolute";
@@ -140,6 +152,7 @@ function readTokenColor(el: HTMLElement | null, token: string): string {
   el.appendChild(probe);
   const resolved = window.getComputedStyle(probe).color || "currentColor";
   probe.remove();
+  readColors.set(token, resolved);
   return resolved;
 }
 

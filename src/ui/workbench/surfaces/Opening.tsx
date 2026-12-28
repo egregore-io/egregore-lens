@@ -47,6 +47,9 @@ export function OpeningHost({ initial }: { initial: DesktopOpening }) {
   return play && createPortal(<Opening key={play} play={play} finish={setPlay} />, document.body);
 }
 
+/** The mark of the rail is away while it moves over the page. */
+const railMark = (away: boolean) => document.querySelectorAll(".lens-rail-mark").forEach((mark) => mark.toggleAttribute("data-mark-away", away));
+
 function Opening({ play, finish }: { play: Play; finish: (value: null) => void }) {
   const later = play === "later";
   const art = useRef<CameraHandle>(null);
@@ -104,6 +107,7 @@ function Opening({ play, finish }: { play: Play; finish: (value: null) => void }
     function skip(ended = false) {
       if (stopped) return;
       stopped = true;
+      if (later) railMark(false);
       cancelAnimationFrame(raf);
       parts.disconnect();
       finish(null);
@@ -149,6 +153,7 @@ function Opening({ play, finish }: { play: Play; finish: (value: null) => void }
           measureTarget();
           if (later && overlay.current) overlay.current.style.pointerEvents = "none";
           overlay.current?.setAttribute("data-moving", "true");
+          if (later) railMark(true);
         }
         art.current.draw(seconds, lean, mark, short ? hold : undefined, false, later);
       } catch {

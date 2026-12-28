@@ -90,7 +90,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [experimental, setExperimental] = useState<ExperimentalSettings>(() =>
     readExperimentalSettings(),
   );
-  const [section, updateSection] = useState<SettingsSection>("appearance");
+  const [section, updateSection] = useState<SettingsSection>("profile");
   const setSection = useCallback((next: SettingsSection) => {
     updateSection(next);
   }, []);

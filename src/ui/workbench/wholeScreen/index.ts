@@ -1,0 +1,37 @@
+export {
+  canTakeWholeScreen,
+  getSurfaceActiveFilePath,
+  resetSurfaceActiveFilePathsForTest,
+  setSurfaceActiveFilePath,
+  useCanTakeWholeScreen,
+  useWholeScreenSurface,
+  wholeScreenSurfaceOf,
+} from "./eligibility";
+export {
+  MAX_WHOLE_SCREEN_LEFT_TABS,
+  MAX_WHOLE_SCREEN_RIGHT_TABS,
+  WholeScreenLeftTab,
+  WholeScreenLeftTarget,
+  WholeScreenOwnerContext,
+  WholeScreenRightTab,
+  WholeScreenRightTarget,
+  WholeScreenSlotsProvider,
+  useSurfaceLeftTabs,
+  useSurfaceRightState,
+  useSurfaceRightTabs,
+  useWholeScreenActive,
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+  useWholeScreenSlotsStore,
+  type DockedWholeScreenChat,
+  type WholeScreenLeftTabSpec,
+  type WholeScreenOwnerValue,
+  type WholeScreenRightState,
+  type WholeScreenRightTabSpec,
+  type WholeScreenSlotsStore,
+} from "./surfaceSlots";
+export {
+  WholeScreenRightDrawer,
+  WholeScreenRightToggle,
+} from "./WholeScreenRightDrawer";

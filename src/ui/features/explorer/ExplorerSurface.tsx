@@ -1,5 +1,10 @@
 import { useOnScreen } from "@/ui/design/utils/useOnScreen";
 import { CompanionContent } from "@/ui/workbench/RailCompanion";
+import {
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+} from "@/ui/workbench/wholeScreen";
 import { routeFileOpen } from "@/ui/workbench/routing/routeFileOpen";
 import { useFilesScroll } from "./useFilesScroll";
 import {
@@ -221,7 +226,10 @@ export function ExplorerSurface({
   const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
   const { ref: seen, onScreen } = useOnScreen();
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
-  const legacyTreeOpen = !canChangeFace && explorer.treeOpen;
+  const filesLeftHosted = useWholeScreenLeftHosted("files");
+  const commentsRightHosted = useWholeScreenRightHosted("comments");
+  const wholeScreenRight = useWholeScreenRightControls();
+  const legacyTreeOpen = !canChangeFace && !filesLeftHosted && explorer.treeOpen;
   // With nothing open and little room, the list is the page itself.
   const listPane = useListPane({
     name: "files",
@@ -237,8 +245,13 @@ export function ExplorerSurface({
     refreshFile: explorer.refreshFile,
     onScreen,
     requestedThreadFocus,
+    alwaysOpenOverview:
+      commentsRightHosted &&
+      wholeScreenRight.open &&
+      wholeScreenRight.activeTabId === "comments",
+    onCloseHost: commentsRightHosted ? wholeScreenRight.close : undefined,
     column: desktop && canChangeFace ? {
-      keepOpen: listPane.wide,
+      keepOpen: listPane.wide && !commentsRightHosted,
       openPaths,
       onOpenFile: (path) => openFromBrowser(path, path, () => explorer.selectOpenFileTab(path)),
     } : null,
@@ -800,7 +813,7 @@ export function ExplorerSurface({
             ) : legacyTreeOpen ? workspaceTree : null
           }
           commentsResizeHandle={
-            commentsPaneOpen ? (
+            commentsPaneOpen && !commentsRightHosted ? (
               <ResizeHandle
                 aria-label="Resize comments rail"
                 className="explorer-comments-resize-handle"

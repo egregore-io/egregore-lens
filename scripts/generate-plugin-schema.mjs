@@ -340,6 +340,34 @@ export interface PluginReferenceKindContribution {
   surface: string;
 }
 
+/** A whole-screen left-rail tab declared by a plugin surface or file editor. */
+export interface PluginWholeScreenLeftTabDeclaration {
+  id: string;
+  label: string;
+  icon?: string;
+}
+
+/** A whole-screen right-drawer tab declared by a plugin surface or file editor. */
+export interface PluginWholeScreenRightTabDeclaration {
+  id: string;
+  label: string;
+  defaultOpen?: boolean;
+}
+
+/** Optional whole-screen declaration on a plugin surface. Lens owns the layout. */
+export interface PluginSurfaceWholeScreenDeclaration {
+  eligible?: boolean;
+  leftTabs?: readonly PluginWholeScreenLeftTabDeclaration[];
+  rightTabs?: readonly PluginWholeScreenRightTabDeclaration[];
+}
+
+/** Optional whole-screen declaration on a plugin file editor. */
+export interface PluginFileEditorWholeScreenDeclaration {
+  eligible?: boolean;
+  leftTab?: PluginWholeScreenLeftTabDeclaration;
+  rightTabs?: readonly PluginWholeScreenRightTabDeclaration[];
+}
+
 /** A file editor/viewer contributed for the Files \`fileEditors\` seat. */
 export interface PluginFileEditorContribution {
   id: string;
@@ -347,6 +375,7 @@ export interface PluginFileEditorContribution {
   extensions: readonly string[];
   binaryCapable: boolean;
   maxEditBytes: number;
+  wholeScreen?: PluginFileEditorWholeScreenDeclaration;
 }
 
 export type PluginPeekMode = ${c.peekModes.map((value) => q(value)).join(" | ")};
@@ -395,6 +424,7 @@ interface PluginSurfaceContributionBase {
   regionClaim?: RegionClaim;
   companionOf?: string;
   cardinality?: 1;
+  wholeScreen?: PluginSurfaceWholeScreenDeclaration;
   initialState?: Readonly<Record<string, unknown>>;
 }
 
@@ -907,6 +937,39 @@ export function validateRawPluginManifest(
           "surfaceInitialStateInvalid",
         );
       }
+      if (surface.wholeScreen !== undefined) {
+        const ws = surface.wholeScreen;
+        const validLeftTab = (t: unknown) =>
+          isRecord(t) &&
+          !firstExtraKey(t, ["id", "label", "icon"]) &&
+          !!stringValue(t.id) &&
+          !!stringValue(t.label) &&
+          (t.icon === undefined || !!stringValue(t.icon));
+        const validRightTab = (t: unknown) =>
+          isRecord(t) &&
+          !firstExtraKey(t, ["id", "label", "defaultOpen"]) &&
+          !!stringValue(t.id) &&
+          !!stringValue(t.label) &&
+          (t.defaultOpen === undefined || typeof t.defaultOpen === "boolean");
+        const uniqueTabIds = (items: unknown[]) => {
+          const seen = new Set<string>();
+          for (const item of items) {
+            const id = isRecord(item) ? stringValue(item.id) : null;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
+          }
+          return true;
+        };
+        if (
+          !isRecord(ws) ||
+          !!firstExtraKey(ws, ["eligible", "leftTabs", "rightTabs"]) ||
+          (ws.eligible !== undefined && typeof ws.eligible !== "boolean") ||
+          (ws.leftTabs !== undefined && (!Array.isArray(ws.leftTabs) || ws.leftTabs.length > 2 || !ws.leftTabs.every(validLeftTab) || !uniqueTabIds(ws.leftTabs))) ||
+          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 3 || !ws.rightTabs.every(validRightTab) || !uniqueTabIds(ws.rightTabs)))
+        ) {
+          return fail(folder, \`\${locus}.wholeScreen\`, "surfaceWholeScreenInvalid");
+        }
+      }
     }
 
     for (const [index, panePicker] of ((raw.contributes.panePicker ?? []) as unknown[]).entries()) {
@@ -1043,6 +1106,39 @@ export function validateRawPluginManifest(
         editor.maxEditBytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
       ) {
         return fail(folder, \`\${locus}.maxEditBytes\`, "fileEditorMaxEditBytesInvalid");
+      }
+      if (editor.wholeScreen !== undefined) {
+        const ws = editor.wholeScreen;
+        const validLeftTab = (t: unknown) =>
+          isRecord(t) &&
+          !firstExtraKey(t, ["id", "label", "icon"]) &&
+          !!stringValue(t.id) &&
+          !!stringValue(t.label) &&
+          (t.icon === undefined || !!stringValue(t.icon));
+        const validRightTab = (t: unknown) =>
+          isRecord(t) &&
+          !firstExtraKey(t, ["id", "label", "defaultOpen"]) &&
+          !!stringValue(t.id) &&
+          !!stringValue(t.label) &&
+          (t.defaultOpen === undefined || typeof t.defaultOpen === "boolean");
+        const uniqueRightIds = (items: unknown[]) => {
+          const seen = new Set<string>();
+          for (const item of items) {
+            const id = isRecord(item) ? stringValue(item.id) : null;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
+          }
+          return true;
+        };
+        if (
+          !isRecord(ws) ||
+          !!firstExtraKey(ws, ["eligible", "leftTab", "rightTabs"]) ||
+          (ws.eligible !== undefined && typeof ws.eligible !== "boolean") ||
+          (ws.leftTab !== undefined && !validLeftTab(ws.leftTab)) ||
+          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 3 || !ws.rightTabs.every(validRightTab) || !uniqueRightIds(ws.rightTabs)))
+        ) {
+          return fail(folder, \`\${locus}.wholeScreen\`, "fileEditorWholeScreenInvalid");
+        }
       }
     }
 
@@ -1982,6 +2078,7 @@ class SurfaceContribution(_Model):
         default=None, alias="restorableParams"
     )
     cardinality: Literal[1] | None = None
+    whole_screen: dict | None = Field(default=None, alias="wholeScreen")
     initial_state: dict | None = Field(default=None, alias="initialState")
 
 
@@ -2447,6 +2544,26 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     f"{locus}.initialState",
                     "surfaceInitialStateInvalid",
                 )
+            whole_screen = surface_record.get("wholeScreen")
+            if whole_screen is not None:
+                ws_rec = _record(whole_screen)
+                def _ws_left(item: object) -> bool:
+                    rec = _record(item)
+                    return bool(rec and not _extra_key(rec, ("id", "label", "icon")) and _string(rec.get("id")) and _string(rec.get("label")) and ("icon" not in rec or _string(rec.get("icon"))))
+                def _ws_right(item: object) -> bool:
+                    rec = _record(item)
+                    return bool(rec and not _extra_key(rec, ("id", "label", "defaultOpen")) and _string(rec.get("id")) and _string(rec.get("label")) and ("defaultOpen" not in rec or isinstance(rec.get("defaultOpen"), bool)))
+                def _ws_unique_ids(items: list[object]) -> bool:
+                    ids = [(_record(x) or {}).get("id") for x in items]
+                    return len(ids) == len(set(ids))
+                if (
+                    ws_rec is None
+                    or _extra_key(ws_rec, ("eligible", "leftTabs", "rightTabs"))
+                    or ("eligible" in ws_rec and not isinstance(ws_rec.get("eligible"), bool))
+                    or ("leftTabs" in ws_rec and (not isinstance(ws_rec.get("leftTabs"), list) or len(ws_rec["leftTabs"]) > 2 or not all(_ws_left(x) for x in ws_rec["leftTabs"]) or not _ws_unique_ids(ws_rec["leftTabs"])))
+                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 3 or not all(_ws_right(x) for x in ws_rec["rightTabs"]) or not _ws_unique_ids(ws_rec["rightTabs"])))
+                ):
+                    return _gate(folder, f"{locus}.wholeScreen", "surfaceWholeScreenInvalid")
 
         for index, pane_picker in enumerate(contributes_record.get("panePicker", [])):
             locus = f"lens-plugin.json#contributes.panePicker[{index}]"
@@ -2576,6 +2693,26 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 or max_edit_bytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
             ):
                 return _gate(folder, f"{locus}.maxEditBytes", "fileEditorMaxEditBytesInvalid")
+            editor_ws = editor_record.get("wholeScreen")
+            if editor_ws is not None:
+                ws_rec = _record(editor_ws)
+                def _fe_left(item: object) -> bool:
+                    rec = _record(item)
+                    return bool(rec and not _extra_key(rec, ("id", "label", "icon")) and _string(rec.get("id")) and _string(rec.get("label")) and ("icon" not in rec or _string(rec.get("icon"))))
+                def _fe_right(item: object) -> bool:
+                    rec = _record(item)
+                    return bool(rec and not _extra_key(rec, ("id", "label", "defaultOpen")) and _string(rec.get("id")) and _string(rec.get("label")) and ("defaultOpen" not in rec or isinstance(rec.get("defaultOpen"), bool)))
+                def _fe_unique_ids(items: list[object]) -> bool:
+                    ids = [(_record(x) or {}).get("id") for x in items]
+                    return len(ids) == len(set(ids))
+                if (
+                    ws_rec is None
+                    or _extra_key(ws_rec, ("eligible", "leftTab", "rightTabs"))
+                    or ("eligible" in ws_rec and not isinstance(ws_rec.get("eligible"), bool))
+                    or ("leftTab" in ws_rec and not _fe_left(ws_rec.get("leftTab")))
+                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 3 or not all(_fe_right(x) for x in ws_rec["rightTabs"]) or not _fe_unique_ids(ws_rec["rightTabs"])))
+                ):
+                    return _gate(folder, f"{locus}.wholeScreen", "fileEditorWholeScreenInvalid")
 
         seen_peek_ids: set[str] = set()
         frontend_rec = _record(raw.get("frontend"))

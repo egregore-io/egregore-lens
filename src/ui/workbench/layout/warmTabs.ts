@@ -107,6 +107,8 @@ export interface WarmTabRegistry {
     validTabIds: readonly string[],
     neverWarm?: (surfaceId: string) => boolean,
   ): readonly string[];
+  /** Is this tab mounted in the leaf already, so that showing it builds nothing? */
+  holds(leafId: string, surfaceId: string): boolean;
   /** Commit a leaf visit in useLayoutEffect, updating LRU state and enforcing per-leaf, heavy-kind, and global caps. */
   commitLeafVisit(
     leafId: string,
@@ -230,6 +232,8 @@ export function createWarmTabRegistry(): WarmTabRegistry {
       readCache.set(leafId, { key, ids: frozen });
       return frozen;
     },
+
+    holds: (leafId, surfaceId) => leaves.get(leafId)?.order.includes(surfaceId) ?? false,
 
     commitLeafVisit(leafId, activeSurfaceId, validTabIds, kindOf, limits, neverWarm) {
       const changedLeaves = new Set<string>();

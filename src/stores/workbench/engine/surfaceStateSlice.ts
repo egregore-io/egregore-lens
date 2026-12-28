@@ -10,6 +10,18 @@ import {
   type SurfaceInstance,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
+import { setSurfaceActiveFilePath } from "@/ui/workbench/wholeScreen/eligibility";
+
+function syncFilesActivePath(
+  surfaceId: string,
+  surfaceKey: string,
+  snapshot: JsonObject | null,
+): void {
+  if (surfaceKey !== "native:files") return;
+  const activePath =
+    snapshot && typeof snapshot.activePath === "string" ? snapshot.activePath : null;
+  setSurfaceActiveFilePath(surfaceId, activePath);
+}
 
 export const SURFACE_STATE_STORAGE_KEY = "egregore-lens.surface-instance-state.v1";
 
@@ -275,6 +287,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
             snapshot,
             surfaceKey,
           };
+          syncFilesActivePath(surface.id, surfaceKey, snapshot);
           if (PERSISTED_SINGLETON_SURFACE_KEYS.has(surfaceKey) && !hasExistingOfSameKey) {
             nextRetainedByKey[surfaceKey] = snapshot;
           }
@@ -297,6 +310,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
           nextRetainedByKey[record.surfaceKey] = record.snapshot;
         }
         disposeRecord(surfaceId, record);
+        syncFilesActivePath(surfaceId, record.surfaceKey, null);
         delete next[surfaceId];
         changed = true;
       }
@@ -326,6 +340,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
         ? { ...state.retainedByKey, [record.surfaceKey]: snapshot }
         : state.retainedByKey;
+      syncFilesActivePath(surfaceId, record.surfaceKey, snapshot);
       set({
         records: {
           ...current,
@@ -346,6 +361,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
         ? { ...state.retainedByKey, [record.surfaceKey]: record.initial }
         : state.retainedByKey;
+      syncFilesActivePath(surfaceId, record.surfaceKey, record.initial);
       set({
         records: {
           ...current,
@@ -364,6 +380,7 @@ export function createSurfaceStateStore(): SurfaceStateStore {
       const nextRetainedByKey = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)
         ? { ...state.retainedByKey, [record.surfaceKey]: snapshot }
         : state.retainedByKey;
+      syncFilesActivePath(surfaceId, record.surfaceKey, snapshot);
       set({
         records: { ...current, [surfaceId]: { ...record, snapshot } },
         retainedByKey: nextRetainedByKey,

@@ -40,6 +40,9 @@ function lazySettingsPage(
   };
 }
 
+const YourProfilePage = lazySettingsPage(() =>
+  import("./YourProfilePage").then((m) => ({ default: m.YourProfilePage })),
+);
 const AppearancePage = lazySettingsPage(() =>
   import("./AppearancePage").then((m) => ({ default: m.AppearancePage })),
 );
@@ -62,6 +65,7 @@ const ExperimentalPage = lazySettingsPage(() =>
 export const nativeSettingsRenderers: Readonly<
   Record<string, ComponentType<NativeSettingsRenderProps>>
 > = {
+  profile: YourProfilePage,
   appearance: AppearancePage,
   archived: ArchivedChatsPage,
   browser: BrowserPage,
@@ -82,6 +86,31 @@ function row(
 }
 
 const nativeSettingsContributions: readonly SettingsContribution[] = [
+  {
+    id: "core.profile",
+    owner: "core",
+    title: "Your profile",
+    description: "Who you are in Lens, for your agents and for people you work with.",
+    category: "core",
+    keywords: ["profile", "name", "picture", "avatar", "email", "passkey", "devices", "accounts"],
+    route: { pageId: "profile" },
+    rail: { label: "Your profile", icon: "UserRound", glyph: "\u25c9", order: 0 },
+    dataBoundary: { kind: "runtime" },
+    render: { componentId: "profile" },
+    sections: [
+      { key: "identity", title: "Identity" },
+      { key: "email", title: "Email" },
+      { key: "signing-in", title: "Signing in" },
+      { key: "devices", title: "Where you are signed in" },
+    ],
+    rows: [
+      row("Your name", "identity", ["display name", "rename"]),
+      row("Your picture", "identity", ["avatar", "photo", "identicon"]),
+      row("Your email", "email", ["email address"]),
+      row("Your passkeys", "signing-in", ["passkey", "machines and devices"]),
+      row("Where you are signed in", "devices", ["devices", "sign out", "sessions"]),
+    ],
+  },
   {
     id: "core.appearance",
     owner: "core",

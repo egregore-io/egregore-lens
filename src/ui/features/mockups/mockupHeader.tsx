@@ -65,6 +65,8 @@ export type MockupHeaderOptions = Readonly<{
   ticket?: ReactNode;
   ticketLabel?: string;
   approvalSummary?: string;
+  /** Omit the inline Notes toggle when the workbench right drawer hosts Notes. */
+  hideNotesButton?: boolean;
 }>;
 
 export function MockupInfoCard({
@@ -231,15 +233,17 @@ export function mockupHeaderDeclaration(
       fold: 2,
       onSelect: state.onToggleEditText,
     });
-    items.push({
-      id: "notes",
-      kind: "tool",
-      label: "Notes",
-      icon: <MessageSquare size={14} aria-hidden="true" />,
-      ...(state.openNotes > 0 ? { state: String(state.openNotes) } : {}),
-      pressed: state.comparing ? false : state.notesOpen,
-      onSelect: state.onToggleNotes,
-    });
+    if (!options?.hideNotesButton) {
+      items.push({
+        id: "notes",
+        kind: "tool",
+        label: "Notes",
+        icon: <MessageSquare size={14} aria-hidden="true" />,
+        ...(state.openNotes > 0 ? { state: String(state.openNotes) } : {}),
+        pressed: state.comparing ? false : state.notesOpen,
+        onSelect: state.onToggleNotes,
+      });
+    }
   }
   if (state?.ownerControl) {
     items.push({

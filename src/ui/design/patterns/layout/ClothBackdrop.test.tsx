@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ClothBackdrop, foldOf } from "./ClothBackdrop";
+import { ClothBackdrop, foldOf, releaseKeptCloth } from "./ClothBackdrop";
 
 const release = vi.fn();
 let folds: number[][] = [];
@@ -51,7 +51,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); release.mockClear(); });
+afterEach(() => { cleanup(); releaseKeptCloth(); vi.restoreAllMocks(); vi.unstubAllGlobals(); release.mockClear(); });
 
 it("is nothing where there is no WebGL2", () => {
   withCard(null);
@@ -148,7 +148,56 @@ it("draws only while it can be seen, and lets the card go when it is taken away"
   expect(frames).toHaveLength(1);
   view.unmount();
   expect(frames).toHaveLength(0);
+  // One cloth is kept folded for reuse until explicitly released or replaced.
+  expect(release).not.toHaveBeenCalled();
+  releaseKeptCloth();
   expect(release).toHaveBeenCalledOnce();
+});
+
+it("keeps at most one folded cloth, pauses listeners while folded, and reuses the canvas on remount", () => {
+  const getContext = withCard(card());
+  const first = render(<ClothBackdrop fold="one" />);
+  const canvas = first.container.querySelector("canvas");
+  expect(getContext).toHaveBeenCalledTimes(1);
+  first.unmount();
+  expect(release).not.toHaveBeenCalled();
+  expect(frames).toHaveLength(0);
+
+  // Pointer moves while folded must not wake the hidden cloth.
+  window.dispatchEvent(new MouseEvent("pointermove", { clientX: 40, clientY: 10 }));
+  expect(frames).toHaveLength(0);
+
+  const second = render(<ClothBackdrop fold="two" />);
+  expect(second.container.querySelector("canvas")).toBe(canvas);
+  expect(getContext).toHaveBeenCalledTimes(1);
+  const third = render(<ClothBackdrop fold="three" />);
+  expect(getContext).toHaveBeenCalledTimes(2);
+  second.unmount();
+  expect(release).not.toHaveBeenCalled();
+  third.unmount();
+  // Second cloth left replaces/releases excess so at most one stays kept.
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it("defers initial WebGL creation until idle and cancels if unmounted early", () => {
+  const idleQueue: IdleRequestCallback[] = [];
+  const cancelIdle = vi.fn();
+  vi.stubGlobal("requestIdleCallback", (cb: IdleRequestCallback) => { idleQueue.push(cb); return idleQueue.length; });
+  vi.stubGlobal("cancelIdleCallback", cancelIdle);
+  const getContext = withCard(card());
+
+  const early = render(<ClothBackdrop fold="early" />);
+  expect(getContext).not.toHaveBeenCalled();
+  early.unmount();
+  expect(cancelIdle).toHaveBeenCalledOnce();
+  expect(getContext).not.toHaveBeenCalled();
+
+  const view = render(<ClothBackdrop fold="kept" />);
+  expect(getContext).not.toHaveBeenCalled();
+  act(() => { idleQueue.pop()!({ didTimeout: false, timeRemaining: () => 50 } as IdleDeadline); });
+  expect(view.container.querySelector("canvas")).not.toBeNull();
+  expect(getContext).toHaveBeenCalledOnce();
+  view.unmount();
 });
 
 it("is one still picture of each fold with reduced motion", () => {

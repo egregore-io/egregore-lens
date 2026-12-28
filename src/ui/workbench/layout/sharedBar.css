@@ -39,7 +39,9 @@
 /* A large pane is placed by the whole work area, so the row steps back for it. */
 .lens-tiled-root[data-shared-bar] .lens-tiled-content:not([data-has-maximized]) > .lens-tiled-content-row { position: relative; }
 
-.lens-tiled-root[data-shared-bar] .lens-tile-maximized-layer {
+.lens-tiled-root[data-shared-bar] .lens-tile-maximized-layer,
+.lens-tiled-root[data-shared-bar] .lens-tiled-content .lens-tile-slot.lens-tile-maximized-layer[data-in-place] {
+  --plate-tone: var(--lens-plate-center);
   border-radius: 0;
   background: none;
   box-shadow: none;
@@ -62,13 +64,13 @@
 }
 
 /* The heads lie in the bar: as tall as it, without a line of their own. */
-.lens-tiled-root[data-shared-bar] .lens-tiled-main .lens-surface-frame-row:not([data-corner]) {
+.lens-tiled-root[data-shared-bar] :is(.lens-tiled-main, .lens-tile-maximized-layer) .lens-surface-frame-row:not([data-corner]) {
   height: calc(var(--lens-header-height) - 1px);
   padding-inline-start: 14px;
   border-bottom-color: transparent;
 }
 
-.lens-tiled-root[data-shared-bar] .lens-tiled-main .lens-surface-frame-row[data-frame-tabbed] {
+.lens-tiled-root[data-shared-bar] :is(.lens-tiled-main, .lens-tile-maximized-layer) .lens-surface-frame-row[data-frame-tabbed] {
   padding-inline-start: 0;
 }
 
@@ -92,6 +94,8 @@
   border-color: transparent;
   background: none;
   box-shadow: none;
+  /* The outline behind it moves; a colour that fades asks for the whole pane at every picture. */
+  transition: none;
 }
 
 /* The edges between the plates: nothing at rest, a short handle in the middle under the pointer. */

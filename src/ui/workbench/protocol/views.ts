@@ -75,14 +75,46 @@ export type WorkbenchViewDefinition = {
 };
 
 const registry = new Map<string, WorkbenchViewDefinition>();
+const listenersById = new Map<string, Set<() => void>>();
+
+function notifyView(viewId: string): void {
+  const listeners = listenersById.get(viewId);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    listener();
+  }
+}
 
 export function registerWorkbenchView(view: WorkbenchViewDefinition): void {
   assertWorkbenchViewHasExit(view);
+  if (registry.get(view.id) === view) return;
   registry.set(view.id, view);
+  notifyView(view.id);
 }
 
 export function unregisterWorkbenchView(viewId: string): void {
-  registry.delete(viewId);
+  if (!registry.delete(viewId)) return;
+  notifyView(viewId);
+}
+
+export function subscribeWorkbenchView(
+  viewId: string,
+  listener: () => void,
+): () => void {
+  let set = listenersById.get(viewId);
+  if (!set) {
+    set = new Set();
+    listenersById.set(viewId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = listenersById.get(viewId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) {
+      listenersById.delete(viewId);
+    }
+  };
 }
 
 export function getWorkbenchView(

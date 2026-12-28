@@ -98,7 +98,7 @@ export function createArranger() {
       const streaming = exchange.items.findIndex((item) => item.kind === "message" && item.streaming);
       // Loading older history counts the messages anew.
       const ordinal = exchange.items.find((item) => item.kind === "message")?.messageOrdinal;
-      const flags = JSON.stringify([folded, isLast && inFlight, streaming, ordinal]);
+      const flags = `${folded ? 1 : 0}:${isLast && inFlight ? 1 : 0}:${streaming}:${ordinal ?? -1}`;
       const key = exchange.items[0]!.key;
       const before = known.get(key);
       const same = before && before.flags === flags && before.rows.length === rows.length &&

@@ -16,16 +16,24 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 import {
+  WholeScreenRightDrawer,
+  WholeScreenRightToggle,
+  useSurfaceRightState,
+  useSurfaceRightTabs,
+} from "@/ui/workbench/wholeScreen";
+import {
   SurfaceFrameContext,
   useSurfaceHeaderDeclaration,
   type SurfacePlacement,
 } from "./surfaceHeader";
 import { surfaceFrameActions, surfaceFrameMenuActions, type SurfaceFramePolicyInput } from "./surfaceFrameActions";
-import { SurfaceFrameRow } from "./SurfaceFrameRow";
+import { isCornerRow, SurfaceFrameRow } from "./SurfaceFrameRow";
 
 export type SurfaceFramePanel = Readonly<{
   id: string;
   active: boolean;
+  /** When true, marks the panel inert even while visually standing in for a newer active label. */
+  inert?: boolean;
   bodyClassName?: string;
   bodyStyle?: CSSProperties;
   content: ReactNode;
@@ -51,6 +59,8 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   bodyStyle?: CSSProperties;
   /** Optional chrome rendered inside the frame section outside the scroll body (e.g., floating resize handles). */
   frameOverlay?: ReactNode;
+  /** True when this frame is currently hosting an eligible whole-screen surface (enables right drawer + bar toggle). */
+  wholeScreen?: boolean;
   /** rail pair: Swap and × on the companion's row, before the capsule. */
   companionControls?: ReactNode;
   /** desktop work-area tabs occupy the frame identity slot. */
@@ -100,7 +110,7 @@ function SurfaceWarmPanel({
   useLayoutEffect(() => {
     const el = panelRef.current;
     if (!el) return;
-    const nextInert = !panel.active;
+    const nextInert = !panel.active || panel.inert === true;
     if (el.inert !== nextInert) {
       el.inert = nextInert;
     }
@@ -158,7 +168,7 @@ function SurfaceWarmPanel({
       document.activeElement.blur();
     }
     return undefined;
-  }, [panel.active]);
+  }, [panel.active, panel.inert]);
 
   // Guard against external `aria-hidden` managers (e.g. a closing Radix
   // context menu whose `hideOthers` cleanup runs in a later commit after this
@@ -214,6 +224,7 @@ export function SurfaceFrame({
   bodyClassName,
   bodyStyle,
   frameOverlay,
+  wholeScreen = false,
   companionControls,
   tabStrip,
   identityFallback,
@@ -234,6 +245,41 @@ export function SurfaceFrame({
   const actions = surfaceFrameActions(input);
   const menuActions = surfaceFrameMenuActions(input);
   const expand = actions.find((action) => action.id === "expand" && action.enabled);
+  const rightTabs = useSurfaceRightTabs(wholeScreen ? frameKey : null);
+  const rightState = useSurfaceRightState(wholeScreen ? frameKey : null);
+  const hasRightDrawer =
+    wholeScreen && (rightTabs.length > 0 || Boolean(rightState.dockedChat));
+  const rightToggle = hasRightDrawer ? <WholeScreenRightToggle owner={frameKey} /> : null;
+  const combinedBeforeCapsule =
+    rightToggle && beforeCapsule ? (
+      <>
+        {beforeCapsule}
+        {rightToggle}
+      </>
+    ) : (
+      rightToggle ?? beforeCapsule
+    );
+  const bodyNode = warmPanels ? (
+    warmPanels.map((panel) => (
+      <SurfaceWarmPanel
+        key={panel.id}
+        panel={panel}
+        placement={placement}
+        underAppHeader={underAppHeader}
+        defaultBodyClassName={bodyClassName}
+        defaultBodyStyle={bodyStyle}
+      />
+    ))
+  ) : (
+    <div
+      key={frameKey}
+      data-lens-opening-pane=""
+      className={cn("lens-surface-frame-body", bodyClassName)}
+      style={bodyStyle}
+    >
+      {children}
+    </div>
+  );
   return (
     <SurfaceFrameContext.Provider value={context}>
       <section
@@ -241,6 +287,8 @@ export function SurfaceFrame({
         data-surface-frame={placement}
         data-frame-shortcut-owner={frameKey}
         data-frame-seat={seat}
+        data-whole-screen={wholeScreen ? "true" : undefined}
+        data-corner-controls={seat === "tile" && isCornerRow({ quiet: quietRow, decl, tabStrip, identityFallback }) ? "" : undefined}
         {...sectionProps}
       >
         {seat === "tile" ? (
@@ -258,32 +306,13 @@ export function SurfaceFrame({
             companionControls={companionControls}
             identityFallback={identityFallback}
             extraTools={decl ? undefined : extraTools}
-            beforeCapsule={beforeCapsule}
+            beforeCapsule={combinedBeforeCapsule}
             quiet={quietRow}
             {...rowProps}
           />
         ) : null}
-        {warmPanels ? (
-          warmPanels.map((panel) => (
-            <SurfaceWarmPanel
-              key={panel.id}
-              panel={panel}
-              placement={placement}
-              underAppHeader={underAppHeader}
-              defaultBodyClassName={bodyClassName}
-              defaultBodyStyle={bodyStyle}
-            />
-          ))
-        ) : (
-          <div
-            key={frameKey}
-            data-lens-opening-pane=""
-            className={cn("lens-surface-frame-body", bodyClassName)}
-            style={bodyStyle}
-          >
-            {children}
-          </div>
-        )}
+        {bodyNode}
+        {hasRightDrawer ? <WholeScreenRightDrawer owner={frameKey} /> : null}
         {frameOverlay}
       </section>
     </SurfaceFrameContext.Provider>

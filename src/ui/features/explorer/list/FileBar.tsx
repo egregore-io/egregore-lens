@@ -132,7 +132,7 @@ function PathField({ path, onSubmit, onLeave }: {
 
 export function FileBar({
   path, wide, listShown, listIsPage, blocked, onToggleList, onFind, onNew, onOpenPath, onSubmitPath,
-  editingPath, onEditingPath, ways, edit, editButton, comments, toolsSeat, menu, menuOpen, onMenuOpen,
+  editingPath, onEditingPath, ways, edit, editButton, comments, toolsSeat, menu, menuOpen, onMenuOpen, hideListToggle = false,
 }: {
   /** The shown file, or null with nothing open. */
   path: string | null;
@@ -140,6 +140,8 @@ export function FileBar({
   listShown: boolean;
   /** The list is the page itself: there is nothing to hide it from. */
   listIsPage: boolean;
+  /** True when the file tree is hosted in the workbench left rail. */
+  hideListToggle?: boolean;
   /** A question about the shown file waits for its answer. */
   blocked: boolean;
   onToggleList: () => void;
@@ -178,7 +180,7 @@ export function FileBar({
   const folder = path ? folderOf(path) : "";
   return (
     <div className="files-bar" data-wide={wide ? "" : undefined} data-open={path ? "" : undefined} role="toolbar" aria-label="File">
-      {listIsPage ? null : (
+      {listIsPage || hideListToggle ? null : (
         <button type="button" className="files-bar-icon" data-list-toggle="" aria-label="All files"
           aria-expanded={listShown} disabled={blocked} title={listShown ? "Hide the files" : "Files, Ctrl+P"} onClick={onToggleList}>
           <PanelLeft aria-hidden="true" />

@@ -15,6 +15,9 @@ import { surfaceFramePolicyFor, usesRailStripSeat } from "./surfaceFrameLayout";
 import { useSurfaceHeaderDeclaration } from "./surfaceHeader";
 import { useRoomToGrow } from "./useGrowsInPlace";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { useRailShell } from "@/stores/workbench/railShell";
+import { WholeScreenRightToggle, useCanTakeWholeScreen } from "@/ui/workbench/wholeScreen";
 
 export function SurfaceFrameRailSeat({
   surface,
@@ -25,6 +28,11 @@ export function SurfaceFrameRailSeat({
 }) {
   const decl = useSurfaceHeaderDeclaration(surface.id);
   const large = port.state.maximized?.surfaceId === surface.id;
+  const phone = usePhoneLayout();
+  const railShell = useRailShell();
+  const wholeScreenEligible = useCanTakeWholeScreen(surface);
+  const wholeScreen =
+    large && !phone && railShell.narrow !== true && wholeScreenEligible;
   const input = surfaceFramePolicyFor({ port, surface, placement: "rail", decl, ...(large ? { expanded: true } : {}) });
   // A pane with a row of its own when small brings that whole row along.
   const toolbar = large && !usesRailStripSeat(surface);
@@ -42,9 +50,14 @@ export function SurfaceFrameRailSeat({
       decl={decl}
       actions={actions}
       menuActions={menuActions}
-      showIdentity={toolbar && (decl?.identity?.title !== surface.title || "leading")}
+      showIdentity={
+        wholeScreen
+          ? false
+          : toolbar && (decl?.identity?.title !== surface.title || "leading")
+      }
       toolbar={toolbar}
       sizeInSight={large}
+      beforeCapsule={wholeScreen ? <WholeScreenRightToggle owner={surface.id} /> : undefined}
     />
   );
 }

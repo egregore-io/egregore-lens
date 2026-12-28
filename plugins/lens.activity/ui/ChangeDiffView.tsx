@@ -232,9 +232,10 @@ export function ChangeDiffView({
     }
   }, [instanceId, effectiveChangeKey, activePath]);
 
-  // The diffs, read as they come near. Keyed by headOid, so new commits never show stale code.
+  // The diffs, read as they come near. Keyed by baseOid and headOid so new commits or moved bases never show stale code.
+  const baseOid = detail ? (detail.baseOid ?? null) : undefined;
   const headOid = detail?.headOid ?? oid ?? null;
-  const readKey = `${projectId}|${repoId}|${oid ?? ""}|${branch ?? ""}|${headOid ?? ""}`;
+  const readKey = `${projectId}|${repoId}|${oid ?? ""}|${branch ?? ""}|${baseOid === undefined ? "" : (baseOid ?? "root")}|${headOid ?? ""}`;
   const [read, setRead] = useState<Readonly<{ key: string; files: ReadonlyMap<string, FileDiff>; errors: ReadonlyMap<string, string> }>>(
     { key: "", files: new Map(), errors: new Map() },
   );
@@ -267,6 +268,7 @@ export function ChangeDiffView({
         .readDiff(projectId, repoId, {
           ...(oid ? { oid } : {}),
           ...(branch ? { branch } : {}),
+          ...(baseOid !== undefined ? { baseOid } : {}),
           ...(headOid ? { headOid } : {}),
           path: meta.path,
         })
@@ -276,7 +278,7 @@ export function ChangeDiffView({
           put(null, err instanceof Error ? err.message : "Could not read diff.");
         });
     },
-    [store, projectId, repoId, oid, branch, headOid, readKey],
+    [store, projectId, repoId, oid, branch, baseOid, headOid, readKey],
   );
 
   useEffect(() => {

@@ -165,6 +165,8 @@ export interface ReviewLayerProps {
   notesOpen?: boolean;
   onNotesOpenChange?: (open: boolean) => void;
   hideFloatingCardWhenNotesOpen?: boolean;
+  /** Portal the notes rail into the workbench whole-screen right drawer. */
+  notesInWholeScreenDrawer?: boolean;
   mentions?: CommentMentionControl | null;
   mentionHint?: string;
   renderCanvas: (props: ReviewCanvasRenderProps) => ReactNode;

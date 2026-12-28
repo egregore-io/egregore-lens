@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as perfMarks from "./perfMarks";
 import { getLensPerfMarks, resetLensPerfMarksForTest } from "./perfMarks";
 import {
+  flushTypingSummary,
   installResponsivenessObserver,
   recordHistoryLoad,
   recordLifecycleReady,
@@ -37,7 +39,145 @@ describe("responsivenessObserver", () => {
     expect(marks).toHaveLength(2);
     expect(marks[0]!.trace_id).toMatch(/^tr_/);
     expect(marks[0]!.details?.trigger).toBe("click");
+    expect(typeof marks[0]!.details?.queue_wait_ms).toBe("number");
+    expect(typeof marks[0]!.details?.handler_to_paint_ms).toBe("number");
     expect(marks[1]!.details?.trigger).toBe("keydown");
+  });
+
+  it("summarizes all keys in text fields from event.timeStamp with queue wait separate and zero key text", () => {
+    let clock = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      clock += 4;
+      cb(clock);
+      return 1;
+    });
+    installResponsivenessObserver();
+
+    const textarea = document.createElement("textarea");
+    document.body.appendChild(textarea);
+    try {
+      for (const [key, queueDelay] of [
+        ["s", 20],
+        ["e", 5],
+        ["c", 60],
+        ["r", 10],
+      ] as const) {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true });
+        Object.defineProperty(event, "timeStamp", { value: clock });
+        clock += queueDelay;
+        textarea.dispatchEvent(event);
+      }
+      // Must NOT emit one mark per letter.
+      expect(getLensPerfMarks().filter((m) => m.kind === "interaction_paint")).toHaveLength(0);
+
+      flushTypingSummary();
+      const marks = getLensPerfMarks().filter((m) => m.kind === "interaction_paint");
+      expect(marks).toHaveLength(1);
+      const summary = marks[0]!;
+      expect(summary.details?.trigger).toBe("typing_summary");
+      expect(summary.details?.count).toBe(4);
+      expect(summary.details?.queue_wait_max_ms).toBe(60);
+      expect(summary.details?.max_ms).toBe(68);
+      expect(summary.details?.over_16_count).toBe(3);
+      expect(summary.details?.over_50_count).toBe(1);
+      const serialized = JSON.stringify(summary);
+      expect(serialized).not.toContain('"s"');
+      expect(serialized).not.toContain('"e"');
+      expect(serialized).not.toContain('"c"');
+      expect(serialized).not.toContain('"r"');
+    } finally {
+      textarea.remove();
+    }
+  });
+
+  it("drops pending paint callbacks across hide/pagehide/reset and flushes marks immediately on hide", () => {
+    let clock = 100;
+    let visibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const flushSpy = vi.spyOn(perfMarks, "flushLensPerfMarks").mockResolvedValue(undefined);
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    installResponsivenessObserver();
+
+    const textarea = document.createElement("textarea");
+    document.body.appendChild(textarea);
+    try {
+      // Keydown -> first frame queued -> tab hides for 60s -> visible -> second frame fires.
+      const preHideEvent = new KeyboardEvent("keydown", { key: "a", bubbles: true });
+      Object.defineProperty(preHideEvent, "timeStamp", { value: clock });
+      textarea.dispatchEvent(preHideEvent);
+      expect(rafQueue).toHaveLength(1);
+      const firstFrame = rafQueue.shift()!;
+      firstFrame(clock + 4);
+      expect(rafQueue).toHaveLength(1);
+
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+
+      clock += 60_000;
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      const staleSecondFrame = rafQueue.shift()!;
+      staleSecondFrame(clock);
+
+      // Normal 10 ms keystroke after returning.
+      const normalEvent = new KeyboardEvent("keydown", { key: "b", bubbles: true });
+      Object.defineProperty(normalEvent, "timeStamp", { value: clock });
+      textarea.dispatchEvent(normalEvent);
+      const normalFirst = rafQueue.shift()!;
+      clock += 5;
+      normalFirst(clock);
+      const normalSecond = rafQueue.shift()!;
+      clock += 5;
+      normalSecond(clock);
+
+      flushTypingSummary();
+      const marks = getLensPerfMarks().filter((m) => m.kind === "interaction_paint");
+      expect(marks).toHaveLength(1);
+      expect(marks[0]!.details?.count).toBe(1);
+      expect(marks[0]!.details?.max_ms).toBe(10);
+      expect(marks[0]!.details?.over_50_count).toBe(0);
+    } finally {
+      textarea.remove();
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "visible",
+      });
+    }
+  });
+
+  it("includes queue wait from event.timeStamp on clicks", () => {
+    let clock = 500;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      clock += 3;
+      cb(clock);
+      return 1;
+    });
+    installResponsivenessObserver();
+
+    const btn = document.createElement("button");
+    document.body.appendChild(btn);
+    try {
+      const event = new Event("pointerdown", { bubbles: true });
+      Object.defineProperty(event, "timeStamp", { value: 300 });
+      btn.dispatchEvent(event);
+      const [mark] = getLensPerfMarks().filter((m) => m.kind === "interaction_paint");
+      expect(mark!.duration_ms).toBe(206);
+      expect(mark!.details?.queue_wait_ms).toBe(200);
+      expect(mark!.details?.handler_to_paint_ms).toBe(6);
+    } finally {
+      btn.remove();
+    }
   });
 
   it("names the kind of control that was pressed, never its label", () => {

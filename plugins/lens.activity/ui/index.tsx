@@ -61,13 +61,14 @@ const plugin: LensPlugin = {
   activate(ctx) {
     const store = createActivityStore(ctx);
     const changesStore = createChangesStore(ctx);
-    const openChangeDetail = (projectId: string, change: { repoId: string; merged: boolean; oid: string; branch: string | null; title: string }) => {
+    const openChangeDetail = (projectId: string, change: { kind?: string; repoId: string; merged: boolean; oid: string; branch: string | null; title: string }) => {
+      const isBranch = change.branch && (change.kind === "branch" || !change.merged);
       ctx.nav.openSurface(
         "change-detail",
         {
           projectId,
           repoId: change.repoId,
-          ...(change.merged ? { oid: change.oid } : { branch: change.branch ?? "" }),
+          ...(isBranch ? { branch: change.branch ?? "" } : { oid: change.oid }),
         },
         { title: change.title, asTab: true },
       );
@@ -245,7 +246,9 @@ const plugin: LensPlugin = {
               {
                 projectId,
                 repoId: change.repoId,
-                ...(change.merged ? { oid: change.oid } : { branch: change.branch ?? "" }),
+                ...(change.kind === "branch" && change.branch
+                  ? { branch: change.branch }
+                  : { oid: change.oid }),
               },
               { title: change.title, asTab: true },
             );

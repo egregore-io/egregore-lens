@@ -136,6 +136,7 @@ describe("extension pane contributions", () => {
         "railBehavior",
         "regionClaim",
         "restorableParams",
+        "wholeScreen",
       ].sort(),
     );
     expect(EXTENSION_PANE_ADAPTER_FIELD_POLICY.Render).toMatchObject({

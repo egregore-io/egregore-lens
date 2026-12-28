@@ -327,6 +327,10 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext current
   InitPluginsDir
+  File "/oname=$PLUGINSDIR\remove-own-nexus-service.ps1" "remove-own-nexus-service.ps1"
+  nsExec::ExecToStack /TIMEOUT=25000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\remove-own-nexus-service.ps1" "$INSTDIR"'
+  Pop $0
+  Pop $1
   File "/oname=$PLUGINSDIR\stop-own-processes.ps1" "stop-own-processes.ps1"
   nsExec::ExecToStack /TIMEOUT=25000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-own-processes.ps1" "$INSTDIR"'
   Pop $0

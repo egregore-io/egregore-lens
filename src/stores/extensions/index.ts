@@ -59,6 +59,18 @@ export type {
   TurnCompletePayload,
 } from "./extensionRuntime";
 export { useOperatorIdentity } from "./operatorIdentity";
+export {
+  getOperatorProfileProvider,
+  registerOperatorProfileProvider,
+  useOperatorProfile,
+  type OperatorAvatar,
+  type OperatorProfileDevice,
+  type OperatorProfilePasskey,
+  type OperatorProfilePatch,
+  type OperatorProfileProvider,
+  type OperatorProfileRecord,
+  type OperatorProfileSnapshot,
+} from "./operatorProfile";
 export type {
   ExtensionAssistantMessage,
   ExtensionCapabilityRegistry,

@@ -93,17 +93,68 @@ export interface PaneContribution {
 
 const registry = new Map<string, PaneContribution>();
 const resolvers: Array<(pane: WorkbenchPane) => PaneContribution | null> = [];
+const listenersById = new Map<string, Set<() => void>>();
+const resolverListeners = new Set<() => void>();
+
+function notifyId(id: string): void {
+  const listeners = listenersById.get(id);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    listener();
+  }
+}
+
+function notifyResolvers(): void {
+  for (const listener of [...resolverListeners]) {
+    listener();
+  }
+}
 
 export function registerPaneContribution(contribution: PaneContribution): void {
   assertSurfaceDeclaresHeaderInset(contribution);
   assertSurfaceHeaderControlsDrawable(contribution);
+  if (registry.get(contribution.id) === contribution) return;
   registry.set(contribution.id, contribution);
+  notifyId(contribution.id);
+}
+
+export function unregisterPaneContribution(id: string): void {
+  if (!registry.delete(id)) return;
+  notifyId(id);
 }
 
 export function registerPaneContributionResolver(
   resolver: (pane: WorkbenchPane) => PaneContribution | null,
+  subscribe?: (listener: () => void) => () => void,
 ): void {
   resolvers.push(resolver);
+  if (subscribe) {
+    subscribe(() => notifyResolvers());
+  }
+  notifyResolvers();
+}
+
+export function subscribePaneContribution(
+  id: string,
+  listener: () => void,
+): () => void {
+  let set = listenersById.get(id);
+  if (!set) {
+    set = new Set();
+    listenersById.set(id, set);
+  }
+  set.add(listener);
+  resolverListeners.add(listener);
+  return () => {
+    const current = listenersById.get(id);
+    if (current) {
+      current.delete(listener);
+      if (current.size === 0) {
+        listenersById.delete(id);
+      }
+    }
+    resolverListeners.delete(listener);
+  };
 }
 
 export function getPaneContribution(id: string): PaneContribution | undefined {

@@ -27,6 +27,7 @@ import type {
   ProjectMeta,
 } from "@/runtime/types/projects";
 import type { SettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
+import type { PluginSurfaceWholeScreenDeclaration } from "@/plugin/manifest";
 import type {
   PresentationMark,
   ProjectIntegrationContribution,
@@ -204,6 +205,7 @@ export type ExtensionSurfaceContribution = {
    * a conversation. The plugin owns this declaration; the host reads it.
    */
   presentation?: "chat" | "view" | "inspector";
+  wholeScreen?: PluginSurfaceWholeScreenDeclaration;
   cardinality?: SurfaceCardinality;
   instanceState?: SurfaceInstanceStateDefinition;
   Render: ComponentType<ExtensionSurfaceRenderProps>;

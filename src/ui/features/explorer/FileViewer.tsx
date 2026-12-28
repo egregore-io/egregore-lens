@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FileCode2, FileImage, FilePlus, FileText, FolderTree, Presentation, Folders, History, List, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FileCode2, FileImage, FilePlus, FileText, FolderOpen, FolderTree, Presentation, Folders, History, List, ListTree, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -50,6 +50,16 @@ import { madeForTwoSizes, useSurfaceHeader, type SurfaceHeaderDeclaration } from
 import { usePhoneDrawerClose } from "@/ui/workbench/layout/PhoneDrawerContext";
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
+import { extractFileOutline, type FileOutlineItem } from "./fileOutline";
+import { FileOutlineRail } from "./FileOutlineRail";
+import {
+  WholeScreenLeftTab,
+  WholeScreenRightTab,
+  useWholeScreenActive,
+  useWholeScreenLeftHosted,
+  useWholeScreenRightControls,
+  useWholeScreenRightHosted,
+} from "@/ui/workbench/wholeScreen";
 import type { RequestedFileThreadFocus, StandaloneFileAgent } from "./useFileReaderComments";
 import { useBinaryPdfEditing, type PrepareBinaryFileEdit } from "./pdf/useBinaryPdfEditing";
 import { ImageFileViewer } from "./ImageFileViewer";
@@ -749,8 +759,26 @@ export function FileViewer({
     setViewModesByPath((current) => ({ ...current, [displayedFile.path]: mode }));
   };
 
-  const tableLine = requestedLineFocus && requestedLineFocus.path === displayedFile?.path && !versionPreview
-    ? requestedLineFocus
+  const filesLeftHosted = useWholeScreenLeftHosted("files");
+  const commentsRightHosted = useWholeScreenRightHosted("comments");
+  const wholeScreenRight = useWholeScreenRightControls();
+  const [outlineLineFocus, setOutlineLineFocus] = useState<{
+    path: string;
+    line: number;
+    nonce: number;
+  } | null>(null);
+  const [activeOutlineLine, setActiveOutlineLine] = useState<number | null>(null);
+  useEffect(() => {
+    setActiveOutlineLine(null);
+  }, [displayedFile?.path]);
+  const effectiveLineFocus =
+    outlineLineFocus &&
+    (!requestedLineFocus || outlineLineFocus.nonce >= requestedLineFocus.nonce)
+      ? outlineLineFocus
+      : requestedLineFocus;
+
+  const tableLine = effectiveLineFocus && effectiveLineFocus.path === displayedFile?.path && !versionPreview
+    ? effectiveLineFocus
     : hostFocus?.kind === "place"
       ? { line: hostFocus.block.start, nonce: `${hostFocus.threadAlias ?? ""}:${hostFocus.block.start}` }
       : null;
@@ -876,7 +904,7 @@ export function FileViewer({
     if (page) seat.current.top = placeOnPage(page);
     else if (editor) Object.assign(seat.current, editor);
     // A line that was asked for once is not asked for again by the next view.
-    setLineReached(requestedLineFocus?.nonce ?? null);
+    setLineReached(effectiveLineFocus?.nonce ?? null);
   };
   useLayoutEffect(() => {
     const page = way === "read" ? readingPage() : null;
@@ -1504,7 +1532,19 @@ export function FileViewer({
       inFilesRail,
     ],
   );
-  const barDecl = useMemo<SurfaceHeaderDeclaration>(() => headerPath ? { ...TWO_SIZES, link: headerPath } : TWO_SIZES, [headerPath]);
+  const wholeScreenActive = useWholeScreenActive();
+  const barDecl = useMemo<SurfaceHeaderDeclaration>(() => {
+    if (!headerPath) return TWO_SIZES;
+    if (!wholeScreenActive) return { ...TWO_SIZES, link: headerPath };
+    const segments = headerPath.split(/[\\/]/).filter(Boolean);
+    const title = segments.pop() ?? headerPath;
+    const crumb = segments.length ? segments.slice(-3).join(" / ") : undefined;
+    return {
+      ...TWO_SIZES,
+      identity: { title, ...(crumb ? { crumb } : {}) },
+      link: headerPath,
+    };
+  }, [headerPath, wholeScreenActive]);
   const hasFrameHeader = useSurfaceHeader(bar ? barDecl : visible && !closeDrawer ? frameDecl : null);
 
   const inlineMode = Boolean(filesRail && hasFrameHeader && !closeDrawer);
@@ -1720,10 +1760,10 @@ export function FileViewer({
             focusFrom={editModeButton}
             focusLine={
               !versionPreview &&
-              requestedLineFocus &&
-              requestedLineFocus.path === displayedFile.path &&
-              requestedLineFocus.nonce !== lineReached
-                ? { line: requestedLineFocus.line, nonce: requestedLineFocus.nonce }
+              effectiveLineFocus &&
+              effectiveLineFocus.path === displayedFile.path &&
+              effectiveLineFocus.nonce !== lineReached
+                ? { line: effectiveLineFocus.line, nonce: effectiveLineFocus.nonce }
                 : null
             }
             savePending={fileEditing.savePending && !direct}
@@ -2222,12 +2262,276 @@ export function FileViewer({
       />
   );
 
+  const outline = useMemo(
+    () =>
+      displayedFile &&
+      !displayedFile.binary &&
+      !isPdfFile &&
+      !seatedEditor?.wholeScreen?.leftTab
+        ? extractFileOutline(displayedFile.path, shownText)
+        : null,
+    [displayedFile, isPdfFile, seatedEditor?.wholeScreen?.leftTab, shownText],
+  );
+  // Follow the heading at the top of the Markdown reading/page view via
+  // IntersectionObserver (no timers, no per-scroll-event listeners).
+  // CodeMirror virtualizes and decorates only visible ranges, so keep a
+  // MutationObserver syncing observed headings as the viewport updates and
+  // match by source line (never by positional index on a partial DOM).
+  useEffect(() => {
+    if (
+      !wholeScreenActive ||
+      !markdownHere ||
+      way === "text" ||
+      !outline?.items.length ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+
+    const outlineItems = outline.items;
+    const outlineLines = new Set(outlineItems.map((item) => item.line));
+    const itemsByLabel = new Map<string, FileOutlineItem[]>();
+    for (const item of outlineItems) {
+      const list = itemsByLabel.get(item.label) ?? [];
+      list.push(item);
+      itemsByLabel.set(item.label, list);
+    }
+
+    const normalizeHeading = (el: HTMLElement) =>
+      (el.textContent?.trim() ?? "").replace(/^#{1,6}\s+/, "");
+
+    let activeRoot: HTMLElement | null = null;
+    let isPreviewRoot = false;
+    let io: IntersectionObserver | null = null;
+    const observedLines = new Map<HTMLElement, number>();
+    const visible = new Set<HTMLElement>();
+    const passed = new Set<HTMLElement>();
+
+    const recomputeActiveLine = () => {
+      const ordered = [...observedLines.entries()].sort((a, b) => a[1] - b[1]);
+      if (ordered.length === 0) return;
+      for (const [el, line] of ordered) {
+        if (visible.has(el)) {
+          setActiveOutlineLine(line);
+          return;
+        }
+      }
+      for (let i = ordered.length - 1; i >= 0; i -= 1) {
+        if (passed.has(ordered[i][0])) {
+          setActiveOutlineLine(ordered[i][1]);
+          return;
+        }
+      }
+      // All mounted headings sit below the tracking band (for example,
+      // CodeMirror unmounted the active heading above the viewport and
+      // pre-rendered the next heading below it): keep the preceding outline
+      // entry active until the next heading reaches the tracking band.
+      const firstMountedLine = ordered[0][1];
+      let preceding: number | null = null;
+      for (const item of outlineItems) {
+        if (item.line < firstMountedLine) preceding = item.line;
+        else break;
+      }
+      setActiveOutlineLine(preceding ?? firstMountedLine);
+    };
+
+    const resolveHeadings = (
+      root: HTMLElement,
+      preview: boolean,
+    ): Map<HTMLElement, number> => {
+      const headings = [
+        ...root.querySelectorAll<HTMLElement>(
+          preview
+            ? "h1, h2, h3, h4, h5, h6"
+            : ".cm-line.lens-md-heading, .cm-line.lens-md-h1, .cm-line.lens-md-h2, .cm-line.lens-md-h3",
+        ),
+      ];
+      const next = new Map<HTMLElement, number>();
+      const seenByLabel = new Map<string, number>();
+      headings.forEach((el, index) => {
+        const rawSourceLine = el.getAttribute("data-source-line");
+        if (rawSourceLine !== null) {
+          const parsed = Number(rawSourceLine);
+          if (Number.isInteger(parsed) && outlineLines.has(parsed)) {
+            next.set(el, parsed);
+            return;
+          }
+        }
+        const label = normalizeHeading(el);
+        const candidates = itemsByLabel.get(label);
+        if (candidates && candidates.length === 1) {
+          next.set(el, candidates[0].line);
+          return;
+        }
+        if (preview && candidates && candidates.length > 1) {
+          const occ = seenByLabel.get(label) ?? 0;
+          seenByLabel.set(label, occ + 1);
+          const match = candidates[occ];
+          if (match) {
+            next.set(el, match.line);
+            return;
+          }
+        }
+        if (preview && headings.length === outlineItems.length) {
+          next.set(el, outlineItems[index].line);
+        }
+      });
+      return next;
+    };
+
+    const sync = () => {
+      const previewRoot = viewer.querySelector<HTMLElement>(".markdown-file-preview");
+      const editorRoot = viewer.querySelector<HTMLElement>(".cm-editor.lens-md-written .cm-scroller");
+      const root = previewRoot ?? editorRoot;
+      const preview = Boolean(previewRoot);
+      if (!root) return;
+
+      if (root !== activeRoot || preview !== isPreviewRoot || !io) {
+        io?.disconnect();
+        observedLines.clear();
+        visible.clear();
+        passed.clear();
+        activeRoot = root;
+        isPreviewRoot = preview;
+        io = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              const el = entry.target as HTMLElement;
+              if (!observedLines.has(el)) continue;
+              const rootTop = entry.rootBounds?.top ?? 0;
+              if (entry.isIntersecting) {
+                visible.add(el);
+                passed.delete(el);
+              } else {
+                visible.delete(el);
+                if (entry.boundingClientRect.top <= rootTop + 1) {
+                  passed.add(el);
+                } else {
+                  passed.delete(el);
+                }
+              }
+            }
+            recomputeActiveLine();
+          },
+          { root, rootMargin: "0px 0px -75% 0px", threshold: 0 },
+        );
+      }
+
+      const current = resolveHeadings(root, preview);
+      for (const el of [...observedLines.keys()]) {
+        if (!current.has(el)) {
+          io.unobserve(el);
+          observedLines.delete(el);
+          visible.delete(el);
+          passed.delete(el);
+        }
+      }
+      for (const [el, line] of current) {
+        const had = observedLines.has(el);
+        observedLines.set(el, line);
+        if (!had) {
+          io.observe(el);
+        }
+      }
+    };
+
+    sync();
+    let mo: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mo = new MutationObserver(() => {
+        sync();
+      });
+      mo.observe(viewer, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "data-source-line"],
+      });
+    }
+    return () => {
+      mo?.disconnect();
+      io?.disconnect();
+    };
+  }, [displayedFile?.path, markdownHere, outline, way, wholeScreenActive]);
+  const handleSelectOutlineItem = useCallback(
+    (item: FileOutlineItem) => {
+      setActiveOutlineLine(item.line);
+      if (!displayedFile) return;
+      if (markdownHere && way !== "text") {
+        const container = viewerRef.current;
+        if (container) {
+          const byLine = container.querySelector<HTMLElement>(
+            `[data-source-line="${item.line}"]`,
+          );
+          if (byLine) {
+            byLine.scrollIntoView({ behavior: "smooth", block: "start" });
+            return;
+          }
+          const headings = [
+            ...container.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+          ];
+          const items = outline?.items ?? [];
+          const outlineIndex = items.findIndex((entry) => entry.id === item.id);
+          const sameLabelBefore =
+            outlineIndex >= 0
+              ? items
+                  .slice(0, outlineIndex)
+                  .filter((entry) => entry.label === item.label).length
+              : 0;
+          const matchingHeadings = headings.filter(
+            (el) => el.textContent?.trim() === item.label,
+          );
+          const match =
+            matchingHeadings[sameLabelBefore] ??
+            (outlineIndex >= 0 ? headings[outlineIndex] : undefined) ??
+            matchingHeadings[0];
+          if (match) {
+            match.scrollIntoView({ behavior: "smooth", block: "start" });
+            return;
+          }
+        }
+      }
+      setOutlineLineFocus({
+        path: displayedFile.path,
+        line: item.line,
+        nonce: Date.now(),
+      });
+    },
+    [displayedFile, markdownHere, outline, way],
+  );
+  const canHostWholeScreenComments = Boolean(
+    file && onToggleComments && !versionPreview && !loading && !error,
+  );
+  const prevCommentsPaneRef = useRef(false);
+  useEffect(() => {
+    if (!commentsRightHosted) {
+      prevCommentsPaneRef.current = Boolean(commentsPane);
+      return;
+    }
+    const hasPane = Boolean(commentsPane);
+    const wasOpen = prevCommentsPaneRef.current;
+    prevCommentsPaneRef.current = hasPane;
+    if (
+      hasPane &&
+      !wasOpen &&
+      !(wholeScreenRight.open && wholeScreenRight.activeTabId === "comments")
+    ) {
+      wholeScreenRight.openTab("comments");
+    }
+  }, [commentsPane, commentsRightHosted, wholeScreenRight]);
+  const wholeScreenCommentsShowing =
+    commentsRightHosted &&
+    wholeScreenRight.open &&
+    wholeScreenRight.activeTabId === "comments";
   const fileBar = bar ? (
       <FileBar
         path={newFileTabActive ? null : activePath}
         wide={bar.pane.wide}
         listShown={bar.pane.shown}
         listIsPage={bar.pane.place === "page"}
+        hideListToggle={filesLeftHosted}
         blocked={browsingBlocked}
         onToggleList={filesRail!.onShowAllFiles}
         onFind={bar.onFind}
@@ -2246,7 +2550,7 @@ export function FileViewer({
         ) : null}
         edit={barEdit}
         editButton={editModeButton}
-        comments={barComments}
+        comments={commentsRightHosted ? null : barComments}
         toolsSeat={setToolsHost}
         menu={barMenu}
         menuOpen={menuOpen}
@@ -2589,7 +2893,7 @@ export function FileViewer({
           </div>
         </div>
       ) : null}
-      {bar && commentsPane ? null : sendBar}
+      {bar && ((commentsPane && !commentsRightHosted) || wholeScreenCommentsShowing) ? null : sendBar}
       {versionPreview && onBackToCurrentVersion && onToggleVersionCompare && onBeginVersionRestore && onCancelVersionRestore && onConfirmVersionRestore ? (
         <FileVersionPreviewBar
           preview={versionPreview}
@@ -2789,8 +3093,8 @@ export function FileViewer({
             <span className="files-cursor">Line {cursorPosition.line}, column {cursorPosition.column}</span>
           ) : null}
         </div>
-        {bar ? null : commentsResizeHandle}
-        {bar ? null : commentsPane}
+        {bar || commentsRightHosted ? null : commentsResizeHandle}
+        {bar || commentsRightHosted ? null : commentsPane}
       </div>
       <LocalhostTracker entries={localhostEntries} />
       {!closeDrawer && (!bar || (seatedEditor && seatedStatus)) && status}
@@ -2798,9 +3102,53 @@ export function FileViewer({
   );
   return (
     <OpenFilesContext.Provider value={openFiles}>
+      {wholeScreenActive && bar ? (
+        <WholeScreenLeftTab id="files" label="Files" Icon={FolderOpen} order={0}>
+          {bar.list}
+        </WholeScreenLeftTab>
+      ) : null}
+      {wholeScreenActive && outline ? (
+        <WholeScreenLeftTab id="outline" label="Outline" Icon={ListTree} order={1}>
+          <FileOutlineRail
+            outline={outline}
+            activeLine={activeOutlineLine ?? cursorPosition?.line ?? null}
+            onSelect={handleSelectOutlineItem}
+          />
+        </WholeScreenLeftTab>
+      ) : null}
+      {canHostWholeScreenComments ? (
+        <WholeScreenRightTab
+          id="comments"
+          label="Comments"
+          badge={commentCount > 0 ? commentCount : null}
+          order={0}
+        >
+          <div className="files-comments files-comments-hosted">
+            {commentsPane}
+            {commentsFoot}
+            {sendBar}
+          </div>
+        </WholeScreenRightTab>
+      ) : null}
       {bar ? (
-        <ListPane pane={bar.pane} bar={fileBar} list={bar.list} listName="file tree"
-          aside={commentsPane ? <div className="files-comments">{commentsPane}{commentsFoot}{sendBar}</div> : null} asideName="Comments" onAsideClose={onToggleComments}>
+        <ListPane
+          pane={bar.pane}
+          bar={fileBar}
+          list={bar.list}
+          listName="file tree"
+          listHosted={filesLeftHosted}
+          aside={
+            commentsPane && !commentsRightHosted ? (
+              <div className="files-comments">
+                {commentsPane}
+                {commentsFoot}
+                {sendBar}
+              </div>
+            ) : null
+          }
+          asideName="Comments"
+          onAsideClose={onToggleComments}
+        >
           {viewer}
         </ListPane>
       ) : viewer}

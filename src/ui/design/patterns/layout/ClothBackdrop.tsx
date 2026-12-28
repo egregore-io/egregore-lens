@@ -183,14 +183,28 @@ function hang(box: HTMLElement, first: string) {
     cancelAnimationFrame(frame);
     canvas.remove();
   }
-  sizes.observe(box);
-  sight.observe(box);
-  theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-theme"] });
+  function attach(target: HTMLElement) {
+    box = target;
+    sizes.observe(box);
+    sight.observe(box);
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-theme"] });
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("pointermove", passBy, { passive: true });
+    calm.addEventListener("change", refresh);
+    takeInk();
+  }
+  function detach() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    sizes.disconnect();
+    sight.disconnect();
+    theme.disconnect();
+    document.removeEventListener("visibilitychange", refresh);
+    window.removeEventListener("pointermove", passBy);
+    calm.removeEventListener("change", refresh);
+  }
   canvas.addEventListener("webglcontextlost", lose);
-  document.addEventListener("visibilitychange", refresh);
-  window.addEventListener("pointermove", passBy, { passive: true });
-  calm.addEventListener("change", refresh);
-  takeInk();
+  attach(box);
 
   return {
     fold(name: string) {
@@ -201,14 +215,20 @@ function hang(box: HTMLElement, first: string) {
       if (calm.matches) refresh();
       else wake();
     },
+    pause() {
+      detach();
+    },
+    resume(nextBox: HTMLElement) {
+      if (lost) return false;
+      attach(nextBox);
+      return true;
+    },
+    isLost() {
+      return lost;
+    },
     remove() {
       lose();
-      sizes.disconnect();
-      sight.disconnect();
-      theme.disconnect();
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("pointermove", passBy);
-      calm.removeEventListener("change", refresh);
+      detach();
       gl.getExtension("WEBGL_lose_context")?.loseContext();
     },
   };
@@ -219,18 +239,66 @@ function hang(box: HTMLElement, first: string) {
  * fold; another name lets it stream there. Keep it mounted across pages.
  * Decoration only: where it cannot be drawn there is nothing.
  */
+type Hung = { host: HTMLElement; cloth: NonNullable<ReturnType<typeof hang>>; fold: string };
+/** The cloth of a page that was left. Making its drawing area and its program takes longer than changing the page, so it is hung up again. */
+let folded: Hung | null = null;
+
+/** Test helper: release any kept off-screen cloth so tests start from a clean WebGL slot. */
+export function releaseKeptCloth(): void {
+  const left = folded;
+  folded = null;
+  left?.cloth.remove();
+}
+
+function hangUp(box: HTMLElement, fold: string): Hung | null {
+  const again = folded;
+  folded = null;
+  if (again && !again.cloth.isLost() && again.host.firstElementChild) {
+    box.append(again.host);
+    if (again.fold !== fold) again.cloth.fold(fold);
+    if (again.cloth.resume(box)) return { ...again, fold };
+  }
+  again?.cloth.remove();
+  const host = document.createElement("div");
+  host.className = "lens-cloth-host";
+  box.append(host);
+  const cloth = hang(host, fold);
+  if (cloth) return { host, cloth, fold };
+  host.remove();
+  return null;
+}
+
+/** When the page stands and nothing else is to be done; a cloth that is kept is there at once. */
+function whenCalm(run: () => void): () => void {
+  if (folded || typeof requestIdleCallback !== "function") {
+    run();
+    return () => {};
+  }
+  const asked = requestIdleCallback(run, { timeout: 1200 });
+  return () => cancelIdleCallback(asked);
+}
+
 export function ClothBackdrop({ fold = "" }: { fold?: string }) {
   const box = useRef<HTMLDivElement>(null);
-  const cloth = useRef<ReturnType<typeof hang>>(null);
+  const hung = useRef<Hung | null>(null);
   const shown = useRef(fold);
   useEffect(() => {
-    cloth.current = hang(box.current!, shown.current);
-    return () => { cloth.current?.remove(); cloth.current = null; };
+    const forget = whenCalm(() => { hung.current = hangUp(box.current!, shown.current); });
+    return () => {
+      forget();
+      const left = hung.current;
+      hung.current = null;
+      if (!left) return;
+      left.cloth.pause();
+      left.host.remove();
+      if (left.cloth.isLost() || folded) left.cloth.remove();
+      else folded = { ...left, fold: shown.current };
+    };
   }, []);
   useEffect(() => {
     if (shown.current === fold) return;
     shown.current = fold;
-    cloth.current?.fold(fold);
+    hung.current?.cloth.fold(fold);
   }, [fold]);
   return <div ref={box} className="lens-cloth" aria-hidden="true" />;
 }

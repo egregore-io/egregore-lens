@@ -174,6 +174,18 @@ export async function bundleElectronNexus({
     bundledComponents.push(platRel);
   }
 
+  // On Windows, also bundle the console-free native tray service binary when present.
+  if (process.platform === "win32") {
+    const trayRel = path.join("bin", "nexus-tray.exe");
+    const traySrc = path.join(source.rootDir, trayRel);
+    if (await pathExists(traySrc)) {
+      const trayDst = path.join(destDir, trayRel);
+      await fs.mkdir(path.dirname(trayDst), { recursive: true });
+      await fs.copyFile(traySrc, trayDst);
+      bundledComponents.push(trayRel);
+    }
+  }
+
   // The proxy is launched via Rust Command::new("node") (which requires a native .exe on Windows).
   // Keep this fallback out of the user's shell and the Python bridge.
   if (process.platform === "linux") {

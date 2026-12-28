@@ -5,6 +5,7 @@ import {
 import { WorkspaceRail } from "./rail/WorkspaceRail";
 import type { FoldedPlace } from "./rail/FoldedRail";
 import { LeftRailHost } from "@/ui/features/left-rail/LeftRailHost";
+import { useWholeScreenSurface } from "@/ui/workbench/wholeScreen";
 import {
   type ProjectRailSlotContribution,
   paneFromLayoutSurface,
@@ -934,6 +935,11 @@ export function ProjectsRail({
     </button>
   ) : null;
 
+  const wholeScreenSurface = useWholeScreenSurface(
+    layout.state,
+    !phone && shell.narrow !== true,
+  );
+
   return (
     <SessionProjectLinksProvider
       value={{
@@ -1051,7 +1057,9 @@ export function ProjectsRail({
               rail.sessionsLoading || rail.sessionsError ? null : rail.sessions
             }
           >
-            {(needs) => (
+            {(needs) => {
+              const railSurface = wholeScreenSurface ?? activeMainSurface;
+              return (
               <LeftRailHost
                 folded={shell.mode === "spine"}
                 toggle={collapseStep}
@@ -1061,11 +1069,13 @@ export function ProjectsRail({
                     ? { active: newSessionActive, open: openNewSession }
                     : undefined
                 }
-                surface={activeMainSurface}
+                surface={railSurface}
+                wholeScreen={Boolean(wholeScreenSurface)}
                 conversation={
-                  !!activeMainSurface &&
-                  (activeMainSurface.kind === "chat" ||
-                    surfacePresentsAsChat(activeMainSurface))
+                  !wholeScreenSurface &&
+                  !!railSurface &&
+                  (railSurface.kind === "chat" ||
+                    surfacePresentsAsChat(railSurface))
                 }
                 own={{
                   ...(nexusAvailable && {
@@ -1163,7 +1173,8 @@ export function ProjectsRail({
                   },
                 )}
               />
-            )}
+              );
+            }}
           </ProjectsNeedsBadge>
         ) : (
           <WorkspaceRail

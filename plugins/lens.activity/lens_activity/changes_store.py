@@ -21,6 +21,7 @@ CHANGES_STORE = "changes"
 
 VALID_TAGS = frozenset({"critical", "normal", "light"})
 VALID_VERDICTS = frozenset({"pass", "stop", "withdrawn"})
+VALID_RESOLUTIONS = frozenset({"merged", "not_needed"})
 VALID_PROOF_KINDS = frozenset({"test_flip", "metric", "run", "picture"})
 VALID_GATE_KINDS = frozenset({"review", "tests", "install", "done", "custom"})
 
@@ -81,6 +82,14 @@ class ChangeNote(LensRecord):
     reviewer_name: str | None = None
     written_by: str | None = None
     written_by_name: str | None = None
+    resolution: str | None = None
+    resolution_via: str | None = None
+    resolution_reason: str | None = None
+    resolution_by: str | None = None
+    resolution_by_name: str | None = None
+    resolution_at: int = 0
+    #: Exact branch tip commit when manual resolution was recorded; new commits reopen the branch.
+    resolution_head_oid: str = ""
     #: The newest commit when the words were written. Empty for those written before this was kept.
     explained_head: str = ""
     updated_ms: int = 0
@@ -145,6 +154,23 @@ class ChangeReminder(LensRecord):
     token: str
     head_oid: str = ""
     sent_ms: int = 0
+
+
+class BranchMergeCheck(LensRecord):
+    """Cached automatic merged-another-way check per (project, repo, branch) pinned to (tip_oid, line_oid)."""
+
+    __store__ = CHANGES_STORE
+    __collection__ = "branch_merge_checks"
+
+    project_id: str
+    repo_id: str
+    branch: str
+    tip_oid: str
+    line_oid: str
+    status: str = "open"
+    via_oid: str | None = None
+    via_subject: str | None = None
+    checked_ms: int = 0
 
 
 def _record_key(*parts: str) -> str:
@@ -306,6 +332,23 @@ def missing_pass_fields(note: ChangeNote | None) -> list[str]:
     return missing
 
 
+def effective_manual_resolution(
+    note: ChangeNote | None,
+    current_head_oid: str | None = None,
+) -> str | None:
+    """Return active manual resolution only while the branch stays on the exact resolved tip."""
+    if note is None:
+        return None
+    res = note.resolution
+    if res not in VALID_RESOLUTIONS:
+        return None
+    live = (current_head_oid or "").strip().lower()
+    pinned = (getattr(note, "resolution_head_oid", "") or "").strip().lower()
+    if live and pinned != live:
+        return None
+    return res
+
+
 def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
     """Serialise stored change note; absent fields stay None (never invented)."""
     if note is None:
@@ -338,6 +381,13 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
             "reviewerChosen": False,
             "writtenBy": None,
             "writtenByName": None,
+            "resolution": None,
+            "resolutionVia": None,
+            "resolutionReason": None,
+            "resolutionBy": None,
+            "resolutionByName": None,
+            "resolutionAt": None,
+            "resolutionHeadOid": None,
             "updatedAt": None,
         }
     explained = bool(note.explanation or note.before_text or note.now_text or note.steps)
@@ -370,6 +420,13 @@ def note_to_wire(note: ChangeNote | None) -> dict[str, Any]:
         "reviewerChosen": bool(note.reviewer_id),
         "writtenBy": note.written_by,
         "writtenByName": note.written_by_name,
+        "resolution": note.resolution,
+        "resolutionVia": note.resolution_via,
+        "resolutionReason": note.resolution_reason,
+        "resolutionBy": note.resolution_by,
+        "resolutionByName": note.resolution_by_name,
+        "resolutionAt": note.resolution_at or None,
+        "resolutionHeadOid": note.resolution_head_oid or None,
         "updatedAt": note.updated_ms or None,
     }
 
@@ -521,6 +578,8 @@ def is_review_passed(
     builder_names: Iterable[str] = (),
     live_agents: Mapping[str, tuple[str, str]] | None = None,
     expected_tip_oid: str | None = None,
+    allow_gate_event_fallback: bool = True,
+    require_tip_match: bool = False,
 ) -> bool:
     """Single source of truth for whether a change currently stands passed at Review."""
     counting = [
@@ -538,6 +597,8 @@ def is_review_passed(
     if any(str(_verdict_field(v, "verdict", "verdict") or "") == "stop" for v in counting):
         return False
     clean_expected = (expected_tip_oid or "").strip().lower()
+    if require_tip_match and not clean_expected:
+        return False
     for v in counting:
         if str(_verdict_field(v, "verdict", "verdict") or "") != "pass":
             continue
@@ -546,7 +607,7 @@ def is_review_passed(
             if v_oid != clean_expected:
                 continue
         return True
-    if isinstance(gate_events, Mapping) and "review" in gate_events:
+    if allow_gate_event_fallback and isinstance(gate_events, Mapping) and "review" in gate_events:
         return True
     return False
 
@@ -1645,6 +1706,149 @@ class ChangesStore:
                 )
         self.publish_change(project_id, change_key, f"verdict:{normalized}")
         return stored
+
+    def set_resolution(
+        self,
+        project_id: str,
+        change_key: str,
+        *,
+        resolution: str | None,
+        via: str | None = None,
+        reason: str | None = None,
+        by: str,
+        by_name: str = "",
+        repo_id: str = "",
+        branch: str | None = None,
+        head_oid: str | None = None,
+    ) -> ChangeNote:
+        """Manually mark a change as merged another way, not needed any more, or clear back to open."""
+        clean_res = (resolution or "").strip().lower() or None
+        if clean_res == "clear":
+            clean_res = None
+        if clean_res is not None and clean_res not in VALID_RESOLUTIONS:
+            raise ValueError("resolution must be merged, not_needed, or clear")
+        clean_via = _clean_line(via, name="via", limit=300) if via is not None else None
+        clean_reason = _clean_block(reason, limit=600)
+        if clean_res == "merged" and not clean_via:
+            raise ValueError("Provide the commit or change it came in with")
+        if clean_res == "not_needed" and not clean_reason:
+            raise ValueError("Provide a reason why this change is not needed any more")
+        if clean_res is None:
+            clean_via = None
+            clean_reason = None
+        clean_head_oid = (head_oid or "").strip().lower() if clean_res else ""
+
+        safe_by = _safe_actor_name(by_name, by)
+        now = self.now_ms()
+        rec_id = _record_key("note", project_id, change_key)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                stored = col.create(
+                    ChangeNote(
+                        id=rec_id,
+                        project_id=project_id,
+                        change_key=change_key,
+                        repo_id=repo_id,
+                        branch=branch,
+                        resolution=clean_res,
+                        resolution_via=clean_via,
+                        resolution_reason=clean_reason,
+                        resolution_by=by if clean_res else None,
+                        resolution_by_name=safe_by if clean_res else None,
+                        resolution_at=now if clean_res else 0,
+                        resolution_head_oid=clean_head_oid,
+                        updated_ms=now,
+                    )
+                )
+            else:
+                stored = col.update(
+                    rec_id,
+                    expected_revision=stored.revision,
+                    resolution=clean_res,
+                    resolution_via=clean_via,
+                    resolution_reason=clean_reason,
+                    resolution_by=by if clean_res else None,
+                    resolution_by_name=safe_by if clean_res else None,
+                    resolution_at=now if clean_res else 0,
+                    resolution_head_oid=clean_head_oid,
+                    updated_ms=now,
+                )
+        self.publish_change(project_id, change_key, f"resolution:{clean_res or 'clear'}")
+        return stored
+
+    def clear_merge_close_effects(self, project_id: str, change_key: str) -> ChangeNote | None:
+        """Clear stored merge_close_effects when a manual merged mark is taken back."""
+        rec_id = _record_key("note", project_id, change_key)
+        now = self.now_ms()
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeNote)
+            stored = col.get(rec_id)
+            if stored is None:
+                return None
+            return col.update(
+                rec_id,
+                expected_revision=stored.revision,
+                merge_close_effects={},
+                updated_ms=now,
+            )
+
+    def get_branch_merge_check(
+        self, project_id: str, repo_id: str, branch: str
+    ) -> BranchMergeCheck | None:
+        return self._data.collection(BranchMergeCheck).get(
+            _record_key("branch_merge_check", project_id, repo_id, branch)
+        )
+
+    def list_branch_merge_checks(self, project_id: str) -> dict[tuple[str, str], BranchMergeCheck]:
+        rows = self._data.collection(BranchMergeCheck).query(
+            filters=[Filter("project_id", "eq", project_id)]
+        )
+        return {(row.repo_id, row.branch): row for row in rows}
+
+    def save_branch_merge_check(
+        self,
+        project_id: str,
+        repo_id: str,
+        branch: str,
+        *,
+        tip_oid: str,
+        line_oid: str,
+        status: str,
+        via_oid: str | None = None,
+        via_subject: str | None = None,
+    ) -> BranchMergeCheck:
+        rec_id = _record_key("branch_merge_check", project_id, repo_id, branch)
+        now = self.now_ms()
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(BranchMergeCheck)
+            stored = col.get(rec_id)
+            if stored is None:
+                return col.create(
+                    BranchMergeCheck(
+                        id=rec_id,
+                        project_id=project_id,
+                        repo_id=repo_id,
+                        branch=branch,
+                        tip_oid=tip_oid,
+                        line_oid=line_oid,
+                        status=status,
+                        via_oid=via_oid,
+                        via_subject=via_subject,
+                        checked_ms=now,
+                    )
+                )
+            return col.update(
+                rec_id,
+                expected_revision=stored.revision,
+                tip_oid=tip_oid,
+                line_oid=line_oid,
+                status=status,
+                via_oid=via_oid,
+                via_subject=via_subject,
+                checked_ms=now,
+            )
 
     def publish_change(self, project_id: str, change_key: str, reason: str) -> None:
         self._lanes.publish(

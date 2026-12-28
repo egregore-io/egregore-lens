@@ -7,6 +7,35 @@ export type TurnHeights = Map<string, number>;
 const MAX_CHATS = 24;
 const MAX_TURNS = 2000;
 const chats = new Map<string, TurnHeights>();
+const lastSizes = new Map<string, { width: number; height: number }>();
+
+function touchSize(key: string): { width: number; height: number } {
+  const known = lastSizes.get(key) ?? { width: 0, height: 0 };
+  lastSizes.delete(key);
+  lastSizes.set(key, known);
+  if (lastSizes.size > MAX_CHATS) lastSizes.delete(lastSizes.keys().next().value!);
+  return known;
+}
+
+export function lastColumnWidth(threadKey: string): number | undefined {
+  const w = lastSizes.get(threadKey)?.width;
+  return w && w > 0 ? w : undefined;
+}
+
+export function rememberColumnWidth(threadKey: string, width: number): void {
+  if (!(width > 0)) return;
+  touchSize(threadKey).width = width;
+}
+
+export function lastViewportHeight(threadKey: string): number | undefined {
+  const h = lastSizes.get(threadKey)?.height;
+  return h && h > 0 ? h : undefined;
+}
+
+export function rememberViewportHeight(threadKey: string, height: number): void {
+  if (!(height > 0)) return;
+  touchSize(threadKey).height = height;
+}
 
 export function turnHeights(key: string): TurnHeights {
   const known = chats.get(key) ?? new Map<string, number>();

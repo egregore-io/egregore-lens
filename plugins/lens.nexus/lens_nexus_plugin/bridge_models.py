@@ -595,6 +595,50 @@ class NexusSetAgentAvatarResult(_Camel):
     avatar: NexusAgentAvatar | None = None
 
 
+class NexusOperatorProfileGetArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", max_length=4096
+    )
+
+
+class NexusOperatorProfileUpdateArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    display_name: StrictStr | None = Field(
+        default=None, alias="displayName", max_length=120
+    )
+    avatar: NexusAgentAvatar | None = None
+    email: StrictStr | None = Field(default=None, max_length=320)
+    expected_revision: StrictInt | None = Field(
+        default=None, alias="expectedRevision", ge=0
+    )
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", max_length=4096
+    )
+
+
+class NexusOperatorProfileResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    ok: bool = True
+    id: StrictStr
+    internal_name: StrictStr = Field(alias="internalName")
+    display_name: StrictStr | None = Field(default=None, alias="displayName")
+    name: StrictStr
+    avatar: NexusAgentAvatar | None = None
+    email: StrictStr = ""
+    revision: StrictInt = 0
+    source: StrictStr | None = None
+
+
 class NexusSetAgentJobRoleArgs(_Camel):
     agent_ref: str = Field(alias="agentRef")
     job_role: str | None = Field(default=None, alias="jobRole")

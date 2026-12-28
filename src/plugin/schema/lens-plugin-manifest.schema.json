@@ -466,6 +466,56 @@
         "referenceKind": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }
       }
     },
+    "wholeScreenLeftTab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "icon": { "type": "string", "minLength": 1 }
+      }
+    },
+    "wholeScreenRightTab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "defaultOpen": { "type": "boolean" }
+      }
+    },
+    "surfaceWholeScreen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "eligible": { "type": "boolean" },
+        "leftTabs": {
+          "type": "array",
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/wholeScreenLeftTab" }
+        },
+        "rightTabs": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/wholeScreenRightTab" }
+        }
+      }
+    },
+    "fileEditorWholeScreen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "eligible": { "type": "boolean" },
+        "leftTab": { "$ref": "#/$defs/wholeScreenLeftTab" },
+        "rightTabs": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/wholeScreenRightTab" }
+        }
+      }
+    },
     "fileEditor": {
       "type": "object",
       "additionalProperties": false,
@@ -481,7 +531,8 @@
           "items": { "type": "string", "pattern": "^\\.[a-z0-9][a-z0-9._-]{0,31}$" }
         },
         "binaryCapable": { "type": "boolean" },
-        "maxEditBytes": { "type": "integer", "minimum": 1, "maximum": 1073741824 }
+        "maxEditBytes": { "type": "integer", "minimum": 1, "maximum": 1073741824 },
+        "wholeScreen": { "$ref": "#/$defs/fileEditorWholeScreen" }
       }
     },
     "referenceKind": {
@@ -572,6 +623,7 @@
         "regionClaim": { "$ref": "#/$defs/regionClaim" },
         "companionOf": { "type": "string" },
         "cardinality": { "type": "integer", "const": 1 },
+        "wholeScreen": { "$ref": "#/$defs/surfaceWholeScreen" },
         "initialState": {
           "type": "object",
           "additionalProperties": true

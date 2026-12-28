@@ -4,6 +4,7 @@
 // contract and facts from agentBrief.tsx. Real data only: what Nexus does not
 // report reads "Not available yet". Connection, the live turn, supervision and
 // the heartbeat are separate facts and never stand in for each other.
+import { BarFill } from "@/ui/design/motion/Rolls";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -216,7 +217,7 @@ function Bar({ used, label }: { used: number; label: string }) {
   const value = Math.max(0, Math.min(100, used));
   return (
     <div className="nx-ab-progress" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value)} aria-label={label}>
-      <i style={{ width: `${value}%` }} />
+      <BarFill percent={value} />
     </div>
   );
 }

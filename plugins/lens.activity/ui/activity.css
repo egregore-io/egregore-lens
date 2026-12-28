@@ -179,9 +179,8 @@
   & i[data-state="running"] { background: var(--lens-good); }
 }
 
-@keyframes activity-breathes { 50% { opacity: 0.35; } }
-:is(.activity-bar i, .activity-dot, .activity-mini i)[data-state="running"],
-.activity-bar[data-state="running"] i { animation: activity-breathes 1.5s ease-in-out infinite; }
+:root[data-beat="mid"] :is(:is(.activity-bar i, .activity-dot, .activity-mini i)[data-state="running"], .activity-bar[data-state="running"] i) { opacity: 0.7; }
+:root[data-beat="low"] :is(:is(.activity-bar i, .activity-dot, .activity-mini i)[data-state="running"], .activity-bar[data-state="running"] i) { opacity: 0.42; }
 
 @media (prefers-reduced-motion: reduce) {
   :is(.activity-dot, .activity-mini i)[data-state="running"],

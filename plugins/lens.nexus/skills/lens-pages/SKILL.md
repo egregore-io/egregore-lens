@@ -103,7 +103,7 @@ Two or three sentences: what it is, what it means, what happens next.
 
 ### Report (`report`)
 
-```markdown
+````markdown
 # {{title}}
 
 ## Bottom line
@@ -136,7 +136,7 @@ user action -> renderer -> bridge -> backend -> bus -> DB  [BREAK: where it fail
 | ID | Finding | Evidence | Severity | Fix target |
 |---|---|---|---|---|
 | F-1 | Summary | file:line or live metric | Critical | Proper channel or fix |
-```
+````
 
 ### Brief (`brief`)
 
@@ -158,7 +158,7 @@ Two or three sentences: what it is, what it means, what happens next.
 
 ### Runbook (`runbook`)
 
-```markdown
+````markdown
 # {{title}}
 
 ## Bottom line
@@ -178,7 +178,7 @@ Two or three sentences: what it is, what it means, what happens next.
 ## Verify
 
 - [ ]
-```
+````
 
 ### Decision (`decision`)
 

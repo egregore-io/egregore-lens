@@ -32,7 +32,6 @@ function reducedMotion(): boolean {
 }
 
 function destinationOf(cue: TicketOpenCue): Element | null {
-  if (cue.target === "popup") return document.querySelector(".lens-ticket-popup");
   const surface = cue.surfaceId ? document.querySelector(`[data-surface-id="${CSS.escape(cue.surfaceId)}"]`) : null;
   return surface ?? (cue.target === "rail" ? document.querySelector('[data-region="right"]') : null);
 }
@@ -58,6 +57,8 @@ export function cancelCue(): void {
  */
 export function drawCue(cue: TicketOpenCue): void {
   cancelCue();
+  // The pop-up grows out of what was clicked by itself (useOutOf).
+  if (cue.target === "popup") return;
   const from = cue.from;
   if (!from || !from.isConnected || reducedMotion() || typeof document.body.animate !== "function") return;
   const start = from.getBoundingClientRect();

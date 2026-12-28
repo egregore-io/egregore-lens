@@ -628,7 +628,7 @@ describe("drag/resize/floating-chat perf invariants", () => {
   describe("CSS cascade P2 #3 backdrop-filter drag override in @layer lens-features", () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
-    it("places drag-active backdrop-filter: none inside @layer lens-features after blur rules (not in patterns.css)", () => {
+    it("blurs nothing under the message box, and keeps a theme that does from it while something is dragged", () => {
       const layerOrderCss = readFileSync(resolve(repoRoot, "src/app/layer-order.css"), "utf8");
       const patternsCss = readFileSync(resolve(repoRoot, "src/ui/design/patterns/patterns.css"), "utf8");
       const composerCss = readFileSync(
@@ -646,15 +646,16 @@ describe("drag/resize/floating-chat perf invariants", () => {
       expect(patternsCss).toContain("pointer-events: none;");
       expect(patternsCss).not.toContain("backdrop-filter: none");
 
-      // composer.css must place drag-active backdrop-filter: none inside @layer lens-features AFTER base blur
+      // What is blurred is worked out anew for every picture in which anything below it changes.
+      for (const css of [composerCss, readFileSync(resolve(repoRoot, "src/app/styles/chat.css"), "utf8")]) {
+        expect(css).not.toMatch(/backdrop-filter:\s*blur/);
+      }
       const composerLayerStart = composerCss.indexOf("@layer lens-features");
-      const composerBaseBlur = composerCss.indexOf("backdrop-filter: blur(24px)");
       const composerOverride = composerCss.indexOf(
         'html[data-lens-panel-drag-active="true"] .lens-composer-auxbar',
       );
       expect(composerLayerStart).toBeGreaterThan(-1);
-      expect(composerBaseBlur).toBeGreaterThan(composerLayerStart);
-      expect(composerOverride).toBeGreaterThan(composerBaseBlur);
+      expect(composerOverride).toBeGreaterThan(composerLayerStart);
       expect(composerCss.slice(composerOverride)).toContain("backdrop-filter: none;");
       // story 1 retired FloatingChatWindow and its chat-shell.css rules;
       // the composer overrides above are what remains to drop while dragging.
@@ -671,100 +672,6 @@ describe("drag/resize/floating-chat perf invariants", () => {
         const css = readFileSync(resolve(repoRoot, file), "utf8");
         expect(css, file).not.toContain(".lens-floating-composer");
         expect(css, file).not.toContain(".lens-floating-transcript");
-      }
-    });
-
-    it("computed backdrop-filter drops to none during active drag and restores after drag ends", () => {
-      const layerOrderCss = readFileSync(resolve(repoRoot, "src/app/layer-order.css"), "utf8");
-      const chatCss = readFileSync(resolve(repoRoot, "src/app/styles/chat.css"), "utf8");
-      const patternsCss = readFileSync(resolve(repoRoot, "src/ui/design/patterns/patterns.css"), "utf8");
-      const composerCss = readFileSync(
-        resolve(repoRoot, "src/ui/features/chat/composer/composer.css"),
-        "utf8",
-      );
-      const chatShellCss = readFileSync(
-        resolve(repoRoot, "src/ui/features/chat/chat-shell.css"),
-        "utf8",
-      );
-
-      // Parse real project CSS via CSSOM, verify layer rules, and flatten in the
-      // exact @layer precedence order declared in layer-order.css so jsdom's
-      // getComputedStyle evaluates cross-layer cascade accurately.
-      const parseEl = document.createElement("style");
-      parseEl.textContent = `
-        ${layerOrderCss}
-        ${chatCss}
-        ${patternsCss}
-        ${composerCss}
-        ${chatShellCss}
-      `;
-      document.head.appendChild(parseEl);
-
-      const layerDecl = layerOrderCss.match(/^@layer\s+([^;]+);/m)?.[1] ?? "";
-      const layerOrder = layerDecl.split(",").map((entry) => entry.trim());
-      const byLayer = new Map<string, string[]>();
-      const unlayered: string[] = [];
-      const sheet = parseEl.sheet;
-      expect(sheet).not.toBeNull();
-      for (const rule of Array.from(sheet!.cssRules)) {
-        const layerRule = rule as CSSRule & { name?: string; cssRules?: CSSRuleList };
-        if (typeof layerRule.name === "string" && layerRule.cssRules) {
-          const inner = Array.from(layerRule.cssRules)
-            .map((child) => child.cssText)
-            .join("\n");
-          const bucket = byLayer.get(layerRule.name) ?? [];
-          bucket.push(inner);
-          byLayer.set(layerRule.name, bucket);
-        } else if (!rule.cssText.startsWith("@layer")) {
-          unlayered.push(rule.cssText);
-        }
-      }
-      parseEl.remove();
-
-      const flattenedCss = [
-        ...layerOrder.flatMap((name) => byLayer.get(name) ?? []),
-        ...unlayered,
-      ].join("\n");
-
-      const styleEl = document.createElement("style");
-      styleEl.textContent = flattenedCss;
-      document.head.appendChild(styleEl);
-
-      // story 2: every chat composer is the docked composer in its
-      // auxbar (the floating composer retired with FloatingChatWindow).
-      const auxbar = document.createElement("div");
-      auxbar.className = "lens-composer-auxbar";
-      const dockedComposer = document.createElement("div");
-      dockedComposer.className = "lens-docked-composer";
-      document.body.append(auxbar, dockedComposer);
-
-      try {
-        expect(getComputedStyle(auxbar).backdropFilter).toBe("blur(24px)");
-        expect(getComputedStyle(dockedComposer).backdropFilter).toBe("blur(16px)");
-
-        // Start panel drag -> all drop backdrop-filter to none
-        setPanelDragActive(true, "vertical");
-        expect(getComputedStyle(auxbar).backdropFilter).toBe("none");
-        expect(getComputedStyle(dockedComposer).backdropFilter).toBe("none");
-
-        // End panel drag -> restores original blur
-        setPanelDragActive(false, "vertical");
-        expect(getComputedStyle(auxbar).backdropFilter).toBe("blur(24px)");
-        expect(getComputedStyle(dockedComposer).backdropFilter).toBe("blur(16px)");
-
-        // Start floating drag -> all drop backdrop-filter to none
-        setFloatingDragActive(true);
-        expect(getComputedStyle(auxbar).backdropFilter).toBe("none");
-        expect(getComputedStyle(dockedComposer).backdropFilter).toBe("none");
-
-        // End floating drag -> restores original blur
-        setFloatingDragActive(false);
-        expect(getComputedStyle(auxbar).backdropFilter).toBe("blur(24px)");
-        expect(getComputedStyle(dockedComposer).backdropFilter).toBe("blur(16px)");
-      } finally {
-        styleEl.remove();
-        auxbar.remove();
-        dockedComposer.remove();
       }
     });
   });

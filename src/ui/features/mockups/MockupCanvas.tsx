@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { anchorStyle } from "@/ui/features/explorer/review/reviewGeometry";
+import { isLayoutResizeActive, subscribeLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
 import { ReviewFloatingCardSlot } from "@/ui/features/explorer/review/ReviewFloatingCardSlot";
 import { TextRunEditor } from "@/ui/features/explorer/review/TextRunEditor";
 import type { ReviewAnchor, ReviewCanvasRenderProps, ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
@@ -134,10 +135,15 @@ export function MockupCanvas(props: MockupCanvasProps) {
   useEffect(() => {
     const element = scroll.current;
     if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setAvailable(element.clientWidth));
+    // The page inside is laid out anew for every width: once, when an edge that is dragged is let go.
+    const observer = new ResizeObserver(() => { if (!isLayoutResizeActive()) setAvailable(element.clientWidth); });
     observer.observe(element);
+    const rested = subscribeLayoutResizeActive((active) => { if (!active) setAvailable(element.clientWidth); });
     setAvailable(element.clientWidth || 800);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      rested();
+    };
   }, []);
 
   // A new document is a new guest: drop what the last one reported.

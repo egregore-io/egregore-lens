@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowLeft, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck,
+  ArrowLeft, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck,
   Files, History, ListTree, PanelLeftClose, Search,
 } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import type { Chapter } from "./pageFormat/chapters";
+import { AT_A_GLANCE_ID } from "./pageDocumentTypes";
 import "./DocumentContents.css";
 
 type Navigation = {
@@ -13,7 +14,11 @@ type Navigation = {
   selected: Chapter;
   onSelect: (entry: Chapter) => void;
 };
-type ContentsProps = Navigation & { onSource?: () => void; onHistory?: () => void };
+type ContentsProps = Navigation & {
+  onSource?: () => void;
+  onHistory?: () => void;
+  visitedIds?: ReadonlySet<string>;
+};
 
 function adjacent(entries: Chapter[], selected: Chapter) {
   const pages = entries.filter((entry, i) => !i || entry.start !== entries[i - 1].start);
@@ -21,7 +26,7 @@ function adjacent(entries: Chapter[], selected: Chapter) {
   return { before: pages[index - 1], after: pages[index + 1] };
 }
 
-export function DocumentContents({ entries, selected, onSelect, onSource, onHistory }: ContentsProps) {
+export function DocumentContents({ entries, selected, onSelect, onSource, onHistory, visitedIds }: ContentsProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [query, setQuery] = useState("");
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
@@ -75,12 +80,17 @@ export function DocumentContents({ entries, selected, onSelect, onSource, onHist
       const open = expanded.has(entry.id);
       // Keep attribution dates and cross-references in the full heading and search.
       const short = entry.label.replace(/\s+\((?:[^()]*\d{4}-\d{2}-\d{2}|C\d+\b[^()]*)\)$/, "");
+      const isGlance = entry.id === AT_A_GLANCE_ID;
+      const seen = Boolean(!isGlance && visitedIds?.has(entry.id) && entry.id !== selected.id);
       return <div key={entry.id} className="nerve-nav-row" hidden={hidden.has(entry.id)} data-child={Boolean(entry.parentId)}>
         <button type="button" className="nerve-nav-jump" title={entry.title}
           aria-current={entry.id === selected.id ? "location" : undefined} onClick={() => select(entry)}>
-          <span className="nerve-nav-number" aria-hidden>{entry.number
-            ? entry.number.padStart(2, "0") : <ClipboardCheck size={16} />}</span>
+          {!isGlance && (
+            <span className="nerve-nav-number" aria-hidden>{entry.number
+              ? entry.number.padStart(2, "0") : <ClipboardCheck size={16} />}</span>
+          )}
           <span>{match ? entry.label : short}</span>
+          {seen && <Check size={13} aria-hidden className="nerve-nav-seen" />}
         </button>
         {parents.has(entry.id) && !match && <button type="button" aria-expanded={open}
           aria-label={entry.label + " subsections"} onClick={() => {

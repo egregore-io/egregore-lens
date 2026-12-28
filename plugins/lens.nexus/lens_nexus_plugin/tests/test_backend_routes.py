@@ -629,9 +629,13 @@ def test_backend_refuses_foreign_or_missing_actual_control_ack(monkeypatch, oper
     model = {"steer": NexusSteerArgs, "interrupt": NexusInterruptArgs, "queue_mutate": NexusQueueMutationArgs}[operation]
     body = model.model_validate({"name": "organizer", "agentId": "a_organizer", "sessionId": "s_organizer", "message": "draft", "clientMessageId": "stable", "action": "cancel", "clientMutationId": "stable"})
     if operation == "steer":
+        noted = []
+        monkeypatch.setattr(backend, "_note_message_for_questions", lambda *args, **kwargs: noted.append(args))
         result = _run(backend.steer(body, object()))
         assert result.disposition == "ack_pending_uncertain"
         assert result.client_message_id == "stable"
+        # Nobody knows whether it arrived, so it answers no question.
+        assert noted == []
     else:
         with pytest.raises(Exception, match="acknowledgement|session"):
             _run(getattr(backend, operation)(body, object()))
@@ -670,6 +674,27 @@ def test_backend_prompt_requires_actual_captured_session_and_client_receipt(monk
     assert outcome.session_id == "s_organizer"
     assert outcome.client_message_id == "stable"
     assert outcome.receipt is None
+
+
+@pytest.mark.parametrize("disposition, state, arrived", [
+    ("acknowledged", "queued", True),
+    ("acknowledged", "failed", False),
+    ("ack_pending_uncertain", None, False),
+])
+def test_only_a_prompt_that_arrived_is_noted_for_open_questions(monkeypatch, disposition, state, arrived):
+    backend = _backend(monkeypatch)
+    class Bound:
+        async def prompt(self, *args, **kwargs):
+            ids = {"sessionId": "s_organizer", "clientMessageId": "stable"}
+            receipt = {"receipt": QueueReceipt(commandId="cmd", state=state, revision=1, seq=1, **ids)} if state else {}
+            return PromptOutcome(disposition=disposition, **ids, **receipt)
+    async def portable():
+        return SimpleNamespace(configured_gateway="http://localhost:19999", sessions=SimpleNamespace(source_generation=backend._session_source_generation, bind=lambda **kwargs: Bound()))
+    monkeypatch.setattr(backend, "_nexus", portable)
+    noted = []
+    monkeypatch.setattr(backend, "_note_message_for_questions", lambda _app, message, **where: noted.append((message, where["gateway"], where["session_id"])))
+    _run(backend.prompt(NexusPromptArgs(agentId="a_organizer", sessionId="s_organizer", message="The north one", clientMessageId="stable"), object()))
+    assert noted == ([("The north one", "http://localhost:19999", "s_organizer")] if arrived else [])
 
 
 def _mock_async_client(monkeypatch, handler):
@@ -8271,3 +8296,210 @@ def test_local_opencode_captive_portal_is_a_network_error():
         json.loads("<html>Sign in</html>")
     assert "internet connection" in _reason(portal.value, "preparing")
     assert "maker" in _reason(ValueError("Unsupported CPU"), "preparing")
+
+
+def test_saved_signin_only_blocks_local_access_when_usable_and_accepted(monkeypatch, tmp_path):
+    """Half/stale/foreign/unreadable saved credentials never block local operator access;
+    an expired local saved sign-in falls back to local operator access automatically;
+    a user-chosen other Gateway with expired sign-in asks to sign in instead of replacing silently;
+    a valid saved sign-in stays in use."""
+    local_url = "http://127.0.0.1:4199"
+    other_url = "http://127.0.0.1:4299"
+    missing_legacy = tmp_path / "missing-nexus.json"
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: missing_legacy)
+    monkeypatch.setattr(backend_module, "_gateway_discovery", lambda: {"url": local_url, "pid": backend_module.os.getpid()})
+
+    def make_backend(storage: _PairStorage, url: str = local_url, source: str = "discovery"):
+        backend = NexusBackend(type("Host", (), {"storage": storage})())
+
+        async def resolve():
+            return (url, source)
+
+        monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+        return backend
+
+    # 1. Only humanCookie (no csrfToken, no authGatewayUrl): must NOT block local access or recording scope.
+    b_half = make_backend(_PairStorage(humanCookie="stale-cookie"))
+    assert b_half._has_explicit_credentials(local_url) is False
+    half_scope = _run(b_half._recording_auth_scope())
+    assert half_scope.configured_unbound is False
+    assert half_scope.cookie is None and half_scope.csrf is None
+
+    # 2. Cookie + CSRF for a DIFFERENT Gateway: must NOT block local access or recording scope.
+    b_other_gw = make_backend(_PairStorage(
+        humanCookie="c-other", csrfToken="x-other", authGatewayUrl="http://127.0.0.1:4101",
+    ))
+    assert b_other_gw._has_explicit_credentials(local_url) is False
+    other_scope = _run(b_other_gw._recording_auth_scope())
+    assert other_scope.configured_unbound is False
+    assert other_scope.cookie is None and other_scope.csrf is None
+
+    # 3. Unreadable / corrupt / non-dict / invalid-UTF-8 legacy nexus.json: real _resolve_gateway must not raise,
+    #    and none of them may block local access or recording scope.
+    active_handler = [
+        lambda req: httpx.Response(200, json={"status": "ok", "store": "gateway"})
+        if req.url.path == "/api/v1/health"
+        else httpx.Response(200, json={})
+    ]
+    _mock_async_client(monkeypatch, lambda req: active_handler[0](req))
+    for raw_bytes in (b"{not valid json", b"null", b"[]", b"\xff\xfe\x00invalid"):
+        bad_legacy = tmp_path / "corrupt-nexus.json"
+        bad_legacy.write_bytes(raw_bytes)
+        monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: bad_legacy)
+        b_real = NexusBackend(type("Host", (), {"storage": _PairStorage()})())
+        resolved_url, resolved_src = _run(b_real._resolve_gateway())
+        assert resolved_url == local_url
+        assert resolved_src == "discovery"
+        assert b_real._has_explicit_credentials(local_url) is False
+        corrupt_scope = _run(b_real._recording_auth_scope())
+        assert corrupt_scope.configured_unbound is False
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: missing_legacy)
+
+    # 3b. Blank or non-string scoped bearer / cookie / csrf values are rejected cleanly as "no sign-in".
+    for bad_val in ("", "   ", 123, [], {}):
+        b_bad_bearer = make_backend(_PairStorage(bearer=bad_val, bearerGatewayUrl=local_url))
+        assert b_bad_bearer._configured_bearer(local_url) is None
+        assert b_bad_bearer._scoped_bearer(local_url) is None
+        assert b_bad_bearer._has_explicit_credentials(local_url) is False
+        b_bad_pair = make_backend(_PairStorage(humanCookie=bad_val, csrfToken="ok", authGatewayUrl=local_url))
+        assert b_bad_pair._scoped_pair(local_url) == (None, "ok")
+        assert b_bad_pair._has_explicit_credentials(local_url) is False
+        bad_scope = _run(b_bad_pair._recording_auth_scope())
+        assert bad_scope.configured_unbound is False
+        assert bad_scope.cookie is None and bad_scope.csrf is None
+
+    # 4a. Right address on LOCAL Gateway, but expired (401 on /api/v1/whoami):
+    # retires stale local credentials and automatically falls back to local operator auth.
+    local_storage = _PairStorage(
+        humanCookie="expired-cookie", csrfToken="expired-csrf", authGatewayUrl=local_url,
+    )
+    b_expired_local = make_backend(local_storage, url=local_url, source="discovery")
+    local_auth_calls = []
+
+    async def fake_ensure_local(expected_source=None, *, force_refresh=False):
+        if b_expired_local._has_explicit_credentials(local_url):
+            return
+        local_auth_calls.append(expected_source)
+        scope = backend_module.RecordingAuthScope(
+            gateway=local_url, source="discovery", generation=b_expired_local._session_source_generation
+        )
+        b_expired_local._control_scope = scope
+        monkeypatch.setattr(b_expired_local._control_auth, "bearer", lambda s: "local-op-tok" if s == scope else None)
+        monkeypatch.setattr(b_expired_local._control_auth, "identity", lambda s: ("operator", "default") if s == scope else None)
+
+    monkeypatch.setattr(b_expired_local, "_ensure_local_operator_auth", fake_ensure_local)
+
+    def expired_local_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok", "store": "gateway"})
+        if request.url.path == "/api/v1/whoami":
+            if request.headers.get("authorization") == "Bearer local-op-tok":
+                return httpx.Response(200, json={
+                    "kind": "human", "locality": "local", "entityKind": "local.human",
+                    "tier": "admin", "scopes": ["agent:lifecycle"],
+                })
+            return httpx.Response(401, json={"error": "not logged in"})
+        return httpx.Response(200, json={})
+
+    active_handler[0] = expired_local_handler
+    res_local = _run(b_expired_local.status(None, None))
+    assert res_local.connected is True
+    assert res_local.write_authenticated is True
+    assert len(local_auth_calls) == 1
+    assert local_storage.get("humanCookie") is None
+    assert local_storage.get("csrfToken") is None
+
+    # 4b. User-chosen OTHER Gateway with expired sign-in: must NOT silently replace with local access; asks to sign in.
+    other_storage = _PairStorage(
+        gatewayChoice="manual", gatewayUrl=other_url,
+        humanCookie="expired-other", csrfToken="expired-csrf", authGatewayUrl=other_url,
+    )
+    b_expired_other = make_backend(other_storage, url=other_url, source="storage")
+    other_local_calls = []
+
+    async def forbid_local_auth(expected_source=None, *, force_refresh=False):
+        other_local_calls.append(expected_source)
+
+    monkeypatch.setattr(b_expired_other, "_ensure_local_operator_auth", forbid_local_auth)
+
+    def expired_other_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok", "store": "gateway"})
+        if request.url.path == "/api/v1/whoami":
+            return httpx.Response(401, json={"error": "not logged in"})
+        return httpx.Response(200, json={})
+
+    active_handler[0] = expired_other_handler
+    res_other = _run(b_expired_other.status(None, None))
+    assert res_other.connected is True
+    assert res_other.write_authenticated is False
+    assert "sign in" in (res_other.error or "").lower()
+    assert other_storage.get("humanCookie") == "expired-other"
+
+    # 5. Valid saved sign-in for active Gateway stays in use (does NOT fall back to local operator auth).
+    valid_storage = _PairStorage(
+        humanCookie="valid-cookie", csrfToken="valid-csrf", authGatewayUrl=local_url,
+    )
+    b_valid = make_backend(valid_storage, url=local_url, source="discovery")
+    valid_local_calls = []
+
+    async def track_local(expected_source=None, *, force_refresh=False):
+        if not b_valid._has_explicit_credentials(local_url):
+            valid_local_calls.append(expected_source)
+
+    monkeypatch.setattr(b_valid, "_ensure_local_operator_auth", track_local)
+
+    def valid_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok", "store": "gateway"})
+        if request.url.path == "/api/v1/whoami":
+            return httpx.Response(200, json={
+                "kind": "human", "locality": "local", "entityKind": "local.human",
+                "tier": "admin", "scopes": ["agent:lifecycle"],
+            })
+        return httpx.Response(200, json={})
+
+    active_handler[0] = valid_handler
+    res_valid = _run(b_valid.status(None, None))
+    assert res_valid.connected is True
+    assert res_valid.write_authenticated is True
+    assert res_valid.agent_lifecycle_authorized is True
+    assert valid_local_calls == []
+    assert valid_storage.get("humanCookie") == "valid-cookie"
+
+    # 6. An unrelated HTTP 401 on another route (not /api/v1/whoami) must NEVER clear a valid saved sign-in.
+    def unrelated_401_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/some-other-endpoint":
+            return httpx.Response(401, json={"error": "upstream token invalid"})
+        return httpx.Response(200, json={})
+
+    active_handler[0] = unrelated_401_handler
+    client, _ = _run(b_valid._client())
+    resp = _run(client.get("/api/v1/some-other-endpoint"))
+    _run(client.aclose())
+    assert resp.status_code == 401
+    assert valid_storage.get("humanCookie") == "valid-cookie"
+    assert valid_storage.get("csrfToken") == "valid-csrf"
+
+    # 7. A stale whoami 401 from an older credential must NEVER clear a newer login that replaced it mid-flight.
+    race_storage = _PairStorage(
+        humanCookie="old-cookie", csrfToken="old-csrf", authGatewayUrl=local_url,
+    )
+    b_race = make_backend(race_storage, url=local_url, source="discovery")
+
+    def race_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok", "store": "gateway"})
+        if request.url.path == "/api/v1/whoami":
+            # Simulate a fresh login landing while the old whoami probe was in flight.
+            race_storage.set("humanCookie", "fresh-cookie")
+            race_storage.set("csrfToken", "fresh-csrf")
+            return httpx.Response(401, json={"error": "not logged in"})
+        return httpx.Response(200, json={})
+
+    active_handler[0] = race_handler
+    _run(b_race.status(None, None))
+    assert race_storage.get("humanCookie") == "fresh-cookie"
+    assert race_storage.get("csrfToken") == "fresh-csrf"

@@ -105,6 +105,7 @@ class ChangeVerdict(LensRecord):
     ticket_effects: dict[str, Any] = Field(default_factory=dict)
     # What this reviewer said before, oldest first.
     earlier: list[dict[str, Any]] = Field(default_factory=list)
+    commit_oid: str | None = None
     updated_ms: int = 0
 
 
@@ -129,6 +130,21 @@ class ProjectConfig(LensRecord):
     merge_close_tips: dict[str, str] = Field(default_factory=dict)
     lines: dict[str, dict[str, Any]] = Field(default_factory=dict)
     updated_ms: int = 0
+
+
+class ChangeReminder(LensRecord):
+    """Once-only reminder receipt so a reviewer is nudged at most once per trigger/revision."""
+
+    __store__ = CHANGES_STORE
+    __collection__ = "change_reminders"
+
+    project_id: str
+    change_key: str
+    reviewer_id: str
+    trigger: str
+    token: str
+    head_oid: str = ""
+    sent_ms: int = 0
 
 
 def _record_key(*parts: str) -> str:
@@ -372,6 +388,8 @@ def verdict_to_wire(verdict: ChangeVerdict) -> dict[str, Any]:
         out["earlier"] = [dict(item) for item in verdict.earlier]
     if verdict.ticket_effects:
         out["ticketEffects"] = dict(verdict.ticket_effects)
+    if verdict.commit_oid:
+        out["commitOid"] = verdict.commit_oid
     return out
 
 
@@ -502,6 +520,7 @@ def is_review_passed(
     builder_ids: Iterable[str] = (),
     builder_names: Iterable[str] = (),
     live_agents: Mapping[str, tuple[str, str]] | None = None,
+    expected_tip_oid: str | None = None,
 ) -> bool:
     """Single source of truth for whether a change currently stands passed at Review."""
     counting = [
@@ -518,7 +537,14 @@ def is_review_passed(
     ]
     if any(str(_verdict_field(v, "verdict", "verdict") or "") == "stop" for v in counting):
         return False
-    if any(str(_verdict_field(v, "verdict", "verdict") or "") == "pass" for v in counting):
+    clean_expected = (expected_tip_oid or "").strip().lower()
+    for v in counting:
+        if str(_verdict_field(v, "verdict", "verdict") or "") != "pass":
+            continue
+        if clean_expected:
+            v_oid = str(_verdict_field(v, "commit_oid", "commitOid") or "").strip().lower()
+            if v_oid != clean_expected:
+                continue
         return True
     if isinstance(gate_events, Mapping) and "review" in gate_events:
         return True
@@ -541,6 +567,7 @@ def evaluate_gate(
     builder_ids: Iterable[str] = (),
     builder_names: Iterable[str] = (),
     live_agents: Mapping[str, tuple[str, str]] | None = None,
+    expected_tip_oid: str | None = None,
 ) -> dict[str, Any]:
     """Place a change at the first gate it has not passed yet, purely from events and git state."""
     active_verdicts = [v for v in verdicts if v["verdict"] in ("pass", "stop")]
@@ -591,6 +618,7 @@ def evaluate_gate(
         builder_ids=builder_ids,
         builder_names=builder_names,
         live_agents=live_agents,
+        expected_tip_oid=expected_tip_oid,
     )
 
     if merged_while_stopped and not review_passed:
@@ -1555,6 +1583,7 @@ class ChangesStore:
         reason: str | None = None,
         comment_id: str | None = None,
         comment_count: int = 0,
+        commit_oid: str | None = None,
     ) -> ChangeVerdict:
         if not actor_id.strip():
             raise ValueError("reviewer identity is required")
@@ -1563,6 +1592,7 @@ class ChangesStore:
             raise ValueError("verdict must be pass, stop, or withdraw")
         clean_reason = _clean_block(reason, limit=1000)
         clean_comment_id = _clean_line(comment_id, name="commentId", limit=128) if comment_id else None
+        clean_commit_oid = commit_oid.strip().lower() if isinstance(commit_oid, str) and commit_oid.strip() else None
         if normalized == "stop" and not (clean_reason or clean_comment_id):
             raise ValueError("To stop a change, give a reason or cite an open comment on this change")
         safe_actor = _safe_actor_name(actor_name, actor_id)
@@ -1583,12 +1613,16 @@ class ChangesStore:
                     comment_id=clean_comment_id,
                     comment_count=max(0, int(comment_count)),
                     ticket_effects={},
+                    commit_oid=clean_commit_oid,
                     updated_ms=now,
                 ))
             else:
                 earlier = list(stored.earlier)
                 said_before = (stored.verdict, stored.reason, stored.comment_id)
-                if stored.verdict != "withdrawn" and said_before != (normalized, clean_reason, clean_comment_id):
+                if stored.verdict != "withdrawn" and (
+                    said_before != (normalized, clean_reason, clean_comment_id)
+                    or (clean_commit_oid and stored.commit_oid != clean_commit_oid)
+                ):
                     earlier.append({
                         "verdict": stored.verdict,
                         "reason": stored.reason,
@@ -1606,6 +1640,7 @@ class ChangesStore:
                     comment_id=clean_comment_id,
                     comment_count=max(0, int(comment_count)),
                     ticket_effects={},
+                    commit_oid=clean_commit_oid,
                     updated_ms=now,
                 )
         self.publish_change(project_id, change_key, f"verdict:{normalized}")
@@ -1626,3 +1661,61 @@ class ChangesStore:
             {"projectId": project_id, "reason": "git_refs_changed"},
             key=project_id,
         )
+
+    def has_reminder(
+        self,
+        project_id: str,
+        change_key: str,
+        reviewer_id: str,
+        *,
+        trigger: str | None = None,
+        token: str | None = None,
+        head_oid: str | None = None,
+    ) -> bool:
+        """True if a matching reminder receipt was already recorded for this change and reviewer."""
+        if trigger is not None and token is not None:
+            rec_id = _record_key("reminder", project_id, change_key, reviewer_id, trigger, token)
+            if self._data.collection(ChangeReminder).get(rec_id) is not None:
+                return True
+        if head_oid:
+            rows = self._data.collection(ChangeReminder).query(
+                filters=[
+                    Filter("project_id", "eq", project_id),
+                    Filter("change_key", "eq", change_key),
+                    Filter("reviewer_id", "eq", reviewer_id),
+                ]
+            )
+            return any(row.head_oid == head_oid for row in rows)
+        return False
+
+    def record_reminder(
+        self,
+        project_id: str,
+        change_key: str,
+        reviewer_id: str,
+        *,
+        trigger: str,
+        token: str,
+        head_oid: str = "",
+        sent_ms: int | None = None,
+    ) -> ChangeReminder:
+        """Persist a once-only reminder receipt."""
+        now = int(sent_ms) if sent_ms is not None else self.now_ms()
+        rec_id = _record_key("reminder", project_id, change_key, reviewer_id, trigger, token)
+        with self._data.transaction(store=CHANGES_STORE) as tx:
+            col = tx.collection(ChangeReminder)
+            stored = col.get(rec_id)
+            if stored is not None:
+                return stored
+            return col.create(
+                ChangeReminder(
+                    id=rec_id,
+                    project_id=project_id,
+                    change_key=change_key,
+                    reviewer_id=reviewer_id,
+                    trigger=trigger,
+                    token=token,
+                    head_oid=head_oid,
+                    sent_ms=now,
+                )
+            )

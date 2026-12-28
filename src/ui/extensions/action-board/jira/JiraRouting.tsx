@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { ConfirmDialog } from "@/ui/design/patterns";
-import { InnerHead, OneOf, RowButton, RowGroup, SaveLine, SettingLine, StateWord, useSettingsLook } from "@/ui/design/patterns/settingRows";
+import { InnerHead, OneOf, OnOff, RowButton, RowGroup, SaveLine, SettingLine, StateWord, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import type { JiraProjectSummary, JiraStatusMappingError, JiraWorkflowStatus } from "@/runtime/types/projects";
 import { statusLabel } from "../actionBoardModel";
 import {
@@ -56,13 +56,41 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
   const [connectionId, setConnectionId] = useState(link?.connectionId ?? "");
   const [key, setKey] = useState(link?.jiraProjectKey ?? "");
   const [projects, setProjects] = useState<{ forId: string; list: JiraProjectSummary[] | null; error: string | null }>();
-  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
+  const [busy, setBusy] = useState<"save" | "remove" | "inbound" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [sharedAfterSave, setSharedAfterSave] = useState<string[] | null>(null);
   const connection = connections.find(c => c.connectionId === connectionId) ?? null;
   const usable = connection !== null && !connection.tokenRejected;
   const now = useNow();
+
+  async function toggleInbound(nextEnabled: boolean) {
+    if (!door?.jiraSetInbound || busy) return;
+    setBusy("inbound");
+    setError(null);
+    const answer = await jiraCall(
+      () => door.jiraSetInbound!({ projectId, inboundEnabled: nextEnabled }),
+      () => true,
+      "Could not update Jira import settings.",
+    );
+    setBusy(null);
+    if (!answer.ok) { setError(shortJiraReason(answer.error).text); return; }
+    void reload();
+  }
+
+  async function chooseReceiver(targetProjectId: string) {
+    if (!door?.jiraSetInbound || !targetProjectId || busy) return;
+    setBusy("inbound");
+    setError(null);
+    const answer = await jiraCall(
+      () => door.jiraSetInbound!({ projectId: targetProjectId, inboundReceiver: true }),
+      () => true,
+      "Could not update the receiving project.",
+    );
+    setBusy(null);
+    if (!answer.ok) { setError(shortJiraReason(answer.error).text); return; }
+    void reload();
+  }
 
   useEffect(() => {
     if (!usable || !connection) return;
@@ -150,6 +178,39 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
       {sharedNow.length > 0 && <p className="lens-rows-after">{key} also gets the tickets from {sharedNow.map(name).join(", ")}.</p>}
       <SaveLine changed={dirty || leaves} saving={busy !== null} error={error} canSave={leaves || Boolean(picked && usable)}
         onUndo={undo} onSave={() => (leaves ? setConfirmRemove(true) : void save())} />
+      {isSaved && link && !connection?.tokenRejected && (
+        <RowGroup title="From Jira" say="Bring newly created Jira issues into Lens as unassigned tickets.">
+          <SettingLine
+            label="Import new tickets from Jira"
+            hint={link.inboundEnabled && !link.inboundReceiver && sharedNow.length > 0
+              ? (link.needsInboundReceiverChoice
+                ? `Pick which project receives new ${key} tickets below before importing starts.`
+                : `New ${key} tickets currently go to ${name(link.sharedInboundReceiverProjectId ?? "")}.`)
+              : "Only tickets created after this is turned on."}
+          >
+            <OnOff label="Import new tickets from Jira" value={link.inboundEnabled} disabled={busy !== null}
+              onChange={next => void toggleInbound(next)} />
+          </SettingLine>
+          {sharedNow.length > 0 && (
+            <SettingLine
+              label={`Receive new ${key} tickets`}
+              hint={link.needsInboundReceiverChoice
+                ? `Choose which Lens project receives new tickets from ${key}.`
+                : `Only one Lens project linked to ${key} receives new tickets.`}
+              stacked
+            >
+              <OneOf
+                label={`Receive new ${key} tickets`}
+                value={link.sharedInboundReceiverProjectId ?? ""}
+                disabled={busy !== null}
+                shown="Choose a project"
+                options={[projectId, ...sharedNow].map(pid => ({ value: pid, label: name(pid) }))}
+                onChange={pid => void chooseReceiver(pid)}
+              />
+            </SettingLine>
+          )}
+        </RowGroup>
+      )}
       {isSaved && link && !connection?.tokenRejected && <StatusMapping projectId={projectId} door={door} link={link} reload={reload} />}
       {removal}
     </>;
@@ -173,7 +234,7 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
       </label>
       {connection?.tokenRejected ? <div className="lens-jira-alert" data-tone="warn" role="status">
         <span className="lens-jira-dot" data-tone="warn" aria-hidden="true" />
-        <span>Token rejected. Replace it in Action Board before routing tickets.</span>
+        <span>Key no longer valid. Replace it in Action Board before routing tickets.</span>
         <button type="button" className="lens-jira-btn" data-size="sm" onClick={() => manageConnections(connection.connectionId)}>Reconnect</button>
       </div> : projectNote && <p className="lens-jira-say">{projectNote}</p>}
       {usable && <label className="lens-jira-field" data-settings-row={ROUTING_ROWS.project}>Jira project
@@ -187,6 +248,50 @@ function Routing({ projectId, door, connections, links, link, reload, manageConn
         <span className="lens-jira-dot" data-tone="warn" aria-hidden="true" />
         <span>{key} is also routed from {sharedNow.map(name).join(", ")}. Tickets from {sharedNow.length > 1 ? "these projects" : "both projects"} land in the same Jira project.</span>
       </div>}
+      {isSaved && link && !connection?.tokenRejected && (
+        <div className="lens-jira-inbound">
+          <label className="lens-jira-toggle">
+            <input
+              type="checkbox"
+              checked={link.inboundEnabled}
+              disabled={busy !== null}
+              onChange={event => void toggleInbound(event.target.checked)}
+            />
+            <span>
+              <strong>Import new tickets from Jira</strong>
+              <small className="lens-jira-hint">
+                {link.inboundEnabled && !link.inboundReceiver && sharedNow.length > 0
+                  ? (link.needsInboundReceiverChoice
+                    ? `Pick which project receives new ${key} tickets below before importing starts.`
+                    : `New ${key} tickets currently go to ${name(link.sharedInboundReceiverProjectId ?? "")}.`)
+                  : "Only tickets created after this is turned on."}
+              </small>
+            </span>
+          </label>
+          {sharedNow.length > 0 && (
+            <label className="lens-jira-field">
+              Receive new {key} tickets in
+              <select
+                className="lens-jira-input"
+                aria-label={`Receive new ${key} tickets`}
+                value={link.sharedInboundReceiverProjectId ?? ""}
+                disabled={busy !== null}
+                onChange={event => void chooseReceiver(event.target.value)}
+              >
+                <option value="">Choose which project receives new tickets</option>
+                {[projectId, ...sharedNow].map(pid => (
+                  <option key={pid} value={pid}>{name(pid)}</option>
+                ))}
+              </select>
+              {link.needsInboundReceiverChoice && (
+                <small className="lens-jira-hint">
+                  Two Lens projects share {key}. Pick one to receive new Jira tickets.
+                </small>
+              )}
+            </label>
+          )}
+        </div>
+      )}
       {isSaved && link && <p className="lens-jira-say">Last synced {syncedAgo(link.lastSyncAt, now)}
         {link.linkedCount ? ` · ${link.linkedCount} ${link.linkedCount === 1 ? "ticket" : "tickets"} linked` : ""}</p>}
       {error && <div className="lens-jira-alert" data-tone="bad" role="alert">

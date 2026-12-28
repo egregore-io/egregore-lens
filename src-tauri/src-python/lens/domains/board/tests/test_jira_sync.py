@@ -45,14 +45,56 @@ class MockJiraState:
         self.fail_next_status: int | None = None
         self.fail_body_echo_secret: str | None = None
         self.redirect_path: str | None = None
+        self.expired_key_mode: str | None = None  # "empty_list" | "http_400"
         self.workflow_statuses: list[tuple[str, str, str]] = [
             ("11", "To Do", "new"),
+            ("10", "Backlog", "new"),
             ("21", "In Progress", "indeterminate"),
             ("31", "In Review", "indeterminate"),
             ("41", "Done", "done"),
             ("51", "Cancelled", "done"),
         ]
         self._lock = threading.RLock()
+
+    def add_remote_issue(
+        self,
+        *,
+        project_key: str = "DEMO",
+        summary: str,
+        description: Any = None,
+        priority: str = "Medium",
+        status_name: str = "To Do",
+        status_category: str = "new",
+        created: str,
+        updated: str | None = None,
+        creator: dict[str, Any] | None = None,
+        labels: list[str] | None = None,
+    ) -> str:
+        with self._lock:
+            key = f"{project_key}-{self.next_issue_num}"
+            iid = str(20000 + self.next_issue_num)
+            self.next_issue_num += 1
+            sid = self.status_id_for_name(status_name)
+            status_obj: dict[str, Any] = {
+                "name": status_name,
+                "statusCategory": {"key": status_category},
+            }
+            if sid:
+                status_obj["id"] = sid
+            fields: dict[str, Any] = {
+                "summary": summary,
+                "description": description,
+                "priority": {"name": priority},
+                "labels": list(labels or []),
+                "status": status_obj,
+                "created": created,
+                "updated": updated or created,
+            }
+            if creator is not None:
+                fields["creator"] = creator
+                fields["reporter"] = creator
+            self.issues[key] = {"id": iid, "key": key, "fields": fields}
+            return key
 
     def status_id_for_name(self, status_name: str) -> str:
         low = status_name.strip().lower()
@@ -133,6 +175,9 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
                     return
 
                 if method == "GET" and path == "/rest/api/3/myself":
+                    if state.expired_key_mode is not None:
+                        self._send_json(401, {"errorMessages": ["Unauthorized"]})
+                        return
                     self._send_json(200, {
                         "accountId": "acc-operator-1",
                         "displayName": state.account_name,
@@ -141,7 +186,25 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
                     return
 
                 if method == "GET" and path == "/rest/api/3/project/search":
+                    if state.expired_key_mode == "empty_list":
+                        self._send_json(200, {"values": []})
+                        return
+                    if state.expired_key_mode == "http_400":
+                        self._send_json(400, {"errorMessages": ["Bad request"]})
+                        return
                     self._send_json(200, {"values": list(state.projects)})
+                    return
+
+                if method == "GET" and path.startswith("/rest/api/3/project/") and not path.endswith("/statuses"):
+                    if state.expired_key_mode is not None:
+                        self._send_json(401, {"errorMessages": ["Unauthorized"]})
+                        return
+                    pkey = path[len("/rest/api/3/project/"):].strip("/")
+                    found = next((p for p in state.projects if p["key"].upper() == pkey.upper()), None)
+                    if found is None:
+                        self._send_json(404, {"errorMessages": ["Project not found"]})
+                    else:
+                        self._send_json(200, found)
                     return
 
                 if method == "GET" and path.startswith("/rest/api/3/project/") and path.endswith("/statuses"):
@@ -242,7 +305,13 @@ def _start_mock_jira(state: MockJiraState) -> tuple[ThreadingHTTPServer, str]:
                         return
 
                 if method == "POST" and path == "/rest/api/3/search/jql":
-                    self._send_json(200, {"issues": list(state.issues.values())})
+                    if state.expired_key_mode == "empty_list":
+                        self._send_json(200, {"issues": [], "isLast": True})
+                        return
+                    if state.expired_key_mode == "http_400":
+                        self._send_json(400, {"errorMessages": ["The value 'DEMO' does not exist for the field 'project'."]})
+                        return
+                    self._send_json(200, {"issues": list(state.issues.values()), "isLast": True})
                     return
 
                 self._send_json(404, {"errorMessages": [f"Unhandled route {method} {path}"]})
@@ -690,6 +759,8 @@ def test_cli_allowlist_and_jira_subcommands(tmp_path: Path, capsys: pytest.Captu
         "board.jira_list_projects",
         "board.jira_project_links",
         "board.jira_link_project",
+        "board.jira_set_inbound",
+        "board.jira_resolve_conflict",
         "board.jira_list_statuses",
         "board.jira_set_project",
         "board.jira_set_status_mapping",
@@ -2070,5 +2141,1005 @@ def test_jira_sync_no_noop_churn_explicit_kind_60s_poll_and_board_open_pull(
         assert wire_open["pulled"] == 0
         assert wire_open["polledProjects"] == 1
         assert staged_events == []
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.loopback
+def test_jira_inbound_create_cutoff_external_reporter_and_unassigned_manual(
+    isolated_board_env: Path,
+) -> None:
+    """New Jira issues created after inbound is enabled become unassigned manual Lens tickets
+    with bidirectional link, first note, external reporter (never email), and zero agent triggers."""
+    tok = "ATATT3x_INBOUND_CREATE_1"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    pid = "proj-inbound-main"
+    _seed_test_projects(pid)
+
+    try:
+        conn_res = asyncio.run(svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok), None))
+        assert conn_res["ok"] is True
+        cid = conn_res["connectionId"]
+        link_res = asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid, connectionId=cid, jiraProjectKey="DEMO", inboundEnabled=True),
+                None,
+            )
+        )
+        assert link_res["ok"] is True
+        assert link_res["inboundEnabled"] is True
+        assert link_res["inboundReceiver"] is True
+        since_ms = int(link_res["inboundSinceAt"])
+
+        # Issue created BEFORE inbound was turned on must NOT be imported.
+        old_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime((since_ms - 60_000) / 1000.0))
+        old_key = state.add_remote_issue(
+            summary="Legacy issue before cutoff",
+            created=old_iso,
+            status_name="To Do",
+        )
+
+        # Issue created AFTER inbound was turned on MUST be imported.
+        new_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime((since_ms + 5_000) / 1000.0))
+        adf_desc = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [
+                        {"type": "text", "text": "Fix checkout flow for @builder_agent "},
+                        {"type": "text", "text": "urgently", "marks": [{"type": "strong"}]},
+                    ],
+                },
+            ],
+        }
+        new_key = state.add_remote_issue(
+            summary="Checkout spinner hangs",
+            description=adf_desc,
+            priority="High",
+            status_name="Backlog",
+            created=new_iso,
+            creator={
+                "accountId": "atlassian-acc-42",
+                "displayName": "Alex Rivera",
+                "emailAddress": "secret.reporter@example.invalid",
+                "avatarUrls": {"48x48": "https://avatar.example.invalid/alex.png"},
+            },
+        )
+
+        poll = jira_sync.poll_project(pid)
+        assert poll["ok"] is True
+        assert poll["created"] == 1
+        assert poll["pulled"] == 1
+
+        # Verify remote web link sent back to Jira (bidirectional link) and zero comments sent.
+        assert new_key in state.remote_links and len(state.remote_links[new_key]) == 1
+        assert old_key not in state.remote_links
+        assert not any("/comment" in path for _, path, _ in state.requests)
+
+        # Verify persisted ticket fields, first note, external reporter (no email!), and zero mention hooks.
+        conn = sc._connect_ui_cache_db()
+        try:
+            rows = conn.execute("SELECT id, title, description, status, priority, owner, metadata_json FROM board_items").fetchall()
+            assert len(rows) == 1
+            item_id, title, desc, status, priority, owner, meta_json = rows[0]
+            assert title == "Checkout spinner hangs"
+            assert "Fix checkout flow for @builder_agent **urgently**" in desc
+            assert status == "backlog"
+            assert priority == "high"
+            assert owner == ""
+            meta = json.loads(meta_json)
+            assert meta["externalData"] is True
+            assert meta["externalReporterSource"] == "jira"
+            assert meta["externalReporterAccountId"] == "atlassian-acc-42"
+            assert meta["externalReporterName"] == "Alex Rivera"
+            assert meta["externalReporterAvatarUrl"] == "https://avatar.example.invalid/alex.png"
+
+            # Email address must NEVER be stored anywhere in SQLite.
+            raw_dump = "\n".join(conn.iterdump())
+            assert "secret.reporter@example.invalid" not in raw_dump
+
+            # Action item must be unassigned, manual, source=jira.
+            arow = conn.execute("SELECT item_json FROM action_items WHERE id = ?", (item_id,)).fetchone()
+            assert arow is not None
+            aobj = json.loads(arow[0])
+            assert aobj["owner"] == "unassigned"
+            assert aobj["assignee"]["id"] == ""
+            assert aobj["executionMode"] == "manual"
+            assert aobj["source"] == "jira"
+
+            # First note is "made in Jira by Alex Rivera".
+            updates = conn.execute(
+                "SELECT body FROM action_item_updates WHERE item_id = ? ORDER BY created_at ASC",
+                (item_id,),
+            ).fetchall()
+            assert updates and updates[0][0] == "made in Jira by Alex Rivera"
+
+            # Jira projection carries externalReporterLabel "<name>, Jira".
+            jmap = jira_sync.load_jira_metadata_map_conn(conn, [item_id])
+            assert jmap[item_id]["issueKey"] == new_key
+            assert jmap[item_id]["externalReporterLabel"] == "Alex Rivera, Jira"
+            assert jmap[item_id]["externalReporter"]["accountId"] == "atlassian-acc-42"
+            assert "email" not in jmap[item_id]["externalReporter"]
+
+            # Untrusted @builder_agent in Jira text must NOT trigger mention hook signals!
+            ev_rows = board_store.list_events(item_id)
+            assert ev_rows
+            for ev in ev_rows:
+                assert (ev.get("payload") or {}).get("mentions", []) == []
+        finally:
+            conn.close()
+
+        # Re-polling must never create a duplicate.
+        poll2 = jira_sync.poll_project(pid)
+        assert poll2["ok"] is True
+        assert poll2["created"] == 0
+        assert poll2["pulled"] == 0
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.loopback
+def test_jira_shared_project_receiver_choice_and_dedupe_across_reconnect(
+    isolated_board_env: Path,
+) -> None:
+    """When two Lens projects share one Jira project, neither imports until one receiver is chosen;
+    already-imported issues and Lens-created issues are never duplicated after reconnect/restart."""
+    tok1 = "ATATT3x_SHARED_1"
+    tok2 = "ATATT3x_SHARED_2"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok1)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    pid_a, pid_b = "proj-shared-a", "proj-shared-b"
+    _seed_test_projects(pid_a, pid_b)
+
+    try:
+        cid = asyncio.run(svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok1), None))["connectionId"]
+        assert asyncio.run(svc.jira_link_project(_AnyArgs(projectId=pid_a, connectionId=cid, jiraProjectKey="DEMO"), None))["ok"] is True
+        assert asyncio.run(svc.jira_link_project(_AnyArgs(projectId=pid_b, connectionId=cid, jiraProjectKey="DEMO"), None))["ok"] is True
+
+        links = asyncio.run(svc.jira_project_links(_AnyArgs(), None))["links"]
+        by_pid = {row["projectId"]: row for row in links}
+        assert by_pid[pid_a]["needsInboundReceiverChoice"] is True
+        assert by_pid[pid_b]["needsInboundReceiverChoice"] is True
+
+        # Enable inbound on both without naming a receiver -> neither imports!
+        en_a = asyncio.run(svc.jira_set_inbound(_AnyArgs(projectId=pid_a, inboundEnabled=True), None))
+        en_b = asyncio.run(svc.jira_set_inbound(_AnyArgs(projectId=pid_b, inboundEnabled=True), None))
+        assert en_a["inboundReceiver"] is False
+        assert en_b["inboundReceiver"] is False
+        since_ms = int(en_b["inboundSinceAt"])
+
+        created_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime((since_ms + 5_000) / 1000.0))
+        state.add_remote_issue(summary="Shared board inbound item", created=created_iso)
+
+        assert jira_sync.poll_project(pid_a)["created"] == 0
+        assert jira_sync.poll_project(pid_b)["created"] == 0
+
+        # Choose pid_b as the ONE receiver for DEMO.
+        pick = asyncio.run(svc.jira_set_inbound(_AnyArgs(projectId=pid_b, inboundReceiver=True), None))
+        assert pick["ok"] is True
+        assert pick["inboundReceiver"] is True
+        assert pick["needsInboundReceiverChoice"] is False
+
+        assert jira_sync.poll_project(pid_a)["created"] == 0
+        assert jira_sync.poll_project(pid_b)["created"] == 1
+
+        # Create a ticket in Lens and push it; inbound poll must recognize it and never duplicate it.
+        asyncio.run(
+            svc.item_create(
+                _AnyArgs(
+                    projection="lens",
+                    item={
+                        "metadata": {"ticketType": "issue"},
+                        "id": "item-origin-lens",
+                        "title": "Created in Lens",
+                        "description": "Outbound first",
+                        "status": "todo",
+                        "priority": "medium",
+                        "egregoreProjectId": pid_b,
+                        "createdAt": since_ms + 6_000,
+                        "updatedAt": since_ms + 6_000,
+                    },
+                ),
+                None,
+            )
+        )
+        assert jira_sync.push_item("item-origin-lens")["ok"] is True
+        assert jira_sync.poll_project(pid_b)["created"] == 0
+
+        # Disconnect, reconnect with a brand new key, re-link with inboundEnabled + inboundReceiver
+        # and backdated cutoff: jira_seen_issues MUST prevent re-importing any prior issue!
+        assert asyncio.run(svc.jira_disconnect(_AnyArgs(connectionId=cid), None))["ok"] is True
+        state.valid_token = tok2
+        cid2 = asyncio.run(svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok2), None))["connectionId"]
+        assert asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid_b, connectionId=cid2, jiraProjectKey="DEMO", inboundEnabled=True, inboundReceiver=True),
+                None,
+            )
+        )["ok"] is True
+        conn = sc._connect_ui_cache_db()
+        try:
+            conn.execute("UPDATE jira_project_links SET inbound_since_ms = ? WHERE project_id = ?", (since_ms - 10_000, pid_b))
+            conn.commit()
+        finally:
+            conn.close()
+
+        assert jira_sync.poll_project(pid_b)["created"] == 0
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.loopback
+def test_jira_inbound_field_updates_conflicts_and_lossy_adf_preservation(
+    isolated_board_env: Path,
+) -> None:
+    """Title/description/priority changes sync back from Jira, concurrent edits surface conflicts
+    without overwriting, and lossy ADF formatting is preserved when Lens does not edit description."""
+    tok = "ATATT3x_CONFLICT_LOSSY_1"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    pid = "proj-conflicts"
+    _seed_test_projects(pid)
+
+    try:
+        cid = asyncio.run(svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok), None))["connectionId"]
+        link_res = asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid, connectionId=cid, jiraProjectKey="DEMO", inboundEnabled=True),
+                None,
+            )
+        )
+        since_ms = int(link_res["inboundSinceAt"])
+        created_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime((since_ms + 2_000) / 1000.0))
+
+        # Rich ADF with a table and panel (lossy when converted to Markdown).
+        rich_adf = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "panel",
+                    "attrs": {"panelType": "info", "title": "Note"},
+                    "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Keep formatting intact"}]}],
+                },
+                {
+                    "type": "table",
+                    "content": [
+                        {
+                            "type": "tableRow",
+                            "content": [
+                                {"type": "tableHeader", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Env"}]}]},
+                                {"type": "tableHeader", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "State"}]}]},
+                            ],
+                        },
+                        {
+                            "type": "tableRow",
+                            "content": [
+                                {"type": "tableCell", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Prod"}]}]},
+                                {"type": "tableCell", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Green"}]}]},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }
+        key = state.add_remote_issue(
+            summary="Initial summary",
+            description=rich_adf,
+            priority="Medium",
+            created=created_iso,
+        )
+        assert jira_sync.poll_project(pid)["created"] == 1
+
+        conn = sc._connect_ui_cache_db()
+        try:
+            item_id, desc_md = conn.execute("SELECT id, description FROM board_items").fetchone()
+            assert "| Env | State |" in desc_md
+            assert "Keep formatting intact" in desc_md
+        finally:
+            conn.close()
+
+        # Priority-only change in Lens must push WITHOUT overwriting Jira's rich ADF description.
+        conn_e = sc._connect_ui_cache_db()
+        try:
+            conn_e.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(conn_e, item_id=item_id, priority="high", now_ms=since_ms + 3_000)
+            conn_e.execute("UPDATE jira_issue_links SET pending_push = 1 WHERE item_id = ?", (item_id,))
+            conn_e.commit()
+        finally:
+            conn_e.close()
+        assert jira_sync.push_item(item_id)["ok"] is True
+        put_reqs = [body for m, p, body in state.requests if m == "PUT" and p == f"/rest/api/3/issue/{key}"]
+        assert put_reqs and "description" not in (put_reqs[-1].get("fields") or {})
+        assert state.issues[key]["fields"]["description"] == rich_adf
+
+        # Remote-only title + priority update in Jira syncs cleanly into Lens.
+        state.issues[key]["fields"]["summary"] = "Updated in Jira"
+        state.issues[key]["fields"]["priority"] = {"name": "Highest"}
+        state.issues[key]["fields"]["updated"] = "2026-12-28T08:10:00.000+0000"
+        assert jira_sync.poll_project(pid)["pulled"] == 1
+
+        conn = sc._connect_ui_cache_db()
+        try:
+            t, p = conn.execute("SELECT title, priority FROM board_items WHERE id = ?", (item_id,)).fetchone()
+            assert t == "Updated in Jira"
+            assert p == "urgent"
+        finally:
+            conn.close()
+
+        # Concurrent edit on BOTH sides -> conflict surfaced, Lens title NOT overwritten!
+        conn_c = sc._connect_ui_cache_db()
+        try:
+            conn_c.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(conn_c, item_id=item_id, title="Lens concurrent title", now_ms=since_ms + 5_000)
+            conn_c.commit()
+        finally:
+            conn_c.close()
+        state.issues[key]["fields"]["summary"] = "Jira concurrent title"
+        state.issues[key]["fields"]["updated"] = "2026-12-28T08:15:00.000+0000"
+
+        poll_c = jira_sync.poll_project(pid)
+        assert poll_c["ok"] is True
+        conn = sc._connect_ui_cache_db()
+        try:
+            t_after = conn.execute("SELECT title FROM board_items WHERE id = ?", (item_id,)).fetchone()[0]
+            assert t_after == "Lens concurrent title"
+            jmeta = jira_sync.load_jira_metadata_map_conn(conn, [item_id])[item_id]
+            assert jmeta["syncState"] == "error"
+            assert jmeta["conflict"]["fields"]["title"] == {
+                "local": "Lens concurrent title",
+                "remote": "Jira concurrent title",
+            }
+        finally:
+            conn.close()
+
+        # Resolve conflict choosing "remote" -> updates Lens title and clears conflict.
+        res_remote = asyncio.run(
+            svc.jira_resolve_conflict(_AnyArgs(itemId=item_id, choices={"title": "remote"}), None)
+        )
+        assert res_remote["ok"] is True
+        assert res_remote["resolved"] is True
+        conn = sc._connect_ui_cache_db()
+        try:
+            assert conn.execute("SELECT title FROM board_items WHERE id = ?", (item_id,)).fetchone()[0] == "Jira concurrent title"
+            jmeta = jira_sync.load_jira_metadata_map_conn(conn, [item_id])[item_id]
+            assert jmeta["syncState"] == "synced"
+            assert "conflict" not in jmeta
+        finally:
+            conn.close()
+
+        # Second conflict resolved with "local" -> keeps Lens title and pushes to Jira!
+        conn_c2 = sc._connect_ui_cache_db()
+        try:
+            conn_c2.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(conn_c2, item_id=item_id, title="Lens wins title", now_ms=since_ms + 7_000)
+            conn_c2.commit()
+        finally:
+            conn_c2.close()
+        state.issues[key]["fields"]["summary"] = "Jira loses title"
+        state.issues[key]["fields"]["updated"] = "2026-12-28T08:20:00.000+0000"
+        assert jira_sync.poll_project(pid)["ok"] is True
+
+        res_local = asyncio.run(svc.jira_resolve_conflict(_AnyArgs(itemId=item_id, choices="local"), None))
+        assert res_local["ok"] is True
+        assert res_local["pushed"] is True
+        assert state.issues[key]["fields"]["summary"] == "Lens wins title"
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.loopback
+def test_jira_deleted_issue_unlinks_and_expired_key_empty_or_400_is_detected(
+    isolated_board_env: Path,
+) -> None:
+    """Deleting an issue in Jira removes only the link (never the Lens ticket); an expired key
+    returning an empty list or HTTP 400 instead of 401 is caught via /myself and marked invalid."""
+    tok = "ATATT3x_DEL_EXPIRED_1"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    pid = "proj-del-exp"
+    _seed_test_projects(pid)
+
+    try:
+        cid = asyncio.run(svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok), None))["connectionId"]
+        link_res = asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid, connectionId=cid, jiraProjectKey="DEMO", inboundEnabled=True),
+                None,
+            )
+        )
+        since_ms = int(link_res["inboundSinceAt"])
+        created_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime((since_ms + 2_000) / 1000.0))
+        key = state.add_remote_issue(
+            summary="Will be deleted in Jira",
+            created=created_iso,
+            creator={"accountId": "acc-del-1", "displayName": "Maya Chen"},
+        )
+        assert jira_sync.poll_project(pid)["created"] == 1
+
+        conn = sc._connect_ui_cache_db()
+        try:
+            item_id = conn.execute("SELECT id FROM board_items").fetchone()[0]
+        finally:
+            conn.close()
+
+        # 1. Expired key returning empty list -> detected via /myself, does NOT unlink!
+        state.expired_key_mode = "empty_list"
+        proj_res = asyncio.run(svc.jira_list_projects(_AnyArgs(connectionId=cid), None))
+        assert proj_res["ok"] is False
+        assert proj_res["tokenRejected"] is True
+        assert "no longer valid" in proj_res["error"].lower()
+
+        poll_empty = jira_sync.poll_project(pid)
+        assert poll_empty["ok"] is False
+        assert poll_empty["tokenRejected"] is True
+        assert "no longer valid" in poll_empty["error"].lower()
+
+        # 2. Expired key returning HTTP 400 -> detected via /myself, marks token_rejected!
+        state.expired_key_mode = "http_400"
+        poll_400 = jira_sync.poll_project(pid)
+        assert poll_400["ok"] is False
+        assert poll_400["tokenRejected"] is True
+        assert "no longer valid" in poll_400["error"].lower()
+        conns = asyncio.run(svc.jira_connections(_AnyArgs(), None))["connections"]
+        assert conns[0]["tokenRejected"] is True
+        assert conns[0]["authState"] == "token_rejected"
+
+        # 3. Restore valid key, delete the issue in Jira -> Lens ticket stays, link removed & noted!
+        state.expired_key_mode = None
+        del state.issues[key]
+        poll_del = jira_sync.poll_project(pid)
+        assert poll_del["ok"] is True
+        assert poll_del["unlinked"] == 1
+
+        conn = sc._connect_ui_cache_db()
+        try:
+            # Lens ticket still exists, link row is gone, deleted provenance & external reporter remain.
+            row = conn.execute("SELECT title, metadata_json FROM board_items WHERE id = ?", (item_id,)).fetchone()
+            assert row is not None and row[0] == "Will be deleted in Jira"
+            meta = json.loads(row[1])
+            assert meta["jiraDeletedKey"] == key
+            assert meta["externalReporterName"] == "Maya Chen"
+            assert conn.execute("SELECT 1 FROM jira_issue_links WHERE item_id = ?", (item_id,)).fetchone() is None
+            notes = [r[0] for r in conn.execute("SELECT body FROM action_item_updates WHERE item_id = ?", (item_id,)).fetchall()]
+            assert any("was deleted; link removed" in n for n in notes)
+        finally:
+            conn.close()
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.loopback
+def test_jira_per_ticket_sync_preserves_conflicts_disjoint_edits_and_inflight_poll_races(
+    isolated_board_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify four concurrency and conflict invariants:
+    1. Per-ticket Sync now never overwrites an unresolved conflict; resolve_jira_conflict refuses
+       stale local choices when Jira changed again before resolution.
+    2. Disjoint edits (Lens priority + Jira title) merge cleanly without clobbering Jira's title.
+    3. Switching receiver A -> B during a Jira search prevents A from importing.
+    4. Queueing a Lens edit (pending_push=1) during a Jira search preserves pending_push.
+    """
+    tok = "ATATT3x_CONCURRENCY_1"
+    state = MockJiraState(valid_email="operator@example.com", valid_token=tok)
+    server, base_url = _start_mock_jira(state)
+    svc = BoardService()
+    pid_a, pid_b = "proj-race-a", "proj-race-b"
+    _seed_test_projects(pid_a, pid_b)
+
+    try:
+        cid = asyncio.run(svc.jira_connect(_AnyArgs(siteUrl=base_url, email="operator@example.com", token=tok), None))["connectionId"]
+        assert asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid_a, connectionId=cid, jiraProjectKey="DEMO", inboundEnabled=True, inboundReceiver=True),
+                None,
+            )
+        )["ok"] is True
+        link_b = asyncio.run(
+            svc.jira_link_project(
+                _AnyArgs(projectId=pid_b, connectionId=cid, jiraProjectKey="DEMO", inboundEnabled=True),
+                None,
+            )
+        )
+        assert link_b["ok"] is True
+        since_ms = int(link_b["inboundSinceAt"])
+        created_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime((since_ms + 2_000) / 1000.0))
+
+        # Seed one synced issue in pid_a.
+        key = state.add_remote_issue(summary="Original title", priority="Medium", created=created_iso)
+        assert jira_sync.poll_project(pid_a)["created"] == 1
+        conn = sc._connect_ui_cache_db()
+        try:
+            item_id = conn.execute("SELECT id FROM board_items WHERE project_id = ?", (pid_a,)).fetchone()[0]
+        finally:
+            conn.close()
+
+        # 1. Create a title conflict -> per-ticket Sync now MUST NOT overwrite Jira's title!
+        conn_l = sc._connect_ui_cache_db()
+        try:
+            conn_l.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(conn_l, item_id=item_id, title="Lens conflicting title", now_ms=since_ms + 4_000)
+            conn_l.commit()
+        finally:
+            conn_l.close()
+        state.issues[key]["fields"]["summary"] = "Jira conflicting title"
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:00:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+
+        sync_one = jira_sync.sync_now(project_id=pid_a, item_id=item_id)
+        assert sync_one["ok"] is True
+        assert sync_one["pushed"] == 0
+        assert state.issues[key]["fields"]["summary"] == "Jira conflicting title"
+
+        # If Jira changes AGAIN before the human applies a "local" choice, resolution refuses stale overwrite!
+        state.issues[key]["fields"]["summary"] = "Jira even newer title"
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:02:00.000+0000"
+        stale_res = jira_sync.resolve_jira_conflict(item_id, choices={"title": "local"})
+        assert stale_res["ok"] is False
+        assert stale_res.get("conflict") is True
+        assert state.issues[key]["fields"]["summary"] == "Jira even newer title"
+
+        # Now apply an explicit choice against the refreshed conflict -> succeeds cleanly!
+        fresh_res = jira_sync.resolve_jira_conflict(item_id, choices={"title": "remote"})
+        assert fresh_res["ok"] is True and fresh_res["resolved"] is True
+
+        # 2. Disjoint edits: Lens edits priority -> urgent; Jira edits title -> "Jira renamed title".
+        # Pushing Lens's priority MUST preserve Jira's new title on BOTH sides!
+        conn_d = sc._connect_ui_cache_db()
+        try:
+            conn_d.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(conn_d, item_id=item_id, priority="urgent", now_ms=since_ms + 6_000)
+            conn_d.execute("UPDATE jira_issue_links SET pending_push = 1 WHERE item_id = ?", (item_id,))
+            conn_d.commit()
+        finally:
+            conn_d.close()
+        state.issues[key]["fields"]["summary"] = "Jira renamed title"
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:05:00.000+0000"
+
+        push_disjoint = jira_sync.push_item(item_id)
+        assert push_disjoint["ok"] is True
+        assert state.issues[key]["fields"]["summary"] == "Jira renamed title"
+        assert state.issues[key]["fields"]["priority"]["name"] == "Highest"
+        conn = sc._connect_ui_cache_db()
+        try:
+            t_now, p_now = conn.execute("SELECT title, priority FROM board_items WHERE id = ?", (item_id,)).fetchone()
+            assert t_now == "Jira renamed title"
+            assert p_now == "urgent"
+        finally:
+            conn.close()
+
+        # 3 & 4. During search_project_issues for pid_a:
+        #   - switch receiver A -> B, AND
+        #   - queue a local Lens edit (pending_push = 1) on item_id.
+        # pid_a MUST NOT import the new issue AND MUST NOT clear pending_push on item_id!
+        race_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime((since_ms + 9_000) / 1000.0))
+        state.add_remote_issue(summary="Mid-search inbound issue", created=race_iso)
+        orig_search = jira_sync.JiraClient.search_project_issues
+        switched = {"done": False}
+
+        def _raced_search(self: Any, project_key: str, **kwargs: Any) -> tuple[list[dict[str, Any]], bool]:
+            res = orig_search(self, project_key, **kwargs)
+            if not switched["done"]:
+                switched["done"] = True
+                assert jira_sync.set_jira_inbound_settings(pid_b, inbound_receiver=True)["ok"] is True
+                conn_q = sc._connect_ui_cache_db()
+                try:
+                    conn_q.execute("BEGIN IMMEDIATE")
+                    jira_sync._apply_local_item_fields_conn(conn_q, item_id=item_id, priority="low", now_ms=since_ms + 10_000)
+                    conn_q.execute("UPDATE jira_issue_links SET sync_state = 'pending', pending_push = 1 WHERE item_id = ?", (item_id,))
+                    conn_q.commit()
+                finally:
+                    conn_q.close()
+            return res
+
+        monkeypatch.setattr(jira_sync.JiraClient, "search_project_issues", _raced_search)
+        poll_a = jira_sync.poll_project(pid_a)
+        assert poll_a["ok"] is True
+        assert poll_a["created"] == 0
+
+        conn = sc._connect_ui_cache_db()
+        try:
+            # pid_a imported nothing; item_id kept pending_push=1 and sync_state='pending'!
+            a_count = conn.execute("SELECT COUNT(*) FROM board_items WHERE project_id = ?", (pid_a,)).fetchone()[0]
+            assert a_count == 1
+            st_row = conn.execute("SELECT sync_state, pending_push FROM jira_issue_links WHERE item_id = ?", (item_id,)).fetchone()
+            assert st_row == ("pending", 1)
+        finally:
+            conn.close()
+
+        # Now pid_b (the new receiver) polls and imports the mid-search issue cleanly.
+        poll_b = jira_sync.poll_project(pid_b)
+        assert poll_b["ok"] is True
+        assert poll_b["created"] == 1
+
+        # 5. Editing a ticket while its outbound push is in flight MUST keep pending_push=1
+        # so only the acknowledged edit revision is cleared.
+        orig_update = jira_sync.JiraClient.update_issue
+        edited_in_flight = {"done": False}
+
+        def _raced_update(self: Any, issue_key_arg: str, **kwargs: Any) -> None:
+            orig_update(self, issue_key_arg, **kwargs)
+            if not edited_in_flight["done"]:
+                edited_in_flight["done"] = True
+                conn_e = sc._connect_ui_cache_db()
+                try:
+                    conn_e.execute("BEGIN IMMEDIATE")
+                    jira_sync._apply_local_item_fields_conn(
+                        conn_e, item_id=item_id, priority="high", now_ms=since_ms + 12_000
+                    )
+                    conn_e.execute(
+                        "UPDATE jira_issue_links SET sync_state = 'pending', pending_push = 1 WHERE item_id = ?",
+                        (item_id,),
+                    )
+                    conn_e.commit()
+                finally:
+                    conn_e.close()
+
+        monkeypatch.setattr(jira_sync.JiraClient, "update_issue", _raced_update)
+        push_raced = jira_sync.push_item(item_id)
+        assert push_raced["ok"] is True
+        conn = sc._connect_ui_cache_db()
+        try:
+            st_after_raced_push = conn.execute(
+                "SELECT sync_state, pending_push FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            assert st_after_raced_push == ("pending", 1)
+        finally:
+            conn.close()
+        # Follow-up push sends the newer in-flight revision and settles to synced.
+        push_followup = jira_sync.push_item(item_id)
+        assert push_followup["ok"] is True
+        assert state.issues[key]["fields"]["priority"]["name"] == "High"
+        conn = sc._connect_ui_cache_db()
+        try:
+            st_settled = conn.execute(
+                "SELECT sync_state, pending_push FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            assert st_settled == ("synced", 0)
+        finally:
+            conn.close()
+
+        # 6. Lens priority edit + Jira title edit, with a Lens title draft arriving during the
+        # first get_issue(): merge MUST recompute inside the write tx and record a title conflict
+        # without overwriting the new Lens title draft.
+        conn_p = sc._connect_ui_cache_db()
+        try:
+            conn_p.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(
+                conn_p, item_id=item_id, priority="urgent", now_ms=since_ms + 14_000
+            )
+            conn_p.execute(
+                "UPDATE jira_issue_links SET sync_state = 'pending', pending_push = 1 WHERE item_id = ?",
+                (item_id,),
+            )
+            conn_p.commit()
+        finally:
+            conn_p.close()
+        state.issues[key]["fields"]["summary"] = "Jira title during push"
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:10:00.000+0000"
+
+        orig_get = jira_sync.JiraClient.get_issue
+        drafted_once = {"done": False}
+
+        def _raced_get(self: Any, issue_key_arg: str) -> dict[str, Any]:
+            res = orig_get(self, issue_key_arg)
+            if not drafted_once["done"]:
+                drafted_once["done"] = True
+                conn_draft = sc._connect_ui_cache_db()
+                try:
+                    conn_draft.execute("BEGIN IMMEDIATE")
+                    jira_sync._apply_local_item_fields_conn(
+                        conn_draft,
+                        item_id=item_id,
+                        title="Lens fresh draft title",
+                        now_ms=since_ms + 15_000,
+                    )
+                    conn_draft.commit()
+                finally:
+                    conn_draft.close()
+            return res
+
+        monkeypatch.setattr(jira_sync.JiraClient, "get_issue", _raced_get)
+        push_draft_race = jira_sync.push_item(item_id)
+        monkeypatch.setattr(jira_sync.JiraClient, "get_issue", orig_get)
+        assert push_draft_race["ok"] is True
+        assert push_draft_race.get("conflict") is True
+        conn = sc._connect_ui_cache_db()
+        try:
+            live_t, live_p = conn.execute(
+                "SELECT title, priority FROM board_items WHERE id = ?", (item_id,)
+            ).fetchone()
+            assert live_t == "Lens fresh draft title"
+            assert live_p == "urgent"
+        finally:
+            conn.close()
+
+        # 7. Choosing "remote" for title while Lens also has an unsent priority edit (urgent vs
+        # Jira's High) MUST retain and push the unsent priority edit to Jira (Highest).
+        res_remote_keep_prio = jira_sync.resolve_jira_conflict(item_id, choices={"title": "remote"})
+        assert res_remote_keep_prio["ok"] is True
+        assert res_remote_keep_prio["pushed"] is True
+        assert state.issues[key]["fields"]["summary"] == "Jira title during push"
+        assert state.issues[key]["fields"]["priority"]["name"] == "Highest"
+        conn = sc._connect_ui_cache_db()
+        try:
+            t7, p7 = conn.execute(
+                "SELECT title, priority FROM board_items WHERE id = ?", (item_id,)
+            ).fetchone()
+            assert t7 == "Jira title during push"
+            assert p7 == "urgent"
+            assert conn.execute(
+                "SELECT sync_state, pending_push FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone() == ("synced", 0)
+        finally:
+            conn.close()
+
+        # 8. Choosing "local" description against a changed rich/lossy Jira ADF MUST actually
+        # send the chosen local description to Jira, and MUST NOT advance base_description if
+        # Jira rejects the write before acknowledging.
+        rich_panel_adf = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "panel",
+                    "attrs": {"panelType": "info"},
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Remote rich panel body"}],
+                        }
+                    ],
+                }
+            ],
+        }
+        conn_d8 = sc._connect_ui_cache_db()
+        try:
+            conn_d8.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(
+                conn_d8,
+                item_id=item_id,
+                description="Chosen local plain description",
+                now_ms=since_ms + 18_000,
+            )
+            conn_d8.commit()
+        finally:
+            conn_d8.close()
+        state.issues[key]["fields"]["description"] = rich_panel_adf
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:15:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+
+        # First, simulate a transient update_issue failure: base_description must NOT advance!
+        def _fail_update(self: Any, issue_key_arg: str, **kwargs: Any) -> None:
+            raise jira_sync.JiraSyncError("simulated transient write failure", status_code=503)
+
+        monkeypatch.setattr(jira_sync.JiraClient, "update_issue", _fail_update)
+        res_fail_desc = jira_sync.resolve_jira_conflict(item_id, choices={"description": "local"})
+        monkeypatch.setattr(jira_sync.JiraClient, "update_issue", orig_update)
+        assert res_fail_desc["ok"] is False
+        assert res_fail_desc["pushed"] is False
+        conn = sc._connect_ui_cache_db()
+        try:
+            base_desc_unacked, pending_unacked = conn.execute(
+                "SELECT base_description, pending_push FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            assert base_desc_unacked != "Chosen local plain description"
+            assert pending_unacked == 1
+        finally:
+            conn.close()
+
+        # Retry push after transient failure: local description MUST overwrite Jira's rich ADF
+        # and only then advance base_description and clear remote_description_lossy!
+        push_desc_ok = jira_sync.push_item(item_id)
+        assert push_desc_ok["ok"] is True
+        remote_desc_after, remote_lossy_after = jira_sync.adf_to_markdown(
+            state.issues[key]["fields"]["description"]
+        )
+        assert "Chosen local plain description" in remote_desc_after
+        assert remote_lossy_after is False
+        conn = sc._connect_ui_cache_db()
+        try:
+            base_desc_acked, lossy_acked, pending_acked = conn.execute(
+                "SELECT base_description, remote_description_lossy, pending_push FROM jira_issue_links WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            assert base_desc_acked == "Chosen local plain description"
+            assert lossy_acked == 0
+            assert pending_acked == 0
+        finally:
+            conn.close()
+
+        # Also test direct resolve_jira_conflict("local") on a fresh rich-ADF conflict (no failure):
+        rich_warning_adf = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "panel",
+                    "attrs": {"panelType": "warning"},
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Second remote rich panel"}],
+                        }
+                    ],
+                }
+            ],
+        }
+        conn_d9 = sc._connect_ui_cache_db()
+        try:
+            conn_d9.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(
+                conn_d9,
+                item_id=item_id,
+                description="Explicit local description replacement",
+                now_ms=since_ms + 20_000,
+            )
+            conn_d9.commit()
+        finally:
+            conn_d9.close()
+        state.issues[key]["fields"]["description"] = rich_warning_adf
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:20:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+        res_direct_local = jira_sync.resolve_jira_conflict(item_id, choices={"description": "local"})
+        assert res_direct_local["ok"] is True
+        assert res_direct_local["pushed"] is True
+        remote_desc_direct, _ = jira_sync.adf_to_markdown(state.issues[key]["fields"]["description"])
+        assert "Explicit local description replacement" in remote_desc_direct
+
+        # 9. Resolution race: title conflict exists with base priority Highest (urgent); Jira
+        # changes priority to Medium while operator resolves title as "local"; during get_issue()
+        # inside resolve_jira_conflict, Lens commits priority=high + pending_push=1.
+        # Resolution MUST preserve Lens priority=high and surface the priority conflict before
+        # pushing instead of clobbering Lens with Jira's Medium.
+        conn_title_setup = sc._connect_ui_cache_db()
+        try:
+            conn_title_setup.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(
+                conn_title_setup,
+                item_id=item_id,
+                title="Lens title before resolution race",
+                now_ms=since_ms + 22_000,
+            )
+            conn_title_setup.commit()
+        finally:
+            conn_title_setup.close()
+        state.issues[key]["fields"]["summary"] = "Jira title before resolution race"
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:25:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+
+        # Now Jira also changes priority to Medium before resolve_jira_conflict runs.
+        state.issues[key]["fields"]["priority"] = {"name": "Medium"}
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:26:00.000+0000"
+        raced_prio = {"done": False}
+
+        def _raced_resolve_get(self: Any, issue_key_arg: str) -> dict[str, Any]:
+            res = orig_get(self, issue_key_arg)
+            if not raced_prio["done"]:
+                raced_prio["done"] = True
+                conn_inflight_priority = sc._connect_ui_cache_db()
+                try:
+                    conn_inflight_priority.execute("BEGIN IMMEDIATE")
+                    jira_sync._apply_local_item_fields_conn(
+                        conn_inflight_priority,
+                        item_id=item_id,
+                        priority="high",
+                        now_ms=since_ms + 23_000,
+                    )
+                    conn_inflight_priority.execute(
+                        "UPDATE jira_issue_links SET pending_push = 1 WHERE item_id = ?",
+                        (item_id,),
+                    )
+                    conn_inflight_priority.commit()
+                finally:
+                    conn_inflight_priority.close()
+            return res
+
+        monkeypatch.setattr(jira_sync.JiraClient, "get_issue", _raced_resolve_get)
+        res_race = jira_sync.resolve_jira_conflict(item_id, choices={"title": "local"})
+        monkeypatch.setattr(jira_sync.JiraClient, "get_issue", orig_get)
+        assert res_race["ok"] is False
+        assert res_race.get("conflict") is True
+        assert res_race.get("pushed") is False
+        conn = sc._connect_ui_cache_db()
+        try:
+            prio_after_race = conn.execute(
+                "SELECT priority FROM board_items WHERE id = ?", (item_id,)
+            ).fetchone()[0]
+            assert prio_after_race == "high"
+            cjson_after_race = json.loads(
+                conn.execute(
+                    "SELECT conflict_json FROM jira_issue_links WHERE item_id = ?",
+                    (item_id,),
+                ).fetchone()[0]
+            )
+            assert "priority" in cjson_after_race["fields"]
+            assert cjson_after_race["fields"]["priority"] == {"local": "high", "remote": "medium"}
+        finally:
+            conn.close()
+
+        # 10. Mixed resolution race: both title AND priority are already in conflict (Lens
+        # priority=low, Jira priority=Medium); operator chooses title="local" and
+        # priority="remote", and during get_issue() Lens commits priority=high + pending_push=1.
+        # Resolution MUST detect the stale local priority value, preserve high, refresh conflict,
+        # and abort before applying stale choices or pushing.
+        conn_mixed_setup = sc._connect_ui_cache_db()
+        try:
+            conn_mixed_setup.execute("BEGIN IMMEDIATE")
+            jira_sync._apply_local_item_fields_conn(
+                conn_mixed_setup,
+                item_id=item_id,
+                priority="low",
+                now_ms=since_ms + 25_000,
+            )
+            conn_mixed_setup.execute(
+                "UPDATE jira_issue_links SET pending_push = 0 WHERE item_id = ?",
+                (item_id,),
+            )
+            conn_mixed_setup.commit()
+        finally:
+            conn_mixed_setup.close()
+        state.issues[key]["fields"]["updated"] = "2026-12-28T09:30:00.000+0000"
+        assert jira_sync.poll_project(pid_a)["ok"] is True
+
+        mixed_raced = {"done": False}
+
+        def _raced_mixed_get(self: Any, issue_key_arg: str) -> dict[str, Any]:
+            res = orig_get(self, issue_key_arg)
+            if not mixed_raced["done"]:
+                mixed_raced["done"] = True
+                conn_mixed_edit = sc._connect_ui_cache_db()
+                try:
+                    conn_mixed_edit.execute("BEGIN IMMEDIATE")
+                    jira_sync._apply_local_item_fields_conn(
+                        conn_mixed_edit,
+                        item_id=item_id,
+                        priority="high",
+                        now_ms=since_ms + 26_000,
+                    )
+                    conn_mixed_edit.execute(
+                        "UPDATE jira_issue_links SET pending_push = 1 WHERE item_id = ?",
+                        (item_id,),
+                    )
+                    conn_mixed_edit.commit()
+                finally:
+                    conn_mixed_edit.close()
+            return res
+
+        monkeypatch.setattr(jira_sync.JiraClient, "get_issue", _raced_mixed_get)
+        res_mixed = jira_sync.resolve_jira_conflict(
+            item_id, choices={"title": "local", "priority": "remote"}
+        )
+        monkeypatch.setattr(jira_sync.JiraClient, "get_issue", orig_get)
+        assert res_mixed["ok"] is False
+        assert res_mixed.get("conflict") is True
+        assert res_mixed.get("pushed") is False
+        conn = sc._connect_ui_cache_db()
+        try:
+            prio_after_mixed = conn.execute(
+                "SELECT priority FROM board_items WHERE id = ?", (item_id,)
+            ).fetchone()[0]
+            assert prio_after_mixed == "high"
+            cjson_after_mixed = json.loads(
+                conn.execute(
+                    "SELECT conflict_json FROM jira_issue_links WHERE item_id = ?",
+                    (item_id,),
+                ).fetchone()[0]
+            )
+            assert cjson_after_mixed["fields"]["priority"] == {"local": "high", "remote": "medium"}
+        finally:
+            conn.close()
     finally:
         server.shutdown()

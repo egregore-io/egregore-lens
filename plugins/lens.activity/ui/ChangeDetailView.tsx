@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
 import { ArrowLeft, Check, ChevronRight, GitBranch, MessageSquare, Plus } from "lucide-react";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
@@ -606,6 +607,8 @@ function ExplainedPane({
     : -1;
   const activeVerdicts = detail.verdicts.filter((v) => v.verdict === "pass" || v.verdict === "stop");
   const writer = detail.writtenByName ? displayAgentName(detail.writtenByName) : null;
+  // It came in and nothing holds it: nobody is asked for anything any more.
+  const through = detail.merged && !detail.gate?.stopped && detail.gates.some((gate) => gate.id === detail.gate?.gateId && gate.kind === "done");
   const lastVerdict = activeVerdicts.find((v) => !v.fromBefore) ?? null;
   const reviewer = detail.reviewerName ? displayAgentName(detail.reviewerName) : lastVerdict ? displayAgentName(lastVerdict.actorName) : "";
   const reviewerId = detail.reviewerId ?? (detail.reviewerName ? null : lastVerdict?.actorId ?? null);
@@ -667,12 +670,12 @@ function ExplainedPane({
       <div className="chg-in">
         <h1>{detail.title}</h1>
         <div className="chg-meta chg-people">
-          <PersonOfChange role="builder" name={hasKnownMaker ? makerNames(detail.makers) : ""} now={detail.agents.map(({ id }) => id)} chosen={detail.builderChosen} assign={assign}>
+          <PersonOfChange role="builder" name={hasKnownMaker ? makerNames(detail.makers) : ""} now={detail.agents.map(({ id }) => id)} chosen={detail.builderChosen} assign={through ? null : assign}>
             <MakerFaces makers={detail.makers} agents={detail.agents} max={6} small />
-            {hasKnownMaker ? <span>Built by <b>{makerNames(detail.makers)}</b></span> : <span>{assign ? "Assign a builder" : "Maker not known"}</span>}
+            {hasKnownMaker ? <span>Built by <b>{makerNames(detail.makers)}</b></span> : <span>{assign && !through ? "Assign a builder" : "Maker not known"}</span>}
           </PersonOfChange>
-          {reviewer || assign ? (
-            <PersonOfChange role="reviewer" name={reviewer} now={reviewerId ? [reviewerId] : []} chosen={detail.reviewerChosen} without={detail.agents[0]?.id} assign={assign}>
+          {(through ? reviewerDone : reviewer || assign) ? (
+            <PersonOfChange role="reviewer" name={reviewer} now={reviewerId ? [reviewerId] : []} chosen={detail.reviewerChosen} without={detail.agents[0]?.id} assign={through ? null : assign}>
               <MakerFace name={reviewer || "?"} seed={seedByName.get(reviewer)} small />
               {reviewer ? <span>{reviewerDone ? "Reviewed" : "Review"} by <b>{reviewer}</b></span> : <span>Assign a reviewer</span>}
             </PersonOfChange>
@@ -843,7 +846,7 @@ function ExplainedPane({
           );
         })() : null}
 
-        {detail.release ? <p className="chg-sm chg-release" data-state={detail.release.state}>{releaseWords(detail.release)}</p> : null}
+        {detail.release && (!through || detail.release.state === "all") ? <p className="chg-sm chg-release" data-state={detail.release.state}>{releaseWords(detail.release)}</p> : null}
         {detail.mergeCloseEffects ? <VerdictTicketEffectsLines effects={detail.mergeCloseEffects} /> : null}
 
         {detail.newerThanWords ? <p className="chg-sm chg-outdated">{outdatedWords(detail)}</p> : null}
@@ -1233,7 +1236,8 @@ function ExplainedPane({
                 );
               })
             : null}
-          {!activeVerdicts.some((v) => !v.fromBefore) ? (
+          {through && activeVerdicts.length === 0 ? <p className="chg-sm">No review was recorded here.</p> : null}
+          {!through && !activeVerdicts.some((v) => !v.fromBefore) ? (
             detail.needsYou && detail.needsYou.length > 0 ? null : isOperatorReviewing ? (
               <p className="chg-sm">You are reviewing it.</p>
             ) : detail.reviewerName ? (
@@ -1263,7 +1267,7 @@ function ExplainedPane({
                 ) : null;
               })()
             : null}
-          {!activeVerdicts.some((v) => v.verdict === "pass" && !v.fromBefore) && detail.passPlan ? (
+          {!through && !activeVerdicts.some((v) => v.verdict === "pass" && !v.fromBefore) && detail.passPlan ? (
             <>
               {detail.passPlan.keptOpen.map((item) => (
                 <p key={`plan-kept-${item.ref}`} className="chg-sm">
@@ -1277,7 +1281,7 @@ function ExplainedPane({
               ) : null}
             </>
           ) : null}
-          {onVerdict && !activeVerdicts.some((v) => v.actorId === "operator") ? (
+          {!through && onVerdict && !activeVerdicts.some((v) => v.actorId === "operator" && !v.fromBefore) ? (
             isOperatorReviewing ? (
               <div className="chg-vd">
                 <button
@@ -1542,6 +1546,7 @@ export function ChangeDetailView({
   const [inlineDiffWide, setInlineDiffWide] = useState(false);
   const shellRef = useRef<HTMLDivElement>(null);
   const focusReturnRef = useRef(false);
+  const stageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!focusReturnRef.current) return;
@@ -1970,6 +1975,7 @@ export function ChangeDetailView({
         </div>
       ) : detail ? (
         <div
+          ref={stageRef}
           className={`chg-stage${showInlineDiff ? (inlineDiffWide ? " is-wd" : " is-rrd") : ""}${!showInlineDiff && commentsOpen ? " is-withp" : ""}`}
         >
           <ExplainedPane
@@ -2030,6 +2036,7 @@ export function ChangeDetailView({
               onThreadStarted={handleThreadStarted}
             />
           ) : null}
+          <ColumnMotion within={stageRef} column=".chg-rr, .chg-panel" open={Boolean(showInlineDiff || commentsOpen)} />
         </div>
       ) : null}
 

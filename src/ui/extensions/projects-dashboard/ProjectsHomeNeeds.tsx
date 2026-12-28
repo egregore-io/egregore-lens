@@ -14,6 +14,7 @@ import { Button, Identicon } from "@/ui/design/primitives";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
 import { AgentRequestCard, NeedsYouCard } from "./NeedsYouCard";
 import { readyForReview } from "./ProjectNeedActions";
+import { NeedCards } from "./NeedCards";
 import { NeedDiscussions } from "./ProjectMatters";
 import { ProjectNeedEmpty, ProjectNeedHeading } from "./ProjectNeedPresentation";
 import {
@@ -229,12 +230,12 @@ export function ProjectsHomeNeeds({
       <div className="ph-agent-requests" hidden={closed}>
         {requests.length > 0 && <section aria-label="Agents waiting">
           <NeedsYouGroupHeading kind="agents" count={requests.length} />
-          <ul className="needs-you-cards">
+          <NeedCards keys={requests.map(({ key }) => key)} open={ctx.open}>
             {[...requests].sort((a, b) => a.openedAtMs - b.openedAtMs).map((request) => <li key={request.key}>
               <AgentRequestCard request={request} now={Date.now()} inProject={scope === "card"} pressGuard={pressGuard}
                 open={ctx.open === requestPrefix + request.key} toggle={() => ctx.toggle(requestPrefix + request.key, scope)} />
             </li>)}
-          </ul>
+          </NeedCards>
         </section>}
         <HealthRows alerts={alerts} heading={!requests.length && total > 0} />
       </div>
@@ -247,11 +248,11 @@ export function ProjectsHomeNeeds({
       </div>}
       {!portfolio && !collapsed && (all.length > 0 || (!requests.length && !alerts.length)) && <PanelSurface variant="flush" className="project-need-panel">
         {all.length ? (
-          <NeedDiscussions rows={shown}><ul className="needs-you-cards">
+          <NeedDiscussions rows={shown}><NeedCards keys={shown.map(({ key }) => key)} open={ctx.open}>
             {shown.map((row) => (
               <NeedRow key={row.key} row={row} scope={scope} />
             ))}
-          </ul></NeedDiscussions>
+          </NeedCards></NeedDiscussions>
         ) : (
           <ProjectNeedEmpty clear={!unknown}>{unknown ? "Waiting for project activity" : "Nothing needs you"}</ProjectNeedEmpty>
         )}

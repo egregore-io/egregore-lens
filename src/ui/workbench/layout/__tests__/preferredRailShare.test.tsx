@@ -116,7 +116,10 @@ describe("right rail preferredRailShare", () => {
   });
 
   it("keeps a right rail that is already wider than preferredRailShare", () => {
-    const view = mountLayout(0.6);
+    // The width of another kind of tab does not count here, only one that this kind was given.
+    const view = mountLayout(0.7);
+    expect(view.sideWrap().style.flex).toBe("0 0 50%");
+    act(() => view.layout.resizeRegion("right", 0.6));
     expect(view.sideWrap().style.flex).toBe("0 0 60%");
   });
 

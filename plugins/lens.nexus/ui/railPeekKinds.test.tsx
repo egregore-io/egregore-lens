@@ -285,7 +285,7 @@ describe("rail agent hover vs mention chip hover", () => {
     expect(ctx.openAgent).toHaveBeenCalledTimes(1);
   });
 
-  it("an unknown person's chip shows no peek either, only its name", async () => {
+  it("an unknown agent's chip has its card too: it says whose name it is", async () => {
     const ctx = setup();
     dispose = ctx.dispose;
     render(
@@ -297,7 +297,8 @@ describe("rail agent hover vs mention chip hover", () => {
     expect(chip.getAttribute("title")).toBe("Questioner");
     hover(chip);
     await settle();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    const card = await screen.findByRole("tooltip", { name: "Questioner preview" });
+    expect(card.textContent).toContain("Questioner");
+    expect(within(card).queryByRole("button", { name: /Open/ })).toBeNull();
   });
 });

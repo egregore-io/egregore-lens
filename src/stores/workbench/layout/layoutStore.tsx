@@ -42,7 +42,10 @@ import {
   pinLeftRailPane as pinLeftRailPaneOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
   openTab as openTabOp,
+  findSurfaceRegion,
   moveTab as moveTabOp,
+  placeTab as placeTabOp,
+  type TabPlace,
   adoptTab as adoptTabOp,
   releaseTab as releaseTabOp,
   createPopoutLayout,
@@ -106,6 +109,7 @@ import { uiDebug } from "@/lib/uiLog";
 import {
   clearSurfaceRelocating,
   getPreviewPlacement,
+  setPreviewPlacement,
   markSurfaceRelocating,
   markSurfaceSuspended,
   retireSuspendedFilesSurface,
@@ -778,6 +782,27 @@ export function LayoutStoreProvider({
     [commitSync],
   );
 
+  const placeTab = useCallback(
+    (surfaceId: string, place: TabPlace) => {
+      // By hand, by keyboard or by menu: a side the view keeps shut takes no tab.
+      if (place.region === "right" && getActiveViewSlotLocks().right?.mode === "locked-closed") return;
+      const before = stateRef.current;
+      const from = findSurfaceRegion(before, surfaceId);
+      const placed = placeTabOp(before, surfaceId, place, layoutIds);
+      if (placed === before) return;
+      const next = commitSync(placed);
+      // Files opened from now on go where the person put them.
+      if (before.surfaces[surfaceId]?.kind === "files" && from !== place.region) {
+        setPreviewPlacement(place.region === "main" ? "center" : getPreviewPlacement() === "pinned" ? "pinned" : "right");
+      }
+      const shown = next.surfaces[surfaceId] ? surfaceId : next.activeSurfaceId;
+      if (!shown) return;
+      if (place.region === "main") dispatchMainSurfaceFocused(before, next, shown, { allowNewSurface: true });
+      if (shown !== surfaceId) notifySurfaceRevealed(shown);
+    },
+    [commitSync],
+  );
+
   // "Open as tab in main" of a thing already open elsewhere: the
   // open focused it where it lives; move it into main's pane as a tab.
   useEffect(
@@ -1291,6 +1316,7 @@ export function LayoutStoreProvider({
       replaceRegionSurface,
       openTab,
       moveTab,
+      placeTab,
       adoptTabs,
       adoptTabTransfers,
       releaseTabs,
@@ -1337,6 +1363,7 @@ export function LayoutStoreProvider({
       replaceRegionSurface,
       openTab,
       moveTab,
+      placeTab,
       adoptTabs,
       adoptTabTransfers,
       releaseTabs,

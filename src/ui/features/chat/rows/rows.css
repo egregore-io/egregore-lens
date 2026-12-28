@@ -283,9 +283,6 @@
   .lens-tool-disclosure {
     min-width: 0;
     overflow: hidden;
-    transition:
-      height var(--lens-duration-fast) var(--lens-easing-standard),
-      opacity var(--lens-duration-fast) var(--lens-easing-standard);
   }
 
   /* ------------------------------------------------------------------ */

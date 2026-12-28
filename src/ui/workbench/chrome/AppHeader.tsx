@@ -56,6 +56,8 @@ import {
 } from "./sessionBriefRailTarget";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { newPanePickerOpenInput } from "./newPanePickerOpenInput";
+import { stepTab } from "../layout/stepTab";
+import { applyLastRegionWidthsToHeader } from "../layout/regionWidthVars";
 import "./chrome.css";
 import "./header/header-controls.css";
 import { setBriefButtonSeat } from "./WorkbenchTileRowExtras";
@@ -510,6 +512,7 @@ export function AppHeader() {
   if (headerContract.branch === "rail-only") {
     return (
       <div
+        ref={applyLastRegionWidthsToHeader}
         className="lens-app-header lens-app-header-rail-only"
         data-tauri-drag-region
         data-hide-header-divider="true"
@@ -545,6 +548,7 @@ export function AppHeader() {
   return (
     <>
       <div
+        ref={applyLastRegionWidthsToHeader}
         className="lens-app-header"
         data-tauri-drag-region
         data-hide-header-divider="true"
@@ -690,7 +694,7 @@ function HeaderEditorTabs({
       role={exclusive ? undefined : "tablist"}
       {...paneTabStripShortcuts(sessionActive ? sessionSurfaceId : activeId, (id) => {
         if (port) runSurfaceFrameAction(port, "close", id);
-      })}
+      }, (id, step) => { if (port) stepTab(port, id, step); })}
     >
       <SurfaceTabStripMenu
         surfaces={surfaces}

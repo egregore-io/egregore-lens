@@ -79,6 +79,8 @@ html[data-lens-phone] .lens-surface-frame:has(> .lens-surface-frame-body .lens-p
     container-type: size;
   }
   @container projects-dashboard (min-width: 60rem) and (min-height: 36rem) {
+    /* Outside of the rule that looks inside: with it, "any element" would be asked for at every letter. */
+    :where(.lens-projects-dashboard-home .lens-projects-home) > :not(.ph-cards-section, .projects-room) { flex: none; }
     .lens-projects-dashboard-home > .lens-projects-dashboard-inner:has(.ph-cards-section) {
       height: 100%;
       display: flex;
@@ -90,7 +92,6 @@ html[data-lens-phone] .lens-surface-frame:has(> .lens-surface-frame-body .lens-p
         flex-direction: column;
         font-size: var(--lens-text-sm);
         padding-bottom: var(--lens-space-3);
-        & > :not(.ph-cards-section) { flex: none; }
         & .ph-header { padding-block: var(--lens-space-4); }
         & .ph-heading { font-size: 2rem; }
         & .ph-cards-section { overflow: auto; min-height: 10rem; }

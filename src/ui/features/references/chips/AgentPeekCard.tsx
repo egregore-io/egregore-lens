@@ -613,7 +613,9 @@ export function AgentPeekCard({
             }}
           >
             {messages.length > 0 ? (
-              visibleMessages.map((message: AgentPeekMessage) => (
+              visibleMessages.map((message: AgentPeekMessage) => message.aside ? (
+                <p key={message.id} className="lens-agent-peek-aside">{message.body}</p>
+              ) : (
                 <div
                   key={message.id}
                   className={message.mine ? "lens-agent-peek-msg is-mine" : "lens-agent-peek-msg"}

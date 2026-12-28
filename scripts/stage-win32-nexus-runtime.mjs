@@ -37,6 +37,7 @@ export function parseArgs(argv) {
     outDir: null,
     nativeTgz: null,
     gatewayTgz: null,
+    libsqlTgz: null,
     accountsArchive: null,
     recorderArchive: null,
     lensArchive: null,
@@ -55,6 +56,7 @@ export function parseArgs(argv) {
     else if (arg === "--out") opts.outDir = path.resolve(next());
     else if (arg === "--native-tgz") opts.nativeTgz = path.resolve(next());
     else if (arg === "--gateway-tgz") opts.gatewayTgz = path.resolve(next());
+    else if (arg === "--libsql-tgz") opts.libsqlTgz = path.resolve(next());
     else if (arg === "--accounts-archive") opts.accountsArchive = path.resolve(next());
     else if (arg === "--recorder-archive") opts.recorderArchive = path.resolve(next());
     else if (arg === "--lens-archive") opts.lensArchive = path.resolve(next());
@@ -185,6 +187,9 @@ export async function stageWin32NexusRuntime(opts) {
   const gatewayTgz =
     opts.gatewayTgz ||
     (npmDir && await findSingleMatch(npmDir, /^egregore-nexus-gateway-.*\.tgz$/, "gateway npm tarball"));
+  const libsqlTgz =
+    opts.libsqlTgz ||
+    (npmDir && await findSingleMatch(npmDir, /^libsql-win32-x64-msvc-.*\.tgz$/, "win32 @libsql npm tarball"));
   const accountsArchive =
     opts.accountsArchive ||
     (pluginsDir && await findSingleMatch(pluginsDir, /^nexus-accounts-.*-win32-x64\.tar\.gz$/, "win32 accounts archive"));
@@ -243,8 +248,21 @@ export async function stageWin32NexusRuntime(opts) {
       );
     }
 
-    // 2. Gateway
+    // 2. Gateway + native @libsql/win32-x64-msvc addon
     await fs.cp(gatewayPkg, path.join(opts.outDir, "gateway"), { recursive: true });
+    const libsqlDest = path.join(opts.outDir, "gateway", "node_modules", "@libsql", "win32-x64-msvc");
+    if (libsqlTgz) {
+      const libsqlExtract = path.join(tmpRoot, "libsql");
+      await fs.mkdir(libsqlExtract, { recursive: true });
+      extractTarGz(libsqlTgz, libsqlExtract);
+      await fs.mkdir(path.dirname(libsqlDest), { recursive: true });
+      await fs.cp(path.join(libsqlExtract, "package"), libsqlDest, { recursive: true });
+    }
+    if (!(await pathExists(path.join(libsqlDest, "index.node")))) {
+      throw new Error(
+        "Missing gateway/node_modules/@libsql/win32-x64-msvc/index.node after staging (--libsql-tgz or <pack-dir>/npm/libsql-win32-x64-msvc-*.tgz)",
+      );
+    }
 
     // 3. Standalone plugins: accounts, pact-recorder, optional lens, and optional pact memory
     await extractPluginSource(accountsArchive, path.join(opts.outDir, "plugins", "accounts"));

@@ -32,6 +32,10 @@ class NoBody(_Body):
     pass
 
 
+class ReviewReminderCheckBody(_Body):
+    projectId: str | None = Field(default=None, max_length=128)
+
+
 class EntriesBody(_Body):
     itemId: str = Field(min_length=1, max_length=128)
     limit: int = Field(default=PAGE, ge=1, le=100)
@@ -461,11 +465,57 @@ def register(host: Any) -> None:
     from lens.domains.board import hooks as board_hooks
 
     def _on_review_state_changed(context: dict[str, Any]) -> None:
+        import asyncio
+
         project_id = str(context.get("projectId") or "").strip()
         if project_id:
             changes_service.notify_entry_changed(project_id)
         else:
             changes_service.notify_all_projects_changed()
+
+        # Immediate short reminder when a reviewer passes a ticket while its change stays open.
+        if (
+            context.get("eventType") == "review.verdict"
+            and str(context.get("verdict") or "").upper() == "PASS"
+            and not context.get("changeKey")
+        ):
+            item_id = str(context.get("itemId") or "").strip()
+            reviewer_id = str(context.get("actor") or "").strip()
+            round_ref = str(context.get("roundRef") or "").strip()
+            if item_id and reviewer_id:
+                async def _remind() -> None:
+                    from lens_activity.review_reminders import remind_reviewer_for_ticket_pass
+
+                    app = watch_runtime.get("app_handle")
+                    try:
+                        live = await _live_nexus_agents(app)
+                        await remind_reviewer_for_ticket_pass(
+                            changes_service,
+                            app,
+                            project_id=project_id,
+                            item_id=item_id,
+                            reviewer_id=reviewer_id,
+                            round_ref=round_ref,
+                            live_agents=live,
+                        )
+                    except Exception as exc:
+                        logger.warning("Ticket-pass change reminder failed for %s: %s", item_id, exc)
+
+                try:
+                    running_loop = asyncio.get_running_loop()
+                    running_loop.create_task(_remind())
+                except RuntimeError:
+                    loop = watch_runtime.get("loop")
+                    if loop is not None and not loop.is_closed():
+                        try:
+                            asyncio.run_coroutine_threadsafe(_remind(), loop)
+                        except RuntimeError:
+                            pass
+                    else:
+                        try:
+                            asyncio.run(_remind())
+                        except Exception as exc:
+                            logger.warning("Sync ticket-pass change reminder failed for %s: %s", item_id, exc)
 
     board_hooks.register_review_message_enricher(
         "lens.activity", changes_service.build_review_message_addition
@@ -687,6 +737,18 @@ def register(host: Any) -> None:
             lambda: changes_store.set_ready_for_review(body.projectId, body.changeKey, ready=body.ready)
         )
         return {"note": note_to_wire(record)}
+
+    async def review_reminder_check(body: ReviewReminderCheckBody, app_handle: Any) -> dict[str, Any]:
+        from lens_activity.review_reminders import check_waiting_review_reminders
+
+        _capture_watch_runtime(app_handle)
+        live_agents = await _live_nexus_agents(app_handle)
+        return await check_waiting_review_reminders(
+            changes_service,
+            app_handle,
+            project_id=body.projectId,
+            live_agents=live_agents,
+        )
 
     async def change_assign(body: ChangeAssignBody, app_handle: Any) -> dict[str, Any]:
         from lens_activity.ticket_closing import assign_change_role
@@ -1116,6 +1178,7 @@ def register(host: Any) -> None:
         change_line_set,
         change_config_set,
         change_ready_for_review,
+        review_reminder_check,
         change_assign,
         change_answer_needs_you,
         change_answer_decision,

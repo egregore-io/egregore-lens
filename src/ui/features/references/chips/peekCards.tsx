@@ -77,16 +77,19 @@ import {
   aliasKey,
   useAliasData,
   filePeekLoader,
+  useSymbolData,
   scopedPeekLoader,
   type FilePeek,
 } from "./referenceLoaders";
-import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, peerColour, splitPeerAgentName, TicketMark } from "./ReferenceChip";
+import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, SymbolMark, peerColour, splitPeerAgentName, TicketMark } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
 import { PersonChip } from "./kindChips";
-import { loadDiscussionRecent, loadDiscussionThreadState, type DiscussionRecent, type DiscussionReference, type DiscussionThreadState } from "./discussionReference";
+import { loadDiscussionRecent, loadDiscussionThreadState, type DiscussionRecent, takesReply, type DiscussionThreadState, type ShownDiscussion } from "./discussionReference";
 import { commentEntryView } from "@/ports/comments/commentEntries";
 import { DecisionPeekOptions, DecisionReopen } from "./DecisionPeekOptions";
 import { QuestionPeek } from "./QuestionPeek";
+import { CommitPeekCard, ProjectPagePeekCard } from "./WorkPeekCards";
+import type { SymbolLinkTarget } from "@/ui/features/projects/symbolUri";
 import { DiscussionThreadFoot, PeekCommentRow, PeekDiscussion } from "./PeekDiscussion";
 import "./filePeek.css";
 import { WaveLines } from "@/ui/design/primitives/WaveLines";
@@ -137,6 +140,9 @@ export default function PeekCard(props: CardProps) {
       />
     );
   }
+  if (target.kind === "commit") return <CommitPeekCard {...props} commit={target.commit} projectId={target.projectId} />;
+  if (target.kind === "project-page") return <ProjectPagePeekCard {...props} page={target.page} />;
+  if (target.kind === "symbol") return <SymbolPeek {...props} symbol={target.symbol} projectId={target.projectId} />;
   if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} state={target.state} />;
   if (target.kind === "protocol") {
     return (
@@ -241,11 +247,11 @@ onReferenceDataResetForTests(() => {
   filePeekCaches = new WeakMap();
 });
 
-function discussionPeekCacheKey(visit: number, discussion: DiscussionReference): string {
+function discussionPeekCacheKey(visit: number, discussion: ShownDiscussion): string {
   return `${visit}\0${discussion.threadId}\0${discussion.threadRef}`;
 }
 
-function readDiscussionPeekCache(visit: number, discussion: DiscussionReference): CachedDiscussionPeek | null {
+function readDiscussionPeekCache(visit: number, discussion: ShownDiscussion): CachedDiscussionPeek | null {
   const key = discussionPeekCacheKey(visit, discussion);
   const hit = discussionPeekCache.get(key);
   if (!hit) return null;
@@ -260,7 +266,7 @@ function readDiscussionPeekCache(visit: number, discussion: DiscussionReference)
 
 function writeDiscussionPeekCache(
   visit: number,
-  discussion: DiscussionReference,
+  discussion: ShownDiscussion,
   patch: Partial<Pick<CachedDiscussionPeek, "recent" | "threadState">>,
 ): void {
   const key = discussionPeekCacheKey(visit, discussion);
@@ -340,14 +346,14 @@ function writeFilePeekCache(
   }
 }
 
-function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: DiscussionReference }) {
+function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: ShownDiscussion }) {
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime) ?? lensRuntimeVisit();
   const cached = readDiscussionPeekCache(visit, discussion);
-  const [read, setRead] = useState<{ target: DiscussionReference; result: DiscussionRecent } | undefined>(
+  const [read, setRead] = useState<{ target: ShownDiscussion; result: DiscussionRecent } | undefined>(
     () => (cached?.recent ? { target: discussion, result: cached.recent } : undefined),
   );
-  const [threadState, setThreadState] = useState<{ target: DiscussionReference; state: DiscussionThreadState | null } | undefined>(
+  const [threadState, setThreadState] = useState<{ target: ShownDiscussion; state: DiscussionThreadState | null } | undefined>(
     () => (cached && cached.threadState !== undefined ? { target: discussion, state: cached.threadState } : undefined),
   );
   const comments = useRuntimeCommentsPort();
@@ -384,7 +390,7 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
       if (change.subjectKind && change.subjectKind !== discussion.ownerKind) return;
       if (change.subjectKey && change.subjectKey !== discussion.ownerId) return;
       refresh();
-    }, ownerKind === "task" ? { kind: ownerKind, taskId: ownerId } : { kind: ownerKind, decisionId: ownerId });
+    }, ownerKind === "task" ? { kind: ownerKind, taskId: ownerId } : ownerKind === "decision" ? { kind: ownerKind, decisionId: ownerId } : undefined);
     refresh();
     return () => {
       unsubscribe?.();
@@ -407,7 +413,9 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
         </div>
         <div className="lens-peek-title">{discussion.threadTitle || discussion.ownerTitle}</div>
       </div>
-    } foot={<DiscussionThreadFoot discussion={discussion} closed={closed} actions={props.actions} onClose={props.onClose} />}>
+    } foot={takesReply(discussion)
+      ? <DiscussionThreadFoot discussion={discussion} closed={closed} actions={props.actions} onClose={props.onClose} />
+      : <Foot {...props} hideExpand />}>
       {recent ? (
         <ol className="lens-discussion-recent" aria-label="Latest comments">
           {recent.entries.map(entry => {
@@ -1230,6 +1238,26 @@ function FilePeekCard({
       </PeekShell>
     </ProjectThemeScope>
   );
+}
+
+/** A name in the code: the lines where it is defined. */
+function SymbolPeek({ symbol, projectId, ...props }: Omit<CardProps, "target"> & { symbol: SymbolLinkTarget; projectId: string | null }) {
+  const state = useSymbolData(symbol, projectId, { priority: "high" });
+  const visit = lensRuntimeVisitFor(useLensRuntimeOptional());
+  // The name can lead to another file while its card is open: that one is asked for anew.
+  const [granted, setGranted] = useState<string | null>(null);
+  if (!state || state.status === "loading") return <Loading />;
+  if (state.status !== "ready") {
+    return <Missing {...props} actions={{}} hideExpand lead={<SymbolMark />} title={symbol.name} note="It is in none of the folders linked to this project." />;
+  }
+  const { path, line } = state.data;
+  const place = JSON.stringify([visit, projectId, path, line]);
+  const expanded = props.expanded && granted === place;
+  const onExpand = () => {
+    setGranted(expanded ? null : place);
+    if (expanded || !props.expanded) props.onExpand();
+  };
+  return <FilePeekCard key={place} {...props} expanded={expanded} onExpand={onExpand} target={{ kind: "file", path, line, projectId }} path={path} line={line} projectId={projectId} />;
 }
 
 /** An unavailable file's peek: its name and folder, why, and a foot that offers nothing. */

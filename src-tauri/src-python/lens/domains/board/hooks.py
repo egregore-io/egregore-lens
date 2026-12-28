@@ -28,9 +28,11 @@ logger = logging.getLogger(__name__)
 SenderFn = Callable[..., str]
 ReviewMessageEnricher = Callable[[dict[str, Any]], str | None]
 ReviewStateObserver = Callable[[dict[str, Any]], None]
+ReviewReminderEnabledCheck = Callable[[], bool]
 _REVIEW_HOOKS_LOCK = threading.RLock()
 _REVIEW_MESSAGE_ENRICHERS: dict[str, ReviewMessageEnricher] = {}
 _REVIEW_STATE_OBSERVERS: dict[str, ReviewStateObserver] = {}
+_REVIEW_REMINDER_ENABLED_CHECK: ReviewReminderEnabledCheck | None = None
 _TERMINAL_STATUSES = frozenset({"done", "dropped", "cancelled", "decided", "withdrawn"})
 
 
@@ -68,6 +70,42 @@ def register_review_state_observer(
 def unregister_review_state_observer(plugin_id: str) -> None:
     with _REVIEW_HOOKS_LOCK:
         _REVIEW_STATE_OBSERVERS.pop(plugin_id, None)
+
+
+def register_review_reminder_enabled_check(
+    check: ReviewReminderEnabledCheck,
+) -> Callable[[], None]:
+    """Register the Jobs-page switch reader for reviewer reminders."""
+    global _REVIEW_REMINDER_ENABLED_CHECK
+    with _REVIEW_HOOKS_LOCK:
+        _REVIEW_REMINDER_ENABLED_CHECK = check
+
+    def _unregister() -> None:
+        unregister_review_reminder_enabled_check(check)
+
+    return _unregister
+
+
+def unregister_review_reminder_enabled_check(
+    check: ReviewReminderEnabledCheck | None = None,
+) -> None:
+    global _REVIEW_REMINDER_ENABLED_CHECK
+    with _REVIEW_HOOKS_LOCK:
+        if check is None or _REVIEW_REMINDER_ENABLED_CHECK is check:
+            _REVIEW_REMINDER_ENABLED_CHECK = None
+
+
+def is_review_reminder_enabled() -> bool:
+    """Return False when the Jobs-page reviewer reminder job has been switched off or deleted."""
+    with _REVIEW_HOOKS_LOCK:
+        check = _REVIEW_REMINDER_ENABLED_CHECK
+    if check is None:
+        return True
+    try:
+        return bool(check())
+    except Exception:
+        logger.debug("review reminder enabled check failed", exc_info=True)
+        return True
 
 
 def _enrich_review_message(context: dict[str, Any]) -> list[str]:
@@ -888,26 +926,29 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
                     extra={"topic": f"Urgent: {item_label}"},
                 )
 
-        # 6. Explicit @mentions -> mentioned agent (Normal; independent of PASS exclusion)
-        mentions = payload.get("mentions") if isinstance(payload.get("mentions"), list) else []
-        for mentioned in mentions:
-            handle = str(mentioned).strip()
-            if not handle:
-                continue
-            mention_text = str(payload.get("body") or payload.get("title") or "").strip()
-            _enqueue_signal(
-                conn,
-                event_id=ev_id,
-                item_id=item_id,
-                actor=actor,
-                recipient_id=handle,
-                rule="mention",
-                priority="normal",
-                body=f"Mentioned on {item_label}: {mention_text}",
-                policy=policy,
-                now_ms=ts_ms,
-                extra={"topic": f"Mentioned on {item_label}"},
-            )
+        # 6. Explicit @mentions -> mentioned agent (Normal; independent of PASS exclusion).
+        # Untrusted external imports (e.g. Jira) are data, never agent triggers.
+        ev_cause = str(event.get("cause") or "").strip().lower()
+        if actor != "jira-sync" and ev_cause != "jira.poll":
+            mentions = payload.get("mentions") if isinstance(payload.get("mentions"), list) else []
+            for mentioned in mentions:
+                handle = str(mentioned).strip()
+                if not handle:
+                    continue
+                mention_text = str(payload.get("body") or payload.get("title") or "").strip()
+                _enqueue_signal(
+                    conn,
+                    event_id=ev_id,
+                    item_id=item_id,
+                    actor=actor,
+                    recipient_id=handle,
+                    rule="mention",
+                    priority="normal",
+                    body=f"Mentioned on {item_label}: {mention_text}",
+                    policy=policy,
+                    now_ms=ts_ms,
+                    extra={"topic": f"Mentioned on {item_label}"},
+                )
 
         conn.commit()
     except Exception:
@@ -923,11 +964,17 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
         process_event(follow_up_event, now_ms=ts_ms)
 
     if review_state_changed:
-        _notify_review_state_observers({
+        observer_ctx: dict[str, Any] = {
             "projectId": project_id,
             "itemId": item_id,
             "eventType": ev_type,
-        })
+        }
+        if ev_type == "review.verdict":
+            observer_ctx["verdict"] = str(payload.get("verdict") or "").strip().upper()
+            observer_ctx["actor"] = actor
+            observer_ctx["roundRef"] = str(payload.get("roundRef") or "").strip()
+            observer_ctx["changeKey"] = str(payload.get("changeKey") or "").strip() or None
+        _notify_review_state_observers(observer_ctx)
 
 
 def flush_due_intents(

@@ -888,5 +888,6 @@ export type {
 // The one notice lane, for an outcome that outlives the view it began in.
 export { toast } from "@/stores/toasts";
 export { useWorkspaceSectionCount } from "@/plugin/workspaceSectionDoor";
+export { useNeedsYouQueue } from "./projects-dashboard/useNeedsYouQueue";
 export { projectsDashboardViewRef } from "./projects-dashboard/projectsDashboardNavigation";
 export { ProjectThemeScope, useProjectTheme } from "./projects-dashboard/ProjectThemeScope";

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Where panes do not split, the edge of a pane is the pane: no edge preview, and
 // a tab that rested there joins the tabs.
-import { act, cleanup, createEvent, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
@@ -17,7 +17,7 @@ import {
   type SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
 import { TiledLayout } from "../TiledLayout";
-import { PANE_TAB_MIME, paneDropZoneAt, TAB_DROP_DWELL_MS } from "../paneTabStripModel";
+import { paneDropZoneAt } from "../paneTabStripModel";
 
 vi.mock("@/lib/buildFeatures", () => ({ egregoreChatEnabled: true, paneSplittingEnabled: false }));
 
@@ -60,40 +60,20 @@ function mount(initialLayout: ReturnType<typeof createDefaultLayout>) {
   return { view, get panes() { return treeLeaves(layout.state.regions.main.tree).map(leafTabIds); }, get layout() { return layout; } };
 }
 
-function drag(type: "dragOver" | "drop", target: HTMLElement, surfaceId: string) {
-  const event = createEvent[type](target, { bubbles: true, cancelable: true });
-  Object.defineProperties(event, {
-    clientX: { value: 395 },
-    clientY: { value: 200 },
-    dataTransfer: {
-      value: { types: [PANE_TAB_MIME], getData: () => surfaceId, dropEffect: "none", effectAllowed: "move" },
-    },
-  });
-  act(() => { fireEvent(target, event); });
-}
-
 it("an edge is the centre", () => {
   const rect = { left: 0, top: 0, width: 400, height: 400 };
   expect(paneDropZoneAt(rect, 395, 200)).toBe("center");
   expect(paneDropZoneAt(rect, 395, 200, 0.25, true)).toBe("right");
 });
 
-it("a terminal dropped on the edge of main becomes a tab there after resting, with no edge preview", () => {
+it("a terminal put down on the edge of main becomes a tab there", () => {
   const ids = createIdFactory();
   const start = createDefaultLayout(ids);
   const chat = start.activeSurfaceId;
   const opened = openTab(start, terminal, ids);
   const harness = mount(opened.state);
-  const frame = harness.view.container.querySelector<HTMLElement>("[data-pane-leaf]")!;
-  drag("dragOver", frame, opened.surfaceId);
-  expect(frame.querySelector(".lens-pane-drop-zone")).toBeNull();
-  // A drop in passing changes nothing.
-  drag("drop", frame, opened.surfaceId);
-  expect(harness.panes).toEqual([[chat], [opened.surfaceId]]);
-  drag("dragOver", frame, opened.surfaceId);
-  act(() => { vi.advanceTimersByTime(TAB_DROP_DWELL_MS + 1); });
-  expect(frame.querySelector('.lens-pane-drop-zone[data-zone="center"]')).not.toBeNull();
-  drag("drop", frame, opened.surfaceId);
+  const main = treeLeaves(opened.state.regions.main.tree)[0]!;
+  act(() => harness.layout.moveTab!(opened.surfaceId, { kind: "split", leafId: main.id, edge: "right" }));
   expect(harness.panes).toEqual([[chat, opened.surfaceId]]);
 });
 

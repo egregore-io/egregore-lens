@@ -1622,3 +1622,58 @@ it("keeps localStarting and localFirstStart alive for two minutes while a first 
     vi.useRealTimers();
   }
 });
+
+it("immediately surfaces failed crash-loop, older_daemon, and incompatible_store without resetting the two-minute ceiling", async () => {
+  vi.useFakeTimers();
+  const { ctx } = contextWith({ status: { connected: false } });
+  const store = new NexusStore(ctx);
+  let emit!: (s: unknown) => void;
+  const stop = store.watchDesktopStartup({
+    onNexusStatus(fn: typeof emit) { emit = fn; return () => {}; },
+  } as unknown as NonNullable<Window["lensElectron"]>);
+  try {
+    const attemptStart = Date.now();
+    emit({ ownership: "supervised", state: "starting", firstStart: true, startedAt: attemptStart, startupAttemptStartedAt: attemptStart });
+    await vi.advanceTimersByTimeAsync(90_000);
+    // A restart refreshes startedAt, but startupAttemptStartedAt anchors the 2-minute cap.
+    emit({ ownership: "supervised", state: "starting", firstStart: true, startedAt: Date.now(), startupAttemptStartedAt: attemptStart });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.getSnapshot().localStarting).toBe(false);
+
+    emit({
+      ownership: "supervised",
+      state: "failed",
+      lastError: "Gateway exited (code=1): recording_hotcache_permissions_invalid",
+      failureDetail: "Error: recording_hotcache_permissions_invalid",
+      logFilePath: "C:\\Users\\demo\\logs\\lens-nexus.jsonl",
+    });
+    expect(store.getSnapshot().localStarting).toBe(false);
+    expect(store.getSnapshot().localFailure?.reason).toContain("recording_hotcache_permissions_invalid");
+    expect(store.getSnapshot().localFailure?.details).toContain("lens-nexus.jsonl");
+
+    emit({
+      ownership: "none",
+      state: "older_daemon",
+      lastError: "An older Nexus (0.1.8) is running.",
+      olderDaemon: { pid: 4242, detectedVersion: "0.1.8", expectedVersion: "0.3.6", socketPath: null, reason: "older", details: "PID: 4242" },
+    });
+    expect(store.getSnapshot().localFailure).toBeNull();
+    expect(store.getSnapshot().localOlderDaemon?.detectedVersion).toBe("0.1.8");
+
+    emit({
+      ownership: "none",
+      state: "incompatible_store",
+      lastError: "Nexus cannot open the older store in /tmp/demo-nexus.",
+      incompatibleStore: {
+        storePath: "/tmp/demo-nexus",
+        reason: "unsupported Nexus database schema",
+        summary: "Nexus cannot open the older store in /tmp/demo-nexus (unsupported Nexus database schema).",
+        details: "unsupported Nexus database schema\nStore folder: /tmp/demo-nexus",
+      },
+    });
+    expect(store.getSnapshot().localIncompatibleStore?.storePath).toBe("/tmp/demo-nexus");
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});

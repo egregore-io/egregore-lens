@@ -1,5 +1,5 @@
 /** How full a conversation is: the loud part is taken, the thin line is room, the mark is where it makes room by itself. */
-import type { CSSProperties } from "react";
+import { useCallback, type CSSProperties } from "react";
 import { LineFigure, type LineSheet } from "@/ui/design/primitives";
 import "./fullnessWave.css";
 
@@ -26,11 +26,12 @@ function drawFullness({ ctx, width, height, time, ink }: LineSheet, percent: num
 
 export function FullnessWave({ usedPercent, label }: { usedPercent: number | null; label: string }) {
   const percent = Math.max(0, Math.min(100, usedPercent ?? 0));
+  const draw = useCallback((sheet: LineSheet) => drawFullness(sheet, percent), [percent]);
   return (
     <span className="nx-fullness" role="img" aria-label={label} style={{ "--nx-fullness-used": `${percent}%` } as CSSProperties}>
       <i aria-hidden="true" />
       <i aria-hidden="true" />
-      <LineFigure draw={(sheet) => drawFullness(sheet, percent)} />
+      <LineFigure draw={draw} />
     </span>
   );
 }

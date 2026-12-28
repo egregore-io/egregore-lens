@@ -12,6 +12,8 @@
  * notice, log, or toast.
  */
 
+import { PageMotion } from "@/ui/design/motion/PageMotion";
+import { useSideSheet } from "@/ui/design/motion/useSideSheet";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronRight,
@@ -32,12 +34,7 @@ import {
 } from "lucide-react";
 import { useSettingsLook } from "@/ui/design/patterns/settingRows";
 import { LineFigure, type LineSheet } from "@/ui/design/primitives/display/LineFigure";
-import type { DeviceKind, DeviceScope, IssuedEnrollment } from "./devicesApi";
-import {
-  InviteWithoutCodeError,
-  issueDeviceEnrollmentCommand,
-  sanitizeReachError,
-} from "./machinesDevicesCommands";
+import type { DeviceKind, DeviceScope } from "./devicesApi";
 import {
   REACH_WAY_SPECS,
   type LinkedMachineRowModel,
@@ -46,10 +43,11 @@ import {
   type PendingDeviceRequestModel,
   type ReachWayKind,
 } from "./machinesDevicesModel";
-import { QrTile } from "./components/access/AccessKit";
 import { Avatar } from "./components/NexusDirectory";
-import { pairingUrlFor } from "./components/PairDeviceModal";
-import { OneTimeCode } from "./OneTimeCode";
+import { InviteComputer } from "./linking/InviteComputer";
+import { JoinComputer } from "./linking/JoinComputer";
+import { PanelHead, useSeenChoice, WhoTheySee } from "./linking/linkParts";
+import { PairPhone } from "./linking/PairPhone";
 import { useNexusSnapshot } from "./hooks";
 import type { NexusUi } from "./runtime";
 import {
@@ -664,18 +662,23 @@ function DeviceDetail({
 
 function MachineDetail({
   machine,
+  localAgents,
   availableChannels,
   ui,
   busyKey,
   actions,
 }: {
   machine: LinkedMachineRowModel;
+  localAgents: MachinesDevicesViewModel["thisComputer"]["agents"];
   availableChannels: readonly string[];
   ui: NexusUi;
   busyKey: string | null;
   actions: MachinesDevicesHookActions;
 }) {
   const snapshot = useNexusSnapshot(ui.store);
+  const [asking, setAsking] = useState(false);
+  const stored = machine.raw.visibility;
+  const { seen, choose } = useSeenChoice(stored ?? null, (words) => actions.setVisibility(machine.node, words));
   return (
     <div data-testid="reach-detail-machine">
       <p className="nx-md-sheet-sub">{machine.summaryLine}</p>
@@ -738,16 +741,37 @@ function MachineDetail({
         </div>
       ) : null}
 
+      {!machine.mine && seen ? (
+        <>
+          <WhoTheySee
+            value={seen}
+            agents={localAgents}
+            onChange={choose}
+          />
+          {stored?.groups?.length ? (
+            <p className="nx-md-sheet-sub">Also these groups: {stored.groups.join(", ")}. A choice here replaces them.</p>
+          ) : null}
+        </>
+      ) : null}
+
+      {asking ? (
+        <p className="nx-md-sheet-sub" role="status">
+          {machine.node} no longer sees or messages your agents, and you no longer reach its agents. For a new link you need a new invitation.
+        </p>
+      ) : null}
       <div className="nx-md-actions">
         <button
           type="button"
           className="nx-md-btn"
           data-tone="danger"
           disabled={busyKey !== null}
-          onClick={() => void actions.removeMachine(machine.node)}
+          onClick={() => (asking ? void actions.removeMachine(machine.node) : setAsking(true))}
         >
-          {busyKey === `mac:rm:${machine.node}` ? "Removing…" : "Remove link"}
+          {busyKey === `mac:rm:${machine.node}` ? "Removing…" : asking ? "Yes, remove the link" : "Remove link"}
         </button>
+        {asking ? (
+          <button type="button" className="nx-md-btn" onClick={() => setAsking(false)}>Keep it</button>
+        ) : null}
       </div>
     </div>
   );
@@ -757,12 +781,12 @@ function AddSheetContent({
   ui,
   initialStep,
   busyKey,
-  wayIn,
+  model,
   actions,
   onClose,
 }: {
   ui: NexusUi;
-  wayIn: MachinesDevicesViewModel["wayIn"];
+  model: MachinesDevicesViewModel;
   initialStep: "phone" | "mine" | "talk" | "join" | null;
   busyKey: string | null;
   actions: MachinesDevicesHookActions;
@@ -771,68 +795,10 @@ function AddSheetContent({
   const [step, setStep] = useState<"choose" | "phone" | "mine" | "talk" | "join">(
     initialStep ?? "choose",
   );
-  // Secrets and pairing tokens stay strictly in local component state and are
-  // cleared on unmount/close — never persisted to any store, notice, or log.
-  const [issued, setIssued] = useState<IssuedEnrollment | null>(null);
-  const [localError, setLocalError] = useState<string | null>(null);
-  const [issuing, setIssuing] = useState(false);
-  const [invited, setInvited] = useState<{ code: string; expiresAt: number } | null>(null);
-  const [needsAddress, setNeedsAddress] = useState(false);
-  const [inviteAddress, setInviteAddress] = useState("");
-  const [leftInvite, setLeftInvite] = useState<string | null>(null);
-  const [inviteLabel, setInviteLabel] = useState("");
-  const [inviteCodeInput, setInviteCodeInput] = useState("");
-  const [tokenNode, setTokenNode] = useState("");
-  const [tokenUrl, setTokenUrl] = useState("");
-  const [tokenSecret, setTokenSecret] = useState("");
-  const [useManualToken, setUseManualToken] = useState(false);
-
-  useEffect(() => {
-    return () => {
-      setIssued(null);
-      setInvited(null);
-      setInviteCodeInput("");
-      setTokenSecret("");
-      setTokenUrl("");
-    };
-  }, []);
-
-  const handleIssuePhone = async () => {
-    setIssuing(true);
-    setLocalError(null);
-    try {
-      const result = await issueDeviceEnrollmentCommand(ui);
-      setIssued(result);
-    } catch (error) {
-      setLocalError(sanitizeReachError(error));
-    } finally {
-      setIssuing(false);
-    }
-  };
-
-  const handleInvite = async (mode: "owner" | "talk") => {
-    setLocalError(null);
-    setLeftInvite(null);
-    try {
-      const created = await actions.createInvite({
-        node: inviteLabel.trim() || undefined,
-        mode,
-        expiresInMs: 24 * 60 * 60 * 1000,
-        ...(needsAddress && inviteAddress.trim() ? { publicUrl: inviteAddress.trim() } : {}),
-      });
-      setInvited({ code: created.inviteCode!, expiresAt: created.invite.expiresAt });
-    } catch (error) {
-      if (error instanceof InviteWithoutCodeError) {
-        setNeedsAddress(true);
-        setLeftInvite(error.leftInviteId);
-      }
-      setLocalError(sanitizeReachError(error));
-    }
-  };
-
   if (step === "choose") {
     return (
       <div data-testid="reach-add-choose">
+        <PanelHead title="Add a machine or device">Connect a phone, browser, or another computer running Nexus.</PanelHead>
         <button
           type="button"
           className="nx-md-choice-card"
@@ -878,7 +844,7 @@ function AddSheetContent({
           <span className="nx-md-row-main">
             <span className="nx-md-row-name">Invite someone else’s computer</span>
             <span className="nx-md-row-sub">
-              They see your agents by name and can message them.
+              You choose which of your agents they see.
             </span>
           </span>
           <ChevronRight size={15} aria-hidden="true" />
@@ -904,254 +870,10 @@ function AddSheetContent({
     );
   }
 
-  if (step === "phone") {
-    const pairingLink = pairingUrlFor(issued, wayIn.address, wayIn.pairingReady);
-    return (
-      <div data-testid="reach-add-phone">
-        <p className="nx-md-sheet-sub">
-          Scan the code with your phone, or open the link in a browser. It works
-          once and disappears when you close this panel.
-        </p>
-        {localError ? (
-          <p className="nx-md-sheet-sub" role="alert">
-            {localError}
-          </p>
-        ) : null}
-        {issued ? (
-          <div className="nx-md-sheet-sec">
-            {pairingLink ? (
-              <>
-                <QrTile value={pairingLink} label="Pairing code for your phone" />
-                <OneTimeCode label="Pairing link" value={pairingLink} copy="Copy link" />
-              </>
-            ) : (
-              <p className="nx-md-sheet-sub" role="alert">
-                {wayIn.pairingReady
-                  ? "Phones cannot reach this computer yet, so there is no link. Open the way in first, then make a new code."
-                  : "This Nexus cannot pair phones safely yet, so there is no link. Update Nexus and try again."}
-              </p>
-            )}
-            <div className="nx-md-code-box">
-              {formatCodeWithGap(issued.confirmationCode)}
-            </div>
-            <p className="nx-md-sheet-sub">
-              When your device connects, check this number and approve it here.
-            </p>
-          </div>
-        ) : null}
-        <div className="nx-md-actions">
-          <button
-            type="button"
-            className="nx-md-btn"
-            data-tone="key"
-            disabled={issuing}
-            onClick={() => void handleIssuePhone()}
-          >
-            {issuing ? "Creating code…" : issued ? "Make a new code" : "Create pairing code"}
-          </button>
-          <button type="button" className="nx-md-btn" onClick={() => setStep("choose")}>
-            Back
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (step === "mine" || step === "talk") {
-    const mode = step === "mine" ? "owner" : "talk";
-    if (invited) {
-      return (
-        <div data-testid="reach-invite-code">
-          <h3>Send this code to the other computer</h3>
-          <p className="nx-md-sheet-sub">
-            There, in Machines and Devices: Add, Join with an invitation. It works once, until{" "}
-            {new Date(invited.expiresAt).toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" })}.
-          </p>
-          <OneTimeCode label="Invitation code" value={invited.code} copy="Copy code" />
-          <p className="nx-md-sheet-sub">
-            It is shown only now. When you close this, the code is gone, and you make a new invitation if it was not sent.
-          </p>
-          <div className="nx-md-actions">
-            <button type="button" className="nx-md-btn" onClick={onClose}>Done</button>
-          </div>
-        </div>
-      );
-    }
-    return (
-      <div data-testid="reach-add-invite">
-        <p className="nx-md-sheet-sub">
-          {step === "mine"
-            ? "Creates a one-time 24-hour invitation for another computer you own."
-            : "Creates a one-time 24-hour invitation. The other computer sees all your agents by name and can message them."}
-        </p>
-        <label className="nx-md-field">
-          <span>Computer name (optional)</span>
-          <input
-            type="text"
-            className="nx-md-input"
-            placeholder="laptop"
-            value={inviteLabel}
-            onChange={(e) => setInviteLabel(e.currentTarget.value)}
-          />
-        </label>
-        {needsAddress ? (
-          <label className="nx-md-field">
-            <span>Address the other computer can reach</span>
-            <input
-              type="text"
-              autoComplete="off"
-              className="nx-md-input"
-              placeholder="https://this-computer.example.com"
-              value={inviteAddress}
-              onChange={(e) => setInviteAddress(e.currentTarget.value)}
-            />
-          </label>
-        ) : null}
-        {localError ? <p className="nx-md-sheet-sub" role="alert">{localError}</p> : null}
-        {leftInvite ? (
-          <button type="button" className="nx-md-btn" data-size="sm" disabled={busyKey !== null}
-            onClick={() => void actions.revokeInvite(leftInvite)}>
-            Cancel that invitation
-          </button>
-        ) : null}
-        <div className="nx-md-actions">
-          <button
-            type="button"
-            className="nx-md-btn"
-            data-tone="key"
-            disabled={busyKey !== null || (needsAddress && !inviteAddress.trim())}
-            onClick={() => void handleInvite(mode)}
-          >
-            {busyKey === "inv:create" ? "Creating…" : "Create invitation"}
-          </button>
-          <button type="button" className="nx-md-btn" onClick={() => setStep("choose")}>
-            Back
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div data-testid="reach-add-join">
-      <div className="nx-md-actions" style={{ marginTop: 0, marginBottom: 12 }}>
-        <button
-          type="button"
-          className="nx-md-btn"
-          data-size="sm"
-          data-tone={!useManualToken ? "key" : undefined}
-          onClick={() => setUseManualToken(false)}
-        >
-          Invitation code
-        </button>
-        <button
-          type="button"
-          className="nx-md-btn"
-          data-size="sm"
-          data-tone={useManualToken ? "key" : undefined}
-          onClick={() => setUseManualToken(true)}
-        >
-          Direct token
-        </button>
-      </div>
-
-      {!useManualToken ? (
-        <>
-          <label className="nx-md-field">
-            <span>Invitation code</span>
-            <input
-              type="password"
-              autoComplete="off"
-              className="nx-md-input"
-              placeholder="Paste invitation code"
-              value={inviteCodeInput}
-              onChange={(e) => setInviteCodeInput(e.currentTarget.value)}
-            />
-          </label>
-          <div className="nx-md-actions">
-            <button
-              type="button"
-              className="nx-md-btn"
-              data-tone="key"
-              disabled={busyKey !== null || !inviteCodeInput.trim()}
-              onClick={async () => {
-                // Kept when it did not work: it may be the only copy.
-                if (await actions.acceptInvite(inviteCodeInput.trim())) setInviteCodeInput("");
-              }}
-            >
-              {busyKey === "inv:accept" ? "Linking…" : "Link computer"}
-            </button>
-            <button type="button" className="nx-md-btn" onClick={onClose}>
-              Cancel
-            </button>
-          </div>
-        </>
-      ) : (
-        <>
-          <label className="nx-md-field">
-            <span>Computer name</span>
-            <input
-              type="text"
-              className="nx-md-input"
-              placeholder="builder-1"
-              value={tokenNode}
-              onChange={(e) => setTokenNode(e.currentTarget.value)}
-            />
-          </label>
-          <label className="nx-md-field">
-            <span>Address</span>
-            <input
-              type="text"
-              autoComplete="off"
-              className="nx-md-input"
-              placeholder="https://builder.example.com"
-              value={tokenUrl}
-              onChange={(e) => setTokenUrl(e.currentTarget.value)}
-            />
-          </label>
-          <label className="nx-md-field">
-            <span>Token</span>
-            <input
-              type="password"
-              autoComplete="off"
-              className="nx-md-input"
-              placeholder="Paste token"
-              value={tokenSecret}
-              onChange={(e) => setTokenSecret(e.currentTarget.value)}
-            />
-          </label>
-          <div className="nx-md-actions">
-            <button
-              type="button"
-              className="nx-md-btn"
-              data-tone="key"
-              disabled={
-                busyKey !== null ||
-                !tokenNode.trim() ||
-                !tokenUrl.trim() ||
-                !tokenSecret.trim()
-              }
-              onClick={async () => {
-                const payload = {
-                  node: tokenNode.trim(),
-                  url: tokenUrl.trim(),
-                  token: tokenSecret.trim(),
-                };
-                if (!(await actions.linkByToken(payload))) return;
-                setTokenSecret("");
-                setTokenUrl("");
-              }}
-            >
-              {busyKey === "link:token" ? "Linking…" : "Link computer"}
-            </button>
-            <button type="button" className="nx-md-btn" onClick={onClose}>
-              Cancel
-            </button>
-          </div>
-        </>
-      )}
-    </div>
-  );
+  const back = () => setStep("choose");
+  if (step === "phone") return <PairPhone ui={ui} model={model} busyKey={busyKey} actions={actions} onBack={back} onClose={onClose} />;
+  if (step === "join") return <JoinComputer model={model} busyKey={busyKey} actions={actions} onClose={onClose} />;
+  return <InviteComputer ui={ui} model={model} mine={step === "mine"} busyKey={busyKey} actions={actions} onBack={back} onClose={onClose} />;
 }
 
 function DetailPanel({
@@ -1329,7 +1051,9 @@ function DetailPanel({
           </div>
         </div>
         <MachineDetail
+          key={machine.node}
           machine={machine}
+          localAgents={model.thisComputer.agents}
           availableChannels={model.availableChannels}
           ui={ui}
           busyKey={busyKey}
@@ -1383,6 +1107,7 @@ export function MachinesDevicesDeco({
   acceptSettingsIntent = true,
 }: MachinesDevicesDecoProps) {
   const look = useSettingsLook();
+  const sideSheet = useSideSheet();
   const snapshot = useNexusSnapshot(ui.store);
   const { state, actions } = useMachinesDevices(ui, {
     initialNode,
@@ -1487,6 +1212,7 @@ export function MachinesDevicesDeco({
 
   return (
     <div className="nx-md-shell" data-testid="machines-devices-deco">
+      <PageMotion page={state.view} />
       <header className="nx-md-head">
         <div className="nx-md-head-title">
           <h1>Machines and Devices</h1>
@@ -1601,7 +1327,7 @@ export function MachinesDevicesDeco({
           <div className="nx-md-skel" />
         </div>
       ) : state.view === "map" ? (
-        <div className="nx-md-body" data-testid="reach-map-view">
+        <div key="map" className="nx-md-body" data-testid="reach-map-view">
           <div className="nx-md-map">
             <MapFigure
               items={mapEntries.positioned}
@@ -1706,7 +1432,7 @@ export function MachinesDevicesDeco({
           </div>
         </div>
       ) : state.view === "cards" ? (
-        <div className="nx-md-body" data-testid="reach-cards-view">
+        <div key="cards" className="nx-md-body" data-testid="reach-cards-view">
           <div className="nx-md-cards">
             <div className="nx-md-cards-top">
               <section className="nx-md-hero" data-testid="reach-hero-card">
@@ -2003,7 +1729,7 @@ export function MachinesDevicesDeco({
           </div>
         </div>
       ) : (
-        <div className="nx-md-body" data-testid="reach-list-view">
+        <div key="list" className="nx-md-body" data-testid="reach-list-view">
           <div className="nx-md-split">
             <div className="nx-md-list-col">
               {model.pendingRequests.length > 0 ? (
@@ -2178,7 +1904,7 @@ export function MachinesDevicesDeco({
             if (event.target === event.currentTarget) actions.closeSheet();
           }}
         >
-          <aside className="nx-md-sheet" data-testid="reach-sheet" aria-label="Details">
+          <aside ref={sideSheet} className="nx-md-sheet" data-testid="reach-sheet" aria-label="Details">
             <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 4 }}>
               <button
                 type="button"
@@ -2200,24 +1926,14 @@ export function MachinesDevicesDeco({
                 ui={ui}
               />
             ) : state.sheet.kind === "add" ? (
-              <>
-                <div className="nx-md-sheet-head">
-                  <div>
-                    <h2>Add a machine or device</h2>
-                    <p className="nx-md-sheet-sub">
-                      Connect a phone, browser, or another computer running Nexus.
-                    </p>
-                  </div>
-                </div>
-                <AddSheetContent
-                  ui={ui}
-                  initialStep={state.sheet.step ?? null}
-                  busyKey={state.busyKey}
-                  wayIn={state.model.wayIn}
-                  actions={actions}
-                  onClose={actions.closeSheet}
-                />
-              </>
+              <AddSheetContent
+                ui={ui}
+                initialStep={state.sheet.step ?? null}
+                busyKey={state.busyKey}
+                model={state.model}
+                actions={actions}
+                onClose={actions.closeSheet}
+              />
             ) : (
               <div data-testid="reach-removed-sheet">
                 <div className="nx-md-sheet-head">

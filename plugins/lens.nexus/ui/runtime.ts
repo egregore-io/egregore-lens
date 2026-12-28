@@ -239,6 +239,7 @@ import {
   notifyPeerLinksChanged,
   peerLinksLookupScopeKey,
 } from "./linksApi";
+import { notifyDevicesChanged } from "./devicesStore";
 import {
   findExactRuntimeForMember,
   isRuntimeCompactionLive,
@@ -2610,6 +2611,7 @@ export class NexusUi {
           this.store.refreshFromRosterEvent(details);
         },
         peerLinksChanged: notifyPeerLinksChanged,
+        devicesChanged: notifyDevicesChanged,
       })) {
         return;
       }
@@ -2683,6 +2685,7 @@ export class NexusUi {
             routeNexusLaneGap(lane, {
               refreshFleet: () => void this.store.refresh(),
               peerLinksChanged: notifyPeerLinksChanged,
+              devicesChanged: notifyDevicesChanged,
               // A missed transcript head: re-read every observed session (seq unknown).
               resyncTranscripts: () => {
                 // The foreground ACK also publishes connected, which resyncs
@@ -2792,6 +2795,7 @@ export class NexusUi {
         }),
     });
     this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive);
+    this.bridgeCommands.gatewayNow = () => this.store.getSnapshot().status?.gatewayUrl ?? null;
     this.bridgeMcpGrants = new BridgeMcpGrantsClient(this.bridgeLive);
     registerMcpGrantsBridgeUi(this.ctx.backend, this);
     this.bridgeMcpGrantsUnsub = this.bridgeMcpGrants.subscribeChanged((detail) => {
@@ -3002,6 +3006,10 @@ export class NexusUi {
             }
           }
         }
+      }),
+      this.bridgeCommands.onMessageArrived(({ text, ...message }) => {
+        // The backend knows which of the agent's questions it touches. It never holds up the chat.
+        void this.ctx.backend.invoke("message_arrived", { ...message, message: text }).catch(() => {});
       }),
       this.bridgeCommands.onQueueEvent((queueEvent) => {
         if (!isBridgeFeatureEnabled("send") || !this.bridgeCommands.isAvailable()) return;
@@ -16778,6 +16786,7 @@ export class NexusUi {
         agentId: input.agentId,
         name: input.name,
         text: input.message,
+        fromChat: false,
         ...(metadata ? { metadata } : {}),
       });
       if (outcome.status === "done") {
@@ -17112,6 +17121,7 @@ export class NexusUi {
                 message: body,
                 idempotencyKey,
                 expectedGatewayUrl: verification.exactRecipient.gatewayUrl,
+                fromChat: true,
               });
             }
           } catch (error) {

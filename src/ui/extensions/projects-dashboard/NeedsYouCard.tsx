@@ -17,7 +17,7 @@ import { AboutChange, linkedChangeOf } from "./AboutChange";
 import { useDecisionCardSender, useTicketNoteSender } from "./DecisionDiscussSlot";
 import { AskUserConversation, CopyCommand, SignInRow } from "./NeedsYouAnswers";
 import { askUserSetOf, useNeedsYouAnswerDoor } from "./needsYouAskUser";
-import { answeredInWords, openAgentChat, openConversationAt, requestLink, resolveSignInSessionTarget, systemRequester, type AgentAddress } from "./needsYouRequest";
+import { ANSWERED_IN_CHAT, answeredInWords, openAgentChat, openConversationAt, requestLink, resolveSignInSessionTarget, systemRequester, wroteToAsker, type AgentAddress } from "./needsYouRequest";
 import { AboutTicket, ArchiveNeedButtons, OpenNeedTicket, TicketNeedButtons, TicketNeedDiscussion, TicketNeedText, useDecisionAnswer, type NeedBody } from "./ProjectNeedActions";
 import type { AdmittedDecision, DecisionNoteSender } from "./projectDecisions";
 import { NeedRefused, recordNeed, type ProjectsHomeNeed, type useNeedReceipts } from "./ProjectsHomeNeedsModel";
@@ -319,6 +319,12 @@ function RequestedCard({ row, body, ...place }: RowProps<"request">) {
     return recorded.ok;
   };
 
+  const wrote = wroteToAsker(item, who, place.now);
+  const answered = () => recordNeed(row, "Answered", async () => {
+    await resolve!({ id: item.id, resolution_reason: ANSWERED_IN_CHAT });
+    return undefined;
+  });
+
   const nothing = () => {};
   return <NeedCard {...shared({ row, ...place })}
     face={<Face name={who} project={row.project.id} />} who={who}
@@ -327,7 +333,10 @@ function RequestedCard({ row, body, ...place }: RowProps<"request">) {
     }, { area: "needs-you", action: "open-chat", message: "Could not open the chat." }) : undefined}
     why={row.why} withoutWhy={NO_REASON}
     about={linkedChange && <AboutChange target={linkedChange} />}
-    actions={!signIn && !asks && resolve && <>
+    actions={wrote && resolve ? <>
+      <span>{wrote}</span>
+      <Button variant="outline" size="sm" title="That was the answer. It leaves the list." onClick={() => void answered()}>Answered</Button>
+    </> : !signIn && !asks && resolve && <>
       <Button variant="primary" size="sm" title="It is checked and marked done, and the agent is told" onClick={() => void finish(false)}>
         {refused ? "Check again" : "Done"}
       </Button>

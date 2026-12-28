@@ -123,7 +123,7 @@ it("reads a stepped-aside narrow rail as closed: Show side panel reveals it with
     const tabArea = view.container.querySelector<HTMLElement>(".lens-header-side-tab-area");
     expect(tabArea?.dataset.visible).toBe("false");
     expect(view.container.querySelector(".lens-header-rail-seat")).toBeNull();
-    expect(document.documentElement.style.getPropertyValue("--side-panel-width-px") || "0px").toBe("0px");
+    expect(view.container.querySelector<HTMLElement>(".lens-app-header")?.style.getPropertyValue("--side-panel-width-px") || "0px").toBe("0px");
     fireEvent.click(view.getByTitle("Show side panel"));
     expect(rail()?.dataset.narrowOverlay).toBe("true");
     expect(layout.state.regions.right.mode).toBe("open");
@@ -180,7 +180,7 @@ it("the visible narrow overlay has a usable frame row without reserving main ins
     const rail = harness.rail()!;
     expect(rail.dataset.narrowOverlay).toBe("true");
     await waitFor(() => {
-      expect(document.documentElement.style.getPropertyValue("--side-panel-width-px")).toBe("0px");
+      expect(harness.view.container.querySelector<HTMLElement>(".lens-app-header")?.style.getPropertyValue("--side-panel-width-px")).toBe("0px");
     });
     const seat = harness.view.container.querySelector(".lens-header-rail-seat");
     const outerWidth = seat?.closest<HTMLElement>(".lens-app-header")?.style.getPropertyValue("--lens-header-side-width");

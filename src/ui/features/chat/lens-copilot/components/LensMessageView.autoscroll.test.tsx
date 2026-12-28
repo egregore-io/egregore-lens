@@ -967,4 +967,218 @@ describe("LensMessageView autoscroll", () => {
     fireEvent.scroll(scroller);
     expect(document.querySelector("[data-lens-jump-to-latest]")).not.toBeNull();
   });
+
+  it("restores a detached reader's anchored row position after window resize settles", async () => {
+    const rows = [
+      { ...userMessage, id: "u-anchor", content: "Anchored user prompt", timestamp: 1 },
+      { ...assistantMessage, id: "a-anchor", content: "Anchored assistant reply", timestamp: 2 },
+    ];
+    const view = render(<LensMessageView viewModel={viewModel({ messages: rows, rows })} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 2000,
+      clientHeight: 500,
+      scrollTop: 730,
+    });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    let rowTop = 700;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 800, 500);
+      if (this.dataset?.readingRow) return new DOMRect(0, rowTop - geometry.scrollTop, 800, 120);
+      return originalRect.call(this);
+    };
+    try {
+      // Detach upward so restorePosition records the anchored row at scrollTop 730 (offset -30).
+      fireEvent.keyDown(scroller, { key: "PageUp" });
+      fireEvent.scroll(scroller);
+      expect(document.querySelector("[data-lens-jump-to-latest]")).not.toBeNull();
+
+      // Start window resize, reflow the anchored row from 700 to 850, and fire ResizeObserver.
+      window.dispatchEvent(new Event("resize"));
+      rowTop = 850;
+      fireResize(scroller.firstElementChild!);
+      // Deferred during the active resize window.
+      expect(geometry.scrollTop).toBe(730);
+
+      // Once the 120ms settle window expires, restorePosition replays and aligns to 880.
+      await new Promise<void>((resolve) => setTimeout(resolve, 175));
+      expect(geometry.scrollTop).toBe(880);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      view.unmount();
+    }
+  });
+
+  it("cancels remount restore when a reader natively scrolls during window resize", async () => {
+    const rows = [
+      { ...userMessage, id: "u-remount-resize", content: "Anchored user prompt", timestamp: 1 },
+      { ...assistantMessage, id: "a-remount-resize", content: "Anchored assistant reply", timestamp: 2 },
+    ];
+    const first = render(<LensMessageView viewModel={viewModel({ messages: rows, rows, chatId: "chat-remount-resize" })} />);
+    const firstScroller = messagesElement();
+    scrollGeometry(firstScroller, { scrollHeight: 2000, clientHeight: 500, scrollTop: 730 });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    let rowTop = 700;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === firstScroller || this.hasAttribute?.("data-lens-copilot-messages")) {
+        return new DOMRect(0, 0, 800, 500);
+      }
+      if (this.dataset?.readingRow) {
+        const scroller = this.closest<HTMLElement>("[data-lens-copilot-messages]");
+        return new DOMRect(0, rowTop - (scroller?.scrollTop ?? 0), 800, 120);
+      }
+      return originalRect.call(this);
+    };
+    try {
+      // Save reading position at scrollTop 730 (offset -30 from rowTop 700).
+      fireEvent.keyDown(firstScroller, { key: "PageUp" });
+      fireEvent.scroll(firstScroller);
+      first.unmount();
+
+      // Remount with row moved to 850 -> restores to 880.
+      rowTop = 850;
+      const second = render(<LensMessageView viewModel={viewModel({ messages: rows, rows, chatId: "chat-remount-resize" })} />);
+      const secondScroller = messagesElement();
+      const secondGeo = scrollGeometry(secondScroller, { scrollHeight: 2000, clientHeight: 500, scrollTop: 880 });
+      fireEvent.scroll(secondScroller);
+
+      // Start window resize, native scroll to 930, fire ResizeObserver, wait 175ms.
+      window.dispatchEvent(new Event("resize"));
+      secondGeo.scrollTop = 930;
+      fireEvent.scroll(secondScroller);
+      fireResize(secondScroller.firstElementChild!);
+      await new Promise<void>((resolve) => setTimeout(resolve, 175));
+      expect(secondGeo.scrollTop).toBe(930);
+      second.unmount();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("remembers a wheel scroll offset made during window resize before reflow", async () => {
+    const rows = [
+      { ...userMessage, id: "u-wheel-resize", content: "Anchored user prompt", timestamp: 1 },
+      { ...assistantMessage, id: "a-wheel-resize", content: "Anchored assistant reply", timestamp: 2 },
+    ];
+    const view = render(<LensMessageView viewModel={viewModel({ messages: rows, rows, chatId: "chat-wheel-resize" })} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, { scrollHeight: 2000, clientHeight: 500, scrollTop: 730 });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    let rowTop = 700;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 800, 500);
+      if (this.dataset?.readingRow) return new DOMRect(0, rowTop - geometry.scrollTop, 800, 120);
+      return originalRect.call(this);
+    };
+    try {
+      fireEvent.keyDown(scroller, { key: "PageUp" });
+      fireEvent.scroll(scroller);
+      expect(document.querySelector("[data-lens-jump-to-latest]")).not.toBeNull();
+
+      // Start window resize, wheel from 730 to 750 BEFORE reflow moves row 700 -> 850.
+      window.dispatchEvent(new Event("resize"));
+      fireEvent.wheel(scroller, { deltaY: 20 });
+      geometry.scrollTop = 750;
+      fireEvent.scroll(scroller);
+      rowTop = 850;
+      fireResize(scroller.firstElementChild!);
+
+      await new Promise<void>((resolve) => setTimeout(resolve, 175));
+      expect(geometry.scrollTop).toBe(900);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      view.unmount();
+    }
+  });
+
+  it("drops stale deferred row updates when older turns prepend before the flush rAF runs", () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const originalRaf = window.requestAnimationFrame;
+    const originalCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = (cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    };
+    window.cancelAnimationFrame = () => {};
+
+    const baseTurns = Array.from({ length: 120 }, (_, i) => ({
+      ...assistantMessage,
+      id: `m-${i}`,
+      content: `Turn ${i} body`,
+      timestamp: i + 100,
+    }));
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rowHeightFor = (el: HTMLElement) => {
+      const key = el.dataset?.turnKey ?? "";
+      return key.includes("m-89") ? 978 : 80;
+    };
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.hasAttribute?.("data-lens-copilot-messages")) {
+        return new DOMRect(0, 0, 800, 500);
+      }
+      if (this.dataset?.turnKey) {
+        return new DOMRect(0, 0, 800, rowHeightFor(this));
+      }
+      return originalRect.call(this);
+    };
+
+    try {
+      const view = render(
+        <LensMessageView
+          viewModel={viewModel({
+            chatId: "chat-prepend-flush",
+            messages: baseTurns,
+            rows: baseTurns,
+          })}
+        />,
+      );
+      const scroller = messagesElement();
+      scrollGeometry(scroller, { scrollHeight: 9600, clientHeight: 500, scrollTop: 4800 });
+
+      // Trigger width-change re-measurement (schedules deferred flushBatch rAF).
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this.hasAttribute?.("data-lens-copilot-messages")) {
+          return new DOMRect(0, 0, 695, 500);
+        }
+        if (this.dataset?.turnKey) {
+          return new DOMRect(0, 0, 695, rowHeightFor(this));
+        }
+        return originalRect.call(this);
+      };
+      fireResize(scroller);
+
+      // Prepend 5 older turns BEFORE draining queued rAF callbacks.
+      const prepended = [
+        ...Array.from({ length: 5 }, (_, i) => ({
+          ...assistantMessage,
+          id: `older-${i}`,
+          content: `Older ${i}`,
+          timestamp: i + 1,
+        })),
+        ...baseTurns,
+      ];
+      view.rerender(
+        <LensMessageView
+          viewModel={viewModel({
+            chatId: "chat-prepend-flush",
+            messages: prepended,
+            rows: prepended,
+          })}
+        />,
+      );
+
+      // Drain all deferred rAF callbacks; none may throw or mis-assign m-89's 978px height.
+      for (const cb of rafCallbacks.splice(0)) cb(16);
+      const rows = Array.from(scroller.querySelectorAll<HTMLElement>("[data-turn-key]"));
+      const shifted87 = rows.find((el) => el.dataset.turnKey?.includes("m-87"));
+      if (shifted87) {
+        expect(Number.parseFloat(shifted87.style.height || "0")).not.toBeCloseTo(978, 0);
+      }
+      view.unmount();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCancelRaf;
+    }
+  });
 });

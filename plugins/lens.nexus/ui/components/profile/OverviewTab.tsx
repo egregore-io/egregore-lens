@@ -1,5 +1,6 @@
 // Overview: what the agent runs on, its current task, usage, the exact
 // session, its identity and its project memberships.
+import { BarFill } from "@/ui/design/motion/Rolls";
 import { useState, type ReactNode } from "react";
 import { Briefcase, ChevronRight, ChevronsUpDown, CircleUserRound, SquareTerminal } from "lucide-react";
 import type { NexusUi } from "../../runtime";
@@ -27,7 +28,7 @@ function Meter({ label, percent, detail }: { label: string; percent: number | un
       </div>
       {value === null ? null : (
         <span role="meter" aria-label={`${label} remaining`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value}>
-          <i style={{ width: `${value}%` }} />
+          <BarFill percent={value} />
         </span>
       )}
       <small>{detail}</small>

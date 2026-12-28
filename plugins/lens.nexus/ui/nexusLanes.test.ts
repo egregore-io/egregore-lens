@@ -80,6 +80,16 @@ describe("roster change stream", () => {
     expect(routeRosterChanged({ kind: "loops_changed" }, { refreshFleet, peerLinksChanged })).toBe(false);
   });
 
+  it("tells the devices view when a phone asks or the way in changes, also after a gap", () => {
+    const actions = { refreshFleet: vi.fn(), resyncTranscripts: vi.fn(), peerLinksChanged: vi.fn(), devicesChanged: vi.fn() };
+    routeRosterChanged({ kind: "roster_changed", keys: ["devices"] }, actions);
+    expect([actions.devicesChanged.mock.calls.length, actions.refreshFleet.mock.calls.length]).toEqual([1, 0]);
+    routeRosterChanged({ kind: "roster_changed", keys: [], resync: true }, actions);
+    routeNexusLaneGap("lens.nexus/agents", actions);
+    routeNexusLaneGap("lens.nexus/messages", actions);
+    expect(actions.devicesChanged).toHaveBeenCalledTimes(3);
+  });
+
   it("a gap on the link lane also re-reads peer links", () => {
     const actions = { refreshFleet: vi.fn(), resyncTranscripts: vi.fn(), peerLinksChanged: vi.fn() };
     routeNexusLaneGap("lens.nexus/link", actions);

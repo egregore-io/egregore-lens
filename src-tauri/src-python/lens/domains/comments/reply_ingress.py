@@ -151,12 +151,15 @@ _CLI_INVOKE_ALLOWED_METHODS = frozenset({
     "board.jira_list_projects",
     "board.jira_project_links",
     "board.jira_link_project",
+    "board.jira_set_inbound",
+    "board.jira_resolve_conflict",
     "board.jira_list_statuses",
     "board.jira_set_project",
     "board.jira_set_status_mapping",
     "board.jira_disconnect_impact",
     "board.jira_disconnect",
     "board.jira_sync_now",
+    "activity.review_reminder_check",
 })
 
 

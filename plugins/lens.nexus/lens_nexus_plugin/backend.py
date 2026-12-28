@@ -301,6 +301,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusLinkInviteRevokeArgs,
     NexusLinkAcceptPreviewArgs,
     NexusLinkAcceptArgs,
+    NexusLinkVisibilitySetArgs,
     NexusLinkThreadsListResult,
     NexusLinkThreadArgs,
     NexusSessionPresenceArgs,
@@ -370,6 +371,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusReadMessageResult,
     NexusOkResult,
     NexusDmAgentArgs,
+    NexusMessageArrivedArgs,
     NexusBoardNotificationArgs,
     NexusQuotaNotificationArgs,
     NexusQuotaNotificationResult,
@@ -1834,6 +1836,7 @@ class NexusBackend:
         self._http_pool_loop_ids: dict[int, int] = {}
         self._portable_scope = None
         self._session_source_generation = self._observers.source_generation
+        self._question_notes: set[asyncio.Task[Any]] = set()
         self._recording_auth = RecordingAuth()
         self._control_auth = LocalOperatorAuth()
         self._control_scope = None
@@ -2823,23 +2826,34 @@ class NexusBackend:
             gateway, app_handle, self._topics_for(gateway), auth,
         )
 
+    @staticmethod
+    def _usable_str(value: Any) -> str | None:
+        return value if isinstance(value, str) and bool(value.strip()) else None
+
+    @staticmethod
+    def _read_legacy_config_dict() -> dict[str, Any]:
+        legacy_path = _legacy_config_path()
+        if not legacy_path.is_file():
+            return {}
+        try:
+            parsed = json.loads(legacy_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as err:
+            logger.error("nexus.json unreadable at %s: %s", legacy_path, err)
+            return {}
+        if not isinstance(parsed, dict):
+            logger.error("nexus.json invalid root type at %s: %s", legacy_path, type(parsed).__name__)
+            return {}
+        return parsed
+
     # -- config ---------------------------------------------------------------
     async def _resolve_gateway(self) -> tuple[str, str]:
         """Contract C6: read every configured candidate, then resolve."""
         storage = self._host.storage
         discovered = _gateway_discovery()
-        legacy: dict[str, Any] = {}
-        legacy_path = _legacy_config_path()
-        if legacy_path.is_file():
-            try:
-                legacy = json.loads(legacy_path.read_text())
-            except (OSError, json.JSONDecodeError) as err:
-                logger.error(
-                    "nexus.json unreadable at %s: %s", legacy_path, err
-                )
-        stored_url = storage.get("gatewayUrl")
-        gateway_choice = storage.get("gatewayChoice")
-        raw_env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
+        legacy = self._read_legacy_config_dict()
+        stored_url = self._usable_str(storage.get("gatewayUrl"))
+        gateway_choice = self._usable_str(storage.get("gatewayChoice"))
+        raw_env_url = self._usable_str(os.environ.get("LENS_NEXUS_GATEWAY_URL"))
         # Launch env is a first-run default only: once the user has saved a
         # Gateway URL or explicitly switched to Auto-detect, env never wins
         # or re-applies over their choice.
@@ -2848,7 +2862,7 @@ class NexusBackend:
             if (stored_url or gateway_choice in ("manual", "auto"))
             else raw_env_url
         )
-        legacy_url = legacy.get("gatewayUrl")
+        legacy_url = self._usable_str(legacy.get("gatewayUrl"))
         config = (env_url, stored_url, discovered.get("url"), discovered.get("pid"),
                   discovered.get("instanceId"), legacy_url)
         self._remember_local_terminal_gateway(discovered)
@@ -2888,24 +2902,23 @@ class NexusBackend:
         recorded gateway cannot prove where it belongs — fail closed, zero
         HTTP / zero WS. Presence alone stopped being proof the moment the
         effective URL could change under manual/discovery fallback."""
-        env_bearer = os.environ.get("LENS_NEXUS_BEARER")
+        rejected = getattr(self, "_rejected_explicit_auth_urls", None)
+        if rejected and url in rejected:
+            return None
+        env_bearer = self._usable_str(os.environ.get("LENS_NEXUS_BEARER"))
         if env_bearer:
-            env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
+            env_url = self._usable_str(os.environ.get("LENS_NEXUS_GATEWAY_URL"))
             if env_url == url:
                 return env_bearer
-        stored = self._host.storage.get("bearer")
+        stored = self._usable_str(self._host.storage.get("bearer"))
         if stored:
-            bound = self._host.storage.get("bearerGatewayUrl")
+            bound = self._usable_str(self._host.storage.get("bearerGatewayUrl"))
             if bound == url:
                 return stored
-        legacy_path = _legacy_config_path()
-        if legacy_path.is_file():
-            try:
-                legacy = json.loads(legacy_path.read_text())
-            except (OSError, json.JSONDecodeError):
-                return None
-            if legacy.get("bearer") and legacy.get("gatewayUrl") == url:
-                return legacy.get("bearer")
+        legacy = self._read_legacy_config_dict()
+        legacy_bearer = self._usable_str(legacy.get("bearer"))
+        if legacy_bearer and self._usable_str(legacy.get("gatewayUrl")) == url:
+            return legacy_bearer
         return None
 
     def _scoped_bearer(self, url: str) -> str | None:
@@ -2914,23 +2927,98 @@ class NexusBackend:
         if configured or scope is None or scope.gateway != url:
             return configured
         # Synchronous readiness never treats expired or replaced authority as live.
-        if self._has_explicit_credentials() or scope.generation != self._session_source_generation:
+        if self._has_explicit_credentials(url) or scope.generation != self._session_source_generation:
             return None
         return self._control_auth.bearer(scope)
 
-    def _has_explicit_credentials(self) -> bool:
-        if "LENS_NEXUS_BEARER" in os.environ:
+    def _is_user_chosen_other_gateway(self, url: str, source: str | None = None) -> bool:
+        """True when the user explicitly chose a Gateway other than the local discovered one.
+        A sign-in for another Gateway must never be silently replaced by local operator access."""
+        if not url:
+            return False
+        if not is_local_gateway_url(url):
             return True
-        if any(self._host.storage.get(key) is not None for key in ("bearer", "humanCookie", "csrfToken")):
-            return True
-        path = _legacy_config_path()
-        if path.is_file():
-            try:
-                legacy = json.loads(path.read_text())
-                return not isinstance(legacy, dict) or legacy.get("bearer") is not None
-            except (OSError, ValueError):
+        try:
+            choice = self._host.storage.get("gatewayChoice")
+            stored_url = self._host.storage.get("gatewayUrl")
+        except Exception:
+            return False
+        if choice == "manual" and isinstance(stored_url, str) and stored_url.rstrip("/") == url.rstrip("/"):
+            discovered = _gateway_discovery()
+            discovered_url = discovered.get("url") if isinstance(discovered, dict) else None
+            if not isinstance(discovered_url, str) or discovered_url.rstrip("/") != url.rstrip("/"):
                 return True
         return False
+
+    def _has_explicit_credentials(self, url: str | None = None) -> bool:
+        """True ONLY when saved/env credentials are complete and usable for the active Gateway.
+        Half-pairs (e.g. humanCookie without csrfToken or authGatewayUrl), credentials minted for
+        a different Gateway, and unreadable/corrupt legacy nexus.json files never block normal
+        local operator access."""
+        target_url = url
+        if target_url is None:
+            prior = getattr(self, "_last_gateway_selection", None)
+            if prior and isinstance(prior[1], tuple) and prior[1]:
+                target_url = prior[1][0]
+            else:
+                scope = getattr(self, "_control_scope", None)
+                if scope is not None:
+                    target_url = scope.gateway
+
+        rejected = getattr(self, "_rejected_explicit_auth_urls", None)
+        if target_url is not None and rejected and target_url in rejected:
+            return False
+
+        env_bearer = self._usable_str(os.environ.get("LENS_NEXUS_BEARER"))
+        env_url = self._usable_str(os.environ.get("LENS_NEXUS_GATEWAY_URL"))
+        if env_bearer and env_url and (target_url is None or env_url == target_url):
+            return True
+
+        storage = self._host.storage
+        stored_bearer = self._usable_str(storage.get("bearer"))
+        bearer_url = self._usable_str(storage.get("bearerGatewayUrl"))
+        if stored_bearer and bearer_url and (target_url is None or bearer_url == target_url):
+            return True
+
+        cookie = self._usable_str(storage.get("humanCookie"))
+        csrf = self._usable_str(storage.get("csrfToken"))
+        auth_url = self._usable_str(storage.get("authGatewayUrl"))
+        if cookie and csrf and auth_url and (target_url is None or auth_url == target_url):
+            return True
+
+        legacy = self._read_legacy_config_dict()
+        legacy_bearer = self._usable_str(legacy.get("bearer"))
+        legacy_url = self._usable_str(legacy.get("gatewayUrl"))
+        if legacy_bearer and legacy_url and (target_url is None or legacy_url == target_url):
+            return True
+        return False
+
+    def _retire_rejected_local_explicit_credentials(
+        self, url: str, source: str | None = None
+    ) -> bool:
+        """When the local Gateway refuses a saved sign-in (HTTP 401 / expired), retire that
+        stale local sign-in so normal local operator access takes over automatically.
+        Never replaces a sign-in chosen by the user for another Gateway."""
+        if self._is_user_chosen_other_gateway(url, source):
+            return False
+        storage = self._host.storage
+        if storage.get("authGatewayUrl") == url:
+            storage.set("humanCookie", None)
+            storage.set("csrfToken", None)
+            storage.set("authGatewayUrl", None)
+        if storage.get("bearerGatewayUrl") == url:
+            storage.set("bearer", None)
+            storage.set("bearerGatewayUrl", None)
+        rejected = getattr(self, "_rejected_explicit_auth_urls", None)
+        if not isinstance(rejected, set):
+            rejected = set()
+            self._rejected_explicit_auth_urls = rejected
+        rejected.add(url)
+        cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+        self._invalidate_session_sources(retire_control=False)
+        return True
 
     def _reset_control_auth_retry(self) -> None:
         self._control_auth_retry_failures = 0
@@ -2974,7 +3062,11 @@ class NexusBackend:
                 self._control_auth_loop = asyncio.get_running_loop()
             except RuntimeError:
                 pass
-        if self._has_explicit_credentials():
+        target_url = expected_source[0] if expected_source is not None else None
+        target_src = expected_source[1] if expected_source is not None else None
+        if target_url is not None and self._is_user_chosen_other_gateway(target_url, target_src):
+            return
+        if self._has_explicit_credentials(target_url):
             self._cancel_proactive_control_auth_refresh()
             if self._control_scope is not None:
                 self._control_auth.invalidate()
@@ -2987,9 +3079,15 @@ class NexusBackend:
                 self._control_auth_last_boot_id = None
                 self._reset_control_auth_retry()
             return
+        if target_src is not None and target_src not in ("env", "storage", "discovery", "legacy"):
+            return
         scope = await self._recording_auth_scope()
         if expected_source is not None and expected_source != (scope.gateway, scope.source):
             raise PluginCommandError("Gateway control scope changed before authentication", kind="user")
+        if self._is_user_chosen_other_gateway(scope.gateway, scope.source):
+            return
+        if self._has_explicit_credentials(scope.gateway):
+            return
         if scope.source not in ("env", "storage", "discovery", "legacy"):
             return
         if self._control_scope is not None and self._control_scope != scope:
@@ -3024,7 +3122,7 @@ class NexusBackend:
             else self._control_auth.bearer(scope)
         )
         async def is_current():
-            return not self._has_explicit_credentials() and scope == await self._recording_auth_scope()
+            return not self._has_explicit_credentials(scope.gateway) and scope == await self._recording_auth_scope()
         attempt_epoch = getattr(self, "_control_auth_retry_epoch", 0)
         try:
             await self._control_auth.acquire(
@@ -3096,7 +3194,7 @@ class NexusBackend:
             self._schedule_proactive_control_auth_refresh(scope)
 
     async def _check_control_scope(self, scope: RecordingAuthScope, bearer: str) -> None:
-        if (self._has_explicit_credentials() or scope != self._control_scope
+        if (self._has_explicit_credentials(scope.gateway) or scope != self._control_scope
                 or scope != await self._recording_auth_scope()
                 or self._control_auth.bearer(scope) != bearer):
             raise PluginCommandError("Gateway control scope changed before dispatch", kind="user")
@@ -3844,11 +3942,11 @@ class NexusBackend:
         where the effective URL changes with no storage write. A pre-scoping
         legacy pair (no stamp) cannot prove its minting gateway and is
         fail-closed: one re-login re-arms it (Maintainer, dm m_92fba26d)."""
-        if self._host.storage.get("authGatewayUrl") != url:
+        if self._usable_str(self._host.storage.get("authGatewayUrl")) != url:
             return None, None
         return (
-            self._host.storage.get("humanCookie"),
-            self._host.storage.get("csrfToken"),
+            self._usable_str(self._host.storage.get("humanCookie")),
+            self._usable_str(self._host.storage.get("csrfToken")),
         )
 
     def _write_authenticated(self, url: str) -> bool:
@@ -3963,11 +4061,22 @@ class NexusBackend:
                 ),
             )
         try:
+            self._last_whoami_rejected_key = None
             whoami = await self._get(
                 "/api/v1/whoami",
                 captured_scope=probe_scope,
             )
         except Exception as exc:  # noqa: BLE001 — fail closed when principal cannot be proved
+            status_code = getattr(exc, "status_code", None)
+            if status_code is None:
+                resp = getattr(exc, "response", None)
+                status_code = getattr(resp, "status_code", None)
+            if (
+                status_code == 401
+                and getattr(self, "_login_in_progress", 0) == 0
+                and self._operator_lifecycle_cache_key(url, auth=auth) == key
+            ):
+                self._last_whoami_rejected_key = key
             logger.warning(
                 "[auth.lifecycle_authority.denied] whoami probe failed closed (%s): %s",
                 type(exc).__name__,
@@ -4121,18 +4230,52 @@ class NexusBackend:
             # immediately clear any transient auth backoff and re-acquire local-operator auth.
             self._gateway_unready_for_auth = False
             if (
-                not self._has_explicit_credentials()
+                not self._has_explicit_credentials(url)
                 and not self._control_auth_stopped
                 and not self._write_authenticated(url)
             ):
                 self._reset_control_auth_retry()
                 await self._ensure_local_operator_auth((url, _source))
+        explicit_before = self._has_explicit_credentials(url)
+        explicit_key_before = self._operator_lifecycle_cache_key(url) if explicit_before else None
         write_auth = self._write_authenticated(url)
+        explicit_signin_error: str | None = None
         lifecycle_authorized = (
             await self._resolve_operator_lifecycle_authority(url)
             if portable.connected and write_auth
             else False
         )
+        if (
+            portable.connected
+            and explicit_before
+            and explicit_key_before is not None
+            and not lifecycle_authorized
+            and getattr(self, "_login_in_progress", 0) == 0
+            and getattr(self, "_last_whoami_rejected_key", None) == explicit_key_before
+            and self._operator_lifecycle_cache_key(url) == explicit_key_before
+        ):
+            # Exact current saved credential for `url` was refused by `/api/v1/whoami` (HTTP 401).
+            # On the local Gateway, retire it and fall back to normal local operator access.
+            # On a user-chosen other Gateway, never replace silently: ask to sign in.
+            self._last_whoami_rejected_key = None
+            if self._retire_rejected_local_explicit_credentials(url, _source):
+                self._reset_control_auth_retry()
+                await self._ensure_local_operator_auth((url, _source))
+                write_auth = self._write_authenticated(url)
+                lifecycle_authorized = (
+                    await self._resolve_operator_lifecycle_authority(url)
+                    if write_auth
+                    else False
+                )
+            else:
+                write_auth = False
+                explicit_signin_error = "Sign in to this Gateway to continue."
+        elif (
+            portable.connected
+            and not write_auth
+            and self._is_user_chosen_other_gateway(url, _source)
+        ):
+            explicit_signin_error = "Sign in to this Gateway to continue."
         control_scope = getattr(self, "_control_scope", None)
         identity = (self._control_auth.identity(control_scope)
                     if portable.connected and control_scope and self._scoped_bearer(url) else None)
@@ -4150,7 +4293,7 @@ class NexusBackend:
         )
         return NexusStatusResult.model_validate(
             {**portable.model_dump(by_alias=True), "recordingMode": "gateway",
-             "error": portable.error or getattr(self, "_control_auth_error", None),
+             "error": explicit_signin_error or portable.error or getattr(self, "_control_auth_error", None),
              "writeAuthenticated": write_auth,
              "agentLifecycleAuthorized": lifecycle_authorized,
              "localOperatorName": identity[0] if identity else None,
@@ -4663,45 +4806,75 @@ class NexusBackend:
         With `expectedGatewayUrl` (answers to a DM's list items) the send is
         fenced to that Gateway through its captured client, or refused with
         nothing sent; an uncertain outcome is reported, never retried."""
+        sent_at_ms = int(time.time() * 1000)
         if body.expected_gateway_url is None:
             client = await self._nexus()
+            gateway = client.configured_gateway
         else:
-            client, _gateway, _auth = await self._captured_source(
+            client, gateway, _auth = await self._captured_source(
                 body.expected_gateway_url,
                 mismatch="dm gateway no longer matches the captured gateway",
             )
         await client.messages.dm(body.name, body.message, **body.voice_options())
-        self._clear_conversation_needs_you(app_handle, agent_name=body.name)
+        self._note_message_for_questions(
+            app_handle, body.message, gateway=gateway, sent_at_ms=sent_at_ms, agent_name=body.name
+        )
         return NexusOkResult()
 
-    def _clear_conversation_needs_you(
+    def _note_message_for_questions(
         self,
         app_handle: Any,
+        message: str,
         *,
+        gateway: str | None,
+        sent_at_ms: int,
         agent_id: str | None = None,
         agent_name: str | None = None,
         session_id: str | None = None,
-        gateway_url: str | None = None,
+        about_something_else: bool = False,
     ) -> None:
-        """Best-effort auto-clear of open conversation Needs-you items after operator reply."""
-        try:
-            from lens.domains.projects.needs_you import needs_you_clear_for_reply_sync
-            from lens.schemas import NeedsYouClearForReplyArgs
+        """What a message that has arrived means for the agent's open questions.
 
-            eff_gateway = gateway_url or self._configured_gateway()
-            needs_you_clear_for_reply_sync(
-                NeedsYouClearForReplyArgs(
+        ``gateway`` and ``sent_at_ms`` are those of this very message: the plugin may be
+        connected elsewhere by now, and a question asked meanwhile was not answered by it.
+        Never holds up or fails the send."""
+        try:
+            from lens.domains.projects.needs_you import needs_you_note_message_impl
+            from lens.schemas import NeedsYouNoteMessageArgs
+
+            task = asyncio.create_task(needs_you_note_message_impl(
+                NeedsYouNoteMessageArgs(
                     agent_id=agent_id,
                     agent_name=agent_name,
                     session_id=session_id,
-                    gateway_url=eff_gateway,
-                    resolved_by="user",
-                    resolution_reason="operator replied",
+                    gateway_url=gateway,
+                    sent_at_ms=sent_at_ms,
+                    message=message,
+                    about_something_else=about_something_else,
                 ),
-                app_handle=app_handle,
-            )
+                app_handle,
+            ))
         except Exception:
-            logger.debug("needs_you conversation auto-clear skipped after reply", exc_info=True)
+            logger.debug("a message was not noted for open questions", exc_info=True)
+            return
+        self._question_notes.add(task)
+        task.add_done_callback(self._question_note_done)
+
+    async def message_arrived(
+        self, body: NexusMessageArrivedArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """A message the window sent straight to the local Nexus, past this backend."""
+        self._note_message_for_questions(
+            app_handle, body.message, gateway=body.gateway_url, sent_at_ms=body.sent_at_ms,
+            agent_id=body.agent_id, agent_name=body.name, session_id=body.session_id,
+            about_something_else=not body.from_chat,
+        )
+        return NexusOkResult()
+
+    def _question_note_done(self, task: "asyncio.Task[Any]") -> None:
+        self._question_notes.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.debug("a message was not noted for open questions", exc_info=task.exception())
 
     async def notify_quota(
         self, body: NexusQuotaNotificationArgs, app_handle: "AppHandle",
@@ -4816,6 +4989,7 @@ class NexusBackend:
             return _dm_refused("Nexus is not connected; nothing was sent")
         if getattr(self, "_login_in_progress", 0) > 0:
             return _dm_refused("Sign-in is in progress; nothing was sent")
+        sent_at_ms = int(time.time() * 1000)
         try:
             sent = await client.messages.dm_agent(
                 body.agent_id,
@@ -4844,8 +5018,10 @@ class NexusBackend:
                     "it may have been sent. Check before resending."
                 ),
             )
-        self._clear_conversation_needs_you(
-            app_handle, agent_id=body.agent_id, agent_name=body.name
+        self._note_message_for_questions(
+            app_handle, body.message, gateway=body.expected_gateway_url, sent_at_ms=sent_at_ms,
+            agent_id=body.agent_id, agent_name=body.name,
+            about_something_else=not body.from_chat,
         )
         return NexusDmAgentResult(
             status="accepted",
@@ -6612,6 +6788,9 @@ class NexusBackend:
             # Stamp the minting gateway: the pair is only ever presented back to
             # THIS effective URL (readiness + request/WS dispatch are scoped).
             self._host.storage.set("authGatewayUrl", url)
+            rejected = getattr(self, "_rejected_explicit_auth_urls", None)
+            if isinstance(rejected, set):
+                rejected.discard(url)
             login_succeeded = True
             # Canonical human identity echo (Maintainer m_9e074404 point 1): the
             # authenticated /members roster holds agents only — the human
@@ -7275,30 +7454,52 @@ class NexusBackend:
 
     async def _recording_auth_scope(self) -> RecordingAuthScope:
         gateway, source = await self._resolve_gateway()
-        cookie, csrf = self._scoped_pair(gateway)
-        storage = self._host.storage
-        configured = [
-            (os.environ.get("LENS_NEXUS_BEARER"), os.environ.get("LENS_NEXUS_GATEWAY_URL")),
-            (storage.get("bearer"), storage.get("bearerGatewayUrl")),
-            (storage.get("humanCookie"), storage.get("authGatewayUrl")),
-            (storage.get("csrfToken"), storage.get("authGatewayUrl")),
-        ]
-        invalid_legacy = False
-        legacy_path = _legacy_config_path()
-        if legacy_path.is_file():
-            try:
-                legacy = json.loads(legacy_path.read_text())
-                if not isinstance(legacy, dict):
+        raw_cookie, raw_csrf = self._scoped_pair(gateway)
+        # Only pass a complete, non-empty scoped cookie+CSRF pair into RecordingAuthScope.
+        # Half pairs (e.g. legacy humanCookie without csrfToken or authGatewayUrl), foreign
+        # Gateway credentials, or corrupt legacy nexus.json must never block local operator access.
+        has_complete_pair = (
+            isinstance(raw_cookie, str)
+            and bool(raw_cookie.strip())
+            and isinstance(raw_csrf, str)
+            and bool(raw_csrf.strip())
+        )
+        cookie = raw_cookie if has_complete_pair else None
+        csrf = raw_csrf if has_complete_pair else None
+        is_other_gateway = self._is_user_chosen_other_gateway(gateway, source)
+        configured_unbound = False
+        if is_other_gateway:
+            storage = self._host.storage
+            configured = [
+                (os.environ.get("LENS_NEXUS_BEARER"), os.environ.get("LENS_NEXUS_GATEWAY_URL")),
+                (storage.get("bearer"), storage.get("bearerGatewayUrl")),
+                (storage.get("humanCookie"), storage.get("authGatewayUrl")),
+                (storage.get("csrfToken"), storage.get("authGatewayUrl")),
+            ]
+            invalid_legacy = False
+            legacy_path = _legacy_config_path()
+            if legacy_path.is_file():
+                try:
+                    legacy = json.loads(legacy_path.read_text())
+                    if not isinstance(legacy, dict):
+                        invalid_legacy = True
+                    else:
+                        configured.append((legacy.get("bearer"), legacy.get("gatewayUrl")))
+                except (OSError, ValueError):
                     invalid_legacy = True
-                else:
-                    configured.append((legacy.get("bearer"), legacy.get("gatewayUrl")))
-            except (OSError, ValueError):
-                invalid_legacy = True
-        return RecordingAuthScope(gateway, source, self._session_source_generation,
-            bearer=self._configured_bearer(gateway), cookie=cookie, csrf=csrf,
-            configured_unbound=invalid_legacy or any(
+            configured_unbound = invalid_legacy or any(
                 value is not None and (type(value) is not str or not value or bound != gateway)
-                for value, bound in configured))
+                for value, bound in configured
+            )
+        return RecordingAuthScope(
+            gateway,
+            source,
+            self._session_source_generation,
+            bearer=self._configured_bearer(gateway),
+            cookie=cookie,
+            csrf=csrf,
+            configured_unbound=configured_unbound,
+        )
 
     _GATEWAY_HISTORY_MAX_CONCURRENT = 4
 
@@ -8058,6 +8259,7 @@ class NexusBackend:
     ) -> NexusPromptOutcome | NexusPromptRejection:
         """Queue one exact-session turn through the portable client."""
         client_message_id = body.client_message_id or f"input_{uuid.uuid4().hex}"
+        sent_at_ms = int(time.time() * 1000)
         selection = body.model_selection
         source_generation = self._session_source_generation
         try:
@@ -8141,12 +8343,18 @@ class NexusBackend:
             outcome = NexusPromptOutcome.model_validate(payload)
             if source_generation != self._session_source_generation:
                 raise ValueError("session source changed")
-            self._clear_conversation_needs_you(
-                app_handle,
-                agent_id=body.agent_id,
-                agent_name=body.name,
-                session_id=body.session_id,
-            )
+            arrived = outcome.disposition == "acknowledged" and (
+                outcome.receipt is None or outcome.receipt.state not in ("failed", "cancelled"))
+            if arrived:
+                self._note_message_for_questions(
+                    app_handle,
+                    body.message,
+                    gateway=str(gateway),
+                    sent_at_ms=sent_at_ms,
+                    agent_id=body.agent_id,
+                    agent_name=body.name,
+                    session_id=body.session_id,
+                )
             if outcome.disposition != "ack_pending_uncertain":
                 if not body_node:
                     # Nexus has answered: from here on its events speak of this message.
@@ -8926,6 +9134,7 @@ class NexusBackend:
     ) -> NexusSteerResult | NexusPromptOutcome | NexusPromptRejection | NexusSteerRefused:
         """Journal the original redirect before attempting its one dispatch."""
         client_message_id = body.client_message_id or f"redirect_{uuid.uuid4().hex}"
+        sent_at_ms = int(time.time() * 1000)
         generation = self._session_source_generation
         try:
             self._bind_session_stream_emitter(app_handle)
@@ -8972,12 +9181,16 @@ class NexusBackend:
             )
             if generation != self._session_source_generation or scope != self._submission_scope(gateway):
                 raise RuntimeError("redirect source changed")
-            self._clear_conversation_needs_you(
-                app_handle,
-                agent_id=body.agent_id,
-                agent_name=body.name,
-                session_id=body.session_id,
-            )
+            if result.accepted:
+                self._note_message_for_questions(
+                    app_handle,
+                    body.message,
+                    gateway=str(gateway),
+                    sent_at_ms=sent_at_ms,
+                    agent_id=body.agent_id,
+                    agent_name=body.name,
+                    session_id=body.session_id,
+                )
             self._schedule_observer_ensure_after_send(
                 gateway=str(gateway),
                 name=body.name,
@@ -13217,6 +13430,7 @@ class NexusBackend:
                 owner_name=body.owner_name,
                 expires_in_ms=body.expires_in_ms,
                 public_url=body.public_url,
+                visibility=body.visibility,
                 grants=body.grants,
             )
         except (NexusError, PluginCommandError) as error:
@@ -13257,10 +13471,21 @@ class NexusBackend:
                 url=body.url,
                 token=body.token,
                 mode=body.mode,
+                visibility=body.visibility,
             )
         except (NexusError, PluginCommandError) as error:
             self._raise_link_error(error)
         return NexusLinkUpsertResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_visibility_set(
+        self, body: NexusLinkVisibilitySetArgs, app_handle: "AppHandle"
+    ) -> NexusLinkActionResult:
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            result = await client.links.set_visibility(body.node, body.visibility)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        return NexusLinkActionResult.model_validate(result.model_dump(by_alias=True))
 
     async def link_threads_list(
         self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
@@ -14076,6 +14301,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm)
     host.command(backend.dm_agent)
     host.command(backend.notify_board_agent)
+    host.command(backend.message_arrived)
     host.command(backend.notify_quota)
     host.command(backend.list_active_agents)
     host.command(backend.observe_park)
@@ -14093,6 +14319,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.link_invite_revoke)
     host.command(backend.link_accept_preview)
     host.command(backend.link_accept)
+    host.command(backend.link_visibility_set)
     host.command(backend.link_threads_list)
     host.command(backend.link_thread_share)
     host.command(backend.link_thread_unshare)

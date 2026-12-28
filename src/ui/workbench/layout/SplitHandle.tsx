@@ -6,6 +6,8 @@ import {
 } from "react";
 import type { TileDirection } from "@/ui/workbench/protocol";
 import { setPanelDragActive } from "@/ui/workbench/routing/panelDragSignals";
+import { edgeMoved } from "./edgeMoves";
+import { holdPanes } from "./heldPanes";
 
 // Generic split resize handle. Computes the new ratio from the pointer position
 // relative to the PARENT split element, throttled to animation frames so a drag
@@ -62,9 +64,23 @@ export function SplitHandle({
         // Synthetic pointer events without an active pointer ID may throw.
       }
     }
-    setPanelDragActive(true, axis === "row" ? "vertical" : "horizontal");
+    const isRegionEdge = Boolean(
+      prevEl?.classList.contains("lens-tiled-rail") ||
+        nextEl?.classList.contains("lens-tiled-side") ||
+        nextEl?.classList.contains("lens-tiled-dock"),
+    );
+    const notifyEdgeMoved = (moving: boolean) => {
+      // Only region edges (rail/side/dock) change --rail-panel-width-px /
+      // --side-panel-width-px or the shared outer plate outline on every frame.
+      // Inner chat splits leave those outer edges unchanged, so only notify
+      // "draw" once on release/cancel to avoid forcing full-page reflow per frame.
+      if (isRegionEdge) edgeMoved();
+      else if (!moving) edgeMoved("draw");
+    };
 
+    // Read container geometry BEFORE setPanelDragActive mutates global state/DOM.
     let cachedRect = container.getBoundingClientRect();
+    setPanelDragActive(true, axis === "row" ? "vertical" : "horizontal");
     const refreshRect = () => {
       cachedRect = container.getBoundingClientRect();
     };
@@ -83,6 +99,8 @@ export function SplitHandle({
     let lastX = startX;
     let lastY = startY;
     let lastRatio = 0.5;
+    // The page beside the center can be anything, and as heavy: it is laid out once, at the end.
+    const held = axis === "row" && prevEl && nextEl?.classList.contains("lens-tiled-side") ? holdPanes(handle, prevEl, nextEl) : null;
     let moved = false;
 
     const isWrongPointer = (event: Event): boolean => {
@@ -128,11 +146,17 @@ export function SplitHandle({
       rafId.current = window.requestAnimationFrame(() => {
         rafId.current = null;
         lastRatio = ratioFor(lastX, lastY);
+        if (held) {
+          held.to(cachedRect.left + lastRatio * cachedRect.width);
+          edgeMoved("draw");
+          return;
+        }
         writeLiveRatio(lastRatio);
+        notifyEdgeMoved(true);
       });
     };
 
-    const teardownDrag = () => {
+    const teardownDrag = (notifyEnd = true) => {
       if (!draggingRef.current) return false;
       draggingRef.current = false;
       cleanupDragRef.current = null;
@@ -159,13 +183,16 @@ export function SplitHandle({
         window.cancelAnimationFrame(rafId.current);
         rafId.current = null;
       }
-      setPanelDragActive(false, axis === "row" ? "vertical" : "horizontal");
+      if (notifyEnd) {
+        setPanelDragActive(false, axis === "row" ? "vertical" : "horizontal");
+      }
       return true;
     };
 
     const onRelease = (event?: PointerEvent | MouseEvent) => {
       if (event && isWrongPointer(event)) return;
-      if (!teardownDrag()) return;
+      if (!teardownDrag(false)) return;
+      held?.end();
       const releaseX =
         event && typeof event.clientX === "number" && Number.isFinite(event.clientX)
           ? event.clientX
@@ -174,8 +201,8 @@ export function SplitHandle({
         event && typeof event.clientY === "number" && Number.isFinite(event.clientY)
           ? event.clientY
           : lastY;
-      // Flush the final position synchronously so a release always commits the
-      // actual release location (also makes the resize deterministic under test).
+      // Flush the final position BEFORE clearing panel drag so deferred
+      // ResizeObservers never measure twice (old ratio then final ratio).
       if (moved || releaseX !== startX || releaseY !== startY) {
         const finalRatio = ratioFor(releaseX, releaseY);
         lastRatio = finalRatio;
@@ -184,14 +211,18 @@ export function SplitHandle({
           if (prevEl) prevEl.style.flex = prevFlex;
           if (nextEl) nextEl.style.flex = nextFlex;
         }
+        notifyEdgeMoved(false);
       }
+      setPanelDragActive(false, axis === "row" ? "vertical" : "horizontal");
     };
 
     const onCancel = (event?: Event) => {
       if (event && isWrongPointer(event)) return;
       if (!teardownDrag()) return;
+      held?.end();
       if (prevEl) prevEl.style.flex = prevFlex;
       if (nextEl) nextEl.style.flex = nextFlex;
+      notifyEdgeMoved(false);
     };
 
     const onWindowBlur = () => {

@@ -2719,21 +2719,25 @@ class NeedsYouResolveResult(BaseModel):
     agent_notify_error: str | None = None
 
 
-class NeedsYouClearForReplyArgs(BaseModel):
+class NeedsYouNoteMessageArgs(BaseModel):
+    """A message of the person that an agent has got."""
+
     model_config = ConfigDict(extra="forbid")
 
     agent_id: StrictStr | None = None
     agent_name: StrictStr | None = None
     session_id: StrictStr | None = None
     gateway_url: StrictStr | None = None
-    replied_at_ms: StrictInt | None = None
-    resolved_by: StrictStr = "user"
-    resolution_reason: StrictStr = "operator replied"
+    sent_at_ms: StrictInt | None = None
+    message: StrictStr = ""
+    # A comment, or words written on the card of one question.
+    about_something_else: StrictBool = False
 
 
-class NeedsYouClearForReplyResult(BaseModel):
-    cleared_count: int = 0
-    cleared_ids: list[str] = []
+class NeedsYouNoteMessageResult(BaseModel):
+    closed_ids: list[str] = []
+    # Still open, and the agent was not told so before.
+    asked_again: list[NeedsYouItem] = []
 
 
 class NeedsYouPushVapidKeyArgs(BaseModel):

@@ -132,10 +132,11 @@
   & .lens-decision-send { max-width: 100%; white-space: normal; overflow-wrap: anywhere; height: auto; }
 }
 @container decision-page (min-width: 44rem) {
+  /* Outside of the rule that looks inside: with it, "any element" would be asked for at every letter. */
+  .lens-projects-project-decisions .lens-decision-card > * { grid-column: 1; }
   .lens-projects-project-decisions .lens-decision-card:has(.lens-decision-thread) {
     grid-template-columns: minmax(0, 1fr) minmax(var(--lens-size-bottom), 34%);
     column-gap: var(--lens-space-6);
-    & > * { grid-column: 1; }
     & > .lens-decision-card-head, & > .lens-decision-source { grid-column: 1 / -1; }
     & > .lens-decision-thread { grid-column: 2; grid-row: 3 / span 4; }
   }

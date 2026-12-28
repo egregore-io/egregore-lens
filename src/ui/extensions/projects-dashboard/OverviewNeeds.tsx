@@ -4,6 +4,7 @@ import { PanelSurface } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { ProjectNeedEmpty, ProjectNeedHeading } from "./ProjectNeedPresentation";
 import { AgentRequestCard, NeedsYouCard } from "./NeedsYouCard";
+import { NeedCards } from "./NeedCards";
 import { NeedDiscussions } from "./ProjectMatters";
 import { useNeedsYouQueue } from "./useNeedsYouQueue";
 import {
@@ -148,7 +149,7 @@ export function OverviewNeeds({ needs, full = false, phone = false, onSeeAll }: 
         leading={!phone && <MessageSquareWarning aria-hidden="true"/>}
         action={onSeeAll && <Button variant="ghost" size="sm" aria-label="See all needs" onClick={onSeeAll}>See all</Button>}/>
       {rows.length || requests.length ? (
-        <NeedDiscussions rows={rows}><ul className="needs-you-cards">
+        <NeedDiscussions rows={rows}><NeedCards keys={[...requests, ...rows].map(({ key }) => key)} open={alone ? null : expanded}>
           {requests.map(request => <li key={request.key}>
             <AgentRequestCard request={request} inProject now={needs.now} pressGuard={pressGuard} {...fold("request/" + request.key)} />
           </li>)}
@@ -156,7 +157,7 @@ export function OverviewNeeds({ needs, full = false, phone = false, onSeeAll }: 
             <NeedsYouCard row={row} inProject now={needs.now} receipt={receipts.get(row.key)} decisions={needs.decisions}
               label={[row.ref, row.title].filter(Boolean).join(" ")} {...fold(row.key)} />
           </li>)}
-        </ul></NeedDiscussions>
+        </NeedCards></NeedDiscussions>
       ) : (
         <ProjectNeedEmpty clear={!needs.unknown}>
           {needs.unknown

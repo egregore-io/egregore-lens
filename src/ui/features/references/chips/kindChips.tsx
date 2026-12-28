@@ -791,6 +791,8 @@ export function PersonChip({ name, scope: supplied, role, projectId, agent = tru
   }
   const known = agent && resolveScopedName("agent", name, scope);
   if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} peek={phone} />;
+  // A name nothing more is known about still says whose it is.
+  if (agent && name !== "user") return <ReferencePeek target={{ kind: "person", name, role, projectId }} actions={{}} label={`${name} preview`} anchor="text">{chip}</ReferencePeek>;
   return chip;
 }
 
@@ -981,6 +983,12 @@ export function CommitReferenceChip({
 
   return (
     <>
+      <ReferencePeek
+        target={{ kind: "commit", commit: resolvedTarget, projectId: effectiveProjectId }}
+        actions={{ open: () => openReferenceOverlay({ kind: "commit", target: resolvedTarget, projectId: effectiveProjectId }) }}
+        label={`Commit ${shortCommitLabel(target)} preview`}
+        anchor="text"
+      >
       <ReferenceMenu
         source={null}
         overlay={{ kind: "commit", target: resolvedTarget, projectId: effectiveProjectId }}
@@ -996,7 +1004,6 @@ export function CommitReferenceChip({
           mark={<CommitMark />}
           state={chipState}
           description={tooltip}
-          title={tooltip}
           referenceKind="commit"
           data-lens-commit-link={canonical}
           className={["lens-ref-link lens-markdown-link-commit", className].filter(Boolean).join(" ")}
@@ -1014,6 +1021,7 @@ export function CommitReferenceChip({
           }}
         />
       </ReferenceMenu>
+      </ReferencePeek>
       {trailingPunct}
     </>
   );
@@ -1074,16 +1082,16 @@ export function SymbolReferenceChip({
       ? `Symbol ${target.name} not found in linked repositories`
       : `Symbol ${target.name}`;
 
+  const openMatch = (path: string, line: number) => {
+    if (fromChat) openChatFileInRail(path, { sourceAgent, line });
+    else openFileInApp(path, layout, line);
+  };
   const openDefinition = (event: MouseEvent<HTMLElement>) => {
     onClick?.(event);
     if (event.defaultPrevented) return;
     event.preventDefault();
     event.stopPropagation();
     dismissAllReferencePeeks();
-    const openMatch = (path: string, line: number) => {
-      if (fromChat) openChatFileInRail(path, { sourceAgent, line });
-      else openFileInApp(path, layout, line);
-    };
     if (found) {
       openMatch(found.path, found.line);
       return;
@@ -1112,6 +1120,12 @@ export function SymbolReferenceChip({
 
   return (
     <>
+      <ReferencePeek
+        target={{ kind: "symbol", symbol: resolvedTarget, projectId: effectiveProjectId }}
+        actions={{ open: found ? () => openMatch(found.path, found.line) : undefined }}
+        label={`${target.name} preview`}
+        anchor="text"
+      >
       <ReferenceMenu
         source={
           found
@@ -1130,7 +1144,6 @@ export function SymbolReferenceChip({
           mark={<SymbolMark />}
           state={chipState}
           description={tooltip}
-          title={tooltip}
           referenceKind="symbol"
           data-lens-symbol-link={canonical}
           className={["lens-ref-link lens-markdown-link-symbol", className].filter(Boolean).join(" ")}
@@ -1148,6 +1161,7 @@ export function SymbolReferenceChip({
           }}
         />
       </ReferenceMenu>
+      </ReferencePeek>
       {trailingPunct}
     </>
   );

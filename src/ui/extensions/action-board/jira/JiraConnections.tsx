@@ -84,14 +84,14 @@ function Shell({ back, crumb, children }: { back(): void; crumb: string; childre
 
 /** Health, in the badge's words. */
 export function connectionHealth(c: JiraConnectionView): { tone: "good" | "warn"; label: string } {
-  if (c.tokenRejected) return { tone: "warn", label: "Token rejected" };
+  if (c.tokenRejected) return { tone: "warn", label: "Key no longer valid" };
   if (c.lastError) return { tone: "warn", label: "Retrying" };
   return { tone: "good", label: "Connected" };
 }
 
 function Badge({ connection }: { connection: JiraConnectionView }) {
   const health = connectionHealth(connection);
-  if (useSettingsLook()) return <StateWord tone={health.tone}>{connection.tokenRejected ? "Needs a new token" : health.label}</StateWord>;
+  if (useSettingsLook()) return <StateWord tone={health.tone}>{connection.tokenRejected ? "Key no longer valid" : health.label}</StateWord>;
   return <span className="lens-jira-badge" data-tone={health.tone}>
     <span className="lens-jira-dot" data-tone={health.tone} aria-hidden="true" />{health.label}
   </span>;
@@ -449,7 +449,7 @@ function ConnectionDetail({ door, connection, links, now, openRouting, reload, r
       <div><dt>Name</dt><dd><LabelRow key={connection.label} door={door} connection={connection} reload={reload} /></dd></div>
       <div><dt>Used by</dt><dd><UsedBy links={users} openRouting={openRouting} /></dd></div>
       <div><dt>Last successful check</dt><dd>{syncedAgo(connection.lastSyncAt, now)}</dd></div>
-      <div><dt>API token</dt><dd>{rejected ? "Token rejected" : <span className="lens-jira-token">
+      <div><dt>API token</dt><dd>{rejected ? "Key no longer valid" : <span className="lens-jira-token">
         {connection.tokenSet && <Check aria-hidden="true" />}{connection.tokenSet ? "Token saved" : "No token saved"}
         <button type="button" className="lens-jira-btn" data-variant="quiet" data-size="sm"
           aria-label="Replace the API token" onClick={replace}>Replace</button>

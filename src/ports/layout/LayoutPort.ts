@@ -10,6 +10,7 @@ import type {
   SurfaceOpenInput,
   SurfaceUpdateOptions,
   TabDropTarget,
+  TabPlace,
   TileDirection,
   TilePlacement,
   WindowBounds,
@@ -47,6 +48,8 @@ export type LayoutPort = {
   openTab?(input: SurfaceOpenInput, options?: OpenTabOptions): string;
   /** move an open tab onto a pane's strip or a pane's edge. */
   moveTab?(surfaceId: string, target: TabDropTarget): void;
+  /** A tab put down by hand, before another one or at the end. */
+  placeTab?(surfaceId: string, place: TabPlace): void;
   /** the OS window this layout belongs to ("main" or a pop-out's id). */
   readonly windowId?: string;
   /** tabs arriving from another OS window (each keeps its surface id unless merged onto an existing one). */

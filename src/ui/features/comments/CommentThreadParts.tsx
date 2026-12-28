@@ -109,6 +109,18 @@ import {
   type StoredMention,
 } from "@/ui/features/mentions";
 
+/** One of its buttons has something open: told as a mark, for a rule that looked inside for it would be asked at
+ * every letter written anywhere in the window. */
+function markOpened(row: HTMLElement | null): void {
+  if (!row || openedRows.has(row)) return;
+  const look = () => row.toggleAttribute("data-opened", row.querySelector('[aria-expanded="true"]') !== null);
+  const watch = new MutationObserver(look);
+  watch.observe(row, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-expanded"] });
+  openedRows.set(row, watch);
+  look();
+}
+const openedRows = new WeakMap<HTMLElement, MutationObserver>();
+
 /** The shared field with names, its element for a forwarded ref and for the voice, and its handle for the @ button. */
 function useFieldRef(forwarded: Ref<HTMLTextAreaElement>) {
   const own = useRef<HTMLTextAreaElement | null>(null);
@@ -1393,7 +1405,7 @@ export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLine
     return (
       <div className="lens-comments-reply" {...files.handlers}>
         {files.tray}
-        <div className="lens-comments-reply-row">
+        <div ref={markOpened} className="lens-comments-reply-row" data-filled={value ? "" : undefined}>
           <MentionField
             ref={field.set}
             wrapperClassName="lens-comments-field"

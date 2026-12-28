@@ -1992,7 +1992,7 @@
     flex-wrap: wrap;
   }
 
-  .lens-settings-group-head:has(> .lens-job-role-group-actions) > :first-child {
+  .lens-settings-group-head:has(> .lens-job-role-group-actions) > .lens-settings-group-words {
     flex: 1 1 16rem; /* lens-style-allow: wrap point for the Role library head */
   }
 

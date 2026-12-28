@@ -44,6 +44,12 @@ class PeerLastPrompter(WireModel):
     at: int = 0
 
 
+class PeerVisibility(WireModel):
+    mode: Literal["all", "none", "selected"] = "all"
+    agent_ids: list[str] = Field(default_factory=list, alias="agentIds")
+    groups: list[str] = Field(default_factory=list)
+
+
 class PeerLink(WireModel):
     node: str
     url: str | None = None
@@ -65,6 +71,8 @@ class PeerLink(WireModel):
     # DMs waiting in this Gateway's outbox for the peer. Absent (None) on a
     # Gateway without the DM queue, which the UI reads as "cannot queue".
     queued_dm_count: int | None = Field(default=None, alias="queuedDmCount", exclude_if=lambda value: value is None)
+    # Which local agents the peer sees. Absent on a Gateway that shows them all.
+    visibility: PeerVisibility | None = Field(default=None, exclude_if=lambda value: value is None)
     last_connected_at: int | None = Field(default=None, alias="lastConnectedAt")
     last_disconnected_at: int | None = Field(default=None, alias="lastDisconnectedAt")
     last_error: str | None = Field(default=None, alias="lastError")

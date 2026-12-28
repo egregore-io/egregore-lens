@@ -56,7 +56,21 @@ export type BridgeChatSendInput = {
   name?: string | null;
   threadId?: string | null;
   metadata?: Record<string, unknown>;
+  /** False for a comment, a notice or words on a card: they go the same way. */
+  fromChat?: boolean;
 };
+
+/** A message to an agent that Nexus has taken. */
+export type BridgeArrivedMessage = Readonly<{
+  /** The Gateway it was sent to, not the one connected by now. */
+  gatewayUrl: string;
+  text: string;
+  sentAtMs: number;
+  agentId?: string;
+  name?: string;
+  sessionId?: string;
+  fromChat: boolean;
+}>;
 
 export type BridgeChatStopInput = {
   callId: string;
@@ -240,6 +254,9 @@ export function parseBridgeCommandOutcome(callId: string, raw: unknown): BridgeC
       ...(message ? { message } : {}),
     };
   }
+  if (status === "unknown") {
+    return { status: "unknown", callId: resolvedCallId, message: message ?? "Outcome is not known" };
+  }
   if (status === "done") {
     return {
       status: "done",
@@ -290,11 +307,18 @@ export function parseBridgeCommandOutcome(callId: string, raw: unknown): BridgeC
   };
 }
 
+const MAX_CHECKED_MESSAGES = 64;
+
 export class BridgeCommandsClient {
   private readonly hub: BridgeLiveHub;
   private readonly queueListeners = new Set<(event: BridgeLiveQueueEvent) => void>();
   private readonly questionListeners = new Set<(event: BridgeLiveQuestionEvent) => void>();
   private readonly settledListeners = new Set<(event: BridgeLiveSettledEvent) => void>();
+  private readonly arrivedListeners = new Set<(message: BridgeArrivedMessage) => void>();
+  /** Taken by Nexus but not settled yet, by call id. */
+  private readonly checkedMessages = new Map<string, BridgeArrivedMessage>();
+  private settlingArrivals = false;
+  private settleArrivalsAgain = false;
   private unsubscribeHub: (() => void) | null = null;
 
   constructor(hub: BridgeLiveHub) {
@@ -333,7 +357,8 @@ export class BridgeCommandsClient {
     return (
       this.queueListeners.size > 0 ||
       this.questionListeners.size > 0 ||
-      this.settledListeners.size > 0
+      this.settledListeners.size > 0 ||
+      this.arrivedListeners.size > 0
     );
   }
 
@@ -347,6 +372,8 @@ export class BridgeCommandsClient {
   private ensureHubSubscribed(): void {
     if (this.unsubscribeHub) return;
     this.unsubscribeHub = this.hub.onBridgeEvent((event: BridgeLiveHubEvent) => {
+      // Something moved in Nexus, or it is back: a message that was being checked may be settled.
+      void this.settleArrivals();
       if (event.type !== "event") return;
       const frame = event.data;
       const inner = asRecord(frame.data) ?? frame;
@@ -438,6 +465,8 @@ export class BridgeCommandsClient {
     this.queueListeners.clear();
     this.questionListeners.clear();
     this.settledListeners.clear();
+    this.arrivedListeners.clear();
+    this.checkedMessages.clear();
     if (this.unsubscribeHub) {
       this.unsubscribeHub();
       this.unsubscribeHub = null;
@@ -468,6 +497,78 @@ export class BridgeCommandsClient {
     }
   }
 
+  /** Every message to an agent this window sends itself, once it is certain that it arrived. */
+  onMessageArrived(listener: (message: BridgeArrivedMessage) => void): () => void {
+    this.arrivedListeners.add(listener);
+    this.ensureHubSubscribed();
+    return () => {
+      this.arrivedListeners.delete(listener);
+      this.maybeUnsubscribeHub();
+    };
+  }
+
+  /** The Gateway a message goes to at this moment. Set by the owner. */
+  gatewayNow: () => string | null = () => null;
+
+  private async tellArrival(
+    input: { text: string; agentId?: string | null; name?: string | null; expectedSessionId?: string | null; fromChat?: boolean },
+    callId: string,
+    send: () => Promise<BridgeCommandOutcome>,
+  ): Promise<BridgeCommandOutcome> {
+    const gatewayUrl = this.gatewayNow();
+    const agentId = input.agentId?.trim(), name = input.name?.trim(), sessionId = input.expectedSessionId?.trim();
+    const message = gatewayUrl && this.arrivedListeners.size > 0 ? {
+      text: input.text, sentAtMs: Date.now(), gatewayUrl, fromChat: input.fromChat ?? true,
+      ...(agentId ? { agentId } : {}), ...(name ? { name } : {}), ...(sessionId ? { sessionId } : {}),
+    } : null;
+    const outcome = await send();
+    if (!message) return outcome;
+    if (outcome.status === "done") this.messageArrived(callId, message);
+    else if (outcome.status === "checking") {
+      // Nexus settles it later and does not say so by itself.
+      this.checkedMessages.set(callId, message);
+      if (this.checkedMessages.size > MAX_CHECKED_MESSAGES) this.checkedMessages.delete(this.checkedMessages.keys().next().value!);
+      void this.settleArrivals();
+    }
+    return outcome;
+  }
+
+  private messageArrived(callId: string, message: BridgeArrivedMessage): void {
+    this.checkedMessages.delete(callId);
+    for (const listener of [...this.arrivedListeners]) {
+      try {
+        listener(message);
+      } catch {
+        // One listener never keeps the message from the others.
+      }
+    }
+  }
+
+  /** Asks what became of the messages that were being checked. Sends nothing again. */
+  private async settleArrivals(): Promise<void> {
+    if (this.settlingArrivals) {
+      this.settleArrivalsAgain = true;
+      return;
+    }
+    if (this.checkedMessages.size === 0) return;
+    this.settlingArrivals = true;
+    try {
+      do {
+        this.settleArrivalsAgain = false;
+        for (const [callId, message] of [...this.checkedMessages]) {
+          // One that belongs to another Gateway cannot be asked for here.
+          if (message.gatewayUrl !== this.gatewayNow()) continue;
+          const status = await this.commandStatus(callId);
+          if (!status.ok || !this.checkedMessages.has(callId)) continue;
+          if (status.outcome?.status === "done") this.messageArrived(callId, message);
+          else if (!status.found || (status.outcome && status.outcome.status !== "checking")) this.checkedMessages.delete(callId);
+        }
+      } while (this.settleArrivalsAgain && this.checkedMessages.size > 0);
+    } finally {
+      this.settlingArrivals = false;
+    }
+  }
+
   promptChat(input: BridgeChatPromptInput): Promise<BridgeCommandOutcome> {
     const callId = input.clientMessageId.trim();
     const params: Record<string, unknown> = {
@@ -477,7 +578,7 @@ export class BridgeCommandsClient {
     };
     if (input.agentId?.trim()) params.agentId = input.agentId.trim();
     if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
-    return this.runLiveCommand(callId, "chat.prompt", params);
+    return this.tellArrival(input, callId, () => this.runLiveCommand(callId, "chat.prompt", params));
   }
 
   sendChat(input: BridgeChatSendInput): Promise<BridgeCommandOutcome> {
@@ -492,7 +593,9 @@ export class BridgeCommandsClient {
     if (input.metadata && Object.keys(input.metadata).length > 0) {
       params.metadata = input.metadata;
     }
-    return this.runLiveCommand(callId, "chat.send", params);
+    const send = () => this.runLiveCommand(callId, "chat.send", params);
+    // A post in a thread goes to no agent in particular.
+    return params.threadId ? send() : this.tellArrival(input, callId, send);
   }
 
   stopChat(input: BridgeChatStopInput): Promise<BridgeCommandOutcome> {
@@ -519,7 +622,7 @@ export class BridgeCommandsClient {
     };
     if (input.agentId?.trim()) params.agentId = input.agentId.trim();
     if (input.expectedSessionId?.trim()) params.expectedSessionId = input.expectedSessionId.trim();
-    return this.runLiveCommand(callId, "chat.steer", params);
+    return this.tellArrival(input, callId, () => this.runLiveCommand(callId, "chat.steer", params));
   }
 
   answerQuestion(input: BridgeQuestionAnswerInput): Promise<BridgeCommandOutcome> {

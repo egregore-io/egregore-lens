@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // (Operator): "I just wish that I had scroll zooming". Canvas: the wheel and a pinch zoom around
 // the cursor, Shift+wheel pans. Focus: the plain wheel scrolls, Ctrl+wheel (or a pinch) zooms.
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignRunView, type DesignRunViewProps } from "./DesignRunView";
 import { sampleRun } from "./designRunTestRun";
+import { clearPanelDrags, setPanelDragActive } from "@/ui/workbench/routing/panelDragSignals";
 
 vi.mock("../MockupReviewHost", () => ({
   MockupReviewHost: (props: { path: string }) => <div data-testid="live-board" data-path={props.path}><textarea aria-label="Note text" /></div>,
@@ -118,5 +119,29 @@ describe("Focus wheel", () => {
     expect(fireEvent.wheel(board, { deltaY: -120, ctrlKey: true, clientX: 400, clientY: 300 })).toBe(false);
     expect(parseInt(zoomText() ?? "0", 10)).toBeGreaterThan(parseInt(before ?? "0", 10));
     expect(stage.classList.contains("is-map")).toBe(false);
+  });
+});
+
+describe("An edge beside the canvas", () => {
+  it("is dragged without the run being drawn anew, and the canvas fits once when it is let go", async () => {
+    const sizes: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { sizes.push(run); } observe() {} disconnect() {} });
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    const { container } = setup();
+    const drawn = () => container.querySelector(".dr-stage")!.outerHTML;
+    const before = drawn();
+    setPanelDragActive(true, "horizontal");
+    for (const next of [1100, 900, 420]) {
+      width.mockReturnValue(next);
+      height.mockReturnValue(next / 2);
+      act(() => sizes.forEach((run) => run()));
+      expect(drawn()).toBe(before);
+    }
+    act(() => setPanelDragActive(false, "horizontal"));
+    // The panes are told one after the other, a picture each.
+    await waitFor(() => expect(drawn()).not.toBe(before));
+    clearPanelDrags();
+    vi.unstubAllGlobals();
   });
 });

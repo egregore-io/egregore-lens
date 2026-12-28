@@ -5,9 +5,12 @@ Rules:
   the branch name has no ticket) — plus its direct child tickets — is closed on
   a pass. Manually linked tickets, commit-message-only refs, and board relations
   are never touched.
-- A ticket or child that still has another unpassed change standing in Review or
-  Tests on the Changes page (never In progress and never Older branches) stays
-  open until its last change passes.
+- A ticket or child that still has another unpassed change standing in Review,
+  Tests, or In progress on the Changes page (never Older branches, and never
+  branches with no commit for 7 days, which are only named) stays open until
+  its last change passes.
+- A note on the ticket starting with "Still to do:" keeps the ticket open
+  until a later note starts with "Nothing left to do".
 - Stopping returns only the branch's ticket to In progress, and only when it
   currently stands in review or done. If the same reviewer previously passed and
   closed tickets, those are reopened first before moving the branch's ticket.
@@ -53,6 +56,9 @@ _MERGE_BRANCH_SUBJECT_RE = re.compile(
     r"^Merge (?:remote-tracking )?branch ['\"](?:origin/)?([^'\"]+)['\"]",
     re.IGNORECASE,
 )
+STALE_BRANCH_MS = 7 * 24 * 60 * 60 * 1000
+_STILL_TO_DO_PREFIX = "still to do:"
+_NOTHING_LEFT_PREFIX = "nothing left to do"
 
 
 @dataclass(frozen=True)
@@ -245,6 +251,7 @@ def _change_stands_passed(
     verdicts_by_change: Mapping[str, list[Any]],
     notes: Mapping[str, Any],
     live_agents: Mapping[str, tuple[str, str]] | None = None,
+    expected_tip_oid: str | None = None,
 ) -> bool:
     note_rec = notes.get(change_key)
     rev_id, rev_name, builder_ids, builder_names = _participants_for_raw(
@@ -259,6 +266,7 @@ def _change_stands_passed(
         builder_ids=builder_ids,
         builder_names=builder_names,
         live_agents=live_agents,
+        expected_tip_oid=expected_tip_oid,
     )
 
 
@@ -328,7 +336,73 @@ def resolve_core_ticket_refs(
     return "clear", refs
 
 
-def _count_other_unpassed_changes(
+def _timestamp_to_ms(value: Any) -> float:
+    if value is None or isinstance(value, bool):
+        return 0.0
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if num <= 0:
+        return 0.0
+    return num * 1000.0 if num < 1e11 else num
+
+
+def _still_to_do_note_for_ticket(conn: Any, item_id: str) -> str | None:
+    """Return the active 'Still to do:' note text if no later 'Nothing left to do' note clears it."""
+    if not item_id:
+        return None
+    events: list[tuple[float, int, int, str]] = []
+    has_updates = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'action_item_updates'"
+    ).fetchone()
+    if has_updates is not None:
+        rows = conn.execute(
+            """
+            SELECT created_at, rowid, body
+            FROM action_item_updates
+            WHERE item_id = ?
+            ORDER BY created_at ASC, rowid ASC
+            """,
+            (item_id,),
+        ).fetchall()
+        for created_at, rowid, body in rows:
+            if isinstance(body, str) and body.strip():
+                events.append((_timestamp_to_ms(created_at), 0, int(rowid), body))
+    has_threads = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comment_threads'"
+    ).fetchone()
+    has_entries = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comment_entries'"
+    ).fetchone()
+    if has_threads is not None and has_entries is not None:
+        rows = conn.execute(
+            """
+            SELECT ce.created_at, ce.rowid, ce.body
+            FROM comment_entries ce
+            JOIN comment_threads ct ON ct.id = ce.thread_id
+            WHERE ct.subject_kind = 'task' AND ct.subject_key = ?
+            ORDER BY ce.created_at ASC, ce.rowid ASC
+            """,
+            (item_id,),
+        ).fetchall()
+        for created_at, rowid, body in rows:
+            if isinstance(body, str) and body.strip():
+                events.append((_timestamp_to_ms(created_at), 1, int(rowid), body))
+    events.sort(key=lambda item: (item[0], item[1], item[2]))
+    active_note: str | None = None
+    for _, _, _, body in events:
+        stripped = body.lstrip()
+        lowered = stripped.casefold()
+        if lowered.startswith(_STILL_TO_DO_PREFIX):
+            first_line = stripped.splitlines()[0].strip()
+            active_note = first_line[:120]
+        elif lowered.startswith(_NOTHING_LEFT_PREFIX):
+            active_note = None
+    return active_note
+
+
+def _inspect_other_changes(
     service: Any,
     project_id: str,
     current_change_key: str,
@@ -340,13 +414,17 @@ def _count_other_unpassed_changes(
     notes: Mapping[str, Any],
     needs_you_by_change: Mapping[str, list[dict[str, Any]]],
     live_agents: Mapping[str, tuple[str, str]] | None = None,
-) -> dict[str, int]:
-    """Count other unpassed changes (branches AND merges) that the Changes page classifies as active."""
+    now_ms: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Inspect sibling changes per ticket: unpassed active, already passed, and stale (>7d) branches."""
     from lens.domains.projects.action_items import _read_connection
 
-    counts = {ref: 0 for ref in target_refs}
+    result: dict[str, dict[str, Any]] = {
+        ref: {"unpassed": 0, "passed": 0, "staleBranches": []} for ref in target_refs
+    }
     if not target_refs:
-        return counts
+        return result
+    current_now_ms = int(now_ms if now_ms is not None else service.store.now_ms())
     config = service.store.ensure_config(project_id)
     repos = _linked_repos(project_id)
     seen_keys: set[str] = {current_change_key}
@@ -371,7 +449,8 @@ def _count_other_unpassed_changes(
             except ValueError:
                 continue
 
-            # 1. Unmerged branches standing in Review/Tests (never In progress or Older branches).
+            # 1. Unmerged branches standing in Review or In progress (never Older branches).
+            #    Branches with no commit for 7 days no longer hold a ticket; they are only named.
             for item in listed.get("unmerged") or ():
                 other_key = str(item.get("changeKey") or "")
                 if not other_key or other_key in seen_keys:
@@ -381,7 +460,7 @@ def _count_other_unpassed_changes(
                 if len(other_refs) != 1:
                     continue
                 only_ref = other_refs[0]
-                if only_ref not in counts:
+                if only_ref not in result:
                     continue
                 seen_keys.add(other_key)
                 stage = classify_branch_stage(
@@ -392,17 +471,33 @@ def _count_other_unpassed_changes(
                     verdicts=list(verdicts_by_change.get(other_key, ())),
                     needs_you=list(needs_you_by_change.get(other_key, ())),
                 )
-                if stage != "review":
+                if stage not in ("review", "in_progress"):
                     continue
-                if not _change_stands_passed(
+                other_verdicts = list(verdicts_by_change.get(other_key, ()))
+                other_note = notes.get(other_key)
+                other_needs = list(needs_you_by_change.get(other_key, ()))
+                has_activity = bool(other_verdicts or (other_note and other_note.gate_events) or other_needs)
+                started_at = int(item.get("startedAt") or 0)
+                if enabled_at > 0 and started_at > 0 and started_at < enabled_at and not has_activity:
+                    continue
+                current_tip = str(item.get("branchTipOid") or item.get("oid") or "").strip().lower() or None
+                stands_passed = _change_stands_passed(
                     other_key,
                     item,
                     attribution=attribution,
                     verdicts_by_change=verdicts_by_change,
                     notes=notes,
                     live_agents=live_agents,
-                ):
-                    counts[only_ref] += 1
+                    expected_tip_oid=current_tip,
+                )
+                if stands_passed:
+                    result[only_ref]["passed"] += 1
+                    continue
+                if started_at > 0 and current_now_ms - started_at > STALE_BRANCH_MS:
+                    if other_branch and other_branch not in result[only_ref]["staleBranches"]:
+                        result[only_ref]["staleBranches"].append(other_branch)
+                    continue
+                result[only_ref]["unpassed"] += 1
 
             # 2. Active merges for each target ticket (not historical) that are stopped or still in Review.
             for ref in target_refs:
@@ -448,8 +543,6 @@ def _count_other_unpassed_changes(
                         needs_you=list(needs_you_by_change.get(other_key, ())),
                     ):
                         continue
-                    # A clean merge counts under Released and does not hold a ticket open;
-                    # only a merge that stands stopped keeps the ticket open.
                     other_note = notes.get(other_key)
                     other_effects = getattr(other_note, "merge_close_effects", None) if other_note is not None else None
                     merge_has_stop = _change_has_other_stop(
@@ -491,14 +584,96 @@ def _count_other_unpassed_changes(
                             ):
                                 merge_has_stop = True
                     if merge_has_stop:
-                        counts[ref] += 1
-    return counts
+                        result[ref]["unpassed"] += 1
+                    else:
+                        merge_tip_oid = str(merge_item.get("branchTipOid") or "").strip().lower() or None
+                        merge_passed = _change_stands_passed(
+                            other_key,
+                            merge_item,
+                            attribution=attribution,
+                            verdicts_by_change=verdicts_by_change,
+                            notes=notes,
+                            live_agents=live_agents,
+                        )
+                        if not merge_passed and merge_branch:
+                            branch_key = f"{repo.id}:branch:{merge_branch}"
+                            if branch_key not in seen_keys and branch_key in verdicts_by_change:
+                                branch_stub = {
+                                    "kind": "branch",
+                                    "changeKey": branch_key,
+                                    "branch": merge_branch,
+                                    "branchTipOid": merge_tip_oid,
+                                }
+                                if _change_stands_passed(
+                                    branch_key,
+                                    branch_stub,
+                                    attribution=attribution,
+                                    verdicts_by_change=verdicts_by_change,
+                                    notes=notes,
+                                    live_agents=live_agents,
+                                    expected_tip_oid=merge_tip_oid,
+                                ):
+                                    merge_passed = True
+                                    seen_keys.add(branch_key)
+                        if merge_passed:
+                            result[ref]["passed"] += 1
+    return result
 
 
-def _stays_open_line(ref: str, count: int) -> str:
-    if count == 1:
-        return f"{ref} stays open, one more change is in review"
-    return f"{ref} stays open, {count} more changes are in review"
+def _count_other_unpassed_changes(
+    service: Any,
+    project_id: str,
+    current_change_key: str,
+    target_refs: set[str],
+    *,
+    enabled_at: int,
+    attribution: AttributionIndex,
+    verdicts_by_change: Mapping[str, list[Any]],
+    notes: Mapping[str, Any],
+    needs_you_by_change: Mapping[str, list[dict[str, Any]]],
+    live_agents: Mapping[str, tuple[str, str]] | None = None,
+) -> dict[str, int]:
+    """Count other unpassed changes (branches AND merges) that keep a ticket open."""
+    inspected = _inspect_other_changes(
+        service,
+        project_id,
+        current_change_key,
+        target_refs,
+        enabled_at=enabled_at,
+        attribution=attribution,
+        verdicts_by_change=verdicts_by_change,
+        notes=notes,
+        needs_you_by_change=needs_you_by_change,
+        live_agents=live_agents,
+    )
+    return {ref: int(info["unpassed"]) for ref, info in inspected.items()}
+
+
+def _stale_branches_clause(stale_branches: list[str]) -> str:
+    if not stale_branches:
+        return ""
+    noun = "stale branch" if len(stale_branches) == 1 else "stale branches"
+    return f" ({noun} older than 7 days, not holding it: {', '.join(stale_branches)})"
+
+
+def _stays_open_line(
+    ref: str,
+    count: int,
+    *,
+    passed_count: int = 1,
+    still_to_do: str | None = None,
+    stale_branches: list[str] | None = None,
+) -> str:
+    stale = list(stale_branches or ())
+    if count > 0:
+        total = passed_count + count
+        base = f"{ref} stays open ({passed_count} of {total} changes passed)"
+        if still_to_do:
+            base += f' and note "{still_to_do}"'
+        return base + _stale_branches_clause(stale)
+    if still_to_do:
+        return f'{ref} stays open because of note "{still_to_do}"' + _stale_branches_clause(stale)
+    return f"{ref} stays open" + _stale_branches_clause(stale)
 
 
 def _pass_button_label(core_ref: str | None, *, closes_core: bool, closed_children: int) -> str:
@@ -614,6 +789,16 @@ def plan_pass_ticket_closing(
         scope_cols = read_scope_columns(conn, core.project_id)
         done_col = _done_column_id(scope_cols)
         children = _lookup_children(conn, core.project_id, core.item_id)
+        open_children_rows = [
+            child
+            for child in children
+            if not child.archived and scope_cols.kind_of(scope_cols.serve(child.status)) not in ("done", "dropped")
+        ]
+        still_to_do_by_id: dict[str, str | None] = {
+            core.item_id: _still_to_do_note_for_ticket(conn, core.item_id)
+        }
+        for child in open_children_rows:
+            still_to_do_by_id[child.item_id] = _still_to_do_note_for_ticket(conn, child.item_id)
 
     core_wire = {
         "itemId": core.item_id,
@@ -633,15 +818,11 @@ def plan_pass_ticket_closing(
             "note": "This board has no Done column, so no ticket closes.",
         }
 
-    open_children = [
-        child
-        for child in children
-        if not child.archived and scope_cols.kind_of(scope_cols.serve(child.status)) not in ("done", "dropped")
-    ]
+    open_children = open_children_rows
     core_open = scope_cols.kind_of(scope_cols.serve(core.status)) not in ("done", "dropped")
 
     check_refs = {core.ref, *(c.ref for c in open_children)}
-    other_unpassed = _count_other_unpassed_changes(
+    other_info = _inspect_other_changes(
         service,
         project_id,
         change_key,
@@ -657,13 +838,27 @@ def plan_pass_ticket_closing(
     will_close: list[dict[str, Any]] = []
     kept_open: list[dict[str, Any]] = []
 
-    core_other = other_unpassed.get(core.ref, 0)
-    if core_other > 0:
+    core_info = other_info.get(core.ref) or {"unpassed": 0, "passed": 0, "staleBranches": []}
+    core_other = int(core_info["unpassed"])
+    core_passed = 1 + int(core_info["passed"])
+    core_stale = list(core_info["staleBranches"])
+    core_still_to_do = still_to_do_by_id.get(core.item_id)
+    if core_other > 0 or core_still_to_do:
         kept_open.append(
             {
                 "ref": core.ref,
                 "otherCount": core_other,
-                "message": _stays_open_line(core.ref, core_other),
+                "passedCount": core_passed,
+                "totalCount": core_passed + core_other,
+                "stillToDo": core_still_to_do,
+                "staleBranches": core_stale,
+                "message": _stays_open_line(
+                    core.ref,
+                    core_other,
+                    passed_count=core_passed,
+                    still_to_do=core_still_to_do,
+                    stale_branches=core_stale,
+                ),
             }
         )
         return {
@@ -688,13 +883,27 @@ def plan_pass_ticket_closing(
             }
         )
     for child in open_children:
-        child_other = other_unpassed.get(child.ref, 0)
-        if child_other > 0:
+        child_info = other_info.get(child.ref) or {"unpassed": 0, "passed": 0, "staleBranches": []}
+        child_other = int(child_info["unpassed"])
+        child_passed = 1 + int(child_info["passed"])
+        child_stale = list(child_info["staleBranches"])
+        child_still_to_do = still_to_do_by_id.get(child.item_id)
+        if child_other > 0 or child_still_to_do:
             kept_open.append(
                 {
                     "ref": child.ref,
                     "otherCount": child_other,
-                    "message": _stays_open_line(child.ref, child_other),
+                    "passedCount": child_passed,
+                    "totalCount": child_passed + child_other,
+                    "stillToDo": child_still_to_do,
+                    "staleBranches": child_stale,
+                    "message": _stays_open_line(
+                        child.ref,
+                        child_other,
+                        passed_count=child_passed,
+                        still_to_do=child_still_to_do,
+                        stale_branches=child_stale,
+                    ),
                 }
             )
         else:
@@ -711,6 +920,15 @@ def plan_pass_ticket_closing(
 
     closes_core = any(not entry["isChild"] for entry in will_close)
     closed_children = sum(1 for entry in will_close if entry["isChild"])
+    stale_note = (
+        kept_open[0]["message"]
+        if kept_open
+        else (
+            f"{core.ref} closed{_stale_branches_clause(core_stale)}"
+            if core_stale
+            else None
+        )
+    )
     return {
         "coreStatus": "clear",
         "coreTicket": core_wire,
@@ -718,7 +936,7 @@ def plan_pass_ticket_closing(
         "willClose": will_close,
         "keptOpen": kept_open,
         "buttonLabel": _pass_button_label(core.ref, closes_core=closes_core, closed_children=closed_children),
-        "note": None,
+        "note": stale_note,
     }
 
 
@@ -1124,7 +1342,7 @@ async def _apply_verdict_ticket_status_updates(
 
     if normalized == "pass":
         try:
-            def _build_plan() -> tuple[dict[str, Any], str | None, bool]:
+            def _build_plan() -> tuple[dict[str, Any], str | None, bool, bool]:
                 config = service.store.ensure_config(project_id)
                 enabled_at = int(config.enabled_at or 0)
                 raw, repo_real = _read_raw_for_change_key(service, project_id, change_key)
@@ -1132,6 +1350,11 @@ async def _apply_verdict_ticket_status_updates(
                 verdicts_by_change = service.store.list_verdicts(project_id)
                 attribution = load_project_attribution(project_id, live_agents=live_agents)
                 needs_you_by_change = service._open_needs_you_by_change(project_id, live_agents=live_agents)
+                current_tip = (
+                    (str(raw.get("branchTipOid") or raw.get("oid") or "").strip().lower() or None)
+                    if raw.get("kind") == "branch"
+                    else None
+                )
                 passed_now = _change_stands_passed(
                     change_key,
                     raw,
@@ -1139,7 +1362,19 @@ async def _apply_verdict_ticket_status_updates(
                     verdicts_by_change=verdicts_by_change,
                     notes=notes,
                     live_agents=live_agents,
+                    expected_tip_oid=current_tip,
                 )
+                tip_stale = False
+                if not passed_now and current_tip:
+                    tip_stale = _change_stands_passed(
+                        change_key,
+                        raw,
+                        attribution=attribution,
+                        verdicts_by_change=verdicts_by_change,
+                        notes=notes,
+                        live_agents=live_agents,
+                        expected_tip_oid=None,
+                    )
                 plan = plan_pass_ticket_closing(
                     service,
                     project_id,
@@ -1161,9 +1396,9 @@ async def _apply_verdict_ticket_status_updates(
                         else project_id
                     )
                     done_col = _done_column_id(read_scope_columns(conn, ticket_scope))
-                return plan, done_col, passed_now
+                return plan, done_col, passed_now, tip_stale
 
-            plan, done_col, passed_now = await run_blocking(_build_plan)
+            plan, done_col, passed_now, tip_stale = await run_blocking(_build_plan)
         except Exception as exc:
             logger.warning("Could not plan ticket closing on pass for %s: %s", change_key, exc)
             effects = {
@@ -1211,10 +1446,23 @@ async def _apply_verdict_ticket_status_updates(
                         }
                     )
 
+        if passed_now and plan["keptOpen"]:
+            held_moved, held_refused = await _move_kept_open_tickets_to_in_progress(
+                app_handle,
+                project_id=project_id,
+                plan=plan,
+                author=author,
+                source=source,
+            )
+            refused.extend(held_refused)
         all_closed = _merge_closed_entries(prev_closed, newly_closed)
-        note = plan["note"] if not plan["keptOpen"] else None
-        if not passed_now and not note:
-            note = "This change is still stopped, so no ticket closes."
+        note = plan["note"]
+        if not passed_now:
+            note = (
+                "New commits were pushed after your pass, so no ticket closes."
+                if tip_stale
+                else (note or "This change is still stopped, so no ticket closes.")
+            )
         effects = {
             "action": "pass",
             "coreStatus": plan["coreStatus"],
@@ -1883,6 +2131,70 @@ async def assign_change_role(
 _IN_FLIGHT_MERGE_CLOSES: set[tuple[str, str]] = set()
 
 
+async def _move_kept_open_tickets_to_in_progress(
+    app_handle: Any,
+    *,
+    project_id: str,
+    plan: Mapping[str, Any],
+    author: str,
+    source: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Move any kept-open ticket currently standing in Review back to In progress."""
+    from lens.domains.projects.action_column_rules import read_scope_columns
+    from lens.domains.projects.action_items import _read_connection, action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+    from lens.stores.blocking import run_blocking
+
+    moved: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    for entry in plan.get("keptOpen") or ():
+        ref = str(entry.get("ref") or "").strip()
+        if not ref:
+            continue
+
+        def _load_target(ticket_ref: str = ref) -> tuple[_TicketRow | None, str | None, str | None]:
+            with _read_connection() as conn:
+                row = _lookup_ticket_by_ref(conn, project_id, ticket_ref)
+                if row is None or row.archived:
+                    return None, None, None
+                scope_cols = read_scope_columns(conn, row.project_id)
+                served = scope_cols.serve(row.status)
+                if scope_cols.kind_of(served) != "review":
+                    return row, served, None
+                active_col = _active_column_id(scope_cols)
+                if not active_col or served == active_col:
+                    return row, served, None
+                return row, served, active_col
+
+        try:
+            row, current_status, active_col = await run_blocking(_load_target)
+            if row is None or not active_col:
+                continue
+            served = await action_item_update_impl(
+                ActionItemUpdateArgs(
+                    id=row.item_id,
+                    patch={"status": active_col},
+                    expected_project_id=row.project_id,
+                    expected_updated_at=row.updated_at,
+                    update_author=author,
+                    update_source=source,
+                ),
+                app_handle,
+            )
+            moved.append(
+                {
+                    "itemId": row.item_id,
+                    "ref": row.ref,
+                    "previousStatus": current_status,
+                    "newStatus": served.status,
+                }
+            )
+        except Exception as exc:
+            logger.warning("Action Board refused moving %s to In progress while held open: %s", ref, exc)
+            refused.append({"ref": ref, "message": f"{ref} was not moved. The board refused it."})
+    return moved, refused
+
+
 async def _close_planned_tickets(
     app_handle: Any,
     *,
@@ -2211,6 +2523,15 @@ async def reconcile_merged_ticket_closing(
                     author="git",
                     source="git_merge",
                 )
+                if plan.get("keptOpen"):
+                    _, held_refused = await _move_kept_open_tickets_to_in_progress(
+                        app_handle,
+                        project_id=project_id,
+                        plan=plan,
+                        author="git",
+                        source="git_merge",
+                    )
+                    refused.extend(held_refused)
                 effects = {
                     "handled": True,
                     "action": "merge",
@@ -2221,7 +2542,9 @@ async def reconcile_merged_ticket_closing(
                     "closed": closed,
                     "keptOpen": plan.get("keptOpen") or [],
                     "refused": refused,
-                    "note": plan.get("note") if (plan.get("keptOpen") or refused) else None,
+                    "note": plan.get("note")
+                    if (plan.get("keptOpen") or refused or (plan.get("coreStatus") == "clear" and plan.get("note")))
+                    else None,
                 }
 
             await run_blocking(

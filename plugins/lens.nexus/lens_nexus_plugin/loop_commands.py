@@ -13,6 +13,7 @@ from .loop_platform import PlatformLoops
 from .nexus_loops_systemd import adopted_program_listens
 from .nexus_sdk_jobs import is_durable_agent_id
 from .pending_installs import ensure_pending_installs_job
+from .review_reminder_job import ensure_review_reminder_job, is_review_reminder_job_enabled
 
 logger = logging.getLogger(__name__)
 NOTIFICATIONS_TIMEOUT_S = 5.0
@@ -190,11 +191,18 @@ class LoopCommands:
         self._recent_notifications = recent_notifications
         self._message_sources: frozenset[str] = frozenset()
         self._seed_lock = threading.Lock()
+        self._pending_installs_seeded = False
+        self._review_reminder_seeded = False
         self._builtin_seeded = False
         self._seed_builtin_jobs = bool(
             seed_builtin_jobs and service is None and os.environ.get("LENS_DISABLE_BUILTIN_JOBS") != "1"
         )
         if self._seed_builtin_jobs:
+            from lens.domains.board import hooks as board_hooks
+
+            board_hooks.register_review_reminder_enabled_check(
+                lambda: is_review_reminder_job_enabled(self.service)
+            )
             threading.Thread(
                 target=self._seed_builtin_jobs_sync,
                 name="lens-nexus-seed-builtin-jobs",
@@ -207,11 +215,20 @@ class LoopCommands:
         with self._seed_lock:
             if self._builtin_seeded:
                 return
-            try:
-                ensure_pending_installs_job(self.service)
+            if not self._pending_installs_seeded:
+                try:
+                    ensure_pending_installs_job(self.service)
+                    self._pending_installs_seeded = True
+                except Exception as exc:
+                    logger.warning("Failed to seed built-in pending-installs job: %s", exc)
+            if not self._review_reminder_seeded:
+                try:
+                    ensure_review_reminder_job(self.service)
+                    self._review_reminder_seeded = True
+                except Exception as exc:
+                    logger.warning("Failed to seed built-in review-reminder job: %s", exc)
+            if self._pending_installs_seeded and self._review_reminder_seeded:
                 self._builtin_seeded = True
-            except Exception as exc:
-                logger.warning("Failed to seed built-in pending-installs job: %s", exc)
 
     async def loops_list(self, body: LoopScope) -> LoopList:
         if self._seed_builtin_jobs and not self._builtin_seeded:

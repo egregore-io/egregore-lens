@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import marks from "../../../../electron/mockupMarks.cjs?raw";
+import choiceKeys from "../../../../electron/mockupChoiceKeys.cjs?raw";
 import mobilePicker from "./mobilePicker.js?raw";
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileMockupFrame } from "./MobileMockupFrame";
 
 // The frame puts the measure of the marks before the picker.
-const picker = marks.replace(/\bif \(typeof module[^\n]*/, "") + mobilePicker;
+const picker = [marks, choiceKeys].map((part) => part.replace(/\bif \(typeof module[^\n]*/, "")).join("\n") + mobilePicker;
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it("loads scoped HTML, relative CSS, nested font and JS without granting same origin", async () => {

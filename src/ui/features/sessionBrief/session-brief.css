@@ -486,19 +486,12 @@
     flex: none;
     background: var(--lens-border-strong);
   }
+  /* Goes with the beat of the window (design/motion/beat.ts). */
   .lens-brief-livedot[data-live="true"] {
     background: var(--lens-good);
-    /* steps(), not smooth interpolation: a continuous opacity tween forces a
-     * compositor frame every vsync FOREVER (~40fps at idle, measured) — the
-     * page never idles, and under software GL that snowballed to ~10 cores
-     *. Discrete steps produce a handful of frames per cycle. */
-    animation: lens-brief-pulse 1.6s steps(2, jump-none) infinite;
   }
-  @keyframes lens-brief-pulse {
-    50% {
-      opacity: 0.3;
-    }
-  }
+  :root[data-beat="mid"] .lens-brief-livedot[data-live="true"] { opacity: 0.7; }
+  :root[data-beat="low"] .lens-brief-livedot[data-live="true"] { opacity: 0.42; }
   .lens-brief-current-live {
     display: flex;
     align-items: center;

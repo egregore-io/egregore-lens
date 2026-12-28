@@ -312,6 +312,11 @@
     opacity: 1;
   }
   /* The section's icon keeps its seat for the folded rail; open, it rests. */
+  .lens-ws-bar button svg:last-child { transition: rotate 180ms cubic-bezier(0.2, 0, 0, 1), opacity var(--lens-duration-fast) var(--lens-easing-standard); }
+  .lens-ws-bar button svg[data-turned] { rotate: -90deg; }
+  @media (prefers-reduced-motion: reduce) {
+    .lens-ws-bar button svg:last-child { transition: none; }
+  }
   .lens-ws-bar button .lens-ws-bar-icon {
     width: var(--rail-strip);
     height: 1.0625rem;

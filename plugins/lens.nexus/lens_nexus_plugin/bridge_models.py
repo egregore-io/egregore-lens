@@ -875,6 +875,8 @@ class NexusDmAgentArgs(_VoiceSendArgs):
         alias="idempotencyKey", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"
     )
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", min_length=1, max_length=512)
+    # Written in the chat with the agent, not a comment, a notice or words on the card of a question.
+    from_chat: StrictBool = Field(default=False, alias="fromChat")
 
     @field_validator("agent_id", "expected_gateway_url")
     @classmethod
@@ -899,6 +901,20 @@ class NexusDmAgentArgs(_VoiceSendArgs):
         if not clean or len(clean) > 64:
             raise ValueError("node hint must be 1..64 characters")
         return clean
+
+
+class NexusMessageArrivedArgs(_Camel):
+    """A message that Nexus has taken from the window itself, with where and when it was sent."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True, extra="forbid")
+
+    gateway_url: StrictStr = Field(alias="gatewayUrl", min_length=1, max_length=512)
+    sent_at_ms: StrictInt = Field(alias="sentAtMs", ge=0)
+    message: StrictStr
+    agent_id: StrictStr | None = Field(default=None, alias="agentId", max_length=256)
+    name: StrictStr | None = Field(default=None, max_length=256)
+    session_id: StrictStr | None = Field(default=None, alias="sessionId", max_length=256)
+    from_chat: StrictBool = Field(default=False, alias="fromChat")
 
 
 class NexusBoardNotificationArgs(_Camel):
@@ -2733,6 +2749,7 @@ class NexusLinkInviteCreateArgs(_GatewaySelectorArgs):
     owner_name: StrictStr | None = Field(default=None, alias="ownerName", max_length=128)
     expires_in_ms: StrictInt | None = Field(default=None, alias="expiresInMs", ge=1_000)
     public_url: StrictStr | None = Field(default=None, alias="publicUrl", max_length=2048)
+    visibility: StrictStr | None = Field(default=None, min_length=1, max_length=16_384)
     grants: list[PeerInviteGrantSpec] | None = None
 
 
@@ -2751,6 +2768,12 @@ class NexusLinkAcceptArgs(_GatewaySelectorArgs):
     url: StrictStr | None = Field(default=None, max_length=2048)
     token: StrictStr | None = Field(default=None, max_length=512)
     mode: PeerLinkMode | None = None
+    visibility: StrictStr | None = Field(default=None, min_length=1, max_length=16_384)
+
+
+class NexusLinkVisibilitySetArgs(_GatewaySelectorArgs):
+    node: StrictStr = Field(min_length=1, max_length=64)
+    visibility: StrictStr = Field(min_length=1, max_length=16_384)
 
 
 class NexusLinkGrantUpsertArgs(_GatewaySelectorArgs):

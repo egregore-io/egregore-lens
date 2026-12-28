@@ -77,7 +77,12 @@ def test_build_agent_does_not_load_plan_comment_reply(monkeypatch):
             self.agent_id = "a1"
             self.config = _stub_agent().config
 
-    monkeypatch.setitem(sys.modules, "egregore", SimpleNamespace(Agent=AgentStub))
+    appspace_stub = SimpleNamespace(init=lambda *_a, **_kw: SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules,
+        "egregore",
+        SimpleNamespace(Agent=AgentStub, appspace=appspace_stub),
+    )
 
     from lens.runtime.egregore_adapter.agent_factory import build_agent
 

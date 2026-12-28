@@ -1521,8 +1521,9 @@
 
   .lens-rail-lane-dot[data-status="running"] {
     background: var(--lens-good);
-    animation: lens-rail-lane-pulse 1.4s ease-in-out infinite;
   }
+  :root[data-beat="mid"] .lens-rail-lane-dot[data-status="running"] { opacity: 0.7; }
+  :root[data-beat="low"] .lens-rail-lane-dot[data-status="running"] { opacity: 0.42; }
 
   .lens-rail-lane-dot[data-status="error"] {
     background: var(--lens-danger);
@@ -1563,16 +1564,6 @@
 
   .lens-rail-lane-status[data-status="error"] {
     color: var(--lens-danger);
-  }
-
-  @keyframes lens-rail-lane-pulse {
-    0%,
-    100% {
-      box-shadow: 0 0 0 0 color-mix(in srgb, var(--lens-good) 45%, transparent);
-    }
-    50% {
-      box-shadow: 0 0 0 4px transparent;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -96,16 +96,29 @@ export interface NeedsYouService {
     resolved_by?: string | null;
     resolution_reason?: string;
   }): Promise<{ item: NeedsYouItem | null; changed: boolean }>;
-  clearForReply(input: {
+  /**
+   * A message of the person that an agent has got. The answers to a question set close that
+   * question; any other message only leaves its time on the questions the agent has open.
+   */
+  noteMessage(input: {
     session_id?: string | null;
     agent_id?: string | null;
-    resolved_by?: string | null;
-  }): Promise<{ cleared: number; items: NeedsYouItem[] }>;
+    answered_set_id?: string | null;
+  }): Promise<{ closed: NeedsYouItem[]; asked_again: NeedsYouItem[] }>;
   subscribe(listener: (event: NeedsYouChangeEvent) => void): () => void;
 }
 
 const VALID_TYPES = new Set<NeedsYouType>(["decision", "conversation", "action"]);
 const VALID_ACTION_KINDS = new Set<NeedsYouActionKind>(["", "command", "sign_in", "general"]);
+
+function jsonObject(text: string | null): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(text || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
 
 function nowSeconds(): number {
   return Date.now() / 1000;
@@ -420,49 +433,45 @@ export function createNeedsYouService(store: LensStoreTransport): NeedsYouServic
       });
     },
 
-    async clearForReply(input) {
+    async noteMessage(input) {
       const ts = nowSeconds();
-      return runGuardedWrite("needs_you_clear_for_reply", (current) => {
+      return runGuardedWrite("needs_you_note_message", (current) => {
         const matching = current.filter(
           (i) =>
             i.status === "open" &&
-            i.type === "conversation" &&
-            ((input.session_id && i.session_id === input.session_id) ||
-              (!input.session_id && input.agent_id && i.agent_id === input.agent_id)),
+            i.type !== "action" &&
+            (input.session_id ? i.session_id === input.session_id : !!input.agent_id && i.agent_id === input.agent_id) &&
+            (!input.answered_set_id || jsonObject(i.ask_user_json).set_id === input.answered_set_id),
         );
-        if (matching.length === 0) return { operations: [], result: { cleared: 0, items: [] } };
-        const updatedItems: NeedsYouItem[] = [];
-        const operations: LensWriteOp[] = [];
-        for (const item of matching) {
-          const updated: NeedsYouItem = {
-            ...item,
-            status: "resolved",
-            revision: item.revision + 1,
-            updated_at: ts,
-            resolved_at: ts,
-            resolved_by: input.resolved_by ?? "operator",
-            resolution_reason: "replied",
-          };
-          updatedItems.push(updated);
-          operations.push({
-            table: "needs_you_items",
-            op: "update",
-            set: {
-              status: updated.status,
-              revision: updated.revision,
-              updated_at: updated.updated_at,
-              resolved_at: updated.resolved_at,
-              resolved_by: updated.resolved_by,
-              resolution_reason: updated.resolution_reason,
-            },
-            filter: [{ col: "id", op: "eq", value: item.id }],
-            expectChanges: { min: 1, max: 1 },
-          });
-        }
+        const changed = matching.map((item): NeedsYouItem => ({
+          ...item,
+          revision: item.revision + 1,
+          updated_at: ts,
+          ...(input.answered_set_id
+            ? { status: "resolved", resolved_at: ts, resolved_by: "user", resolution_reason: "answered" }
+            : { metadata_json: JSON.stringify({ ...jsonObject(item.metadata_json), personWroteAt: Math.round(ts * 1000) }) }),
+        }));
+        const operations = changed.map((item): LensWriteOp => ({
+          table: "needs_you_items",
+          op: "update",
+          set: {
+            status: item.status,
+            revision: item.revision,
+            updated_at: item.updated_at,
+            resolved_at: item.resolved_at,
+            resolved_by: item.resolved_by,
+            resolution_reason: item.resolution_reason,
+            metadata_json: item.metadata_json,
+          },
+          filter: [{ col: "id", op: "eq", value: item.id }],
+          expectChanges: { min: 1, max: 1 },
+        }));
         return {
           operations,
-          result: { cleared: updatedItems.length, items: updatedItems },
-          events: updatedItems.map((item) => ({ type: "needs_you.resolved", item })),
+          result: input.answered_set_id
+            ? { closed: changed, asked_again: [] }
+            : { closed: [], asked_again: changed.filter((_, at) => !("personWroteAt" in jsonObject(matching[at]!.metadata_json))) },
+          events: changed.map((item) => ({ type: input.answered_set_id ? "needs_you.resolved" : "needs_you.updated", item })),
         };
       });
     },

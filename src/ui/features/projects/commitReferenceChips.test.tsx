@@ -8,6 +8,7 @@ import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { localizeMarkdownFileUrls } from "@/ui/features/chat/rendering/localFileLink";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ReferenceText } from "@/ui/features/references/ReferenceLink";
+import { CommitPeekCard, ProjectPagePeekCard } from "@/ui/features/references/chips/WorkPeekCards";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import { resetReferenceOverlayForTests } from "@/ui/features/references/chips/referenceOverlay";
 import {
@@ -99,6 +100,40 @@ describe("commit reference chips and diff overlay", () => {
     expect(out).toContain(commitRefHref({ projectId: PROJECT_ID, sha: SHORT_SHA }));
     expect(out).toContain(commitRefHref({ projectId: PROJECT_ID, repo: "egregore-lens", sha: SHORT_SHA }));
     expect(out).toContain(commitRefHref({ repo: "egregore-lens", sha: SHORT_SHA }));
+  });
+
+  it("a commit shows what it changed before one opens it", async () => {
+    const commit = makeCommit();
+    const base = createTestRuntime();
+    const runtime = { ...base, projects: { ...base.projects, resolveCommits: vi.fn(async () => [commit]), readCommit: vi.fn(async () => makePreview(commit)) } };
+    const actions = { open: vi.fn() };
+    const card = (projectId: string | null) => (
+      <LensRuntimeProvider runtime={runtime}>
+        <CommitPeekCard commit={{ sha: SHORT_SHA }} projectId={projectId} actions={actions} expanded={false} onExpand={() => {}} />
+      </LensRuntimeProvider>
+    );
+    const { rerender } = render(card(PROJECT_ID));
+    expect(await screen.findByText("Add commit reference chips")).toBeTruthy();
+    expect(await screen.findByText("+130")).toBeTruthy();
+    expect(screen.getByText("commitUri.ts")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(actions.open).toHaveBeenCalled();
+    rerender(card(null));
+    expect(await screen.findByText("This commit was not found.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+  });
+
+  it("a project page shows how it begins", async () => {
+    const base = createTestRuntime();
+    const readDoc = vi.fn(async () => ({ title: "Delivery plan", body: "# Delivery plan\n\nFirst the panes, then the motion." }));
+    const runtime = { ...base, projects: { ...base.projects, readDoc: readDoc as never } };
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <ProjectPagePeekCard page={{ projectId: PROJECT_ID, kind: "plans", slug: "delivery-plan" }} actions={{}} expanded={false} onExpand={() => {}} />
+      </LensRuntimeProvider>,
+    );
+    expect(await screen.findByText("Delivery plan")).toBeTruthy();
+    expect(screen.getByText("First the panes, then the motion.")).toBeTruthy();
   });
 
   it("renders interactive commit chips across Markdown and ReferenceText and opens commit diff overlay", async () => {

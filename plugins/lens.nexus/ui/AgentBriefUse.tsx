@@ -1,4 +1,5 @@
 /** What an agent used: tokens, its account, its messages. All of it is seen in one go; the two drawings give way. */
+import { BarFill } from "@/ui/design/motion/Rolls";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnalyticsWindow } from "@/runtime";
 import { LineFigure, type LineSheet } from "@/ui/design/primitives";
@@ -83,6 +84,12 @@ function Activity({ hours }: { hours: readonly Hour[] }) {
   const counts = useMemo(() => hours.map(({ count }) => count), [hours]);
   const days = useMemo(() => activityDays(hours), [hours]);
   const place = (hour: number) => (hour / Math.max(1, hours.length)) * size.width;
+  // The same numbers come again as another list with every message.
+  const same = counts.join();
+  const draw = useMemo(() => {
+    const drawn = same ? same.split(",").map(Number) : [];
+    return (sheet: LineSheet) => drawActivity(sheet, drawn);
+  }, [same]);
   return (
     <div className="nx-brief-activity">
       <p>
@@ -97,7 +104,7 @@ function Activity({ hours }: { hours: readonly Hour[] }) {
             </g>
           ))}
         </svg>
-        <LineFigure draw={(sheet) => drawActivity(sheet, counts)} label={`${total} messages in the last ${hours.length} hours`} />
+        <LineFigure draw={draw} label={`${total} messages in the last ${hours.length} hours`} />
       </div>
     </div>
   );
@@ -165,7 +172,7 @@ export function AgentBriefUse({ ui, agentId, remote, range, accountName, windows
           <div key={one.label} className="nx-brief-window">
             <span>{one.label}</span>
             <span className="nx-brief-bar">
-              <i style={{ width: `${one.percentLeft}%` }} data-low={one.percentLeft < 10 ? "true" : undefined} />
+              <BarFill percent={one.percentLeft} data-low={one.percentLeft < 10 ? "true" : undefined} />
             </span>
             <b>{one.percentLeft}% left</b>
           </div>

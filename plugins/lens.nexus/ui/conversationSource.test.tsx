@@ -709,7 +709,7 @@ it("bounds supervised startup even with repeated starting events and returns hel
     expect(screen.queryByText("Try again")).toBeNull();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(12000); emit(startup); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(112000); emit(startup); });
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(screen.getByDisplayValue("draft")).toBeTruthy();
     expect(calls(invoke, "prompt")).toHaveLength(0);

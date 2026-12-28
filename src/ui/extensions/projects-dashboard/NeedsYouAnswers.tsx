@@ -170,8 +170,8 @@ export function jumpToConversation(item: NeedsYouItem, onOpened: () => void) {
 
 /**
  * The agent's AskUser question set, drawn by the chat's own AskUser card in
- * its docked frame (badge C2). Answers go out as the direct chat's do; the
- * reply clears the item server-side. Without a reachable agent on the item's
+ * its docked frame (badge C2). Answers go out as the direct chat's do; they
+ * close the item server-side. Without a reachable agent on the item's
  * Gateway the card is display only, says why, and the jump is the way to answer.
  */
 export function AskUserConversation({ item, set, queue, onOpened, embedded = false }: {

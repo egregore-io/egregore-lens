@@ -27,7 +27,7 @@ export type ActionStatus = BuiltInActionStatus | (string & {});
 export type ActionOwner = "unassigned" | "human" | "agent" | "mixed";
 export type ActionExecution = "manual" | "assist_in_chat" | "run_in_background";
 export type ActionPriority = "urgent" | "high" | "medium" | "low" | "none";
-export type ActionSource = "lens" | "linear" | "ticktick";
+export type ActionSource = "lens" | "linear" | "ticktick" | "jira";
 export type ActionAssignee = { type: "user" | "profile" | "squad"; id: string };
 export type ActionOrigin = {
   type: "user" | "agent" | "plan" | "comment" | "autopilot";
@@ -220,6 +220,7 @@ export const SOURCE_LABEL: Record<ActionSource, string> = {
   lens: "Lens",
   linear: "Linear",
   ticktick: "TickTick",
+  jira: "Jira",
 };
 
 export const EMPTY_DRAFT: DraftAction = {
@@ -296,7 +297,7 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     ),
     source: normalizeEnum(
       record.source,
-      ["lens", "linear", "ticktick"],
+      ["lens", "linear", "ticktick", "jira"],
       "lens",
     ),
     project: String(record.project || ""),

@@ -62,6 +62,8 @@ export function sanitizeReachError(
   fallback = "Could not complete that action. Try again.",
 ): string {
   const cleaned = accountErrorText(error, fallback);
+  // An answer Lens could not read is told in words, never with what stood in it.
+  if (/validation error|input_type=|Traceback|pydantic/i.test(cleaned)) return fallback;
   return withoutSecrets(
     cleaned.replace(
       /\b(?:inv|nxs|enr|tok|pair)_[A-Za-z0-9_-]{6,}\b/gi,
@@ -284,6 +286,8 @@ export async function createPeerInviteCommand(
     mode: PeerLinkMode;
     expiresInMs: number;
     publicUrl?: string;
+    ownerName?: string;
+    visibility?: string;
   },
 ): Promise<PeerInviteCreateResult> {
   const api = linksApiFor(ui);
@@ -314,14 +318,25 @@ export async function previewPeerInviteCommand(
   return linksApiFor(ui).previewInvite({ inviteCode, probeRemote: true });
 }
 
+/** `visibility`: which agents of this computer the other one sees; absent for one's own computer. */
 export async function acceptPeerInviteCommand(
   ui: NexusUi,
   inviteCode: string,
+  visibility?: string,
 ): Promise<void> {
+  // "all" is what a Nexus without the choice does anyway. Any other choice is never dropped in silence.
+  const chosen = visibility && visibility !== "all" ? { visibility } : {};
   // What comes back can repeat the code: only words of our own go further.
-  await linksApiFor(ui).acceptInvite({ inviteCode }).catch(() => {
-    throw new Error("The computer was not linked. The code may be used, expired or incomplete, or the other computer cannot be reached.");
+  await linksApiFor(ui).acceptInvite({ inviteCode, ...chosen }).catch((error: unknown) => {
+    throw new Error("visibility" in chosen && /unrecognized|visibility/i.test(String(error instanceof Error ? error.message : error))
+      ? "The computer was not linked: this Nexus cannot limit who is seen yet. Update Nexus, or show all your agents."
+      : "The computer was not linked. The code may be used, expired or incomplete, or the other computer cannot be reached.");
   });
+  notifyPeerLinksChanged();
+}
+
+export async function setPeerVisibilityCommand(ui: NexusUi, node: string, visibility: string): Promise<void> {
+  await linksApiFor(ui).setVisibility(node, visibility);
   notifyPeerLinksChanged();
 }
 

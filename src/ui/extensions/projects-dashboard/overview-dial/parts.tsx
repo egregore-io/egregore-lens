@@ -1,4 +1,5 @@
 // The small pieces the cards are made of.
+import { Rolls } from "@/ui/design/motion/Rolls";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { isOpaqueAgentId, humanLocalActorName, isGenericLocalActor, useTicketOwnerDisplay } from "@/ui/extensions/host";
@@ -74,7 +75,7 @@ export function Line({ sign, title, detail, end, face, onClick }: {
 export type Count = { key: string; count: number; word: string; stage?: Stage; go?(): void };
 export function Counts({ items }: { items: readonly Count[] }) {
   return <div className="od-counts">{items.map(({ key, count, word, stage, go }) =>
-    <button key={key} type="button" disabled={!go} onClick={go}>{stage && <StageSign stage={stage} />}<b>{count}</b>{word}</button>)}</div>;
+    <button key={key} type="button" disabled={!go} onClick={go}>{stage && <StageSign stage={stage} />}<b><Rolls>{count}</Rolls></b>{word}</button>)}</div>;
 }
 
 export function Quiet({ children }: { children: ReactNode }) {
@@ -90,7 +91,7 @@ export function Card({ part, count, words, open, turn, link, children }: {
     <div className="od-plate" aria-hidden="true" />
     <div className="od-body">
       <header>
-        <h2><b>{count}</b><span>{words}</span></h2>
+        <h2><b>{typeof count === "number" || typeof count === "string" ? <Rolls>{count}</Rolls> : count}</b><span>{words}</span></h2>
         {link && (open || link.always) && <button type="button" className="od-link" onClick={link.go}>{link.label}</button>}
         <button type="button" className="od-turn" data-turn aria-expanded={open} aria-label={open ? "Back to the overview" : `Open ${words}`}
           title={open ? "Back" : "Open"} onClick={() => turn(part)}>{open ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}</button>

@@ -48,7 +48,7 @@ import { useProjectPageTitle } from "@/ui/features/projects/projectPageTitle";
 import { CommitReferenceChip, FileChip, ReferenceMenu, SymbolReferenceChip } from "@/ui/features/references/chips/kindChips";
 import { PeekHeaderTools } from "@/ui/features/references/chips/PeekFoot";
 import { ReferenceChip } from "@/ui/features/references/chips/ReferenceChip";
-import { dismissAllReferencePeeks } from "@/ui/features/references/chips/ReferencePeek";
+import { dismissAllReferencePeeks, ReferencePeek } from "@/ui/features/references/chips/ReferencePeek";
 import {
   exactLocalFileCandidates,
   parseLocalFileLink,
@@ -139,6 +139,12 @@ function ProjectPageLinkChip({
   };
   return (
     <>
+      <ReferencePeek
+        target={{ kind: "project-page", page: projectPage }}
+        actions={{ open: () => openProjectPageInNerveCenter(projectPage, navigation) }}
+        label={`${displayLabel} preview`}
+        anchor="text"
+      >
       <ReferenceMenu
         source={{ kind: "project-page", target: projectPage }}
         link={canonical}
@@ -169,6 +175,7 @@ function ProjectPageLinkChip({
           }}
         />
       </ReferenceMenu>
+      </ReferencePeek>
       {trailingPunct}
     </>
   );

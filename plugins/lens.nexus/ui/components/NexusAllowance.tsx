@@ -1,6 +1,7 @@
 // Allowance readings for the Manager: one account's two windows as a
 // "72% · 54%" line, a two-layer meter (week, then the short window) and the
 // time left before each window resets.
+import { BarFill } from "@/ui/design/motion/Rolls";
 import type { ReactNode } from "react";
 import type { AccountView, AllowanceWindowView } from "../nexusManagerApi";
 
@@ -112,10 +113,10 @@ export function AllowanceMeter({
   return (
     <span className="nx-meter" data-stale={stale} aria-hidden="true">
       {week?.value != null ? (
-        <i data-window="week" style={{ width: `${week.value}%` }} />
+        <BarFill data-window="week" percent={week.value} />
       ) : null}
       {short?.value != null ? (
-        <i data-window="five-hours" style={{ width: `${short.value}%` }} />
+        <BarFill data-window="five-hours" percent={short.value} />
       ) : null}
     </span>
   );

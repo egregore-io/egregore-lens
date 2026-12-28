@@ -6,6 +6,9 @@
  * invokes separated commands from `agentsPageCommands`.
  */
 
+import { BarFill } from "@/ui/design/motion/Rolls";
+import { PageMotion } from "@/ui/design/motion/PageMotion";
+import { useSideSheet } from "@/ui/design/motion/useSideSheet";
 import {
   useCallback,
   useEffect,
@@ -919,6 +922,7 @@ function HarnessPullOverSheet({
   onOpenRamOverview: () => void;
   onSelectAgent: (agentKey: string) => void;
 }) {
+  const sheet = useSideSheet();
   const accountStore = useMemo(() => getAgentAccountStore(ui), [ui]);
   const accountsSnapshot = useSyncExternalStore(
     accountStore.subscribe,
@@ -1011,6 +1015,7 @@ function HarnessPullOverSheet({
 
   return (
     <section
+      ref={sheet}
       className="nx-ag-sheet"
       aria-label={harnessItem.name}
       data-testid="nexus-agents-harness-sheet"
@@ -1252,6 +1257,7 @@ function RamOverviewSheet({
   onClose: () => void;
   onOpenHarness: (harness: string) => void;
 }) {
+  const sheet = useSideSheet();
   const [showAllAgents, setShowAllAgents] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -1303,6 +1309,7 @@ function RamOverviewSheet({
 
   return (
     <section
+      ref={sheet}
       className="nx-ag-sheet"
       aria-label="RAM"
       data-testid="nexus-agents-ram-sheet"
@@ -1350,7 +1357,7 @@ function RamOverviewSheet({
               </small>
             </span>
             <span className="nx-ag-ram-bar" aria-hidden="true">
-              <i style={{ width: `${pct}%` }} />
+              <BarFill percent={pct} />
             </span>
             <b className="nx-ag-line-val">{h.totalRamLabel ?? "—"}</b>
           </button>
@@ -1601,6 +1608,7 @@ function AgentDetailSheet({
   onSignIn: () => void;
   onClose: () => void;
 }) {
+  const sheet = useSideSheet();
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
@@ -1805,6 +1813,7 @@ function AgentDetailSheet({
 
   return (
     <section
+      ref={sheet}
       className="nx-ag-sheet"
       aria-label={row.displayName}
       data-testid="nexus-agents-agent-sheet"
@@ -2017,7 +2026,7 @@ function AgentDetailSheet({
                 </span>
               )}
               <div className="nx-ag-mem" aria-hidden="true">
-                <i style={{ width: `${ramPercent}%` }} />
+                <BarFill percent={ramPercent} />
               </div>
             </>
           ) : (
@@ -2306,6 +2315,7 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
         </div>
       ) : null}
 
+      <PageMotion page={effectiveViewMode} />
       <header className="nx-ag-hd">
         <h1>Agents</h1>
         <p className="nx-ag-subtitle">

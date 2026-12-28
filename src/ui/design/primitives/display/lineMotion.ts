@@ -1,3 +1,5 @@
+import { isLayoutResizeActive, subscribeLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
+
 /** The one loop behind every drawing made of lines, and none while nothing has to move. */
 export type LinePainter = (time: number, sway: number) => void;
 type Figure = {
@@ -17,10 +19,12 @@ type Figure = {
 const figures = new Set<Figure>();
 let frame = 0;
 let painted = 0;
-const calm = () => document.hidden || !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+/** While something changes its size nothing else moves: the drawings stand still, and take their new size once at the end. */
+const calm = () => document.hidden || isLayoutResizeActive() || !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const wanted = (f: Figure) => f.moving && f.seen && (!f.card || f.card.matches(":hover, :focus-visible"));
 
 function paintStale() {
+  if (isLayoutResizeActive()) return;
   for (const f of figures) if (f.stale) { f.stale = false; f.paint(f.time, f.sway); }
 }
 function tick(now: number) {
@@ -66,7 +70,11 @@ export function sheetOf(canvas: HTMLCanvasElement) {
 export function moveLines(canvas: HTMLCanvasElement, paint: LinePainter, { moving, card = null }: { moving: boolean; card?: Element | null }) {
   const running = moving && !card && !calm();
   const figure: Figure = { canvas, paint, card, moving, seen: true, time: 0, sway: Number(running), pace: Number(running), stale: false };
-  const redraw = () => { figure.stale = true; frame ||= requestAnimationFrame(tick); };
+  const redraw = () => {
+    figure.stale = true;
+    if (!isLayoutResizeActive()) frame ||= requestAnimationFrame(tick);
+  };
+  const rested = subscribeLayoutResizeActive((active) => { if (!active) { if (figure.stale) redraw(); wake(); } });
   const start = () => wake();
   figures.add(figure);
   // Also called once for the size it starts with.
@@ -84,6 +92,7 @@ export function moveLines(canvas: HTMLCanvasElement, paint: LinePainter, { movin
     redraw,
     stop() {
       figures.delete(figure);
+      rested();
       size.disconnect();
       sight.disconnect();
       motion?.removeEventListener("change", start);

@@ -11,7 +11,8 @@ import {
   ToastViewport,
 } from "@/ui/design/patterns";
 import { BannerMount, useBannerBounds } from "./PhoneBanner";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { useEdgeStack } from "@/ui/design/motion/useEdgeStack";
 import { assertOverlayHostSingleton } from "@/ui/workbench/contracts/conformanceGate";
 
 // L7 I1 — single-mount counter for ToastHost (parallel authority to OverlayHost).
@@ -21,6 +22,8 @@ export function ToastHost() {
   const toasts = useToasts();
   const mount = useContext(BannerMount);
   const [lane, setLane] = useState<HTMLDivElement | null>(null);
+  const stack = useRef<HTMLDivElement | null>(null);
+  useEdgeStack(stack, ".lens-toast", Boolean(mount));
   useBannerBounds(mount ? lane : null, toasts.length > 0);
 
   // L7 I1 — fail loud if a second ToastHost is mounted. ToastHost is the single
@@ -35,7 +38,7 @@ export function ToastHost() {
 
   if (!mount && toasts.length === 0) return null;
   return (
-    <ToastViewport viewportRef={mount ? setLane : undefined}>
+    <ToastViewport viewportRef={mount ? setLane : stack}>
       {mount && <div className="lens-phone-controls" ref={mount} />}
       {toasts.map((entry) => (
         <Toast key={entry.id} tone={entry.kind}

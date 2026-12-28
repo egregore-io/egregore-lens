@@ -23,6 +23,8 @@ import { useTicketTabs } from "./ticketSeats";
 import { useBoardActivity, useBoardLinks } from "./ticketHistory";
 import { activeBoardLinks, boardDocumentKind, updateLine } from "./actionBoardListModel";
 import { JiraChip } from "./jira/JiraChip";
+import { JiraConflictPanel } from "./jira/JiraConflictPanel";
+import { formatExternalReporterLabel, readExternalReporter, readJiraDeleted } from "./jira/readJiraLink";
 import "./ticketPage.css";
 import "./ticketConversation.css";
 import { said } from "@/lib/boardWord";
@@ -278,14 +280,30 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
   const type = taskType(item);
   const owner = ownerName || assigneeLabel(item.assignee);
   const kind = item.idea ? "Idea" : item.parent_id ? "Sub-task" : hasChildren ? "Story" : said(item.egregoreProjectId, "Ticket");
+  const externalReporter = readExternalReporter(item);
+  const externalReporterLabel = formatExternalReporterLabel(externalReporter);
+  const jiraDeleted = !item.jira ? readJiraDeleted(item) : null;
+  const jiraConflict = item.jira?.state === "linked" ? item.jira.link.conflict ?? null : null;
   const fields: [string, ReactNode][] = [
     ["Owner", owner ? person(owner) : "Unassigned"],
+    ["Reported by", externalReporter ? (
+      <span className="lens-jira-reporter">
+        {externalReporter.avatarUrl && (
+          <img className="lens-jira-reporter-avatar" src={externalReporter.avatarUrl} alt="" referrerPolicy="no-referrer" />
+        )}
+        <span>{externalReporterLabel}</span>
+      </span>
+    ) : null],
     ["Reviewed by", review?.reviewerId ? person(review.reviewerId) : "—"],
     ["Kind", type === "general" ? "General" : kind.toLowerCase() === type ? kind : kind + " · " + type[0].toUpperCase() + type.slice(1)],
     ["Priority", PRIORITY_LABEL[item.priority]],
     ["UI part", humanUiPartLabel(item.metadata.ui_part)],
     ["Project", (project ?? item.project) || "—"],
-    ["Jira", item.jira ? <span className="lens-jira-cell"><JiraChip sync={item.jira} /></span> : null],
+    ["Jira", item.jira
+      ? <span className="lens-jira-cell"><JiraChip sync={item.jira} /></span>
+      : jiraDeleted
+        ? <span className="lens-jira-note">Removed from Jira ({jiraDeleted.issueKey})</span>
+        : null],
     ["Track", track || "—"], ["PM", manager ? person(manager) : "—"],
     ["Due", item.dueDate],
   ];
@@ -297,6 +315,7 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
             disabled={editing && id!=="Brief"} onClick={()=>select(id)}>{label}{mark}</button>)}
         </nav>
         <div className="ticket-brief" hidden={current!=="Brief"}>
+          {jiraConflict && <JiraConflictPanel itemId={item.id} conflict={jiraConflict} />}
           <section className="ticket-story"><h3>Story</h3>{story}<StoryParts item={item} activity={activity}/></section>
           {subtasks ?? <div className="ticket-subtasks">Subtasks · 0</div>}
           {comments}

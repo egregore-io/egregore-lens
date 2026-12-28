@@ -298,13 +298,14 @@ describe("machinesDevicesCommands security invariants", () => {
       await Promise.resolve();
     });
 
+    // The panel that holds the code gets the reason; nothing of it goes into the page's state.
+    let reason: string | null = null;
     await act(async () => {
-      await latest!.actions.acceptInvite(secretInvite);
+      reason = await latest!.actions.acceptInvite(secretInvite);
     });
-    expect(latest!.state.notice?.tone).toBe("error");
-    expect(latest!.state.notice?.text).not.toContain("inv_SuperSecretCode");
-    expect(latest!.state.notice?.text).not.toContain("topsecret999");
-    expect(latest!.state.notice?.text).not.toContain("superSecretTokenValue");
+    expect(reason).toContain("was not linked");
+    expect(latest!.state.notice).toBeNull();
+    for (const secret of ["inv_SuperSecretCode", "topsecret999", "superSecretTokenValue"]) expect(reason).not.toContain(secret);
 
     // Failed grants + failed revoke exposes removeDeviceId on notice
     await act(async () => {

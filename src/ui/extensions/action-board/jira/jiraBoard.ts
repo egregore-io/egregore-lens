@@ -23,6 +23,7 @@ import { redactSecret } from "./jiraText";
 type Door = NonNullable<ReturnType<typeof currentActionItemsDoor>>;
 export type JiraBoardDoor = Partial<Pick<Door,
   | "jiraConnections" | "jiraConnect" | "jiraListProjects" | "jiraProjectLinks" | "jiraLinkProject"
+  | "jiraSetInbound" | "jiraResolveConflict"
   | "jiraListStatuses" | "jiraSetStatusMapping" | "jiraDisconnectImpact" | "jiraDisconnect" | "jiraSyncNow">>;
 
 export const JIRA_UNAVAILABLE_MESSAGE = "Jira is not available in this version of Lens.";
@@ -57,6 +58,11 @@ export interface JiraLinkView {
   linkedCount: number;
   sharedJiraProjectWarning: boolean;
   sharedWithProjectIds: string[];
+  inboundEnabled: boolean;
+  inboundSinceAt: number | null;
+  inboundReceiver: boolean;
+  sharedInboundReceiverProjectId: string | null;
+  needsInboundReceiverChoice: boolean;
 }
 
 export interface JiraSyncView { ok: boolean; pushed: number; pulled: number; errorCount: number; error?: string }
@@ -134,6 +140,11 @@ export function pickLink(raw: unknown): JiraLinkView | null {
     linkedCount: num(r.linkedCount) ?? 0,
     sharedJiraProjectWarning: r.sharedJiraProjectWarning === true,
     sharedWithProjectIds: strings(r.sharedWithProjectIds),
+    inboundEnabled: r.inboundEnabled === true,
+    inboundSinceAt: num(r.inboundSinceAt) ?? null,
+    inboundReceiver: r.inboundReceiver === true,
+    sharedInboundReceiverProjectId: str(r.sharedInboundReceiverProjectId) ?? null,
+    needsInboundReceiverChoice: r.needsInboundReceiverChoice === true,
   };
 }
 

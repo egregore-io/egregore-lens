@@ -17,7 +17,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
 } from "react";
 import { MoreHorizontal } from "lucide-react";
 import type { LayoutPort } from "@/ports";
@@ -42,16 +41,8 @@ import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
-import {
-  computeTabOverflow,
-  droppedOutsideWindow,
-  isPaneTabDrag,
-  PANE_TAB_MIME,
-  paneTabWindowMime,
-  tabDropIndex, beginPaneTabDrag } from "./paneTabStripModel";
-import { MAIN_WINDOW_ID, osWindowsAvailable } from "@/stores/workbench/windows/osWindows";
-import { canTabLeaveWindow } from "@/ui/workbench/protocol/layoutReducer";
-import { popOutTab } from "@/ui/workbench/windows/tabTransfer";
+import { computeTabOverflow } from "./paneTabStripModel";
+import { stepTab } from "./stepTab";
 import "./paneTabs.css";
 
 /** Room kept for the "⋯ n more" button when tabs overflow. */
@@ -84,7 +75,6 @@ export function PaneTabStrip({
   const widths = useRef(new Map<string, number>());
   const tabRefs = useRef(new Map<string, HTMLElement>());
   const [available, setAvailable] = useState(0);
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
 
   const activeIndex = tabs.findIndex((tab) => tab.id === visibleSurfaceId);
   const tabWidths = tabs.map(
@@ -146,36 +136,6 @@ export function PaneTabStrip({
     [port],
   );
 
-  const onDragStart = (event: DragEvent<HTMLElement>, surface: SurfaceInstance) => {
-    event.dataTransfer.setData(PANE_TAB_MIME, surface.id);
-    event.dataTransfer.setData(paneTabWindowMime(port.windowId ?? MAIN_WINDOW_ID), surface.id);
-    event.dataTransfer.setData("text/plain", surface.title);
-    event.dataTransfer.effectAllowed = "move";
-    beginPaneTabDrag();
-  };
-  // (story 4, popout design A): a tab let go outside the window, with no pane
-  // taking it, moves to a new OS window of its own, where it was dropped.
-  const onDragEnd = (event: DragEvent<HTMLElement>, surface: SurfaceInstance) => {
-    setDropIndex(null);
-    if (!osWindowsAvailable() || typeof window === "undefined") return;
-    if (!droppedOutsideWindow(event, { width: window.innerWidth, height: window.innerHeight })) return;
-    if (!canTabLeaveWindow(port.getState?.() ?? port.state, surface.id)) return;
-    void popOutTab(port, surface.id, {
-      width: 980,
-      height: 720,
-      x: Math.round(event.screenX - 120),
-      y: Math.round(event.screenY - 20),
-    });
-  };
-  const dropAt = (event: DragEvent<HTMLElement>, index: number) => {
-    const surfaceId = event.dataTransfer.getData(PANE_TAB_MIME);
-    setDropIndex(null);
-    if (!surfaceId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    port.moveTab?.(surfaceId, { kind: "tab", leafId: leaf.id, index });
-  };
-  const stripIndexOf = (surfaceId: string) => tabs.findIndex((tab) => tab.id === surfaceId);
 
   return (
     <div
@@ -183,18 +143,6 @@ export function PaneTabStrip({
       className="lens-pane-tabs"
       data-pane-tabs={leaf.id}
       data-no-drag=""
-      onDragOver={(event) => {
-        if (!isPaneTabDrag(event.dataTransfer)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        event.dataTransfer.dropEffect = "move";
-        if (event.target === event.currentTarget) setDropIndex(tabs.length);
-      }}
-      onDragLeave={(event) => {
-        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-        setDropIndex(null);
-      }}
-      onDrop={(event) => dropAt(event, dropIndex ?? tabs.length)}
     >
       <SurfaceTabStripMenu surfaces={tabs} port={port} stripRef={stripRef}>
         <div
@@ -202,12 +150,11 @@ export function PaneTabStrip({
           className="lens-pane-tabs-scroll"
           role="tablist"
           aria-label="Tabs"
-          {...paneTabStripShortcuts(visibleSurfaceId, close)}
+          {...paneTabStripShortcuts(visibleSurfaceId, close, (id, step) => stepTab(port, id, step))}
         >
           {shown.map((surface) => {
             const active = surface.id === visibleSurfaceId;
             const closable = surface.closePolicy !== "locked";
-            const index = stripIndexOf(surface.id);
             return (
               <PaneTab
                 key={surface.id}
@@ -226,30 +173,8 @@ export function PaneTabStrip({
                 className="lens-pane-tab"
                 data-active={active ? "true" : "false"}
                 data-flash={flashing === surface.id ? "true" : undefined}
-                data-drop-before={dropIndex === index ? "true" : undefined}
-                data-drop-after={
-                  dropIndex === index + 1 && index === tabs.length - 1 ? "true" : undefined
-                }
                 data-surface-tab={surface.id}
                 title={surface.title}
-                draggable
-                onDragStart={(event) => onDragStart(event, surface)}
-                onDragEnd={(event) => onDragEnd(event, surface)}
-                onDragOver={(event) => {
-                  if (!isPaneTabDrag(event.dataTransfer)) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  event.dataTransfer.dropEffect = "move";
-                  setDropIndex(
-                    tabDropIndex(event.currentTarget.getBoundingClientRect(), index, event.clientX),
-                  );
-                }}
-                onDrop={(event) =>
-                  dropAt(
-                    event,
-                    tabDropIndex(event.currentTarget.getBoundingClientRect(), index, event.clientX),
-                  )
-                }
                 onAuxClick={(event) => {
                   if (event.button === 1 && closable) {
                     event.preventDefault();

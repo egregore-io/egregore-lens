@@ -1,5 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
 import { Ban, ChevronDown } from "lucide-react";
+import { Rolls } from "@/ui/design/motion/Rolls";
 import { TicketPresenter } from "@/ui/design/patterns";
 import { Ribbon, type RibbonPart } from "@/ui/design/primitives";
 import { ProjectReferenceScope } from "@/ui/extensions/host";
@@ -20,6 +21,7 @@ import { JiraChip } from "./jira/JiraChip";
 import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 import { TicketCardSeats } from "./ticketSeats";
 import { takesMove } from "./manualMove";
+import { StagesMotion } from "./StagesMotion";
 import { AnswerButtons, AnswerNote, type AnswerHandlers } from "./TicketLine";
 import { useTicketAnswers, type TicketAnswerState } from "./ticketAnswers";
 import { ticketDue } from "./ticketDue";
@@ -135,6 +137,8 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
   const [adding, setAdding] = useState<BoardIntent | null>(null);
   const [wholeCards, setWholeCards] = useState<ReadonlySet<string>>(() => new Set());
   const grid = useRef<HTMLDivElement>(null);
+  const drawRibbon = useRef<(() => void) | null>(null);
+  const moving = useRef<StagesMotion>(null);
   const board = useActionColumns(scope ?? "", scope !== null);
   const editable = scope !== null && board.state !== "unavailable";
   const admin = useColumnAdminState(scope ?? "", setError);
@@ -177,7 +181,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
     // Finished work is not on its way any more: the ribbon ends before it.
     const parts = stages().flatMap((stage, n): RibbonPart[] => {
       const column = columns[n], { left, width } = stage.getBoundingClientRect();
-      return column && !isTerminalColumn(column) ? [{ at: left - start + width / 2, amount: column.items.length, stage: stageOf(column.status) }] : [];
+      return column && !isTerminalColumn(column) ? [{ at: left - start + (moving.current?.widthOf(stage, width) ?? width) / 2, amount: column.items.length, stage: stageOf(column.status) }] : [];
     });
     return { from: 0, parts };
   };
@@ -190,7 +194,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
       {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board’s own stages could not be read. The usual ones are shown and cannot be changed.</p> : null}
       <div ref={grid} className="board-flow" role="group" aria-label="Stages"
         style={{ gridTemplateColumns: [...columns.map(({ status }) => isOpen(status) ? "minmax(16.375rem, 1fr)" : "3.625rem"), ...(editable ? [TRAILING] : [])].join(" ") }}>
-        <Ribbon way="across" className="board-flow-ribbon" stages={columns.map(({ status }) => stageOf(status))} plan={plan} beside={stages} />
+        <Ribbon way="across" className="board-flow-ribbon" stages={columns.map(({ status }) => stageOf(status))} plan={plan} beside={stages} draws={drawRibbon} />
         {columns.map(({ status, items: tickets, column, label }) => {
           const name = stageWords(column?.name ?? label ?? statusLabel(status)), wide = isOpen(status);
           const addable = editable && onQuickCreate && column?.kind === "not_started" && (status === "backlog" || status === "todo");
@@ -201,7 +205,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
                 {column && admin.renaming === column.id ? <ColumnRename column={column} admin={board.admin} state={admin} /> : (
                   <button type="button" className="board-stage-name" aria-expanded={wide} disabled={wide && opened === 1}
                     title={wide ? opened === 1 ? "One stage stays open" : `Close ${name}` : `Open ${name}`} onClick={() => closed.toggleFold(status, wide)}>
-                    <StatusRing status={status} scope={scope ?? ""} /><b>{tickets.length}</b><span>{name}</span><ChevronDown aria-hidden="true" />
+                    <StatusRing status={status} scope={scope ?? ""} /><b><Rolls>{tickets.length}</Rolls></b><span>{name}</span><ChevronDown aria-hidden="true" />
                   </button>
                 )}
                 {wide ? <>
@@ -226,6 +230,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
           );
         })}
         {editable ? <div className="board-stage-add"><AddColumn admin={board.admin} state={admin} /></div> : null}
+        <StagesMotion ref={moving} within={grid} ribbon={drawRibbon} stamp={columns.map(({ status }) => `${status}:${isOpen(status)}`).join()} />
       </div>
       {close.dialog}
       {answers.runs}

@@ -185,4 +185,26 @@ a.lens-jira-chip.lens-jira-chip[data-state="pending"] { color: var(--lens-text-m
 .lens-abc .lens-jira-chip { height: 18px; }
 .lens-abc-top .lens-jira-note, .lens-board-triage-row .lens-jira-note { margin-inline-start: 0; }
 .lens-jira-cell { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.lens-jira-inbound { display: grid; gap: var(--lens-space-3); margin-top: var(--lens-space-4); padding-top: var(--lens-space-3); border-top: var(--lens-border-width, 1px) solid var(--lens-border-subtle); }
+.lens-jira-toggle { display: flex; align-items: flex-start; gap: var(--lens-space-2); cursor: pointer; font-size: var(--lens-text-xs); color: var(--lens-text-primary); }
+.lens-jira-toggle > input { margin-top: 2px; flex: none; }
+.lens-jira-toggle > span { display: grid; gap: 2px; }
+.lens-jira-reporter { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.lens-jira-reporter-avatar { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; flex: none; }
+.lens-jira-conflict {
+  display: grid; gap: var(--lens-space-3); padding: var(--lens-space-4); margin-bottom: var(--lens-space-4);
+  border: var(--lens-border-width, 1px) solid color-mix(in srgb, var(--lens-warning) 35%, var(--lens-border-subtle));
+  border-radius: var(--lens-radius-lg);
+  background: color-mix(in srgb, var(--lens-warning) 6%, var(--lens-surface-inset));
+}
+.lens-jira-conflict-head { display: flex; align-items: center; gap: var(--lens-space-2); font-size: var(--lens-text-sm); color: var(--lens-text-primary); }
+.lens-jira-conflict-note { margin: 0; font-size: var(--lens-text-xs); color: var(--lens-text-secondary); }
+.lens-jira-conflict-list { display: grid; gap: var(--lens-space-3); }
+.lens-jira-conflict-field { display: grid; gap: var(--lens-space-2); padding-top: var(--lens-space-2); border-top: var(--lens-border-width, 1px) solid var(--lens-border-subtle); }
+.lens-jira-conflict-field-head { display: flex; align-items: center; justify-content: space-between; gap: var(--lens-space-2); font-size: var(--lens-text-xs); font-weight: 600; color: var(--lens-text-primary); }
+.lens-jira-conflict-btns { display: inline-flex; gap: var(--lens-space-1); flex-wrap: wrap; }
+.lens-jira-conflict-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--lens-space-2); }
+.lens-jira-conflict-compare > div { display: grid; gap: 4px; padding: var(--lens-space-2); border-radius: var(--lens-radius-md); background: var(--lens-bg-primary); border: var(--lens-border-width, 1px) solid var(--lens-border-subtle); min-width: 0; }
+.lens-jira-conflict-compare small { color: var(--lens-text-muted); font-size: var(--lens-text-micro); }
+.lens-jira-conflict-compare pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--lens-text-xs) var(--lens-font-ui); color: var(--lens-text-primary); }
 

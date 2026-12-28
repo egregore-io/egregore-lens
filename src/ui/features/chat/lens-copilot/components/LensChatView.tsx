@@ -34,6 +34,7 @@ export function LensChatView({
     <section
       className={["lens-copilot", className].filter(Boolean).join(" ")}
       data-lens-copilot
+      data-covered={exitingFallback != null && !revealFromSkeleton ? "" : undefined}
       data-chat-id={viewModel.chatId}
       data-transcript-reveal={revealFromSkeleton ? "true" : undefined}
       style={style}

@@ -274,11 +274,12 @@
 @layer lens-features {
   /* Reserve the space below the picker for the active controls and sample.
      Short panes can still scroll, as can the expanded custom theme editor. */
+  /* Outside of the rule that looks inside: with it, "any element" would be asked for at every letter. */
+  :where(.lens-settings-main) > * { flex: none; }
   .lens-settings-main:has(> .lens-settings-shell-head[data-native-settings="appearance"]) {
     container-type: size;
     display: flex;
     flex-direction: column;
-    & > * { flex: none; }
     & > .lens-settings-content {
       flex: 1 0 auto;
     }

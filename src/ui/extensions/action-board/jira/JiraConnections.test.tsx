@@ -38,7 +38,7 @@ it("lists connections with health and Used by; Used by opens the project's routi
   fireEvent.click(within(healthy).getByRole("button", { name: "Bravo Jira routing" }));
   expect(openRouting).toHaveBeenCalledWith("b");
   const rejected = document.querySelector<HTMLElement>('[data-connection="c2"]')!;
-  expect(within(rejected).getByText("Token rejected")).toBeTruthy();
+  expect(within(rejected).getByText("Key no longer valid")).toBeTruthy();
   expect(within(rejected).getByText("no projects")).toBeTruthy();
   // token_rejected: the row offers Reconnect, not Configure.
   expect(within(rejected).getByRole("button", { name: /Reconnect ops@example.com/ })).toBeTruthy();
@@ -137,7 +137,7 @@ it("re-reads on Jira board.changed only, with no timed poll", async () => {
   (state.connections[1] as Record<string, unknown>).tokenRejected = false;
   (state.connections[1] as Record<string, unknown>).authState = "ok";
   act(() => { window.dispatchEvent(new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { kind: "jira", jira: true, connectionId: "c2" } })); });
-  await waitFor(() => expect(screen.queryByText("Token rejected")).toBeNull());
+  await waitFor(() => expect(screen.queryByText("Key no longer valid")).toBeNull());
   // The only timer is the 30 s clock for "2 min ago" text; never a 5 s status poll.
   expect(intervals.mock.calls.every(([, ms]) => ms !== 5000)).toBe(true);
 });

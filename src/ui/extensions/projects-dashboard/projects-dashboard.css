@@ -1196,8 +1196,9 @@
   .lens-projects-status-dot[data-status="concierge"] {
     background: var(--lens-good);
     box-shadow: none;
-    animation: lens-projects-pulse 1.6s infinite;
   }
+  :root[data-beat="mid"] .lens-projects-status-dot:is([data-status="running"], [data-status="concierge"]) { opacity: 0.7; }
+  :root[data-beat="low"] .lens-projects-status-dot:is([data-status="running"], [data-status="concierge"]) { opacity: 0.42; }
 
   .lens-projects-status-dot[data-status="waiting"] {
     background: var(--lens-warning);
@@ -1214,12 +1215,6 @@
 
   .lens-projects-list-row[data-live="false"] {
     color: var(--lens-text-muted);
-  }
-
-  @keyframes lens-projects-pulse {
-    50% {
-      opacity: 0.45;
-    }
   }
 
   .lens-projects-where {

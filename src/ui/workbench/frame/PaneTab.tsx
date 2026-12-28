@@ -53,6 +53,7 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
       ref={ref}
       {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
       data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
+      data-drag-tab={exclusive ? undefined : surface?.id ?? pane.surfaceId ?? pane.id}
       aria-selected={exclusive ? undefined : isActive}
       onClick={() => onSelect(pane.id)}
       onDoubleClick={(event) => {

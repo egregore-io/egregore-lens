@@ -122,13 +122,8 @@
 
   /* The bar over the message box comes and goes with every turn. Its room is always kept, so
      the text above does not move for it. The room lets the pointer through to the text. */
-  :root[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root:not([data-chat-empty="true"], :has(
-    .lens-composer-strip > * > *,
-    .lens-composer-frame-above > :not(.lens-composer-frame-seat, .lens-composer-auxbar-action-band, :empty),
-    .lens-composer-auxbar-action-band > :not([data-empty="true"]),
-    .lens-composer-frame-seat > *
-  )) {
-    > .lens-chat-shell-bottom-chrome:has(.lens-composer-frame) { padding-block-start: var(--lens-composer-bar-room); }
+  :root[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root[data-bar-room]:not([data-chat-empty="true"]) {
+    > .lens-chat-shell-bottom-chrome { padding-block-start: var(--lens-composer-bar-room); }
     .lens-copilot__messages { --fade-bottom: calc(var(--lens-copilot-bottom-occlusion, 0px) - var(--lens-composer-bar-room)); }
   }
   :root[data-lens-theme="obsidian-deco"][data-theme="light"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root {
@@ -706,8 +701,7 @@
   z-index: 3;
 }
 
-[data-lens-copilot]:has(> .lens-chat-still) > :not(.lens-chat-still),
-[data-lens-copilot]:has(> .lens-chat-skeleton-shell[aria-busy]) > :not(.lens-chat-skeleton-shell) {
+[data-lens-copilot][data-covered] > :not(.lens-chat-still, .lens-chat-skeleton-shell) {
   visibility: hidden;
 }
 

@@ -115,6 +115,15 @@
         background: color-mix(in srgb, var(--lens-text-primary) 88%, var(--lens-bg-primary));
         color: var(--lens-bg-primary);
       }
+      & .nr-review[data-quiet="true"] {
+        background: var(--lens-surface-raised);
+        color: var(--lens-text-secondary);
+        box-shadow: none;
+      }
+      & .nr-review[data-quiet="true"]:is(:hover,[aria-expanded="true"]) {
+        background: var(--lens-bg-hover);
+        color: var(--ink);
+      }
       & .nr-more { position: relative; }
       & .nr-options {
         position: absolute;

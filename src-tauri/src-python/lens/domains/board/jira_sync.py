@@ -40,9 +40,20 @@ from typing import Any
 
 from lens.platform_support import private_file_mode
 from lens.domains.board import store as board_store
+from lens.domains.board.jira_format import (
+    adf_digest,
+    adf_to_markdown,
+    extract_external_reporter,
+    format_external_reporter_label,
+    jira_priority_to_board,
+    parse_jira_timestamp_ms,
+    text_to_adf,
+)
 from lens.domains.projects import board_lane
 
 logger = logging.getLogger(__name__)
+
+KEY_INVALID_MESSAGE = "Jira API key is no longer valid."
 
 DEFAULT_HTTP_TIMEOUT_SEC = 10.0
 MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
@@ -456,26 +467,6 @@ def delete_jira_token(project_id: str) -> None:
                     pass
 
 
-def text_to_adf(text: str) -> dict[str, Any]:
-    """Convert plain text / markdown paragraphs into valid Jira Cloud ADF."""
-    clean = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not clean:
-        return {"type": "doc", "version": 1, "content": []}
-    blocks = [blk.strip() for blk in re.split(r"\n{2,}", clean) if blk.strip()]
-    content: list[dict[str, Any]] = []
-    for blk in blocks:
-        lines = blk.split("\n")
-        para_content: list[dict[str, Any]] = []
-        for idx, line in enumerate(lines):
-            if idx > 0:
-                para_content.append({"type": "hardBreak"})
-            if line:
-                para_content.append({"type": "text", "text": line[:10000]})
-        if para_content:
-            content.append({"type": "paragraph", "content": para_content})
-    return {"type": "doc", "version": 1, "content": content}
-
-
 def board_priority_to_jira(priority: str) -> str:
     return _BOARD_PRIORITY_TO_JIRA.get(str(priority or "").strip().lower(), "Medium")
 
@@ -872,6 +863,11 @@ class JiraClient:
             raise JiraSyncError("Jira issue creation did not return an issue key")
         return res
 
+    def get_project(self, project_key: str) -> dict[str, Any]:
+        quoted = urllib.parse.quote(str(project_key or "").strip(), safe="")
+        res = self._request("GET", f"/rest/api/3/project/{quoted}")
+        return res if isinstance(res, dict) else {}
+
     def update_issue(
         self,
         issue_key: str,
@@ -880,13 +876,15 @@ class JiraClient:
         description_text: str,
         priority_name: str,
         labels: list[str],
+        include_description: bool = True,
     ) -> None:
         fields: dict[str, Any] = {
             "summary": (str(summary or "").strip() or "Untitled ticket")[:255],
-            "description": text_to_adf(description_text),
             "priority": {"name": priority_name},
             "labels": list(labels),
         }
+        if include_description:
+            fields["description"] = text_to_adf(description_text)
         quoted = urllib.parse.quote(issue_key, safe="")
         try:
             self._request("PUT", f"/rest/api/3/issue/{quoted}", body={"fields": fields})
@@ -899,7 +897,8 @@ class JiraClient:
 
     def get_issue(self, issue_key: str) -> dict[str, Any]:
         quoted = urllib.parse.quote(issue_key, safe="")
-        res = self._request("GET", f"/rest/api/3/issue/{quoted}?fields=summary,status,priority,updated,labels")
+        fields = "summary,description,status,priority,updated,created,labels,creator,reporter"
+        res = self._request("GET", f"/rest/api/3/issue/{quoted}?fields={fields}")
         return res if isinstance(res, dict) else {}
 
     def get_transitions(self, issue_key: str) -> list[dict[str, Any]]:
@@ -951,7 +950,13 @@ class JiraClient:
                 return res if isinstance(res, dict) else {}
             raise
 
-    def search_issues(self, project_key: str, *, issue_keys: list[str] | None = None) -> list[dict[str, Any]]:
+    def search_project_issues(
+        self,
+        project_key: str,
+        *,
+        issue_keys: list[str] | None = None,
+        max_pages: int = 5,
+    ) -> tuple[list[dict[str, Any]], bool]:
         safe_pk = re.sub(r"[^A-Za-z0-9_]", "", str(project_key or "").strip())
         if safe_pk:
             # Query by project (not `key IN (...)`) so deleting a single issue in Jira
@@ -960,25 +965,71 @@ class JiraClient:
         elif issue_keys:
             clean_keys = [k for k in issue_keys if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*-[0-9]+", k)]
             if not clean_keys:
-                return []
+                return [], False
             jql = f"key IN ({', '.join(clean_keys)}) ORDER BY updated DESC"
         else:
-            return []
-        fields = ["summary", "status", "priority", "updated", "labels"]
-        try:
-            res = self._request(
-                "POST",
-                "/rest/api/3/search/jql",
-                body={"jql": jql, "fields": fields, "maxResults": 100},
-            )
-        except JiraSyncError as exc:
-            if exc.status_code in (404, 405):
-                qs = urllib.parse.urlencode({"jql": jql, "fields": ",".join(fields), "maxResults": 100})
+            return [], False
+        fields = [
+            "summary",
+            "description",
+            "status",
+            "priority",
+            "updated",
+            "created",
+            "labels",
+            "creator",
+            "reporter",
+        ]
+        all_issues: list[dict[str, Any]] = []
+        next_page_token: str | None = None
+        use_legacy = False
+        start_at = 0
+        truncated = False
+
+        for _page in range(max(1, max_pages)):
+            if not use_legacy:
+                body: dict[str, Any] = {"jql": jql, "fields": fields, "maxResults": 100}
+                if next_page_token:
+                    body["nextPageToken"] = next_page_token
+                try:
+                    res = self._request("POST", "/rest/api/3/search/jql", body=body)
+                except JiraSyncError as exc:
+                    if exc.status_code in (404, 405) and not all_issues:
+                        use_legacy = True
+                    else:
+                        raise
+            if use_legacy:
+                qs = urllib.parse.urlencode(
+                    {
+                        "jql": jql,
+                        "fields": ",".join(fields),
+                        "maxResults": 100,
+                        "startAt": start_at,
+                    }
+                )
                 res = self._request("GET", f"/rest/api/3/search?{qs}")
-            else:
-                raise
-        issues = res.get("issues") if isinstance(res, dict) else []
-        return [it for it in issues if isinstance(it, dict)] if isinstance(issues, list) else []
+            page_issues = res.get("issues") if isinstance(res, dict) else []
+            if isinstance(page_issues, list):
+                all_issues.extend(it for it in page_issues if isinstance(it, dict))
+            if not use_legacy:
+                token = res.get("nextPageToken") if isinstance(res, dict) else None
+                is_last = res.get("isLast") if isinstance(res, dict) else None
+                if isinstance(token, str) and token.strip() and is_last is not True:
+                    next_page_token = token.strip()
+                    continue
+                return all_issues, False
+            total = res.get("total") if isinstance(res, dict) else None
+            if isinstance(total, int) and len(all_issues) < total and page_issues:
+                start_at += len(page_issues)
+                continue
+            return all_issues, False
+
+        truncated = True
+        return all_issues, truncated
+
+    def search_issues(self, project_key: str, *, issue_keys: list[str] | None = None) -> list[dict[str, Any]]:
+        issues, _truncated = self.search_project_issues(project_key, issue_keys=issue_keys)
+        return issues
 
 
 def _issue_browse_url(site_url: str, issue_key: str) -> str:
@@ -1315,7 +1366,8 @@ def _get_project_link_row(conn: Any, project_id: str) -> dict[str, Any] | None:
                c.auth_state, c.auth_error,
                l.last_pushed_count, l.last_pulled_count,
                l.total_pushed_count, l.total_pulled_count,
-               c.last_error
+               c.last_error,
+               l.inbound_enabled, l.inbound_since_ms, l.inbound_receiver
         FROM jira_project_links l
         JOIN jira_configs c ON c.connection_id = l.connection_id
         WHERE l.project_id = ?
@@ -1355,6 +1407,9 @@ def _get_project_link_row(conn: Any, project_id: str) -> dict[str, Any] | None:
         "lastPulledCount": int(row[17] or 0),
         "totalPushedCount": int(row[18] or 0),
         "totalPulledCount": int(row[19] or 0),
+        "inboundEnabled": bool(row[21]),
+        "inboundSinceAt": int(row[22]) if row[22] is not None else None,
+        "inboundReceiver": bool(row[23]),
     }
 
 
@@ -1378,6 +1433,38 @@ def _client_for_connection(conn_row: dict[str, Any]) -> JiraClient:
 
 def _is_token_rejected_error(exc: JiraSyncError) -> bool:
     return exc.status_code == 401
+
+
+def _verify_auth_still_valid(
+    client: JiraClient,
+    *,
+    project_key: str = "",
+) -> tuple[bool, str | None]:
+    """Probe ``/rest/api/3/myself`` (and optionally ``/rest/api/3/project/{key}``) to detect
+    expired/revoked Jira API tokens when Jira answers with 400 or an empty list instead of 401.
+
+    Returns ``(True, None)`` when credentials still authenticate (or on transient network/5xx
+    errors so outages are never misclassified as bad keys), and ``(False, KEY_INVALID_MESSAGE)``
+    when Jira confirms the key is no longer valid.
+    """
+    try:
+        me = client.get_myself()
+    except JiraSyncError as exc:
+        if exc.status_code in (401, 403):
+            return False, KEY_INVALID_MESSAGE
+        return True, None
+    if not isinstance(me, dict) or not (
+        str(me.get("accountId") or "").strip() or str(me.get("displayName") or "").strip()
+    ):
+        return False, KEY_INVALID_MESSAGE
+    clean_pk = str(project_key or "").strip()
+    if clean_pk:
+        try:
+            client.get_project(clean_pk)
+        except JiraSyncError as exc:
+            if exc.status_code in (401, 403):
+                return False, KEY_INVALID_MESSAGE
+    return True, None
 
 
 def _record_auth_rejected(
@@ -1527,6 +1614,8 @@ def _format_jira_metadata_row(row: tuple[Any, ...]) -> dict[str, Any] | None:
     sync_state = str(row[3] or "pending").strip()
     last_synced_ms = row[4]
     last_error = str(row[5] or "").strip() if row[5] else ""
+    conflict_raw = str(row[6] or "").strip() if len(row) > 6 and row[6] else ""
+    reporter_raw = str(row[7] or "").strip() if len(row) > 7 and row[7] else ""
     if not issue_key and sync_state == "synced":
         return None
     meta: dict[str, Any] = {
@@ -1538,6 +1627,23 @@ def _format_jira_metadata_row(row: tuple[Any, ...]) -> dict[str, Any] | None:
         meta["lastSyncedAt"] = int(last_synced_ms)
     if last_error:
         meta["error"] = last_error
+    if conflict_raw:
+        try:
+            conflict_obj = json.loads(conflict_raw)
+            if isinstance(conflict_obj, dict) and conflict_obj.get("fields"):
+                meta["conflict"] = conflict_obj
+        except ValueError:
+            pass
+    if reporter_raw:
+        try:
+            rep_obj = json.loads(reporter_raw)
+            if isinstance(rep_obj, dict) and rep_obj.get("source") == "jira":
+                meta["externalReporter"] = rep_obj
+                label = format_external_reporter_label(rep_obj)
+                if label:
+                    meta["externalReporterLabel"] = label
+        except ValueError:
+            pass
     return meta
 
 
@@ -1554,7 +1660,8 @@ def load_jira_metadata_map_conn(conn: Any, item_ids: list[str]) -> dict[str, dic
         placeholders = ",".join("?" for _ in chunk)
         rows = conn.execute(
             f"""
-            SELECT item_id, issue_key, issue_url, sync_state, last_synced_at_ms, last_error
+            SELECT item_id, issue_key, issue_url, sync_state, last_synced_at_ms, last_error,
+                   conflict_json, external_reporter_json
             FROM jira_issue_links
             WHERE item_id IN ({placeholders})
             """,
@@ -1668,9 +1775,9 @@ def queue_item_push_conn(
         ON CONFLICT(item_id) DO UPDATE SET
             project_id = excluded.project_id,
             connection_id = CASE WHEN excluded.connection_id <> '' THEN excluded.connection_id ELSE jira_issue_links.connection_id END,
-            sync_state = 'pending',
-            pending_push = 1,
-            last_error = NULL,
+            sync_state = CASE WHEN jira_issue_links.conflict_json <> '' THEN 'error' ELSE 'pending' END,
+            pending_push = CASE WHEN jira_issue_links.conflict_json <> '' THEN 0 ELSE 1 END,
+            last_error = CASE WHEN jira_issue_links.conflict_json <> '' THEN jira_issue_links.last_error ELSE NULL END,
             updated_at_ms = excluded.updated_at_ms
         """,
         (item_id, pid, connection_id, now_ms),
@@ -1950,6 +2057,9 @@ def get_jira_status(project_id: Any) -> dict[str, Any]:
         "lastPushedCount": row["lastPushedCount"],
         "lastPulledCount": row["lastPulledCount"],
         "linkedCount": linked_count,
+        "inboundEnabled": row["inboundEnabled"],
+        "inboundSinceAt": row["inboundSinceAt"],
+        "inboundReceiver": row["inboundReceiver"],
     }
     if row["accountName"]:
         out["accountName"] = row["accountName"]
@@ -2436,14 +2546,31 @@ def list_jira_projects(
     try:
         client = _client_for_config(cfg_row)
         projects = client.list_projects()
+        if not projects:
+            # Jira Cloud returns an empty project list when an API key has expired or been revoked.
+            auth_ok, auth_msg = _verify_auth_still_valid(client)
+            if not auth_ok:
+                err_msg = auth_msg or KEY_INVALID_MESSAGE
+                _record_auth_rejected(cid, err_msg, project_id=pid if not cid_arg else None)
+                return {"ok": False, "projects": [], "error": err_msg, "tokenRejected": True}
         _record_auth_ok(cid, project_id=pid)
         return {"ok": True, "projects": projects}
     except JiraSyncError as exc:
-        if _is_token_rejected_error(exc):
-            _record_auth_rejected(cid, str(exc), project_id=pid if not cid_arg else None)
+        token_rejected = _is_token_rejected_error(exc)
+        err_msg = str(exc)
+        if not token_rejected and exc.status_code in (400, 403):
+            try:
+                auth_ok, auth_msg = _verify_auth_still_valid(_client_for_config(cfg_row))
+                if not auth_ok:
+                    token_rejected = True
+                    err_msg = auth_msg or KEY_INVALID_MESSAGE
+            except JiraSyncError:
+                pass
+        if token_rejected:
+            _record_auth_rejected(cid, err_msg, project_id=pid if not cid_arg else None)
         else:
-            _record_check_failed(cid, str(exc), project_id=pid if not cid_arg else None)
-        return {"ok": False, "projects": [], "error": str(exc)}
+            _record_check_failed(cid, err_msg, project_id=pid if not cid_arg else None)
+        return {"ok": False, "projects": [], "error": err_msg, "tokenRejected": token_rejected}
 
 
 def list_jira_project_links(*, include_default: bool = False) -> dict[str, Any]:
@@ -2465,6 +2592,7 @@ def list_jira_project_links(*, include_default: bool = False) -> dict[str, Any]:
                     active_order.append(spid)
 
         links_by_pid: dict[str, dict[str, Any]] = {}
+        shared_receiver_by_key: dict[tuple[str, str], str] = {}
         if _table_exists(conn, "jira_project_links") and _table_exists(conn, "jira_configs"):
             for r in conn.execute(
                 """
@@ -2474,7 +2602,8 @@ def list_jira_project_links(*, include_default: bool = False) -> dict[str, Any]:
                        l.last_sync_at_ms, l.last_error,
                        l.last_pushed_count, l.last_pulled_count,
                        l.total_pushed_count, l.total_pulled_count,
-                       c.auth_state, c.auth_error
+                       c.auth_state, c.auth_error,
+                       l.inbound_enabled, l.inbound_since_ms, l.inbound_receiver
                 FROM jira_project_links l
                 JOIN jira_configs c ON c.connection_id = l.connection_id
                 """
@@ -2490,6 +2619,11 @@ def list_jira_project_links(*, include_default: bool = False) -> dict[str, Any]:
                 auth_state = str(r[16] or "ok").strip()
                 if auth_state not in ("ok", "token_rejected"):
                     auth_state = "ok"
+                inbound_enabled = bool(r[18])
+                inbound_since_ms = int(r[19]) if r[19] is not None else None
+                inbound_receiver = bool(r[20])
+                if cid and jkey and inbound_receiver:
+                    shared_receiver_by_key[(cid, jkey.upper())] = spid
                 links_by_pid[spid] = {
                     "connectionId": cid,
                     "connectionLabel": clabel,
@@ -2508,6 +2642,9 @@ def list_jira_project_links(*, include_default: bool = False) -> dict[str, Any]:
                     "pulledCount": int(r[15] or 0),
                     "authState": auth_state,
                     "authError": str(r[17]) if r[17] else None,
+                    "inboundEnabled": inbound_enabled,
+                    "inboundSinceAt": inbound_since_ms,
+                    "inboundReceiver": inbound_receiver,
                 }
 
         issue_counts: dict[str, int] = {}
@@ -2559,6 +2696,11 @@ def list_jira_project_links(*, include_default: bool = False) -> dict[str, Any]:
                     "linkedCount": 0,
                     "sharedJiraProjectWarning": False,
                     "sharedWithProjectIds": [],
+                    "inboundEnabled": False,
+                    "inboundSinceAt": None,
+                    "inboundReceiver": False,
+                    "sharedInboundReceiverProjectId": None,
+                    "needsInboundReceiverChoice": False,
                 }
             )
             continue
@@ -2567,6 +2709,7 @@ def list_jira_project_links(*, include_default: bool = False) -> dict[str, Any]:
         tok_present = has_connection_token(cid)
         token_rejected = ldata["authState"] == "token_rejected" or not tok_present
         peers = [p for p in shared_map.get((cid, jkey.upper()), []) if p != spid]
+        receiver_pid = shared_receiver_by_key.get((cid, jkey.upper()))
         out_links.append(
             {
                 "projectId": spid,
@@ -2589,6 +2732,11 @@ def list_jira_project_links(*, include_default: bool = False) -> dict[str, Any]:
                 "linkedCount": issue_counts.get(spid, 0),
                 "sharedJiraProjectWarning": len(peers) > 0,
                 "sharedWithProjectIds": peers,
+                "inboundEnabled": ldata["inboundEnabled"],
+                "inboundSinceAt": ldata["inboundSinceAt"],
+                "inboundReceiver": ldata["inboundReceiver"],
+                "sharedInboundReceiverProjectId": receiver_pid,
+                "needsInboundReceiverChoice": len(peers) > 0 and receiver_pid is None,
             }
         )
     return {"ok": True, "links": out_links}
@@ -2600,6 +2748,8 @@ def link_jira_project(
     connection_id: Any = None,
     jira_project_key: Any = None,
     jira_project_name: str | None = None,
+    inbound_enabled: bool | None = None,
+    inbound_receiver: bool | None = None,
 ) -> dict[str, Any]:
     """Wire a Lens project to (connectionId, jiraProjectKey), or unlink it when either is empty/null."""
     pid = normalize_project_id(project_id)
@@ -2659,6 +2809,10 @@ def link_jira_project(
 
     now_ms = _now_ms()
     shared_peers: list[str] = []
+    final_inbound_enabled = False
+    final_inbound_since_ms: int | None = None
+    final_inbound_receiver = False
+    shared_receiver_pid: str | None = None
     with _CONFIG_LOCK:
         with _project_lock(pid):
             conn = board_store._connect_ui_cache_db()
@@ -2676,6 +2830,18 @@ def link_jira_project(
                     prev_link is not None
                     and ((prev_cid and prev_cid != cid) or (prev_key and prev_key != key))
                 )
+                prev_in_en = bool(prev_link["inboundEnabled"]) if (prev_link and not changed_target) else False
+                prev_in_since = prev_link["inboundSinceAt"] if (prev_link and not changed_target) else None
+                prev_in_recv = bool(prev_link["inboundReceiver"]) if (prev_link and not changed_target) else False
+
+                eff_in_en = prev_in_en if inbound_enabled is None else bool(inbound_enabled)
+                if eff_in_en and (not prev_in_en or prev_in_since is None):
+                    eff_in_since: int | None = now_ms
+                elif eff_in_en:
+                    eff_in_since = prev_in_since
+                else:
+                    eff_in_since = None
+
                 if changed_target:
                     _clear_project_retry_backoffs_conn(conn, pid)
                     conn.execute("DELETE FROM jira_issue_links WHERE project_id = ?", (pid,))
@@ -2683,16 +2849,21 @@ def link_jira_project(
                         """
                         INSERT INTO jira_project_links
                         (project_id, connection_id, jira_project_key, jira_project_name,
-                         status_mapping_json, cached_statuses_json, last_sync_at_ms, last_error,
+                         status_mapping_json, cached_statuses_json,
+                         inbound_enabled, inbound_since_ms, inbound_receiver,
+                         last_sync_at_ms, last_error,
                          last_pushed_count, last_pulled_count, total_pushed_count, total_pulled_count,
                          updated_at_ms)
-                        VALUES (?, ?, ?, ?, '{}', '[]', NULL, NULL, 0, 0, 0, 0, ?)
+                        VALUES (?, ?, ?, ?, '{}', '[]', ?, ?, 0, NULL, NULL, 0, 0, 0, 0, ?)
                         ON CONFLICT(project_id) DO UPDATE SET
                             connection_id = excluded.connection_id,
                             jira_project_key = excluded.jira_project_key,
                             jira_project_name = excluded.jira_project_name,
                             status_mapping_json = '{}',
                             cached_statuses_json = '[]',
+                            inbound_enabled = excluded.inbound_enabled,
+                            inbound_since_ms = excluded.inbound_since_ms,
+                            inbound_receiver = 0,
                             last_sync_at_ms = NULL,
                             last_error = NULL,
                             last_pushed_count = 0,
@@ -2701,32 +2872,88 @@ def link_jira_project(
                             total_pulled_count = 0,
                             updated_at_ms = excluded.updated_at_ms
                         """,
-                        (pid, cid, key, resolved_name, now_ms),
+                        (pid, cid, key, resolved_name, 1 if eff_in_en else 0, eff_in_since, now_ms),
                     )
                 else:
                     conn.execute(
                         """
                         INSERT INTO jira_project_links
                         (project_id, connection_id, jira_project_key, jira_project_name,
-                         status_mapping_json, cached_statuses_json, last_sync_at_ms, last_error,
+                         status_mapping_json, cached_statuses_json,
+                         inbound_enabled, inbound_since_ms, inbound_receiver,
+                         last_sync_at_ms, last_error,
                          last_pushed_count, last_pulled_count, total_pushed_count, total_pulled_count,
                          updated_at_ms)
-                        VALUES (?, ?, ?, ?, '{}', '[]', NULL, NULL, 0, 0, 0, 0, ?)
+                        VALUES (?, ?, ?, ?, '{}', '[]', ?, ?, ?, NULL, NULL, 0, 0, 0, 0, ?)
                         ON CONFLICT(project_id) DO UPDATE SET
                             connection_id = excluded.connection_id,
                             jira_project_key = excluded.jira_project_key,
                             jira_project_name = excluded.jira_project_name,
+                            inbound_enabled = excluded.inbound_enabled,
+                            inbound_since_ms = excluded.inbound_since_ms,
                             last_error = NULL,
                             updated_at_ms = excluded.updated_at_ms
                         """,
-                        (pid, cid, key, resolved_name, now_ms),
+                        (
+                            pid,
+                            cid,
+                            key,
+                            resolved_name,
+                            1 if eff_in_en else 0,
+                            eff_in_since,
+                            1 if prev_in_recv else 0,
+                            now_ms,
+                        ),
                     )
+
+                shared_map = _compute_shared_jira_projects_conn(conn)
+                shared_peers = [p for p in shared_map.get((cid, key), []) if p != pid]
+
+                if inbound_receiver is True:
+                    # Atomically make `pid` the sole inbound receiver for (cid, key).
+                    conn.execute(
+                        """
+                        UPDATE jira_project_links
+                        SET inbound_receiver = CASE WHEN project_id = ? THEN 1 ELSE 0 END,
+                            updated_at_ms = ?
+                        WHERE connection_id = ? AND UPPER(jira_project_key) = ?
+                        """,
+                        (pid, now_ms, cid, key),
+                    )
+                    eff_in_recv = True
+                elif inbound_receiver is False:
+                    conn.execute(
+                        "UPDATE jira_project_links SET inbound_receiver = 0, updated_at_ms = ? WHERE project_id = ?",
+                        (now_ms, pid),
+                    )
+                    eff_in_recv = False
+                elif eff_in_en and not shared_peers:
+                    # Sole Lens project linked to this Jira project automatically receives new tickets when enabled.
+                    conn.execute(
+                        "UPDATE jira_project_links SET inbound_receiver = 1, updated_at_ms = ? WHERE project_id = ?",
+                        (now_ms, pid),
+                    )
+                    eff_in_recv = True
+                else:
+                    eff_in_recv = prev_in_recv
+
+                recv_row = conn.execute(
+                    """
+                    SELECT project_id FROM jira_project_links
+                    WHERE connection_id = ? AND UPPER(jira_project_key) = ? AND inbound_receiver = 1
+                    LIMIT 1
+                    """,
+                    (cid, key),
+                ).fetchone()
+                shared_receiver_pid = str(recv_row[0]) if recv_row is not None else None
+
                 conn.execute(
                     "UPDATE jira_configs SET polling = 1, updated_at_ms = ? WHERE connection_id = ?",
                     (now_ms, cid),
                 )
-                shared_map = _compute_shared_jira_projects_conn(conn)
-                shared_peers = [p for p in shared_map.get((cid, key), []) if p != pid]
+                final_inbound_enabled = eff_in_en
+                final_inbound_since_ms = eff_in_since
+                final_inbound_receiver = eff_in_recv
                 _emit_jira_connection_changed_conn(conn, pid, connection_id=cid)
                 conn.commit()
             except Exception as exc:  # noqa: BLE001
@@ -2751,7 +2978,38 @@ def link_jira_project(
         "projectName": resolved_name,
         "sharedJiraProjectWarning": len(shared_peers) > 0,
         "sharedWithProjectIds": shared_peers,
+        "inboundEnabled": final_inbound_enabled,
+        "inboundSinceAt": final_inbound_since_ms,
+        "inboundReceiver": final_inbound_receiver,
+        "sharedInboundReceiverProjectId": shared_receiver_pid,
+        "needsInboundReceiverChoice": len(shared_peers) > 0 and shared_receiver_pid is None,
     }
+
+
+def set_jira_inbound_settings(
+    project_id: Any,
+    *,
+    inbound_enabled: bool | None = None,
+    inbound_receiver: bool | None = None,
+) -> dict[str, Any]:
+    """Update inbound Jira -> Lens import switch and shared-project receiver choice."""
+    pid = normalize_project_id(project_id)
+    conn = board_store._connect_ui_cache_db()
+    try:
+        _ensure_ready_conn(conn)
+        existing = _get_project_link_row(conn, pid)
+    finally:
+        conn.close()
+    if existing is None or not existing["projectKey"]:
+        return {"ok": False, "error": "Jira project is not linked"}
+    return link_jira_project(
+        pid,
+        connection_id=existing["connectionId"],
+        jira_project_key=existing["projectKey"],
+        jira_project_name=existing["projectName"],
+        inbound_enabled=inbound_enabled,
+        inbound_receiver=inbound_receiver,
+    )
 
 
 def list_jira_statuses(
@@ -2783,12 +3041,28 @@ def list_jira_statuses(
         try:
             client = _client_for_config(cfg_row)
             statuses = client.list_project_statuses(jkey_arg)
+            if not statuses:
+                auth_ok, auth_msg = _verify_auth_still_valid(client, project_key=jkey_arg)
+                if not auth_ok:
+                    err_msg = auth_msg or KEY_INVALID_MESSAGE
+                    _record_auth_rejected(cid_arg, err_msg)
+                    return {"ok": False, "statuses": [], "error": err_msg, "tokenRejected": True}
         except JiraSyncError as exc:
-            if _is_token_rejected_error(exc):
-                _record_auth_rejected(cid_arg, str(exc))
+            token_rejected = _is_token_rejected_error(exc)
+            err_msg = str(exc)
+            if not token_rejected and exc.status_code in (400, 403, 404):
+                try:
+                    auth_ok, auth_msg = _verify_auth_still_valid(_client_for_config(cfg_row), project_key=jkey_arg)
+                    if not auth_ok:
+                        token_rejected = True
+                        err_msg = auth_msg or KEY_INVALID_MESSAGE
+                except JiraSyncError:
+                    pass
+            if token_rejected:
+                _record_auth_rejected(cid_arg, err_msg)
             else:
-                _record_check_failed(cid_arg, str(exc))
-            return {"ok": False, "statuses": [], "error": str(exc)}
+                _record_check_failed(cid_arg, err_msg)
+            return {"ok": False, "statuses": [], "error": err_msg, "tokenRejected": token_rejected}
         _record_auth_ok(cid_arg)
         return {"ok": True, "statuses": statuses}
 
@@ -2808,12 +3082,28 @@ def list_jira_statuses(
     try:
         client = _client_for_config(conn_row)
         statuses = client.list_project_statuses(project_key)
+        if not statuses:
+            auth_ok, auth_msg = _verify_auth_still_valid(client, project_key=project_key)
+            if not auth_ok:
+                err_msg = auth_msg or KEY_INVALID_MESSAGE
+                _record_auth_rejected(cid, err_msg, project_id=pid)
+                return {"ok": False, "statuses": [], "error": err_msg, "tokenRejected": True}
     except JiraSyncError as exc:
-        if _is_token_rejected_error(exc):
-            _record_auth_rejected(cid, str(exc), project_id=pid)
+        token_rejected = _is_token_rejected_error(exc)
+        err_msg = str(exc)
+        if not token_rejected and exc.status_code in (400, 403, 404):
+            try:
+                auth_ok, auth_msg = _verify_auth_still_valid(_client_for_config(conn_row), project_key=project_key)
+                if not auth_ok:
+                    token_rejected = True
+                    err_msg = auth_msg or KEY_INVALID_MESSAGE
+            except JiraSyncError:
+                pass
+        if token_rejected:
+            _record_auth_rejected(cid, err_msg, project_id=pid)
         else:
-            _record_check_failed(cid, str(exc), project_id=pid)
-        return {"ok": False, "statuses": [], "error": str(exc)}
+            _record_check_failed(cid, err_msg, project_id=pid)
+        return {"ok": False, "statuses": [], "error": err_msg, "tokenRejected": token_rejected}
 
     now_ms = _now_ms()
     cached_json = json.dumps(statuses, separators=(",", ":"))
@@ -3080,6 +3370,17 @@ def disconnect_jira(
                         (cid_arg,),
                     ).fetchall()
                 )
+                if _table_exists(conn, "jira_seen_issues") and cfg.get("siteUrl"):
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO jira_seen_issues
+                        (site_url, issue_id, issue_key, item_id, project_id, origin, created_at_ms)
+                        SELECT ?, issue_id, issue_key, item_id, project_id, 'lens', COALESCE(updated_at_ms, 0)
+                        FROM jira_issue_links
+                        WHERE connection_id = ? AND issue_id <> ''
+                        """,
+                        (str(cfg["siteUrl"]).rstrip("/"), cid_arg),
+                    )
                 removed_issue_links = 0
                 for lpid in linked_pids:
                     _clear_project_retry_backoffs_conn(conn, lpid)
@@ -3216,7 +3517,241 @@ def push_item(item_id: str, *, force: bool = False) -> dict[str, Any]:
         return _push_item_locked(item_id, pid, force=force)
 
 
-def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[str, Any]:
+def _record_seen_issue_conn(
+    conn: Any,
+    *,
+    site_url: str,
+    issue_id: str,
+    issue_key: str,
+    item_id: str,
+    project_id: str,
+    origin: str,
+    now_ms: int,
+) -> None:
+    clean_id = str(issue_id or "").strip()
+    clean_site = str(site_url or "").strip().rstrip("/")
+    if not clean_id or not clean_site or not _table_exists(conn, "jira_seen_issues"):
+        return
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO jira_seen_issues
+        (site_url, issue_id, issue_key, item_id, project_id, origin, created_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (clean_site, clean_id, str(issue_key or "").strip(), item_id, project_id, origin, now_ms),
+    )
+
+
+def _is_issue_already_known_conn(
+    conn: Any,
+    *,
+    site_url: str,
+    issue_id: str,
+    issue_key: str,
+) -> bool:
+    clean_id = str(issue_id or "").strip()
+    clean_key = str(issue_key or "").strip().upper()
+    clean_site = str(site_url or "").strip().rstrip("/")
+    if clean_id and clean_site and _table_exists(conn, "jira_seen_issues"):
+        row = conn.execute(
+            "SELECT 1 FROM jira_seen_issues WHERE site_url = ? AND issue_id = ? LIMIT 1",
+            (clean_site, clean_id),
+        ).fetchone()
+        if row is not None:
+            return True
+    if _table_exists(conn, "jira_issue_links") and _table_exists(conn, "jira_configs"):
+        if clean_id:
+            row = conn.execute(
+                """
+                SELECT 1 FROM jira_issue_links l
+                JOIN jira_configs c ON c.connection_id = l.connection_id
+                WHERE RTRIM(c.site_url, '/') = ? AND l.issue_id = ?
+                LIMIT 1
+                """,
+                (clean_site, clean_id),
+            ).fetchone()
+            if row is not None:
+                return True
+        if clean_key:
+            row = conn.execute(
+                """
+                SELECT 1 FROM jira_issue_links l
+                JOIN jira_configs c ON c.connection_id = l.connection_id
+                WHERE RTRIM(c.site_url, '/') = ? AND UPPER(l.issue_key) = ?
+                LIMIT 1
+                """,
+                (clean_site, clean_key),
+            ).fetchone()
+            if row is not None:
+                return True
+    return False
+
+
+def _unlink_deleted_jira_issue_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    issue_key: str,
+    issue_id: str,
+    site_url: str,
+    project_id: str,
+    now_ms: int,
+) -> bool:
+    """Remove the Jira link from a Lens ticket whose Jira issue was deleted, keeping the ticket."""
+    item = _load_item_for_sync_conn(conn, item_id)
+    if item is None:
+        conn.execute("DELETE FROM jira_issue_links WHERE item_id = ?", (item_id,))
+        return False
+    _record_seen_issue_conn(
+        conn,
+        site_url=site_url,
+        issue_id=issue_id,
+        issue_key=issue_key,
+        item_id=item_id,
+        project_id=project_id,
+        origin="deleted",
+        now_ms=now_ms,
+    )
+    conn.execute("DELETE FROM jira_issue_links WHERE item_id = ?", (item_id,))
+    now_s = float(now_ms) / 1000.0
+
+    # Record deleted-link provenance using flat primitive keys on board_items and action_items.
+    brow = conn.execute("SELECT metadata_json FROM board_items WHERE id = ?", (item_id,)).fetchone()
+    if brow is not None:
+        try:
+            bmeta = json.loads(brow[0]) if brow[0] else {}
+        except ValueError:
+            bmeta = {}
+        if not isinstance(bmeta, dict):
+            bmeta = {}
+        bmeta["jiraDeletedKey"] = issue_key
+        bmeta["jiraDeletedAt"] = now_ms
+        conn.execute(
+            "UPDATE board_items SET metadata_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+            (json.dumps(bmeta, separators=(",", ":"), sort_keys=True), now_s, item_id),
+        )
+    if _table_exists(conn, "action_items"):
+        arow = conn.execute("SELECT item_json FROM action_items WHERE id = ?", (item_id,)).fetchone()
+        if arow is not None:
+            try:
+                obj = json.loads(arow[0]) if arow[0] else {}
+            except ValueError:
+                obj = {}
+            if isinstance(obj, dict):
+                ameta = dict(obj.get("metadata") or {}) if isinstance(obj.get("metadata"), dict) else {}
+                ameta["jiraDeletedKey"] = issue_key
+                ameta["jiraDeletedAt"] = now_ms
+                obj["metadata"] = ameta
+                prev_upd = obj.get("updatedAt")
+                prev_ms = int(prev_upd) if isinstance(prev_upd, int) and not isinstance(prev_upd, bool) else 0
+                written_ms = max(now_ms, prev_ms + 1)
+                obj["updatedAt"] = written_ms
+                conn.execute(
+                    "UPDATE action_items SET metadata_json = ?, item_json = ?, updated_at = ? WHERE id = ?",
+                    (
+                        json.dumps(ameta, separators=(",", ":"), sort_keys=True),
+                        json.dumps(obj, separators=(",", ":"), sort_keys=True),
+                        float(written_ms) / 1000.0,
+                        item_id,
+                    ),
+                )
+    if _table_exists(conn, "action_item_updates"):
+        try:
+            from lens.domains.projects.action_item_updates import insert_update
+
+            insert_update(
+                conn,
+                item_id=item_id,
+                kind="note",
+                body=f"Jira issue {issue_key} was deleted; link removed.",
+                author="jira-sync",
+                source="bus",
+                now_s=now_s,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("jira deleted note skipped for %s: %s", item_id, exc)
+    _emit_board_item_changed_conn(conn, item_id)
+    return True
+
+
+def _detect_field_conflicts(
+    *,
+    local_title: str,
+    local_desc: str,
+    local_priority: str,
+    remote_title: str,
+    remote_desc_md: str,
+    remote_desc_adf_hash: str,
+    remote_priority: str,
+    base_title: str,
+    base_desc: str,
+    base_desc_adf_hash: str,
+    base_priority: str,
+    has_base: bool,
+) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
+    """Compare local and remote values for title, description, and priority against base.
+
+    Returns ``(apply_remote, conflicts)`` where ``apply_remote`` holds fields where ONLY Jira
+    changed and ``conflicts`` holds fields where BOTH sides changed to different values.
+    """
+    apply_remote: dict[str, Any] = {}
+    conflicts: dict[str, dict[str, str]] = {}
+
+    lt = str(local_title or "").strip()
+    ld = str(local_desc or "").strip()
+    lp = str(local_priority or "medium").strip().lower()
+    rt = str(remote_title or "").strip()
+    rd = str(remote_desc_md or "").strip()
+    rp = str(remote_priority or "medium").strip().lower()
+
+    if not has_base:
+        # First sync after upgrading an older link row without base columns: treat current local
+        # values as base unless remote differs cleanly; never silently clobber local edits.
+        bt, bd, bp = lt, ld, lp
+    else:
+        bt = str(base_title or "").strip()
+        bd = str(base_desc or "").strip()
+        bp = str(base_priority or "medium").strip().lower()
+
+    # Title
+    if rt and rt != bt:
+        if lt == bt or lt == rt:
+            if lt != rt:
+                apply_remote["title"] = rt
+        else:
+            conflicts["title"] = {"local": lt, "remote": rt}
+
+    # Description (skip false diff when raw Jira ADF hash is unchanged)
+    desc_remote_changed = bool(
+        (not base_desc_adf_hash or remote_desc_adf_hash != base_desc_adf_hash)
+        and rd != bd
+    )
+    if desc_remote_changed:
+        if ld == bd or ld == rd:
+            if ld != rd:
+                apply_remote["description"] = rd
+        else:
+            conflicts["description"] = {"local": ld, "remote": rd}
+
+    # Priority
+    if rp and rp != bp:
+        if lp == bp or lp == rp:
+            if lp != rp:
+                apply_remote["priority"] = rp
+        else:
+            conflicts["priority"] = {"local": lp, "remote": rp}
+
+    return apply_remote, conflicts
+
+
+def _push_item_locked(
+    item_id: str,
+    pid: str,
+    *,
+    force: bool = False,
+    allow_conflict_overwrite: bool = False,
+    force_send_description: bool = False,
+) -> dict[str, Any]:
     conn = board_store._connect_ui_cache_db()
     try:
         _ensure_ready_conn(conn)
@@ -3233,7 +3768,9 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
         link_row = conn.execute(
             """
             SELECT issue_key, issue_id, issue_url, sync_state, pending_push,
-                   remote_status, remote_status_id, remote_updated, last_pushed_hash
+                   remote_status, remote_status_id, remote_updated, last_pushed_hash,
+                   remote_description_adf_hash, remote_description_lossy,
+                   base_title, base_description, base_priority, conflict_json
             FROM jira_issue_links
             WHERE item_id = ?
             """,
@@ -3250,7 +3787,26 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
     existing_pending = bool(link_row[4]) if link_row else False
     existing_remote_status = str(link_row[5] or "").strip() if link_row else ""
     existing_remote_status_id = str(link_row[6] or "").strip() if link_row else ""
+    existing_remote_updated = str(link_row[7] or "").strip() if link_row else ""
     existing_hash = str(link_row[8] or "").strip() if link_row else ""
+    existing_adf_hash = str(link_row[9] or "").strip() if link_row else ""
+    existing_desc_lossy = bool(link_row[10]) if link_row else False
+    existing_base_title = str(link_row[11] or "") if link_row else ""
+    existing_base_desc = str(link_row[12] or "") if link_row else ""
+    existing_base_priority = str(link_row[13] or "") if link_row else ""
+    existing_conflict_json = str(link_row[14] or "").strip() if link_row else ""
+    has_base = bool(link_row and (existing_base_title or existing_base_desc or existing_base_priority))
+
+    # Never overwrite Jira while a sync conflict awaits an explicit human choice,
+    # even on per-ticket "Sync now" (force=True).
+    if existing_conflict_json and not allow_conflict_overwrite:
+        return {
+            "ok": True,
+            "skipped": True,
+            "conflict": True,
+            "issueKey": existing_key,
+            "url": existing_url,
+        }
 
     payload_hash = _compute_payload_hash(item)
     if (
@@ -3266,6 +3822,9 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
     priority_name = board_priority_to_jira(item["priority"])
     ref_label = item.get("ref") or item_id
     summary_text = item["title"] or f"Ticket {ref_label}"
+    include_description = True
+    pushed_desc_lossy = existing_desc_lossy
+    pushed_adf_hash = existing_adf_hash
 
     try:
         client = _client_for_config(conn_row)
@@ -3284,7 +3843,9 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
             issue_key = str(created.get("key") or "").strip()
             issue_id = str(created.get("id") or "").strip()
             issue_url = _issue_browse_url(conn_row["siteUrl"], issue_key)
-            # Persist the newly created issue key immediately so retries never duplicate the Jira issue.
+            pushed_desc_lossy = False
+            pushed_adf_hash = adf_digest(text_to_adf(item["description"]))
+            # Persist the newly created issue key + seen record immediately so retries or polls never duplicate it.
             now_mid = _now_ms()
             conn_mid = board_store._connect_ui_cache_db()
             try:
@@ -3313,16 +3874,262 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
                     """,
                     (item_id, pid, cid, issue_key, issue_id, issue_url, now_mid),
                 )
+                _record_seen_issue_conn(
+                    conn_mid,
+                    site_url=conn_row["siteUrl"],
+                    issue_id=issue_id,
+                    issue_key=issue_key,
+                    item_id=item_id,
+                    project_id=pid,
+                    origin="lens",
+                    now_ms=now_mid,
+                )
                 conn_mid.commit()
             finally:
                 conn_mid.close()
         else:
+            # Before pushing updates onto an existing issue, ALWAYS verify Jira did not
+            # delete it or concurrently edit fields (even on per-ticket Sync now).
+            # Only explicit conflict resolution (`allow_conflict_overwrite=True`, which
+            # already verified the live Jira state) bypasses this re-check.
+            if not allow_conflict_overwrite:
+                try:
+                    live_issue = client.get_issue(issue_key)
+                except JiraSyncError as get_exc:
+                    if get_exc.status_code == 404:
+                        auth_ok, auth_msg = _verify_auth_still_valid(
+                            client, project_key=conn_row["projectKey"]
+                        )
+                        if not auth_ok:
+                            raise JiraSyncError(auth_msg or KEY_INVALID_MESSAGE, status_code=401) from get_exc
+                        now_del = _now_ms()
+                        conn_del = board_store._connect_ui_cache_db()
+                        try:
+                            conn_del.execute("BEGIN IMMEDIATE")
+                            _unlink_deleted_jira_issue_conn(
+                                conn_del,
+                                item_id=item_id,
+                                issue_key=issue_key,
+                                issue_id=issue_id,
+                                site_url=conn_row["siteUrl"],
+                                project_id=pid,
+                                now_ms=now_del,
+                            )
+                            conn_del.commit()
+                        except BaseException:
+                            conn_del.rollback()
+                            board_lane.discard()
+                            raise
+                        finally:
+                            conn_del.close()
+                        board_lane.committed()
+                        return {"ok": True, "skipped": True, "deletedInJira": True, "issueKey": issue_key}
+                    raise
+                live_fields = live_issue.get("fields") if isinstance(live_issue.get("fields"), dict) else {}
+                live_updated = str(live_fields.get("updated") or "").strip()
+                remote_may_have_changed = bool(
+                    live_fields
+                    and (
+                        has_base
+                        or (live_updated and existing_remote_updated and live_updated != existing_remote_updated)
+                    )
+                )
+                if remote_may_have_changed:
+                    r_title = str(live_fields.get("summary") or "").strip()
+                    r_desc_md, r_desc_lossy = adf_to_markdown(live_fields.get("description"))
+                    r_adf_hash = adf_digest(live_fields.get("description"))
+                    r_priority = jira_priority_to_board(live_fields.get("priority"))
+                    # Re-read the live local item and recompute the 3-way merge inside a single
+                    # write transaction so a Lens edit made while get_issue() was in flight is
+                    # never overwritten by remote-only fields.
+                    now_m = _now_ms()
+                    conn_m = board_store._connect_ui_cache_db()
+                    merge_conflict = False
+                    merge_wrote = False
+                    try:
+                        conn_m.execute("BEGIN IMMEDIATE")
+                        live_item = _load_item_for_sync_conn(conn_m, item_id)
+                        if live_item is None:
+                            conn_m.rollback()
+                            return {"ok": False, "skipped": True, "error": f"Unknown or archived item: {item_id}"}
+                        live_lrow = conn_m.execute(
+                            """
+                            SELECT remote_description_adf_hash, remote_description_lossy,
+                                   base_title, base_description, base_priority, conflict_json
+                            FROM jira_issue_links
+                            WHERE item_id = ?
+                            """,
+                            (item_id,),
+                        ).fetchone()
+                        if live_lrow is not None:
+                            existing_adf_hash = str(live_lrow[0] or "").strip()
+                            existing_desc_lossy = bool(live_lrow[1])
+                            existing_base_title = str(live_lrow[2] or "")
+                            existing_base_desc = str(live_lrow[3] or "")
+                            existing_base_priority = str(live_lrow[4] or "")
+                            live_conflict_json = str(live_lrow[5] or "").strip()
+                            has_base = bool(existing_base_title or existing_base_desc or existing_base_priority)
+                            if live_conflict_json:
+                                conn_m.rollback()
+                                return {
+                                    "ok": True,
+                                    "skipped": True,
+                                    "conflict": True,
+                                    "issueKey": issue_key,
+                                    "url": existing_url,
+                                }
+
+                        apply_remote, conflicts = _detect_field_conflicts(
+                            local_title=live_item["title"],
+                            local_desc=live_item["description"],
+                            local_priority=live_item["priority"],
+                            remote_title=r_title,
+                            remote_desc_md=r_desc_md,
+                            remote_desc_adf_hash=r_adf_hash,
+                            remote_priority=r_priority,
+                            base_title=existing_base_title,
+                            base_desc=existing_base_desc,
+                            base_desc_adf_hash=existing_adf_hash,
+                            base_priority=existing_base_priority,
+                            has_base=has_base,
+                        )
+                        if conflicts:
+                            merge_conflict = True
+                            merge_wrote = True
+                            conflict_payload = {
+                                "detectedAt": now_m,
+                                "issueKey": issue_key,
+                                "remoteAdfHash": r_adf_hash,
+                                "fields": conflicts,
+                            }
+                            field_names = ", ".join(sorted(conflicts.keys()))
+                            conflict_err = f"Sync conflict with Jira {issue_key} on {field_names}; choose which version to keep."
+                            if apply_remote:
+                                _apply_local_item_fields_conn(
+                                    conn_m,
+                                    item_id=item_id,
+                                    title=apply_remote.get("title"),
+                                    description=apply_remote.get("description"),
+                                    priority=apply_remote.get("priority"),
+                                    now_ms=now_m,
+                                )
+                            next_bt = existing_base_title if "title" in conflicts else (r_title if "title" in apply_remote else existing_base_title)
+                            next_bd = existing_base_desc if "description" in conflicts else (r_desc_md if "description" in apply_remote else existing_base_desc)
+                            next_bp = existing_base_priority if "priority" in conflicts else (r_priority if "priority" in apply_remote else existing_base_priority)
+                            conn_m.execute(
+                                """
+                                UPDATE jira_issue_links
+                                SET sync_state = 'error', pending_push = 0,
+                                    remote_title = ?, remote_description_md = ?,
+                                    remote_description_adf_hash = ?, remote_description_lossy = ?,
+                                    remote_priority = ?, remote_updated = ?,
+                                    base_title = ?, base_description = ?, base_priority = ?,
+                                    conflict_json = ?, last_error = ?, updated_at_ms = ?
+                                WHERE item_id = ?
+                                """,
+                                (
+                                    r_title,
+                                    r_desc_md,
+                                    r_adf_hash,
+                                    1 if r_desc_lossy else 0,
+                                    r_priority,
+                                    live_updated,
+                                    next_bt,
+                                    next_bd,
+                                    next_bp,
+                                    json.dumps(conflict_payload, separators=(",", ":"), sort_keys=True),
+                                    conflict_err,
+                                    now_m,
+                                    item_id,
+                                ),
+                            )
+                            if _table_exists(conn_m, "action_item_updates"):
+                                try:
+                                    from lens.domains.projects.action_item_updates import insert_update
+
+                                    insert_update(
+                                        conn_m,
+                                        item_id=item_id,
+                                        kind="note",
+                                        body=conflict_err,
+                                        author="jira-sync",
+                                        source="bus",
+                                        now_s=float(now_m) / 1000.0,
+                                    )
+                                except Exception:
+                                    pass
+                            _emit_board_item_changed_conn(conn_m, item_id)
+                            conn_m.commit()
+                        else:
+                            item = dict(live_item)
+                            if apply_remote:
+                                merge_wrote = True
+                                _apply_local_item_fields_conn(
+                                    conn_m,
+                                    item_id=item_id,
+                                    title=apply_remote.get("title"),
+                                    description=apply_remote.get("description"),
+                                    priority=apply_remote.get("priority"),
+                                    now_ms=now_m,
+                                )
+                                _emit_board_item_changed_conn(conn_m, item_id)
+                                conn_m.commit()
+                            else:
+                                conn_m.rollback()
+                    except BaseException:
+                        conn_m.rollback()
+                        board_lane.discard()
+                        raise
+                    finally:
+                        conn_m.close()
+
+                    if merge_wrote:
+                        board_lane.committed()
+                    if merge_conflict:
+                        return {"ok": True, "skipped": True, "conflict": True, "issueKey": issue_key}
+
+                    labels = build_jira_labels(item.get("labels"), item.get("owner"))
+                    summary_text = item["title"] or f"Ticket {ref_label}"
+                    priority_name = board_priority_to_jira(item["priority"])
+                    if apply_remote:
+                        if "title" in apply_remote:
+                            item["title"] = apply_remote["title"]
+                            summary_text = item["title"] or f"Ticket {ref_label}"
+                            existing_base_title = r_title
+                        if "description" in apply_remote:
+                            item["description"] = apply_remote["description"]
+                            existing_base_desc = r_desc_md
+                            existing_desc_lossy = r_desc_lossy
+                            existing_adf_hash = r_adf_hash
+                            pushed_desc_lossy = r_desc_lossy
+                            pushed_adf_hash = r_adf_hash
+                        if "priority" in apply_remote:
+                            item["priority"] = apply_remote["priority"]
+                            priority_name = board_priority_to_jira(item["priority"])
+                            existing_base_priority = r_priority
+                        has_base = True
+                    payload_hash = _compute_payload_hash(item)
+
+            # Preserve rich/lossy Jira formatting when Lens did not edit the description
+            # and the operator did not explicitly choose local description over rich ADF.
+            if (
+                not force_send_description
+                and existing_desc_lossy
+                and has_base
+                and str(item["description"] or "").strip() == str(existing_base_desc or "").strip()
+            ):
+                include_description = False
+            else:
+                pushed_desc_lossy = False
+                pushed_adf_hash = adf_digest(text_to_adf(item["description"]))
+
             client.update_issue(
                 issue_key,
                 summary=summary_text,
                 description_text=item["description"],
                 priority_name=priority_name,
                 labels=labels,
+                include_description=include_description,
             )
             if not issue_url:
                 issue_url = _issue_browse_url(conn_row["siteUrl"], issue_key)
@@ -3358,23 +4165,42 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
             ):
                 conn_done.rollback()
                 return {"ok": False, "skipped": True, "error": "Jira connection changed during sync"}
+            clean_title = str(item["title"] or "").strip()
+            clean_desc = str(item["description"] or "").strip()
+            clean_prio = str(item["priority"] or "medium").strip().lower()
+            live_item = _load_item_for_sync_conn(conn_done, item_id)
+            still_dirty = live_item is not None and _compute_payload_hash(live_item) != payload_hash
+            next_sync_state = "pending" if still_dirty else "synced"
+            next_pending_push = 1 if still_dirty else 0
             conn_done.execute(
                 """
                 INSERT INTO jira_issue_links
                 (item_id, project_id, connection_id, issue_key, issue_id, issue_url, sync_state, pending_push,
-                 remote_status, remote_status_id, remote_updated, last_synced_at_ms, last_pushed_hash, last_error, updated_at_ms)
-                VALUES (?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?, ?, ?, ?, NULL, ?)
+                 remote_status, remote_status_id, remote_updated,
+                 remote_title, remote_description_md, remote_description_adf_hash, remote_description_lossy,
+                 remote_priority, base_title, base_description, base_priority, conflict_json,
+                 last_synced_at_ms, last_pushed_hash, last_error, updated_at_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, ?)
                 ON CONFLICT(item_id) DO UPDATE SET
                     project_id = excluded.project_id,
                     connection_id = excluded.connection_id,
                     issue_key = excluded.issue_key,
                     issue_id = excluded.issue_id,
                     issue_url = excluded.issue_url,
-                    sync_state = 'synced',
-                    pending_push = 0,
+                    sync_state = excluded.sync_state,
+                    pending_push = excluded.pending_push,
                     remote_status = excluded.remote_status,
                     remote_status_id = excluded.remote_status_id,
                     remote_updated = excluded.remote_updated,
+                    remote_title = excluded.remote_title,
+                    remote_description_md = excluded.remote_description_md,
+                    remote_description_adf_hash = excluded.remote_description_adf_hash,
+                    remote_description_lossy = excluded.remote_description_lossy,
+                    remote_priority = excluded.remote_priority,
+                    base_title = excluded.base_title,
+                    base_description = excluded.base_description,
+                    base_priority = excluded.base_priority,
+                    conflict_json = '',
                     last_synced_at_ms = excluded.last_synced_at_ms,
                     last_pushed_hash = excluded.last_pushed_hash,
                     last_error = NULL,
@@ -3387,13 +4213,33 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
                     issue_key,
                     issue_id,
                     issue_url,
+                    next_sync_state,
+                    next_pending_push,
                     remote_status,
                     remote_status_id,
                     remote_updated,
+                    clean_title,
+                    clean_desc,
+                    pushed_adf_hash,
+                    1 if pushed_desc_lossy else 0,
+                    clean_prio,
+                    clean_title,
+                    clean_desc,
+                    clean_prio,
                     now_done,
                     payload_hash,
                     now_done,
                 ),
+            )
+            _record_seen_issue_conn(
+                conn_done,
+                site_url=conn_row["siteUrl"],
+                issue_id=issue_id,
+                issue_key=issue_key,
+                item_id=item_id,
+                project_id=pid,
+                origin="lens",
+                now_ms=now_done,
             )
             conn_done.execute(
                 """
@@ -3436,6 +4282,16 @@ def _push_item_locked(item_id: str, pid: str, *, force: bool = False) -> dict[st
         err_msg = str(exc)
         now_err = _now_ms()
         token_rejected = _is_token_rejected_error(exc)
+        if not token_rejected and exc.status_code in (400, 403, 404):
+            try:
+                auth_ok, auth_msg = _verify_auth_still_valid(
+                    _client_for_config(conn_row), project_key=conn_row["projectKey"]
+                )
+                if not auth_ok:
+                    token_rejected = True
+                    err_msg = auth_msg or KEY_INVALID_MESSAGE
+            except JiraSyncError:
+                pass
         _schedule_retry_backoff(item_id, now_err)
         conn_err = board_store._connect_ui_cache_db()
         try:
@@ -3607,7 +4463,7 @@ def _apply_inbound_jira_status_conn(
                 kind="note",
                 body=f"Jira {issue_key} status changed to {remote_status or target_status}",
                 author="jira-sync",
-                source="jira",
+                source="bus",
                 now_s=now_s,
             )
         except Exception as exc:  # noqa: BLE001
@@ -3648,8 +4504,948 @@ def _apply_inbound_jira_status_conn(
     return True
 
 
+def _reporter_flat_metadata(reporter: dict[str, str] | None) -> dict[str, Any]:
+    if not isinstance(reporter, dict) or reporter.get("source") != "jira":
+        return {}
+    out: dict[str, Any] = {
+        "externalReporterSource": "jira",
+        "externalReporterSite": str(reporter.get("site") or ""),
+        "externalReporterAccountId": str(reporter.get("accountId") or ""),
+        "externalReporterName": str(reporter.get("displayName") or ""),
+    }
+    avatar = str(reporter.get("avatarUrl") or "").strip()
+    if avatar:
+        out["externalReporterAvatarUrl"] = avatar
+    return out
+
+
+def _apply_local_item_fields_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    title: str | None = None,
+    description: str | None = None,
+    priority: str | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+    now_ms: int,
+) -> bool:
+    """Update title/description/priority/flat-metadata on both ``board_items`` and ``action_items``."""
+    now_s = float(now_ms) / 1000.0
+    changed = False
+    brow = conn.execute(
+        "SELECT title, description, priority, metadata_json, item_json FROM board_items WHERE id = ?",
+        (item_id,),
+    ).fetchone()
+    if brow is not None:
+        new_title = title if title is not None else str(brow[0] or "")
+        new_desc = description if description is not None else str(brow[1] or "")
+        new_prio = priority if priority is not None else str(brow[2] or "medium")
+        try:
+            bmeta = json.loads(brow[3]) if brow[3] else {}
+        except ValueError:
+            bmeta = {}
+        if not isinstance(bmeta, dict):
+            bmeta = {}
+        meta_changed = False
+        if extra_metadata:
+            for mk, mv in extra_metadata.items():
+                if bmeta.get(mk) != mv:
+                    bmeta[mk] = mv
+                    meta_changed = True
+        if new_title != str(brow[0] or "") or new_desc != str(brow[1] or "") or new_prio != str(brow[2] or "medium") or meta_changed:
+            changed = True
+            try:
+                bobj = json.loads(brow[4]) if brow[4] else {}
+            except ValueError:
+                bobj = {}
+            if isinstance(bobj, dict):
+                bobj["title"] = new_title
+                bobj["description"] = new_desc
+                bobj["priority"] = new_prio
+                bobj["metadata"] = bmeta
+                bobj["updatedAt"] = now_ms
+            conn.execute(
+                """
+                UPDATE board_items
+                SET title = ?, description = ?, priority = ?, metadata_json = ?,
+                    item_json = ?, revision = revision + 1, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_title,
+                    new_desc,
+                    new_prio,
+                    json.dumps(bmeta, separators=(",", ":"), sort_keys=True),
+                    json.dumps(bobj, separators=(",", ":"), sort_keys=True),
+                    now_s,
+                    item_id,
+                ),
+            )
+    if _table_exists(conn, "action_items"):
+        arow = conn.execute("SELECT item_json FROM action_items WHERE id = ?", (item_id,)).fetchone()
+        if arow is not None:
+            try:
+                obj = json.loads(arow[0]) if arow[0] else {}
+            except ValueError:
+                obj = {}
+            if isinstance(obj, dict):
+                ameta = dict(obj.get("metadata") or {}) if isinstance(obj.get("metadata"), dict) else {}
+                a_changed = False
+                if title is not None and str(obj.get("title") or "") != title:
+                    obj["title"] = title
+                    a_changed = True
+                if description is not None and str(obj.get("description") or "") != description:
+                    obj["description"] = description
+                    a_changed = True
+                if priority is not None and str(obj.get("priority") or "medium") != priority:
+                    obj["priority"] = priority
+                    a_changed = True
+                if extra_metadata:
+                    for mk, mv in extra_metadata.items():
+                        if ameta.get(mk) != mv:
+                            ameta[mk] = mv
+                            a_changed = True
+                if a_changed:
+                    changed = True
+                    obj["metadata"] = ameta
+                    prev_upd = obj.get("updatedAt")
+                    prev_ms = int(prev_upd) if isinstance(prev_upd, int) and not isinstance(prev_upd, bool) else 0
+                    written_ms = max(now_ms, prev_ms + 1)
+                    obj["updatedAt"] = written_ms
+                    conn.execute(
+                        """
+                        UPDATE action_items
+                        SET title = ?, description = ?, priority = ?,
+                            metadata_json = ?, item_json = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            str(obj.get("title") or ""),
+                            str(obj.get("description") or ""),
+                            str(obj.get("priority") or "medium"),
+                            json.dumps(ameta, separators=(",", ":"), sort_keys=True),
+                            json.dumps(obj, separators=(",", ":"), sort_keys=True),
+                            float(written_ms) / 1000.0,
+                            item_id,
+                        ),
+                    )
+    return changed
+
+
+def _resolve_inbound_board_status_conn(
+    conn: Any,
+    *,
+    pid: str,
+    remote_status: str,
+    remote_status_id: str,
+    cat_key: str,
+    status_mapping: dict[str, str],
+) -> str:
+    mapped = jira_status_to_board_status(
+        remote_status,
+        cat_key,
+        status_id=remote_status_id,
+        status_mapping=status_mapping,
+    )
+    fallback = "backlog" if "backlog" in str(remote_status or "").strip().lower() else "todo"
+    candidate = mapped or fallback
+    try:
+        from lens.domains.projects.action_column_rules import ColumnsCache
+
+        cols = ColumnsCache(conn).get(pid)
+        valid_ids = {c.id for c in cols.columns}
+        if candidate in valid_ids:
+            return candidate
+        if fallback in valid_ids:
+            return fallback
+        if "todo" in valid_ids:
+            return "todo"
+        if cols.columns:
+            return cols.columns[0].id
+    except Exception:
+        pass
+    return candidate
+
+
+def _create_inbound_jira_ticket_conn(
+    conn: Any,
+    *,
+    pid: str,
+    site_url: str,
+    cid: str,
+    issue: dict[str, Any],
+    status_mapping: dict[str, str],
+    inbound_since_ms: int | None,
+    now_ms: int,
+) -> dict[str, str] | None:
+    """Create a new Lens ticket for a newly discovered Jira issue (unassigned, manual)."""
+    issue_key = str(issue.get("key") or "").strip()
+    issue_id = str(issue.get("id") or "").strip()
+    if not issue_key:
+        return None
+    if _is_issue_already_known_conn(conn, site_url=site_url, issue_id=issue_id, issue_key=issue_key):
+        return None
+    fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else {}
+    created_ms = parse_jira_timestamp_ms(fields.get("created"))
+    if inbound_since_ms is not None:
+        if created_ms is None or created_ms < inbound_since_ms:
+            return None
+
+    summary = str(fields.get("summary") or "").strip() or f"Jira {issue_key}"
+    desc_md, desc_lossy = adf_to_markdown(fields.get("description"))
+    desc_adf_hash = adf_digest(fields.get("description"))
+    priority = jira_priority_to_board(fields.get("priority"))
+    status_obj = fields.get("status") if isinstance(fields.get("status"), dict) else {}
+    remote_status = str(status_obj.get("name") or "").strip()
+    remote_status_id = str(status_obj.get("id") or "").strip()
+    cat_obj = status_obj.get("statusCategory") if isinstance(status_obj.get("statusCategory"), dict) else {}
+    cat_key = str(cat_obj.get("key") or "").strip()
+    remote_updated = str(fields.get("updated") or "").strip()
+
+    board_status = _resolve_inbound_board_status_conn(
+        conn,
+        pid=pid,
+        remote_status=remote_status,
+        remote_status_id=remote_status_id,
+        cat_key=cat_key,
+        status_mapping=status_mapping,
+    )
+    reporter = extract_external_reporter(fields, site_url)
+    reporter_json = json.dumps(reporter, separators=(",", ":"), sort_keys=True) if reporter else ""
+
+    raw_labels = fields.get("labels") if isinstance(fields.get("labels"), list) else []
+    clean_labels = [
+        str(lb).strip()
+        for lb in raw_labels
+        if isinstance(lb, str) and str(lb).strip() and not str(lb).strip().lower().startswith("agent:")
+    ]
+
+    item_id = f"act_{uuid.uuid4().hex[:16]}"
+    metadata: dict[str, Any] = {
+        "ticketType": "issue",
+        "externalData": True,
+        **_reporter_flat_metadata(reporter),
+    }
+
+    from lens.domains.projects.action_items import _normalize_action_item_dict, _upsert_action_item
+
+    item_dict = _normalize_action_item_dict(
+        {
+            "id": item_id,
+            "title": summary,
+            "description": desc_md,
+            "status": board_status,
+            "priority": priority,
+            "assignee": {"type": "user", "id": ""},
+            "owner": "unassigned",
+            "executionMode": "manual",
+            "source": "jira",
+            "origin": {"type": "user", "id": ""},
+            "egregoreProjectId": pid,
+            "labels": clean_labels,
+            "externalId": issue_key,
+            "metadata": metadata,
+            "createdAt": now_ms,
+            "updatedAt": now_ms,
+            "statusChangedAt": now_ms,
+        }
+    )
+
+    ref_number: int | None = None
+    if _table_exists(conn, "action_items"):
+        ref_number = _upsert_action_item(conn, item_dict)
+    board_store.sync_legacy_action_item(
+        conn,
+        {**item_dict, "owner": ""},
+        ref_number,
+        before_dict=None,
+        actor="jira-sync",
+        sync_brief_links=False,
+    )
+
+    if _table_exists(conn, "action_item_updates"):
+        try:
+            from lens.domains.projects.action_item_updates import insert_update
+
+            rep_name = str((reporter or {}).get("displayName") or "").strip()
+            note_body = f"made in Jira by {rep_name}" if rep_name else "made in Jira"
+            insert_update(
+                conn,
+                item_id=item_id,
+                kind="note",
+                body=note_body,
+                author="jira-sync",
+                source="bus",
+                now_s=float(now_ms) / 1000.0,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("jira inbound creation note skipped for %s: %s", item_id, exc)
+
+    issue_url = _issue_browse_url(site_url, issue_key)
+    payload_hash = _compute_payload_hash(
+        {
+            "title": summary,
+            "description": desc_md,
+            "status": board_status,
+            "priority": priority,
+            "owner": "",
+            "labels": clean_labels,
+        }
+    )
+    conn.execute(
+        """
+        INSERT INTO jira_issue_links
+        (item_id, project_id, connection_id, issue_key, issue_id, issue_url, sync_state, pending_push,
+         remote_status, remote_status_id, remote_updated,
+         remote_title, remote_description_md, remote_description_adf_hash, remote_description_lossy,
+         remote_priority, base_title, base_description, base_priority, conflict_json,
+         external_reporter_json, last_synced_at_ms, last_pushed_hash, last_error, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, NULL, ?)
+        """,
+        (
+            item_id,
+            pid,
+            cid,
+            issue_key,
+            issue_id,
+            issue_url,
+            remote_status,
+            remote_status_id,
+            remote_updated,
+            summary,
+            desc_md,
+            desc_adf_hash,
+            1 if desc_lossy else 0,
+            priority,
+            summary,
+            desc_md,
+            priority,
+            reporter_json,
+            now_ms,
+            payload_hash,
+            now_ms,
+        ),
+    )
+    _record_seen_issue_conn(
+        conn,
+        site_url=site_url,
+        issue_id=issue_id,
+        issue_key=issue_key,
+        item_id=item_id,
+        project_id=pid,
+        origin="jira",
+        now_ms=now_ms,
+    )
+    board_lane.stage(conn, "item", item_id, {"kind": "item", "id": item_id, "created": True})
+    ref_label = f"T-{int(ref_number)}" if ref_number is not None else item_id
+    return {"itemId": item_id, "ref": ref_label, "issueKey": issue_key, "title": summary}
+
+
+def _apply_inbound_jira_fields_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    issue_key: str,
+    fields: dict[str, Any],
+    link_info: dict[str, Any],
+    site_url: str,
+    now_ms: int,
+) -> bool:
+    """Pull title, description, and priority changes from Jira, surfacing conflicts without overwriting."""
+    item = _load_item_for_sync_conn(conn, item_id)
+    if item is None:
+        return False
+
+    remote_title = str(fields.get("summary") or "").strip()
+    remote_desc_md, remote_desc_lossy = adf_to_markdown(fields.get("description"))
+    remote_adf_hash = adf_digest(fields.get("description"))
+    remote_priority = jira_priority_to_board(fields.get("priority"))
+    remote_updated = str(fields.get("updated") or "").strip()
+    reporter_json = str(link_info.get("externalReporterJson") or "")
+
+    base_title = str(link_info.get("baseTitle") or "")
+    base_desc = str(link_info.get("baseDescription") or "")
+    base_priority = str(link_info.get("basePriority") or "")
+    base_adf_hash = str(link_info.get("remoteDescriptionAdfHash") or "")
+    has_base = bool(base_title or base_desc or base_priority)
+
+    apply_remote, conflicts = _detect_field_conflicts(
+        local_title=item["title"],
+        local_desc=item["description"],
+        local_priority=item["priority"],
+        remote_title=remote_title,
+        remote_desc_md=remote_desc_md,
+        remote_desc_adf_hash=remote_adf_hash,
+        remote_priority=remote_priority,
+        base_title=base_title,
+        base_desc=base_desc,
+        base_desc_adf_hash=base_adf_hash,
+        base_priority=base_priority,
+        has_base=has_base,
+    )
+
+    changed = False
+    if apply_remote:
+        changed = _apply_local_item_fields_conn(
+            conn,
+            item_id=item_id,
+            title=apply_remote.get("title"),
+            description=apply_remote.get("description"),
+            priority=apply_remote.get("priority"),
+            now_ms=now_ms,
+        ) or changed
+
+    new_title = apply_remote.get("title", item["title"])
+    new_desc = apply_remote.get("description", item["description"])
+    new_prio = apply_remote.get("priority", item["priority"])
+
+    next_base_title = base_title if "title" in conflicts else (remote_title if "title" in apply_remote else (base_title or str(new_title or "").strip()))
+    next_base_desc = base_desc if "description" in conflicts else (remote_desc_md if "description" in apply_remote else (base_desc or str(new_desc or "").strip()))
+    next_base_prio = base_priority if "priority" in conflicts else (remote_priority if "priority" in apply_remote else (base_priority or str(new_prio or "medium").strip().lower()))
+    next_adf_hash = base_adf_hash if "description" in conflicts else remote_adf_hash
+    next_desc_lossy = link_info.get("remoteDescriptionLossy", False) if "description" in conflicts else remote_desc_lossy
+
+    if conflicts:
+        conflict_payload = {
+            "detectedAt": now_ms,
+            "issueKey": issue_key,
+            "remoteAdfHash": remote_adf_hash,
+            "fields": conflicts,
+        }
+        new_conflict_json = json.dumps(conflict_payload, separators=(",", ":"), sort_keys=True)
+        prev_conflict_json = str(link_info.get("conflictJson") or "").strip()
+        prev_fields = None
+        if prev_conflict_json:
+            try:
+                prev_fields = json.loads(prev_conflict_json).get("fields")
+            except ValueError:
+                prev_fields = None
+        field_names = ", ".join(sorted(conflicts.keys()))
+        conflict_err = f"Sync conflict with Jira {issue_key} on {field_names}; choose which version to keep."
+        conn.execute(
+            """
+            UPDATE jira_issue_links
+            SET sync_state = 'error', pending_push = 0,
+                remote_title = ?, remote_description_md = ?,
+                remote_description_adf_hash = ?, remote_description_lossy = ?,
+                remote_priority = ?, remote_updated = ?,
+                base_title = ?, base_description = ?, base_priority = ?,
+                conflict_json = ?, external_reporter_json = ?,
+                last_error = ?, updated_at_ms = ?
+            WHERE item_id = ?
+            """,
+            (
+                remote_title,
+                remote_desc_md,
+                next_adf_hash,
+                1 if next_desc_lossy else 0,
+                remote_priority,
+                remote_updated,
+                next_base_title,
+                next_base_desc,
+                next_base_prio,
+                new_conflict_json,
+                reporter_json,
+                conflict_err,
+                now_ms,
+                item_id,
+            ),
+        )
+        if prev_fields != conflicts:
+            changed = True
+            if _table_exists(conn, "action_item_updates"):
+                try:
+                    from lens.domains.projects.action_item_updates import insert_update
+
+                    insert_update(
+                        conn,
+                        item_id=item_id,
+                        kind="note",
+                        body=conflict_err,
+                        author="jira-sync",
+                        source="bus",
+                        now_s=float(now_ms) / 1000.0,
+                    )
+                except Exception:
+                    pass
+            _emit_board_item_changed_conn(conn, item_id)
+        return changed
+
+    updated_item = {
+        **item,
+        "title": new_title,
+        "description": new_desc,
+        "priority": new_prio,
+    }
+    new_hash = _compute_payload_hash(updated_item)
+    had_conflict = bool(str(link_info.get("conflictJson") or "").strip())
+    conn.execute(
+        """
+        UPDATE jira_issue_links
+        SET remote_title = ?, remote_description_md = ?,
+            remote_description_adf_hash = ?, remote_description_lossy = ?,
+            remote_priority = ?, remote_updated = ?,
+            base_title = ?, base_description = ?, base_priority = ?,
+            conflict_json = '', external_reporter_json = ?,
+            sync_state = 'synced', pending_push = 0,
+            last_synced_at_ms = ?, last_pushed_hash = ?, last_error = NULL, updated_at_ms = ?
+        WHERE item_id = ?
+        """,
+        (
+            remote_title,
+            remote_desc_md,
+            next_adf_hash,
+            1 if next_desc_lossy else 0,
+            remote_priority,
+            remote_updated,
+            next_base_title,
+            next_base_desc,
+            next_base_prio,
+            reporter_json,
+            now_ms,
+            new_hash,
+            now_ms,
+            item_id,
+        ),
+    )
+    if changed or had_conflict:
+        _emit_board_item_changed_conn(conn, item_id)
+    return changed
+
+
+def resolve_jira_conflict(
+    item_id: str,
+    *,
+    choices: dict[str, str] | str | None,
+) -> dict[str, Any]:
+    """Resolve a pending Jira sync conflict on one ticket by keeping Lens or Jira values per field.
+
+    Before overwriting Jira with any ``local`` choice, fetches the live Jira issue to confirm
+    Jira did not change again since the conflict was captured.
+    """
+    clean_id = str(item_id or "").strip()
+    if not clean_id:
+        return {"ok": False, "error": "itemId is required"}
+
+    conn0 = board_store._connect_ui_cache_db()
+    try:
+        _ensure_ready_conn(conn0)
+        item = _load_item_for_sync_conn(conn0, clean_id)
+        if item is None:
+            return {"ok": False, "error": f"Unknown or archived item: {clean_id}"}
+        pid = item["projectId"]
+    finally:
+        conn0.close()
+
+    with _project_lock(pid):
+        # 1. Inspect stored conflict and parse user's explicit choices before any network write.
+        conn_pre = board_store._connect_ui_cache_db()
+        try:
+            _ensure_ready_conn(conn_pre)
+            item_pre = _load_item_for_sync_conn(conn_pre, clean_id)
+            if item_pre is None:
+                return {"ok": False, "error": f"Unknown or archived item: {clean_id}"}
+            conn_row_pre = _get_project_link_row(conn_pre, pid)
+            lrow_pre = conn_pre.execute(
+                """
+                SELECT issue_key, remote_title, remote_description_md, remote_description_adf_hash,
+                       remote_description_lossy, remote_priority, conflict_json,
+                       base_title, base_description, base_priority, remote_updated
+                FROM jira_issue_links
+                WHERE item_id = ?
+                """,
+                (clean_id,),
+            ).fetchone()
+        finally:
+            conn_pre.close()
+
+        if lrow_pre is None:
+            return {"ok": False, "error": "Ticket is not linked to Jira"}
+        issue_key_pre = str(lrow_pre[0] or "").strip()
+        conflict_raw_pre = str(lrow_pre[6] or "").strip()
+        if not conflict_raw_pre:
+            return {"ok": True, "resolved": False, "issueKey": issue_key_pre}
+        try:
+            conflict_obj_pre = json.loads(conflict_raw_pre)
+        except ValueError:
+            conflict_obj_pre = {}
+        cfields_pre = conflict_obj_pre.get("fields") if isinstance(conflict_obj_pre, dict) else {}
+        if not isinstance(cfields_pre, dict) or not cfields_pre:
+            return {"ok": True, "resolved": False, "issueKey": issue_key_pre}
+
+        resolved_choices: dict[str, str] = {}
+        if isinstance(choices, str):
+            pick = choices.strip().lower()
+            if pick not in ("local", "remote"):
+                return {"ok": False, "error": "choice must be 'local' or 'remote'"}
+            for fname in cfields_pre:
+                resolved_choices[fname] = pick
+        elif isinstance(choices, dict):
+            for fname in cfields_pre:
+                pick = str(choices.get(fname) or "").strip().lower()
+                if pick not in ("local", "remote"):
+                    return {"ok": False, "error": f"Missing or invalid choice for '{fname}' (use 'local' or 'remote')"}
+                resolved_choices[fname] = pick
+        else:
+            return {"ok": False, "error": "choices must be 'local', 'remote', or a per-field map"}
+
+        wants_local_push = any(pick == "local" for pick in resolved_choices.values())
+
+        # 2. If any choice will overwrite Jira, fetch the live Jira issue before entering the
+        # write transaction, then recompute stale/disjoint merges strictly inside BEGIN IMMEDIATE
+        # against the live board_items and jira_issue_links rows.
+        live_snapshot: tuple[str, str, bool, str, str, str] | None = None
+        if wants_local_push and conn_row_pre is not None and issue_key_pre:
+            try:
+                client_chk = _client_for_config(conn_row_pre)
+                live_issue = client_chk.get_issue(issue_key_pre)
+            except JiraSyncError as exc:
+                return {"ok": False, "resolved": False, "pushed": False, "error": str(exc)}
+            live_fields = live_issue.get("fields") if isinstance(live_issue.get("fields"), dict) else {}
+            if live_fields:
+                r_title = str(live_fields.get("summary") or "").strip()
+                r_desc_md, r_desc_lossy = adf_to_markdown(live_fields.get("description"))
+                r_adf_hash = adf_digest(live_fields.get("description"))
+                r_priority = jira_priority_to_board(live_fields.get("priority"))
+                live_updated = str(live_fields.get("updated") or "").strip()
+                live_snapshot = (r_title, r_desc_md, r_desc_lossy, r_adf_hash, r_priority, live_updated)
+
+        now_ms = _now_ms()
+        force_send_desc = resolved_choices.get("description") == "local"
+        need_push = wants_local_push
+        stale_conflict_err: str | None = None
+        conn = board_store._connect_ui_cache_db()
+        try:
+            _ensure_ready_conn(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            item = _load_item_for_sync_conn(conn, clean_id)
+            if item is None:
+                conn.rollback()
+                return {"ok": False, "error": f"Unknown or archived item: {clean_id}"}
+            lrow = conn.execute(
+                """
+                SELECT issue_key, remote_title, remote_description_md, remote_description_adf_hash,
+                       remote_description_lossy, remote_priority, conflict_json,
+                       base_title, base_description, base_priority, pending_push, last_pushed_hash
+                FROM jira_issue_links
+                WHERE item_id = ?
+                """,
+                (clean_id,),
+            ).fetchone()
+            if lrow is None:
+                conn.rollback()
+                return {"ok": False, "error": "Ticket is not linked to Jira"}
+            issue_key = str(lrow[0] or "").strip()
+            conflict_raw = str(lrow[6] or "").strip()
+            if conflict_raw != conflict_raw_pre:
+                conn.rollback()
+                return {
+                    "ok": False,
+                    "resolved": False,
+                    "conflict": True,
+                    "error": "Conflict changed while applying choice; review the latest values and choose again.",
+                }
+            cfields = cfields_pre
+
+            disjoint_remote_updates: dict[str, Any] = {}
+            live_desc_lossy_override: bool | None = None
+            live_adf_hash_override: str | None = None
+            live_local_by_field = {
+                "title": str(item.get("title") or "").strip(),
+                "description": str(item.get("description") or "").strip(),
+                "priority": str(item.get("priority") or "medium").strip().lower(),
+            }
+            stored_remote_by_field = {
+                "title": str(lrow[1] or "").strip(),
+                "description": str(lrow[2] or "").strip(),
+                "priority": str(lrow[5] or "").strip().lower(),
+            }
+            stale_conflicts: dict[str, dict[str, str]] = {}
+            if live_snapshot is not None:
+                r_title, r_desc_md, r_desc_lossy, r_adf_hash, r_priority, live_updated = live_snapshot
+                live_by_field = {"title": r_title, "description": r_desc_md, "priority": r_priority}
+                captured_adf_hash = str(conflict_obj_pre.get("remoteAdfHash") or "")
+                for fname, fentry in cfields.items():
+                    desc_adf_moved = (
+                        fname == "description"
+                        and bool(r_adf_hash)
+                        and bool(captured_adf_hash)
+                        and r_adf_hash != captured_adf_hash
+                    )
+                    remote_moved = fname in live_by_field and (
+                        live_by_field[fname] != str(fentry.get("remote") or "") or desc_adf_moved
+                    )
+                    local_moved = (
+                        fname in live_local_by_field
+                        and live_local_by_field[fname] != str(fentry.get("local") or "").strip()
+                    )
+                    if remote_moved or local_moved:
+                        stale_conflicts[fname] = {
+                            "local": live_local_by_field.get(fname, ""),
+                            "remote": live_by_field.get(fname, str(fentry.get("remote") or "")),
+                        }
+                # Recompute non-conflicted field merge against LIVE item & link rows so an
+                # edit committed during get_issue() surfaces a conflict instead of being clobbered.
+                apply_extra, extra_conflicts = _detect_field_conflicts(
+                    local_title=item["title"],
+                    local_desc=item["description"],
+                    local_priority=item["priority"],
+                    remote_title=r_title,
+                    remote_desc_md=r_desc_md,
+                    remote_desc_adf_hash=r_adf_hash,
+                    remote_priority=r_priority,
+                    base_title=str(lrow[7] or ""),
+                    base_desc=str(lrow[8] or ""),
+                    base_desc_adf_hash=str(lrow[3] or ""),
+                    base_priority=str(lrow[9] or ""),
+                    has_base=bool(lrow[7] or lrow[8] or lrow[9]),
+                )
+                for fname, fval in extra_conflicts.items():
+                    if fname not in cfields:
+                        stale_conflicts[fname] = fval
+                if not stale_conflicts:
+                    for fname, val in apply_extra.items():
+                        if fname not in cfields:
+                            disjoint_remote_updates[fname] = val
+                            if fname == "description":
+                                live_desc_lossy_override = r_desc_lossy
+                                live_adf_hash_override = r_adf_hash
+            else:
+                # Even without a live Jira fetch (all-"remote" choices), verify local values on
+                # conflicted fields did not change since the conflict snapshot was captured.
+                for fname, fentry in cfields.items():
+                    if (
+                        fname in live_local_by_field
+                        and live_local_by_field[fname] != str(fentry.get("local") or "").strip()
+                    ):
+                        stale_conflicts[fname] = {
+                            "local": live_local_by_field[fname],
+                            "remote": stored_remote_by_field.get(fname, str(fentry.get("remote") or "")),
+                        }
+
+            if stale_conflicts:
+                merged_conflicts = {**cfields, **stale_conflicts}
+                stale_conflict_err = (
+                    f"Jira {issue_key} or ticket fields changed before your choice was applied; "
+                    f"review the latest values and choose again."
+                )
+                if live_snapshot is not None:
+                    r_title, r_desc_md, r_desc_lossy, r_adf_hash, r_priority, live_updated = live_snapshot
+                    conn.execute(
+                        """
+                        UPDATE jira_issue_links
+                        SET remote_title = ?, remote_description_md = ?,
+                            remote_description_adf_hash = ?, remote_description_lossy = ?,
+                            remote_priority = ?, remote_updated = ?,
+                            conflict_json = ?, sync_state = 'error', pending_push = 0,
+                            last_error = ?, updated_at_ms = ?
+                        WHERE item_id = ?
+                        """,
+                        (
+                            r_title,
+                            r_desc_md,
+                            r_adf_hash,
+                            1 if r_desc_lossy else 0,
+                            r_priority,
+                            live_updated,
+                            json.dumps(
+                                {
+                                    "detectedAt": now_ms,
+                                    "issueKey": issue_key,
+                                    "remoteAdfHash": r_adf_hash,
+                                    "fields": merged_conflicts,
+                                },
+                                separators=(",", ":"),
+                                sort_keys=True,
+                            ),
+                            stale_conflict_err,
+                            now_ms,
+                            clean_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE jira_issue_links
+                        SET conflict_json = ?, sync_state = 'error', pending_push = 0,
+                            last_error = ?, updated_at_ms = ?
+                        WHERE item_id = ?
+                        """,
+                        (
+                            json.dumps(
+                                {
+                                    "detectedAt": now_ms,
+                                    "issueKey": issue_key,
+                                    "remoteAdfHash": str(conflict_obj_pre.get("remoteAdfHash") or ""),
+                                    "fields": merged_conflicts,
+                                },
+                                separators=(",", ":"),
+                                sort_keys=True,
+                            ),
+                            stale_conflict_err,
+                            now_ms,
+                            clean_id,
+                        ),
+                    )
+                _emit_board_item_changed_conn(conn, clean_id)
+                conn.commit()
+
+            if stale_conflict_err is None:
+                apply_title: str | None = disjoint_remote_updates.get("title")
+                apply_desc: str | None = disjoint_remote_updates.get("description")
+                apply_prio: str | None = disjoint_remote_updates.get("priority")
+                for fname, pick in resolved_choices.items():
+                    if pick == "remote":
+                        val = str(cfields[fname].get("remote") or "")
+                        if fname == "title":
+                            apply_title = val
+                        elif fname == "description":
+                            apply_desc = val
+                        elif fname == "priority":
+                            apply_prio = val
+
+                if apply_title is not None or apply_desc is not None or apply_prio is not None:
+                    _apply_local_item_fields_conn(
+                        conn,
+                        item_id=clean_id,
+                        title=apply_title,
+                        description=apply_desc,
+                        priority=apply_prio,
+                        now_ms=now_ms,
+                    )
+
+                final_title = apply_title if apply_title is not None else item["title"]
+                final_desc = apply_desc if apply_desc is not None else item["description"]
+                final_prio = apply_prio if apply_prio is not None else item["priority"]
+                cur_remote_title = str(disjoint_remote_updates.get("title", lrow[1] or "")).strip()
+                cur_remote_desc = str(disjoint_remote_updates.get("description", lrow[2] or "")).strip()
+                cur_remote_prio = str(disjoint_remote_updates.get("priority", lrow[5] or "")).strip().lower()
+                prev_base_title = str(lrow[7] or "")
+                prev_base_desc = str(lrow[8] or "")
+                prev_base_prio = str(lrow[9] or "")
+                prev_pending = bool(lrow[10])
+                prev_pushed_hash = str(lrow[11] or "")
+
+                unsent_local = (
+                    prev_pending
+                    or str(final_title or "").strip() != cur_remote_title
+                    or str(final_desc or "").strip() != cur_remote_desc
+                    or (
+                        bool(cur_remote_prio)
+                        and str(final_prio or "medium").strip().lower() != cur_remote_prio
+                    )
+                )
+                need_push = wants_local_push or unsent_local
+
+                # Only advance base_* for fields already matching Jira (chosen remote or applied
+                # disjoint remote updates). Fields that still need to be pushed keep Jira's
+                # currently acknowledged base until _push_item_locked succeeds.
+                next_base_title = (
+                    str(final_title or "").strip()
+                    if (resolved_choices.get("title") == "remote" or "title" in disjoint_remote_updates)
+                    else (cur_remote_title if resolved_choices.get("title") == "local" else prev_base_title)
+                )
+                next_base_desc = (
+                    str(final_desc or "").strip()
+                    if (resolved_choices.get("description") == "remote" or "description" in disjoint_remote_updates)
+                    else (cur_remote_desc if resolved_choices.get("description") == "local" else prev_base_desc)
+                )
+                next_base_prio = (
+                    str(final_prio or "medium").strip().lower()
+                    if (resolved_choices.get("priority") == "remote" or "priority" in disjoint_remote_updates)
+                    else (cur_remote_prio if resolved_choices.get("priority") == "local" else prev_base_prio)
+                )
+
+                updated_item = {
+                    **item,
+                    "title": final_title,
+                    "description": final_desc,
+                    "priority": final_prio,
+                }
+                next_pushed_hash = prev_pushed_hash if need_push else _compute_payload_hash(updated_item)
+                next_lossy = (
+                    (1 if live_desc_lossy_override else 0)
+                    if live_desc_lossy_override is not None
+                    else int(lrow[4] or 0)
+                )
+                next_adf = live_adf_hash_override if live_adf_hash_override is not None else str(lrow[3] or "")
+                conn.execute(
+                    """
+                    UPDATE jira_issue_links
+                    SET base_title = ?, base_description = ?, base_priority = ?,
+                        remote_description_adf_hash = ?, remote_description_lossy = ?,
+                        conflict_json = '', sync_state = ?, pending_push = ?,
+                        last_pushed_hash = ?, last_error = NULL, updated_at_ms = ?
+                    WHERE item_id = ?
+                    """,
+                    (
+                        next_base_title,
+                        next_base_desc,
+                        next_base_prio,
+                        next_adf,
+                        next_lossy,
+                        "pending" if need_push else "synced",
+                        1 if need_push else 0,
+                        next_pushed_hash,
+                        now_ms,
+                        clean_id,
+                    ),
+                )
+                if _table_exists(conn, "action_item_updates"):
+                    try:
+                        from lens.domains.projects.action_item_updates import insert_update
+
+                        insert_update(
+                            conn,
+                            item_id=clean_id,
+                            kind="note",
+                            body=f"Resolved Jira {issue_key} sync conflict.",
+                            author="operator",
+                            source="ui",
+                            now_s=float(now_ms) / 1000.0,
+                        )
+                    except Exception:
+                        pass
+                _emit_board_item_changed_conn(conn, clean_id)
+                conn.commit()
+        except BaseException:
+            conn.rollback()
+            board_lane.discard()
+            raise
+        finally:
+            conn.close()
+        board_lane.committed()
+
+        if stale_conflict_err is not None:
+            return {
+                "ok": False,
+                "resolved": False,
+                "conflict": True,
+                "pushed": False,
+                "error": stale_conflict_err,
+            }
+
+        if need_push:
+            push_res = _push_item_locked(
+                clean_id,
+                pid,
+                force=True,
+                allow_conflict_overwrite=wants_local_push,
+                force_send_description=force_send_desc,
+            )
+            if not push_res.get("ok"):
+                return {"ok": False, "resolved": True, "pushed": False, "error": push_res.get("error")}
+            return {
+                "ok": True,
+                "resolved": True,
+                "pushed": not bool(push_res.get("skipped")),
+                **({"conflict": True} if push_res.get("conflict") else {}),
+            }
+        return {"ok": True, "resolved": True, "pushed": False}
+
+
 def poll_project(project_id: Any) -> dict[str, Any]:
-    """Poll Jira for status updates on linked issues in this project."""
+    """Poll Jira for inbound creates, status/field updates, conflicts, and deleted issues."""
     pid = normalize_project_id(project_id)
     with _project_lock(pid):
         return _poll_project_locked(pid)
@@ -3661,10 +5457,13 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
         _ensure_ready_conn(conn)
         conn_row = _get_project_link_row(conn, pid)
         if conn_row is None or not conn_row["projectKey"]:
-            return {"ok": False, "pulled": 0, "error": "Jira project is not configured"}
+            return {"ok": False, "pulled": 0, "created": 0, "unlinked": 0, "error": "Jira project is not configured"}
         links = conn.execute(
             """
-            SELECT item_id, issue_key, remote_status, remote_status_id, remote_updated, pending_push
+            SELECT item_id, issue_key, issue_id, remote_status, remote_status_id, remote_updated,
+                   pending_push, remote_title, remote_description_md, remote_description_adf_hash,
+                   remote_description_lossy, remote_priority, base_title, base_description,
+                   base_priority, conflict_json, external_reporter_json
             FROM jira_issue_links
             WHERE project_id = ? AND issue_key <> ''
             """,
@@ -3674,8 +5473,11 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
         conn.close()
 
     cid = conn_row["connectionId"]
+    inbound_active = bool(conn_row["inboundEnabled"] and conn_row["inboundReceiver"])
+    inbound_since_ms = conn_row["inboundSinceAt"]
     now_ms = _now_ms()
-    if not links:
+
+    if not links and not inbound_active:
         # No Jira network call occurred; never clear auth_state/auth_error/last_error without a live check,
         # and never emit board.changed for a lastSyncAt-only update.
         conn_ts = board_store._connect_ui_cache_db()
@@ -3703,28 +5505,32 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
             raise
         finally:
             conn_ts.close()
-        return {"ok": True, "pulled": 0, "lastSyncAt": now_ms}
+        return {"ok": True, "pulled": 0, "created": 0, "unlinked": 0, "lastSyncAt": now_ms}
 
     link_by_key: dict[str, dict[str, Any]] = {}
-    for item_id, issue_key, remote_status, remote_status_id, remote_updated, pending_push in links:
-        link_by_key[str(issue_key).strip().upper()] = {
-            "itemId": str(item_id),
-            "issueKey": str(issue_key).strip(),
-            "remoteStatus": str(remote_status or "").strip(),
-            "remoteStatusId": str(remote_status_id or "").strip(),
-            "remoteUpdated": str(remote_updated or "").strip(),
-            "pendingPush": bool(pending_push),
+    for row in links:
+        key_up = str(row[1]).strip().upper()
+        link_by_key[key_up] = {
+            "itemId": str(row[0]),
+            "issueKey": str(row[1]).strip(),
+            "issueId": str(row[2] or "").strip(),
+            "remoteStatus": str(row[3] or "").strip(),
+            "remoteStatusId": str(row[4] or "").strip(),
+            "remoteUpdated": str(row[5] or "").strip(),
+            "pendingPush": bool(row[6]),
+            "remoteTitle": str(row[7] or ""),
+            "remoteDescriptionMd": str(row[8] or ""),
+            "remoteDescriptionAdfHash": str(row[9] or ""),
+            "remoteDescriptionLossy": bool(row[10]),
+            "remotePriority": str(row[11] or ""),
+            "baseTitle": str(row[12] or ""),
+            "baseDescription": str(row[13] or ""),
+            "basePriority": str(row[14] or ""),
+            "conflictJson": str(row[15] or ""),
+            "externalReporterJson": str(row[16] or ""),
         }
 
-    try:
-        client = _client_for_config(conn_row)
-        issues = client.search_issues(
-            conn_row["projectKey"],
-            issue_keys=[v["issueKey"] for v in link_by_key.values()],
-        )
-    except JiraSyncError as exc:
-        err_msg = str(exc)
-        token_rejected = _is_token_rejected_error(exc)
+    def _record_poll_error(err_msg: str, token_rejected: bool) -> dict[str, Any]:
         conn_err = board_store._connect_ui_cache_db()
         err_state_changed = False
         try:
@@ -3771,9 +5577,55 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
             conn_err.close()
         if err_state_changed:
             board_lane.committed()
-        return {"ok": False, "pulled": 0, "error": err_msg}
+        return {"ok": False, "pulled": 0, "created": 0, "unlinked": 0, "error": err_msg, "tokenRejected": token_rejected}
+
+    try:
+        client = _client_for_config(conn_row)
+        issues, truncated = client.search_project_issues(
+            conn_row["projectKey"],
+            issue_keys=[v["issueKey"] for v in link_by_key.values()],
+        )
+    except JiraSyncError as exc:
+        err_msg = str(exc)
+        token_rejected = _is_token_rejected_error(exc)
+        if not token_rejected and exc.status_code in (400, 403, 404):
+            try:
+                auth_ok, auth_msg = _verify_auth_still_valid(
+                    _client_for_config(conn_row), project_key=conn_row["projectKey"]
+                )
+                if not auth_ok:
+                    token_rejected = True
+                    err_msg = auth_msg or KEY_INVALID_MESSAGE
+            except JiraSyncError:
+                pass
+        return _record_poll_error(err_msg, token_rejected)
+
+    # Jira Cloud can answer with an empty list instead of 401 when an API key has expired.
+    if not issues:
+        auth_ok, auth_msg = _verify_auth_still_valid(client, project_key=conn_row["projectKey"])
+        if not auth_ok:
+            return _record_poll_error(auth_msg or KEY_INVALID_MESSAGE, True)
+
+    seen_keys = {str(it.get("key") or "").strip().upper() for it in issues if isinstance(it, dict)}
+    deleted_links: list[dict[str, Any]] = []
+    if not truncated:
+        for key_up, link_info in link_by_key.items():
+            if key_up in seen_keys or link_info["pendingPush"]:
+                continue
+            try:
+                client.get_issue(link_info["issueKey"])
+            except JiraSyncError as get_exc:
+                if get_exc.status_code == 404:
+                    auth_ok, auth_msg = _verify_auth_still_valid(client, project_key=conn_row["projectKey"])
+                    if not auth_ok:
+                        return _record_poll_error(auth_msg or KEY_INVALID_MESSAGE, True)
+                    deleted_links.append(link_info)
+                elif get_exc.status_code == 401:
+                    return _record_poll_error(str(get_exc), True)
 
     pulled = 0
+    created_tickets: list[dict[str, str]] = []
+    unlinked_count = 0
     status_mapping = conn_row["statusMapping"]
     conn_w = board_store._connect_ui_cache_db()
     try:
@@ -3786,12 +5638,85 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
             or live_poll["projectKey"] != conn_row["projectKey"]
         ):
             conn_w.rollback()
-            return {"ok": False, "pulled": 0, "error": "Jira connection changed during poll"}
+            return {"ok": False, "pulled": 0, "created": 0, "unlinked": 0, "error": "Jira connection changed during poll"}
+
+        # Re-read inbound receiver, cutoff, status mapping, and per-issue pending_push state
+        # INSIDE the write transaction so concurrent receiver switches or local edits made during
+        # the Jira network call are never lost or misrouted.
+        live_inbound_active = bool(live_poll["inboundEnabled"] and live_poll["inboundReceiver"])
+        live_inbound_since_ms = live_poll["inboundSinceAt"]
+        live_status_mapping = live_poll["statusMapping"]
+        live_links_rows = conn_w.execute(
+            """
+            SELECT item_id, issue_key, issue_id, remote_status, remote_status_id, remote_updated,
+                   pending_push, remote_title, remote_description_md, remote_description_adf_hash,
+                   remote_description_lossy, remote_priority, base_title, base_description,
+                   base_priority, conflict_json, external_reporter_json
+            FROM jira_issue_links
+            WHERE project_id = ? AND issue_key <> ''
+            """,
+            (pid,),
+        ).fetchall()
+        live_link_by_key: dict[str, dict[str, Any]] = {}
+        for row in live_links_rows:
+            key_up = str(row[1]).strip().upper()
+            live_link_by_key[key_up] = {
+                "itemId": str(row[0]),
+                "issueKey": str(row[1]).strip(),
+                "issueId": str(row[2] or "").strip(),
+                "remoteStatus": str(row[3] or "").strip(),
+                "remoteStatusId": str(row[4] or "").strip(),
+                "remoteUpdated": str(row[5] or "").strip(),
+                "pendingPush": bool(row[6]),
+                "remoteTitle": str(row[7] or ""),
+                "remoteDescriptionMd": str(row[8] or ""),
+                "remoteDescriptionAdfHash": str(row[9] or ""),
+                "remoteDescriptionLossy": bool(row[10]),
+                "remotePriority": str(row[11] or ""),
+                "baseTitle": str(row[12] or ""),
+                "baseDescription": str(row[13] or ""),
+                "basePriority": str(row[14] or ""),
+                "conflictJson": str(row[15] or ""),
+                "externalReporterJson": str(row[16] or ""),
+            }
+
+        for del_info in deleted_links:
+            live_del = live_link_by_key.get(del_info["issueKey"].upper())
+            if live_del is None or live_del["itemId"] != del_info["itemId"] or live_del["pendingPush"]:
+                continue
+            if _unlink_deleted_jira_issue_conn(
+                conn_w,
+                item_id=live_del["itemId"],
+                issue_key=live_del["issueKey"],
+                issue_id=live_del["issueId"],
+                site_url=conn_row["siteUrl"],
+                project_id=pid,
+                now_ms=now_ms,
+            ):
+                unlinked_count += 1
+
         for issue in issues:
             key = str(issue.get("key") or "").strip().upper()
-            link_info = link_by_key.get(key)
-            if link_info is None or link_info["pendingPush"]:
+            live_link = live_link_by_key.get(key)
+            if live_link is None:
+                if live_inbound_active:
+                    created_info = _create_inbound_jira_ticket_conn(
+                        conn_w,
+                        pid=pid,
+                        site_url=conn_row["siteUrl"],
+                        cid=cid,
+                        issue=issue,
+                        status_mapping=live_status_mapping,
+                        inbound_since_ms=live_inbound_since_ms,
+                        now_ms=now_ms,
+                    )
+                    if created_info is not None:
+                        created_tickets.append(created_info)
+                        pulled += 1
                 continue
+            if live_link["pendingPush"]:
+                continue
+
             fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else {}
             status_obj = fields.get("status") if isinstance(fields.get("status"), dict) else {}
             remote_status = str(status_obj.get("name") or "").strip()
@@ -3804,22 +5729,32 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
                 remote_status,
                 cat_key,
                 status_id=remote_status_id,
-                status_mapping=status_mapping,
+                status_mapping=live_status_mapping,
             )
-            if not mapped_status:
-                continue
-            if remote_status_id and link_info["remoteStatusId"]:
-                unchanged = remote_status_id == link_info["remoteStatusId"]
-            else:
-                unchanged = bool(
-                    link_info["remoteStatus"]
-                    and remote_status.lower() == link_info["remoteStatus"].lower()
-                )
-            if unchanged:
-                if (
-                    remote_updated != link_info["remoteUpdated"]
-                    or (remote_status_id and remote_status_id != link_info["remoteStatusId"])
-                    or (remote_status and remote_status != link_info["remoteStatus"])
+            status_changed = False
+            if mapped_status:
+                if remote_status_id and live_link["remoteStatusId"]:
+                    status_unchanged = remote_status_id == live_link["remoteStatusId"]
+                else:
+                    status_unchanged = bool(
+                        live_link["remoteStatus"]
+                        and remote_status.lower() == live_link["remoteStatus"].lower()
+                    )
+                if not status_unchanged:
+                    status_changed = _apply_inbound_jira_status_conn(
+                        conn_w,
+                        item_id=live_link["itemId"],
+                        issue_key=live_link["issueKey"],
+                        new_board_status=mapped_status,
+                        remote_status=remote_status,
+                        remote_status_id=remote_status_id,
+                        remote_updated=remote_updated,
+                        now_ms=now_ms,
+                    )
+                elif (
+                    remote_updated != live_link["remoteUpdated"]
+                    or (remote_status_id and remote_status_id != live_link["remoteStatusId"])
+                    or (remote_status and remote_status != live_link["remoteStatus"])
                 ):
                     conn_w.execute(
                         """
@@ -3827,21 +5762,21 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
                         SET remote_status = ?, remote_status_id = ?, remote_updated = ?, updated_at_ms = ?
                         WHERE item_id = ?
                         """,
-                        (remote_status, remote_status_id, remote_updated, now_ms, link_info["itemId"]),
+                        (remote_status, remote_status_id, remote_updated, now_ms, live_link["itemId"]),
                     )
-                continue
-            changed = _apply_inbound_jira_status_conn(
+
+            fields_changed = _apply_inbound_jira_fields_conn(
                 conn_w,
-                item_id=link_info["itemId"],
-                issue_key=link_info["issueKey"],
-                new_board_status=mapped_status,
-                remote_status=remote_status,
-                remote_status_id=remote_status_id,
-                remote_updated=remote_updated,
+                item_id=live_link["itemId"],
+                issue_key=live_link["issueKey"],
+                fields=fields,
+                link_info=live_link,
+                site_url=conn_row["siteUrl"],
                 now_ms=now_ms,
             )
-            if changed:
+            if status_changed or fields_changed:
                 pulled += 1
+
         conn_state_changed = (
             bool(live_poll.get("linkLastError"))
             or bool(live_poll.get("configLastError"))
@@ -3877,9 +5812,32 @@ def _poll_project_locked(pid: str) -> dict[str, Any]:
     finally:
         conn_w.close()
 
-    if pulled > 0 or conn_state_changed:
+    # Best-effort link back from Jira to Lens for newly imported tickets (outside SQLite tx).
+    for cinfo in created_tickets:
+        try:
+            client.upsert_remote_link(
+                cinfo["issueKey"],
+                global_id=f"egregore-lens:{cinfo['itemId']}",
+                url=_lens_ticket_url(pid, cinfo["ref"]),
+                title=f"{cinfo['ref']}: {cinfo['title']}",
+            )
+        except JiraSyncError as link_exc:
+            logger.warning(
+                "[jira.inbound.remotelink.failed] %s -> %s: %s",
+                cinfo["ref"],
+                cinfo["issueKey"],
+                link_exc,
+            )
+
+    if pulled > 0 or unlinked_count > 0 or conn_state_changed:
         board_lane.committed()
-    return {"ok": True, "pulled": pulled, "lastSyncAt": now_ms}
+    return {
+        "ok": True,
+        "pulled": pulled,
+        "created": len(created_tickets),
+        "unlinked": unlinked_count,
+        "lastSyncAt": now_ms,
+    }
 
 
 def pull_on_board_open(

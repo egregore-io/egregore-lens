@@ -3,6 +3,7 @@ import type { ReviewAnchor } from "@/ui/features/explorer/review/reviewTypes";
 import picker from "./mobilePicker.js?raw";
 import engine from "../../../../electron/mockupEditEngine.cjs?raw";
 import marks from "../../../../electron/mockupMarks.cjs?raw";
+import choiceKeys from "../../../../electron/mockupChoiceKeys.cjs?raw";
 import { sanitizeInspect, type ElementInfo } from "./elementEdit/elementEditModel";
 
 /** what Lens tells a board's page while Edit is on (the desktop guest gets the same). */
@@ -105,7 +106,7 @@ export async function mobileDocument(entry: string, signal: AbortSignal, texts: 
   const script = doc.createElement("script");
   // the edit engine (it only previews changes; Lens writes files) and the measure of the marks, then the picker:
   // all in one function, so the page itself sees none of them.
-  const parts = [engine, marks].map(part => part.replace(/\bif \(typeof module !== "undefined"[^\n]*\n?/, ""));
+  const parts = [engine, marks, choiceKeys].map(part => part.replace(/\bif \(typeof module !== "undefined"[^\n]*\n?/, ""));
   script.textContent = `(() => {\n${[...parts, picker].join("\n")}\n})();`;
   doc.head.querySelector("meta[http-equiv]")!.after(script);
   return "<!doctype html>" + doc.documentElement.outerHTML;
@@ -204,8 +205,21 @@ export function MobileMockupFrame(props: FrameProps) {
       sync.current?.();
       sendEdit.current?.();
       pickNow.current?.();
+      // What was chosen before, and every new choice, is saved beside the mock-up by the computer.
+      const token = new URL(url).pathname.split("/")[1]!;
+      const show = (chosen: Record<string, string>) => port?.postMessage({ type: "choices", chosen });
+      const bridge = window.lensElectron;
+      const read = () => bridge?.mockupChoices?.({ token }).then(show, () => undefined);
+      void read();
       port.onmessage = ({ data }) => {
         if (!frame.current || !data) return;
+        if (data.type === "choice") {
+          const { question, choice, chosen } = data;
+          if (latest.current.edit || typeof question !== "string" || typeof choice !== "string" || typeof chosen !== "boolean") return;
+          // Not saved: the page shows again what is.
+          bridge?.mockupChoices?.({ token, change: { question, choice, chosen } }).then(show, read);
+          return;
+        }
         if (data.type === "inspect") {
           const info = data.info === null ? null : sanitizeInspect(data.info);
           if (info === undefined || !latest.current.edit) return;

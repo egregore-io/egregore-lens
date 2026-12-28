@@ -68,6 +68,18 @@ async function createSyntheticPack(root) {
   await fs.writeFile(path.join(gwPkg, "scripts", "gateway-serve.mjs"), "// gw\n", "utf8");
   tarGz(gwSrc, path.join(packDir, "npm", "egregore-nexus-gateway-0.3.0.tgz"));
 
+  // Native @libsql/win32-x64-msvc npm tarball
+  const libsqlSrc = path.join(root, "src-libsql");
+  const libsqlPkg = path.join(libsqlSrc, "package");
+  await fs.mkdir(libsqlPkg, { recursive: true });
+  await fs.writeFile(
+    path.join(libsqlPkg, "package.json"),
+    JSON.stringify({ name: "@libsql/win32-x64-msvc", version: "0.5.0" }),
+    "utf8",
+  );
+  await fs.writeFile(path.join(libsqlPkg, "index.node"), "stub-libsql-node", "utf8");
+  tarGz(libsqlSrc, path.join(packDir, "npm", "libsql-win32-x64-msvc-0.5.0.tgz"));
+
   // Accounts & pact-recorder plugin archives
   const accSrc = path.join(root, "src-accounts");
   await writePluginDir(accSrc, "accounts", "bin/nexus-accounts.exe");
@@ -98,6 +110,7 @@ test("stages win32 runtime with allowMissingPact and refuses missing pact by def
     assert.equal((await fs.readFile(path.join(outDir, "NEXUS-VERSION"), "utf8")).trim(), "0.3.0");
     await fs.access(path.join(outDir, "acp", "manifest.json"));
     await fs.access(path.join(outDir, "nexus-proxy", "bin", "nexus-proxy.mjs"));
+    await fs.access(path.join(outDir, "gateway", "node_modules", "@libsql", "win32-x64-msvc", "index.node"));
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

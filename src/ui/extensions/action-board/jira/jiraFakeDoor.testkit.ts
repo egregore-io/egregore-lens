@@ -27,7 +27,16 @@ export function fakeJiraDoor() {
     jiraProjectLinks: vi.fn(async () => ({ ok: true, links: state.links.map(l => {
       const peers = state.links.filter(o => o !== l && l.jiraProjectKey && o.connectionId === l.connectionId
         && o.jiraProjectKey === l.jiraProjectKey).map(o => o.projectId as string);
-      return { ...l, sharedJiraProjectWarning: peers.length > 0, sharedWithProjectIds: peers };
+      const recv = state.links.find(o => l.jiraProjectKey && o.connectionId === l.connectionId
+        && o.jiraProjectKey === l.jiraProjectKey && o.inboundReceiver === true);
+      const receiverId = (recv?.projectId as string | undefined) ?? null;
+      return {
+        ...l,
+        sharedJiraProjectWarning: peers.length > 0,
+        sharedWithProjectIds: peers,
+        sharedInboundReceiverProjectId: receiverId,
+        needsInboundReceiverChoice: peers.length > 0 && receiverId === null,
+      };
     }) })),
     jiraConnect: vi.fn(async (input: Record<string, unknown>) => {
       if (input.connectionId) {
@@ -44,14 +53,38 @@ export function fakeJiraDoor() {
     jiraListProjects: vi.fn(async () => ({ ok: true, projects: [
       { key: "DEMO", name: "Demo project" }, { key: "SUP", name: "Support desk" }, { key: "UX", name: "Design" },
     ] })),
-    jiraLinkProject: vi.fn(async (input: { projectId: string; connectionId: string | null; jiraProjectKey: string | null; jiraProjectName?: string }) => {
+    jiraLinkProject: vi.fn(async (input: { projectId: string; connectionId: string | null; jiraProjectKey: string | null; jiraProjectName?: string; inboundEnabled?: boolean; inboundReceiver?: boolean }) => {
       const row = state.links.find(l => l.projectId === input.projectId)!;
       Object.assign(row, { connectionId: input.connectionId, jiraProjectKey: input.jiraProjectKey, jiraProjectName: input.jiraProjectName ?? null,
         statusMapping: {}, statusMappingErrors: [] });
+      if (input.inboundEnabled !== undefined) row.inboundEnabled = input.inboundEnabled;
+      if (input.inboundReceiver === true && input.connectionId && input.jiraProjectKey) {
+        for (const o of state.links) {
+          if (o.connectionId === input.connectionId && o.jiraProjectKey === input.jiraProjectKey) {
+            o.inboundReceiver = o.projectId === input.projectId;
+          }
+        }
+      }
       const peers = state.links.filter(l => l.projectId !== input.projectId && l.connectionId === input.connectionId
         && l.jiraProjectKey === input.jiraProjectKey && input.jiraProjectKey).map(l => l.projectId as string);
       return { ok: true, projectId: input.projectId, linked: Boolean(input.jiraProjectKey), sharedJiraProjectWarning: peers.length > 0, sharedWithProjectIds: peers };
     }),
+    jiraSetInbound: vi.fn(async (input: { projectId: string; inboundEnabled?: boolean; inboundReceiver?: boolean }) => {
+      const row = state.links.find(l => l.projectId === input.projectId)!;
+      if (input.inboundEnabled !== undefined) {
+        row.inboundEnabled = input.inboundEnabled;
+        row.inboundSinceAt = input.inboundEnabled ? now : null;
+      }
+      if (input.inboundReceiver === true && row.connectionId && row.jiraProjectKey) {
+        for (const o of state.links) {
+          if (o.connectionId === row.connectionId && o.jiraProjectKey === row.jiraProjectKey) {
+            o.inboundReceiver = o.projectId === input.projectId;
+          }
+        }
+      }
+      return { ok: true, projectId: input.projectId, inboundEnabled: row.inboundEnabled, inboundReceiver: row.inboundReceiver };
+    }),
+    jiraResolveConflict: vi.fn(async () => ({ ok: true, resolved: true, pushed: false })),
     jiraListStatuses: vi.fn(async () => ({ ok: true, statuses: [
       { id: "1", name: "Open", category: "new" }, { id: "3", name: "In progress", category: "indeterminate" },
       { id: "4", name: "Review", category: "indeterminate" }, { id: "5", name: "Resolved", category: "done" },

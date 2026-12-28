@@ -18,7 +18,7 @@ const DEFAULT_GATES: GateDef[] = [
   { id: "review", name: "Review", hint: "An agent reads it", kind: "review" },
   { id: "tests", name: "Tests", hint: "All tests pass, and it runs", kind: "tests" },
   { id: "install", name: "Merge", hint: "", kind: "install" },
-  { id: "done", name: "Released", hint: "", kind: "done" },
+  { id: "done", name: "Merged", hint: "", kind: "done" },
 ];
 
 function makeChange(id: string, overrides: Partial<ChangeSummary> = {}): ChangeSummary {
@@ -169,18 +169,18 @@ it("shows a ring for each stage and the list of the open one, filters by maker, 
   const doneOne = makeChange("4444", {
     title: "First installed change",
     makers: ["Maker"],
-    gate: { gateId: "done", gateName: "Released", stopped: false, stoppedBy: null, reason: "Installed", turn: "", passedGateIds: ["review", "tests", "install", "done"] },
+    gate: { gateId: "done", gateName: "Merged", stopped: false, stoppedBy: null, reason: "Installed", turn: "", passedGateIds: ["review", "tests", "install", "done"] },
   });
   const doneTwo = makeChange("5555", {
     title: "Second installed change",
     makers: ["Builder"],
     agents: [{ id: "a_builder", name: "Builder" }],
-    gate: { gateId: "done", gateName: "Released", stopped: false, stoppedBy: null, reason: "Installed", turn: "", passedGateIds: ["review", "tests", "install", "done"] },
+    gate: { gateId: "done", gateName: "Merged", stopped: false, stoppedBy: null, reason: "Installed", turn: "", passedGateIds: ["review", "tests", "install", "done"] },
   });
   const doneThree = makeChange("6666", {
     title: "Third installed change",
     makers: ["Maker"],
-    gate: { gateId: "done", gateName: "Released", stopped: false, stoppedBy: null, reason: "Installed", turn: "", passedGateIds: ["review", "tests", "install", "done"] },
+    gate: { gateId: "done", gateName: "Merged", stopped: false, stoppedBy: null, reason: "Installed", turn: "", passedGateIds: ["review", "tests", "install", "done"] },
   });
   const historicalOld = makeChange("7777", {
     title: "Historical past merge",
@@ -232,7 +232,7 @@ it("shows a ring for each stage and the list of the open one, filters by maker, 
   expect(faceOf("Queue messages safely").dataset.lit).toBe("true");
 
   // Pressing a stage opens its list.
-  fireEvent.click(stages.getByRole("button", { name: "Released 3" }));
+  fireEvent.click(stages.getByRole("button", { name: "Merged 3" }));
   expect(document.querySelector(".changes-ring-face[data-lit]")).toBeNull();
   expect(inList("Third installed change")).toBeTruthy();
   expect(inList("Queue messages safely")).toBeNull();

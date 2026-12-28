@@ -7,7 +7,9 @@ have been sent (a retry with the same idempotency key is safe).
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -399,3 +401,32 @@ async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight
     )
     route_fleet.assert_not_called()
     app.emit.assert_not_called()
+
+
+@pytest.mark.parametrize("from_chat", [True, False])
+def test_only_words_from_the_chat_are_noted_for_the_agents_open_questions(monkeypatch, from_chat):
+    from lens.domains.projects import needs_you
+
+    backend = _backend(monkeypatch)
+    noted = []
+
+    async def note(body, _app):
+        noted.append(body)
+
+    monkeypatch.setattr(needs_you, "needs_you_note_message_impl", note)
+    _mock_async_client(monkeypatch, lambda _request: httpx.Response(201, json={"messageId": "m_44", "fanout": 1}))
+
+    started = int(time.time() * 1000)
+
+    async def send():
+        sent = await backend.dm_agent(_args(message="The north one", fromChat=from_chat), object())
+        # The send never waits for it.
+        assert sent.status == "accepted" and noted == []
+        # Connected elsewhere before it is noted: what counts is where this message went.
+        monkeypatch.setattr(backend, "_configured_gateway", lambda: "http://localhost:29999")
+        await asyncio.gather(*backend._question_notes)
+
+    _run(send())
+    (body,) = noted
+    assert (body.agent_id, body.message, body.about_something_else) == ("a_translator", "The north one", not from_chat)
+    assert body.gateway_url == GATEWAY and started <= body.sent_at_ms <= int(time.time() * 1000)

@@ -25,6 +25,8 @@
   // The measure (electron/mockupMarks.cjs) is prepended to this script by the frame, as the engine is.
   const marks = mockupMarks(document);
   const quoteOf = marks.quoteOf;
+  // Prepended as well (electron/mockupChoiceKeys.cjs): a press on a choice is no note on that key.
+  const choices = mockupChoiceKeys(document, report);
   const unit = value => Math.max(0, Math.min(1, value));
   const orient = () => {
     const el = focused >= 0 && marks.measure([{ key: keys[focused] }])[0].el;
@@ -86,14 +88,20 @@
     report({ type: "pick", key: "element:" + parts.join("."), quote: quoteOf(el), x, y, width, height });
   };
   port1.onmessage = ({ data }) => {
+    if (data.type === "choices") {
+      choices.show(data.chosen);
+      return;
+    }
     if (data.type === "edit" && typeof mockupEditEngine === "function") {
       if (data.on !== true) {
         if (engine) { engine.reconcile([]); engine.clearOverlay(); }
+        choices.listen(true);
         edit = null;
         selected = null;
         return;
       }
       engine ||= mockupEditEngine(document);
+      choices.listen(false);
       edit = data;
       const failed = engine.reconcile(Array.isArray(data.ops) ? data.ops.filter(op => engine.validOp(op)) : []);
       if (selected && !selected.isConnected) selected = null;
@@ -159,7 +167,7 @@
     suppressUntil = 0;
     const el = e.target;
     if (!e.isTrusted || !e.isPrimary || e.button !== 0 || !(el instanceof Element) ||
-        el === document.body || el.closest("input,textarea,select,[contenteditable=true]")) return;
+        el === document.body || (!edit && choices.at(el)) || el.closest("input,textarea,select,[contenteditable=true]")) return;
     pending = { x: e.clientX, y: e.clientY, id: e.pointerId, at: performance.now(), el, timer: setTimeout(() => {
       cancel();
       if (edit) selectEl(el);

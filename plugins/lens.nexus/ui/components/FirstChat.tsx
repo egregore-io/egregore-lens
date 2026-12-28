@@ -141,6 +141,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
   const [attempt, retry] = useState(0);
   const [checking, setLoading] = useState(true);
   const [problem, setProblem] = useState<string | null>(null);
+  const [problemDetails, setProblemDetails] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [login, setLogin] = useState<{ source: string; harness: LaunchableHarness; resume?: string; automatic?: boolean } | null>(null);
   const [cancelledLogin, setCancelledLogin] = useState<{ source: string; kind: LaunchableHarness } | null>(null);
@@ -297,6 +298,21 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
     if (!ready) return;
     setLoading(true);
     setProblem(null);
+    setProblemDetails(null);
+    const discoverDeadline = window.setTimeout(() => {
+      if (cancelled) return;
+      cancelled = true;
+      const snap = ui.store.getSnapshot();
+      const reason = "Timed out after 2 minutes while checking installed programs.";
+      setProblem(reason);
+      setProblemDetails([
+        reason,
+        snap.status?.gatewayUrl ? `Gateway: ${snap.status.gatewayUrl}` : "",
+        snap.localStartupDetails ?? "",
+      ].filter(Boolean).join("\n"));
+      setDiscovered(key);
+      setLoading(false);
+    }, 120_000);
     async function discover() {
       const result = typeof ui.readHarnessAvailability === "function"
         ? await ui.readHarnessAvailability<Availability>()
@@ -311,22 +327,76 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       setChoices(options);
     }
     void discover().catch(err => {
-      if (!cancelled) setProblem(humanErrorMessage(err, "Could not check installed harnesses."));
-    }).finally(() => { if (!cancelled) { setDiscovered(key); setLoading(false); } });
-    return () => { cancelled = true; };
+      if (!cancelled) {
+        const msg = humanErrorMessage(err, "Could not check installed harnesses.");
+        setProblem(msg);
+        setProblemDetails(msg);
+      }
+    }).finally(() => {
+      window.clearTimeout(discoverDeadline);
+      if (!cancelled) { setDiscovered(key); setLoading(false); }
+    });
+    return () => { cancelled = true; window.clearTimeout(discoverDeadline); };
   }, [ui, ready, attempt, key]);
 
   // The bundled service can take a while on first boot. Do not extend the
   // window on each discovery update, or overlap refreshes on a slow machine.
   const localStarting = Boolean(snapshot.localStarting && isLocalGateway(gateway));
   const localFirstStart = Boolean(snapshot.localFirstStart && isLocalGateway(gateway));
+  const localFailure = isLocalGateway(gateway) ? (snapshot.localFailure ?? null) : null;
+  const localOlderDaemon = isLocalGateway(gateway) ? (snapshot.localOlderDaemon ?? null) : null;
+  const localIncompatibleStore = isLocalGateway(gateway) ? (snapshot.localIncompatibleStore ?? null) : null;
+  const canQuitApp = typeof window !== "undefined" && typeof window.lensElectron?.quitApp === "function";
+  const gatewayAuthError =
+    snapshot.status?.connected === true &&
+    snapshot.status?.writeAuthenticated === false &&
+    !localStarting &&
+    (/sign in|not logged in|401|unauthorized|authentication/i.test(snapshot.status?.error ?? "") ||
+      /sign in|not logged in|401|unauthorized|authentication/i.test(snapshot.errors.members ?? ""))
+      ? (snapshot.status?.error && /sign in/i.test(snapshot.status.error)
+          ? snapshot.status.error
+          : "Sign in to Nexus to continue.")
+      : null;
   const localStartingRef = useRef(localStarting);
   localStartingRef.current = localStarting;
 
   useEffect(() => {
     if (ready) return;
+    if (localOlderDaemon) {
+      setProblem(null);
+      setProblemDetails(localOlderDaemon.details);
+      setDiscovered(source(ui.store.getSnapshot()));
+      setLoading(false);
+      return;
+    }
+    if (localIncompatibleStore) {
+      setProblem(null);
+      setProblemDetails(localIncompatibleStore.details);
+      setDiscovered(source(ui.store.getSnapshot()));
+      setLoading(false);
+      return;
+    }
+    if (localFailure) {
+      setProblem(localFailure.reason);
+      setProblemDetails(localFailure.details);
+      setDiscovered(source(ui.store.getSnapshot()));
+      setLoading(false);
+      return;
+    }
+    if (gatewayAuthError) {
+      setProblem(gatewayAuthError);
+      setProblemDetails([
+        gatewayAuthError,
+        snapshot.status?.gatewayUrl ? `Gateway: ${snapshot.status.gatewayUrl}` : "",
+        snapshot.errors.members ? `Members: ${snapshot.errors.members}` : "",
+      ].filter(Boolean).join("\n"));
+      setDiscovered(source(ui.store.getSnapshot()));
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setProblem(null);
+    setProblemDetails(null);
     let stopped = false;
     let poll = 0;
     let deadline = 0;
@@ -340,8 +410,20 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       }
       stopped = true;
       window.clearTimeout(poll);
-      setProblem("Lens could not connect. Try again.");
-      setDiscovered(source(ui.store.getSnapshot()));
+      const snap = ui.store.getSnapshot();
+      const errorLines = Object.entries(snap.errors)
+        .filter(([, value]) => Boolean(value))
+        .map(([scope, value]) => `${scope}: ${value}`);
+      const detailParts = [
+        snap.localStartupDetails ?? "",
+        snap.status?.gatewayUrl ? `Gateway: ${snap.status.gatewayUrl}` : "",
+        ...errorLines,
+      ].filter(Boolean);
+      const fallbackMessage = "Lens could not connect. Try again.";
+      const reason = snap.localFailure?.reason || fallbackMessage;
+      setProblem(reason);
+      setProblemDetails(detailParts.length > 0 ? detailParts.join("\n") : reason);
+      setDiscovered(source(snap));
       setLoading(false);
     };
     deadline = window.setTimeout(failConnect, localStartingRef.current ? 120_000 : 60_000);
@@ -355,7 +437,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       window.clearTimeout(poll);
       window.clearTimeout(deadline);
     };
-  }, [ui, ready, attempt]);
+  }, [ui, ready, attempt, localFailure, localOlderDaemon, localIncompatibleStore, gatewayAuthError]);
 
   const launchSource = {
     expectedGatewayUrl: gateway ?? undefined,
@@ -1209,7 +1291,22 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
     <FirstChatView connect={connecting && <OpenCodeConnect keys={keys} why={reason} looking={keys.state !== "ready" || accountSignIn === undefined}
       onSignIn={accountSignIn && signInHost && canSignInHere() ? () => setLogin({ source: key, harness: "opencode" }) : undefined}
       onDone={connected} />}
-      model={model} noModels={noModels} keys={kind === "opencode" ? keys : undefined} localStarting={localStarting} localFirstStart={localFirstStart} pageReady={!!problem || (ready && confirmed && !loading && !!name &&
+      model={model} noModels={noModels} keys={kind === "opencode" ? keys : undefined} localStarting={localStarting} localFirstStart={localFirstStart}
+      olderDaemon={localOlderDaemon ? {
+        detectedVersion: localOlderDaemon.detectedVersion,
+        expectedVersion: localOlderDaemon.expectedVersion,
+        pid: localOlderDaemon.pid,
+        reason: localOlderDaemon.reason,
+      } : undefined}
+      incompatibleStore={localIncompatibleStore ? {
+        summary: localIncompatibleStore.summary,
+        storePath: localIncompatibleStore.storePath,
+        reason: localIncompatibleStore.reason,
+      } : undefined}
+      onQuit={canQuitApp ? () => { void window.lensElectron?.quitApp?.(); } : undefined}
+      copyDetails={problemDetails}
+      retryLabel={localFailure || localOlderDaemon || localIncompatibleStore ? "Try again" : undefined}
+      pageReady={!!problem || !!localOlderDaemon || !!localIncompatibleStore || (ready && confirmed && !loading && !!name &&
       (!!choices.length || installer.available !== undefined || !!installer.unsupported || !!installer.error || installer.remote))}
       programs={canInstall ? [...new Set([...choices, ...missing])] : choices}
       earlyPrograms={picking && (preparing || pendingInventory ||
@@ -1255,7 +1352,12 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
         }
         else setError("Connect to Nexus to open launch settings.");
       }}
-      onRefresh={() => retry(n => n + 1)} busy={busy} loading={loading} opening={opening}
+      onRefresh={() => {
+        if (localFailure || localOlderDaemon || localIncompatibleStore) {
+          void window.lensElectron?.restartNexus?.("user-retry").catch(() => {});
+        }
+        retry(n => n + 1);
+      }} busy={busy} loading={loading} opening={opening}
       chat={opening && <FirstChatOpening ui={ui} chat={refusedNow ? { ...opening, model } : opening} onSubmit={follow} onModel={refusedNow ? switchModel : chooseNext}
         notice={error && !busy && !checkingLate ? <RefusalNotice
           text={error + (!!refused && refused !== "no_credit" && signInElsewhere && !canAddKey ? " Do that on the computer Nexus runs on, then try again." : "")}
@@ -1281,7 +1383,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
             <span role="status">{sent ? `Nexus is offline. Your message was sent, and Lens opens ${opening.name} when Nexus is back.`
               : `Nexus is offline. When it is back, Lens checks whether ${opening.name} got your message.`}</span>
           </div> : undefined} />}
-      keepComposer={!connecting && (preparing || pendingInventory || waitingForChoice || (!!text && landing && !installation) || (installation ? !!installation.job && !installation.remote : choices.length > 0))} unavailable={!!problem} error={problem ?? error}
+      keepComposer={!connecting && !localOlderDaemon && !localIncompatibleStore && (preparing || pendingInventory || waitingForChoice || (!!text && landing && !installation) || (installation ? !!installation.job && !installation.remote : choices.length > 0))} unavailable={!!problem || !!localOlderDaemon || !!localIncompatibleStore} error={problem ?? error}
       onChooseAnother={retryLogin ? () => setChoosingAgain(true) : undefined}
       signInRequired={needsLogin}
       onSignIn={signInHere}

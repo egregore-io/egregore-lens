@@ -41,7 +41,7 @@ const DEFAULT_GATES: GateDef[] = [
   { id: "review", name: "Review", hint: "An agent reads it", kind: "review" },
   { id: "tests", name: "Tests", hint: "All tests pass, and it runs", kind: "tests" },
   { id: "install", name: "Merge", hint: "", kind: "install" },
-  { id: "done", name: "Released", hint: "", kind: "done" },
+  { id: "done", name: "Merged", hint: "", kind: "done" },
 ];
 
 function makeChildMerge(oid: string, title: string): ChangeSummary {
@@ -2148,6 +2148,24 @@ it("says when the ticket could not take an assignment over, until somebody else 
   expect(invoke.mock.calls.filter(([verb]) => verb === "change_assign")).toHaveLength(1);
 });
 
+it("asks nobody for anything on a merged change", async () => {
+  const oid = "f2e2d3c4b5a697887766554433221100aabbccdd";
+  const base = makeDetail(oid);
+  const done = base.gates.find((gate) => gate.kind === "done")!;
+  const invoke = vi.fn(async (verb: string) => verb === "change_detail" ? {
+    ...base, merged: true, makers: ["?"], agents: [], writtenByName: null, verdicts: [], reviewerId: "a_peer", reviewerName: "Peer",
+    tickets: [{ itemId: "i1", ref: "T-10", title: "Message queue", status: "done" }],
+    gate: { gateId: done.id, gateName: done.name, stopped: false, stoppedBy: null, reason: "", turn: "", passedGateIds: base.gates.map(({ id }) => id) },
+  } : verb === "change_diff" ? makeDiff() : { ok: true });
+  const store = createChangesStore({ backend: { invoke }, lanes: { subscribe: async () => ({ close() {} }) } } as never);
+  const delivery = { targets: [], projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: vi.fn() };
+  render(<ChangeDetailView store={store} projectId="proj-1" repoId="repo-1" oid={oid} onBack={() => {}} commentDelivery={delivery as never} />);
+
+  expect(await screen.findByText("No review was recorded here.")).toBeTruthy();
+  expect(screen.getByText("Maker not known")).toBeTruthy();
+  for (const asked of [/is reviewing it/, /No reviewer yet/, /Review it myself/, /Assign a/, /Review by/]) expect(screen.queryByText(asked)).toBeNull();
+});
+
 it("tells two agents with one name apart by who they are", async () => {
   const oid = "d1e2d3c4b5a697887766554433221100aabbccdd";
   const invoke = vi.fn(async (verb: string) => {
@@ -2709,7 +2727,7 @@ it("offers Mark as tested, Mark as merged, and Take it back from the stage track
           },
           gate: {
             gateId: "done",
-            gateName: "Released",
+            gateName: "Merged",
             stopped: false,
             stoppedBy: null,
             reason: "",
@@ -2756,7 +2774,7 @@ it("offers Mark as tested, Mark as merged, and Take it back from the stage track
   const track = await screen.findByRole("list", { name: "Where it stands" });
   // Review and Released stay non-interactive; Tests is interactive because it is next.
   expect(within(track).queryByRole("button", { name: "Review" })).toBeNull();
-  expect(within(track).queryByRole("button", { name: "Released" })).toBeNull();
+  expect(within(track).queryByRole("button", { name: "Merged" })).toBeNull();
   fireEvent.click(within(track).getByRole("button", { name: "Tests" }));
   fireEvent.click(await screen.findByRole("button", { name: "Mark as tested" }));
 

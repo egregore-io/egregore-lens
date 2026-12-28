@@ -36,7 +36,7 @@
   & > * { width: var(--list-shown); }
 }
 
-/* Beside the content. The words do not wrap again while the column opens. */
+/* Beside the content. ColumnMotion moves it: the content is laid out once. */
 .list-pane[data-wide] .list-pane-list {
   --list-shown: var(--pane-list);
   width: 0;
@@ -45,9 +45,6 @@
   width: var(--pane-list);
   border-inline-end: var(--lens-border-width) solid var(--lens-border-subtle);
 }
-.list-pane[data-wide][data-settled] .list-pane-list { transition: width 0.34s var(--pane-ease); }
-.list-pane[data-settled][data-list="beside"] .list-pane-list { animation: list-pane-dock 0.42s var(--pane-ease); }
-@keyframes list-pane-dock { from { width: 0; } }
 
 /* A drawer over the content, under the bar. */
 .list-pane:not([data-wide]) .list-pane-list {
@@ -94,8 +91,6 @@
 
   & > :not(.list-pane-edge) { flex: 1; min-width: 0; min-height: 0; }
 }
-.list-pane[data-aside="beside"][data-settled] .list-pane-aside { animation: list-pane-aside 0.28s var(--pane-ease); }
-@keyframes list-pane-aside { from { margin-inline-end: calc(var(--pane-aside) * -1); } }
 .list-pane[data-aside="drawer"] .list-pane-aside {
   position: absolute;
   inset: var(--pane-bar) 0 0 auto;
@@ -103,8 +98,6 @@
   width: min(88%, var(--pane-aside));
   box-shadow: var(--lens-plate-lift);
 }
-.list-pane[data-settled][data-aside="drawer"] .list-pane-aside { animation: list-pane-aside-drawer 0.28s var(--pane-ease); }
-@keyframes list-pane-aside-drawer { from { translate: 102% 0; } }
 
 /* Every border has a grip that is always seen, and room to take hold of it. */
 .list-pane-edge {
@@ -145,7 +138,7 @@
   & .list-pane-list {
     width: clamp(0px, var(--room), var(--pane-list));
     border-inline-end-width: clamp(0px, var(--room), var(--lens-border-width));
-    transition-duration: 0.2s;
+    transition: width 0.2s var(--pane-ease);
   }
   & .list-pane-edge--list { width: clamp(0px, var(--room), 14px); overflow: hidden; }
 }

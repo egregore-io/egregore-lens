@@ -788,6 +788,11 @@ class ChangesService:
         if effective_rev_seed and is_opaque_agent_id(effective_rev_seed):
             effective_rev_seed = None
 
+        expected_tip = (
+            (str(raw_change.get("branchTipOid") or raw_change.get("oid") or "").strip().lower() or None)
+            if raw_change.get("kind") == "branch"
+            else None
+        )
         for v in verdict_list:
             if v["verdict"] in ("pass", "stop"):
                 counts = verdict_counts_for_review(
@@ -799,6 +804,12 @@ class ChangesService:
                     live_agents=live_agents,
                 )
                 if not counts:
+                    v["fromBefore"] = True
+                elif (
+                    v["verdict"] == "pass"
+                    and expected_tip
+                    and (str(v.get("commitOid") or "").strip().lower() or "") != expected_tip
+                ):
                     v["fromBefore"] = True
 
         branch_ready_for_review = (
@@ -835,6 +846,7 @@ class ChangesService:
                 builder_ids=builder_ids,
                 builder_names=builder_names,
                 live_agents=live_agents,
+                expected_tip_oid=expected_tip,
             )
         )
         if gate_state is not None:
@@ -1685,6 +1697,7 @@ class ChangesService:
             reason=reason,
             comment_id=verified_comment_id,
             comment_count=1 if verified_comment_id else 0,
+            commit_oid=self._head_of_change(project_id, change_key) or None,
         )
 
     def _resolve_change_context(
@@ -1937,6 +1950,7 @@ class ChangesService:
             reason=reason,
             comment_id=verified_comment_id,
             comment_count=1 if verified_comment_id else 0,
+            commit_oid=self._head_of_change(project_id, change_key) or None,
         )
 
     def read_diff(

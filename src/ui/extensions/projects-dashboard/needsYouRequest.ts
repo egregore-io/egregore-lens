@@ -25,6 +25,22 @@ export function decidedOnBoard(item: NeedsYouItem): boolean {
 /** Something was asked: words answer it. Only an action is done. */
 export const answeredInWords = (item: NeedsYouItem): boolean => item.type !== "action";
 
+/**
+ * When the person wrote to the one who asked, while the question stood open.
+ * Whether that was the answer only the two of them know, so it stays open.
+ */
+export function wroteToAsker(item: NeedsYouItem, who: string, now: number): string | null {
+  const at = item.metadata?.personWroteAt;
+  if (!answeredInWords(item) || systemRequester(item) || typeof at !== "number") return null;
+  const sent = new Date(at);
+  const today = sent.toDateString() === new Date(now).toDateString();
+  const time = sent.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `You wrote to ${who} ${today ? "" : `on ${sent.toLocaleDateString([], { day: "numeric", month: "long" })} `}at ${time}.`;
+}
+
+/** What is noted when the person says that it was the answer. */
+export const ANSWERED_IN_CHAT = "answered in the chat";
+
 export function signInAccount(item: NeedsYouItem): string {
   const { accountLabel, harness } = item.metadata ?? {};
   const label = typeof accountLabel === "string" ? accountLabel.trim() : "";

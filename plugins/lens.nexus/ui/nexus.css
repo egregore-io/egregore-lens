@@ -2395,16 +2395,9 @@ html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions .lens-chat-
 .nx-av-mark[data-presence="sign-in"] {
   background: var(--lens-warning);
 }
-@keyframes nx-av-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .nx-av-mark[data-presence="busy"]:not(.nx-rail-harness),
-  .nx-rail-harness[data-presence="busy"] > .nx-harness-glyph {
-    animation: nx-av-pulse 1.8s ease-in-out infinite;
-  }
-}
+/* The beat of the whole window (design/motion/beat.ts). An animation of its own would have every picture of the screen drawn anew. */
+:root[data-beat="mid"] :is(.nx-av-mark[data-presence="busy"]:not(.nx-rail-harness), .nx-rail-harness[data-presence="busy"] > .nx-harness-glyph) { opacity: 0.7; }
+:root[data-beat="low"] :is(.nx-av-mark[data-presence="busy"]:not(.nx-rail-harness), .nx-rail-harness[data-presence="busy"] > .nx-harness-glyph) { opacity: 0.42; }
 
 /* Folded, the same rows show their strip: the names wait beyond the edge. */
 .lens-rail-merged[data-folded] .nx-rail-block[data-workspace-section] {

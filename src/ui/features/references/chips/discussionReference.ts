@@ -21,12 +21,12 @@ export type DiscussionTarget = Readonly<{
   entryId?: string;
 }>;
 
-/** A ticket's or decision's discussion, with what its preview shows. */
-export type DiscussionReference = DiscussionTarget & Readonly<{
+/** A discussion with what its preview shows, whoever has it. */
+export type ShownDiscussion = DiscussionTarget & Readonly<{ ownerTitle: string; projectId: string | null; threadTitle: string | null }>;
+
+/** A ticket's or decision's discussion: its preview also takes a reply. */
+export type DiscussionReference = ShownDiscussion & Readonly<{
   ownerKind: "task" | "decision";
-  ownerTitle: string;
-  projectId: string | null;
-  threadTitle: string | null;
   /** The ticket's assignee id (its owner), for sending a reply; `null`: unassigned or a decision. */
   assigneeId?: string | null;
   /** The decision's recorded asker, for sending a reply; `null`: none or a ticket. */
@@ -36,6 +36,10 @@ export type DiscussionReference = DiscussionTarget & Readonly<{
 // Opaque ids and aliases both belong to the runtime installation that supplied them.
 const visits = new WeakMap<DiscussionTarget, number>();
 const runtimes = new WeakMap<DiscussionTarget, LensRuntimeContract>();
+
+export function takesReply(discussion: ShownDiscussion): discussion is DiscussionReference {
+  return discussion.ownerKind === "task" || discussion.ownerKind === "decision";
+}
 
 export function isCurrentDiscussion(target: DiscussionTarget): boolean {
   return visits.get(target) === lensRuntimeVisit();

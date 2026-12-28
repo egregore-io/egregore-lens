@@ -16,34 +16,40 @@ export type LineSheet = Readonly<{
 /**
  * A drawing made of lines that moves slowly, in the one loop that all of them share.
  * With `label` it is a picture with a name, without it decoration.
+ *
+ * It is painted anew when `draw` is another function, so keep that one for as long as it draws the same.
  */
-export function LineFigure({ draw, label, className, warning }: {
+export function LineFigure({ draw, label, className, warning, follows }: {
   draw(sheet: LineSheet): void;
   label?: string;
   className?: string;
   warning?: boolean;
+  /** It draws where other things on the page stand, so it is painted after every change around it. */
+  follows?: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const latest = useRef(draw);
   latest.current = draw;
-  const ink = useRef("");
+  /** Read in the next picture, when the page has its styles anyway: asked in between, it would be laid out for that alone. */
+  const ink = useRef<string | null>(null);
   const redraw = useRef<(() => void) | null>(null);
   const moving = useMovingBackgrounds();
   useLayoutEffect(() => {
     const sheet = canvas.current;
     if (!sheet || typeof CanvasRenderingContext2D === "undefined") return;
-    ink.current = getComputedStyle(sheet).color;
+    ink.current = null;
     const run = moveLines(sheet, (time) => {
       const size = sheetOf(sheet);
       if (!size) return;
       const { ctx, width, height, k } = size;
+      ink.current ??= getComputedStyle(sheet).color;
       ctx.setTransform(k, 0, 0, k, 0, 0);
       ctx.clearRect(0, 0, width, height);
       latest.current({ ctx, width, height, time, ink: ink.current, canvas: sheet });
     }, { moving });
     redraw.current = run.redraw;
     const theme = new MutationObserver(() => {
-      ink.current = getComputedStyle(sheet).color;
+      ink.current = null;
       run.redraw();
     });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-theme"] });
@@ -57,12 +63,12 @@ export function LineFigure({ draw, label, className, warning }: {
       redraw.current = null;
     };
   }, [moving]);
-  // It was laid out anew: another colour, or something else to draw.
+  // Something else to draw, or another colour. Not at every render: a window with agents at work has many a second.
   useLayoutEffect(() => {
-    if (!redraw.current || !canvas.current) return;
-    ink.current = getComputedStyle(canvas.current).color;
-    redraw.current();
-  });
+    ink.current = null;
+    redraw.current?.();
+  }, [draw, className, warning]);
+  useLayoutEffect(() => { if (follows) redraw.current?.(); });
   return (
     <canvas
       ref={canvas}

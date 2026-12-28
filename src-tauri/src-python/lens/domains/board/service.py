@@ -2398,12 +2398,72 @@ class BoardService(CommandService):
             if "projectName" in d
             else d.get("project_name")
         )
+        inbound_enabled = (
+            d.get("inboundEnabled")
+            if "inboundEnabled" in d
+            else d.get("inbound_enabled")
+            if "inbound_enabled" in d
+            else None
+        )
+        inbound_receiver = (
+            d.get("inboundReceiver")
+            if "inboundReceiver" in d
+            else d.get("inbound_receiver")
+            if "inbound_receiver" in d
+            else None
+        )
         return await run_blocking(
             jira_sync.link_jira_project,
             project_id,
             connection_id=connection_id,
             jira_project_key=jira_project_key,
             jira_project_name=str(jira_project_name) if jira_project_name is not None else None,
+            inbound_enabled=bool(inbound_enabled) if inbound_enabled is not None else None,
+            inbound_receiver=bool(inbound_receiver) if inbound_receiver is not None else None,
+        )
+
+    @register_command
+    async def jira_set_inbound(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_set_inbound"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        inbound_enabled = (
+            d.get("inboundEnabled")
+            if "inboundEnabled" in d
+            else d.get("inbound_enabled")
+            if "inbound_enabled" in d
+            else None
+        )
+        inbound_receiver = (
+            d.get("inboundReceiver")
+            if "inboundReceiver" in d
+            else d.get("inbound_receiver")
+            if "inbound_receiver" in d
+            else None
+        )
+        return await run_blocking(
+            jira_sync.set_jira_inbound_settings,
+            project_id,
+            inbound_enabled=bool(inbound_enabled) if inbound_enabled is not None else None,
+            inbound_receiver=bool(inbound_receiver) if inbound_receiver is not None else None,
+        )
+
+    @register_command
+    async def jira_resolve_conflict(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_resolve_conflict"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        item_id = str(d.get("itemId") or d.get("item_id") or d.get("id") or "").strip()
+        choices = d.get("choices") if "choices" in d else d.get("choice")
+        return await run_blocking(
+            jira_sync.resolve_jira_conflict,
+            item_id,
+            choices=choices,
         )
 
     @register_command

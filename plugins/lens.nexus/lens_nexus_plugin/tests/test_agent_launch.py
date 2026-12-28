@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from lens.plugin import PluginCommandError
 from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin.agent_config import load_bundled_lens_skills
 from lens_nexus_plugin.backend import NexusBackend, register
 from lens_nexus_plugin.bridge_models import NexusAgentArgs, NexusAgentLaunchArgs
 
@@ -92,19 +93,21 @@ def test_agent_launch_sends_cli_parity_spawn_request(monkeypatch):
         "name": "analyst",
         "sessionId": "s_analyst",
     }
-    assert calls == [
-        {
-            "kind": "codex",
-            "name": "analyst",
-            "identityPolicy": "explicitName",
-            "cwd": "/repo",
-            "initialPrompt": "Read the plan.",
-            "resume": None,
-            "harnessArgs": [],
-            "headless": False,
-            "backend": "pty",
-        }
-    ]
+    expected_spawn = {
+        "kind": "codex",
+        "name": "analyst",
+        "identityPolicy": "explicitName",
+        "cwd": "/repo",
+        "initialPrompt": "Read the plan.",
+        "resume": None,
+        "harnessArgs": [],
+        "headless": False,
+        "backend": "pty",
+    }
+    codex_skills = load_bundled_lens_skills("codex")
+    if codex_skills:
+        expected_spawn["launchConfig"] = {"version": 1, "skills": codex_skills}
+    assert calls == [expected_spawn]
 
 
 def test_agent_launch_accepts_hermes(monkeypatch):
@@ -480,11 +483,14 @@ def test_agent_launch_options_reach_gateway_unchanged(
     expected: dict = {"kind": kind, "name": "analyst", "cwd": "/repo", "headless": headless}
     if prompt is not None:
         expected["initialPrompt"] = prompt
+    launch_cfg: dict = {}
     if kind == "claude":
-        expected["launchConfig"] = {
-            "version": 1,
-            "settings": {"promptSuggestionEnabled": False},
-        }
+        launch_cfg["settings"] = {"promptSuggestionEnabled": False}
+    skills = load_bundled_lens_skills(kind)
+    if skills:
+        launch_cfg["skills"] = skills
+    if launch_cfg:
+        expected["launchConfig"] = {"version": 1, **launch_cfg}
     assert calls == [("/api/v1/agents", expected, 100.0)]
     assert result.name == "analyst"
     assert result.session_id == "s_analyst"
@@ -506,6 +512,10 @@ def test_agent_launch_options_do_not_retry_a_gateway_rejection(monkeypatch):
                                  initialPrompt="Read the plan."), object(),
         ))
     assert err.value is rejection
+    claude_cfg: dict = {"version": 1, "settings": {"promptSuggestionEnabled": False}}
+    claude_skills = load_bundled_lens_skills("claude")
+    if claude_skills:
+        claude_cfg["skills"] = claude_skills
     assert calls == [(
         "/api/v1/agents",
         {
@@ -513,10 +523,7 @@ def test_agent_launch_options_do_not_retry_a_gateway_rejection(monkeypatch):
             "name": "analyst",
             "headless": True,
             "initialPrompt": "Read the plan.",
-            "launchConfig": {
-                "version": 1,
-                "settings": {"promptSuggestionEnabled": False},
-            },
+            "launchConfig": claude_cfg,
         },
     )]
 
@@ -531,7 +538,11 @@ def test_agent_launch_omitted_options_keep_headed_without_initial_prompt(monkeyp
 
     monkeypatch.setattr(backend, "_post_json", post_json)
     _run(backend.agent_launch(NexusAgentLaunchArgs(kind="codex", name="analyst"), object()))
-    assert calls == [{"kind": "codex", "name": "analyst", "headless": False}]
+    expected = {"kind": "codex", "name": "analyst", "headless": False}
+    codex_skills = load_bundled_lens_skills("codex")
+    if codex_skills:
+        expected["launchConfig"] = {"version": 1, "skills": codex_skills}
+    assert calls == [expected]
 
 
 def test_agent_launch_leaves_out_an_empty_first_message(monkeypatch):
@@ -547,7 +558,11 @@ def test_agent_launch_leaves_out_an_empty_first_message(monkeypatch):
     _run(backend.agent_launch(
         NexusAgentLaunchArgs(kind="codex", name="analyst", initialPrompt=""), object(),
     ))
-    assert calls == [{"kind": "codex", "name": "analyst", "headless": False}]
+    expected = {"kind": "codex", "name": "analyst", "headless": False}
+    codex_skills = load_bundled_lens_skills("codex")
+    if codex_skills:
+        expected["launchConfig"] = {"version": 1, "skills": codex_skills}
+    assert calls == [expected]
 
 
 def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):

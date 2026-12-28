@@ -5,7 +5,22 @@ import {
   type ProjectPageRevision, type ProjectPageReview,
 } from "@/ui/extensions/host";
 
-type Props = ProjectPageRevision & { blocked: boolean };
+export type PageApprovalStatus =
+  | "unavailable"
+  | "loading"
+  | "ready"
+  | "confirm"
+  | "saving"
+  | "approved"
+  | "stale"
+  | "failed";
+
+type Props = ProjectPageRevision & {
+  blocked: boolean;
+  label?: string;
+  primary?: boolean;
+  onStatusChange?: (status: PageApprovalStatus) => void;
+};
 
 function matches(page: ProjectPageRevision, review: ProjectPageReview) {
   return page.project_id === review.project_id && page.kind === review.kind
@@ -21,9 +36,21 @@ export function PageApproval(props: Props) {
   return <Revision key={JSON.stringify([project_id, kind, slug, sha256, props.blocked])} {...props} />;
 }
 
-function Revision({ blocked, project_id, kind, slug, sha256 }: Props) {
-  const [status, setStatus] = useState<"unavailable" | "loading" | "ready" | "confirm" | "saving" | "approved" | "stale" | "failed">("loading");
+function Revision({
+  blocked,
+  project_id,
+  kind,
+  slug,
+  sha256,
+  label = "Approve current revision",
+  primary = false,
+  onStatusChange,
+}: Props) {
+  const [status, setStatus] = useState<PageApprovalStatus>("loading");
   const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [onStatusChange, status]);
   function refused(error: unknown) {
     // A renderer hot reload can precede the matching native host update.
     if (/unknown command ['"]?projects\.project_page_review/i.test(String(error))) {
@@ -60,7 +87,7 @@ function Revision({ blocked, project_id, kind, slug, sha256 }: Props) {
   if (status === "failed") return <span>Review unavailable. <Button size="sm" onClick={() => setRetry(n => n + 1)}>Retry review</Button></span>;
   if (blocked) return null;
   return status === "ready"
-    ? <Button size="sm" onClick={() => setStatus("confirm")}>Approve current revision</Button>
+    ? <Button size="sm" variant={primary ? "primary" : undefined} onClick={() => setStatus("confirm")}>{label}</Button>
     : <span>Approve saved revision <code>{id}</code>?{" "}
       <Button size="sm" disabled={status === "saving"} onClick={() => setStatus("ready")}>Cancel</Button>{" "}
       <Button size="sm" variant="primary" disabled={status === "saving"} onClick={approve}>Confirm approval</Button>

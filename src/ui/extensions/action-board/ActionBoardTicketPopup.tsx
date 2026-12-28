@@ -19,6 +19,7 @@ import {
   type OverlayRenderProps,
 } from "@/ui/extensions/host";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { useOutOf } from "@/ui/design/motion/useOutOf";
 import {
   canDockTicketPopup,
   closeTicketPopup,
@@ -99,6 +100,8 @@ function TicketPopup({
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   const lastInsideFocusRef = useRef<HTMLElement | null>(null);
+  useOutOf(dialog, popup.returnFocusTo);
+  const goesElsewhere = useCallback(() => { if (dialog.current) dialog.current.dataset.goesElsewhere = ""; }, []);
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
   const runtime = useLensRuntimeOptional();
@@ -114,13 +117,14 @@ function TicketPopup({
 
   // Dock in right rail (C-119): back to the rail tab it came from, or into the board's rail tab.
   const dock = useMemo(
-    () => (canDockTicketPopup(popup) ? () => void dockTicketPopup(popup, dialog.current) : undefined),
-    [popup],
+    () => (canDockTicketPopup(popup) ? () => { goesElsewhere(); void dockTicketPopup(popup, dialog.current); } : undefined),
+    [goesElsewhere, popup],
   );
 
   const closeForNavigation = useCallback(() => {
+    goesElsewhere();
     closeTicketPopup({ restoreFocus: false });
-  }, []);
+  }, [goesElsewhere]);
 
   useEffect(() => {
     dialog.current?.focus({ preventScroll: true });
@@ -159,6 +163,7 @@ function TicketPopup({
     if (!popup.outsideBoard) return undefined;
     const alias = popup.taskRef ?? popup.taskId;
     return () => {
+      goesElsewhere();
       closeTicketPopup({ restoreFocus: false });
       void goToSource(
         { kind: "ticket", alias },
@@ -169,7 +174,7 @@ function TicketPopup({
         },
       );
     };
-  }, [layout, navigation, popup.outsideBoard, popup.taskId, popup.taskRef, runtime]);
+  }, [goesElsewhere, layout, navigation, popup.outsideBoard, popup.taskId, popup.taskRef, runtime]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

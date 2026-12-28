@@ -8,9 +8,11 @@
 const PICKER_WORLD = 1003;
 const { mockupEditEngine } = require("./mockupEditEngine.cjs");
 const { mockupMarks } = require("./mockupMarks.cjs");
+const { mockupChoiceKeys } = require("./mockupChoiceKeys.cjs");
+const { cleanChoice } = require("./mockupChoices.cjs");
 
 // Runs in the guest's isolated world. Keep it self-contained.
-function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit = null, theme = null) {
+function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit = null, theme = null, chosen = {}) {
   const pickerTheme = {
     accent: (theme && typeof theme.accent === "string" && theme.accent) || "#2563eb",
     onAccent: (theme && typeof theme.onAccent === "string" && theme.onAccent) || "#ffffff",
@@ -22,6 +24,12 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
   if (state.cleanup) state.cleanup();
   state.cleanup = null;
   const report = (value) => console.debug(nonce + JSON.stringify(value));
+  // Before everything below: a press on a choice is no note on that key.
+  state.report = report;
+  // eslint-disable-next-line no-undef
+  state.choices ||= mockupChoiceKeys(document, (value) => state.report(value));
+  state.choices.listen(!(edit && edit.on));
+  state.choices.show(chosen);
   const pageHeight = () =>
     Math.max(1, document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
   // The measure (electron/mockupMarks.cjs) is defined beside this function in the same world.
@@ -326,6 +334,10 @@ function parseReport(text) {
     const failed = Array.isArray(value.failed) ? value.failed.filter((id) => typeof id === "string" && id.length <= 64).slice(0, 400) : [];
     return { type: "inspect", info, failed };
   }
+  if (value?.type === "choice") {
+    const choice = cleanChoice(value);
+    return choice && { type: "choice", ...choice };
+  }
   if (!value || value.type !== "pick") return null;
   if (
     !validKey(value.key) ||
@@ -448,16 +460,22 @@ function createMockupPicking({ randomNonce }) {
   const guests = new Map();
 
   function arm(guest, entry) {
+    // What was chosen before is read anew each time: another window can show the same mock-up.
+    if (!entry.choices) return inject(guest, entry, {});
+    return entry.choices().catch(() => ({})).then((chosen) => guests.get(guest.id) === entry ? inject(guest, entry, chosen) : false);
+  }
+
+  function inject(guest, entry, chosen) {
     entry.nonce = "lens-pick:" + randomNonce() + ":";
-    const args = JSON.stringify([entry.nonce, entry.picking, entry.targets, entry.focusKey, entry.texts ?? [], entry.edit ?? null, entry.theme ?? DEFAULT_PICKER_THEME]);
+    const args = JSON.stringify([entry.nonce, entry.picking, entry.targets, entry.focusKey, entry.texts ?? [], entry.edit ?? null, entry.theme ?? DEFAULT_PICKER_THEME, chosen]);
     return guest
       .executeJavaScriptInIsolatedWorld(PICKER_WORLD, [
-        { code: `${mockupEditEngine.toString()}\n${mockupMarks.toString()}\n(${mockupPicker.toString()})(...${args})` },
+        { code: `${mockupEditEngine.toString()}\n${mockupMarks.toString()}\n${mockupChoiceKeys.toString()}\n(${mockupPicker.toString()})(...${args})` },
       ])
       .catch(() => false);
   }
 
-  function set(guest, picking, onReport, targets, focusKey, texts, edit, theme) {
+  function set(guest, picking, onReport, targets, focusKey, texts, edit, theme, choices) {
     let entry = guests.get(guest.id);
     if (!entry) {
       entry = {};
@@ -476,7 +494,7 @@ function createMockupPicking({ randomNonce }) {
           const pixels = n => Math.max(1, Math.round(n / zoom));
           entry.onReport({ type: "size", width: pixels(report.width), height: pixels(report.height),
             top: Math.max(0, Math.round(report.top / zoom)) });
-        } else if (report.type === "anchors" || (report.type === "inspect" ? Boolean(entry.edit) : entry.picking)) entry.onReport(report);
+        } else if (report.type === "choice" ? !entry.edit : report.type === "anchors" || (report.type === "inspect" ? Boolean(entry.edit) : entry.picking)) entry.onReport(report);
       };
       const onLoad = () => void arm(guest, entry);
       guest.on("console-message", onConsole);
@@ -495,6 +513,7 @@ function createMockupPicking({ randomNonce }) {
     entry.edit = sanitizeEditSpec(edit);
     entry.theme = sanitizePickerTheme(theme);
     entry.onReport = onReport;
+    entry.choices = choices;
     return arm(guest, entry);
   }
 

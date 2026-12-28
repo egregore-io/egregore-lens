@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { cn } from "@/lib/utils";
 import { useMovingBackgrounds } from "@/lib/lensTheme";
 import { activityTone } from "../../tokens/activityTone";
@@ -17,12 +17,14 @@ const LAY = {
 /** The width a falling ribbon is drawn for; a narrower place gets a thinner one with fewer lines. */
 const FULL = 230;
 
-function paint(canvas: HTMLCanvasElement, way: keyof typeof LAY, { from, parts }: RibbonPlan, inks: ReadonlyMap<string, string>, time: number) {
+function paint(canvas: HTMLCanvasElement, way: keyof typeof LAY, { from, parts: beside }: RibbonPlan, inks: ReadonlyMap<string, string>, time: number) {
   const sheet = sheetOf(canvas);
   if (!sheet) return;
   const { ctx, width, height, k } = sheet;
   ctx.setTransform(k, 0, 0, k, 0, 0);
   ctx.clearRect(0, 0, width, height);
+  // Two that change places cross each other on the way: what counts is where each of them is seen now.
+  const parts = [...beside].sort((a, b) => a.at - b.at);
   if (!parts.length) return;
   const down = way === "down", lay = LAY[way];
   const [long, broad] = down ? [height, width] : [width, height];
@@ -66,13 +68,15 @@ function paint(canvas: HTMLCanvasElement, way: keyof typeof LAY, { from, parts }
  * `plan` is asked every time it is drawn, so the ribbon follows whatever it stands beside.
  * Decoration only: the numbers it shows always stand as words too.
  */
-export function Ribbon({ way, stages, plan, beside, className }: {
+export function Ribbon({ way, stages, plan, beside, draws, className }: {
   way: keyof typeof LAY;
   /** Every stage the plan can name. */
   stages: readonly string[];
   plan(canvas: HTMLCanvasElement): RibbonPlan;
   /** What it stands beside, when that can change its size without being drawn anew. */
   beside?(): readonly Element[];
+  /** Filled with a way to draw it again, for whoever moves what it stands beside. */
+  draws?: MutableRefObject<(() => void) | null>;
   className?: string;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -94,6 +98,7 @@ export function Ribbon({ way, stages, plan, beside, className }: {
     readInks();
     const run = moveLines(sheet, time => paint(sheet, way, latest.current(sheet), inks, time), { moving });
     motion.current = run;
+    if (draws) draws.current = run.redraw;
     const sizes = new ResizeObserver(run.redraw);
     around.current?.().forEach(part => sizes.observe(part));
     const theme = new MutationObserver(() => { readInks(); run.redraw(); });
@@ -107,8 +112,9 @@ export function Ribbon({ way, stages, plan, beside, className }: {
       sizes.disconnect();
       document.removeEventListener("scroll", scrolled, { capture: true });
       motion.current = null;
+      if (draws) draws.current = null;
     };
-  }, [way, moving, names]);
+  }, [way, moving, names, draws]);
   // What stands beside it was laid out anew.
   useLayoutEffect(() => { motion.current?.redraw(); });
   return (

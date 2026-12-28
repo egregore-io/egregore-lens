@@ -20,6 +20,7 @@ test("first launch checks every default, retries incomplete setup and respects l
       ...bundledPluginEnv({ runtimeDir, nexusHome: tmp, env: {} }) } };
   }
   assert.equal(boot().env.NEXUS_BUNDLED_PLUGINS_DIR, path.join(runtimeDir, "plugins"));
+  assert.equal(boot().env.NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY, undefined);
   await assert.rejects(ensureBundledPlugins(boot(), async () => ({ stdout: "[]" })), /pact-recorder/);
   let reads = 0;
   await ensureBundledPlugins(boot(), async (_, args) => {
@@ -28,7 +29,18 @@ test("first launch checks every default, retries incomplete setup and respects l
     return { stdout: JSON.stringify(ids.map(id => ({ id, state: id === "proxy" ? "disabled" : "enabled" }))) };
   });
   assert.equal(reads, 1);
-  assert.equal(boot().env.NEXUS_BUNDLED_PLUGINS_DIR, path.join(runtimeDir, "empty-plugins"));
+  assert.equal(boot().env.NEXUS_BUNDLED_PLUGINS_DIR, path.join(runtimeDir, "plugins"));
+  assert.equal(boot().env.NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY, "1");
+  // Even when the caller already set NEXUS_BUNDLED_PLUGINS_DIR on an initialized home,
+  // refresh-only must still be set so removed plugins cannot be registered again.
+  assert.deepEqual(
+    bundledPluginEnv({
+      runtimeDir,
+      nexusHome: tmp,
+      env: { NEXUS_BUNDLED_PLUGINS_DIR: path.join(runtimeDir, "plugins") },
+    }),
+    { NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY: "1" },
+  );
   await ensureBundledPlugins(boot(), assert.fail);
   assert.deepEqual(bundledPluginEnv({ runtimeDir, nexusHome: tmp, env: { NEXUS_BUNDLED_PLUGINS_AUTO_REGISTER: "0" } }), {});
 });

@@ -304,16 +304,20 @@ it("a hidden rail does not reserve its former in-flow header width", async () =>
     if (this.matches(".lens-tiled-side") && !this.hidden) return new DOMRect(520, 0, 216, 500);
     return new DOMRect();
   });
-  const width = () => document.documentElement.style.getPropertyValue("--side-panel-width-px");
+  const width = () =>
+    harnessRef?.view.container.querySelector<HTMLElement>(".lens-app-header")?.style.getPropertyValue("--side-panel-width-px")
+    || harnessRef?.side()?.style.getPropertyValue("--side-panel-width-px")
+    || "";
+  let harnessRef: ReturnType<typeof mount> | null = null;
   try {
-    const harness = mount();
+    harnessRef = mount();
     await waitFor(() => expect(parseInt(width(), 10)).toBeGreaterThanOrEqual(216));
     act(() => setRailShellNarrowForTests(true));
-    expect(harness.stashed()).not.toBeNull();
-    await waitFor(() => expect(width()).toBe("0px"));
+    expect(harnessRef.stashed()).not.toBeNull();
+    await waitFor(() => expect(width() || "0px").toBe("0px"));
+    expect(document.documentElement.style.getPropertyValue("--side-panel-width-px")).toBe("");
   } finally {
     rect.mockRestore();
-    document.documentElement.style.removeProperty("--side-panel-width-px");
   }
 });
 

@@ -179,7 +179,7 @@ def test_phone_prompt_ensures_active_observer_and_dedups_same_client_message_id(
 
     monkeypatch.setattr(be, "_nexus", _fake_nexus)
     monkeypatch.setattr(be, "_require_portable_session_write_auth", lambda _gw: None)
-    monkeypatch.setattr(be, "_clear_conversation_needs_you", lambda *a, **k: None)
+    monkeypatch.setattr(be, "_note_message_for_questions", lambda *a, **k: None)
 
     created_readers: list[observe.ObserveReader] = []
 

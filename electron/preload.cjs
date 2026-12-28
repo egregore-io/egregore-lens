@@ -428,6 +428,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   restartNexus(reason) {
     return ipcRenderer.invoke("lens:nexus-restart", reason ? { reason } : {});
   },
+  quitApp() {
+    return ipcRenderer.invoke("lens:app-quit");
+  },
   onNexusStatus(callback) {
     const wrapped = (_event, status) => callback(status);
     ipcRenderer.on("lens:nexus-status", wrapped);

@@ -12,16 +12,22 @@ const marker = home => path.join(home, ".lens-default-plugins-installed");
 // before IPC readiness. Give it an empty directory after setup so a later
 // uninstall stays uninstalled. Gateway discovery remains daemon-owned.
 function bundledPluginEnv({ runtimeDir, nexusHome, env }) {
-  if (env.NEXUS_BUNDLED_PLUGINS_DIR || env.NEXUS_BUNDLED_PLUGINS_AUTO_REGISTER === "0") return {};
+  if (env.NEXUS_BUNDLED_PLUGINS_AUTO_REGISTER === "0") return {};
+  const refreshEnv =
+    fs.existsSync(marker(nexusHome)) && env.NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY === undefined
+      ? { NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY: "1" }
+      : {};
+  if (env.NEXUS_BUNDLED_PLUGINS_DIR) return refreshEnv;
   return {
-    NEXUS_BUNDLED_PLUGINS_DIR: path.join(runtimeDir,
-      fs.existsSync(marker(nexusHome)) ? "empty-plugins" : "plugins"),
+    NEXUS_BUNDLED_PLUGINS_DIR: path.join(runtimeDir, "plugins"),
+    ...refreshEnv,
   };
 }
 
 async function ensureBundledPlugins({ env, resourcesPath }, execute = run) {
   const root = env.NEXUS_RUNTIME_DIR || path.join(resourcesPath, "nexus");
   if (env.NEXUS_BUNDLED_PLUGINS_AUTO_REGISTER === "0" ||
+      env.NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY === "1" ||
       env.NEXUS_BUNDLED_PLUGINS_DIR !== path.join(root, "plugins")) return;
   const file = path.join(root, "nexus-bundle-manifest.json");
   if (!fs.existsSync(file)) return;

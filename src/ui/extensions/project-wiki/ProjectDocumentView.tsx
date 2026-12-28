@@ -25,6 +25,7 @@ import { createPortal } from "react-dom";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { Identicon } from "@/ui/design/primitives";
 import { Button, IconButton } from "@/ui/design/primitives";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   AssistantMarkdown,
@@ -40,6 +41,7 @@ import {
   referenceFromHref,
   useActionColumnScopes,
   useActionColumnsRevision,
+  useNeedsYouQueue,
   useProjectReferenceScope,
   referenceMark,
   surfaceUserActionError,
@@ -71,7 +73,7 @@ import { registerLocalComponents } from "./pageComponents/local";
 import { registerBriefBodyComponents } from "./pageComponents/briefBody";
 import { ProjectPageBody, componentDrawsNothing } from "./ProjectPageRenderer";
 import { ProjectPageSource, type PageSourceEditorProps, type ProjectPageWriter } from "./ProjectPageSource";
-import { PageApproval } from "./PageApproval";
+import { PageApproval, type PageApprovalStatus } from "./PageApproval";
 import { usePageCommentsSlot, usePageHistoryDoor, type PageBlockAnchor } from "./pageSlots";
 import { DocumentTable, DocumentTableScope } from "./DocumentTable";
 import { pageChapters, type Chapter } from "./pageFormat/chapters";
@@ -82,6 +84,13 @@ import { ReaderLists, ReaderListItem, ReaderSession } from "./ReaderLists";
 import { literalPlaceholders, sourcePreamble, readerProse } from "./ReaderProse";
 import "./reader.css";
 import { DirectoryCover } from "./DirectoryCover";
+import {
+  AT_A_GLANCE_ID,
+  buildDocumentTypeLayout,
+  type NodeSlice,
+  type RcaChainStep,
+} from "./pageDocumentTypes";
+import { DecoCoverExtras, PageAtAGlance } from "./PageAtAGlance";
 
 import { nerveSectionLabel } from "./sections";
 
@@ -138,6 +147,24 @@ export type DocumentReaderLocation = Readonly<{
 
 /** Ids for page editor claims: one per mounted page view. */
 let nextEditorId = 0;
+
+function isOpaqueRequesterId(value: string): boolean {
+  return /^(?:a_s_|s_|a_)[a-z0-9_-]{8,}$/i.test(value.trim());
+}
+
+function needsYouLinkMatchesPage(
+  link: string | null | undefined,
+  projectId: string,
+  kind: string,
+  slug: string,
+): boolean {
+  const raw = (link ?? "").trim().replace(/[?#].*$/, "").replace(/\/+$/, "");
+  if (!raw) return false;
+  const canonical = `lens://project/${projectId}/${kind}/${slug}`;
+  if (raw === canonical) return true;
+  if (raw === `${kind}/${slug}` || raw === `${kind}/${slug}.md`) return true;
+  return false;
+}
 
 export function ProjectDocumentView({
   commentState,
@@ -252,9 +279,110 @@ export function ProjectDocumentView({
   const readReceipts = useNerveReadReceipts(nerveApi.markPageRead ? projectId : null);
   const [readSaving, setReadSaving] = useState(false);
   const registry = usePageComponentRegistry();
+  const deco = useThemeScopeProps()["data-pc-design"] === "deco";
   const pageView = useMemo(() => (doc ? readPage(doc) : null), [doc]);
   const [chapter, setChapter] = useState<{ document: string; id: string } | null>(null);
   const [readingMode, setReadingMode] = useState<{ document: string; sectioned: boolean } | null>(null);
+  const [visitedPages, setVisitedPages] = useState<{ document: string; ids: ReadonlySet<string> }>({
+    document: "",
+    ids: new Set(),
+  });
+  const [planApproval, setPlanApproval] = useState<{ document: string; status: PageApprovalStatus }>({
+    document: "",
+    status: "loading",
+  });
+  const [narrowForContents, setNarrowForContents] = useState(false);
+  const needsYouQueue = useNeedsYouQueue();
+  const planRequester = useMemo(() => {
+    if (!deco || !doc || doc.kind !== "plans") return null;
+    for (const item of needsYouQueue.items) {
+      if (item.status !== "open") continue;
+      if (item.project_id && item.project_id !== projectId) continue;
+      if (!needsYouLinkMatchesPage(item.link, projectId, doc.kind, doc.slug)) continue;
+      const name = (item.agent_name || "").trim();
+      if (!name || isOpaqueRequesterId(name)) continue;
+      const seed = (item.agent_id || name).trim();
+      return { name, seed };
+    }
+    return null;
+  }, [deco, doc, needsYouQueue.items, projectId]);
+  useEffect(() => {
+    if (!deco) {
+      setNarrowForContents(false);
+      return;
+    }
+    const el = frameRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const syncWidth = () => {
+      const width = el.getBoundingClientRect().width;
+      if (width > 0) setNarrowForContents(width < 811);
+    };
+    syncWidth();
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [deco]);
+  const navKeysRef = useRef<{
+    active: boolean;
+    before?: Chapter;
+    after?: Chapter;
+    onSelect?: (entry: Chapter) => void;
+  }>({ active: false });
+
+  const memoDocKey = doc ? JSON.stringify([projectId, doc.path]) : "";
+  const memoPaged = Boolean(
+    doc &&
+      pageView &&
+      !showComponents &&
+      pageView.entries.length > 1 &&
+      pageView.entries[0].end < pageView.nodes.length &&
+      (readingMode?.document === memoDocKey
+        ? readingMode.sectioned
+        : typeof initialReaderLocation?.sectioned === "boolean"
+          ? initialReaderLocation.sectioned
+          : pageView.paged),
+  );
+  const typeLayout = useMemo(() => {
+    if (!deco || !doc || !pageView || showComponents) return null;
+    return buildDocumentTypeLayout({
+      section: pageSectionId(doc, pageView.page),
+      doc,
+      page: pageView.page,
+      source: pageView.source,
+      nodes: pageView.nodes,
+      blocks: pageView.blocks,
+      entries: pageView.entries,
+      paged: memoPaged,
+      planApproved: planApproval.document === memoDocKey && planApproval.status === "approved",
+    });
+  }, [deco, doc, pageView, showComponents, memoPaged, planApproval, memoDocKey]);
+
+  useEffect(() => {
+    if (!deco) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const state = navKeysRef.current;
+      if (!state.active || !state.onSelect) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      const destination = event.key === "ArrowRight" ? state.after : state.before;
+      if (!destination) return;
+      event.preventDefault();
+      state.onSelect(destination);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [deco]);
   const comments = commentState.result?.comments ?? [];
   const openComments = comments.filter((comment) => !comment.resolved && !comment.drifted);
   const driftedComments = comments.filter((comment) => !comment.resolved && comment.drifted);
@@ -420,14 +548,6 @@ export function ProjectDocumentView({
   }
   const { page, source, nodes, blocks, entries } = pageView;
   const documentKey = JSON.stringify([projectId, doc.path]);
-  const restoredChapter =
-    chapter?.document !== documentKey && initialReaderLocation?.chapterId
-      ? entries.find(entry => entry.id === initialReaderLocation.chapterId)
-      : undefined;
-  const selected =
-    (chapter?.document === documentKey && entries.find(entry => entry.id === chapter.id))
-    || restoredChapter
-    || entries[0];
   const canSection = entries.length > 1 && entries[0].end < nodes.length;
   const sectioned =
     readingMode?.document === documentKey
@@ -435,39 +555,140 @@ export function ProjectDocumentView({
       : typeof initialReaderLocation?.sectioned === "boolean"
         ? initialReaderLocation.sectioned
         : pageView.paged;
-  const paged = canSection && sectioned && selected && !showComponents;
+  const isBriefCard = typeLayout?.type === "briefs";
+  const rawPaged = canSection && sectioned && !showComponents && !isBriefCard;
+  let decoGlanceEntries: Chapter[] | null = null;
+  if (typeLayout && rawPaged && typeLayout.hasGlance) {
+    const filtered = entries.filter(
+      (entry) =>
+        !typeLayout.frontChapterIds.has(entry.id) &&
+        !(entry.parentId && typeLayout.frontChapterIds.has(entry.parentId)),
+    );
+    if (filtered.length) {
+      let topSeq = 0;
+      const topNumById = new Map<string, number>();
+      const subSeqByParent = new Map<string, number>();
+      const renumbered = filtered.map((entry) => {
+        if (!entry.parentId) {
+          topSeq += 1;
+          topNumById.set(entry.id, topSeq);
+          return { ...entry, number: String(topSeq).padStart(2, "0") };
+        }
+        const parentNum = topNumById.get(entry.parentId);
+        if (parentNum !== undefined) {
+          const nextSub = (subSeqByParent.get(entry.parentId) ?? 0) + 1;
+          subSeqByParent.set(entry.parentId, nextSub);
+          return { ...entry, number: `${parentNum}.${nextSub}` };
+        }
+        return entry;
+      });
+      const glanceEntry: Chapter = {
+        id: AT_A_GLANCE_ID,
+        slug: "at-a-glance",
+        title: "At a glance",
+        label: "At a glance",
+        number: "",
+        depth: 2,
+        line: 1,
+        start: -1,
+        end: -1,
+      };
+      decoGlanceEntries = [glanceEntry, ...renumbered];
+    }
+  }
+  const activeEntries = decoGlanceEntries ?? entries;
+  const restoredChapter =
+    chapter?.document !== documentKey && initialReaderLocation?.chapterId
+      ? activeEntries.find(entry => entry.id === initialReaderLocation.chapterId)
+      : undefined;
+  const selected =
+    (chapter?.document === documentKey && activeEntries.find(entry => entry.id === chapter.id))
+    || restoredChapter
+    || activeEntries[0];
+  const paged = Boolean(rawPaged && selected);
+  const onAtAGlance = Boolean(typeLayout && (!paged || selected?.id === AT_A_GLANCE_ID));
+  const compactCover = Boolean(typeLayout && paged && selected && selected.id !== AT_A_GLANCE_ID);
+  const visitedForDoc = visitedPages.document === documentKey ? visitedPages.ids : undefined;
+  const markVisited = (entryId: string) => {
+    if (!deco || !paged || entryId === AT_A_GLANCE_ID) return;
+    setVisitedPages((prev) => {
+      const base = prev.document === documentKey ? prev.ids : new Set<string>();
+      if (base.has(entryId)) return prev;
+      const next = new Set(base);
+      next.add(entryId);
+      return { document: documentKey, ids: next };
+    });
+  };
   const changeReadingMode = (next: boolean) => {
     if (next === paged) return;
     setReadingMode({ document: documentKey, sectioned: next });
     onReaderLocationChange?.({ sectioned: next, chapterId: selected?.id ?? null });
     // Keep the header in view at the beginning. Otherwise follow the active
     // heading into the new layout without moving focus off the control.
-    if (selected !== entries[0]) {
+    if (selected && selected !== activeEntries[0] && selected.id !== AT_A_GLANCE_ID) {
       requestAnimationFrame(() => {
         const heading = markdownRef.current?.querySelector<HTMLElement>(`[data-start-line="${selected.line}"]`);
         scrollWithinDocument(heading ?? null);
       });
     }
   };
-  const parentChapter = paged && selected.parentId
-    ? entries.find(entry => entry.id === selected.parentId && entry.start !== selected.start)
+  const parentChapter = paged && selected?.parentId
+    ? activeEntries.find(entry => entry.id === selected.parentId && entry.start !== selected.start)
     : undefined;
-  const navigation = selected ? { entries, selected, onSelect: (entry: Chapter, quote?: string) => {
+  const navigation = selected && !isBriefCard ? { entries: activeEntries, selected, onSelect: (entry: Chapter, quote?: string) => {
     if (!commentDraft.trim()) {
       draftVersionRef.current += 1;
       setPendingSelection(null);
     }
+    markVisited(entry.id);
     setChapter({ document: documentKey, id: entry.id });
     onReaderLocationChange?.({ sectioned, chapterId: entry.id });
     requestAnimationFrame(() => {
+      const container = frameRef.current?.closest(".lens-project-wiki-body");
+      if (entry.id === AT_A_GLANCE_ID) {
+        if (container instanceof HTMLElement) container.scrollTop = 0;
+        return;
+      }
       const destination = markdownRef.current?.querySelector<HTMLElement>(`[data-start-line="${entry.line}"]`);
-      if (!destination) return;
-      destination.tabIndex = -1;
-      destination.focus({ preventScroll: true });
+      if (destination) {
+        destination.tabIndex = -1;
+        destination.focus({ preventScroll: true });
+      }
       if (quote && scrollToCommentQuote(markdownRef.current, quote)) return;
-      destination.scrollIntoView?.({ block: "start" });
+      if (paged && container instanceof HTMLElement) {
+        container.scrollTop = 0;
+        return;
+      }
+      destination?.scrollIntoView?.({ block: "start" });
     });
   } } : null;
+  const distinctPages = activeEntries.filter(
+    (entry, index) => !index || entry.start !== activeEntries[index - 1].start,
+  );
+  const currentPageIndex = selected ? distinctPages.findIndex((entry) => entry.start === selected.start) : -1;
+  navKeysRef.current = {
+    active: Boolean(deco && paged && mode !== "edit" && !reviewOpen && !sourceOpen && navigation),
+    before: currentPageIndex > 0 ? distinctPages[currentPageIndex - 1] : undefined,
+    after: currentPageIndex >= 0 && currentPageIndex + 1 < distinctPages.length ? distinctPages[currentPageIndex + 1] : undefined,
+    onSelect: navigation?.onSelect,
+  };
+  const jumpToCoverStep = (step: RcaChainStep) => {
+    if (navigation && step.chapterId) {
+      const direct = activeEntries.find((entry) => entry.id === step.chapterId);
+      if (direct) {
+        navigation.onSelect(direct);
+        return;
+      }
+      if (typeLayout?.frontChapterIds.has(step.chapterId) && activeEntries[0]?.id === AT_A_GLANCE_ID) {
+        navigation.onSelect(activeEntries[0]);
+        return;
+      }
+    }
+    if (step.headingLine) {
+      const destination = markdownRef.current?.querySelector<HTMLElement>(`[data-start-line="${step.headingLine}"]`);
+      scrollWithinDocument(destination ?? null);
+    }
+  };
   // Comments sit only on parts the page draws.
   const drawnBlocks = blocks.filter((_, index) => !componentDrawsNothing(registry, nodes[index], page));
   const editing = mode === "edit" && Boolean(pageWriter) && holdsEditor;
@@ -745,10 +966,15 @@ export function ProjectDocumentView({
         ? comment.quote_offset : source.indexOf(comment.quote);
       if (offset >= 0) {
         const line = source.slice(0, offset).split("\n").length;
-        let entry = entries[0];
+        let entry = activeEntries[0];
         for (const heading of entries) {
           if (heading.line > line) break;
-          entry = heading;
+          if (typeLayout?.frontChapterIds.has(heading.id) && activeEntries[0]?.id === AT_A_GLANCE_ID) {
+            entry = activeEntries[0];
+          } else {
+            const matched = activeEntries.find((item) => item.id === heading.id);
+            if (matched) entry = matched;
+          }
         }
         navigation.onSelect(entry, comment.quote);
         return;
@@ -783,6 +1009,18 @@ export function ProjectDocumentView({
     ) : (
       article
     );
+
+  const approvalState = planApproval.document === documentKey ? planApproval.status : "loading";
+  const planApprovalWanted = Boolean(
+    deco &&
+      !editing &&
+      doc.kind === "plans" &&
+      doc.sha256 &&
+      doc.project_id === projectId &&
+      doc.sha256 === latestDoc.sha256 &&
+      !restoreBlocked &&
+      (approvalState === "ready" || approvalState === "confirm" || approvalState === "saving"),
+  );
 
   return (
     <ReferenceScope value={referenceScope}>
@@ -841,7 +1079,10 @@ export function ProjectDocumentView({
             {!editing && commentsEnabled && (
               <button
                 type="button"
-                className="nr-review" ref={reviewTrigger} aria-haspopup="dialog"
+                className="nr-review"
+                data-quiet={planApprovalWanted ? "true" : undefined}
+                ref={reviewTrigger}
+                aria-haspopup="dialog"
                 aria-expanded={reviewOpen}
                 onClick={() => setReviewOpen(open => !open)}
               >
@@ -854,7 +1095,16 @@ export function ProjectDocumentView({
               onSource={() => setSourceOpen(true)} onHistory={openHistory} onOpenTab={onOpenInOwnTab} />
           </div>
         </div>
-        <DirectoryCover doc={doc} section={sectionId} frontmatter={page.frontmatter}
+        <DirectoryCover
+          doc={doc}
+          section={sectionId}
+          frontmatter={page.frontmatter}
+          compact={compactCover}
+          typeLabel={typeLayout?.typeLabel}
+          readingMinutes={typeLayout?.readingMinutes}
+          decoExtras={
+            typeLayout ? <DecoCoverExtras layout={typeLayout} onJumpToStep={jumpToCoverStep} /> : undefined
+          }
           onOpenTicket={onOpenTicket} links={
             <ProjectDocumentHeader
               linksOnly
@@ -1005,14 +1255,22 @@ export function ProjectDocumentView({
         data-contents={Boolean(navigation)}
         data-comments={Margin ? "true" : "false"}
       >
-        {navigation && <CompanionContent kind="contents">
-          {entries.map(entry => (
+        {navigation && (!deco || narrowForContents || Boolean(Margin)) && <CompanionContent kind="contents">
+          {activeEntries.map(entry => (
             <button key={entry.id} type="button" aria-current={entry.id === selected?.id ? "location" : undefined}
               style={{ paddingInlineStart: 10 + Math.min(4, Math.max(0, entry.depth - 1)) * 12 }}
               onClick={() => navigation.onSelect(entry)}>{entry.label || entry.title}</button>
           ))}
         </CompanionContent>}
-        {navigation && <DocumentContents key={documentKey} {...navigation} onSource={() => setSourceOpen(true)} onHistory={openHistory} />}
+        {navigation && (
+          <DocumentContents
+            key={documentKey}
+            {...navigation}
+            visitedIds={visitedForDoc}
+            onSource={() => setSourceOpen(true)}
+            onHistory={openHistory}
+          />
+        )}
         <div className="lens-project-wiki-doc-reader">
           {authoringEnabled && pendingSelection && !reviewOpen && pendingSelection.top > 0 ? (
             <button
@@ -1054,37 +1312,92 @@ export function ProjectDocumentView({
             <ProjectCommitScope projectId={projectId} source={source}>
             <ReaderSession key={documentKey + (doc.sha256 ?? "")}>
             {wrapBody(
-              <ProjectPageBody
-                page={page}
-                nodes={paged ? nodes.slice(selected.start, selected.end) : nodes}
-                blocks={paged ? blocks.slice(selected.start, selected.end) : blocks}
-                trailingSources={Boolean(intro)}
-                offset={paged ? selected.start : 0}
-                projectId={projectId}
-                pagePath={doc.path}
-                pageSlug={doc.slug}
-                mode="read"
-                showComponents={showComponents}
-                renderMarkdown={renderMarkdownBlock}
-                renderBlockAction={
-                  BlockAction
-                    ? (block: PageBlockAnchor) => (
-                        <BlockAction projectId={projectId} pagePath={doc.path} block={block} commentsEnabled={pageCommentsOn} />
-                      )
-                    : undefined
-                }
-                renderBlockFrame={
-                  BlockFrame
-                    ? (block: PageBlockAnchor, children: ReactNode) => <BlockFrame block={block}>{children}</BlockFrame>
-                    : undefined
-                }
-              />,
+              onAtAGlance && typeLayout ? (
+                <PageAtAGlance
+                  layout={typeLayout}
+                  paged={paged}
+                  onSelectChapter={(target) => {
+                    if (navigation) {
+                      const matched = activeEntries.find((item) => item.id === target.id) ?? target;
+                      navigation.onSelect(matched);
+                    } else {
+                      const destination = markdownRef.current?.querySelector<HTMLElement>(
+                        `[data-start-line="${target.line}"]`,
+                      );
+                      scrollWithinDocument(destination ?? null);
+                    }
+                  }}
+                  renderInlineMarkdown={(markdown, key) => renderMarkdownBlock(markdown, key)}
+                  renderSlice={(slice: NodeSlice, keyPrefix: string) =>
+                    slice.nodes.length ? (
+                      <ProjectPageBody
+                        key={keyPrefix}
+                        page={page}
+                        nodes={slice.nodes}
+                        blocks={slice.blocks}
+                        offset={slice.offset}
+                        projectId={projectId}
+                        pagePath={doc.path}
+                        pageSlug={doc.slug}
+                        mode="read"
+                        showComponents={showComponents}
+                        renderMarkdown={renderMarkdownBlock}
+                        renderBlockAction={
+                          BlockAction
+                            ? (block: PageBlockAnchor) => (
+                                <BlockAction projectId={projectId} pagePath={doc.path} block={block} commentsEnabled={pageCommentsOn} />
+                              )
+                            : undefined
+                        }
+                        renderBlockFrame={
+                          BlockFrame
+                            ? (block: PageBlockAnchor, children: ReactNode) => <BlockFrame block={block}>{children}</BlockFrame>
+                            : undefined
+                        }
+                      />
+                    ) : null
+                  }
+                />
+              ) : (() => {
+                const headingStart =
+                  paged && selected && decoGlanceEntries && selected.start === 0 && typeLayout?.preamble.nodes.length
+                    ? nodes.findIndex((node) => node.range.startLine >= selected.line)
+                    : -1;
+                const chapterStart = paged && selected ? (headingStart > 0 ? headingStart : selected.start) : 0;
+                return (
+                <ProjectPageBody
+                  page={page}
+                  nodes={paged && selected ? nodes.slice(chapterStart, selected.end) : nodes}
+                  blocks={paged && selected ? blocks.slice(chapterStart, selected.end) : blocks}
+                  trailingSources={Boolean(intro)}
+                  offset={paged && selected ? chapterStart : 0}
+                  projectId={projectId}
+                  pagePath={doc.path}
+                  pageSlug={doc.slug}
+                  mode="read"
+                  showComponents={showComponents}
+                  renderMarkdown={renderMarkdownBlock}
+                  renderBlockAction={
+                    BlockAction
+                      ? (block: PageBlockAnchor) => (
+                          <BlockAction projectId={projectId} pagePath={doc.path} block={block} commentsEnabled={pageCommentsOn} />
+                        )
+                      : undefined
+                  }
+                  renderBlockFrame={
+                    BlockFrame
+                      ? (block: PageBlockAnchor, children: ReactNode) => <BlockFrame block={block}>{children}</BlockFrame>
+                      : undefined
+                  }
+                />
+                );
+              })(),
             )}
             </ReaderSession>
             </ProjectCommitScope>
           </div>
           {navigation && paged && <>
-            <ChapterIndex {...navigation} />
+            {selected.id !== AT_A_GLANCE_ID && <ChapterIndex {...navigation} />}
             <ChapterFooter {...navigation} />
           </>}
         </div>
@@ -1147,6 +1460,58 @@ export function ProjectDocumentView({
           </div>
         ) : null}
       </div>
+      {deco &&
+      !editing &&
+      doc.kind === "plans" &&
+      doc.sha256 &&
+      doc.project_id === projectId &&
+      doc.sha256 === latestDoc.sha256 ? (() => {
+        const visibleBar =
+          approvalState === "approved" ||
+          approvalState === "stale" ||
+          approvalState === "failed" ||
+          approvalState === "confirm" ||
+          approvalState === "saving" ||
+          (approvalState === "ready" && !restoreBlocked);
+        const totalPages = distinctPages.filter((entry) => entry.id !== AT_A_GLANCE_ID).length;
+        const visitedCount = distinctPages.filter(
+          (entry) => entry.id !== AT_A_GLANCE_ID && (visitedForDoc?.has(entry.id) || entry.id === selected?.id),
+        ).length;
+        const pagesReadText = paged && totalPages > 0 ? `${visitedCount} of ${totalPages} pages read` : null;
+        return (
+          <div className="ng-plan-bar" hidden={!visibleBar}>
+            {planRequester ? (
+              <span className="ng-plan-bar-by">
+                <Identicon seed={planRequester.seed} className="ng-plan-bar-face" />
+                <span className="ng-plan-bar-text">
+                  <b>{planRequester.name} asks for your yes</b>
+                  {pagesReadText ? <small>{pagesReadText}</small> : null}
+                </span>
+              </span>
+            ) : pagesReadText ? (
+              <span className="ng-plan-bar-progress">{pagesReadText}</span>
+            ) : null}
+            <div className="ng-plan-bar-actions">
+              <PageApproval
+                project_id={projectId}
+                kind={doc.kind}
+                slug={doc.slug}
+                sha256={doc.sha256}
+                blocked={!!restoreBlocked}
+                label="Approve"
+                primary={planApprovalWanted}
+                onStatusChange={(nextStatus) =>
+                  setPlanApproval((prev) =>
+                    prev.document === documentKey && prev.status === nextStatus
+                      ? prev
+                      : { document: documentKey, status: nextStatus },
+                  )
+                }
+              />
+            </div>
+          </div>
+        );
+      })() : null}
       </>
       )}
       {!!doc.wikilinks.length && <footer className="lens-project-wiki-footer">

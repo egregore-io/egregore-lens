@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Circle, Ellipsis, HardDrive, History, Pencil, Play, Plus, RotateCcw, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
+import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
 import { FormField } from "@lens/plugin";
 import { Button, Select } from "@lens/plugin";
 import { DetailPage, KeyValueRow, ListRow, PageHeader, Panel, SegmentedTabs, StatePanel, StatusPill } from "./components/kit";
@@ -244,6 +245,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const [deletion, setDeletion] = useState<LoopRow | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const [feedback, setFeedback] = useState({ text: "", failed: false });
   const [version, setVersion] = useState(0);
   // Script identities belong to the machine-wide Jobs page, not a project's job list.
@@ -509,7 +511,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
         {data && <>
           <JobFilterBar jobs={everyJob} filters={jobFilters} change={setJobFilters} labels={targetLabels} attentionCount={attentionCount} />
           {scripts.identities === false && hasScripts && <p className="nxj-muted nxj-unavailable" role="status">Script identities: Not available yet on this Nexus.</p>}
-          <div className="nxj-workspace" data-open={!!inspected}>
+          <div ref={workspaceRef} className="nxj-workspace" data-open={!!inspected}>
             <div className="nxj-list">
               {nothingShown ? emptyTable(false)
                 : <>
@@ -521,6 +523,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
                 </>}
             </div>
             {aside}
+            <ColumnMotion within={workspaceRef} column=".nxj-aside" open={!!inspected} />
           </div>
         </>}
         {pendingIdentity && <IdentityConfirm identity={pendingIdentity} busy={busy}

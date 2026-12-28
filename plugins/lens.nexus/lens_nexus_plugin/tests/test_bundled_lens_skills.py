@@ -33,6 +33,8 @@ def test_bundled_skills_registry_loads_within_budget_without_sidecar_refs() -> N
         "### Design review (`design-review`)",
     ):
         assert heading in by_name["lens-pages"]
+    assert "### Report (`report`)\n\n````markdown" in by_name["lens-pages"]
+    assert "### Runbook (`runbook`)\n\n````markdown" in by_name["lens-pages"]
 
 
 def test_all_four_harnesses_receive_bundled_skills_and_user_skill_wins(

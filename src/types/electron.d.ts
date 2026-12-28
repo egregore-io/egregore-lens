@@ -80,6 +80,8 @@ export type LensNexusSupervisorStatus = {
     | "unhealthy"
     | "restarting"
     | "failed"
+    | "older_daemon"
+    | "incompatible_store"
     | "version_mismatch"
     | "unbundled"
     | "disabled"
@@ -96,9 +98,25 @@ export type LensNexusSupervisorStatus = {
   daemonBootId: string | null;
   firstStart?: boolean;
   startedAt?: number | null;
+  startupAttemptStartedAt?: number | null;
   restartCount: number;
   consecutiveFailures: number;
   lastError: string | null;
+  failureDetail?: string | null;
+  olderDaemon?: {
+    pid: number | null;
+    detectedVersion: string | null;
+    expectedVersion: string | null;
+    socketPath: string | null;
+    reason: string;
+    details: string;
+  } | null;
+  incompatibleStore?: {
+    storePath: string;
+    reason: string;
+    summary: string;
+    details: string;
+  } | null;
   restartRefused?: "adopted_external_service";
   lastHealth: {
     ok: boolean;
@@ -210,6 +228,8 @@ declare global {
         token: string; url: string; partition: string; scripts: boolean;
       }>;
       mockupClose?(token: string): Promise<void>;
+      /** On the phone: what is chosen on this mock-up, by question; with `change`, after that is saved. */
+      mockupChoices?(input: {token: string; change?: {question: string; choice: string; chosen: boolean}}): Promise<Record<string, string>>;
       /** align Electron window background with resolved Lens Appearance. */
       setWindowAppearance?(input: { theme: "light" | "dark"; backgroundColor: string }): Promise<void>;
       /** arm a mock-up webview this window hosts: size reports always, element picks while picking. */
@@ -338,6 +358,7 @@ declare global {
       getNexusStatus?(): Promise<LensNexusSupervisorStatus>;
       checkNexusHealth?(): Promise<LensNexusSupervisorStatus>;
       restartNexus?(reason?: string): Promise<LensNexusSupervisorStatus>;
+      quitApp?(): Promise<boolean>;
       onNexusStatus?(callback: (status: LensNexusSupervisorStatus) => void): () => void;
       /** Fires when the local Python Electron bridge exits unexpectedly so desktop renderers can resubscribe. */
       onBridgeRestarted?(

@@ -43,6 +43,20 @@ interface FirstChatProps {
   landing?: boolean;
   localStarting?: boolean;
   localFirstStart?: boolean;
+  olderDaemon?: {
+    detectedVersion: string | null;
+    expectedVersion: string | null;
+    pid: number | null;
+    reason: string;
+  };
+  incompatibleStore?: {
+    summary: string;
+    storePath: string;
+    reason: string;
+  };
+  onQuit?: () => void;
+  copyDetails?: string | null;
+  retryLabel?: string;
   pageReady?: boolean;
   canQueue?: boolean;
   earlyQueued?: boolean;
@@ -104,11 +118,12 @@ function HarnessWord({ kind, duration }: { kind: LaunchableHarness; duration: nu
 }
 
 export function FirstChatView({
-  localStarting, localFirstStart, pageReady, onChooseAnother, earlyPrograms, installation, canQueue, earlyQueued, name, kind, choices, programs, text, busy, sent, loading, error, onSignIn, onAddKey, signInRequired, unavailable, keepComposer, landing,
+  localStarting, localFirstStart, olderDaemon, incompatibleStore, onQuit, copyDetails, retryLabel, pageReady, onChooseAnother, earlyPrograms, installation, canQueue, earlyQueued, name, kind, choices, programs, text, busy, sent, loading, error, onSignIn, onAddKey, signInRequired, unavailable, keepComposer, landing,
   role, onRole, project, projects, onProject, onCreateProject, creating, checkAgents, retryLaunch, providerLimited, model, noModels, keys, connect,
   onName, onKind, onText, onSend, onAdvanced, settingsChanged, onRefresh, onAttach, opening = null, chat,
 }: FirstChatProps) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [copiedDetails, setCopiedDetails] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const roleText = firstChatRoleText(role);
   const [reduced, setReduced] = useState(() => window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false);
@@ -267,9 +282,59 @@ export function FirstChatView({
       </div></div>}
       {keepComposer && <FirstModel model={model} why={noModels} disabled={busy || creating || !!checkAgents} onSignIn={onSignIn} keys={keys} />}
       {(earlyQueued || installation?.queued) && !installation?.retryAvailability && installation?.job?.state !== "failed" && <p role="status">It is sent as soon as I am ready.</p>}
-      {!setup && !available && !loading && <div className="nx-first-install">
+      {olderDaemon && <div className="nx-first-install" role="alert">
+        <p>
+          An older Nexus is running
+          {olderDaemon.detectedVersion ? ` (${olderDaemon.detectedVersion})` : ""}
+          {olderDaemon.pid ? `, PID ${olderDaemon.pid}` : ""}
+          {olderDaemon.expectedVersion ? `. Lens needs ${olderDaemon.expectedVersion}.` : "."}
+          {" "}Stop that process and try again, or quit Lens.
+        </p>
+        <div role="group" aria-label="Older Nexus options" className="nx-first-signin-actions">
+          <button type="button" className="nx-first-signin-primary" onClick={onRefresh}>
+            <RefreshCw size={14} />{retryLabel ?? "Try again"}
+          </button>
+          {copyDetails && <button type="button" className="nx-first-login" onClick={() => {
+            void navigator.clipboard?.writeText?.(copyDetails).then(() => {
+              setCopiedDetails(true);
+              window.setTimeout(() => setCopiedDetails(false), 2000);
+            }).catch(() => {});
+          }}>{copiedDetails ? "Copied" : "Copy details"}</button>}
+          {onQuit && <button type="button" className="nx-first-signin-other" onClick={onQuit}>
+            Quit
+          </button>}
+        </div>
+      </div>}
+      {incompatibleStore && <div className="nx-first-install" role="alert">
+        <p>{incompatibleStore.summary}</p>
+        <div role="group" aria-label="Incompatible store options" className="nx-first-signin-actions">
+          <button type="button" className="nx-first-signin-primary" onClick={onRefresh}>
+            <RefreshCw size={14} />{retryLabel ?? "Try again"}
+          </button>
+          {copyDetails && <button type="button" className="nx-first-login" onClick={() => {
+            void navigator.clipboard?.writeText?.(copyDetails).then(() => {
+              setCopiedDetails(true);
+              window.setTimeout(() => setCopiedDetails(false), 2000);
+            }).catch(() => {});
+          }}>{copiedDetails ? "Copied" : "Copy details"}</button>}
+          {onQuit && <button type="button" className="nx-first-signin-other" onClick={onQuit}>
+            Quit
+          </button>}
+        </div>
+      </div>}
+      {!olderDaemon && !incompatibleStore && !setup && !available && !loading && <div className="nx-first-install">
         {!unavailable && <p>Lens cannot set up a program on this computer yet.</p>}
-        <button type="button" disabled={busy} onClick={onRefresh}><RefreshCw size={14} />{unavailable ? "Look again" : "Try again"}</button>
+        <button type="button" disabled={busy} onClick={onRefresh}><RefreshCw size={14} />{retryLabel ?? (unavailable ? "Look again" : "Try again")}</button>
+        {unavailable && copyDetails && <button type="button" className="nx-first-login" onClick={() => {
+          void navigator.clipboard?.writeText?.(copyDetails).then(() => {
+            setCopiedDetails(true);
+            window.setTimeout(() => setCopiedDetails(false), 2000);
+          }).catch(() => {});
+        }}>{copiedDetails ? "Copied" : "Copy details"}</button>}
+        {unavailable && onQuit && <button type="button" className="nx-first-signin-other" onClick={onQuit}>Quit</button>}
+      </div>}
+      {!olderDaemon && !incompatibleStore && onQuit && (loading || (localStarting && (available || !unavailable || !!setup))) && <div className="nx-first-install">
+        <button type="button" className="nx-first-signin-other" onClick={onQuit}>Quit</button>
       </div>}
       {busy && <p role="status">Working</p>}
       {available && !busy && onSignIn && onChooseAnother && <div role="group" aria-label="Sign-in options" className="nx-first-signin-actions">

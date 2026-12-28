@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // the Jira row in Ticket details and the chip on board cards.
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import type { LensRuntimeContract } from "@/runtime";
 import { LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
 import { EMPTY_DRAFT, normalizeActionItem, type ActionItem } from "../actionBoardModel";
@@ -18,11 +18,13 @@ const base: ActionItem = {
 };
 const withJira = (jira: unknown) => normalizeActionItem({ ...base, metadata: { jira } })!;
 
+const resolveConflictMock = vi.fn(async () => ({ ok: true, resolved: true, pushed: false }));
 const runtime = {
   actionItems: {
     listUpdates: async () => ({ updates: [] }),
     listBoardEvents: async () => ({ events: [] }),
     listBoardActivity: async () => ({ events: [], nextCursor: null }),
+    jiraResolveConflict: resolveConflictMock,
   },
   comments: { listThreads: async () => ({ threads: [] }) },
 } as unknown as LensRuntimeContract;
@@ -57,6 +59,55 @@ describe("Ticket details: Jira row", () => {
 
   it("not linked: no row", () => {
     expect(jiraRow(aside(base))).toBeUndefined();
+  });
+
+  it("shows external Jira reporter as '<name>, Jira' and deleted Jira link notice", () => {
+    const item = normalizeActionItem({
+      ...base,
+      metadata: {
+        externalReporterSource: "jira",
+        externalReporterSite: "https://fake-demo.example.invalid",
+        externalReporterAccountId: "acct-77",
+        externalReporterName: "Alex Rivera",
+        externalReporterAvatarUrl: "https://avatar.example.invalid/alex.png",
+        jiraDeletedKey: "DEMO-45",
+        jiraDeletedAt: 5_000,
+      },
+    })!;
+    const el = aside(item);
+    const repRow = [...el.querySelectorAll("dl > div")].find(row => row.querySelector("dt")?.textContent === "Reported by")!;
+    expect(repRow.textContent).toContain("Alex Rivera, Jira");
+    const jRow = jiraRow(el)!;
+    expect(jRow.textContent).toContain("Removed from Jira (DEMO-45)");
+  });
+
+  it("renders sync conflict panel showing both versions and resolves on click", () => {
+    resolveConflictMock.mockClear();
+    const conflicted = withJira({
+      issueKey: "DEMO-45",
+      url: URL_45,
+      syncState: "error",
+      error: "Sync conflict with Jira DEMO-45 on title",
+      conflict: {
+        detectedAt: 4_000,
+        issueKey: "DEMO-45",
+        fields: {
+          title: { local: "Lens edited title", remote: "Jira edited title" },
+        },
+      },
+    });
+    const { container } = render(<LensRuntimeProvider runtime={runtime}>
+      <TicketPage item={conflicted} editing={false} story="Story" subtasks={null} comments={null} related={null} />
+    </LensRuntimeProvider>);
+    const panel = container.querySelector(".lens-jira-conflict") as HTMLElement;
+    expect(panel).toBeTruthy();
+    expect(panel.textContent).toContain("Lens edited title");
+    expect(panel.textContent).toContain("Jira edited title");
+    fireEvent.click(within(panel).getByRole("button", { name: "Use Jira" }));
+    expect(resolveConflictMock).toHaveBeenCalledWith({
+      itemId: "board-1802",
+      choices: { title: "remote" },
+    });
   });
 });
 

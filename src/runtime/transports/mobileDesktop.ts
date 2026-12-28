@@ -5,7 +5,7 @@ import type {
 
 type Bridge = NonNullable<Window["lensElectron"]>;
 export type DesktopCommand = Extract<keyof Bridge, `terminal${string}`>
-  | "mockupOpen" | "mockupClose" | "getUserHomePath"
+  | "mockupOpen" | "mockupClose" | "mockupChoices" | "getUserHomePath"
   | "writeFileAttachment" | "writeImageAttachment"
   | "uploadAttachmentStart" | "uploadAttachmentChunk" | "uploadAttachmentFinish" | "uploadAttachmentAbort"
   | "readImageDataUrl" | "readWorkspaceImageDataUrl" | "readToolImageThumbnail";
@@ -131,6 +131,7 @@ export function mobileDesktop(request: DesktopRequest): Omit<Bridge, "invoke" | 
 
   return {
     mockupOpen: input => request("mockupOpen", input),
+    mockupChoices: input => request("mockupChoices", input),
     mockupClose: token => request<void>("mockupClose", { token }).catch(() => undefined),
     async openExternal(url) {
       const target = new URL(url);

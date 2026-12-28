@@ -51,7 +51,7 @@ export function ProjectJobSplit({ jobs, shown, labels, filters, change, inspect,
           {next.length ? next.map(job => row(job, true)) : <small>No scheduled runs for this selection</small>}
         </section>
       </div>
-      <aside data-kind={selected.kind} aria-label="Selected job">
+      <aside className="nxjf-chosen" data-kind={selected.kind} aria-label="Selected job">
         <div className="nxjf-art" aria-hidden="true" />
         <JobPill job={selected} />
         <h2>{humanJobName(selected)}</h2>

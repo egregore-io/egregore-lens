@@ -25,6 +25,8 @@
 }
 
 .nx-pm-pane {
+  /* The same column as every settings page; only the scroll bar stands at the edge of the page. */
+  --page-side: max(2.5rem, calc((100cqw - var(--page-col, 65rem)) / 2 + 2.5rem));
   position: relative;
   width: 100%;
   height: 100%;
@@ -63,22 +65,24 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px 16px;
-  padding: 20px max(26px, calc(var(--lens-corner-room, 0px) + 12px)) 14px 26px;
+  padding: 3.5rem max(var(--page-side), calc(var(--lens-corner-room, 0px) + 12px)) 1.125rem var(--page-side);
 }
+
+.nx-pm-head-title { min-width: 0; }
 
 .nx-pm-head h1 {
   margin: 0;
-  font-size: 1.875rem;
+  font-size: 2.25rem;
   font-weight: 560;
-  line-height: 1.1;
-  letter-spacing: -0.032em;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
   color: var(--lens-providers-title);
 }
 
 .nx-pm-summary {
-  margin: 0;
+  margin: 0.5625rem 0 0;
   color: var(--lens-providers-muted);
-  font-size: 0.90625rem;
+  font-size: 0.96875rem;
 }
 
 .nx-pm-wt {
@@ -91,11 +95,18 @@
   text-underline-offset: 3px;
 }
 
+.nx-pm-controls {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
 /* View segmented toggle */
 .nx-pm-vw {
   display: flex;
   gap: 2px;
-  margin-left: auto;
   padding: 4px;
   border-radius: var(--lens-providers-tile-corner);
   background: var(--lens-providers-well);
@@ -129,7 +140,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 230px;
+  flex: 0 1 200px;
+  min-width: 130px;
   height: 38px;
   padding: 0 13px;
   border-radius: var(--lens-radius-pill);
@@ -233,7 +245,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  padding: 0 20px 24px;
+  padding: 0 var(--page-side) 5.625rem;
   align-items: start;
 }
 
@@ -638,6 +650,7 @@
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
+  margin-inline: var(--page-side);
   border-top: 1px solid var(--lens-providers-line);
 }
 
@@ -968,7 +981,6 @@
   box-shadow:
     inset 0 0 0 1px var(--lens-providers-edge),
     var(--lens-providers-sheet-shadow);
-  animation: nx-pm-sheet-in var(--lens-duration-standard) var(--lens-easing-emphasized);
 }
 
 .nx-pm-sheet-close {
@@ -1119,7 +1131,7 @@
 }
 
 .nx-pm-state-box {
-  margin: 12px 20px 24px;
+  margin: 12px var(--page-side) 24px;
   padding: 28px 24px;
   border-radius: var(--lens-providers-tile-corner);
   background: var(--lens-providers-tile-ground);
@@ -1139,17 +1151,6 @@
   margin: 0;
   color: var(--lens-providers-muted);
   font-size: 0.90625rem;
-}
-
-@keyframes nx-pm-sheet-in {
-  from {
-    opacity: 0;
-    transform: translateX(16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
 }
 
 @keyframes nx-pm-pop-in {
@@ -1176,7 +1177,7 @@
 /* Responsive container rules */
 @container providers-pane (max-width: 1130px) {
   .nx-pm-find {
-    width: 160px;
+    flex-basis: 160px;
   }
   .nx-pm-head {
     gap: 10px 11px;
@@ -1184,16 +1185,21 @@
 }
 
 @container providers-pane (max-width: 900px) {
+  .nx-pm-pane { --page-side: 2.125rem; }
   .nx-pm-head {
-    padding: 16px max(18px, calc(var(--lens-corner-room, 0px) + 10px)) 10px 18px;
+    padding-block: 2.375rem 0.75rem;
     gap: 8px 10px;
   }
   .nx-pm-head h1 {
-    font-size: 1.5625rem;
+    font-size: 1.875rem;
   }
-  .nx-pm-summary {
-    order: 9;
-    flex: 1 1 180px;
+  .nx-pm-head-title {
+    flex: 1 1 100%;
+  }
+  .nx-pm-controls {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
   }
   .nx-pm-vw button span {
     display: none;
@@ -1210,7 +1216,7 @@
   }
   .nx-pm-bt {
     grid-template-columns: minmax(0, 1fr);
-    padding: 0 14px 16px;
+    padding-block-end: 5rem;
   }
   .nx-pm-hero,
   .nx-pm-next-card,
@@ -1245,8 +1251,12 @@
   }
 }
 
+@container providers-pane (max-width: 35rem) {
+  .nx-pm-pane { --page-side: 1.125rem; }
+  .nx-pm-head { padding-block-start: 1.625rem; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .nx-pm-sheet,
   .nx-pm-pop,
   .nx-pm-toast,
   .nx-pm-skel-block {

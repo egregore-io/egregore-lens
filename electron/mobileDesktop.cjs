@@ -3,6 +3,7 @@
 const { randomUUID } = require("node:crypto");
 const { mobileMockups } = require("./mobileMockups.cjs");
 const { resolveMockupRoot, readMockupVersion } = require("./mockupHostCore.cjs");
+const { readChoices, saveChoice } = require("./mockupChoices.cjs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -437,6 +438,11 @@ function createMobileDesktop(
         case "mockupClose":
           mobileMockups.close(args.token, sender.id);
           return null;
+        case "mockupChoices": {
+          const shown = mobileMockups.fileOf(args.token, sender.id);
+          if (!shown) throw new Error("Mock-up unavailable.");
+          return args.change ? saveChoice(shown, args.change) : readChoices(shown);
+        }
         case "getUserHomePath": return os.homedir();
         case "writeImageAttachment": return upload(args, attachmentStorageRoot, true, logMobileAttachmentWritten);
         case "writeFileAttachment": return upload(args, attachmentStorageRoot, false, logMobileAttachmentWritten);

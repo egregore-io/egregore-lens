@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  assertGatewayLibsqlBundled,
+  assertKnownBundledDigestsBundled,
+  gatewayLibsqlPackageFor,
+} from "./bundle-electron-nexus.mjs";
+
+test("assertKnownBundledDigestsBundled fails closed when missing or invalid and passes when valid", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "lens-known-digests-"));
+  try {
+    await assert.rejects(() => assertKnownBundledDigestsBundled(tmp), /known-bundled-digests\.json/);
+    const pluginsDir = path.join(tmp, "plugins");
+    await fs.mkdir(pluginsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(pluginsDir, "known-bundled-digests.json"),
+      JSON.stringify({ schemaVersion: 1, digests: {} }),
+    );
+    await assert.rejects(() => assertKnownBundledDigestsBundled(tmp), /non-empty digests/);
+    await fs.writeFile(
+      path.join(pluginsDir, "known-bundled-digests.json"),
+      JSON.stringify({ schemaVersion: 1, digests: { proxy: ["a".repeat(64)] } }),
+    );
+    await assertKnownBundledDigestsBundled(tmp);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("gatewayLibsqlPackageFor maps supported targets", () => {
+  assert.equal(gatewayLibsqlPackageFor("linux", "x64"), "@libsql/linux-x64-gnu");
+  assert.equal(gatewayLibsqlPackageFor("win32", "x64"), "@libsql/win32-x64-msvc");
+  assert.equal(gatewayLibsqlPackageFor("darwin", "arm64"), "@libsql/darwin-arm64");
+});
+
+test("assertGatewayLibsqlBundled fails closed when index.node is missing and passes when present", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "lens-libsql-gate-"));
+  try {
+    await assert.rejects(
+      () => assertGatewayLibsqlBundled(tmp, "linux", "x64"),
+      /@libsql\/linux-x64-gnu\/index\.node/,
+    );
+    const addonDir = path.join(tmp, "gateway", "node_modules", "@libsql", "linux-x64-gnu");
+    await fs.mkdir(addonDir, { recursive: true });
+    await fs.writeFile(path.join(addonDir, "index.node"), "stub");
+    assert.equal(await assertGatewayLibsqlBundled(tmp, "linux", "x64"), "@libsql/linux-x64-gnu");
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

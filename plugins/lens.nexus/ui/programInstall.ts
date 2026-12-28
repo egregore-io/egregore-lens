@@ -156,8 +156,14 @@ function createInstaller(ui: NexusUi, key: string) {
     if (reading || snapshot.busy) { dirty = true; return; }
     reading = true;
     const before = mutation;
+    let lookupTimeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await ui.ctx.backend.invoke<Inventory | null>("harness_installations", scope);
+      const result = await Promise.race([
+        ui.ctx.backend.invoke<Inventory | null>("harness_installations", scope),
+        new Promise<never>((_, reject) => {
+          lookupTimeout = setTimeout(() => reject(new Error("installation_lookup_timeout")), 120_000);
+        }),
+      ]);
       if (!local() || before !== mutation) return;
       if (result === null) {
         update({ available: false, harnesses: (Object.keys(makerSites) as LaunchableHarness[])
@@ -171,9 +177,17 @@ function createInstaller(ui: NexusUi, key: string) {
         ? result.jobs.find(j => j.jobId === job.jobId && j.kind === job.kind)
         : result.jobs.find(j => j.jobId !== dismissed && j.state !== "ready" && j.state !== "cancelled");
       if (found) apply(found);
-    } catch {
-      if (local() && before === mutation) update({ error: "Could not check the installation." });
+    } catch (err) {
+      const timedOut = err instanceof Error && err.message === "installation_lookup_timeout";
+      if (local() && before === mutation) {
+        update({
+          error: timedOut
+            ? "Timed out after 2 minutes while checking installations."
+            : "Could not check the installation.",
+        });
+      }
     } finally {
+      clearTimeout(lookupTimeout);
       reading = false;
       if (dirty && !snapshot.busy) { dirty = false; void refresh(); }
       else watch();

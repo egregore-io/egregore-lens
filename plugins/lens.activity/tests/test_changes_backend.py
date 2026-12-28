@@ -2681,6 +2681,9 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
     world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from lens.domains.projects import action_items
+    from lens_activity.changes_store import ChangesStore
+
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: 1_700_000_500_000)
 
     repo_root = tmp_path / "multi-change-repo"
     repo_root.mkdir()
@@ -2729,14 +2732,23 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
     detail_one = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_one)
     assert detail_one["passPlan"]["buttonLabel"] == "Pass it"
     assert detail_one["passPlan"]["keptOpen"] == [
-        {"ref": core.ref, "otherCount": 1, "message": f"{core.ref} stays open, one more change is in review"}
+        {
+            "ref": core.ref,
+            "otherCount": 1,
+            "passedCount": 1,
+            "totalCount": 2,
+            "stillToDo": None,
+            "staleBranches": [],
+            "message": f"{core.ref} stays open (1 of 2 changes passed)",
+        }
     ]
 
     ck_one = f"{repo_id}:branch:{branch_one}"
     pass_one = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_one, verdict="pass")["verdict"]
     assert pass_one["ticketEffects"]["closed"] == []
-    assert pass_one["ticketEffects"]["keptOpen"][0]["message"] == f"{core.ref} stays open, one more change is in review"
-    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert pass_one["ticketEffects"]["keptOpen"][0]["message"] == f"{core.ref} stays open (1 of 2 changes passed)"
+    assert pass_one["ticketEffects"]["note"] == f"{core.ref} stays open (1 of 2 changes passed)"
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_progress"
     assert _read_ticket_status_and_latest_author(child_plain.id)[0] == "todo"
 
     # Now branch 2 is the LAST unpassed change for core -> preview says it closes core and child_plain,
@@ -2747,7 +2759,11 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
         {
             "ref": child_own_branch.ref,
             "otherCount": 1,
-            "message": f"{child_own_branch.ref} stays open, one more change is in review",
+            "passedCount": 1,
+            "totalCount": 2,
+            "stillToDo": None,
+            "staleBranches": [],
+            "message": f"{child_own_branch.ref} stays open (1 of 2 changes passed)",
         }
     ]
 
@@ -2776,7 +2792,7 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
     core_status, core_author = _read_ticket_status_and_latest_author(core.id)
     assert core_status == "done" and core_author == REVIEWER.name
     assert _read_ticket_status_and_latest_author(child_plain.id)[0] == "done"
-    assert _read_ticket_status_and_latest_author(child_own_branch.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child_own_branch.id)[0] == "in_progress"
 
     # If Action Board refuses closing when child's own branch passes, the pass STILL counts and says what was not closed.
     ck_child = f"{repo_id}:branch:{branch_child}"
@@ -2800,7 +2816,7 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
             "message": f"{child_own_branch.ref} was not closed. The board refused it.",
         }
     ]
-    assert _read_ticket_status_and_latest_author(child_own_branch.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child_own_branch.id)[0] == "in_progress"
 
 
 def test_stop_moves_only_core_ticket_to_in_progress_and_unclear_core_closes_nothing(
@@ -2896,9 +2912,15 @@ def test_stop_moves_only_core_ticket_to_in_progress_and_unclear_core_closes_noth
     assert _read_ticket_status_and_latest_author(todo_ticket.id)[0] == "todo"
 
 
-def test_older_and_in_progress_sibling_branches_do_not_block_pass_closing(
-    world: ChangesWorld, tmp_path: Path
+def test_in_progress_sibling_blocks_closing_while_older_and_stale_branches_do_not(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    from lens_activity.changes_store import ChangesStore
+
+    eight_days_s = 8 * 24 * 60 * 60
+    base_now_s = 1_700_000_500 + eight_days_s
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: base_now_s * 1000)
+
     repo_root = tmp_path / "sibling-stage-repo"
     repo_root.mkdir()
     git(repo_root, "init", "-q", "-b", "main")
@@ -2912,18 +2934,28 @@ def test_older_and_in_progress_sibling_branches_do_not_block_pass_closing(
     ticket = world.create_ticket(project_id, title="Active feature ticket", status="in_progress")
     slug = ticket.ref.lower().replace("-", "")
 
-    # Older branch from before enabledAt (no review activity).
-    git(repo_root, "checkout", "-q", "-b", f"feat/{slug}-old-attempt-builder")
+    # Older branch from before enabledAt (no review activity) -> never counts or blocks.
+    br_old = f"feat/{slug}-old-attempt-builder"
+    git(repo_root, "checkout", "-q", "-b", br_old)
     (repo_root / "old.ts").write_text("export const old = 1;\n", encoding="utf-8")
     git(repo_root, "add", "old.ts")
     git(repo_root, "commit", "-q", "-m", "Old attempt", at=1_650_000_000)
 
-    # Recent branch that is still In progress (not handed over / not in review).
+    # Branch created after enabledAt with no commit for 8 days -> stale, only named, does not hold.
     git(repo_root, "checkout", "-q", "main")
-    git(repo_root, "checkout", "-q", "-b", f"feat/{slug}-wip-experiment-builder")
+    br_stale = f"feat/{slug}-stale-wip-builder"
+    git(repo_root, "checkout", "-q", "-b", br_stale)
+    (repo_root / "stale.ts").write_text("export const stale = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "stale.ts")
+    git(repo_root, "commit", "-q", "-m", "Stale experiment", at=1_700_000_100)
+
+    # Recent branch that is still In progress (2 days old) -> DOES hold the ticket open.
+    git(repo_root, "checkout", "-q", "main")
+    br_wip = f"feat/{slug}-wip-experiment-builder"
+    git(repo_root, "checkout", "-q", "-b", br_wip)
     (repo_root / "wip.ts").write_text("export const wip = 1;\n", encoding="utf-8")
     git(repo_root, "add", "wip.ts")
-    git(repo_root, "commit", "-q", "-m", "Experiment", at=1_700_000_100)
+    git(repo_root, "commit", "-q", "-m", "Recent experiment", at=base_now_s - 2 * 24 * 60 * 60)
 
     # Ready branch being reviewed and passed.
     git(repo_root, "checkout", "-q", "main")
@@ -2931,14 +2963,34 @@ def test_older_and_in_progress_sibling_branches_do_not_block_pass_closing(
     git(repo_root, "checkout", "-q", "-b", br_ready)
     (repo_root / "ready.ts").write_text("export const ready = 1;\n", encoding="utf-8")
     git(repo_root, "add", "ready.ts")
-    git(repo_root, "commit", "-q", "-m", "Ready fix", at=1_700_000_200)
+    git(repo_root, "commit", "-q", "-m", "Ready fix", at=base_now_s - 60)
     ck_ready = f"{repo_id}:branch:{br_ready}"
     world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_ready, ready=True)
 
     detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_ready)
-    assert detail["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
-    assert detail["passPlan"]["keptOpen"] == []
+    assert detail["passPlan"]["buttonLabel"] == "Pass it"
+    assert detail["passPlan"]["keptOpen"][0]["otherCount"] == 1
+    assert detail["passPlan"]["keptOpen"][0]["staleBranches"] == [br_stale]
+    assert br_old not in detail["passPlan"]["note"]
+    assert br_stale in detail["passPlan"]["note"]
+    assert "1 of 2 changes passed" in detail["passPlan"]["note"]
 
+    verdict = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="pass")["verdict"]
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
+    assert "1 of 2 changes passed" in verdict["ticketEffects"]["note"]
+    assert br_stale in verdict["ticketEffects"]["note"]
+
+    # Once the recent clock advances so br_wip is also older than 7 days, passing closes the ticket
+    # while naming both stale branches (and still ignoring the pre-enabledAt older branch).
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: (base_now_s + eight_days_s) * 1000)
+    detail_after = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_ready)
+    assert detail_after["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+    assert detail_after["passPlan"]["keptOpen"] == []
+    assert br_stale in detail_after["passPlan"]["note"]
+    assert br_wip in detail_after["passPlan"]["note"]
+    assert br_old not in detail_after["passPlan"]["note"]
+
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="withdraw")
     world.run("activity.change_verdict", projectId=project_id, changeKey=ck_ready, verdict="pass")
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
 
@@ -3706,9 +3758,12 @@ def test_reassigned_reviewer_invalidates_former_pass_and_stop_while_keeping_them
 
 
 def test_ticket_closing_uses_same_review_pass_rule_on_reassigned_reviewer(
-    world: ChangesWorld, tmp_path: Path
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from lens.plugin.tools import PluginToolCaller
+    from lens_activity.changes_store import ChangesStore
+
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: 1_700_000_500_000)
 
     repo_root = tmp_path / "closing-reassigned-repo"
     repo_root.mkdir()
@@ -3769,9 +3824,9 @@ def test_ticket_closing_uses_same_review_pass_rule_on_reassigned_reviewer(
     assert detail_two["passPlan"]["buttonLabel"] == "Pass it"
     assert any(item["ref"] == ticket.ref for item in detail_two["passPlan"]["keptOpen"])
 
-    # Passing branch 2 must NOT close the ticket while branch 1 awaits Reviewer B.
+    # Passing branch 2 must NOT close the ticket while branch 1 awaits Reviewer B; it moves to in_progress.
     world.run("activity.change_verdict", projectId=project_id, changeKey=ck_two, verdict="pass")
-    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
 
     # Once Reviewer B passes branch 1, the ticket closes cleanly.
     world.tool("activity__change_verdict", rev_b, projectId=project_id, changeKey=ck_one, verdict="pass")
@@ -3973,8 +4028,12 @@ def test_merge_only_ticket_reference_preserves_reviewer_and_gate_enforcement(
 
 
 def test_stopped_merge_beyond_100_merges_still_blocks_ticket_closing(
-    world: ChangesWorld, tmp_path: Path
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    from lens_activity.changes_store import ChangesStore
+
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: 1_700_006_000_000)
+
     repo_root = tmp_path / "many-merges-stop-repo"
     repo_root.mkdir()
     git(repo_root, "init", "-q", "-b", "main")
@@ -5342,6 +5401,51 @@ def test_agents_can_list_changes_with_a_finished_merge_in_them(world: ChangesWor
     assert repo["outer_merge"] in {merge["oid"] for merge in listed["merges"]}
 
 
+def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, tmp_path: Path):
+    """An answer with a field its tool does not declare is refused, so each one is called with everything filled in."""
+    from lens.domains.projects import role_policies
+
+    repo = init_sample_repo(tmp_path / "answers-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"])
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+    ticket = world.create_ticket(project_id, title="Draft flag", status="in_review")
+    world.live_agents.update({a.agent_id: (a.name, "seed") for a in (MAKER, REVIEWER)})
+    role_policies.set_policy(project_id, {"pm": MAKER.agent_id, "members": {
+        MAKER.agent_id: {"roles": ["pm"]}, REVIEWER.agent_id: {"roles": ["reviewer"]}}})
+    change = {"projectId": project_id, "changeKey": f"{repo_id}:branch:{repo['wip_branch']}"}
+    place = {"repoId": repo_id, "branch": repo["wip_branch"]}
+    called: set[str] = set()
+
+    def call(name: str, who: PluginToolCaller, **arguments: Any) -> Any:
+        called.add(name)
+        return world.tool(f"activity__{name}", who, **arguments)
+
+    build = {"ticket": ticket.ref, "source": "test.queue", "kind": "build", "key": "run-1"}
+    call("set", MAKER, **build, state="running", label="Tests")
+    call("set", MAKER, **build, state="failed", label="Tests", commit=repo["wip_oid"], logPath="/logs/run.log", durationS=42)
+    assert [entry["state"] for entry in call("list", MAKER, ticket=ticket.ref)["entries"]] == ["failed"]
+
+    call("change_builder_note", MAKER, **change, **place, note="Adds the draft flag.")
+    world.run("activity.change_link_ticket", **change, ticketRef=ticket.ref)
+    call("change_assign", MAKER, **change, role="reviewer", agentId=REVIEWER.agent_id)
+    call("change_proof_add", MAKER, **change, proof={"kind": "test_flip", "label": "Draft", "before": "failed", "now": "passed"})
+    call(
+        "change_explain", REVIEWER, **change, **place, title="Draft flag", summary="A flag.", explanation="Adds a flag.",
+        before="No flag.", now="A flag.", implications={"risk": "None."}, steps=[{"title": "Flag", "text": "New.", "files": ["draft.py"]}],
+        tag="normal", tagReason="Small.", tags=["Draft"],
+    )
+    call("change_verdict", REVIEWER, **change, verdict="stop", reason="Name it.")
+    call("change_verdict", REVIEWER, **change, verdict="pass", reason="Named.")
+    world.link_commit_attribution(
+        ticket.id, to_type="merge_commit", to_ref=repo["outer_merge"], agent_id=MAKER.agent_id, agent_name=MAKER.name
+    )
+    listed = call("changes_list", MAKER, projectId=project_id, includeOlderBranches=True)
+    assert listed["merges"] and repo["wip_branch"] in {branch["branch"] for branch in listed["branches"]}
+
+    declared = json.loads((Path(__file__).resolve().parents[1] / "lens-plugin.json").read_text(encoding="utf-8"))
+    assert called == {tool["id"] for tool in declared["contributes"]["agentTools"]}
+
+
 def test_merge_ends_from_git_target_line_and_counts_under_released(
     world: ChangesWorld,
     tmp_path: Path,
@@ -5414,9 +5518,13 @@ def test_merge_ends_from_git_target_line_and_counts_under_released(
 def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_other_changes(
     world: ChangesWorld,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     from lens.domains.projects import action_items
     from lens.schemas import ActionItemUpdateArgs
+    from lens_activity.changes_store import ChangesStore
+
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: 1_700_001_000_000)
 
     repo_root = tmp_path / "merge-autoclose-repo"
     repo_root.mkdir()
@@ -5542,7 +5650,7 @@ def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_oth
     first_detail = world.run(
         "activity.change_detail", projectId=project_id, repoId=repo_id, oid=first_merge_oid
     )
-    assert _read_ticket_status_and_latest_author(shared_ticket.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(shared_ticket.id)[0] == "in_progress"
     assert first_detail["mergeCloseEffects"]["closed"] == []
     assert first_detail["mergeCloseEffects"]["keptOpen"][0]["ref"] == shared_ticket.ref
 
@@ -5936,6 +6044,8 @@ def test_manual_merge_validates_inputs_rejects_repo_mismatch_recovers_on_save_fa
 ):
     from lens_activity.changes_store import ChangesStore
 
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: 1_700_000_500_000)
+
     repo_a = tmp_path / "manual-guard-repo-a"
     repo_a.mkdir()
     git(repo_a, "init", "-q", "-b", "main")
@@ -5983,7 +6093,7 @@ def test_manual_merge_validates_inputs_rejects_repo_mismatch_recovers_on_save_fa
             repoId=repo_b_id,
             gateId="install",
         )
-    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
 
     # Now remove the duplicate branch in repo_b so repo_a is the sole change for this ticket,
     # and advance repo_a to Merge via Review pass + manual Tests.
@@ -6275,3 +6385,636 @@ def test_manual_merge_concurrency_planning_error_and_reopen_failure_preserve_rec
     assert _read_ticket_status_and_latest_author(child.id)[0] == "in_progress"
     final_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch)
     assert "install" not in final_detail["gateEvents"]
+
+
+def test_reviewer_reminder_on_ticket_pass_and_one_hour_idle_wait_respects_job_switch(
+    world: ChangesWorld,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from lens.domains.board import delivery as board_delivery
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board import store as board_store
+    from lens.domains.projects.action_items import _write_transaction
+
+    repo_root = tmp_path / "review-reminder-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.txt").write_text("base\n", encoding="utf-8")
+    git(repo_root, "add", "base.txt")
+    git(repo_root, "commit", "-q", "-m", "Base commit", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="reminder-demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    builder_id = "a_s_" + "a" * 32
+    reviewer_id = "a_s_" + "b" * 32
+    other_reviewer_id = "a_s_" + "c" * 32
+    world.live_agents = {
+        builder_id: ("Builder", "builder-seed"),
+        reviewer_id: ("Reviewer", "reviewer-seed"),
+        other_reviewer_id: ("ReviewerTwo", "reviewer-two-seed"),
+    }
+
+    sent: list[dict[str, Any]] = []
+
+    async def _capture_deliver(_app: Any, recipient: str, body: str, **_kw: Any) -> str:
+        sent.append({"to": recipient, "body": body})
+        return f"m_rem_{len(sent)}"
+
+    monkeypatch.setattr(board_delivery, "deliver_via_lens_nexus_async", _capture_deliver)
+
+    # 1. Ticket passed directly while its open change has no verdict -> immediate short message to reviewer, pass NOT refused.
+    # A second open branch on the same ticket assigned to another reviewer must NOT be sent to ticket reviewer A.
+    ticket_pass = world.create_ticket(project_id, title="Direct pass reminder check", status="in_review")
+    slug_pass = ticket_pass.ref.lower().replace("-", "")
+    br_pass = f"feat/{slug_pass}-direct-pass-work"
+    br_other_reviewer = f"feat/{slug_pass}-assigned-elsewhere"
+    git(repo_root, "checkout", "-q", "-b", br_pass, "main")
+    (repo_root / "pass.txt").write_text("work\n", encoding="utf-8")
+    git(repo_root, "add", "pass.txt")
+    git(repo_root, "commit", "-q", "-m", f"Work for {ticket_pass.ref}", at=1_700_000_100)
+    git(repo_root, "checkout", "-q", "-b", br_other_reviewer, "main")
+    (repo_root / "other.txt").write_text("other work\n", encoding="utf-8")
+    git(repo_root, "add", "other.txt")
+    git(repo_root, "commit", "-q", "-m", f"Other branch for {ticket_pass.ref}", at=1_700_000_150)
+    git(repo_root, "checkout", "-q", "main")
+
+    # Assign br_other_reviewer to other_reviewer_id directly on the change before the ticket pass.
+    world.run(
+        "activity.change_assign",
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_other_reviewer}",
+        role="reviewer",
+        agentId=other_reviewer_id,
+    )
+
+    with _write_transaction() as conn:
+        board_store.ensure_board_schema(conn)
+        board_store._ensure_board_item_from_canonical_conn(conn, ticket_pass.id)
+        started = board_store.start_review_round_conn(
+            conn,
+            item_id=ticket_pass.id,
+            reviewer_id=reviewer_id,
+            actor=builder_id,
+            status="in_review",
+        )
+        verdict_ev = board_store.record_review_verdict_conn(
+            conn,
+            item_id=ticket_pass.id,
+            round_ref=started["roundRef"],
+            verdict="PASS",
+            body="Looks good",
+            actor=reviewer_id,
+            actor_name="Reviewer",
+        )
+
+    # Process the ticket-pass event: pass stands and reviewer gets one short reminder ONLY for their own branch.
+    board_hooks.process_event(verdict_ev["event"])
+    assert len(sent) == 1
+    assert sent[0]["to"] == reviewer_id
+    assert f"You passed {ticket_pass.ref}, but the change is still open" in sent[0]["body"]
+    assert f"lens://project/{project_id}/change/{repo_id}/branch/{br_pass}" in sent[0]["body"]
+    assert br_other_reviewer not in sent[0]["body"]
+
+    # Re-processing the same event does NOT double-send.
+    board_hooks.process_event(verdict_ev["event"])
+    assert len(sent) == 1
+
+    # A mirrored change PASS (with changeKey set) does NOT trigger a spurious "forgot the change" reminder.
+    mirrored_event = dict(verdict_ev["event"])
+    mirrored_event["id"] = "ev_mirrored_pass_check"
+    mirrored_event["payload"] = {**verdict_ev["event"]["payload"], "changeKey": f"{repo_id}:branch:{br_pass}"}
+    board_hooks.process_event(mirrored_event)
+    assert len(sent) == 1
+
+    # When the Jobs-page switch is OFF, passing another ticket sends nothing.
+    ticket_off = world.create_ticket(project_id, title="Disabled job switch check", status="in_review")
+    slug_off = ticket_off.ref.lower().replace("-", "")
+    br_off = f"feat/{slug_off}-switch-off-work"
+    git(repo_root, "checkout", "-q", "-b", br_off, "main")
+    (repo_root / "off.txt").write_text("off\n", encoding="utf-8")
+    git(repo_root, "add", "off.txt")
+    git(repo_root, "commit", "-q", "-m", f"Work for {ticket_off.ref}", at=1_700_000_200)
+    git(repo_root, "checkout", "-q", "main")
+    with _write_transaction() as conn:
+        board_store.ensure_board_schema(conn)
+        board_store._ensure_board_item_from_canonical_conn(conn, ticket_off.id)
+        started_off = board_store.start_review_round_conn(
+            conn, item_id=ticket_off.id, reviewer_id=reviewer_id, actor=builder_id, status="in_review"
+        )
+        verdict_off = board_store.record_review_verdict_conn(
+            conn, item_id=ticket_off.id, round_ref=started_off["roundRef"], verdict="PASS", body="ok", actor=reviewer_id
+        )
+    unreg = board_hooks.register_review_reminder_enabled_check(lambda: False)
+    try:
+        board_hooks.process_event(verdict_off["event"])
+    finally:
+        unreg()
+    assert len(sent) == 1
+    git(repo_root, "branch", "-D", "-q", br_off)
+
+    # 2. Waiting change: quiet under 1h and while reviewer is working; sends ONCE after 1h while reviewer is idle.
+    ticket_wait = world.create_ticket(project_id, title="Waiting review reminder check", status="in_review")
+    slug_wait = ticket_wait.ref.lower().replace("-", "")
+    br_wait = f"feat/{slug_wait}-waiting-review"
+    git(repo_root, "checkout", "-q", "-b", br_wait, "main")
+    (repo_root / "wait.txt").write_text("wait\n", encoding="utf-8")
+    git(repo_root, "add", "wait.txt")
+    git(repo_root, "commit", "-q", "-m", f"Work for {ticket_wait.ref}", at=1_700_000_300)
+    git(repo_root, "checkout", "-q", "main")
+    with _write_transaction() as conn:
+        board_store.ensure_board_schema(conn)
+        board_store._ensure_board_item_from_canonical_conn(conn, ticket_wait.id)
+        board_store.start_review_round_conn(
+            conn, item_id=ticket_wait.id, reviewer_id=reviewer_id, actor=builder_id, status="in_review"
+        )
+    wait_start_ms = int(time.time() * 1000)
+
+    facts_box: dict[str, dict[str, Any]] = {}
+
+    async def _fake_facts(_app: Any) -> dict[str, dict[str, Any]]:
+        return dict(facts_box)
+
+    monkeypatch.setattr(board_delivery, "collect_nexus_runtime_facts_async", _fake_facts)
+
+    # Wire verb rejects caller-supplied nowMs and uses server clock only.
+    with pytest.raises(Exception):
+        world.run(
+            "activity.review_reminder_check", projectId=project_id, nowMs=wait_start_ms + 75 * 60 * 1000
+        )
+
+    from lens_activity.changes_store import ChangesStore
+
+    clock = {"now": wait_start_ms + 30 * 60 * 1000}
+    monkeypatch.setattr(ChangesStore, "now_ms", staticmethod(lambda: clock["now"]))
+
+    # Under 1 hour (30m) even while idle -> nothing sent.
+    facts_box[reviewer_id] = {"fresh": True, "turnActive": False, "backgroundTasks": 0, "liveSubagents": 0}
+    res_early = world.run("activity.review_reminder_check", projectId=project_id)
+    assert res_early["reminded"] == 0
+    assert len(sent) == 1
+
+    # Over 1 hour (75m) while reviewer IS working -> nothing sent.
+    clock["now"] = wait_start_ms + 75 * 60 * 1000
+    facts_box[reviewer_id] = {"fresh": True, "turnActive": True, "backgroundTasks": 0, "liveSubagents": 0}
+    res_busy = world.run("activity.review_reminder_check", projectId=project_id)
+    assert res_busy["reminded"] == 0
+    assert len(sent) == 1
+
+    # Over 1 hour (75m) while reviewer is idle, BUT Jobs-page switch is OFF -> nothing sent.
+    facts_box[reviewer_id] = {"fresh": True, "turnActive": False, "backgroundTasks": 0, "liveSubagents": 0}
+    unreg_sched = board_hooks.register_review_reminder_enabled_check(lambda: False)
+    try:
+        res_disabled = world.run("activity.review_reminder_check", projectId=project_id)
+    finally:
+        unreg_sched()
+    assert res_disabled["reminded"] == 0
+    assert res_disabled.get("skipped") == "disabled"
+    assert len(sent) == 1
+
+    # Over 1 hour (75m) while reviewer is NOT working and switch is ON -> sends ONCE to reviewer only, with change link.
+    res_due = world.run("activity.review_reminder_check", projectId=project_id)
+    assert res_due["reminded"] == 1
+    assert len(sent) == 2
+    assert sent[1]["to"] == reviewer_id
+    assert ticket_wait.ref in sent[1]["body"]
+    assert f"lens://project/{project_id}/change/{repo_id}/branch/{br_wait}" in sent[1]["body"]
+
+    # Running again 3 hours later -> NEVER sends a second message (strictly once, no escalation).
+    clock["now"] = wait_start_ms + 4 * 60 * 60 * 1000
+    res_again = world.run("activity.review_reminder_check", projectId=project_id)
+    assert res_again["reminded"] == 0
+    assert len(sent) == 2
+
+
+def test_builtin_review_reminder_job_seeds_on_jobs_page_and_tracks_switch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import sys
+
+    nexus_root = Path(__file__).resolve().parents[2] / "lens.nexus"
+    if str(nexus_root) not in sys.path:
+        sys.path.insert(0, str(nexus_root))
+    fake_nexus = tmp_path / "nexus"
+    fake_nexus.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_nexus.chmod(0o755)
+    monkeypatch.setenv("NEXUS_BIN", str(fake_nexus))
+    from lens_nexus_plugin.nexus_loops_fallback import FallbackLoopService
+    from lens_nexus_plugin.review_reminder_job import (
+        REVIEW_REMINDER_JOB_NAME,
+        ensure_review_reminder_job,
+        is_review_reminder_job_enabled,
+    )
+
+    fallback = FallbackLoopService(tmp_path / "jobs-state")
+    monkeypatch.setattr(sys, "executable", "/opt/transient-worktree/.venv/bin/egregore-lens-desktop")
+    first = ensure_review_reminder_job(fallback)
+    assert first["seeded"] is True
+    job_id = first["id"]
+    assert Path(first["script"]).is_file()
+    assert is_review_reminder_job_enabled(fallback) is True
+    seeded_row = next(row for row in fallback.snapshot()["loops"] if row["id"] == job_id)
+    assert "transient-worktree" not in seeded_row["command"]
+    assert "-I" in seeded_row["command"]
+
+    # Idempotent second call never duplicates the job.
+    second = ensure_review_reminder_job(fallback)
+    assert second["seeded"] is False
+    assert second["id"] == job_id
+    loops = fallback.snapshot()["loops"]
+    matching = [row for row in loops if row["name"] == REVIEW_REMINDER_JOB_NAME]
+    assert len(matching) == 1
+
+    # Turning the switch off on the Jobs page flips the reader to False; turning back on flips to True.
+    fallback.set_enabled(job_id, False)
+    assert is_review_reminder_job_enabled(fallback) is False
+    fallback.set_enabled(job_id, True)
+    assert is_review_reminder_job_enabled(fallback) is True
+
+    # Deleting the job keeps it permanently off and never re-seeds it.
+    fallback.delete(job_id)
+    assert is_review_reminder_job_enabled(fallback) is False
+    third = ensure_review_reminder_job(fallback)
+    assert third["seeded"] is False
+
+    # Execute the deployed standalone script with isolated `python3 -I` against a real AF_UNIX reply.sock.
+    import socket
+    import struct
+
+    data_home = tmp_path / "lens-home"
+    sock_path = data_home / "comment-reply" / "reply.sock"
+    sock_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    received: list[dict[str, Any]] = []
+
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(sock_path))
+    sock_path.chmod(0o600)
+    srv.listen(2)
+    srv.settimeout(5.0)
+
+    def _serve_one() -> None:
+        conn, _ = srv.accept()
+        with conn:
+            hdr = conn.recv(4)
+            (n,) = struct.unpack(">I", hdr)
+            body = b""
+            while len(body) < n:
+                body += conn.recv(n - len(body))
+            received.append(json.loads(body.decode("utf-8")))
+            resp = json.dumps({"v": 1, "ok": True, "result": {"reminded": 0, "checked": 1}}).encode("utf-8")
+            conn.sendall(struct.pack(">I", len(resp)) + resp)
+
+    t = threading.Thread(target=_serve_one, daemon=True)
+    t.start()
+    try:
+        import shlex
+
+        proc = subprocess.run(
+            [*shlex.split(seeded_row["command"]), "--data-home", str(data_home)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    finally:
+        t.join(timeout=5)
+        srv.close()
+
+    assert len(received) == 1
+    assert received[0]["kind"] == "cli_invoke"
+    assert received[0]["method"] == "activity.review_reminder_check"
+    assert json.loads(proc.stdout)["ok"] is True
+
+    # LoopCommands must NOT mark built-in jobs seeded after a transient seeding failure; it retries on next list.
+    from lens_nexus_plugin import loop_commands
+
+    fallback_retry = FallbackLoopService(tmp_path / "jobs-retry-state")
+    attempts = {"pending": 0, "reminder": 0}
+
+    def _ok_pending(_svc: Any) -> dict[str, Any]:
+        attempts["pending"] += 1
+        return {"seeded": True}
+
+    def _flaky_reminder(svc: Any) -> dict[str, Any]:
+        attempts["reminder"] += 1
+        if attempts["reminder"] == 1:
+            raise OSError("temporary scheduler lock")
+        return ensure_review_reminder_job(svc)
+
+    monkeypatch.setattr(loop_commands, "ensure_pending_installs_job", _ok_pending)
+    monkeypatch.setattr(loop_commands, "ensure_review_reminder_job", _flaky_reminder)
+    cmds = loop_commands.LoopCommands(lambda: None, service=fallback_retry, seed_builtin_jobs=False)
+    cmds._seed_builtin_jobs = True
+    cmds._seed_builtin_jobs_sync()
+    assert attempts == {"pending": 1, "reminder": 1}
+    assert cmds._pending_installs_seeded is True
+    assert cmds._review_reminder_seeded is False
+    assert cmds._builtin_seeded is False
+
+    # Next loops_list retries ONLY the failed job and marks seeding complete once both succeed.
+    orig_snapshot = fallback_retry.snapshot
+    monkeypatch.setattr(
+        fallback_retry,
+        "snapshot",
+        lambda *a, **kw: {**orig_snapshot(*a, **kw), "scheduler": "in-process", "companion_ready": True},
+    )
+    asyncio.run(cmds.loops_list(loop_commands.LoopScope()))
+    assert attempts == {"pending": 1, "reminder": 2}
+    assert cmds._review_reminder_seeded is True
+    assert cmds._builtin_seeded is True
+    assert is_review_reminder_job_enabled(fallback_retry) is True
+
+
+def test_still_to_do_note_in_progress_merge_guard_and_manual_done(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+    from lens_activity.changes_store import ChangesStore
+
+    eight_days_s = 8 * 24 * 60 * 60
+    base_now_s = 1_700_000_500 + eight_days_s
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: base_now_s * 1000)
+
+    repo_root = tmp_path / "ticket-guard-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="guard-demo")
+    world.run(
+        "activity.change_config_set",
+        projectId=project_id,
+        enabledAt=1_700_000_000_000,
+        mergeCloseSince=1_700_000_000_000,
+    )
+
+    ticket = world.create_ticket(project_id, title="Multi-part guarded ticket", status="in_review")
+    slug = ticket.ref.lower().replace("-", "")
+
+    # 1. Three active branches: one ready for review, one in progress, one in review, plus one stale (>7d).
+    br_stale = f"feat/{slug}-stale-note-builder"
+    git(repo_root, "checkout", "-q", "-b", br_stale)
+    (repo_root / "stale.ts").write_text("export const stale = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "stale.ts")
+    git(repo_root, "commit", "-q", "-m", "Stale part", at=1_700_000_100)
+
+    git(repo_root, "checkout", "-q", "main")
+    br_wip = f"feat/{slug}-wip-part-builder"
+    git(repo_root, "checkout", "-q", "-b", br_wip)
+    (repo_root / "wip.ts").write_text("export const wip = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "wip.ts")
+    git(repo_root, "commit", "-q", "-m", "WIP part", at=base_now_s - 3600)
+
+    git(repo_root, "checkout", "-q", "main")
+    br_rev = f"feat/{slug}-review-part-builder"
+    git(repo_root, "checkout", "-q", "-b", br_rev)
+    (repo_root / "rev.ts").write_text("export const rev = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "rev.ts")
+    git(repo_root, "commit", "-q", "-m", "Review part", at=base_now_s - 1800)
+    ck_rev = f"{repo_id}:branch:{br_rev}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_rev, ready=True)
+
+    git(repo_root, "checkout", "-q", "main")
+    br_pass = f"feat/{slug}-first-pass-builder"
+    git(repo_root, "checkout", "-q", "-b", br_pass)
+    (repo_root / "pass.ts").write_text("export const pass = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "pass.ts")
+    git(repo_root, "commit", "-q", "-m", "First pass part", at=base_now_s - 600)
+    ck_pass = f"{repo_id}:branch:{br_pass}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_pass, ready=True)
+
+    detail_three = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_pass)
+    assert detail_three["passPlan"]["buttonLabel"] == "Pass it"
+    assert "1 of 3 changes passed" in detail_three["passPlan"]["note"]
+    assert br_stale in detail_three["passPlan"]["note"]
+
+    # 2. Merging br_pass while br_wip (in_progress) and br_rev (review) remain open keeps ticket open and explains why.
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_pass}'", br_pass, at=base_now_s - 300)
+    first_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_pass)
+    merge_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=first_merge_oid)
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
+    assert merge_detail["mergeCloseEffects"]["closed"] == []
+    assert "1 of 3 changes passed" in merge_detail["mergeCloseEffects"]["note"]
+    assert br_stale in merge_detail["mergeCloseEffects"]["note"]
+
+    # 3. Merge br_wip -> only br_rev remains; add a "Still to do:" note in action_item_updates.
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_wip}'", br_wip, at=base_now_s - 200)
+    git(repo_root, "branch", "-D", "-q", br_wip)
+    with _connect_ui_cache_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO action_item_updates (id, item_id, kind, body, author, source, auto, created_at)
+            VALUES (?, ?, 'note', ?, 'peer', 'cli', 0, ?)
+            """,
+            ("upd_still_1", ticket.id, "Still to do: add final migration note", float(base_now_s - 150) * 1000.0),
+        )
+        conn.commit()
+
+    # Even when br_rev is the last unpassed branch, "Still to do:" keeps the ticket open.
+    detail_note = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_rev)
+    assert detail_note["passPlan"]["buttonLabel"] == "Pass it"
+    assert 'Still to do: add final migration note' in detail_note["passPlan"]["note"]
+    assert br_stale in detail_note["passPlan"]["note"]
+
+    pass_held = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_rev, verdict="pass")["verdict"]
+    assert pass_held["ticketEffects"]["closed"] == []
+    assert 'Still to do: add final migration note' in pass_held["ticketEffects"]["note"]
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
+
+    # 4. A later "Nothing left to do" in comment_entries clears the earlier action_item_updates note.
+    with _connect_ui_cache_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO comment_threads (id, ref_number, subject_kind, subject_version, subject_key, subject_json, project_id, state, created_at)
+            VALUES (?, 9001, 'task', 1, ?, '{}', ?, 'open', ?)
+            """,
+            ("thr_guard_1", ticket.id, project_id, float(base_now_s - 100) * 1000.0),
+        )
+        conn.execute(
+            """
+            INSERT INTO comment_entries (id, thread_id, number, kind, author_type, author_id, author_label, source, body, created_at)
+            VALUES (?, ?, 1, 'note', 'user', 'u_1', 'User', 'local_user', ?, ?)
+            """,
+            ("ent_clear_1", "thr_guard_1", "Nothing left to do — ready to close.", float(base_now_s - 90) * 1000.0),
+        )
+        conn.commit()
+
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_rev, verdict="withdraw")
+    detail_cleared = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_rev)
+    assert detail_cleared["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+    assert br_stale in detail_cleared["passPlan"]["note"]
+
+    # 5. A new "Still to do:" in comment_entries holds the ticket open on merge, too; manual Done still works.
+    with _connect_ui_cache_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO comment_entries (id, thread_id, number, kind, author_type, author_id, author_label, source, body, created_at)
+            VALUES (?, ?, 2, 'note', 'user', 'u_1', 'User', 'local_user', ?, ?)
+            """,
+            ("ent_still_2", "thr_guard_1", "Still to do: update release notes", float(base_now_s - 80) * 1000.0),
+        )
+        conn.commit()
+
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_rev}'", br_rev, at=base_now_s - 60)
+    rev_merge_oid = git(repo_root, "rev-parse", "HEAD")
+    git(repo_root, "branch", "-D", "-q", br_rev)
+    rev_merge_detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, oid=rev_merge_oid)
+    assert rev_merge_detail["mergeCloseEffects"]["closed"] == []
+    assert "Still to do: update release notes" in rev_merge_detail["mergeCloseEffects"]["note"]
+    assert br_stale in rev_merge_detail["mergeCloseEffects"]["note"]
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
+
+    # Manual move to Done remains allowed at any time.
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(id=ticket.id, patch={"status": "done"}, update_author="user"),
+            world.app,
+        )
+    )
+    assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
+
+
+def test_sibling_pass_tip_binding_and_deleted_merged_branch_pass_counting(
+    world: ChangesWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lens_activity.changes_store import ChangesStore
+
+    base_now_s = 1_700_000_500
+    monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: base_now_s * 1000)
+
+    repo_root = tmp_path / "tip-bind-repo"
+    repo_root.mkdir()
+    git(repo_root, "init", "-q", "-b", "main")
+    (repo_root / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "base.ts")
+    git(repo_root, "commit", "-q", "-m", "initial", at=1_700_000_000)
+
+    project_id, repo_id = world.create_project_with_repo(repo_root, label="tip-demo")
+    world.run(
+        "activity.change_config_set",
+        projectId=project_id,
+        enabledAt=1_700_000_000_000,
+        mergeCloseSince=1_700_000_000_000,
+    )
+
+    # Case 1: Pass A, commit new work on A, pass B -> ticket must stay open in in_progress.
+    t_tip = world.create_ticket(project_id, title="Tip-bound sibling pass", status="in_review")
+    s_tip = t_tip.ref.lower().replace("-", "")
+    br_a = f"feat/{s_tip}-part-a"
+    br_b = f"feat/{s_tip}-part-b"
+
+    git(repo_root, "checkout", "-q", "-b", br_a)
+    (repo_root / "a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "a.ts")
+    git(repo_root, "commit", "-q", "-m", "A v1", at=1_700_000_100)
+    ck_a = f"{repo_id}:branch:{br_a}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_a, ready=True)
+
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "checkout", "-q", "-b", br_b)
+    (repo_root / "b.ts").write_text("export const b = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "b.ts")
+    git(repo_root, "commit", "-q", "-m", "B v1", at=1_700_000_120)
+    ck_b = f"{repo_id}:branch:{br_b}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_b, ready=True)
+
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass")
+    assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "in_progress"
+
+    # New commit on A invalidates the earlier pass on A.
+    git(repo_root, "checkout", "-q", br_a)
+    (repo_root / "a.ts").write_text("export const a = 2;\n", encoding="utf-8")
+    git(repo_root, "add", "a.ts")
+    git(repo_root, "commit", "-q", "-m", "A v2", at=1_700_000_150)
+    git(repo_root, "checkout", "-q", "main")
+
+    detail_b = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_b)
+    assert detail_b["passPlan"]["buttonLabel"] == "Pass it"
+    assert "1 of 2 changes passed" in detail_b["passPlan"]["note"]
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_b, verdict="pass")
+    assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "in_progress"
+
+    # Detail on A after A v2 invalidates A's earlier pass in gate/fromBefore (allowing a fresh pass).
+    detail_a_stale = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_a)
+    assert "review" not in detail_a_stale["gate"]["passedGateIds"]
+    stale_pass = next(v for v in detail_a_stale["verdicts"] if v["verdict"] == "pass")
+    assert stale_pass.get("fromBefore") is True
+    assert stale_pass["commitOid"] != detail_a_stale["oid"]
+
+    # Race check: if A v3 lands right after A v2 pass is saved (before ticket closing runs), ticket stays open.
+    orig_set_verdict = ChangesStore.set_verdict
+
+    def _race_commit_after_save(self: Any, *args: Any, **kwargs: Any) -> Any:
+        stored = orig_set_verdict(self, *args, **kwargs)
+        if args[1] == ck_a and kwargs.get("verdict") == "pass":
+            git(repo_root, "checkout", "-q", br_a)
+            (repo_root / "a.ts").write_text("export const a = 3;\n", encoding="utf-8")
+            git(repo_root, "add", "a.ts")
+            git(repo_root, "commit", "-q", "-m", "A v3", at=1_700_000_180)
+            git(repo_root, "checkout", "-q", "main")
+        return stored
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ChangesStore, "set_verdict", _race_commit_after_save)
+        raced = world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass")["verdict"]
+    assert raced["ticketEffects"]["closed"] == []
+    assert "new commits" in raced["ticketEffects"]["note"].lower()
+    assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "in_progress"
+
+    # A fresh pass on A v3 (no race) closes the ticket cleanly.
+    world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass")
+    assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "done"
+
+    # A stop verdict is preserved even after new commits land on the branch.
+    t_stop = world.create_ticket(project_id, title="Stop preserved across new tip", status="in_review")
+    s_stop = t_stop.ref.lower().replace("-", "")
+    br_stop = f"feat/{s_stop}-stopped"
+    git(repo_root, "checkout", "-q", "-b", br_stop)
+    (repo_root / "stop.ts").write_text("export const s = 1;\n", encoding="utf-8")
+    git(repo_root, "add", "stop.ts")
+    git(repo_root, "commit", "-q", "-m", "S v1", at=1_700_000_190)
+    ck_stop = f"{repo_id}:branch:{br_stop}"
+    world.run("activity.change_ready_for_review", projectId=project_id, changeKey=ck_stop, ready=True)
+    world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=ck_stop, verdict="stop", reason="Needs guard.")
+    (repo_root / "stop.ts").write_text("export const s = 2;\n", encoding="utf-8")
+    git(repo_root, "add", "stop.ts")
+    git(repo_root, "commit", "-q", "-m", "S v2", at=1_700_000_195)
+    git(repo_root, "checkout", "-q", "main")
+    detail_stop = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_stop)
+    assert detail_stop["gate"]["stopped"] is True
+    assert not any(v.get("fromBefore") for v in detail_stop["verdicts"] if v["verdict"] == "stop")
+
+    # Case 2: Pass X, merge and delete X, preview Y while Z is open -> "2 of 3 changes passed".
+    t_del = world.create_ticket(project_id, title="Merged deleted sibling", status="in_review")
+    s_del = t_del.ref.lower().replace("-", "")
+    br_x = f"feat/{s_del}-part-x"
+    br_y = f"feat/{s_del}-part-y"
+    br_z = f"feat/{s_del}-part-z"
+
+    for br, stamp in ((br_x, 1_700_000_200), (br_y, 1_700_000_220), (br_z, 1_700_000_240)):
+        git(repo_root, "checkout", "-q", "main")
+        git(repo_root, "checkout", "-q", "-b", br)
+        (repo_root / f"{br.split('-')[-1]}.ts").write_text("export const ok = 1;\n", encoding="utf-8")
+        git(repo_root, "add", f"{br.split('-')[-1]}.ts")
+        git(repo_root, "commit", "-q", "-m", br, at=stamp)
+        world.run("activity.change_ready_for_review", projectId=project_id, changeKey=f"{repo_id}:branch:{br}", ready=True)
+
+    git(repo_root, "checkout", "-q", "main")
+    world.run("activity.change_verdict", projectId=project_id, changeKey=f"{repo_id}:branch:{br_x}", verdict="pass")
+    assert _read_ticket_status_and_latest_author(t_del.id)[0] == "in_progress"
+
+    git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_x}'", br_x, at=1_700_000_260)
+    git(repo_root, "branch", "-D", "-q", br_x)
+
+    detail_y = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_y)
+    assert detail_y["passPlan"]["buttonLabel"] == "Pass it"
+    assert "2 of 3 changes passed" in detail_y["passPlan"]["note"]
+    assert _read_ticket_status_and_latest_author(t_del.id)[0] == "in_progress"

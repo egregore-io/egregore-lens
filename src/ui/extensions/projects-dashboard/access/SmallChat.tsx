@@ -119,7 +119,7 @@ export function SmallChat({ reach, agent, lookedAt, quiet = false, open, setOpen
       </header>
       <div ref={log} className="lens-access-said" role="log" tabIndex={0} aria-label={`Messages with ${name}`}
         onScroll={({ currentTarget: at }) => { atEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < 28; }}>
-        {messages.map(({ id, mine, body, streaming }) => <div key={id} data-mine={mine || undefined}>
+        {messages.map(({ id, mine, body, streaming, aside }) => aside ? <p key={id} className="lens-access-aside">{body}</p> : <div key={id} data-mine={mine || undefined}>
           <PeekMessageBody content={body} mine={mine} streaming={streaming} alreadyDecoded />
         </div>)}
         {!messages.length && chat && <p className="lens-access-first">Write the first message</p>}

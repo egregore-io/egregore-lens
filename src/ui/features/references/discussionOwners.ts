@@ -2,7 +2,7 @@ import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import type { LensRuntimeContract } from "@/runtime";
 import type { CommentThread } from "@/runtime/types/comments";
 import { boardDiscussions } from "./chips/boardDiscussions";
-import type { DiscussionReference, DiscussionTarget } from "./chips/discussionReference";
+import type { DiscussionTarget, ShownDiscussion } from "./chips/discussionReference";
 import { elementDiscussions } from "./chips/elementDiscussions";
 import { fileDiscussions } from "./chips/fileDiscussions";
 
@@ -14,7 +14,7 @@ export type DiscussionOwner = {
   }): Promise<Pick<DiscussionTarget, "ownerRef"> | null>;
   open(target: DiscussionTarget, layout: LayoutPort, current: () => boolean): Promise<boolean>;
   /** What the preview of a marker shows. Without it a marker only opens. */
-  peek?(target: DiscussionTarget): DiscussionReference;
+  peek?(target: DiscussionTarget): ShownDiscussion;
 };
 
 // A marker of a kind that is not here stays plain text.

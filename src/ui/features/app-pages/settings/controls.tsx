@@ -399,7 +399,7 @@ export function SettingsGroup({
     <section className="lens-settings-group" data-settings-row={rowId}>
       {title || actions ? (
         <div className="lens-settings-group-head u-row u-gap-2">
-          <div className="u-flex-1 u-min-w-0">
+          <div className="lens-settings-group-words u-flex-1 u-min-w-0">
             {title ? (
               <h2 className="lens-settings-group-title">{title}</h2>
             ) : null}

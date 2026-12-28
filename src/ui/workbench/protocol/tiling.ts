@@ -182,8 +182,8 @@ export type RegionLayout = {
   previousActiveSurfaceId?: string | null;
   /** Right tab selected before the Brief took focus, saved with the layout. */
   lastTabSurfaceId?: string;
-  /** The width each other right tab had when it was last shown, saved with the layout. A brief has a width of its own. */
-  tabSizes?: Readonly<Record<string, number>>;
+  /** The width of the right rail for each kind of tab, saved with the layout. A brief has a width of its own. */
+  kindSizes?: Readonly<Record<string, number>>;
   activeSurfaceId: string | null;
   size: number;
   /** Left-region rail panes folded from legacy WindowStore (Step 5). */

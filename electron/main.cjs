@@ -71,6 +71,7 @@ const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
 const { installMockupHost } = require("./mockupHost.cjs");
 const { resolveMockupRoot, readMockupVersion, readSharedMockupVersion, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
 const { createMockupPicking } = require("./mockupPicker.cjs");
+const { readChoices, saveChoice } = require("./mockupChoices.cjs");
 const { createWorkbenchWindows } = require("./workbenchWindows.cjs");
 const { createNexusSupervisor } = require("./nexusSupervisor.cjs");
 const { answerThreadCli, createSharedDiscussions } = require("./sharedDiscussions.cjs");
@@ -1243,9 +1244,26 @@ ipcMain.handle("lens:mockup-pick", (event, input) => {
     throw new Error("That view is not a mock-up in this window.");
   }
   const sender = event.sender;
-  return mockupPicking.set(guest, input?.picking === true, (report) => {
+  const file = () => mockups?.host.fileOf(new URL(guest.getURL()).pathname.split("/")[1], sender.id) ?? null;
+  const arm = () => mockupPicking.set(guest, input?.picking === true, (report) => {
+    if (report.type === "choice") {
+      const shown = file();
+      const again = () => { if (!guest.isDestroyed()) void arm(); };
+      // Not saved, or something else was chosen in another window meanwhile: the page shows what is saved.
+      if (shown) saveChoice(shown, report).then((saved) => {
+        if (saved[report.question] !== (report.chosen ? report.choice : undefined)) again();
+      }, (error) => {
+        console.warn("[lens:mockups] a choice was not saved:", error?.code ?? error?.message);
+        again();
+      });
+      return;
+    }
     if (!sender.isDestroyed()) sender.send("lens:mockup-report", { webContentsId: guest.id, ...report });
-  }, input?.targets, input?.focusKey, input?.texts, input?.edit, input?.theme);
+  }, input?.targets, input?.focusKey, input?.texts, input?.edit, input?.theme, async () => {
+    const shown = file();
+    return shown ? readChoices(shown) : {};
+  });
+  return arm();
 });
 
 ipcMain.handle("lens:mockup-close", (event, token) => {
@@ -1649,6 +1667,12 @@ ipcMain.handle("lens:nexus-restart", async (event, input) => {
       ? input.reason.trim().slice(0, 120)
       : "renderer_restart";
   return nexusSupervisor.restart({ reason });
+});
+
+ipcMain.handle("lens:app-quit", (event) => {
+  assertWorkbenchMainFrame(event, "quit Lens");
+  app.quit();
+  return true;
 });
 
 app.whenReady().then(() => {

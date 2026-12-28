@@ -6,6 +6,7 @@
  */
 import type { LayoutPort } from "@/ports";
 import { paneSplittingEnabled } from "@/lib/buildFeatures";
+import { stepTab, stripOf } from "@/ui/workbench/layout/stepTab";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import {
   getPreviewPlacement,
@@ -20,6 +21,7 @@ import {
 } from "@/stores/workbench/windows/osWindows";
 import { moveTabToWindow, popOutTab } from "@/ui/workbench/windows/tabTransfer";
 import {
+  canPlaceTab,
   canTabLeaveWindow,
   cardinalOccupant,
   findLeaf,
@@ -48,6 +50,7 @@ type FramePort = Pick<
   | "pairSurface"
   | "moveSurface"
   | "moveTab"
+  | "placeTab"
   | "maximizeSurface"
   | "restoreMaximizedSurface"
   | "floatSurface"
@@ -260,6 +263,7 @@ export function surfaceFramePolicyFor({
       }))
     : [];
 
+  const strip = overlay ? null : stripOf(port.state, surface.id);
   const handlers: SurfaceFrameHandlers = {
     expand: () => {
       if (isExpanded) port.restoreMaximizedSurface();
@@ -289,6 +293,9 @@ export function surfaceFramePolicyFor({
       if (!locked && !moveToRightReason) syncFilesPreviewPlacement("right");
       port.moveSurface(surface.id, "right");
     },
+    ...(strip && strip.tabs.length > 1
+      ? { "move-tab-left": () => stepTab(port, surface.id, -1), "move-tab-right": () => stepTab(port, surface.id, 1) }
+      : {}),
     "open-as-tab-in-main": () => {
       const leaf = mainPaneLeaf(port.state);
       if (!leaf || !port.moveTab || openAsTabInMainReason) return;
@@ -368,6 +375,8 @@ export function surfaceFramePolicyFor({
     placement,
     title: decl?.identity?.title ?? surface.title,
     locked: locked && !overlay,
+    laneMayMove: locked && canPlaceTab(port.state, surface.id, "right"),
+    strip: strip ? { at: strip.tabs.indexOf(surface.id), count: strip.tabs.length } : undefined,
     closeLabel: closesExtraPane ? "Close extra pane" : undefined,
     singleton: surface.cardinality === 1,
     moveToMainReason,

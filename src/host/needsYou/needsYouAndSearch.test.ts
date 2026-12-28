@@ -114,7 +114,7 @@ function makeFakeBridge(): PluginCall {
 }
 
 describe("core Needs you service", () => {
-  it("deduplicates open requests, resolves items, clears conversation items on reply, and emits live events", async () => {
+  it("deduplicates open requests, leaves a question open after a message, closes it with its answers, and emits live events", async () => {
     const store = await openNeedsYouStore(makeFakeBridge());
     const service = createNeedsYouService(store);
     const events: NeedsYouChangeEvent[] = [];
@@ -137,14 +137,23 @@ describe("core Needs you service", () => {
       session_id: "s_1",
       reason: "Approve deploy? (reminder)",
       dedupe_key: "deploy-1",
+      ask_user_json: JSON.stringify({ set_id: "ask_1" }),
     });
     expect(dup.deduplicated).toBe(true);
     expect(dup.item.id).toBe(first.item.id);
     expect(dup.item.request_count).toBe(2);
     expect(dup.item.revision).toBe(2);
 
-    const cleared = await service.clearForReply({ session_id: "s_1", resolved_by: "owner" });
-    expect(cleared.cleared).toBe(1);
+    // A message closes nothing. The question keeps its time, and the asker is told once.
+    const noted = await service.noteMessage({ session_id: "s_1" });
+    expect([noted.closed.length, noted.asked_again.length]).toEqual([0, 1]);
+    expect((await service.noteMessage({ session_id: "s_1" })).asked_again).toEqual([]);
+    expect((await service.noteMessage({ session_id: "s_1", answered_set_id: "ask_other" })).closed).toEqual([]);
+    const waiting = await service.list({ status: "open" });
+    expect(JSON.parse(waiting.items[0]!.metadata_json)).toEqual({ personWroteAt: expect.any(Number) });
+
+    const closed = await service.noteMessage({ session_id: "s_1", answered_set_id: "ask_1" });
+    expect(closed.closed).toHaveLength(1);
     const after = await service.list({ status: "open" });
     expect(after.items).toHaveLength(0);
     expect(after.counts.open).toBe(0);
@@ -152,6 +161,8 @@ describe("core Needs you service", () => {
 
     expect(events.map((e) => e.type)).toEqual([
       "needs_you.created",
+      "needs_you.updated",
+      "needs_you.updated",
       "needs_you.updated",
       "needs_you.resolved",
     ]);

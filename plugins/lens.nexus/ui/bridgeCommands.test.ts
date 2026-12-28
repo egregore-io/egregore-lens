@@ -491,3 +491,80 @@ describe("BridgeCommandsClient (local bridge sending without Gateway)", () => {
     }
   });
 });
+
+describe("messages that arrived over the direct way", () => {
+  it("are told with their own Gateway and time, but only when it is certain and to an agent", async () => {
+    const mock = createMockBridgeHub();
+    mock.setAvailable(["send", "operator_proof"]);
+    const client = new BridgeCommandsClient(mock.hub);
+    let gateway = "http://127.0.0.1:19999";
+    client.gatewayNow = () => gateway;
+    const told: unknown[] = [];
+    client.onMessageArrived((message) => told.push(message));
+    const before = Date.now();
+    mock.setHandler(async () => {
+      // Another Gateway is connected before the answer comes.
+      gateway = "http://127.0.0.1:29999";
+      return { ok: true, status: "done", result: {} };
+    });
+    await client.sendChat({ clientMessageId: "m1", text: "The north one", agentId: "a_1", name: "keeper" });
+    expect(told).toEqual([{ text: "The north one", agentId: "a_1", name: "keeper", fromChat: true, gatewayUrl: "http://127.0.0.1:19999", sentAtMs: expect.any(Number) }]);
+    expect((told[0] as { sentAtMs: number }).sentAtMs).toBeGreaterThanOrEqual(before);
+
+    await client.promptChat({ clientMessageId: "m2", text: "And now", agentId: "a_1", name: "keeper", expectedSessionId: "s_1" });
+    await client.steerChat({ clientMessageId: "m3", text: "Stop there", agentId: "a_1", name: "keeper", expectedSessionId: "s_1" });
+    await client.sendChat({ clientMessageId: "m4", text: "A comment", agentId: "a_1", fromChat: false });
+    expect(told.slice(1)).toMatchObject([{ sessionId: "s_1" }, { sessionId: "s_1" }, { fromChat: false }]);
+
+    await client.sendChat({ clientMessageId: "m5", text: "To all", threadId: "harbour" });
+    for (const status of ["checking", "unknown", "rejected"]) {
+      mock.setHandler(async () => ({ ok: status !== "rejected", status }));
+      await client.sendChat({ clientMessageId: `m-${status}`, text: "Lost", agentId: "a_1" });
+    }
+    expect(told).toHaveLength(4);
+  });
+
+  it("follows one that is being checked to its end, without sending it again", async () => {
+    const mock = createMockBridgeHub();
+    mock.setAvailable(["send", "operator_proof"]);
+    const client = new BridgeCommandsClient(mock.hub);
+    let gateway = "http://127.0.0.1:19999";
+    client.gatewayNow = () => gateway;
+    const told: { text: string; sentAtMs: number; gatewayUrl: string; agentId?: string }[] = [];
+    client.onMessageArrived((message) => told.push(message));
+    const settled: Record<string, string> = {};
+    mock.setHandler(async (method, params) => method === "live.command"
+      ? { ok: true, status: "checking", callId: params.callId }
+      : { found: true, outcome: { ok: settled[String(params.callId)] !== "rejected", status: settled[String(params.callId)] ?? "checking", callId: params.callId } });
+    const moved = async () => {
+      mock.emit({ type: "event", event: "live.queue", data: { agentId: "a_other" } } as unknown as BridgeLiveHubEvent);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    };
+    const from = Date.now();
+    for (const [id, agent] of [["taken", "a_sam"], ["refused", "a_kim"], ["elsewhere", "a_lee"]]) {
+      await client.sendChat({ clientMessageId: id!, text: `To ${agent}`, agentId: agent });
+    }
+    const until = Date.now();
+    await moved();
+    expect(told).toEqual([]);
+
+    Object.assign(settled, { taken: "done", refused: "rejected" });
+    // While another Gateway is connected nothing is asked of it, and nothing is lost.
+    gateway = "http://127.0.0.1:29999";
+    await moved();
+    expect(told).toEqual([]);
+    gateway = "http://127.0.0.1:19999";
+    await moved();
+    await moved();
+    expect(told).toEqual([{ text: "To a_sam", agentId: "a_sam", fromChat: true, gatewayUrl: "http://127.0.0.1:19999", sentAtMs: expect.any(Number) }]);
+    expect(told[0]!.sentAtMs).toBeGreaterThanOrEqual(from);
+    expect(told[0]!.sentAtMs).toBeLessThanOrEqual(until);
+    settled.elsewhere = "done";
+    await moved();
+    expect(told.map(({ agentId }) => agentId)).toEqual(["a_sam", "a_lee"]);
+    expect(mock.requests.filter(({ method }) => method === "live.command")).toHaveLength(3);
+    const asked = mock.requests.length;
+    await moved();
+    expect(mock.requests).toHaveLength(asked);
+  });
+});

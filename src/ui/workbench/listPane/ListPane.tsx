@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
 import { PaneEdge } from "./PaneEdge";
 import { usePaneAtLeast } from "./usePaneAtLeast";
 import { USUAL_WIDTHS, type ListPaneState, type ListPaneWidths } from "./useListPane";
@@ -31,6 +32,7 @@ export function ListPane({ pane, bar, list, listName, aside, asideName, onAsideC
   children: ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const { place, wide, widths } = pane;
   // The first picture stands still; only changes move.
   const [settled, setSettled] = useState(false);
@@ -75,7 +77,7 @@ export function ListPane({ pane, bar, list, listName, aside, asideName, onAsideC
       ) : null}
       <div className="list-pane-work">
         {bar}
-        <div className="list-pane-body">
+        <div ref={body} className="list-pane-body">
           <div className="list-pane-content" {...(place === "drawer" ? { inert: "" } : {})}>{children}</div>
           {aside ? (
             <aside className="list-pane-aside" aria-label={asideName}>
@@ -91,6 +93,8 @@ export function ListPane({ pane, bar, list, listName, aside, asideName, onAsideC
           <button type="button" className="list-pane-veil" tabIndex={-1} aria-label={`Dismiss ${listName}`} onClick={pane.leave} />
         ) : null}
       </div>
+      <ColumnMotion within={root} column=".list-pane-list" at="left" open={place === "beside"} still={!settled || !wide} />
+      <ColumnMotion within={body} column=".list-pane-aside" open={Boolean(aside)} still={!settled} />
       {place === "beside" || place === "drawer" ? (
         <PaneEdge label={`Width of ${listName}`} side="start" className="list-pane-edge--list"
           width={() => root.current?.querySelector(".list-pane-list")?.clientWidth ?? widths[which]}

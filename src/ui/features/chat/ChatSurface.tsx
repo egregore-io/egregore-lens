@@ -10,6 +10,7 @@ import { isShellTabOpen, openMainShellTab, sessionShellTitleFor } from "@/ui/ter
 import { localShellsAvailable, MAIN_SHELL_TITLE } from "@/ui/terminal/localShell";
 import { openChatOperatorShell, operatorSessionShellKey } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
+import { DraftLands } from "./DraftLands";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
@@ -148,6 +149,7 @@ export function ChatSurface({
             </div>
           ) : null}
           {isEmptyDraft ? <EmptyDraftHeading chat={chat} /> : null}
+          <DraftLands draft={isEmptyDraft} />
         </>
       }
       composer={

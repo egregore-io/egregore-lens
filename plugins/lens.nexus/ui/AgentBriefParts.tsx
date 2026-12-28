@@ -1,5 +1,5 @@
 /** The parts of the agent brief that list something: what happened, files, others, access, the session. */
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Archive, Blocks, BookOpen, CalendarDays, Compass, FileText, Globe, Image, LayoutGrid, Layers, Network, SquareTerminal, type LucideIcon } from "lucide-react";
 import { Identicon, LineFigure, type LineSheet } from "@/ui/design/primitives";
 import { useAgentAccessFact } from "./agentAccessStore";
@@ -105,10 +105,11 @@ export function BriefEvents({ now, helpers, events, faceOf, onFile }: {
     sizes.observe(box);
     return () => sizes.disconnect();
   }, [events, now, helpers.length]);
+  const draw = useCallback((sheet: LineSheet) => drawTimeline(sheet, beats), [beats]);
   return (
     <div className="nx-brief-timeline" ref={list}>
       <span className="nx-brief-timeline-wave" aria-hidden="true">
-        <LineFigure draw={(sheet) => drawTimeline(sheet, beats)} />
+        <LineFigure draw={draw} />
       </span>
       {now ? (
         <div className="nx-brief-event" data-kind="now">

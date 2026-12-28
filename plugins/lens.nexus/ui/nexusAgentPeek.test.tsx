@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // Real Nexus ReferenceScope + NexusAgentPeekSession wiring tests.
+import { TASK } from "./harnessNoticeFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
@@ -1528,6 +1529,30 @@ describe("Nexus agent peek session wiring", () => {
       { mine: false, body: "Patch looks clean; PASS." },
       { mine: true, body: "Follow up question" },
     ]);
+    unsub();
+  });
+
+  it("says in a few words what a program reported, and not as the person's own message", () => {
+    const ctx = setupNexusScope(makeSnapshot());
+    cleanupScope = ctx.dispose;
+    const laneKey = ctx.runtime.sessionLaneKey("Implementer", { agentId: "a_implementer", sessionId: "s_implementer" });
+    ctx.sessionStream.bindRuntimeSession(laneKey, "s_implementer");
+    ctx.sessionStream.seed(laneKey, [
+      { id: "r1", role: "operator", when: 1000, text: "Is <b> closed?" },
+      { id: "r2", role: "operator", when: 2000, text: TASK },
+    ], false);
+    const session = createNexusAgentPeekSession(
+      ctx.runtime,
+      "Implementer",
+      { gatewayUrl: GATEWAY, agentId: "a_implementer", sessionId: "s_implementer" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Implementer") ?? null,
+    );
+    const unsub = session.subscribe(() => undefined);
+    const [typed, reported] = session.getSnapshot()!.messages;
+    expect(typed).toMatchObject({ mine: true, body: "Is <b> closed?" });
+    expect(typed!.aside).toBeUndefined();
+    expect(reported).toMatchObject({ mine: false, aside: true });
+    expect(reported!.body).not.toContain("<");
     unsub();
   });
 

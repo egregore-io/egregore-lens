@@ -14,6 +14,7 @@ const { latest, threadState, delivery, phone } = vi.hoisted(() => ({
 vi.mock("./discussionReference", () => ({
   loadDiscussionRecent: latest,
   loadDiscussionThreadState: threadState,
+  takesReply: ({ ownerKind }: { ownerKind: string }) => ownerKind === "task" || ownerKind === "decision",
 }));
 vi.mock("@/stores/extensions/commentDelivery", () => ({ useProjectCommentDelivery: delivery }));
 vi.mock("@/ui/design/utils/phonePeek", async original => ({

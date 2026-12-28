@@ -39,7 +39,7 @@ const CONTROLS: readonly (readonly [selector: string, name: string])[] = [
 ];
 
 const PANE_ACTIONS = new Set([
-  "expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "dock-left",
+  "expand", "split-right", "split-down", "move-to-main", "move-to-right", "move-tab-left", "move-tab-right", "open-as-tab-in-main", "dock-left",
   "dock-right", "dock-center", "dock-bottom", "pop-out", "move-to-window", "copy-link", "keep-open", "close",
   "close-others", "more",
 ]);

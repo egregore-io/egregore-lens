@@ -191,6 +191,8 @@ export type AgentPeekMessage = Readonly<{
   streaming?: boolean;
   /** True when the source bridge already decoded protocol envelopes once. */
   decoded?: boolean;
+  /** Nobody wrote it: a program said it by itself, such as a finished command. One quiet line. */
+  aside?: boolean;
 }>;
 
 /** Pending permission or question request surfaced on an agent peek card. */

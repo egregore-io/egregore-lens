@@ -2470,6 +2470,9 @@ export interface JiraStatus {
   lastPushedCount?: number;
   lastPulledCount?: number;
   linkedCount?: number;
+  inboundEnabled?: boolean;
+  inboundSinceAt?: number | null;
+  inboundReceiver?: boolean;
   error?: string;
 }
 export interface JiraConnectionSummary {
@@ -2538,6 +2541,11 @@ export interface JiraProjectLinkRow {
   linkedCount: number;
   sharedJiraProjectWarning: boolean;
   sharedWithProjectIds: string[];
+  inboundEnabled?: boolean;
+  inboundSinceAt?: number | null;
+  inboundReceiver?: boolean;
+  sharedInboundReceiverProjectId?: string | null;
+  needsInboundReceiverChoice?: boolean;
 }
 export interface JiraProjectLinksResult {
   ok: boolean;
@@ -2549,6 +2557,8 @@ export interface JiraLinkProjectInput {
   connectionId: string | null;
   jiraProjectKey: string | null;
   jiraProjectName?: string;
+  inboundEnabled?: boolean;
+  inboundReceiver?: boolean;
 }
 export interface JiraLinkProjectResult {
   ok: boolean;
@@ -2559,6 +2569,42 @@ export interface JiraLinkProjectResult {
   jiraProjectName?: string;
   sharedJiraProjectWarning?: boolean;
   sharedWithProjectIds?: string[];
+  inboundEnabled?: boolean;
+  inboundSinceAt?: number | null;
+  inboundReceiver?: boolean;
+  sharedInboundReceiverProjectId?: string | null;
+  needsInboundReceiverChoice?: boolean;
+  error?: string;
+}
+export interface JiraSetInboundInput {
+  projectId: string;
+  inboundEnabled?: boolean;
+  inboundReceiver?: boolean;
+}
+export interface JiraExternalReporter {
+  source: "jira";
+  site: string;
+  accountId: string;
+  displayName: string;
+  avatarUrl?: string;
+}
+export interface JiraConflictField {
+  local: string;
+  remote: string;
+}
+export interface JiraSyncConflict {
+  detectedAt: number;
+  issueKey: string;
+  fields: Record<string, JiraConflictField>;
+}
+export interface JiraResolveConflictInput {
+  itemId: string;
+  choices: "local" | "remote" | Record<string, "local" | "remote">;
+}
+export interface JiraResolveConflictResult {
+  ok: boolean;
+  resolved?: boolean;
+  pushed?: boolean;
   error?: string;
 }
 export type JiraListStatusesInput =
@@ -2613,6 +2659,9 @@ export interface JiraIssueLink {
   syncState: "synced" | "pending" | "error";
   lastSyncedAt?: number;
   error?: string;
+  conflict?: JiraSyncConflict;
+  externalReporter?: JiraExternalReporter;
+  externalReporterLabel?: string;
 }
 
 export function listJiraConnections() {
@@ -2645,12 +2694,28 @@ export function listJiraProjectLinks(input: { includeDefault?: boolean } = {}) {
   });
 }
 export function linkJiraProject(input: JiraLinkProjectInput) {
-  const { projectId, connectionId, jiraProjectKey, jiraProjectName } = input;
+  const { projectId, connectionId, jiraProjectKey, jiraProjectName, inboundEnabled, inboundReceiver } = input;
   return invokeBackend<JiraLinkProjectResult>("board.jira_link_project", {
     projectId,
     connectionId,
     jiraProjectKey,
     ...(jiraProjectName !== undefined ? { jiraProjectName } : {}),
+    ...(inboundEnabled !== undefined ? { inboundEnabled } : {}),
+    ...(inboundReceiver !== undefined ? { inboundReceiver } : {}),
+  });
+}
+export function setJiraInbound(input: JiraSetInboundInput) {
+  const { projectId, inboundEnabled, inboundReceiver } = input;
+  return invokeBackend<JiraLinkProjectResult>("board.jira_set_inbound", {
+    projectId,
+    ...(inboundEnabled !== undefined ? { inboundEnabled } : {}),
+    ...(inboundReceiver !== undefined ? { inboundReceiver } : {}),
+  });
+}
+export function resolveJiraConflict(input: JiraResolveConflictInput) {
+  return invokeBackend<JiraResolveConflictResult>("board.jira_resolve_conflict", {
+    itemId: input.itemId,
+    choices: input.choices,
   });
 }
 export function listJiraStatuses(input: JiraListStatusesInput) {
@@ -3530,21 +3595,6 @@ export interface NeedsYouResolveResult {
   agent_notify_error: string | null;
 }
 
-export interface NeedsYouClearForReplyInput {
-  agent_id?: string;
-  agent_name?: string;
-  session_id?: string;
-  gateway_url?: string;
-  replied_at_ms?: number;
-  resolved_by?: string;
-  resolution_reason?: string;
-}
-
-export interface NeedsYouClearForReplyResult {
-  cleared_count: number;
-  cleared_ids: string[];
-}
-
 export interface NeedsYouPushVapidKeyResult {
   public_key: string;
   subscription_count: number;
@@ -3645,24 +3695,6 @@ export async function resolveNeedsYou(
       verify: input.verify,
       force: input.force,
       notify_agent: input.notify_agent,
-    }),
-  );
-}
-
-/** Auto-clear open conversation Needs-you items after the operator replies. */
-export async function clearNeedsYouForReply(
-  input: NeedsYouClearForReplyInput,
-): Promise<NeedsYouClearForReplyResult> {
-  return invokeBackend<NeedsYouClearForReplyResult>(
-    "projects.needs_you_clear_for_reply",
-    definedArgs({
-      agent_id: input.agent_id,
-      agent_name: input.agent_name,
-      session_id: input.session_id,
-      gateway_url: input.gateway_url,
-      replied_at_ms: input.replied_at_ms,
-      resolved_by: input.resolved_by,
-      resolution_reason: input.resolution_reason,
     }),
   );
 }

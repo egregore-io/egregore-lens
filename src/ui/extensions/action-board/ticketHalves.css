@@ -1086,7 +1086,7 @@
     display: none;
   }
 
-  .ticket-halves .lens-comments-foot .lens-comments-reply-row:not(:focus-within, :has(textarea:not(:placeholder-shown), [aria-expanded="true"])) > :not(.lens-comments-field) {
+  .ticket-halves .lens-comments-foot .lens-comments-reply-row:not(:focus-within, [data-filled], [data-opened]) > :not(.lens-comments-field) {
     display: none;
   }
 }

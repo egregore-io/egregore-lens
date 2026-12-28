@@ -41,6 +41,7 @@ class TicketSummary:
     reviewer_id: str | None = None
     reviewer_name: str | None = None
     reviewer_avatar_seed: str = ""
+    review_started_ms: int = 0
 
     def to_wire(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -335,20 +336,24 @@ def load_project_attribution(
                 all_item_ids.add(from_id)
 
         raw_reviewer_by_item: dict[str, str | None] = {}
+        review_started_by_item: dict[str, int] = {}
         if all_item_ids:
             round_rows = conn.execute(
                 """
-                SELECT from_id, to_ref, metadata_json
+                SELECT from_id, to_ref, metadata_json, created_at
                 FROM board_links
                 WHERE kind = 'review_round' AND state = 'active'
                 ORDER BY created_at DESC, rowid DESC
                 """,
             ).fetchall()
             active_round_by_item: dict[str, tuple[str, dict[str, Any]]] = {}
-            for from_id, round_ref, meta_json in round_rows:
+            for from_id, round_ref, meta_json, created_at in round_rows:
                 fid = str(from_id)
                 if fid in all_item_ids and fid not in active_round_by_item:
                     active_round_by_item[fid] = (str(round_ref or ""), _parse_metadata(meta_json))
+                    if isinstance(created_at, (int, float)) and created_at > 0:
+                        ts_val = float(created_at)
+                        review_started_by_item[fid] = int(round(ts_val)) if ts_val >= 1e12 else int(round(ts_val * 1000.0))
 
             if active_round_by_item:
                 reviewed_rows = conn.execute(
@@ -423,6 +428,7 @@ def load_project_attribution(
             reviewer_id=rev_id,
             reviewer_name=rev_name,
             reviewer_avatar_seed=rev_seed,
+            review_started_ms=review_started_by_item.get(row_id, 0),
         )
         items_by_id[row_id] = summary
         # A ticket handed to its reviewer names the reviewer, not who built it.
@@ -444,6 +450,7 @@ def load_project_attribution(
                 reviewer_id=rev_id,
                 reviewer_name=rev_name,
                 reviewer_avatar_seed=rev_seed,
+                review_started_ms=review_started_by_item.get(from_id, 0),
             )
             items_by_id[from_id] = ticket
             tickets_by_ref.setdefault(ref, ticket)

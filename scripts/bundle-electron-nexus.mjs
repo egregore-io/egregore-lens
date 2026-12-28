@@ -7,6 +7,54 @@ import process from "node:process";
 export const NEXUS_VERSION_LOCK_FILE = "nexus-version-lock.json";
 export const NEXUS_BUNDLE_MANIFEST_FILE = "nexus-bundle-manifest.json";
 
+export function gatewayLibsqlPackageFor(platform = process.platform, arch = process.arch) {
+  if (platform === "linux" && arch === "x64") return "@libsql/linux-x64-gnu";
+  if (platform === "linux" && arch === "arm64") return "@libsql/linux-arm64-gnu";
+  if (platform === "darwin" && arch === "x64") return "@libsql/darwin-x64";
+  if (platform === "darwin" && arch === "arm64") return "@libsql/darwin-arm64";
+  if (platform === "win32" && arch === "x64") return "@libsql/win32-x64-msvc";
+  return null;
+}
+
+export const KNOWN_BUNDLED_DIGESTS_REL = path.join("plugins", "known-bundled-digests.json");
+
+export async function assertKnownBundledDigestsBundled(destDir) {
+  const filePath = path.join(destDir, KNOWN_BUNDLED_DIGESTS_REL);
+  let parsed;
+  try {
+    parsed = JSON.parse(await fs.readFile(filePath, "utf8"));
+  } catch (err) {
+    throw new Error(
+      `Bundled Nexus runtime is missing or has invalid ${KNOWN_BUNDLED_DIGESTS_REL}: ${err.message}`,
+    );
+  }
+  if (
+    !parsed ||
+    parsed.schemaVersion !== 1 ||
+    !parsed.digests ||
+    typeof parsed.digests !== "object" ||
+    Array.isArray(parsed.digests) ||
+    Object.keys(parsed.digests).length === 0
+  ) {
+    throw new Error(
+      `Bundled Nexus runtime ${KNOWN_BUNDLED_DIGESTS_REL} must declare schemaVersion 1 and non-empty digests`,
+    );
+  }
+  return filePath;
+}
+
+export async function assertGatewayLibsqlBundled(destDir, platform = process.platform, arch = process.arch) {
+  const pkg = gatewayLibsqlPackageFor(platform, arch);
+  if (!pkg) return null;
+  const addonPath = path.join(destDir, "gateway", "node_modules", pkg, "index.node");
+  if (!(await pathExists(addonPath))) {
+    throw new Error(
+      `Bundled Gateway is missing native ${pkg} addon at ${path.relative(destDir, addonPath)}`,
+    );
+  }
+  return pkg;
+}
+
 const PRUNED_NAMES = new Set(["__pycache__", ".pytest_cache", ".git", ".DS_Store"]);
 
 export function platformBinaryRelPath(relPath, platform = process.platform) {
@@ -184,6 +232,8 @@ export async function bundleElectronNexus({
   }
 
   await fs.access(path.join(destDir, "gateway", "scripts", "gateway-serve.mjs"));
+  await assertGatewayLibsqlBundled(destDir);
+  await assertKnownBundledDigestsBundled(destDir);
   const memoryCommit = await readOptionalTrimmed(path.join(destDir, "PACT-MEMORY-COMMIT"));
   if (!omitPact && !/^[0-9a-f]{40}$/.test(memoryCommit || "")) {
     throw new Error("Invalid PACT-MEMORY-COMMIT");

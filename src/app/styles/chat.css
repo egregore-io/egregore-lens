@@ -65,9 +65,9 @@
 
   .lens-docked-composer {
     border-color: transparent !important;
-    background: var(--lens-surface-inset) !important;
+    /* Solid: what is blurred below is worked out anew for every picture that changes anything. */
+    background: linear-gradient(var(--lens-surface-inset), var(--lens-surface-inset)), var(--lens-bg-primary) !important;
     box-shadow: none;
-    backdrop-filter: blur(16px);
   }
 
   .lens-docked-composer {
@@ -130,8 +130,7 @@
      their Button variants + composer.css (send = accent circle). */
   .lens-bottom-status-bar {
     border-top: 0 !important;
-    background: color-mix(in srgb, var(--lens-bg-primary) 92%, transparent);
-    backdrop-filter: blur(12px);
+    background: var(--lens-bg-primary);
   }
 
   .lens-running-indicator {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readJiraLink } from "./readJiraLink";
+import { formatExternalReporterLabel, readExternalReporter, readJiraDeleted, readJiraLink } from "./readJiraLink";
 
 const valid = {
   issueKey: "DEMO-45",
@@ -56,5 +56,48 @@ describe("readJiraLink", () => {
     const metadata = {};
     Object.defineProperty(metadata, "jira", { get() { throw new Error("boom"); }, enumerable: true });
     expect(readJiraLink({ metadata })).toBeNull();
+  });
+
+  it("reads conflict, external reporter (ignoring non-https avatar), and deleted metadata", () => {
+    const link = readJiraLink({
+      metadata: {
+        jira: {
+          ...valid,
+          syncState: "error",
+          conflict: {
+            detectedAt: 123,
+            issueKey: "DEMO-45",
+            fields: { title: { local: "A", remote: "B" } },
+          },
+          externalReporter: {
+            source: "jira",
+            site: "https://example-fake.atlassian.net",
+            accountId: "acc-1",
+            displayName: "Maya Chen",
+            avatarUrl: "javascript:alert(1)",
+          },
+        },
+      },
+    });
+    expect(link?.conflict?.fields.title).toEqual({ local: "A", remote: "B" });
+    expect(link?.externalReporter).toEqual({
+      source: "jira",
+      site: "https://example-fake.atlassian.net",
+      accountId: "acc-1",
+      displayName: "Maya Chen",
+    });
+    expect(formatExternalReporterLabel(link?.externalReporter)).toBe("Maya Chen, Jira");
+    expect(readExternalReporter({
+      metadata: {
+        externalReporterSource: "jira",
+        externalReporterSite: "https://example-fake.atlassian.net",
+        externalReporterAccountId: "acc-2",
+        externalReporterName: "Alex Rivera",
+      },
+    })?.displayName).toBe("Alex Rivera");
+    expect(readJiraDeleted({ metadata: { jiraDeletedKey: "DEMO-99", jiraDeletedAt: 42 } })).toEqual({
+      issueKey: "DEMO-99",
+      deletedAt: 42,
+    });
   });
 });

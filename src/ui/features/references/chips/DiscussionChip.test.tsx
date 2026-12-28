@@ -15,6 +15,7 @@ vi.mock("./discussionReference", () => ({
   loadDiscussionRecent: latest,
   loadDiscussionThreadState: async () => null,
   discussionRuntime: () => null,
+  takesReply: ({ ownerKind }: { ownerKind: string }) => ownerKind === "task" || ownerKind === "decision",
 }));
 vi.mock("../openDiscussionReference", () => ({ openDiscussionReference: open }));
 vi.mock("@/stores/workbench/layout", async original => ({
@@ -57,15 +58,20 @@ function hover(trigger: HTMLElement) {
 }
 
 describe("discussion references as chips", () => {
-  it("opens a file's discussion without a preview", async () => {
-    read.mockResolvedValue({ ownerKind: "file", ownerId: "file-1", ownerRef: "/work/plan.md", threadId: "thread-5", threadRef: "TH-42" });
+  it.each([
+    ["file", "/work/plan.md", {}, "plan.md"],
+    ["file_mark", "/work/drawing.html", {}, "drawing.html"],
+    ["element", "lens://project/one/change/two/branch/three", { title: "Smaller jobs" }, "Smaller jobs"],
+  ])("shows the latest comments of a discussion on a %s, and opens it", async (ownerKind, ownerRef, more, title) => {
+    read.mockResolvedValue({ ownerKind, ownerId: "one", ownerRef, threadId: task.threadId, threadRef: "TH-42", ...more });
     render(<LensRuntimeProvider runtime={installedRuntime}><p><ReferenceText text="See TH-42" /></p></LensRuntimeProvider>);
     const chip = await screen.findByRole("button", { name: "TH-42" });
     hover(chip);
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-    expect(latest).not.toHaveBeenCalled();
+    expect(await screen.findByText("The report is ready to publish.")).toBeTruthy();
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
     fireEvent.click(chip);
-    await waitFor(() => expect(open).toHaveBeenCalledWith("TH-42", layout, expect.objectContaining({ ownerKind: "file" }), installedRuntime));
+    await waitFor(() => expect(open).toHaveBeenCalledWith("TH-42", layout, expect.objectContaining({ ownerKind }), installedRuntime));
   });
 
   it.each([["found", "TH-42:003:001"], ["unknown", "TH-99:003:001"]])("shows one message as its discussion, and copies what was written: %s", async (_which, written) => {

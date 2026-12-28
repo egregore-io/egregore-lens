@@ -227,6 +227,8 @@
   }
 }
 @container board-library (width > 56rem) {
+  /* Outside of the rule that looks inside: with it, "any element" would be asked for at every letter. */
+  :where(.ab-library .lens-board-scroll) > * { flex: none; }
   .ab-library .lens-board-scroll:has(> :is(.ab-library-board,.ab-library-list)) {
     display: flex;
     flex-direction: column;
@@ -234,7 +236,6 @@
     min-height: 0;
     padding-block-end: var(--lens-space-3);
     overflow: auto;
-    & > * { flex: none; }
     & > :is(.ab-library-board,.ab-library-list) {
       flex: 1;
       min-height: 10rem;

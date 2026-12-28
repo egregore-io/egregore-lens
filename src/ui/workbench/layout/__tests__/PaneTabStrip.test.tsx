@@ -2,7 +2,7 @@
 // story 1: every work-area pane wears a tab strip (main design): its tabs in
 // order, the active one raised, close, the jump flash (jump design), "⋯ n more"
 // when narrow (narrow design), and drops (strip = tab, pane edge = split).
-import { act, cleanup, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
@@ -14,11 +14,9 @@ import {
   openTab,
   treeLeaves,
   type SurfaceOpenInput,
-  type TileSplit,
 } from "@/ui/workbench/protocol";
 import { publishSurfaceHeader, resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { TiledLayout } from "../TiledLayout";
-import { PANE_TAB_MIME, TAB_DROP_DWELL_MS } from "../paneTabStripModel";
 
 const page = (contributionId: string, title = contributionId): SurfaceOpenInput => ({
   kind: "page",
@@ -155,161 +153,9 @@ describe("the pane tab strip", () => {
   });
 });
 
-// jsdom has no DragEvent, so a drag event carries no pointer position of
-// its own: set it on the event the way a real DragEvent has it.
-function dragEvent(
-  kind: "dragStart" | "dragOver" | "drop",
-  element: Element,
-  init: { dataTransfer: unknown },
-  clientX: number,
-  clientY: number,
-) {
-  const event = createEvent[kind](element, init);
-  Object.defineProperty(event, "clientX", { value: clientX });
-  Object.defineProperty(event, "clientY", { value: clientY });
-  fireEvent(element, event);
-}
 
-describe("dropping a dragged tab", () => {
-  const drag = (surfaceId: string) => ({
-    dataTransfer: {
-      types: [PANE_TAB_MIME],
-      getData: (type: string) => (type === PANE_TAB_MIME ? surfaceId : ""),
-      setData() {},
-      dropEffect: "move",
-      effectAllowed: "move",
-    },
-  });
 
-  it("on a pane's edge splits the pane that way and moves the tab (same surface, its state kept)", () => {
-    rects = (element) =>
-      element.matches("[data-surface-frame]") ? { left: 0, top: 0, width: 400, height: 400 } : null;
-    const harness = mount(["Agents", "Board"]);
-    const [, board] = harness.opened;
-    const surfaceBefore = harness.layout.state.surfaces[board!];
-    const frame = harness.view.container.querySelector<HTMLElement>("[data-pane-leaf]")!;
-    act(() => {
-      dragEvent("dragOver", frame, drag(board!), 390, 200);
-    });
-    expect(frame.querySelector('.lens-pane-drop-zone[data-zone="right"]')).not.toBeNull();
-    act(() => {
-      dragEvent("drop", frame, drag(board!), 390, 200);
-    });
-    const tree = harness.layout.state.regions.main.tree as TileSplit;
-    expect(tree).toMatchObject({ type: "split", direction: "row" });
-    expect(tree.children[1]).toMatchObject({ type: "leaf", surfaceId: board });
-    expect(harness.layout.state.surfaces[board!]).toEqual(surfaceBefore);
-    expect(strips(harness.view.container)).toHaveLength(2);
-  });
 
-  it("on another tab in a strip reorders it there", () => {
-    rects = (element) =>
-      element.matches('[role="tab"]') ? { left: 0, width: 80 } : null;
-    const harness = mount(["Agents", "Board"]);
-    const [, board] = harness.opened;
-    const first = screen.getByRole("tab", { name: /New conversation/ });
-    act(() => {
-      dragEvent("drop", first, drag(board!), 5, 5);
-    });
-    const leaf = treeLeaves(harness.layout.state.regions.main.tree)[0]!;
-    expect(leafTabIds(leaf)[0]).toBe(board);
-  });
-});
-
-// (Operator, 134eb14b3): "tabbing in the center panel should have
-// intent, and it shouldn't be by default". A drag passing over a pane's body
-// neither previews nor makes a tab; a drop on its strip does, and so does a
-// drop after the pointer has rested on the body for the dwell. The edge
-// split zones are unchanged.
-describe("dropping a tab on a pane's body needs intent", () => {
-  const drag = (surfaceId: string) => ({
-    dataTransfer: {
-      types: [PANE_TAB_MIME],
-      getData: (type: string) => (type === PANE_TAB_MIME ? surfaceId : ""),
-      setData() {},
-      dropEffect: "move",
-      effectAllowed: "move",
-    },
-  });
-  /** Two panes: [New conversation, Agents] | [Board]. */
-  function twoPanes() {
-    rects = (element) =>
-      element.matches("[data-surface-frame]") ? { left: 0, top: 0, width: 400, height: 400 } : null;
-    const harness = mount(["Agents", "Board"]);
-    const [agents, board] = harness.opened;
-    const first = harness.view.container.querySelector<HTMLElement>("[data-pane-leaf]")!;
-    act(() => {
-      dragEvent("drop", first, drag(board!), 390, 200);
-    });
-    const frames = harness.view.container.querySelectorAll<HTMLElement>("[data-pane-leaf]");
-    return { harness, agents: agents!, board: board!, right: frames[1]! };
-  }
-  const leafOf = (harness: ReturnType<typeof mount>, surfaceId: string) =>
-    treeLeaves(harness.layout.state.regions.main.tree).find((leaf) => leafTabIds(leaf).includes(surfaceId))!;
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("a drag passing over the body shows no tab preview, and a drop there leaves the tab where it was", () => {
-    const { harness, agents, board, right } = twoPanes();
-    act(() => {
-      dragEvent("dragOver", right, drag(agents), 200, 200);
-    });
-    expect(right.querySelector(".lens-pane-drop-zone")).toBeNull();
-    act(() => {
-      dragEvent("drop", right, drag(agents), 200, 200);
-    });
-    expect(leafTabIds(leafOf(harness, board))).toEqual([board]);
-    expect(leafTabIds(leafOf(harness, agents))).toContain(agents);
-    expect(leafOf(harness, agents)).not.toBe(leafOf(harness, board));
-  });
-
-  it("a drop on the pane's tab strip makes it a tab there", () => {
-    const { harness, agents, board } = twoPanes();
-    const boardTab = screen.getByRole("tab", { name: /Board/ });
-    act(() => {
-      dragEvent("drop", boardTab, drag(agents), 5, 5);
-    });
-    expect(leafTabIds(leafOf(harness, board))).toContain(agents);
-  });
-
-  it("after resting on the body for the dwell, the tab preview shows and a drop makes it a tab there", () => {
-    vi.useFakeTimers();
-    const { harness, agents, board, right } = twoPanes();
-    act(() => {
-      dragEvent("dragOver", right, drag(agents), 200, 200);
-    });
-    expect(right.querySelector(".lens-pane-drop-zone")).toBeNull();
-    act(() => {
-      vi.advanceTimersByTime(TAB_DROP_DWELL_MS);
-    });
-    act(() => {
-      dragEvent("dragOver", right, drag(agents), 200, 200);
-    });
-    expect(right.querySelector('.lens-pane-drop-zone[data-zone="center"]')).not.toBeNull();
-    act(() => {
-      dragEvent("drop", right, drag(agents), 200, 200);
-    });
-    expect(leafTabIds(leafOf(harness, board))).toContain(agents);
-  });
-
-  it("the edge split zones are unchanged: the preview shows at once and a drop splits", () => {
-    const { harness, agents, right } = twoPanes();
-    act(() => {
-      dragEvent("dragOver", right, drag(agents), 200, 390);
-    });
-    expect(right.querySelector('.lens-pane-drop-zone[data-zone="bottom"]')).not.toBeNull();
-    act(() => {
-      dragEvent("drop", right, drag(agents), 200, 390);
-    });
-    expect(treeLeaves(harness.layout.state.regions.main.tree)).toHaveLength(3);
-  });
-});
-
-// story 2 (main design: "Sender ●"): a chat tab owns its chat, so its tab
-// shows the agent's state with the same dot the chat's own header row draws
-// (the header item the chat marks for its tab), in every strip.
 describe("a chat tab shows its agent's presence", () => {
   it("draws the chat's own state dot after the tab title, with its tone and name, and follows it", () => {
     const harness = mount(["Tech"]);
@@ -408,15 +254,6 @@ describe("a main-pane tab's menu", () => {
 // replaced chat keeps its draft and queue in their registries), and a second
 // tab, with the strip, comes only from a deliberate tab-in.
 describe("the main pane shows its one thing", () => {
-  const drag = (surfaceId: string) => ({
-    dataTransfer: {
-      types: [PANE_TAB_MIME],
-      getData: (type: string) => (type === PANE_TAB_MIME ? surfaceId : ""),
-      setData() {},
-      dropEffect: "move",
-      effectAllowed: "move",
-    },
-  });
   const mainTabs = (harness: ReturnType<typeof mount>) =>
     leafTabIds(treeLeaves(harness.layout.state.regions.main.tree)[0]!);
   const mainStrip = (harness: ReturnType<typeof mount>) => {
@@ -452,9 +289,7 @@ describe("the main pane shows its one thing", () => {
     expect(mainStrip(harness)).toBeNull();
   });
 
-  it("a deliberate drop on main's strip gives main = [A, B] with the strip; closing back to one hides it", () => {
-    rects = (element) =>
-      element.matches('[role="tab"]') ? { left: 0, width: 80 } : null;
+  it("a tab put down on main gives main = [A, B] with the strip; closing back to one hides it", () => {
     const harness = mount([]);
     let a = "";
     let b = "";
@@ -465,16 +300,7 @@ describe("the main pane shows its one thing", () => {
       b = harness.layout.openTab!(page("agent-b", "B"), { target: "below" });
     });
     expect(mainTabs(harness)).toEqual([a]);
-    // While a tab is dragged, main shows its strip as a drop target.
-    const bTab = screen.getByRole("tab", { name: /B/ });
-    act(() => {
-      dragEvent("dragStart", bTab, drag(b), 5, 5);
-    });
-    const aTab = screen.getByRole("tab", { name: /^A/ });
-    act(() => {
-      dragEvent("drop", aTab, drag(b), 70, 5);
-      window.dispatchEvent(new Event("dragend"));
-    });
+    act(() => harness.layout.placeTab!(b, { region: "main" }));
     expect(mainTabs(harness)).toEqual([a, b]);
     expect(mainStrip(harness)).not.toBeNull();
     act(() => {
@@ -502,15 +328,6 @@ describe("the main pane shows its one thing", () => {
 // without Sender): the first deliberate tab-in to main keeps main's base item
 // too, so a restart restores the whole set the user built.
 describe("main's base item survives a restore once a tab is dropped in deliberately", () => {
-  const drag = (surfaceId: string) => ({
-    dataTransfer: {
-      types: [PANE_TAB_MIME],
-      getData: (type: string) => (type === PANE_TAB_MIME ? surfaceId : ""),
-      setData() {},
-      dropEffect: "move",
-      effectAllowed: "move",
-    },
-  });
   function aInMainBBelow() {
     const harness = mount([]);
     let a = "";
@@ -527,45 +344,10 @@ describe("main's base item survives a restore once a tab is dropped in deliberat
     const restored = deserializeLayout(serializeLayout(harness.layout.state))!;
     return leafTabIds(treeLeaves(restored.regions.main.tree)[0]!);
   };
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("strip drop: B dropped on main's strip, B shown, restore keeps [A, B]", () => {
-    rects = (element) => (element.matches('[role="tab"]') ? { left: 0, width: 80 } : null);
+  it("B put down on main, B shown, restore keeps [A, B]", () => {
     const { harness, a, b } = aInMainBBelow();
-    act(() => {
-      dragEvent("dragStart", screen.getByRole("tab", { name: /B/ }), drag(b), 5, 5);
-    });
-    act(() => {
-      dragEvent("drop", screen.getByRole("tab", { name: /^A/ }), drag(b), 70, 5);
-      window.dispatchEvent(new Event("dragend"));
-    });
-    expect(leafTabIds(treeLeaves(harness.layout.state.regions.main.tree)[0]!)).toEqual([a, b]);
-    expect(restoredMain(harness)).toEqual([a, b]);
-  });
-
-  it("dwell drop: B rests on main's body for the dwell, then drops; restore keeps [A, B]", () => {
-    vi.useFakeTimers();
-    rects = (element) =>
-      element.matches("[data-surface-frame]") ? { left: 0, top: 0, width: 400, height: 400 } : null;
-    const { harness, a, b } = aInMainBBelow();
-    const mainLeafId = treeLeaves(harness.layout.state.regions.main.tree)[0]!.id;
-    const body = harness.view.container.querySelector<HTMLElement>(`[data-pane-leaf="${mainLeafId}"]`)!;
-    act(() => {
-      dragEvent("dragOver", body, drag(b), 200, 200);
-    });
-    act(() => {
-      vi.advanceTimersByTime(TAB_DROP_DWELL_MS);
-    });
-    act(() => {
-      dragEvent("dragOver", body, drag(b), 200, 200);
-    });
-    act(() => {
-      dragEvent("drop", body, drag(b), 200, 200);
-    });
+    act(() => harness.layout.placeTab!(b, { region: "main" }));
     expect(leafTabIds(treeLeaves(harness.layout.state.regions.main.tree)[0]!)).toEqual([a, b]);
     expect(restoredMain(harness)).toEqual([a, b]);
   });
 });
-

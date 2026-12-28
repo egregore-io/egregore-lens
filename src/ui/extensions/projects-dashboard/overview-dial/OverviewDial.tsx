@@ -23,6 +23,7 @@ import { Hills } from "./Hills";
 import { mattersOf, NeedsPlate, type Needs } from "./Needs";
 import { ageOf, Card, Counts, Line, Lines, Quiet, StageSign, usePersonName, type Count, type Part, type Stage } from "./parts";
 import type { OverviewThread } from "./threads";
+import { RoomMotion } from "./RoomMotion";
 import { useCardMotion } from "./useCardMotion";
 import { useProjectChanges, type ProjectChanges } from "./useProjectChanges";
 import "./overviewDial.css";
@@ -203,6 +204,7 @@ export function OverviewDial(props: OverviewDialProps) {
         </Opened>
       </Card>
       <ThreadsCard {...props} {...shared} open={shown === "threads"} />
+      <RoomMotion within={room} waits={waits} open={shown !== null} />
     </div>
   </div>;
 }

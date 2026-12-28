@@ -208,7 +208,13 @@ function createMockupHost(options = {}) {
     }
   }
 
-  return { open, close, closeOwner, handle, scripts, policy, size: () => sessions.size };
+  /** The file that a registration shows, for its owner only. */
+  function fileOf(id, owner) {
+    const session = sessions.get(id);
+    return session && session.owner === owner ? session.file : null;
+  }
+
+  return { open, close, closeOwner, fileOf, handle, scripts, policy, size: () => sessions.size };
 }
 
 // Only requests the protocol handler can answer leave the mock-up session.

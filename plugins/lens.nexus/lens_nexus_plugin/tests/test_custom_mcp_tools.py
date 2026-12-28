@@ -316,7 +316,9 @@ def test_a_skill_keeps_where_it_came_from_and_agents_never_get_it(tmp_path: Path
     store.set_scope("defaults", skills={"letters": {"enabled": True, "content": "Say thanks.", "from": "https://github.com/some/skills"}})
     store.set_scope("defaults", skills={"letters": {"enabled": True, "content": "Say thanks twice."}})
     assert store.snapshot()["scopes"]["defaults"]["skills"]["letters"]["from"] == "https://github.com/some/skills"
-    assert store.resolve_effective_view(harness="claude")["launchConfig"]["skills"] == [{"name": "letters", "content": "Say thanks twice."}]
+    skills = store.resolve_effective_view(harness="claude")["launchConfig"]["skills"]
+    assert [s for s in skills if s["name"] == "letters"] == [{"name": "letters", "content": "Say thanks twice."}]
+    assert all("from" not in s for s in skills)
     for wrong in ("", "two\nlines", 7):
         with pytest.raises(ValueError):
             store.set_scope("defaults", skills={"letters": {"from": wrong}})

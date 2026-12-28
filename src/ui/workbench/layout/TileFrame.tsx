@@ -1,10 +1,6 @@
 import {
-  useEffect,
-  useRef,
-  useState,
   type MouseEvent as ReactMouseEvent,
   type CSSProperties,
-  type DragEvent,
   type ReactNode,
 } from "react";
 import type { LayoutPort } from "@/ports";
@@ -21,7 +17,6 @@ import { useDecoTheme } from "@/lib/lensTheme";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { CompanionControls } from "@/ui/workbench/frame/CompanionControls";
 import { useTileRowExtras } from "@/ui/workbench/frame/tileRowExtras";
-import { isPaneTabDrag, paneDropZoneAt, PANE_TAB_MIME, TAB_DROP_DWELL_MS, type PaneDropZone } from "./paneTabStripModel";
 
 // The tile's frame: the ONE surface frame (frame/SurfaceFrame) in a tiled
 // placement. It knows nothing about the surface's feature internals; the
@@ -59,7 +54,7 @@ export function TileFrame({
   companionOf?: string;
   /** a work-area pane's tab strip, drawn above its row. */
   tabStrip?: ReactNode;
-  /** this pane takes dropped tabs (its leaf id). */
+  /** The pane's own id, for a tab that is put down on it. */
   dropLeafId?: string;
   /** optional bounded keep-warm panels rendered in stable insertion order. */
   warmPanels?: readonly SurfaceFramePanel[];
@@ -72,90 +67,6 @@ export function TileFrame({
   const deco = useDecoTheme();
   const phone = usePhoneLayout();
   const quietRow = deco && !phone && paneRow && placement === "main" && !chat;
-  const [dropZone, setDropZone] = useState<PaneDropZone | null>(null);
-  // the body takes a tab only with intent. The pointer must rest
-  // over the body (the centre zone) for TAB_DROP_DWELL_MS before its preview
-  // shows and a drop there makes a tab; edges answer at once; the strip
-  // (PaneTabStrip) takes drops directly.
-  const centerArmed = useRef(false);
-  const centerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const disarmCenter = () => {
-    if (centerTimer.current) clearTimeout(centerTimer.current);
-    centerTimer.current = null;
-    centerArmed.current = false;
-  };
-  const endDrag = () => {
-    disarmCenter();
-    setDropZone(null);
-  };
-  useEffect(() => {
-    // A drag cancelled (Escape) or dropped elsewhere clears this pane's preview.
-    const clear = () => {
-      disarmCenter();
-      setDropZone(null);
-    };
-    window.addEventListener("dragend", clear, true);
-    return () => {
-      window.removeEventListener("dragend", clear, true);
-      disarmCenter();
-    };
-  }, []);
-  const dropProps = dropLeafId
-    ? {
-        onDragOver: (event: DragEvent<HTMLElement>) => {
-          if (!isPaneTabDrag(event.dataTransfer)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-          const zone = paneDropZoneAt(
-            event.currentTarget.getBoundingClientRect(),
-            event.clientX,
-            event.clientY,
-          );
-          if (zone !== "center") {
-            disarmCenter();
-            if (zone !== dropZone) setDropZone(zone);
-            return;
-          }
-          if (centerArmed.current) {
-            if (dropZone !== "center") setDropZone("center");
-            return;
-          }
-          // Passing over the body: no preview until the pointer rests.
-          if (dropZone !== null) setDropZone(null);
-          if (!centerTimer.current) {
-            centerTimer.current = setTimeout(() => {
-              centerTimer.current = null;
-              centerArmed.current = true;
-              setDropZone("center");
-            }, TAB_DROP_DWELL_MS);
-          }
-        },
-        onDragLeave: (event: DragEvent<HTMLElement>) => {
-          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-          endDrag();
-        },
-        onDrop: (event: DragEvent<HTMLElement>) => {
-          const surfaceId = event.dataTransfer.getData(PANE_TAB_MIME);
-          const zone = paneDropZoneAt(
-            event.currentTarget.getBoundingClientRect(),
-            event.clientX,
-            event.clientY,
-          );
-          const armed = centerArmed.current;
-          endDrag();
-          if (!surfaceId) return;
-          // A casual drop on the body changes nothing: the tab stays put.
-          if (zone === "center" && !armed) return;
-          event.preventDefault();
-          port.moveTab?.(
-            surfaceId,
-            zone === "center"
-              ? { kind: "tab", leafId: dropLeafId }
-              : { kind: "split", leafId: dropLeafId, edge: zone },
-          );
-        },
-      }
-    : {};
   const handleMouseDownCapture = (event: ReactMouseEvent<HTMLElement>) => {
     const target = event.target;
     if (target instanceof Element && target.closest("[data-frame-general]")) return;
@@ -194,13 +105,7 @@ export function TileFrame({
       extraTools={paneRow ? rowExtras?.extraTools?.(surface) : undefined}
       quietRow={quietRow}
       beforeCapsule={paneRow ? rowExtras?.beforeCapsule?.(surface) : undefined}
-      frameOverlay={
-        dropZone ? (
-          <div className="lens-pane-drop-zone" data-zone={dropZone} aria-hidden="true" />
-        ) : undefined
-      }
       data-pane-leaf={dropLeafId}
-      {...dropProps}
       policy={(decl) =>
         surfaceFramePolicyFor({ port, surface, placement, decl, expanded })
       }

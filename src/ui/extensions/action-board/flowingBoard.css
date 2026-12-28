@@ -6,8 +6,6 @@
     gap: 0 0.5rem;
     min-inline-size: min-content;
     padding-inline: 1.125rem;
-    transition: grid-template-columns 0.28s cubic-bezier(0.2, 0, 0, 1);
-    @media (prefers-reduced-motion: reduce) { transition: none; }
 
     & .board-flow-ribbon { grid-area: 1 / 1 / 2 / -1; margin-inline: -1.125rem; block-size: 5.75rem; }
     & .board-stage {

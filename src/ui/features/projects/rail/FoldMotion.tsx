@@ -1,5 +1,7 @@
 import { Component, type RefObject } from "react";
 import { getRailShellState, onRailLeave, setRailMoving } from "@/stores/workbench/railShell";
+import { drawAlong, edgeMoved } from "@/ui/workbench/layout/edgeMoves";
+import { LaidOnce, partsOf, type Places } from "@/ui/design/motion/laidOnce";
 
 /** What the open rail and the strip both show: it travels from one place to the other. */
 const TRAVELS = ".lens-rail-mark svg, .lens-rail-key, .nx-agent-ident-wrap, .lens-ws-utilities .lens-rl-row > svg, .lens-lr-icon > .lens-lr-mark, .lens-lr-new > svg, .lens-lr-settings > svg";
@@ -15,11 +17,7 @@ const WORDS = 90;
 const ALONE = 80;
 /** Over a page the rail comes and goes in one piece. */
 const OVERLAY = { duration: 460, easing: "cubic-bezier(0.32, 0.72, 0, 1)" };
-/** Enough to find what stands where on any page, without reading a long one to its end. */
-const MOST = 900;
-
 type Props = { folded: boolean; rail: RefObject<HTMLElement | null> };
-type Places = Map<Element, DOMRect>;
 type Before = { travels: Places; plates: Places; parts: Places; chosen: DOMRect | null; overlay: boolean };
 
 const place = (element: Element) => element.getBoundingClientRect();
@@ -41,29 +39,16 @@ function words(rail: Element): Element[] {
   return found;
 }
 
-/** Where the parts of a page stand, the outer ones first; only what is on screen. */
-function partsOf(plate: Element, into: Places) {
-  const { top, bottom } = place(plate);
-  const queue = [...plate.children];
-  for (let at = 0; at < queue.length && into.size < MOST; at += 1) {
-    const rect = place(queue[at]);
-    if (!rect.width || rect.bottom < top || rect.top > bottom) continue;
-    into.set(queue[at], rect);
-    if (!(queue[at] instanceof SVGElement)) queue.push(...queue[at].children);
-  }
-}
-
 /** Folding: the words go first, then the edges move, and last comes what stands in the new form.
  * Everything is laid out once, the way it will stay. Pictures of the plates draw the moving edges,
  * and what a page shows is carried from where it stood. */
 export class FoldMotion extends Component<Props> {
   private pictures: HTMLElement[] = [];
-  private moves: Animation[] = [];
+  private laid = new LaidOnce();
   private fades: Animation[] = [];
   private pictureOf = new Map<Element, HTMLElement>();
   private chosen: HTMLElement | null = null;
   private longest = 0;
-  private undo: (() => void)[] = [];
   private release: (() => void) | null = null;
 
   componentDidMount() {
@@ -103,12 +88,9 @@ export class FoldMotion extends Component<Props> {
 
   /** Everything is at its place: the plates draw themselves again. */
   private settle() {
-    for (const move of this.moves) move.cancel();
+    this.laid.settle();
     for (const picture of this.pictures) picture.remove();
     for (const plate of this.pictureOf.keys()) plate.removeAttribute("data-plate-moves");
-    for (const back of this.undo) back();
-    this.undo = [];
-    this.moves = [];
     this.pictures = [];
     this.pictureOf.clear();
     this.chosen = null;
@@ -143,18 +125,17 @@ export class FoldMotion extends Component<Props> {
   }
 
   private carry(element: Element, from: number, to: number, timing: KeyframeAnimationOptions, down = 0) {
-    if (Math.abs(from) + Math.abs(to) + Math.abs(down) < 0.5) return;
-    this.moves.push(element.animate([{ translate: `${from}px ${down}px` }, { translate: `${to}px 0px` }], { ...timing, composite: "add", fill: "forwards" }));
+    this.laid.carry(element, [from, down], [to, 0], timing);
   }
 
   /** A page that gets narrower begins where it began, without being laid out in another width:
    * its plate reaches further to the left, and what it holds keeps clear of the room on the right. */
   private reachBack(plate: HTMLElement, far: number, width: number) {
     const content = plate.closest<HTMLElement>(CONTENT);
-    if (content && content.style.overflow !== "visible") this.restyle(content, "overflow", "visible");
-    if (plate.matches(SIDE)) this.restyle(plate, "flex", `0 0 ${width + far}px`);
-    this.restyle(plate, "marginLeft", `${-far}px`);
-    for (const held of plate.children) if (held instanceof HTMLElement) this.restyle(held, "marginRight", `${far}px`);
+    if (content && content.style.overflow !== "visible") this.laid.restyle(content, "overflow", "visible");
+    if (plate.matches(SIDE)) this.laid.restyle(plate, "flex", `0 0 ${width + far}px`);
+    this.laid.restyle(plate, "marginLeft", `${-far}px`);
+    for (const held of plate.children) if (held instanceof HTMLElement) this.laid.restyle(held, "marginRight", `${far}px`);
   }
 
   private fold(rail: HTMLElement, before: Before) {
@@ -172,7 +153,7 @@ export class FoldMotion extends Component<Props> {
         edge = this.draw(plate, from, to, timing);
         continue;
       }
-      const ways = this.partWays(plate, before.parts, stands);
+      const ways = this.laid.partWays(to, plate, before.parts, stands);
       this.draw(plate, from, to, timing);
       const far = Math.max(0, to.left - from.left);
       if (far >= 1) this.reachBack(plate as HTMLElement, far, to.width);
@@ -192,12 +173,14 @@ export class FoldMotion extends Component<Props> {
         this.carry(element, from.x - to.x, 0, timing, from.y - to.y);
       } else if (picture) this.fadeAway(element, from, picture);
     }
+    const stop = drawAlong();
+    this.laid.onSettle(() => { stop(); });
     // What only this form has comes last, and so do faces the other form had no place for.
     const late = [...words(rail), ...[...now].filter((element) => !before.travels.has(element))];
     this.fades = late.map((element) => element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: WORDS, delay: timing.duration, fill: "backwards" }));
     const last = this.fades.at(-1);
     if (last) last.onfinish = () => setRailMoving(false);
-    if (edge) edge.onfinish = () => { this.settle(); if (!last) setRailMoving(false); };
+    if (edge) edge.onfinish = () => { this.settle(); edgeMoved("draw"); if (!last) setRailMoving(false); };
   }
 
   /** Draws a plate from its old edges to its new ones. */
@@ -220,51 +203,8 @@ export class FoldMotion extends Component<Props> {
     this.pictures.push(picture);
     this.pictureOf.set(plate, picture);
     const edge = picture.animate([at(from), at(to)], timing);
-    this.moves.push(edge);
+    this.laid.moves.push(edge);
     return edge;
-  }
-
-  /** How far from its new place each piece of a page stood. What keeps its width is a piece, and so is
-   * what stands side by side and would move at different speeds: nothing may cross anything. */
-  private partWays(plate: Element, parts: Places, stands: Places): Map<Element, number> {
-    const ways = new Map<Element, number>();
-    const tall = place(plate).height;
-    const away = (element: Element) => parts.get(element)!.left - stands.get(element)!.left;
-    const look = (parent: Element) => {
-      this.makeRoom(parent, tall);
-      for (const element of parent.children) {
-        const [from, to] = [parts.get(element), stands.get(element)];
-        if (!from || !to) continue;
-        const inner = [...element.children].filter((child) => parts.has(child) && stands.has(child));
-        const flow = inner.filter((child) => !/absolute|fixed/.test(getComputedStyle(child).position));
-        const beside = flow.some((one, at) => flow.slice(at + 1).some((other) => {
-          const [a, b] = [stands.get(one)!, stands.get(other)!];
-          return a.top < b.bottom - 2 && b.top < a.bottom - 2 && Math.abs(away(one) - away(other)) >= 1;
-        }));
-        // A long page is carried by what is seen of it: as one piece all of it would be painted.
-        const says = [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
-        const whole = says || (Math.abs(from.width - to.width) < 1 && to.height <= 2 * tall);
-        if (inner.length && !whole && !beside) look(element);
-        else ways.set(element, away(element));
-      }
-    };
-    look(plate);
-    return ways;
-  }
-
-  /** What is carried past the end of a scrolling place would give it a bar and push the rest up, and
-   * past the end of a frame as tall as the page it would be cut off; the plate cuts well enough. */
-  private makeRoom(parent: Element, tall: number) {
-    if (!(parent instanceof HTMLElement) || parent.matches(PAGES)) return;
-    const overflow = getComputedStyle(parent).overflowX;
-    if (/auto|scroll/.test(overflow)) this.restyle(parent, "overflowX", "hidden");
-    else if (/hidden|clip/.test(overflow) && place(parent).height > 0.9 * tall) this.restyle(parent, "overflow", "visible");
-  }
-
-  private restyle(element: HTMLElement, name: "marginLeft" | "marginRight" | "flex" | "overflow" | "overflowX", value: string) {
-    const was = element.style[name];
-    element.style[name] = value;
-    this.undo.unshift(() => { element.style[name] = was; });
   }
 
   /** The plate of the open row lies on the picture of the rail, so its end goes with the edge. */
@@ -278,7 +218,7 @@ export class FoldMotion extends Component<Props> {
     Object.assign(drawn.style, { position: "absolute", left: `${to.left - box.left}px`, right: `${box.right - to.right}px`, top: `${to.top - top}px`, height: `${to.height}px`, background, borderRadius, boxShadow });
     picture.append(drawn);
     this.chosen = drawn;
-    this.moves.push(drawn.animate([{ top: `${from.top - top}px`, height: `${from.height}px` }, { top: `${to.top - top}px`, height: `${to.height}px` }], timing));
+    this.laid.moves.push(drawn.animate([{ top: `${from.top - top}px`, height: `${from.height}px` }, { top: `${to.top - top}px`, height: `${to.height}px` }], timing));
   }
 
   /** A face the new form has no place for leaves where it stood. */
@@ -287,19 +227,19 @@ export class FoldMotion extends Component<Props> {
     const box = place(picture);
     Object.assign(left.style, { position: "absolute", left: `${from.left - box.left}px`, top: `${from.top - box.top}px`, width: `${from.width}px`, height: `${from.height}px`, opacity: "0" });
     picture.append(left);
-    this.moves.push(left.animate([{ opacity: 1 }, { opacity: 0 }], { duration: WORDS }));
+    this.laid.moves.push(left.animate([{ opacity: 1 }, { opacity: 0 }], { duration: WORDS }));
   }
 
   private layOver(rail: HTMLElement, before: Before) {
     for (const [element, from] of before.travels) {
       const to = place(element);
-      if (from.width && to.width) this.moves.push(element.animate([{ translate: `${from.x - to.x}px ${from.y - to.y}px` }, { translate: "none" }], OVERLAY));
+      if (from.width && to.width) this.laid.moves.push(element.animate([{ translate: `${from.x - to.x}px ${from.y - to.y}px` }, { translate: "none" }], OVERLAY));
     }
     const plate = rail.closest(RAIL);
     const grown = plate ? place(plate).width - (before.plates.get(plate)?.width ?? 0) : 0;
     if (!plate || grown <= 0) return;
     const { borderRadius } = getComputedStyle(plate);
-    this.moves.push(plate.animate([{ clipPath: `inset(0 ${grown}px 0 0 round ${borderRadius})` }, { clipPath: `inset(0 0 0 0 round ${borderRadius})` }], OVERLAY));
+    this.laid.moves.push(plate.animate([{ clipPath: `inset(0 ${grown}px 0 0 round ${borderRadius})` }, { clipPath: `inset(0 0 0 0 round ${borderRadius})` }], OVERLAY));
   }
 
   render() {

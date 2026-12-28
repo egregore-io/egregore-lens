@@ -376,7 +376,8 @@
           { "name": "change_notes", "base": "LensRecord", "indexes": [["project_id", "updated_ms"], ["project_id", "change_key"]] },
           { "name": "change_verdicts", "base": "LensRecord", "indexes": [["project_id", "change_key"], ["project_id", "updated_ms"]] },
           { "name": "project_gates", "base": "LensRecord", "indexes": [["project_id"]] },
-          { "name": "project_config", "base": "LensRecord", "indexes": [["project_id"]] }
+          { "name": "project_config", "base": "LensRecord", "indexes": [["project_id"]] },
+          { "name": "change_reminders", "base": "LensRecord", "indexes": [["project_id", "change_key", "reviewer_id"]] }
         ]
       }
     ]

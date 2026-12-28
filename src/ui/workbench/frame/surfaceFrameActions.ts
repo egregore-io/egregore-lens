@@ -14,6 +14,8 @@
 import type { LucideIcon } from "lucide-react";
 import {
   AppWindow,
+  ArrowLeftToLine,
+  ArrowRightToLine,
   ArrowUpToLine,
   Columns2,
   Link2,
@@ -37,6 +39,8 @@ export type SurfaceFrameActionId =
   | "split-down"
   | "move-to-main"
   | "move-to-right"
+  | "move-tab-left"
+  | "move-tab-right"
   /** (Operator): tab in deliberately beside main's one thing. */
   | "open-as-tab-in-main"
   | "dock-left"
@@ -60,6 +64,8 @@ export const SURFACE_FRAME_SHORTCUTS: Readonly<Partial<Record<SurfaceFrameAction
   "pop-out": "Ctrl+K Ctrl+F",
   "copy-link": "Ctrl+K Ctrl+L",
   "keep-open": "double-click tab",
+  "move-tab-left": "Ctrl+Shift+Page Up",
+  "move-tab-right": "Ctrl+Shift+Page Down",
   close: "Ctrl+W",
 };
 
@@ -87,6 +93,10 @@ export type SurfaceFramePolicyInput = Readonly<{
   title: string;
   /** closePolicy "locked" (the main lane). */
   locked?: boolean;
+  /** The main lane may stand in the right side: the same rule as carrying it there by hand. */
+  laneMayMove?: boolean;
+  /** Its place in its strip; without it there is nothing to reorder. */
+  strip?: Readonly<{ at: number; count: number }>;
   closeLabel?: string;
   /** Holds an exclusive region claim (the ticket in the rail): no split. */
   exclusive?: boolean;
@@ -124,15 +134,15 @@ const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   // (Operator): every tab menu offers both moves, each disabled only
   // where the tab already is.
   main: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "move-tab-left", "move-tab-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   split: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "move-tab-left", "move-tab-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   rail: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "keep-open", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "move-tab-left", "move-tab-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "keep-open", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   overlay: {
@@ -159,6 +169,8 @@ const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>>
   "split-down": 1,
   "move-to-main": 1,
   "move-to-right": 1,
+  "move-tab-left": 1,
+  "move-tab-right": 1,
   "open-as-tab-in-main": 1,
   "dock-left": 1,
   "dock-right": 1,
@@ -208,13 +220,17 @@ function describe(
             ? "fills the region"
             : input.moveToMainReason,
       };
+    case "move-tab-left":
+      return { label: "Move left", icon: ArrowLeftToLine, reason: input.strip?.at === 0 ? "first tab" : undefined };
+    case "move-tab-right":
+      return { label: "Move right", icon: ArrowRightToLine, reason: input.strip && input.strip.at === input.strip.count - 1 ? "last tab" : undefined };
     case "move-to-right":
       return {
         label: "Move to right rail",
         icon: PanelRight,
         // (B-085): the main chat lane stays in the centre. (A lone
         // non-chat surface keeps live Lens's Move to right rail: keep-list.)
-        reason: input.locked
+        reason: input.locked && !input.laneMayMove
           ? "main lane stays open"
           : input.exclusive
             ? "fills the region"

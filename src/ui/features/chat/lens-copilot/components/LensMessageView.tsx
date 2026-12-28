@@ -1,3 +1,4 @@
+import { UNFOLDING, type Unfolding } from "@/ui/design/motion/unfolding";
 import {
   useCallback,
   useContext,
@@ -10,8 +11,8 @@ import {
   useState,
 } from "react";
 import {
-  isPanelDragActive,
-  subscribePanelDragActive,
+  isLayoutResizeActive,
+  subscribeLayoutResizeActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { flushSync } from "react-dom";
 import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
@@ -155,6 +156,10 @@ export function LensMessageView({
   const pinnedRef = useRef(true);
   // The reader's last gesture went toward the end. Only a gesture the other
   // way, or a jump elsewhere, takes that back: no time and no change of height.
+  /** The heading somebody pressed last, until what it opens has unfolded. */
+  const pressedHeading = useRef<Element | null>(null);
+  /** The turn in which something is unfolding or folding right now. */
+  const foldedTurn = useRef<string | null>(null);
   const towardEndRef = useRef<{ height: number; viewport: number; byPointer?: boolean } | null>(null);
   const fingerDownRef = useRef(false);
   const lastScroll = useRef({ top: 0, height: 0, viewport: 0 });
@@ -515,6 +520,8 @@ export function LensMessageView({
   const rowsCountRef = useRef(activeRows.length);
   rowsCountRef.current = activeRows.length;
   const turnKeyAt = useCallback((index: number) => visibleTurns[index]?.key ?? index, [visibleTurns]);
+  const turnKeyAtRef = useRef(turnKeyAt);
+  turnKeyAtRef.current = turnKeyAt;
   // A drawn row that gets another height, as when its code is coloured, is told after the layout and before
   // the paint. The list moves its scroll place at once, so its rows have to move in the same picture.
   const [, redraw] = useReducer((times: number) => times + 1, 0);
@@ -581,7 +588,10 @@ export function LensMessageView({
   // change from their estimate mutates scrollTop without updating
   // lastScroll and falsely detaches the reader on cold refresh.
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
-    if (pinnedRef.current) return false;
+    const folds = foldedTurn.current === String(item.key);
+    if (folds) foldedTurn.current = null;
+    // Something was pressed in this turn: it grows or shrinks below that, never above.
+    if (pinnedRef.current || folds) return false;
     // Also a row that gets another height for the second time while somebody scrolls up: its end is what they see.
     // Account for top padding so items visible inside the top padding/occlusion band are not treated as above-viewport.
     return item.start + topPaddingRef.current < (instance.scrollOffset ?? 0);
@@ -595,6 +605,8 @@ export function LensMessageView({
   const virtualTotalSize = virtualize ? virtualizer.getTotalSize() : 0;
 
   // Another width, or another version of the chat: every turn is placed anew, the drawn ones by their real height.
+  // Combine with unmeasured-row reads into ONE layout read phase before any DOM/virtualizer write,
+  // and spread non-urgent offscreen updates across animation frames to keep drag-release short.
   const sizedFor = useRef(heights);
   useLayoutEffect(() => {
     if (sizedFor.current === heights) return;
@@ -602,13 +614,82 @@ export function LensMessageView({
     if (!virtualize || !contentRef.current) return;
     if (!pinnedRef.current) comesBack.current = true;
     const drawn = contentRef.current.querySelectorAll<HTMLElement>(":scope > [data-index]");
-    const sizes = Array.from(drawn, row => [row.dataset.turnKey!, row.getBoundingClientRect().height] as const);
-    for (const [key, height] of sizes) {
+    const sizes: Array<readonly [string, number, HTMLElement, number]> = [];
+    for (const row of drawn) {
+      const key = row.dataset.turnKey!;
+      const height = row.getBoundingClientRect().height;
+      sizes.push([key, height, row, Number(row.dataset.index)]);
+    }
+    const visibleUpdates: Array<readonly [string, number, HTMLElement]> = [];
+    const deferredUpdates: Array<readonly [string, number, HTMLElement, number]> = [];
+    const scrollerTop = scrollEl ? scrollEl.scrollTop : 0;
+    const scrollerBottom = scrollEl ? scrollerTop + scrollEl.clientHeight : Infinity;
+    for (const entry of sizes) {
+      const [key, height, row, index] = entry;
       rememberTurnHeight(heights, key, height);
       if (height > 0) placed.current.sizes.set(key, height);
+      const top = Number.parseFloat(row.style.transform.match(/translateY\(([-\d.]+)px\)/)?.[1] ?? "0");
+      if (!scrollEl || (top + height >= scrollerTop && top <= scrollerBottom)) {
+        visibleUpdates.push([key, height, row]);
+      } else {
+        deferredUpdates.push([key, height, row, index]);
+      }
+    }
+    for (const [key, height, row] of visibleUpdates) {
+      if (height > 0 && row.hasAttribute("data-virtual-unmeasured")) {
+        measuredVirtualKeysRef.current.keys.add(key);
+        row.removeAttribute("data-virtual-unmeasured");
+      }
     }
     virtualizerRef.current.measure();
-  }, [heights, virtualize]);
+    if (deferredUpdates.length === 0 || typeof window === "undefined") {
+      for (const [key, height, row] of deferredUpdates) {
+        if (height > 0 && row.hasAttribute("data-virtual-unmeasured")) {
+          measuredVirtualKeysRef.current.keys.add(key);
+          row.removeAttribute("data-virtual-unmeasured");
+        }
+      }
+      return;
+    }
+    let rafId: number | null = null;
+    let cursor = 0;
+    const capturedHeights = heights;
+    const flushBatch = () => {
+      rafId = null;
+      // Bail immediately if the width/version map changed since measurement.
+      if (sizedFor.current !== capturedHeights || placed.current.heights !== capturedHeights) {
+        return;
+      }
+      const end = Math.min(deferredUpdates.length, cursor + 6);
+      for (; cursor < end; cursor += 1) {
+        const [key, height, row, index] = deferredUpdates[cursor]!;
+        if (
+          !(height > 0) ||
+          !row.isConnected ||
+          row.dataset.turnKey !== key ||
+          Number(row.dataset.index) !== index ||
+          turnKeyAtRef.current(index) !== key ||
+          placed.current.sizes.get(key) !== height
+        ) {
+          continue;
+        }
+        // `placed.current.sizes` and `virtualizerRef.current.measure()` already
+        // applied this height synchronously; avoid a redundant deferred
+        // `resizeItem(index, height)` that could write to a shifted index.
+        if (row.hasAttribute("data-virtual-unmeasured")) {
+          measuredVirtualKeysRef.current.keys.add(key);
+          row.removeAttribute("data-virtual-unmeasured");
+        }
+      }
+      if (cursor < deferredUpdates.length) {
+        rafId = window.requestAnimationFrame(flushBatch);
+      }
+    };
+    rafId = window.requestAnimationFrame(flushBatch);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [heights, virtualize, scrollEl]);
 
   // Every new row gets its real height before it is painted, also while somebody
   // scrolls: then nothing is seen in a wrong place and moved in the next frame.
@@ -619,19 +700,20 @@ export function LensMessageView({
     const rows = contentRef.current.querySelectorAll<HTMLElement>(
       ".lens-copilot__virtual-row[data-virtual-unmeasured]",
     );
+    if (rows.length === 0) return;
     // Batch all layout reads before DOM attribute writes to avoid forced-reflow thrash.
-    const measured: Array<{ row: HTMLElement; key: string; height: number }> = [];
+    const measured: Array<{ row: HTMLElement; key: string; height: number; index: number }> = [];
     for (const row of rows) {
       const key = row.dataset.turnKey;
       if (!key) continue;
       const { height } = row.getBoundingClientRect();
-      if (height > 0) measured.push({ row, key, height });
+      if (height > 0) measured.push({ row, key, height, index: Number(row.dataset.index) });
     }
-    for (const { row, key, height } of measured) {
+    for (const { row, key, height, index } of measured) {
       measuredVirtualKeysRef.current.keys.add(key);
       rememberTurnHeight(heights, key, height);
       row.removeAttribute("data-virtual-unmeasured");
-      virtualizerRef.current.resizeItem(Number(row.dataset.index), height);
+      virtualizerRef.current.resizeItem(index, height);
     }
   }, [heights, virtualize, threadKey, virtualItemKeySignature, virtualTotalSize]);
 
@@ -698,7 +780,7 @@ export function LensMessageView({
       applyMeasured(column.clientWidth, scrollEl.clientHeight);
     };
     const onResize = (entries?: ResizeObserverEntry[]) => {
-      if (isPanelDragActive()) {
+      if (isLayoutResizeActive()) {
         pendingAfterDrag = true;
         return;
       }
@@ -731,7 +813,7 @@ export function LensMessageView({
     const observer = new ResizeObserver(onResize);
     observer.observe(column);
     observer.observe(scrollEl);
-    const unsubDrag = subscribePanelDragActive((active) => {
+    const unsubDrag = subscribeLayoutResizeActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
         measure();
@@ -1033,6 +1115,22 @@ export function LensMessageView({
       }
       applyUserScrollPosition(scrollTop);
     };
+    const heading = (event: MouseEvent) => {
+      pressedHeading.current = event.target instanceof Element ? event.target.closest("[aria-expanded], summary") : null;
+    };
+    // Who opens something wants to read it: what they pressed stays where it is, also at the end of the
+    // chat. Folded again, they are back at the end, and it follows as before. What opens by itself moves nobody.
+    const unfolding = (event: Event) => {
+      const place = event.target as Element;
+      if (!pressedHeading.current || !place.parentElement?.contains(pressedHeading.current)) return;
+      pressedHeading.current = null;
+      foldedTurn.current = place.closest<HTMLElement>("[data-turn-key]")?.dataset.turnKey ?? null;
+      if (!(event as Unfolding).detail.open) goesTowardEnd();
+      else if (scrollEl.scrollHeight > scrollEl.clientHeight) {
+        controller.cancel();
+        follow(false);
+      }
+    };
     // Dragged, thrown or moved with a key: from now on it is the reader who moves. This has to be
     // known before the list draws for the new place, and so before any other listener.
     const moves = () => {
@@ -1042,6 +1140,8 @@ export function LensMessageView({
     };
     const events = new AbortController();
     const passiveOpts = { passive: true, signal: events.signal };
+    scrollEl.addEventListener("click", heading, { ...passiveOpts, capture: true });
+    scrollEl.addEventListener(UNFOLDING, unfolding, passiveOpts);
     scrollEl.addEventListener("wheel", wheel, passiveOpts);
     scrollEl.addEventListener("touchstart", touch, passiveOpts);
     scrollEl.addEventListener("touchmove", touch, passiveOpts);
@@ -1554,11 +1654,7 @@ export function LensMessageView({
     if ((!content && !scrollEl) || typeof ResizeObserver === "undefined") return;
     let pendingAfterDrag = false;
     let revealFrame: number | null = null;
-    const observer = new ResizeObserver(() => {
-      if (isPanelDragActive()) {
-        pendingAfterDrag = true;
-        return;
-      }
+    const handleResize = () => {
       if (scrollEl && scrollEl.clientHeight <= 0) {
         wasHiddenRef.current = true;
         return;
@@ -1615,14 +1711,21 @@ export function LensMessageView({
           scrollToBottom("smooth");
         }
       }
+    };
+    const observer = new ResizeObserver(() => {
+      if (isLayoutResizeActive()) {
+        pendingAfterDrag = true;
+        return;
+      }
+      handleResize();
     });
     if (content) observer.observe(content);
     if (scrollEl) observer.observe(scrollEl);
-    const unsubDrag = subscribePanelDragActive((active) => {
+    const unsubDrag = subscribeLayoutResizeActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
+        handleResize();
         if (pinnedRef.current) {
-          scrollToBottom();
           checkPaginationRef.current?.();
         }
       }

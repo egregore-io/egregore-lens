@@ -1687,6 +1687,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         message: "hello exact remote checker",
         idempotencyKey: expect.stringMatching(/^[A-Za-z0-9._:-]+$/),
         expectedGatewayUrl: h.gatewayUrl,
+        fromChat: true,
       });
       expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm")).toEqual([]);
 

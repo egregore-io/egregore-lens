@@ -2,8 +2,8 @@
 // Needs you badge with the chat's own AskUser card. Answers travel exactly as
 // a direct chat's do: the same answers message, sent as the operator's DM to
 // the asking agent's exact id, fenced to the Gateway the item names
-// (`nexus.dm_agent` via the host's comment delivery). An operator reply clears
-// the agent's conversation items server-side (clearNeedsYouForReply).
+// (`nexus.dm_agent` via the host's comment delivery). The answers name their set,
+// and close that question server-side (needs_you_note_message).
 import { useCallback, useMemo, useRef } from "react";
 import {
   useProjectCommentDelivery,

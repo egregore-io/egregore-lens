@@ -861,14 +861,31 @@ function cloneRegion(region: RegionLayout): RegionLayout {
   return { ...region, capabilities: { ...region.capabilities } };
 }
 
-/** Another tab of the right rail comes with the width it had when it was last shown; one that is new takes over the present one. */
-function withSizeOfTab(state: WorkbenchLayoutState, region: RegionLayout, previous: string | null): RegionLayout {
-  const known = Object.entries(state.regions.right.tabSizes ?? {}).filter(([id]) => state.surfaces[id]);
-  const tabSizes = Object.fromEntries(known);
-  if (previous && state.surfaces[previous]?.presentation !== "inspector") tabSizes[previous] = state.regions.right.size;
-  const size = region.activeSurfaceId ? tabSizes[region.activeSurfaceId] : undefined;
-  if (!Object.keys(tabSizes).length) return region;
-  return { ...region, tabSizes, ...(size === undefined ? {} : { size }) };
+/** What a tab of the right rail is, as far as its width goes: all chats are one kind, every page of a plugin is its own. */
+function kindOfTab(surface: SurfaceInstance): string {
+  if (surface.kind === "chat" || surface.presentation === "chat") return "chat";
+  if (surface.kind === "extension") return `${surface.extensionId}/${surface.extensionSurfaceId}`;
+  if (surface.kind === "page") return `page/${String(surface.params?.contributionId ?? "")}`;
+  return surface.kind;
+}
+
+/** The kind whose width the rail has now. A brief has a width of its own and is none. */
+function sizedKind(state: WorkbenchLayoutState, surfaceId: string | null): string | null {
+  const surface = surfaceId ? state.surfaces[surfaceId] : undefined;
+  return surface && surface.presentation !== "inspector" ? kindOfTab(surface) : null;
+}
+
+/** The width of the right rail goes with the kind of tab: from chat to chat it stays, another kind
+ * comes with the width it had, and one that was never pulled with the default. */
+function withSizeOfKind(state: WorkbenchLayoutState, region: RegionLayout, previous: string | null): RegionLayout {
+  const right = state.regions.right;
+  const before = sizedKind(state, previous);
+  const now = sizedKind(state, region.activeSurfaceId);
+  const kindSizes = before ? { ...right.kindSizes, [before]: right.size } : right.kindSizes;
+  if (!now) return kindSizes ? { ...region, kindSizes } : region;
+  // Nothing kept yet, as in a layout from before: it stays as wide as it is.
+  if (!kindSizes) return region;
+  return { ...region, kindSizes, size: kindSizes[now] ?? REGION_DEFAULT_SIZE.right };
 }
 
 function withRegion(
@@ -881,7 +898,7 @@ function withRegion(
       state.surfaces[previous]?.presentation !== "inspector") {
     region = { ...region, lastTabSurfaceId: previous };
   }
-  if (regionId === "right" && previous !== region.activeSurfaceId) region = withSizeOfTab(state, region, previous);
+  if (regionId === "right" && previous !== region.activeSurfaceId) region = withSizeOfKind(state, region, previous);
   return {
     ...state,
     regions: { ...state.regions, [regionId]: region },
@@ -1223,10 +1240,10 @@ export function openSurface(
   }
 
   region = { ...region, mode: "open", tree, activeSurfaceId: surface.id };
-  next = withRegion(next, regionId, region);
+  // What it is has to be known before it takes its place: the width goes with the kind.
+  next = withRegion({ ...next, surfaces }, regionId, region);
   next = {
     ...next,
-    surfaces,
     activeRegionId: regionId,
     activeSurfaceId: surface.id,
   };
@@ -1274,13 +1291,12 @@ function openBehind(
   const active = shown && anchor ? anchor : surface.id;
   return {
     state: {
-      ...withRegion(next, regionId, {
+      ...withRegion({ ...next, surfaces: { ...next.surfaces, [surface.id]: surface } }, regionId, {
         ...cloneRegion(region),
         mode: "open",
         tree: activateSurfaceInTree(tree, active),
         activeSurfaceId: active,
       }),
-      surfaces: { ...next.surfaces, [surface.id]: surface },
     },
     surfaceId: surface.id,
   };
@@ -2295,12 +2311,11 @@ export function closeSurface(
     );
     const tree = replaceSurfaceInTree(region.tree, surfaceId, replacement.id);
     const selected = region.activeSurfaceId === surfaceId ? replacement.id : region.activeSurfaceId;
-    let next = withRegion(state, regionId, {
+    let next = withRegion({ ...state, surfaces: { ...state.surfaces, [replacement.id]: replacement } }, regionId, {
       ...region,
       tree,
       activeSurfaceId: survivingSelection(tree, selected),
     });
-    next = { ...next, surfaces: { ...next.surfaces, [replacement.id]: replacement } };
     next = refocusAfterRemovalReplacing(next, surfaceId, replacement.id, regionId);
     next = ensureMainInvariant(next, ids);
     return clearOrphanMaximized(purgeSurfaceFromPreservedTrees(next, surfaceId));
@@ -3622,7 +3637,10 @@ export function resizeRegion(
   const clamped = Number.isFinite(size) ? Math.min(0.9, Math.max(0.05, size)) : state.regions[regionId].size;
   const region = cloneRegion(state.regions[regionId]);
   if (region.size === clamped) return state;
-  return withRegion(state, regionId, { ...region, size: clamped });
+  const kind = regionId === "right" ? sizedKind(state, region.activeSurfaceId) : null;
+  return withRegion(state, regionId, {
+    ...region, size: clamped, ...(kind ? { kindSizes: { ...region.kindSizes, [kind]: clamped } } : {}),
+  });
 }
 
 function migratePersistedChatSurface(surface: SurfaceInstance): {
@@ -4622,6 +4640,77 @@ export function moveTab(
   next = purgeSurfaceFromPreservedTrees(next, surfaceId);
   next = ensureMainInvariant(next, ids);
   return clearOrphanMaximized(removeUnreferencedSurfaces(next));
+}
+
+/** Where a tab that is carried by hand is put down: before which tab, or at the end. */
+export type TabPlace = Readonly<{
+  region: "main" | "right";
+  before?: string | null;
+  /** One of the panes of the center; without it the main one. */
+  leafId?: string;
+}>;
+
+/** A brief alone does not keep the side open. It comes back with its own button. */
+function closeSideOfBriefs(state: WorkbenchLayoutState): WorkbenchLayoutState {
+  const { mode, tree } = state.regions.right;
+  const ids = surfaceIdsInTree(tree);
+  const onlyBriefs = ids.length > 0 && ids.every((id) => state.surfaces[id]?.presentation === "inspector");
+  return mode === "open" && onlyBriefs ? closeRegion(state, "right") : state;
+}
+
+/**
+ * Put a tab down in the center or in the right side, at its place among the tabs there.
+ * It is the same tab: its id, and so everything kept under it, comes along. The brief
+ * and what fills a region do not move.
+ */
+export function placeTab(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  place: TabPlace,
+  ids: IdFactory,
+): WorkbenchLayoutState {
+  const surface = state.surfaces[surfaceId];
+  if (!surface || surface.presentation === "inspector" || surface.companionOf || surface.regionClaim === "exclusive") return state;
+  const from = findSurfaceRegion(state, surfaceId);
+  if (!from || from === "left") return state;
+  if (place.region === "main") {
+    const leaf = place.leafId ? findLeafById(state.regions.main.tree, place.leafId) : mainPaneLeaf(state);
+    if (!leaf) return state;
+    const at = place.before ? leafTabIds(leaf).indexOf(place.before) : -1;
+    const next = moveTab(state, surfaceId, { kind: "tab", leafId: leaf.id, ...(at < 0 ? {} : { index: at }) }, ids);
+    return next !== state && from === "right" ? closeSideOfBriefs(next) : next;
+  }
+  let next = state;
+  if (from !== "right") {
+    const same = normalizeSurfaceOpenInput(surfaceOpenInputFromInstance(surface));
+    const twin = surfaceIdsInTree(state.regions.right.tree)
+      .find((id) => id !== surfaceId && state.surfaces[id] && surfaceMatchesOpenInput(state.surfaces[id], same));
+    if (twin) return focusSurface(closeSurface(state, surfaceId, ids), twin);
+    if (regionHasExclusiveOccupant(state, "right", surfaceId)) return state;
+    next = moveSurface(state, surfaceId, "right", ids);
+    if (next === state) return state;
+  }
+  const region = next.regions.right;
+  const leaf = leafHoldingSurface(region.tree, surfaceId);
+  if (!region.tree || !leaf) return next;
+  const rest = leafTabIds(leaf).filter((id) => id !== surfaceId);
+  const before = place.before ? rest.indexOf(place.before) : -1;
+  const at = before < 0 ? rest.length : before;
+  const order = [...rest.slice(0, at), surfaceId, ...rest.slice(at)];
+  const tree = replaceLeafById(region.tree, leaf.id, { ...leaf, surfaceId, tabSurfaceIds: order.length > 1 ? order : undefined });
+  return focusSurface(withRegion(next, "right", { ...cloneRegion(region), tree }), surfaceId);
+}
+
+/** Whether the tab may be put down there at all. */
+export function canPlaceTab(state: WorkbenchLayoutState, surfaceId: string, region: TabPlace["region"]): boolean {
+  let count = 0;
+  try {
+    return findSurfaceRegion(state, surfaceId) === region
+      ? state.surfaces[surfaceId]?.presentation !== "inspector"
+      : placeTab(state, surfaceId, { region }, (kind) => `${kind}-tried-${count += 1}`) !== state;
+  } catch {
+    return false;
+  }
 }
 
 /** Take a tab out of its region (and any float), keeping nothing of it there: an emptied

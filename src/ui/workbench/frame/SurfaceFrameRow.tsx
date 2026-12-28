@@ -486,7 +486,7 @@ export function SurfaceFrameRow({
   ) : showIdentity === "leading" ? (
     identity?.leading ? <span className="lens-surface-frame-leading" data-frame-leading>{identity.leading}</span> : null
   ) : showIdentity && !corner ? (
-    <div className="lens-surface-frame-identity" data-frame-identity>
+    <div className="lens-surface-frame-identity" data-frame-identity data-drag-tab={placement === "main" ? surfaceId : undefined}>
       {useFallback ? (
         identityFallback
       ) : (

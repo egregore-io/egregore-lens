@@ -70,3 +70,22 @@
   width: 1rem;
   height: 1rem;
 }
+
+/* What a commit changed, and how a page begins. */
+.lens-work-peek-files {
+  padding: 11px 15px 13px;
+  border-top: 1px solid var(--lens-border-default);
+  font-size: .8125rem;
+  color: var(--lens-text-secondary);
+
+  & p, & li { display: flex; align-items: baseline; gap: 8px; }
+  & p { margin-block-end: 7px; color: var(--lens-text-primary); }
+  & li { min-height: 24px; }
+  & li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & :is(ins, del) { text-decoration: none; font-variant-numeric: tabular-nums; }
+  & ins { color: var(--lens-success); }
+  & del { color: var(--lens-danger); }
+  & button { min-height: 28px; color: var(--lens-text-muted); }
+  & button:hover { color: var(--lens-text-primary); }
+}
+.lens-work-peek-words { line-height: 1.5; color: var(--lens-text-secondary); }

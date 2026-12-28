@@ -26,34 +26,44 @@ import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { GrownPaneEdge, TAKES_THE_CENTRE } from "./GrownPaneEdge";
 import { SplitHandle } from "./SplitHandle";
+import { SharedBar } from "./SharedBar";
+import { SideMotion } from "./SideMotion";
+import { followEdge } from "./edgeMoves";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
 import { TileFrame } from "./TileFrame";
 import { useGrowsInPlace, useRoomToGrow } from "@/ui/workbench/frame/useGrowsInPlace";
 import { useSurfacePreferredRailShare } from "@/ui/workbench/frame/surfaceHeader";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
-import { refusePaneTabDrop } from "./paneTabStripModel";
+import { watchTabs } from "./tabInHand";
+import { startBeat } from "@/ui/design/motion/beat";
+import { watchDetails } from "@/ui/design/motion/watchDetails";
 import { WarmTabRegistryProvider } from "./warmTabs";
 import "./tiling.css";
 import "./plates.css";
+import {
+  isPanelDragActive,
+  isWindowResizeActive,
+  subscribeLayoutResizeActive,
+} from "@/ui/workbench/routing/panelDragSignals";
+import { applyLastSideWidthToElement, publishRegionWidths } from "./regionWidthVars";
 
 // Publish only DOM-derived live measurements. Contract builders consume these
 // CSS variables by name; layout state stays structural.
-// Batch all DOM reads before:root style writes and coalesce observer
+// Batch all DOM reads before scoped style writes and coalesce observer
 // callbacks to one frame so resizing never forces an interleaved read-write-read reflow.
 function usePublishRegionWidths(
+  rootRef: React.RefObject<HTMLDivElement | null>,
   railRef: React.RefObject<HTMLDivElement | null>,
   sideRef: React.RefObject<HTMLDivElement | null>,
   showLeft: boolean,
   showRight: boolean,
   shownInSide: string | null,
 ) {
-  useEffect(() => {
+  // Before the page is painted: a movement of the side measures with these widths.
+  useLayoutEffect(() => {
     if (typeof window === "undefined") return;
-    const root = document.documentElement;
     let rafId: number | null = null;
-    let lastRail: string | null = null;
-    let lastSide: string | null = null;
     let cachedGap: number | null = null;
     const write = () => {
       // plates: the header's edge slots must reach the CENTRE plate, so
@@ -80,32 +90,49 @@ function usePublishRegionWidths(
         showRight && sideExtent
           ? `${Math.round(sideRight - Math.max(room, sideExtent.getBoundingClientRect().left - gap))}px`
           : "0px";
-      if (railWidth !== lastRail) {
-        lastRail = railWidth;
-        root.style.setProperty("--rail-panel-width-px", railWidth);
-      }
-      if (sideWidth !== lastSide) {
-        lastSide = sideWidth;
-        root.style.setProperty("--side-panel-width-px", sideWidth);
-      }
+      // Track per-element writes so a newly mounted .lens-app-header or side
+      // element still receives the current CSS variables when widths match.
+      publishRegionWidths(
+        railWidth,
+        sideWidth,
+        rootRef.current ?? railRef.current ?? sideRef.current,
+        // Everything on the right side inherits it: told at each step of a drag, all of it would get new
+        // styles each time. It is told once, when the edge is let go.
+        isPanelDragActive() ? null : sideRef.current,
+      );
     };
     let forget = () => {};
+    let pendingAfterResize = false;
     const schedule = () => {
+      // An edge that is dragged says itself where it is.
+      if (isWindowResizeActive() || isPanelDragActive()) {
+        pendingAfterResize = true;
+        return;
+      }
       if (rafId != null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        // These two reach every element there is.
         forget();
         forget = onceRailStill(write);
       });
     };
+    const unsubResize = subscribeLayoutResizeActive((active) => {
+      if (!active && pendingAfterResize) {
+        pendingAfterResize = false;
+        cachedGap = null;
+        schedule();
+      }
+    });
     const onResize = () => {
       cachedGap = null;
       schedule();
     };
     schedule();
+    const unfollow = followEdge("place", write);
     if (typeof ResizeObserver === "undefined") {
       return () => {
+        unsubResize();
+        unfollow();
         forget();
       if (rafId != null) window.cancelAnimationFrame(rafId);
       };
@@ -122,12 +149,14 @@ function usePublishRegionWidths(
     }
     window.addEventListener("resize", onResize);
     return () => {
+      unsubResize();
+      unfollow();
       forget();
       if (rafId != null) window.cancelAnimationFrame(rafId);
       observer.disconnect();
       window.removeEventListener("resize", onResize);
     };
-  }, [railRef, sideRef, showLeft, showRight, shownInSide]);
+  }, [rootRef, railRef, sideRef, showLeft, showRight, shownInSide]);
 }
 
 function plateGapPx(element: Element | null): number {
@@ -390,7 +419,15 @@ export function TiledLayout({
     port.state.surfaces[right.activeSurfaceId]?.presentation === "inspector";
   const rightLarge = useRoomToGrow() && rightHasMaximized && rightVisible;
 
+  // Deco: center and right side hang from one bar. A large pane of the side or the foot covers it.
+  const sharedBar = deco && !phone && !rightHasMaximized && !bottomHasMaximized;
+
   const rootRef = useRef<HTMLDivElement>(null);
+  const portRef = useRef(port);
+  portRef.current = port;
+  useEffect(() => watchTabs(() => portRef.current), []);
+  useEffect(() => watchDetails(), []);
+  useEffect(() => startBeat(), []);
   const railOverlayRef = useRef<HTMLDivElement | null>(null);
   const sideOverlayRef = useRef<HTMLDivElement | null>(null);
   // Dismiss narrow overlays: Esc, a press outside them, or a navigation in main.
@@ -491,25 +528,46 @@ export function TiledLayout({
   // Overlays float above the centre: the header keeps the centre's full width.
   // A stepped-aside rail is hidden (zero width) and reserves no header room; nor
   // does a pane that is large in a narrow window, which has its own row.
-  usePublishRegionWidths(railRef, sideRef, renderLeftRail && !leftOverlay, showRight && !rightOverlay && !rightStashed && !rightBehindMaximized && !(narrow && rightHasMaximized),
+  usePublishRegionWidths(rootRef, railRef, sideRef, renderLeftRail && !leftOverlay, showRight && !rightOverlay && !rightStashed && !rightBehindMaximized && !(narrow && rightHasMaximized),
     `${right.tree?.id ?? ""}:${right.activeSurfaceId ?? ""}`);
-  // Memoized so chrome.header keeps a stable identity across non-layout
-  // re-renders — it flows by reference through regionChromeForWorkbenchChrome
-  // into every tiled surface's render context, where surfaceContractFor keys on
-  // it. A fresh chrome here makes the memoized contract miss on every render.
+  // buildChromeContract only reads left/right open state and whether right has a
+  // tree (not numeric sizes or split ratios). Key on those structural booleans
+  // and memoize each region chrome so releasing a drag never invalidates every
+  // tiled surface's memoized contract and re-renders the whole workbench.
+  const leftRegionOpen = port.state.regions.left.mode === "open";
+  const rightRegionOpenWithTree =
+    port.state.regions.right.mode === "open" && Boolean(port.state.regions.right.tree);
   const chrome = useMemo(
     () => buildChromeContract({ layout: port.state }),
-    [port.state],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [leftRegionOpen, rightRegionOpenWithTree],
   );
-  const mainChrome = regionChromeForWorkbenchChrome(chrome, "main", "tile-frame");
-  const rightChrome = regionChromeForWorkbenchChrome(chrome, "right", "tile-frame");
-  const bottomChrome = regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame");
+  const mainChrome = useMemo(
+    () => regionChromeForWorkbenchChrome(chrome, "main", "tile-frame"),
+    [chrome],
+  );
+  const rightChrome = useMemo(
+    () => regionChromeForWorkbenchChrome(chrome, "right", "tile-frame"),
+    [chrome],
+  );
+  // The header stands outside of this root and is told by a mark. Asked for with `:has`, the whole window
+  // would be gone through again for every letter one writes.
+  useLayoutEffect(() => {
+    const told = sharedBar ? [document.documentElement, rootRef.current?.closest(".lens-app-shell")] : [];
+    for (const element of told) element?.setAttribute("data-has-shared-bar", "");
+    return () => { for (const element of told) element?.removeAttribute("data-has-shared-bar"); };
+  }, [sharedBar]);
+  const bottomChrome = useMemo(
+    () => regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame"),
+    [chrome],
+  );
 
   return (
     <WarmTabRegistryProvider>
     <div
       ref={rootRef}
       className="lens-tiled-root"
+      data-shared-bar={sharedBar ? "" : undefined}
       data-header-mode={chrome.header.mode}
       style={appHeaderStyleVars(chrome) as CSSProperties}
     >
@@ -533,12 +591,6 @@ export function TiledLayout({
             style={{
               flex: spineOnly || leftOverlay ? "0 0 auto" : `0 0 ${left.size * 100}%`,
             }}
-            // the left rail is navigation, not a pane. A dragged tab
-            // never lands in it: its drag events stop here, before any rail
-            // row's own drop handling, and the drop is refused.
-            onDragOverCapture={refusePaneTabDrop}
-            onDragEnterCapture={refusePaneTabDrop}
-            onDropCapture={refusePaneTabDrop}
           >
             <RailRegion
               contract={railContract}
@@ -567,6 +619,7 @@ export function TiledLayout({
           />
         ) : null}
         <div className="lens-tiled-content-row">
+          {sharedBar ? <SharedBar stamp={port.state} /> : null}
           <div className="lens-tiled-main" hidden={hideMain}
             data-behind-maximized={mainBehindMaximized || undefined}
             ref={node => { if (node) node.inert = filesDrawer || mainBehindMaximized; }}
@@ -639,6 +692,7 @@ export function TiledLayout({
                   sideRef.current = node;
                   sideOverlayRef.current = rightOverlay ? node : null;
                   if (node) node.inert = rightStashed || rightBehindMaximized;
+                  applyLastSideWidthToElement(node);
                 }}
                 className={phone ? "lens-tiled-main" : "lens-tiled-side"}
                 data-lens-slot="side"
@@ -710,6 +764,14 @@ export function TiledLayout({
         ) : null}
       </div>
 
+      <SideMotion
+        root={rootRef}
+        side={showRight && !narrow && !phone ? right.activeSurfaceId ?? null : null}
+        width={rightIsBrief ? "brief" : `${rightFlexPercent}`}
+        foot={showBottom && !phone ? "foot" : null}
+        page={main.activeSurfaceId ?? null}
+        covered={hasMaximized || narrow || phone}
+      />
       {!phone && <FloatingSurfaceLayer
         chrome={chrome}
         port={port}

@@ -1,3 +1,4 @@
+import { PageMotion } from "@/ui/design/motion/PageMotion";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   ArrowLeft,
@@ -355,6 +356,7 @@ export function ChangesTab({
     return (
       <div className="changes-tab changes-tab-detail" ref={rootRef} tabIndex={-1} onKeyDown={handleTabKeyDown}>
         <ChangeDetailView
+          key="change"
           store={store}
           projectId={projectId}
           repoId={selected.repoId}
@@ -363,6 +365,7 @@ export function ChangesTab({
           backLabel={scope === "all" ? "History" : "Changes"}
           onBack={() => navigateSelected(null)}
         />
+        <PageMotion key="pages" page="change" depth={2} />
       </div>
     );
   }
@@ -441,7 +444,8 @@ export function ChangesTab({
 
     return (
       <div className="changes-tab changes-history-wrap" ref={rootRef} tabIndex={-1} onKeyDown={handleTabKeyDown}>
-        <div className="changes-history">
+        <PageMotion key="pages" page="history" depth={1} />
+        <div key="history" className="changes-history">
           <div className="changes-crumb-bar">
             <button
               type="button"
@@ -643,6 +647,7 @@ export function ChangesTab({
 
   return (
     <div className="changes-tab" ref={rootRef} tabIndex={-1} onKeyDown={handleTabKeyDown}>
+      <PageMotion key="pages" page="gates" depth={0} />
       <div className="changes-stages">
         <div className="changes-head">
           <h1>

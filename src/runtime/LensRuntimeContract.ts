@@ -244,6 +244,8 @@ export interface LensActionItemsRuntime {
   jiraListProjects?: typeof Domain.listJiraProjects;
   jiraProjectLinks?: typeof Domain.listJiraProjectLinks;
   jiraLinkProject?: typeof Domain.linkJiraProject;
+  jiraSetInbound?: typeof Domain.setJiraInbound;
+  jiraResolveConflict?: typeof Domain.resolveJiraConflict;
   jiraListStatuses?: typeof Domain.listJiraStatuses;
   jiraSetProject?: typeof Domain.setJiraProject;
   jiraSetStatusMapping?: typeof Domain.setJiraStatusMapping;
@@ -297,7 +299,6 @@ export interface LensActionItemsRuntime {
   listNeedsYou?: typeof Domain.listNeedsYou;
   requestNeedsYou?: typeof Domain.requestNeedsYou;
   resolveNeedsYou?: typeof Domain.resolveNeedsYou;
-  clearNeedsYouForReply?: typeof Domain.clearNeedsYouForReply;
   getNeedsYouPushVapidKey?: typeof Domain.getNeedsYouPushVapidKey;
   subscribeNeedsYouPush?: typeof Domain.subscribeNeedsYouPush;
   unsubscribeNeedsYouPush?: typeof Domain.unsubscribeNeedsYouPush;

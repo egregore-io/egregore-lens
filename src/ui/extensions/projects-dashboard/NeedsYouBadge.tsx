@@ -39,7 +39,7 @@ import {
 import { AboutChange, linkedChangeOf } from "./AboutChange";
 import { AskUserConversation, CopyCommand, OpenChatButton, SignInRow } from "./NeedsYouAnswers";
 import { askUserSetOf } from "./needsYouAskUser";
-import { answeredInWords, decidedOnBoard, requestSubject, signInAccount, systemRequester, toMs } from "./needsYouRequest";
+import { ANSWERED_IN_CHAT, answeredInWords, decidedOnBoard, requestSubject, signInAccount, systemRequester, toMs, wroteToAsker } from "./needsYouRequest";
 import { useNeedsYouQueue, type NeedsYouQueue } from "./useNeedsYouQueue";
 import "./projects-dashboard.css";
 import "./needsYouBadge.css";
@@ -321,7 +321,18 @@ function ConversationRow({ entry, item, queue, now, onOpened }: {
 }) {
   const set = useMemo(() => askUserSetOf(item.conversation?.ask_user), [item.conversation?.ask_user]);
   const linkedChange = useMemo(() => linkedChangeOf({ item }), [item]);
-  if (set) return <AskUserConversation item={item} set={set} queue={queue} onOpened={onOpened} />;
+  const wrote = queue.resolve ? wroteToAsker(item, item.agent_name || "the agent", now) : null;
+  const answered = wrote && (
+    <div className="lens-needs-you-actions">
+      <span>{wrote}</span>
+      <span className="lens-waiting-spacer" />
+      <Button variant="outline" size="xs" title="That was the answer. It leaves the list." onClick={() => fireUserAction(
+        () => queue.resolve!({ id: item.id, resolution_reason: ANSWERED_IN_CHAT }),
+        { area: "needs-you", action: "answered-in-chat", message: "Could not take it off the list." },
+      )}>Answered</Button>
+    </div>
+  );
+  if (set) return <><AskUserConversation item={item} set={set} queue={queue} onOpened={onOpened} />{answered}</>;
   // No question set (a plain message, or only a set id): the quoted ask and the jump.
   return (
     <div className="lens-needs-you-row" data-kind="conversation">
@@ -334,6 +345,7 @@ function ConversationRow({ entry, item, queue, now, onOpened }: {
           <AboutChange target={linkedChange} size="xs" onOpened={onOpened} />
         </div>
       ) : null}
+      {answered}
       <OpenChatButton item={item} onOpened={onOpened} />
     </div>
   );

@@ -891,6 +891,120 @@ it("shows first-start copy and waits two minutes before failing when Nexus is yo
   }
 });
 
+it("immediately shows crash-loop reason with Copy details, read-only older-Nexus and incompatible-store notices, and keeps Quit working while starting", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const quitApp = vi.fn().mockResolvedValue(true);
+  const restartNexus = vi.fn().mockResolvedValue({ state: "starting" });
+  const prevElectron = window.lensElectron;
+  window.lensElectron = {
+    ...(prevElectron ?? {}),
+    quitApp,
+    restartNexus,
+  } as NonNullable<typeof window.lensElectron>;
+  try {
+    // 0a. While starting/connecting (even when desktop firstPrograms are present), Quit is available and interactive right away.
+    const startingFix = fixture();
+    startingFix.snapshot.status.connected = false;
+    Object.assign(startingFix.snapshot, { localStarting: true, localFirstStart: true });
+    window.lensElectron = {
+      ...(prevElectron ?? {}),
+      quitApp,
+      restartNexus,
+      firstPrograms: vi.fn().mockResolvedValue({ harnesses: [{ kind: "opencode", installed: true }] }),
+    } as NonNullable<typeof window.lensElectron>;
+    const startingView = render(<FirstChat ui={startingFix.ui} landing />);
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByRole("button", { name: "Quit" }));
+    expect(quitApp).toHaveBeenCalledTimes(1);
+    startingView.unmount();
+
+    // 1. Terminal localFailure ends wait immediately (no 60s wait) and offers Copy details, Try again, and Quit.
+    const failedFix = fixture();
+    failedFix.snapshot.status.connected = false;
+    Object.assign(failedFix.snapshot, {
+      localFailure: {
+        state: "failed",
+        reason: "Gateway exited (code=1): recording_hotcache_permissions_invalid",
+        details: "State: failed\nError: recording_hotcache_permissions_invalid",
+        logFilePath: "C:\\Users\\demo\\lens-nexus.jsonl",
+      },
+    });
+    const failedView = render(<FirstChat ui={failedFix.ui} landing />);
+    expect(screen.getByRole("alert").textContent).toContain("recording_hotcache_permissions_invalid");
+    fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("recording_hotcache_permissions_invalid"));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(restartNexus).toHaveBeenCalledTimes(1);
+    expect(restartNexus).toHaveBeenLastCalledWith("user-retry");
+    fireEvent.click(screen.getByRole("button", { name: "Quit" }));
+    expect(quitApp).toHaveBeenCalledTimes(2);
+    failedView.unmount();
+
+    // 2. Older Nexus running shows plain message with PID/version + Try again (calls supervisor restart), Copy details, and Quit.
+    const olderFix = fixture();
+    olderFix.snapshot.status.connected = false;
+    Object.assign(olderFix.snapshot, {
+      localOlderDaemon: {
+        pid: 4242,
+        detectedVersion: "0.1.8",
+        expectedVersion: "0.3.6",
+        reason: "An older Nexus (0.1.8) is running.",
+        details: "PID: 4242",
+      },
+    });
+    const olderView = render(<FirstChat ui={olderFix.ui} landing />);
+    expect(screen.getByRole("alert").textContent).toContain("An older Nexus is running");
+    expect(screen.getByRole("alert").textContent).toContain("PID 4242");
+    expect(screen.queryByRole("button", { name: /Stop it/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(restartNexus).toHaveBeenCalledTimes(2);
+    expect(restartNexus).toHaveBeenLastCalledWith("user-retry");
+    fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("PID: 4242"));
+    fireEvent.click(screen.getByRole("button", { name: "Quit" }));
+    expect(quitApp).toHaveBeenCalledTimes(3);
+    olderView.unmount();
+
+    // 3. Incompatible store shows plain message naming the store folder + Try again (calls supervisor restart), Copy details, and Quit.
+    const storeFix = fixture();
+    storeFix.snapshot.status.connected = false;
+    Object.assign(storeFix.snapshot, {
+      localIncompatibleStore: {
+        storePath: "C:\\Users\\demo\\.nexus",
+        reason: "unsupported Nexus database schema",
+        summary: "Nexus cannot open the older store in C:\\Users\\demo\\.nexus (unsupported Nexus database schema).",
+        details: "unsupported Nexus database schema\nStore folder: C:\\Users\\demo\\.nexus",
+      },
+    });
+    const storeView = render(<FirstChat ui={storeFix.ui} landing />);
+    expect(screen.getByText(/C:\\Users\\demo\\\.nexus/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Move old store/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(restartNexus).toHaveBeenCalledTimes(3);
+    expect(restartNexus).toHaveBeenLastCalledWith("user-retry");
+    fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("C:\\Users\\demo\\.nexus"));
+    fireEvent.click(screen.getByRole("button", { name: "Quit" }));
+    expect(quitApp).toHaveBeenCalledTimes(4);
+    storeView.unmount();
+
+    // 4. Connected Gateway requiring sign-in shows "Sign in" immediately, never "Getting ready...".
+    const signInFix = fixture();
+    Object.assign(signInFix.snapshot.status, {
+      connected: true,
+      writeAuthenticated: false,
+      error: "Sign in to this Gateway to continue.",
+    });
+    signInFix.snapshot.errors = { members: "HTTP 401 not logged in" };
+    render(<FirstChat ui={signInFix.ui} landing />);
+    expect(screen.getByText(/Sign in to this Gateway to continue\./)).toBeTruthy();
+    expect(screen.queryByText(/Getting ready/)).toBeNull();
+  } finally {
+    window.lensElectron = prevElectron;
+  }
+});
+
 async function freshInstall(kind: "claude" | "codex" | "agy" | "hermes", options: {
   signed?: string; queue?: boolean; authenticated?: boolean; terminal?: boolean; delayed?: boolean;
 } = {}) {

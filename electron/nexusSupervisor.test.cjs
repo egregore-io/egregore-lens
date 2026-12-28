@@ -455,7 +455,7 @@ const ipcServer = net.createServer((socket) => {
 const httpServer = http.createServer((req, res) => {
   if (req.url === "/api/v1/health") {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, pid: process.pid }));
+    res.end(JSON.stringify({ status: "ok", store: "gateway", ok: true, pid: process.pid }));
     return;
   }
   res.writeHead(404);
@@ -875,8 +875,13 @@ test("supervisor: starts the bundled Gateway after IPC and plugin setup, restart
     assert.ok(fs.existsSync(path.join(home, "plugins-ready")));
     const server = http.createServer((req, res) => {
       if (fs.existsSync(path.join(home, "silent"))) return;
-      if (req.url !== "/api/v1/health" || fs.existsSync(path.join(home, "busy"))) res.statusCode = 503;
-      res.end("ok");
+      if (req.url !== "/api/v1/health" || fs.existsSync(path.join(home, "busy"))) {
+        res.statusCode = 503;
+        res.end("busy");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", store: "gateway" }));
     });
     server.listen(0, "127.0.0.1", () => {
       const url = "http://127.0.0.1:" + server.address().port;
@@ -1299,6 +1304,385 @@ test("supervisor: Windows first start uses the extended first-start budget and n
   assert.equal(sup.getStatus().firstStart, false);
   assert.equal(sup.getStatus().restartCount, 0);
   assert.ok(statuses.some(s => s.state === "starting" && s.firstStart === true));
+});
+
+test("supervisor: stale or foreign gateway.json on an old Nexus store never counts and starts our own runtime", async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-stale-gw-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const nexusHome = path.join(root, "nexus-home");
+  const bundleDir = path.join(root, "bundle");
+  await fsp.mkdir(nexusHome, { recursive: true });
+  await fsp.mkdir(path.join(bundleDir, "gateway", "scripts"), { recursive: true });
+  await fsp.writeFile(path.join(bundleDir, "gateway", "scripts", "gateway-serve.mjs"), "");
+
+  // Simulate an old Nexus 0.1.x store with stale gateway.json pointing at a foreign HTTP server
+  // (alive PID = process.pid, non-Nexus HTTP response) plus legacy instance.json & gateway.db.
+  const foreignServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("not-nexus-gateway");
+  });
+  await new Promise(resolve => foreignServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => foreignServer.close(resolve)));
+  const foreignUrl = `http://127.0.0.1:${foreignServer.address().port}`;
+  await fsp.writeFile(path.join(nexusHome, "gateway.json"), JSON.stringify({ pid: process.pid, url: foreignUrl }));
+  await fsp.writeFile(path.join(nexusHome, "instance.json"), JSON.stringify({ version: "0.1.8", pid: 999999 }));
+  await fsp.writeFile(path.join(nexusHome, "gateway.db"), "legacy-gateway-db");
+
+  let spawnedDaemon = false;
+  let spawnedGateway = false;
+  const ownGateway = http.createServer((req, res) => {
+    if (req.url === "/api/v1/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", store: "gateway" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(resolve => ownGateway.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => ownGateway.close(resolve)));
+  const ownUrl = `http://127.0.0.1:${ownGateway.address().port}`;
+
+  const sup = createNexusSupervisor({
+    nexusHome,
+    env: { PATH: "/usr/bin:/bin" },
+    platform: "win32",
+    adoptOnly: false,
+    writeStderr: null,
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({ ok: true, bundleDir, binaryPath: process.execPath, manifest: { nexusVersion: "0.3.6", lensVersion: "0.1.16" } }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => (spawnedDaemon ? { ok: true, daemonBootId: "boot-own" } : { ok: false, reason: "endpoint_missing" }),
+    spawn: (_bin, args) => {
+      if (args.some(a => String(a).includes("gateway-serve.mjs"))) {
+        spawnedGateway = true;
+        const gw = makeFakeChild(6200);
+        fs.writeFileSync(path.join(nexusHome, "gateway.json"), JSON.stringify({ pid: gw.pid, url: ownUrl }));
+        return gw;
+      }
+      spawnedDaemon = true;
+      return makeFakeChild(6100);
+    },
+  });
+  t.after(() => sup.stop());
+
+  const statuses = [];
+  const started = await sup.start();
+  assert.equal(started.state, "healthy");
+  assert.equal(started.ownership, "supervised");
+  assert.equal(spawnedDaemon, true);
+  assert.equal(spawnedGateway, true);
+  assert.equal(statuses.length, 0);
+});
+
+test("supervisor: older daemon answering on IPC surfaces older_daemon read-only and restart rechecks version and ownership", async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-older-daemon-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const nexusHome = path.join(root, "nexus-home");
+  const bundleDir = path.join(root, "bundle");
+  await fsp.mkdir(nexusHome, { recursive: true });
+  await fsp.mkdir(bundleDir, { recursive: true });
+
+  let olderRunning = true;
+  let bundledSpawned = false;
+  const stoppedPids = [];
+
+  const sup = createNexusSupervisor({
+    nexusHome,
+    env: { PATH: "/usr/bin:/bin" },
+    adoptOnly: false,
+    writeStderr: null,
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({
+      ok: true,
+      bundleDir,
+      binaryPath: process.execPath,
+      versionLock: { nexusVersion: "0.3.6", lensVersion: "0.1.16" },
+      manifest: { nexusVersion: "0.3.6", lensVersion: "0.1.16" },
+    }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => {
+      if (olderRunning) return { ok: true, daemonBootId: "old-boot", pid: 4242, socketPath: "/tmp/old.sock" };
+      if (bundledSpawned) return { ok: true, daemonBootId: "new-boot", pid: 7001, socketPath: "/tmp/new.sock" };
+      return { ok: false, reason: "endpoint_missing" };
+    },
+    probeHttp: async () => ({ ok: true, statusCode: 200 }),
+    probeDaemonVersion: async () => olderRunning ? { version: "0.1.8", pid: 4242 } : { version: null, pid: null },
+    stopExternalPid: async (pid) => {
+      stoppedPids.push(pid);
+      olderRunning = false;
+    },
+    spawn: () => {
+      bundledSpawned = true;
+      return makeFakeChild(7001);
+    },
+  });
+  t.after(() => sup.stop());
+
+  const initial = await sup.start();
+  assert.equal(initial.state, "older_daemon");
+  assert.equal(initial.olderDaemon.detectedVersion, "0.1.8");
+  assert.equal(initial.olderDaemon.expectedVersion, "0.3.6");
+  assert.equal(initial.olderDaemon.pid, 4242);
+  assert.equal(bundledSpawned, false);
+  assert.deepEqual(stoppedPids, [], "Lens must never kill a foreign process");
+
+  // Retrying while the older daemon is still running rechecks version and stays older_daemon without spawning.
+  const stillOlder = await sup.restart({ reason: "user-retry" });
+  assert.equal(stillOlder.state, "older_daemon");
+  assert.equal(stillOlder.olderDaemon.detectedVersion, "0.1.8");
+  assert.equal(bundledSpawned, false, "retry must recheck version and never spawn while older daemon is still running");
+
+  // Once the user stops the older daemon, retry spawns our bundled runtime and becomes healthy.
+  olderRunning = false;
+  const recovered = await sup.restart({ reason: "user-retry" });
+  assert.equal(bundledSpawned, true, "retry must start our bundled daemon once older daemon is gone");
+  assert.equal(recovered.state, "healthy");
+
+  // Equal or newer daemon with foreign HTTP (gateway_not_ours) must NEVER be classified as older_daemon.
+  const sameSup = createNexusSupervisor({
+    nexusHome,
+    env: { PATH: "/usr/bin:/bin" },
+    adoptOnly: false,
+    writeStderr: null,
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({
+      ok: true,
+      bundleDir,
+      binaryPath: process.execPath,
+      versionLock: { nexusVersion: "0.3.6", lensVersion: "0.1.17" },
+      manifest: { nexusVersion: "0.3.6", lensVersion: "0.1.17" },
+    }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => ({ ok: true, daemonBootId: "equal-boot", pid: 4343, socketPath: "/tmp/equal.sock" }),
+    probeHttp: async () => ({ ok: false, reason: "gateway_not_ours" }),
+    probeDaemonVersion: async () => ({ version: "0.3.6", pid: 4343 }),
+    spawn: () => makeFakeChild(7002),
+  });
+  t.after(() => sameSup.stop());
+  const equalSnap = await sameSup.start();
+  assert.notEqual(equalSnap.state, "older_daemon", "equal/newer daemon must never be classified as older_daemon on foreign HTTP");
+  assert.equal(equalSnap.ownership, "adopted");
+});
+
+test("supervisor: crash loop preserves underlying Gateway stderr reason in lastError and failureDetail", async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-crash-detail-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const nexusHome = path.join(root, "nexus-home");
+  const bundleDir = path.join(root, "bundle");
+  const logFilePath = path.join(root, "lens-nexus.jsonl");
+  await fsp.mkdir(path.join(bundleDir, "gateway", "scripts"), { recursive: true });
+  await fsp.writeFile(path.join(bundleDir, "gateway", "scripts", "gateway-serve.mjs"), "");
+
+  let gwCount = 0;
+  const forwardedStderr = [];
+  const sup = createNexusSupervisor({
+    nexusHome,
+    env: { PATH: "/usr/bin:/bin" },
+    adoptOnly: false,
+    forceSupervise: true,
+    logFilePath,
+    writeStderr: (line) => forwardedStderr.push(String(line)),
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    initialBackoffMs: 5,
+    maxBackoffMs: 10,
+    maxCrashLoopRestarts: 2,
+    crashLoopWindowMs: 60_000,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({ ok: true, bundleDir, binaryPath: process.execPath }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => ({ ok: true, daemonBootId: "boot-crash" }),
+    probeHttp: async () => ({ ok: false, reason: "gateway_not_published" }),
+    spawn: (_bin, args) => {
+      if (args.some(a => String(a).includes("gateway-serve.mjs"))) {
+        gwCount += 1;
+        const gw = makeFakeChild(8200 + gwCount);
+        setTimeout(() => {
+          // Structured JSON secrets + split-chunk secrets must never leave memory on log, writeStderr, or Copy details.
+          gw.stderr.emit("data", Buffer.from('{"Cookie":"nexus_human=json_cookie_secret","Authorization":"Bearer json_bearer_secret","access_token":"json_access_secret","password":"escaped \\"quoted\\" pass"}\n'));
+          gw.stderr.emit("data", Buffer.from("split_tok"));
+          gw.stderr.emit("data", Buffer.from("en_chunk_secret_999\nError: recording_hotcache_permissions_invalid SID S-1-5-21-12345-67890-1001\n"));
+          gw.exitCode = 1;
+          gw.emit("exit", 1, null);
+        }, 5);
+        return gw;
+      }
+      return makeFakeChild(8100);
+    },
+  });
+  t.after(() => sup.stop());
+
+  await sup.start();
+  await waitFor(() => sup.getStatus().state === "failed", { label: "crash loop failed state" });
+  const snap = sup.getStatus();
+  assert.match(snap.lastError, /recording_hotcache_permissions_invalid/);
+  assert.match(snap.failureDetail, /recording_hotcache_permissions_invalid/);
+  assert.match(snap.failureDetail, /S-1-5-21-12345-67890-1001/);
+
+  const rawLogText = fs.readFileSync(logFilePath, "utf8");
+  const allOutputs = [snap.lastError, snap.failureDetail, rawLogText, forwardedStderr.join("\n")].join("\n");
+  for (const leak of ["json_cookie_secret", "json_bearer_secret", "json_access_secret", 'escaped \\"quoted\\" pass', "quoted", "split_token_chunk_secret_999"]) {
+    assert.equal(allOutputs.includes(leak), false, `leaked raw stderr secret "${leak}"`);
+  }
+
+  const entries = readJsonl(logFilePath);
+  const gwExit = entries.find(e => e.event === "lens.nexus.supervisor.gateway_exit");
+  assert.ok(gwExit, "gateway_exit event must be written to lens-nexus.jsonl");
+  assert.equal(gwExit.code, 1);
+  assert.match(gwExit.diagnostic, /recording_hotcache_permissions_invalid/);
+  const crashEvent = entries.find(e => e.event === "lens.nexus.supervisor.crash_loop");
+  assert.ok(crashEvent);
+  assert.match(crashEvent.diagnostic, /recording_hotcache_permissions_invalid/);
+
+  // Same for nexus.exe daemon crash loop: exit code + allowlisted diagnostic land in lens-nexus.jsonl and lastError,
+  // and raw stderr is never forwarded via writeStderr.
+  const daemonLog = path.join(root, "daemon-crash.jsonl");
+  const daemonForwarded = [];
+  let daemonCount = 0;
+  const daemonSup = createNexusSupervisor({
+    nexusHome: path.join(root, "daemon-home"),
+    env: { PATH: "/usr/bin:/bin" },
+    adoptOnly: false,
+    forceSupervise: true,
+    logFilePath: daemonLog,
+    writeStderr: (line) => daemonForwarded.push(String(line)),
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    initialBackoffMs: 5,
+    maxBackoffMs: 10,
+    maxCrashLoopRestarts: 2,
+    crashLoopWindowMs: 60_000,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({ ok: true, bundleDir, binaryPath: process.execPath }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => ({ ok: false, reason: "endpoint_missing" }),
+    probeHttp: async () => ({ ok: false, reason: "no_url" }),
+    spawn: () => {
+      daemonCount += 1;
+      const d = makeFakeChild(8300 + daemonCount);
+      setTimeout(() => {
+        d.stderr.emit("data", Buffer.from('{"access_token":"daemon_secret_tok"} store error: history content conflict\n'));
+        d.exitCode = 1;
+        d.emit("exit", 1, null);
+      }, 5);
+      return d;
+    },
+  });
+  t.after(() => daemonSup.stop());
+  await daemonSup.start();
+  await waitFor(() => daemonSup.getStatus().state === "failed", { label: "daemon crash loop failed state" });
+  assert.match(daemonSup.getStatus().lastError, /history content conflict/);
+  assert.equal(daemonForwarded.join("\n").includes("daemon_secret_tok"), false);
+  const daemonEntries = readJsonl(daemonLog);
+  const daemonExit = daemonEntries.find(e => e.event === "lens.nexus.supervisor.exit");
+  assert.ok(daemonExit);
+  assert.equal(daemonExit.code, 1);
+  assert.match(daemonExit.diagnostic, /history content conflict/);
+  assert.equal(fs.readFileSync(daemonLog, "utf8").includes("daemon_secret_tok"), false);
+});
+
+test("supervisor: incompatible old store reports folder and reason read-only without moving any files", async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "lens-incompatible-store-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const nexusHome = path.join(root, "nexus-home");
+  const bundleDir = path.join(root, "bundle");
+  const logFilePath = path.join(root, "store-incompatible.jsonl");
+  await fsp.mkdir(nexusHome, { recursive: true });
+  await fsp.mkdir(bundleDir, { recursive: true });
+  await fsp.writeFile(path.join(nexusHome, "nexus.db"), "corrupt-old-store");
+  await fsp.writeFile(path.join(nexusHome, "gateway.db"), "old-gateway-db");
+
+  let launches = 0;
+  const sup = createNexusSupervisor({
+    nexusHome,
+    env: { PATH: "/usr/bin:/bin" },
+    adoptOnly: false,
+    forceSupervise: true,
+    logFilePath,
+    writeStderr: null,
+    startupPollMs: 5,
+    startupTimeoutMs: 500,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({ ok: true, bundleDir, binaryPath: process.execPath }),
+    ensureBundledPlugins: async () => {},
+    probeIpc: async () => ({ ok: false, reason: "endpoint_missing" }),
+    probeHttp: async () => ({ ok: false, reason: "no_url" }),
+    spawn: () => {
+      launches += 1;
+      const child = makeFakeChild(9100 + launches);
+      setTimeout(() => {
+        child.stderr.emit("data", Buffer.from("Error: unsupported Nexus database schema: pre-release migration ladder\n"));
+        child.exitCode = 1;
+        child.emit("exit", 1, null);
+      }, 5);
+      return child;
+    },
+  });
+  t.after(() => sup.stop());
+
+  await sup.start();
+  await waitFor(() => sup.getStatus().state === "incompatible_store", { label: "incompatible_store surfaced read-only" });
+  const waiting = sup.getStatus();
+  assert.equal(launches, 1, "must not auto-restart or move store");
+  assert.ok(waiting.incompatibleStore);
+  assert.equal(waiting.incompatibleStore.storePath, nexusHome);
+  assert.ok(waiting.incompatibleStore.summary.includes(nexusHome));
+  assert.match(waiting.incompatibleStore.reason, /unsupported Nexus database schema/i);
+  assert.equal(fs.existsSync(path.join(nexusHome, "nexus.db")), true, "must never move nexus.db");
+  assert.equal(fs.existsSync(path.join(nexusHome, "gateway.db")), true, "must never move gateway.db");
+  assert.equal("setAsideStoreAndStart" in sup, false, "supervisor must not expose store moving");
+  assert.equal("stopOlderAndStart" in sup, false, "supervisor must not expose foreign process killing");
+});
+
+test("supervisor: diagnostics redactor allowlists known codes only and never leaks raw stderr or structured secrets", () => {
+  const { summarizeKnownDiagnostics, sanitizeDiagnosticText } = require("./nexusSupervisor.cjs");
+  const lines = [
+    'login failed password="my quoted \\"escaped\\" secret pass" user=demo',
+    "config error passphrase='single quoted secret value' host=localhost",
+    '{"Cookie":"session=abc123; nexus_human=cookie_one_secret","Authorization":"Bearer json_bearer_secret","access_token":"json_access_secret","api_key":"sk-proj-secret123456789"}',
+    "Set-Cookie: nexus_human=minted_cookie_secret; HttpOnly; SameSite=Strict",
+    "Authorization: Basic dXNlcjpzZWNyZXRwYXNz",
+    "Proxy-Authorization: Basic cHJveHk6c2VjcmV0",
+    "x-nexus-operator-token: nx_op_supersecretvalue123456",
+    "x-csrf-token: csrf_header_secret_value",
+    "connect failed https://operator:urlsecretpass@relay.example.test/ws",
+    "invite rejected nxinv_secretinvite123456 nxlink_secretlink123456",
+  ];
+  const forbidden = [
+    "escaped",
+    "my quoted",
+    "single quoted secret value",
+    "json_bearer_secret",
+    "json_access_secret",
+    "sk-proj-secret123456789",
+    "abc123",
+    "cookie_one_secret",
+    "minted_cookie_secret",
+    "dXNlcjpzZWNyZXRwYXNz",
+    "cHJveHk6c2VjcmV0",
+    "nx_op_supersecretvalue123456",
+    "csrf_header_secret_value",
+    "urlsecretpass",
+    "nxinv_secretinvite123456",
+    "nxlink_secretlink123456",
+  ];
+  const unknownOutput = sanitizeDiagnosticText(lines.join("\n"));
+  assert.equal(unknownOutput, "unknown error, 10 lines, kept only in memory");
+  for (const secret of forbidden) {
+    assert.equal(unknownOutput.includes(secret), false, `diagnostic output leaked secret: ${secret}\n${unknownOutput}`);
+  }
+  const knownOutput = summarizeKnownDiagnostics(`${lines.join("\n")}\nproxy_unavailable: timeout\n`);
+  assert.match(knownOutput, /proxy_unavailable.*timeout/);
+  for (const secret of forbidden) {
+    assert.equal(knownOutput.includes(secret), false, `known diagnostic output leaked secret: ${secret}\n${knownOutput}`);
+  }
 });
 
 test("supervisor: keeps lens-cmd shims on agent PATH when lens-cmd.cmd is present on Windows", async () => {

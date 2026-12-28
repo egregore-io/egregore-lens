@@ -3,6 +3,7 @@ rate limits, auto-clear (decision/conversation/action), notification hooks, MCP 
 Unix socket ingress, and pure-stdlib CLI (`lens-cmd attention ...`)."""
 from __future__ import annotations
 
+import time
 import asyncio
 import json
 import os
@@ -27,7 +28,8 @@ from lens.domains.projects.needs_you import (
     NEEDS_YOU_LANE,
     RATE_WINDOW_SEC,
     NeedsYouRateLimitError,
-    needs_you_clear_for_reply_sync,
+    needs_you_note_message_impl,
+    needs_you_note_message_sync,
     needs_you_list_sync,
     needs_you_request_sync,
     needs_you_resolve_sync,
@@ -40,7 +42,7 @@ from lens.schemas import (
     ActionDecisionReopenArgs,
     ActionDecisionWithdrawArgs,
     CreateProjectArgs,
-    NeedsYouClearForReplyArgs,
+    NeedsYouNoteMessageArgs,
     NeedsYouListArgs,
     NeedsYouRequestArgs,
     NeedsYouResolveArgs,
@@ -462,7 +464,7 @@ def test_auto_clear_decision_conversation_and_action_plus_notifier_isolation(env
         )
         assert needs_you_list_sync(NeedsYouListArgs()).counts.decision == 0
 
-        # 2. Conversation auto-clears when operator replies AFTER it, leaves newer asks & actions untouched
+        # 2. A message to the agent closes no question; its time stays on the questions asked before it
         c1 = needs_you_request_sync(
             NeedsYouRequestArgs(
                 type="conversation",
@@ -502,12 +504,16 @@ def test_auto_clear_decision_conversation_and_action_plus_notifier_isolation(env
             now_fn=clock,
         )
 
-        cleared = needs_you_clear_for_reply_sync(
-            NeedsYouClearForReplyArgs(agent_name="validator@desktop", replied_at_ms=reply_ts_ms),
+        noted = needs_you_note_message_sync(
+            NeedsYouNoteMessageArgs(agent_name="validator", sent_at_ms=reply_ts_ms, message="On it"),
             app_handle=handle,
             now_fn=clock,
         )
-        assert cleared.cleared_ids == [c1.item.id]
+        assert noted.closed_ids == []
+        assert [i.id for i in noted.asked_again] == [c1.item.id]
+        wrote = {i.id: i.metadata.get("personWroteAt") for i in needs_you_list_sync(NeedsYouListArgs()).items}
+        assert wrote == {c1.item.id: reply_ts_ms, a1.item.id: None, c2_newer.item.id: None}
+        needs_you_resolve_sync(NeedsYouResolveArgs(id=c1.item.id), app_handle=handle, now_fn=clock)
         remaining_ids = {i.id for i in needs_you_list_sync(NeedsYouListArgs()).items}
         assert remaining_ids == {a1.item.id, c2_newer.item.id}
 
@@ -897,3 +903,102 @@ def test_reply_sock_requester_kind_stamps_only_live_daemon_outside_agent_tree(
             assert reply_ingress._is_live_nexus_daemon_peer(grandchild_pid) is False
         finally:
             fcntl.flock(held_lock.fileno(), fcntl.LOCK_UN)
+
+
+def _ask(kind: str, reason: str, agent: str = "a_asker", **more: Any) -> str:
+    return needs_you_request_sync(
+        NeedsYouRequestArgs(type=kind, reason=reason, agent_id=agent, agent_name=agent[2:], **more)
+    ).item.id
+
+
+def _open_ids() -> set[str]:
+    return {item.id for item in needs_you_list_sync(NeedsYouListArgs()).items}
+
+
+def test_the_asker_is_told_once_that_the_question_still_stands(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lens.domains.board import delivery
+
+    told: list[tuple[str, str]] = []
+
+    async def deliver(_app: Any, recipient: str, message: str, **_more: Any) -> str:
+        told.append((recipient, message))
+        return "sent"
+
+    monkeypatch.setattr(delivery, "deliver_via_lens_nexus_async", deliver)
+    talk, choice = _ask("conversation", "Which harbour?"), _ask("decision", "North or south?")
+    elsewhere = _ask("conversation", "Another matter", agent="a_other")
+    asked = {talk, choice, elsewhere}
+
+    def write(message: str, **more: Any) -> None:
+        _run(needs_you_note_message_impl(NeedsYouNoteMessageArgs(agent_id="a_asker", message=message, **more), None))
+
+    # A comment, or words on the card of one question, say nothing about the others.
+    write("About the drawing", about_something_else=True)
+    assert told == []
+    write("The north one")
+    assert _open_ids() == asked
+    assert sorted(told) == sorted(
+        ("a_asker", f'You still have an open question: "{reason}". If the message you just got answers it, '
+                    f'close it: lens-cmd attention resolve --id {item} --reason "<the answer>"')
+        for item, reason in ((talk, "Which harbour?"), (choice, "North or south?"))
+    )
+    write("And one more thing")
+    assert len(told) == 2 and _open_ids() == asked
+
+
+@pytest.mark.parametrize("word, status", [("answers", "resolved"), ("declined", "dismissed")])
+def test_the_answers_to_a_question_set_close_that_question_alone(env: dict[str, Any], word: str, status: str) -> None:
+    def ask_set(set_id: str) -> str:
+        return _ask("conversation", f"Set {set_id}", dedupe_key=set_id, session_id="s_asker", ask_user={
+            "setId": set_id, "questions": [{"header": "Harbour", "question": "Which one?", "options": [
+                {"label": "North"}, {"label": "South"}]}]})
+
+    answered, other = ask_set("ask_first"), ask_set("ask_second")
+
+    def write(first_line: str, **more: Any) -> Any:
+        return needs_you_note_message_sync(
+            NeedsYouNoteMessageArgs(session_id="s_asker", message=f"{first_line}\nHarbour: North", **more))
+
+    assert write("[lens_ask_user ask_first · question harbour]").asked_again == []
+    assert _open_ids() == {answered, other}
+    # The card sends them as well, and there they are the answer too.
+    noted = write(f"[lens_ask_user ask_first · {word}]", about_something_else=True)
+    assert noted.closed_ids == [answered] and noted.asked_again == []
+    assert _open_ids() == {other}
+    closed = next(i for i in needs_you_list_sync(NeedsYouListArgs(include_resolved=True)).items if i.id == answered)
+    assert closed.status == status
+
+
+def _asks_set(agent_id: str, name: str, session: str, **more: Any) -> str:
+    return needs_you_request_sync(NeedsYouRequestArgs(
+        type="conversation", reason="Which harbour?", agent_id=agent_id, agent_name=name, session_id=session,
+        ask_user={"setId": "ask_first", "questions": [{"header": "Harbour", "question": "Which one?", "options": [
+            {"label": "North"}, {"label": "South"}]}]}, **more,
+    )).item.id
+
+
+@pytest.mark.parametrize("sent_to", [
+    # An agent of the same name on another computer, by its id, by its whole name, and on another Gateway.
+    {"agent_id": "a_remote", "agent_name": "sam@peer", "session_id": "s_remote"},
+    {"agent_name": "sam@peer"},
+    {"agent_id": "a_sam", "gateway_url": "http://127.0.0.1:29999"},
+    {"agent_name": "sam", "gateway_url": "https://remote.example"},
+])
+@pytest.mark.parametrize("message", ["[lens_ask_user ask_first · answers]\nHarbour: North", "The north one"])
+def test_a_message_to_somebody_else_touches_no_question(env: dict[str, Any], sent_to: dict[str, str], message: str) -> None:
+    gateway = {"gateway_url": "http://127.0.0.1:19999"} if sent_to.get("agent_id") == "a_sam" else {}
+    asked = _asks_set("a_sam", "sam", "s_local", **gateway)
+    noted = needs_you_note_message_sync(NeedsYouNoteMessageArgs(message=message, **sent_to))
+    assert (noted.closed_ids, noted.asked_again) == ([], [])
+    assert _open_ids() == {asked}
+
+
+def test_a_question_asked_after_the_message_was_sent_stays_untouched(env: dict[str, Any]) -> None:
+    sent_at = int(time.time() * 1000) - 5_000
+    asked = _asks_set("a_sam", "sam", "s_local")
+    for message in ("[lens_ask_user ask_first · answers]", "The north one"):
+        noted = needs_you_note_message_sync(NeedsYouNoteMessageArgs(agent_id="a_sam", message=message, sent_at_ms=sent_at))
+        assert (noted.closed_ids, noted.asked_again) == ([], [])
+    assert _open_ids() == {asked}

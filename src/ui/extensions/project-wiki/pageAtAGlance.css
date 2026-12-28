@@ -1,0 +1,622 @@
+/* Obsidian Deco covers and "At a glance" layouts for the six Nerve Center document types. */
+@layer lens-features {
+  /* ---- Deco cover extensions ---- */
+  .nerve-directory.nd-cover.is-deco {
+    & .nd-type-label {
+      color: var(--lens-text-secondary);
+      font-size: 0.875rem;
+      font-weight: 500;
+    }
+
+    & .nd-cover-bl {
+      position: relative;
+      margin: 1.125rem 0 0;
+      max-width: 62ch;
+      font-size: 1.125rem;
+      line-height: 1.5;
+      color: var(--lens-text-primary);
+      text-wrap: pretty;
+    }
+
+    & .nd-cover-outcome {
+      position: relative;
+      margin: 1.35rem 0 0;
+      max-width: 36ch;
+      font-weight: 420;
+      font-size: clamp(1.2rem, 2.2cqi, 1.75rem);
+      line-height: 1.28;
+      letter-spacing: -0.022em;
+      color: var(--lens-text-primary);
+      text-wrap: pretty;
+    }
+
+    /* Plan 4-step stage tracker */
+    & .nd-way {
+      position: relative;
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
+      max-width: 38.75rem;
+      margin: 1.65rem 0 0;
+      padding: 0;
+      list-style: none;
+      color: var(--lens-text-muted);
+      font-size: 0.9375rem;
+    }
+
+    & .nd-way li {
+      position: relative;
+      padding-top: 1.25rem;
+    }
+
+    & .nd-way li::before {
+      content: "";
+      position: absolute;
+      inset-inline-start: 0;
+      inset-block-start: 0;
+      width: 11px;
+      height: 11px;
+      border-radius: var(--lens-radius-full);
+      background: var(--pc-form-card, var(--lens-surface-raised));
+      box-shadow: inset 0 0 0 1.5px var(--lens-text-muted);
+      z-index: 1;
+    }
+
+    & .nd-way li:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      inset-inline-start: 11px;
+      inset-inline-end: 0;
+      inset-block-start: 5px;
+      height: 1.5px;
+      background: var(--lens-border-default);
+    }
+
+    & .nd-way li.is-ok::before {
+      background: var(--lens-text-readable);
+      box-shadow: none;
+    }
+
+    & .nd-way li.is-ok::after {
+      background: var(--lens-text-secondary);
+    }
+
+    & .nd-way li.is-now {
+      color: var(--lens-text-primary);
+    }
+
+    & .nd-way li.is-now::before {
+      box-shadow: inset 0 0 0 3px var(--lens-text-primary);
+    }
+
+    /* RCA 4-step causal chain */
+    & .nd-chain {
+      position: relative;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0;
+      margin: 1.65rem 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    & .nd-chain li {
+      display: flex;
+      align-items: center;
+    }
+
+    & .nd-chain li + li::before {
+      content: "";
+      width: 2.5rem;
+      height: 1.5px;
+      background: var(--lens-border-strong);
+    }
+
+    & .nd-chain button {
+      height: 2.4rem;
+      padding: 0 1.1rem;
+      border: 0;
+      border-radius: var(--lens-radius-full);
+      background: var(--lens-bg-primary);
+      box-shadow: inset 0 0 0 1px var(--lens-border-default);
+      color: var(--lens-text-primary);
+      font: 460 0.9375rem/1 var(--lens-font-ui);
+      cursor: pointer;
+    }
+
+    & .nd-chain button:hover:enabled {
+      box-shadow: inset 0 0 0 1px var(--lens-text-secondary);
+      background: var(--lens-bg-hover);
+    }
+
+    & .nd-chain li.is-missing button {
+      color: var(--lens-text-muted);
+      cursor: default;
+      opacity: 0.65;
+    }
+
+    /* Compact cover on chapter 2+ in Sectioned mode */
+    &.is-compact {
+      padding: 1rem 1.625rem 0.95rem;
+      border-radius: 1.15rem;
+
+      & h1.lens-page-title {
+        margin: 0.2rem 0 0;
+        font-size: 1.5rem;
+        line-height: 1.16;
+        letter-spacing: -0.025em;
+        max-width: none;
+      }
+
+      & > .nd-deco-cover-art {
+        inset-block-start: -90%;
+        block-size: 330%;
+        inline-size: 42%;
+      }
+    }
+  }
+
+  /* ---- At a glance body layout ---- */
+  .ng-glance {
+    display: flex;
+    flex-direction: column;
+    gap: 2.125rem;
+    min-width: 0;
+  }
+
+  .ng-glance h2 {
+    margin: 0 0 0.85rem;
+    font: 560 1.44rem/1.2 var(--lens-font-display);
+    letter-spacing: -0.022em;
+    color: var(--lens-text-primary);
+  }
+
+  .ng-glance h2 small {
+    margin-inline-start: 0.75rem;
+    font: 400 0.9375rem/1 var(--lens-font-ui);
+    letter-spacing: 0;
+    color: var(--lens-text-muted);
+  }
+
+  .ng-card {
+    border-radius: 1.25rem;
+    background: var(--pc-form-card, var(--lens-surface-raised));
+    box-shadow: inset 0 0 0 1px var(--pc-form-line, var(--lens-border-default));
+    padding: 1.75rem 2rem 1.35rem;
+  }
+
+  /* Plans: What it brings / Not part of it */
+  .ng-duo {
+    display: grid;
+    grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+    gap: 2.5rem;
+  }
+
+  .ng-duo.is-single {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ng-duo-col {
+    min-width: 0;
+  }
+
+  .ng-duo-col.is-muted,
+  .ng-duo-col.is-muted h2,
+  .ng-duo-col.is-muted .lens-page-markdown {
+    color: var(--lens-text-secondary);
+  }
+
+  /* Plans: Steps card with segmented ring */
+  .ng-steps {
+    display: grid;
+    grid-template-columns: 10.5rem minmax(0, 1fr);
+    gap: 2.125rem;
+    align-items: start;
+  }
+
+  .ng-steps.is-plain {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ng-steps-body {
+    min-width: 0;
+  }
+
+  .ng-ring {
+    position: relative;
+    width: 10.25rem;
+    height: 10.25rem;
+    flex: none;
+  }
+
+  .ng-ring svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .ng-ring path,
+  .ng-ring circle {
+    fill: none;
+    stroke: var(--lens-border-strong);
+    stroke-width: 6;
+    stroke-linecap: butt;
+  }
+
+  .ng-ring path.is-on,
+  .ng-ring circle.is-on {
+    stroke: var(--lens-text-primary);
+  }
+
+  .ng-ring span {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    text-align: center;
+    font-size: 0.9375rem;
+    color: var(--lens-text-secondary);
+  }
+
+  .ng-ring b {
+    display: block;
+    font: 560 2.875rem/1 var(--lens-font-display);
+    letter-spacing: -0.05em;
+    color: var(--lens-text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ng-big-list .lens-page-markdown :is(ul, ol) > li {
+    font-size: 1.0625rem;
+    padding-block: 0.55rem;
+    margin: 0;
+    color: var(--lens-text-primary);
+  }
+
+  .ng-big-list .lens-page-markdown :is(ul, ol) > li + li {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  /* Reports: numeric KPI bar */
+  .ng-nums {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.9rem 3.5rem;
+    padding: 0.25rem 0 1.35rem;
+    border-bottom: 1px solid var(--lens-border-default);
+    color: var(--lens-text-secondary);
+  }
+
+  .ng-nums span {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    font-size: 0.9375rem;
+  }
+
+  .ng-nums b {
+    font: 560 2.75rem/1 var(--lens-font-display);
+    letter-spacing: -0.05em;
+    color: var(--lens-text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Reports: In short severity rows */
+  .ng-short-row {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    gap: 1.125rem;
+    padding: 0.9rem 0;
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .ng-short-row:first-child {
+    border-top: 0;
+    padding-top: 0.25rem;
+  }
+
+  .ng-short-row em {
+    font-style: normal;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    padding-top: 0.15rem;
+    color: var(--lens-text-muted);
+  }
+
+  .ng-short-row em.is-critical {
+    color: var(--lens-danger);
+  }
+
+  .ng-short-row em.is-high {
+    color: var(--lens-warning);
+  }
+
+  .ng-short-body {
+    min-width: 0;
+  }
+
+  .ng-short-body .lens-page-markdown p {
+    margin-bottom: 0;
+  }
+
+  /* Reports findings & RCA causes accordions */
+  .ng-accordion {
+    border-top: 1px solid var(--lens-border-default);
+  }
+
+  .ng-accordion summary {
+    display: grid;
+    grid-template-columns: 1.875rem minmax(0, 1fr) auto 0.9rem;
+    gap: 0.875rem;
+    align-items: baseline;
+    padding: 1.1rem 0;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .ng-accordion summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .ng-accordion summary i {
+    font-style: normal;
+    color: var(--lens-text-muted);
+    font-size: 1.0625rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ng-accordion summary b {
+    font: 560 1.15rem/1.3 var(--lens-font-display);
+    letter-spacing: -0.015em;
+    color: var(--lens-text-primary);
+  }
+
+  .ng-acc-chevron {
+    color: var(--lens-text-muted);
+    transition: transform 180ms ease;
+    align-self: center;
+  }
+
+  .ng-accordion[open] > summary .ng-acc-chevron {
+    transform: rotate(180deg);
+  }
+
+  .ng-cause-state {
+    font-style: normal;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .ng-cause-state.is-open {
+    color: var(--lens-warning);
+  }
+
+  .ng-cause-state.is-fixed {
+    color: var(--lens-good);
+  }
+
+  .ng-accordion-body {
+    padding: 0 0.75rem 1.35rem 2.75rem;
+  }
+
+  /* Briefs: What you need to do black callout card */
+  .ng-todo {
+    padding: 1.375rem 1.75rem 0.95rem;
+    border-radius: 1.125rem;
+    background: var(--lens-bg-primary);
+    box-shadow: inset 0 0 0 1.5px var(--lens-border-strong);
+  }
+
+  /* Specs: numbered contract headings */
+  .ng-spec-num {
+    counter-reset: spec-h2;
+  }
+
+  .ng-spec-num .lens-page-markdown h2 {
+    counter-increment: spec-h2;
+    counter-reset: spec-h3;
+    border-top: 1px solid var(--lens-border-subtle);
+    padding-top: 1.5rem;
+  }
+
+  .ng-spec-num .lens-page-markdown h2::before {
+    display: inline;
+    content: counter(spec-h2);
+    color: var(--lens-text-muted);
+    margin-inline-end: 0.9rem;
+    font-weight: 420;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ng-spec-num .lens-page-markdown h3 {
+    counter-increment: spec-h3;
+  }
+
+  .ng-spec-num .lens-page-markdown h3::before {
+    display: inline;
+    content: counter(spec-h2) "." counter(spec-h3);
+    color: var(--lens-text-muted);
+    margin-inline-end: 0.75rem;
+    font-weight: 420;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Documents: chapter keys grid */
+  .ng-ch-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+    gap: 0.5rem;
+  }
+
+  .ng-ch-grid button {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    padding: 0.8rem 0.95rem;
+    border: 0;
+    border-radius: 0.875rem;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--lens-border-subtle);
+    color: var(--lens-text-primary);
+    font: 460 0.9375rem/1.3 var(--lens-font-ui);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .ng-ch-grid button:hover {
+    background: var(--lens-bg-hover);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+  }
+
+  .ng-ch-grid i {
+    font-style: normal;
+    color: var(--lens-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Obsidian Deco unordered list markers: quiet en-dashes instead of squares */
+  [data-pc-design="deco"] .nerve-reader .lens-page-markdown ul > li:not(.nr-entry):not(.nr-check):not(.nr-question):not(:has(> input[type="checkbox"]))::before {
+    content: "–";
+    color: var(--lens-text-muted);
+    font-weight: 400;
+  }
+
+  /* Sticky plan approval bar (Deco plans only) */
+  .ng-plan-bar {
+    position: sticky;
+    bottom: 1.125rem;
+    z-index: 3;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1.25rem;
+    width: 100%;
+    max-width: 44rem;
+    margin: 1.5rem auto 0;
+    padding: 0.65rem 0.75rem 0.65rem 1.15rem;
+    border-radius: 1.75rem;
+    background: var(--lens-surface-raised);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default), 0 8px 24px color-mix(in srgb, var(--lens-bg-primary) 45%, transparent);
+    color: var(--lens-text-primary);
+    font-size: 0.9rem;
+  }
+
+  .ng-plan-bar-by {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+  }
+
+  .ng-plan-bar-face {
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 0.5rem;
+    flex: none;
+  }
+
+  .ng-plan-bar-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.28;
+  }
+
+  .ng-plan-bar-text b {
+    font-weight: 560;
+    color: var(--lens-text-primary);
+  }
+
+  .ng-plan-bar-text small {
+    color: var(--lens-text-secondary);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ng-plan-bar-progress {
+    color: var(--lens-text-secondary);
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ng-plan-bar-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-inline-start: auto;
+  }
+
+  .ng-plan-bar-actions .lens-button {
+    border-radius: 999px;
+  }
+
+  .ng-plan-bar-actions .lens-button[data-lens-variant="primary"] {
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
+    border-color: transparent;
+    font-weight: 560;
+    padding-inline: 1.15rem;
+  }
+
+  .ng-plan-bar-actions .lens-button[data-lens-variant="primary"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-text-primary) 88%, var(--lens-bg-primary));
+    color: var(--lens-bg-primary);
+  }
+
+  /* Visited checkmark in Contents */
+  .nerve-nav-seen {
+    color: var(--lens-text-muted);
+    margin-inline-start: auto;
+    flex: none;
+  }
+
+  @container project-document (max-width: 720px) {
+    .ng-duo,
+    .ng-steps {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.5rem;
+    }
+
+    .ng-ring {
+      width: 8.75rem;
+      height: 8.75rem;
+    }
+
+    .ng-ring b {
+      font-size: 2.35rem;
+    }
+
+    .ng-card {
+      padding: 1.35rem 1.25rem 1.1rem;
+    }
+
+    .ng-short-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.25rem;
+    }
+
+    .ng-accordion-body {
+      padding: 0 0 1.15rem 1.6rem;
+    }
+
+    .nerve-directory.nd-cover.is-deco {
+      & .nd-way {
+        font-size: 0.8125rem;
+      }
+
+      & .nd-chain li + li::before {
+        width: 1rem;
+      }
+
+      & .nd-chain button {
+        padding: 0 0.75rem;
+        height: 2.15rem;
+        font-size: 0.85rem;
+      }
+    }
+  }
+}

@@ -26,6 +26,7 @@ import {
   revokeOwnerPasskeyCommand,
   revokePeerInviteCommand,
   sanitizeReachError,
+  setPeerVisibilityCommand,
   saveRemoteAccessWayCommand,
   toggleRemoteAccessCommand,
   toggleSharedThreadCommand,
@@ -80,6 +81,9 @@ export type MachinesDevicesHookState = Readonly<{
   model: MachinesDevicesViewModel;
 }>;
 
+/** `stay`: the panel that asked says how it went and stays open. */
+type SettleOptions = Readonly<{ stay?: boolean }>;
+
 export type MachinesDevicesHookActions = Readonly<{
   setView: (view: MachinesDevicesViewMode) => void;
   setSearch: (query: string) => void;
@@ -95,23 +99,28 @@ export type MachinesDevicesHookActions = Readonly<{
     enrollmentId: string,
     confirmationCode: string,
     scopes: DeviceScope[],
-  ) => Promise<void>;
+    options?: SettleOptions,
+  ) => Promise<boolean>;
   approveOwnerPhone: (
     enrollmentId: string,
     confirmationCode: string,
     ownerName: string,
-  ) => Promise<void>;
-  declineRequest: (enrollmentId: string) => Promise<void>;
+    options?: SettleOptions,
+  ) => Promise<boolean>;
+  declineRequest: (enrollmentId: string, options?: SettleOptions) => Promise<boolean>;
   revokePasskey: (deviceId?: string) => Promise<void>;
   createInvite: (input: {
     node?: string;
     mode: PeerLinkMode;
     expiresInMs: number;
     publicUrl?: string;
+    ownerName?: string;
+    visibility?: string;
   }) => Promise<PeerInviteCreateResult>;
   revokeInvite: (inviteId: string) => Promise<void>;
-  /** Whether it is linked now. */
-  acceptInvite: (inviteCode: string) => Promise<boolean>;
+  /** Why it is not linked, or null once it is. */
+  acceptInvite: (inviteCode: string, visibility?: string) => Promise<string | null>;
+  setVisibility: (node: string, visibility: string) => Promise<boolean>;
   linkByToken: (input: {
     node: string;
     url: string;
@@ -350,34 +359,34 @@ export function useMachinesDevices(
           setSelectedKey("door");
           setSheet({ kind: "none" });
         }),
-      approveRequest: (enrollmentId, confirmationCode, scopes) =>
-        runMutation(`req:yes:${enrollmentId}`, "Device approved.", async () => {
+      approveRequest: (enrollmentId, confirmationCode, scopes, options) =>
+        tryMutation(`req:yes:${enrollmentId}`, options?.stay ? "" : "Device approved.", async () => {
           await approvePendingDeviceCommand(
             ui,
             enrollmentId,
             confirmationCode,
             scopes,
           );
-          setSheet({ kind: "none" });
+          if (!options?.stay) setSheet({ kind: "none" });
         }),
-      approveOwnerPhone: (enrollmentId, confirmationCode, ownerName) =>
-        runMutation(`req:owner:${enrollmentId}`, "Phone passkey added.", async () => {
+      approveOwnerPhone: (enrollmentId, confirmationCode, ownerName, options) =>
+        tryMutation(`req:owner:${enrollmentId}`, options?.stay ? "" : "Phone passkey added.", async () => {
           await approveOwnerPhoneEnrollmentCommand(
             ui,
             enrollmentId,
             confirmationCode,
             ownerName,
           );
-          setSheet({ kind: "none" });
+          if (!options?.stay) setSheet({ kind: "none" });
         }),
-      declineRequest: (enrollmentId) =>
-        runMutation(
+      declineRequest: (enrollmentId, options) =>
+        tryMutation(
           `req:no:${enrollmentId}`,
-          "Declined. It learns nothing about this computer.",
+          options?.stay ? "" : "Declined. It learns nothing about this computer.",
           async () => {
             await declinePendingDeviceCommand(ui, enrollmentId);
             setSelectedKey("door");
-            setSheet({ kind: "none" });
+            if (!options?.stay) setSheet({ kind: "none" });
           },
         ),
       revokePasskey: (deviceId) =>
@@ -402,11 +411,23 @@ export function useMachinesDevices(
           setSelectedKey("door");
           setSheet({ kind: "none" });
         }),
-      acceptInvite: (inviteCode) =>
-        tryMutation("inv:accept", "Computer linked.", async () => {
-          await acceptPeerInviteCommand(ui, inviteCode);
+      // The panel that asked says why it did not work: it still holds the code.
+      acceptInvite: async (inviteCode, visibility) => {
+        setBusyKey("inv:accept");
+        setNotice(null);
+        try {
+          await acceptPeerInviteCommand(ui, inviteCode, visibility);
+          setNotice({ tone: "good", text: "Computer linked." });
           setSheet({ kind: "none" });
-        }),
+          return null;
+        } catch (error) {
+          return sanitizeReachError(error);
+        } finally {
+          setBusyKey(null);
+        }
+      },
+      setVisibility: (node, visibility) =>
+        tryMutation(`mac:seen:${node}`, "", () => setPeerVisibilityCommand(ui, node, visibility)),
       linkByToken: (input) =>
         tryMutation("link:token", "Computer linked.", async () => {
           await linkPeerByTokenCommand(ui, input);

@@ -496,12 +496,12 @@ export function withSaneRegionSizes(state: WorkbenchLayoutState): WorkbenchLayou
   let regions = state.regions;
   for (const regionId of ["left", "right", "bottom"] as const) {
     let region = regions[regionId];
-    if (region.tabSizes !== undefined) {
-      const stored: unknown = region.tabSizes;
+    if (region.kindSizes !== undefined) {
+      const stored: unknown = region.kindSizes;
       const entries = stored && typeof stored === "object" ? Object.entries(stored) : [];
       const sane = entries.filter(([, share]) => typeof share === "number" && share >= REGION_SIZE_MIN && share <= REGION_SIZE_MAX);
       if (sane.length !== entries.length || !entries.length) {
-        region = { ...region, tabSizes: Object.fromEntries(sane) };
+        region = { ...region, kindSizes: Object.fromEntries(sane) };
         regions = { ...regions, [regionId]: region };
       }
     }

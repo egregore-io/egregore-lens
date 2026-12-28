@@ -28,7 +28,7 @@
     transition: background-color 0.2s;
   }
   /* Something stands over the box: the bar and the box become one frame. */
-  .lens-composer-frame:has(> .lens-composer-strip > * > *, > .lens-composer-frame-above > :not(.lens-composer-frame-seat, .lens-composer-auxbar-action-band, :empty), > .lens-composer-frame-above > .lens-composer-auxbar-action-band > :not([data-empty="true"]), > .lens-composer-frame-above > .lens-composer-frame-seat > *) {
+  .lens-composer-frame[data-holds] {
     background: var(--frame-light), var(--lens-surface-raised);
     box-shadow: var(--lens-top-edge, inset 0 1px var(--lens-border-default)), 0 0 0 1px var(--lens-ring, var(--lens-border-subtle)), var(--lens-part-drop, 0 18px 40px -26px var(--lens-shade));
 
@@ -191,11 +191,12 @@
     align-items: center;
 
     > i { flex: none; width: 7px; height: 7px; margin-right: 11px; border-radius: 50%; background: var(--lens-text-faint); }
-    > i[data-tone="live"] { background: var(--lens-good); animation: lens-composer-beat 1.8s ease-in-out infinite; }
+    > i[data-tone="live"] { background: var(--lens-good); }
+    :root[data-beat="mid"] & > i[data-tone="live"] { opacity: 0.7; }
+    :root[data-beat="low"] & > i[data-tone="live"] { opacity: 0.42; }
     > i[data-tone="ask"] { background: var(--lens-warning); }
     > b { color: var(--lens-text-primary); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
   }
-  @keyframes lens-composer-beat { 50% { opacity: 0.35; } }
 
   .lens-composer-running {
     flex: 0 1 auto;

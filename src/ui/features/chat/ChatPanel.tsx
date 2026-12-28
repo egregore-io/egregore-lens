@@ -22,8 +22,8 @@ import {
   type RefObject,
 } from "react";
 import {
-  isPanelDragActive,
-  subscribePanelDragActive,
+  isLayoutResizeActive,
+  subscribeLayoutResizeActive,
 } from "@/ui/workbench/routing/panelDragSignals";
 import { ChatFileOpenContext } from "@/ui/workbench/routing/openChatFile";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
@@ -300,7 +300,7 @@ export function ChatPanel({
       }
     };
     const onResize = () => {
-      if (isPanelDragActive()) {
+      if (isLayoutResizeActive()) {
         pendingAfterDrag = true;
         return;
       }
@@ -310,7 +310,7 @@ export function ChatPanel({
     const observer = new ResizeObserver(onResize);
     observer.observe(document.documentElement);
     window.addEventListener("lens:appearance-changed", schedule);
-    const unsubDrag = subscribePanelDragActive((active) => {
+    const unsubDrag = subscribeLayoutResizeActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
         schedule();
@@ -351,7 +351,7 @@ export function ChatPanel({
       }
     };
     const onResize = (entries?: ResizeObserverEntry[]) => {
-      if (isPanelDragActive()) {
+      if (isLayoutResizeActive()) {
         pendingAfterDrag = true;
         return;
       }
@@ -366,7 +366,7 @@ export function ChatPanel({
     update();
     const observer = new ResizeObserver(onResize);
     observer.observe(node);
-    const unsubDrag = subscribePanelDragActive((active) => {
+    const unsubDrag = subscribeLayoutResizeActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
         schedule();
@@ -413,7 +413,7 @@ export function ChatPanel({
       }
     };
     const onResize = (entries?: ResizeObserverEntry[]) => {
-      if (isPanelDragActive()) {
+      if (isLayoutResizeActive()) {
         pendingAfterDrag = true;
         return;
       }
@@ -421,7 +421,7 @@ export function ChatPanel({
       const boxHeight = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height;
       if (typeof boxHeight === "number" && Number.isFinite(boxHeight) && boxHeight > 0) {
         // In the same picture: a line more in the message box and the text that makes room
-        // for it are one movement, not two.
+        // for it are one movement, not two. (Skipped while any drag or window resize is active.)
         flushSync(() => applyHeight(boxHeight));
         return;
       }
@@ -430,7 +430,7 @@ export function ChatPanel({
     update();
     const observer = new ResizeObserver(onResize);
     observer.observe(node);
-    const unsubDrag = subscribePanelDragActive((active) => {
+    const unsubDrag = subscribeLayoutResizeActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
         schedule();

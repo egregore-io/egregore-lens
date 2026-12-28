@@ -394,7 +394,7 @@ function ConditionalLanesView({
       className="nx-jb-cnd"
       data-testid="jobs-conditional-view"
     >
-      <LineFigure draw={drawLanes} className="nx-jb-cv" />
+      <LineFigure draw={drawLanes} className="nx-jb-cv" follows />
       <div className="nx-jb-cdh" aria-hidden="true">
         <span>What it looks at</span>
         <span />
@@ -955,7 +955,7 @@ function SubscribedWiresView({
 
   return (
     <div ref={stageRef} className="nx-jb-sub" data-testid="jobs-subscribed-view">
-      <LineFigure draw={drawWires} className="nx-jb-cv" />
+      <LineFigure draw={drawWires} className="nx-jb-cv" follows />
       <div ref={listRef} className="nx-jb-jobs">
         {wires.jobs.map((job) => (
           <button

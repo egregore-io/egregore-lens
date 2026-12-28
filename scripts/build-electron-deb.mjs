@@ -276,9 +276,104 @@ export function renderPrermScript() {
   return `#!/bin/sh
 set -e
 
+INSTALL_ROOT="\${LENS_DEB_INSTALL_DIR:-${INSTALL_DIR}}"
+PROC_ROOT="\${LENS_DEB_PROC_DIR:-/proc}"
+
+read_proc_exe() {
+  _exe="$(readlink "$PROC_ROOT/$1/exe" 2>/dev/null || true)"
+  case "$_exe" in
+    *" (deleted)") _exe="\${_exe% (deleted)}" ;;
+  esac
+  printf '%s' "$_exe"
+}
+
+read_proc_starttime() {
+  [ -r "$PROC_ROOT/$1/stat" ] || return 0
+  # Strip up to the final ") " so spaces/parens inside comm cannot shift field positions.
+  # Field 20 after ") " is field 22 overall (process start time in clock ticks).
+  awk '{
+    i = index($0, ") ")
+    rest = $0
+    while ((j = index(rest, ") ")) > 0) {
+      rest = substr(rest, j + 2)
+    }
+    if (i == 0) exit 0
+    split(rest, f, " ")
+    if (f[20] != "") print f[20]
+  }' "$PROC_ROOT/$1/stat" 2>/dev/null || true
+}
+
+matches_owned_process() {
+  _pid="$1"
+  _expected_start="$2"
+  [ -n "$_expected_start" ] || return 1
+  _exe="$(read_proc_exe "$_pid")"
+  case "$_exe" in
+    "$INSTALL_ROOT"/*) ;;
+    *) return 1 ;;
+  esac
+  _cur_start="$(read_proc_starttime "$_pid")"
+  [ "$_cur_start" = "$_expected_start" ]
+}
+
+stop_owned_processes() {
+  [ -d "$PROC_ROOT" ] || return 0
+  owned_entries=""
+  for proc_dir in "$PROC_ROOT"/[0-9]*; do
+    [ -d "$proc_dir" ] || continue
+    pid="\${proc_dir##*/}"
+    if [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ]; then
+      continue
+    fi
+    exe="$(read_proc_exe "$pid")"
+    case "$exe" in
+      "$INSTALL_ROOT"/*)
+        start_time="$(read_proc_starttime "$pid")"
+        if [ -n "$start_time" ]; then
+          owned_entries="\${owned_entries} \${pid}:\${start_time}"
+        fi
+        ;;
+    esac
+  done
+
+  [ -n "$owned_entries" ] || return 0
+  for entry in $owned_entries; do
+    pid="\${entry%%:*}"
+    start_time="\${entry#*:}"
+    if matches_owned_process "$pid" "$start_time"; then
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+  done
+
+  i=0
+  while [ "$i" -lt 10 ]; do
+    still_alive=""
+    for entry in $owned_entries; do
+      pid="\${entry%%:*}"
+      start_time="\${entry#*:}"
+      if kill -0 "$pid" 2>/dev/null && matches_owned_process "$pid" "$start_time"; then
+        still_alive="\${still_alive} \${pid}:\${start_time}"
+      fi
+    done
+    [ -n "$still_alive" ] || return 0
+    owned_entries="$still_alive"
+    sleep 0.5
+    i=$((i + 1))
+  done
+
+  for entry in $owned_entries; do
+    pid="\${entry%%:*}"
+    start_time="\${entry#*:}"
+    if matches_owned_process "$pid" "$start_time"; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
+}
+
 if [ "$1" = "remove" ] || [ "$1" = "upgrade" ] || [ "$1" = "deconfigure" ]; then
-  if [ -d "${INSTALL_DIR}/resources/python" ]; then
-    find "${INSTALL_DIR}/resources/python" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+  stop_owned_processes || true
+  if [ -d "$INSTALL_ROOT/resources/python" ]; then
+    find "$INSTALL_ROOT/resources/python" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
   fi
 fi
 

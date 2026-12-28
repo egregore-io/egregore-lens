@@ -6,6 +6,9 @@
  * `AccountSignInDialog` and account removal to `RemoveAccount`.
  */
 
+import { BarFill } from "@/ui/design/motion/Rolls";
+import { PageMotion } from "@/ui/design/motion/PageMotion";
+import { useSideSheet } from "@/ui/design/motion/useSideSheet";
 import {
   useCallback,
   useEffect,
@@ -515,7 +518,7 @@ function AccountDetailContent({
                 {win.percentLeft !== null ? `${win.percentLeft}% left` : "Unknown"}
               </b>
               <span className="nx-pm-tk" data-tone={win.tone}>
-                <i style={{ width: `${win.percentLeft ?? 0}%` }} />
+                <BarFill percent={win.percentLeft ?? 0} />
               </span>
               {win.resetPhrase ? (
                 <span className="nx-pm-fa">{win.resetPhrase}</span>
@@ -829,6 +832,7 @@ export function ProviderManagementDeco({
   onAccountRequestHandled,
 }: ProviderManagementDecoProps) {
   const look = useSettingsLook();
+  const sideSheet = useSideSheet();
   const snapshot = useNexusSnapshot(ui.store);
   const { state, actions } = useProviderManagement(ui, { initialAccountId });
   const { model, sheet, busyKey, notice } = state;
@@ -1084,7 +1088,9 @@ export function ProviderManagementDeco({
   return (
     <div className="nx-pm-shell" data-testid="providers-deco-page">
       <div className="nx-pm-pane" data-view={state.view}>
+        <PageMotion page={state.view} />
         <header className="nx-pm-head">
+          <div className="nx-pm-head-title">
           <h1>Provider Management</h1>
           {!state.loading && !state.unavailable ? (
             <p className="nx-pm-summary">
@@ -1137,7 +1143,9 @@ export function ProviderManagementDeco({
               ) : null}
             </p>
           ) : null}
+          </div>
 
+          <div className="nx-pm-controls">
           <div className="nx-pm-vw" role="group" aria-label="View">
             <button
               type="button"
@@ -1228,6 +1236,7 @@ export function ProviderManagementDeco({
             <Plus size={15} aria-hidden="true" />
             Add a provider
           </button>
+          </div>
         </header>
 
         {state.loading ? (
@@ -1253,7 +1262,7 @@ export function ProviderManagementDeco({
             </button>
           </section>
         ) : state.view === "cards" ? (
-          <div className="nx-pm-bt" data-testid="providers-cards">
+          <div key="cards" className="nx-pm-bt" data-testid="providers-cards">
             <section className="nx-pm-tile nx-pm-hero" data-testid="providers-hero">
               <div>
                 {model.hero.kind !== "empty" ? (
@@ -1425,7 +1434,7 @@ export function ProviderManagementDeco({
             </div>
           </div>
         ) : (
-          <div className="nx-pm-room" data-testid="providers-list">
+          <div key="list" className="nx-pm-room" data-testid="providers-list">
             <nav className="nx-pm-list" aria-label="Accounts">
               {(() => {
                 const filteredSet = new Set(model.filteredAccounts.map((a) => a.id));
@@ -1534,6 +1543,7 @@ export function ProviderManagementDeco({
             aria-hidden="true"
           />
           <section
+            ref={sideSheet}
             className="nx-pm-sheet"
             role="dialog"
             aria-label={sheetAccount.label}
@@ -1573,6 +1583,7 @@ export function ProviderManagementDeco({
             aria-hidden="true"
           />
           <section
+            ref={sideSheet}
             className="nx-pm-sheet"
             role="dialog"
             aria-label="Side rail and warnings"
@@ -1612,7 +1623,7 @@ export function ProviderManagementDeco({
                         data-compact="true"
                         data-tone={acct.tone}
                       >
-                        <i style={{ width: `${acct.lowestPercentLeft ?? 0}%` }} />
+                        <BarFill percent={acct.lowestPercentLeft ?? 0} />
                       </span>
                       <b className="nx-pm-rail-pct">
                         {acct.lowestPercentLeft !== null
@@ -1758,6 +1769,7 @@ export function ProviderManagementDeco({
             aria-hidden="true"
           />
           <section
+            ref={sideSheet}
             className="nx-pm-sheet"
             role="dialog"
             aria-label="Requests today"

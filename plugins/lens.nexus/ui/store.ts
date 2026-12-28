@@ -52,6 +52,28 @@ export type NexusAvatar =
       dataUrl: string;
     };
 
+export type LocalNexusFailure = {
+  state: string;
+  reason: string;
+  details: string;
+  logFilePath: string | null;
+};
+
+export type LocalOlderDaemon = {
+  pid: number | null;
+  detectedVersion: string | null;
+  expectedVersion: string | null;
+  reason: string;
+  details: string;
+};
+
+export type LocalIncompatibleStore = {
+  storePath: string;
+  reason: string;
+  summary: string;
+  details: string;
+};
+
 export type NexusSnapshot = {
   status: NexusStatus | null;
   /** The proved viewer's last in-memory view during a scoped transport outage. */
@@ -60,6 +82,14 @@ export type NexusSnapshot = {
   localStarting?: boolean;
   /** True while the bundled daemon is starting on a fresh install for the first time. */
   localFirstStart?: boolean;
+  /** Terminal supervisor failure (e.g. crash loop or version mismatch) surfaced immediately with details. */
+  localFailure?: LocalNexusFailure | null;
+  /** An older Nexus daemon is answering on this computer and needs operator action. */
+  localOlderDaemon?: LocalOlderDaemon | null;
+  /** An older store Nexus cannot open; surfaced read-only with folder path and reason. */
+  localIncompatibleStore?: LocalIncompatibleStore | null;
+  /** Latest sanitized startup diagnostics for "Copy details" on timeout or failure. */
+  localStartupDetails?: string | null;
   /** Last supervised origin, only during desktop startup. Never a connection target. */
   bootGateway?: string;
   /** True when the connected Gateway rejected sys.agent.lifecycle as unsupported (pre-). */
@@ -689,6 +719,10 @@ export class NexusStore {
       prev.gatewayOffline !== next.gatewayOffline ||
       prev.localStarting !== next.localStarting ||
       prev.localFirstStart !== next.localFirstStart ||
+      prev.localFailure !== next.localFailure ||
+      prev.localOlderDaemon !== next.localOlderDaemon ||
+      prev.localIncompatibleStore !== next.localIncompatibleStore ||
+      prev.localStartupDetails !== next.localStartupDetails ||
       prev.bootGateway !== next.bootGateway ||
       prev.gatewayPushUnsupported !== next.gatewayPushUnsupported ||
       prev.sourceEpoch !== next.sourceEpoch ||
@@ -2040,6 +2074,24 @@ export class NexusStore {
         this.commit({ localStarting: starting, localFirstStart: nextFirst });
       }
     };
+    const formatSupervisorDetails = (
+      status: Parameters<Parameters<typeof host.onNexusStatus>[0]>[0],
+    ): string => {
+      const lines = [
+        status.lensVersion ? `Lens: ${status.lensVersion}` : "",
+        status.nexusVersion || status.expectedNexusVersion
+          ? `Nexus: ${status.nexusVersion ?? status.expectedNexusVersion}`
+          : "",
+        `State: ${status.state} (${status.ownership})`,
+        status.lastHealth?.reason ? `Health: ${status.lastHealth.reason}` : "",
+        status.lastError ? `Error: ${status.lastError}` : "",
+        status.failureDetail && status.failureDetail !== status.lastError
+          ? `Details:\n${status.failureDetail}`
+          : "",
+        status.logFilePath ? `Log: ${status.logFilePath}` : "",
+      ].filter(Boolean);
+      return lines.join("\n");
+    };
     const receive: Parameters<typeof host.onNexusStatus>[0] = status => {
       const current = ++revision;
       clearTimeout(timer);
@@ -2048,11 +2100,88 @@ export class NexusStore {
         this.recordLocalNodeAddress(null, normalizedBoot);
         this.commit({ bootGateway: normalizedBoot });
       }
+      const nextDetails = formatSupervisorDetails(status) || null;
+
+      if (status.state === "older_daemon") {
+        const nextOlder: LocalOlderDaemon = {
+          pid: status.olderDaemon?.pid ?? status.pid ?? null,
+          detectedVersion: status.olderDaemon?.detectedVersion ?? null,
+          expectedVersion: status.olderDaemon?.expectedVersion ?? status.expectedNexusVersion ?? null,
+          reason: status.lastError || "An older Nexus is running.",
+          details: status.olderDaemon?.details || nextDetails || "An older Nexus is running.",
+        };
+        this.commit({
+          localStarting: false,
+          localFirstStart: false,
+          localFailure: null,
+          localOlderDaemon: nextOlder,
+          localIncompatibleStore: null,
+          localStartupDetails: nextDetails,
+        });
+        return;
+      }
+
+      if (status.state === "incompatible_store" && status.incompatibleStore) {
+        const nextIncompatible: LocalIncompatibleStore = {
+          storePath: status.incompatibleStore.storePath,
+          reason: status.incompatibleStore.reason,
+          summary: status.incompatibleStore.summary,
+          details: status.incompatibleStore.details || nextDetails || status.incompatibleStore.summary,
+        };
+        this.commit({
+          localStarting: false,
+          localFirstStart: false,
+          localFailure: null,
+          localOlderDaemon: null,
+          localIncompatibleStore: nextIncompatible,
+          localStartupDetails: nextDetails,
+        });
+        return;
+      }
+
+      if (status.state === "failed" || status.state === "version_mismatch" || status.state === "unbundled") {
+        const nextFailure: LocalNexusFailure = {
+          state: status.state,
+          reason: status.lastError || `Nexus could not start (${status.state}).`,
+          details: nextDetails || status.lastError || `State: ${status.state}`,
+          logFilePath: status.logFilePath ?? null,
+        };
+        this.commit({
+          localStarting: false,
+          localFirstStart: false,
+          localOlderDaemon: null,
+          localIncompatibleStore: null,
+          localFailure: nextFailure,
+          localStartupDetails: nextDetails,
+        });
+        return;
+      }
+
+      if (
+        this.snapshot.localFailure ||
+        this.snapshot.localOlderDaemon ||
+        this.snapshot.localIncompatibleStore ||
+        this.snapshot.localStartupDetails !== nextDetails
+      ) {
+        this.commit({
+          localFailure: null,
+          localOlderDaemon: null,
+          localIncompatibleStore: null,
+          localStartupDetails: nextDetails,
+        });
+      }
+
       const supervised = status.ownership === "supervised";
       const settingUp = status.state === "unhealthy" && status.lastHealth?.reason === "gateway_not_published";
       let young = !startupExpired;
-      if (typeof status.startedAt === "number" && Number.isFinite(status.startedAt)) {
-        const remaining = STARTUP_GRACE_MS - (Date.now() - status.startedAt);
+      const anchorMs =
+        typeof status.startupAttemptStartedAt === "number" && Number.isFinite(status.startupAttemptStartedAt)
+          ? status.startupAttemptStartedAt
+          : typeof status.startedAt === "number" && Number.isFinite(status.startedAt)
+            ? status.startedAt
+            : null;
+      if (anchorMs !== null) {
+        const remaining = STARTUP_GRACE_MS - (Date.now() - anchorMs);
         young = remaining > 0;
         if (young) {
           startupExpired = false;

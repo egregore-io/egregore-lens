@@ -22,6 +22,7 @@ import {
   closeOverlayKind,
   isOverlayHostMounted,
   openOverlay,
+  useOverlays,
   type CloseOverlayOptions,
 } from "@/stores/workbench/overlays/overlayStore";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -38,6 +39,7 @@ import {
   type OverlayRenderProps,
 } from "@/ui/workbench/overlays/overlayRegistry";
 import { toast } from "@/stores/toasts";
+import { useOutOf } from "@/ui/design/motion/useOutOf";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { ReferenceText } from "../ReferenceLink";
 import {
@@ -614,6 +616,7 @@ export function ReferenceOverlayShell({
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   const lastInsideFocusRef = useRef<HTMLElement | null>(null);
+  useOutOf(dialog, useOverlays().find((item) => item.id === overlayId)?.returnFocusTo);
   const originTicketRef = useRef<{
     version: number | null;
     taskId: string | null;
@@ -706,6 +709,7 @@ export function ReferenceOverlayShell({
   }, [isTopModal]);
 
   const closeStackForNavigation = useCallback(() => {
+    if (dialog.current) dialog.current.dataset.goesElsewhere = "";
     const origin = originTicketRef.current;
     if (origin && origin.taskId !== null) {
       const retireIfCurrent = (api: TicketOpenApi) => {

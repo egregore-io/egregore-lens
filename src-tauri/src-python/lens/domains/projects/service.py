@@ -116,8 +116,6 @@ from lens.schemas import (
     AddScopedProjectRuntimeLinkArgs,
     CreateProjectArgs,
     GetProjectArgs,
-    NeedsYouClearForReplyArgs,
-    NeedsYouClearForReplyResult,
     NeedsYouListArgs,
     NeedsYouListResult,
     ProjectsNeedsBadgeCountArgs,
@@ -1233,14 +1231,6 @@ class ProjectsService(CommandService):
         """wire: projects.needs_you_resolve"""
         from lens.domains.projects.needs_you import needs_you_resolve_impl
         return await needs_you_resolve_impl(body, app_handle)
-
-    @register_command
-    async def needs_you_clear_for_reply(
-        self, body: NeedsYouClearForReplyArgs, app_handle: "AppHandle"
-    ) -> NeedsYouClearForReplyResult:
-        """wire: projects.needs_you_clear_for_reply"""
-        from lens.domains.projects.needs_you import needs_you_clear_for_reply_impl
-        return await needs_you_clear_for_reply_impl(body, app_handle)
 
     @register_command
     async def needs_you_push_vapid_key(

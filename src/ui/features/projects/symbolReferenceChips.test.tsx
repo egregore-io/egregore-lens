@@ -8,6 +8,7 @@ import type { ProjectSymbolMatch } from "@/runtime/types/projects";
 import { localizeMarkdownFileUrls } from "@/ui/features/chat/rendering/localFileLink";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ReferenceText } from "@/ui/features/references/ReferenceLink";
+import PeekCard from "@/ui/features/references/chips/peekCards";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import CodeMirrorViewer from "@/ui/features/editor/CodeMirrorViewer";
 import {
@@ -164,6 +165,32 @@ describe("function and symbol reference chips", () => {
       "/workspace/egregore-lens/src/ui/referenceSource.ts",
       expect.objectContaining({ line: 88 }),
     );
+  });
+
+  it("a yes to showing one code name's file is not a yes to the next one's", async () => {
+    const base = createTestRuntime();
+    const read = vi.fn(async (path: string, _root: unknown, _bytes: number) => ({ path, contents: "one\ntwo", size_bytes: 8, automatic_preview: false }));
+    const at = (name: string) => makeMatch({ name, path: `/workspace/${name}.ts`, relative_path: `${name}.ts`, line: 1 });
+    const runtime = {
+      ...base,
+      workspace: { ...base.workspace, readFile: read as never },
+      projects: { ...base.projects, resolveSymbols: vi.fn(async (_project: string, [asked]: readonly { name: string }[]) => [at(asked.name)]) as never },
+    };
+    const toggled = vi.fn();
+    const card = (name: string) => (
+      <LensRuntimeProvider runtime={runtime}>
+        <PeekCard target={{ kind: "symbol", symbol: { name }, projectId: PROJECT_ID }} actions={{}} expanded onExpand={toggled} />
+      </LensRuntimeProvider>
+    );
+    const view = render(card("alpha"));
+    // The frame was open already, for something else: this file still waits for its own yes.
+    const expand = await screen.findByRole("button", { name: "Expand" });
+    fireEvent.click(expand);
+    expect(toggled).not.toHaveBeenCalled();
+    await screen.findByRole("button", { name: "Collapse" });
+    view.rerender(card("bravo"));
+    expect(await screen.findByRole("button", { name: "Expand" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
   });
 
   it("marks unresolved symbols as missing and jumps CodeMirrorViewer to requested focusLine", async () => {

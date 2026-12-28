@@ -59,6 +59,13 @@ export type PeerLastPrompter = {
   at: number;
 };
 
+/** Which of this computer's agents a linked computer sees. */
+export type PeerVisibility = {
+  mode: "all" | "none" | "selected";
+  agentIds: string[];
+  groups?: string[];
+};
+
 export type PeerLink = {
   node: string;
   url?: string | null;
@@ -78,6 +85,8 @@ export type PeerLink = {
   /** DMs waiting in this Gateway's outbox for the peer. Absent on Gateways
    * that cannot queue DMs for a disconnected peer. */
   queuedDmCount?: number | null;
+  /** Absent on a Nexus that shows every agent to every linked computer. */
+  visibility?: PeerVisibility | null;
   lastConnectedAt?: number | null;
   lastDisconnectedAt?: number | null;
   lastError?: string | null;
@@ -471,6 +480,8 @@ export function createPeerLinksApi(
       ownerName?: string;
       expiresInMs?: number;
       publicUrl?: string;
+      /** "all", "none", or agent ids with commas. */
+      visibility?: string;
       grants?: PeerInviteGrantSpec[];
     }) =>
       backend.invoke<PeerInviteCreateResult>("link_invite_create", {
@@ -493,10 +504,17 @@ export function createPeerLinksApi(
       url?: string;
       token?: string;
       mode?: PeerLinkMode;
+      visibility?: string;
     }) =>
       backend.invoke<PeerLinkUpsertResult>("link_accept", {
         ...scope,
         ...input,
+      }),
+    setVisibility: (node: string, visibility: string) =>
+      backend.invoke<PeerLinkActionResult>("link_visibility_set", {
+        ...scope,
+        node,
+        visibility,
       }),
     listSharedThreads: (node: string) =>
       backend.invoke<PeerSharedThreadsListResult>("link_threads_list", {
@@ -878,6 +896,7 @@ function fencePeerLinksApi(
     revokeInvite: guardMutation(rawApi.revokeInvite),
     previewInvite: guardRead(rawApi.previewInvite),
     acceptInvite: guardMutation(rawApi.acceptInvite),
+    setVisibility: guardMutation(rawApi.setVisibility),
     listSharedThreads: guardRead(rawApi.listSharedThreads),
     shareThread: guardMutation(rawApi.shareThread),
     unshareThread: guardMutation(rawApi.unshareThread),

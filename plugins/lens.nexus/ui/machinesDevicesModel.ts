@@ -92,6 +92,8 @@ export type TheWayInModel = Readonly<{
   usesEgregoreRelay: boolean;
   address: string;
   reachableHost: string | null;
+  /** The whole address phones open; `address` is what the person typed. */
+  reachableAddress: string | null;
   pairingReady: boolean;
   tunnelState: string | null;
   tunnelError: string | null;
@@ -165,7 +167,11 @@ export type PeerInviteRowModel = Readonly<{
   timeLeftLabel: string;
 }>;
 
+export type LocalAgentModel = Readonly<{ agentId: string; name: string }>;
+
 export type ThisComputerModel = Readonly<{
+  /** The agents here that another computer can be shown. */
+  agents: readonly LocalAgentModel[];
   name: string;
   localAgentCount: number;
   nexusVersion: string | null;
@@ -304,6 +310,7 @@ export function buildMachinesDevicesViewModel(
           ? (policy?.publicUrl?.trim() ?? "")
           : "",
     reachableHost: effectiveAddr ? displayHost(effectiveAddr) : null,
+    reachableAddress: effectiveAddr ?? null,
     pairingReady: pairingSupported(overview),
     tunnelState: policy?.tunnelStatus?.state ?? null,
     tunnelError: policy?.tunnelStatus?.lastError ?? null,
@@ -317,6 +324,7 @@ export function buildMachinesDevicesViewModel(
   const thisComputer: ThisComputerModel = {
     name: input.peerLinksState.localNode?.trim() || "This computer",
     localAgentCount: localAgents.length,
+    agents: localAgents.flatMap(({ agentId, name }) => agentId ? [{ agentId, name }] : []),
     nexusVersion: localVersion,
     reachableAddress: effectiveAddr ? displayHost(effectiveAddr) : null,
     connected: input.connected,

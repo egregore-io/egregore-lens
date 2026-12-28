@@ -8,6 +8,7 @@ export type JiraField = "site" | "email" | "token";
 export function shortJiraReason(raw: string | null | undefined): { text: string; fields: JiraField[] } {
   const text = (raw ?? "").trim();
   if (!text) return { text: "Could not connect to Jira.", fields: [] };
+  if (/no longer valid/i.test(text)) return { text: "Key no longer valid. Paste a new API token to reconnect.", fields: ["token"] };
   if (/\b401\b|authentication|unauthori[sz]ed|rejected/i.test(text)) return { text: "Jira rejected the email or token.", fields: ["email", "token"] };
   if (/\b403\b|permission/i.test(text)) return { text: "This Jira account is not allowed to do that.", fields: [] };
   if (/already connected|duplicate/i.test(text)) return { text: "This account is already connected to this site.", fields: ["email"] };

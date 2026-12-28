@@ -333,6 +333,21 @@ it.each([
   expect(screen.getByRole("alert").textContent).toContain("Not sent: The agent isn't reachable on this computer.");
 });
 
+it("keeps a question open after a message in the chat, says when it was, and takes one press to settle it", async () => {
+  vi.useFakeTimers();
+  const wrote = { type: "decision", action: null, reason: "Which harbour first?", metadata: { personWroteAt: NOW - HOUR } } as const;
+  const { row, resolve } = request(wrote);
+  render(<Card row={row} />);
+  expect(screen.getByRole("article").textContent).toContain(`You wrote to sender at ${new Date(NOW - HOUR).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`);
+  await act(async () => { fireEvent.click(button("Answered")); });
+  expect(resolve).toHaveBeenCalledWith({ id: "ask", resolution_reason: "answered in the chat" });
+  expect(mocks.deliver).not.toHaveBeenCalled();
+  await pass();
+  cleanup();
+  render(<Card row={request({ ...wrote, metadata: {} }).row} />);
+  expect(screen.queryByRole("button", { name: "Answered" })).toBeNull();
+});
+
 it("opens a chat at the message that asked", async () => {
   const { row } = request({ type: "conversation", conversation: {
     agent_id: "a_sender", agent_name: "sender", session_id: "s_1", message_id: "m_1", gateway_url: "http://gateway", link: "", ask_user: null, ask_user_set_id: null,

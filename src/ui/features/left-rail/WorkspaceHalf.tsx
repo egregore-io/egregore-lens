@@ -2,6 +2,7 @@
 // It stays as it is while other windows open, so it keeps its place, its search and its folds by itself.
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Layers, Plus, Search, X } from "lucide-react";
+import { Unfolds } from "@/ui/design/motion/Unfolds";
 import { WorkspaceTicketsSlot } from "@/plugin/workspaceTicketsDoor";
 import { WorkspaceArrangementContext, WorkspaceGroup, type WorkspaceArrangement, type WorkspaceGroupProps } from "@/plugin/workspaceArrangement";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
@@ -19,6 +20,8 @@ type Chrome = {
   first: string | undefined;
   folded: readonly string[];
   searching: boolean;
+  /** The rail itself is narrow, and shows every group. */
+  narrow: boolean;
   edit(): void;
   more(id: string, by: number): void;
   extra(id: string): number;
@@ -44,7 +47,7 @@ function Group({ id, title, total = 0, shown = total, word, actions, children }:
           {chrome.first === id ? <button type="button" className="lens-lr-edit" title="Choose what stands here" onClick={chrome.edit}>Edit</button> : null}
         </h3>
       )}
-      {open ? <>
+      <Unfolds open={open} still={chrome.searching || chrome.narrow}>
         {children}
         {rest > 0 ? (
           <button type="button" className="lens-lr-row lens-lr-rest" onClick={() => chrome.more(id, STEP)}>
@@ -53,7 +56,7 @@ function Group({ id, title, total = 0, shown = total, word, actions, children }:
         ) : !chrome.searching && chrome.extra(id) > 0 && total > 0 ? (
           <button type="button" className="lens-lr-row lens-lr-rest" onClick={() => chrome.more(id, 0)}><span>Show fewer</span></button>
         ) : null}
-      </> : null}
+      </Unfolds>
     </section>
   );
 }
@@ -158,7 +161,7 @@ export const WorkspaceHalf = memo(function WorkspaceHalf(props: WorkspaceHalfPro
     },
   }), [query, folded, standing, extra]);
   const chrome = useMemo<Chrome>(() => ({
-    first: standing[0], folded: folded ? [] : foldedGroups, searching: !!query,
+    first: standing[0], folded: folded ? [] : foldedGroups, searching: !!query, narrow: folded,
     edit: () => setEditing(true),
     more: (id, by) => setExtra((now) => ({ ...now, [id]: by ? (now[id] ?? 0) + by : 0 })),
     extra: (id) => extra[id] ?? 0,

@@ -945,7 +945,6 @@
   box-shadow:
     inset var(--lens-border-width) 0 0 var(--lens-agents-edge),
     var(--lens-agents-sheet-shadow);
-  animation: nx-ag-sheet-in var(--lens-duration-slow) var(--lens-easing-emphasized);
 }
 
 .nx-ag-sheet-close {
@@ -1482,17 +1481,6 @@ button.nx-ag-line-row:focus-visible {
 .nx-ag-empty-pane p {
   margin: 0 0 1.125rem;
   font-size: var(--lens-text-xs);
-}
-
-@keyframes nx-ag-sheet-in {
-  from {
-    translate: 2.5rem 0;
-    opacity: 0;
-  }
-  to {
-    translate: 0 0;
-    opacity: 1;
-  }
 }
 
 /* Narrow container layout (<= 900px pane) */

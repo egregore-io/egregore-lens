@@ -3800,11 +3800,13 @@ def sync_legacy_action_item(
         else:
             ev_type = "item.updated"
 
+    is_external = actor == "jira-sync" or bool(metadata.get("externalData"))
     _stage_board_event(
         conn,
         event_type=ev_type,
         item_id=item_id,
         actor=actor,
+        cause="jira.poll" if actor == "jira-sync" else None,
         payload={
             "itemId": item_id,
             "itemRef": alias,
@@ -3819,7 +3821,7 @@ def sync_legacy_action_item(
                 "priority": priority,
                 "turnOverWhen": tow,
             },
-            "mentions": extract_mentions(description),
+            "mentions": [] if is_external else extract_mentions(description),
         },
     )
 

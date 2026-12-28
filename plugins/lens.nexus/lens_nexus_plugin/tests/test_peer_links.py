@@ -25,6 +25,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusLinksListArgs,
     NexusLinkThreadArgs,
     NexusLinkUpsertArgs,
+    NexusLinkVisibilitySetArgs,
     NexusMember,
     NexusSessionHitlStatusArgs,
     NexusSessionPresenceArgs,
@@ -1717,3 +1718,48 @@ async def test_peer_observer_park_with_colliding_ids_keeps_local_active_and_chec
     assert texts(peer_key) == ["peer-row"]
     assert "peer-row" not in texts(local_key)
     assert "local-row" not in texts(local_key)
+
+
+@pytest.mark.asyncio
+async def test_who_a_linked_computer_sees_reaches_nexus_as_chosen_and_comes_back():
+    gateway = "http://127.0.0.1:8795"
+    sent: list[tuple[str, dict]] = []
+    seen = {"mode": "selected", "agentIds": ["a_keeper"]}
+    link = {"node": "laptop", "direction": "inbound", "mode": "talk", "visibility": seen}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"node": "workstation", "links": [link, {"node": "older", "direction": "inbound"}]})
+        sent.append((request.url.path, json.loads(request.content)))
+        if request.url.path.endswith("/invites"):
+            return httpx.Response(201, json={
+                "invite": {"inviteId": "inv_1", "node": "laptop", "expiresAt": 1}, "token": "raw", "inviteCode": "nxinvite_abc123"})
+        return httpx.Response(200, json={"ok": True, "link": link, "localNode": "workstation"})
+
+    client = Nexus(
+        gateway=gateway,
+        auth=NexusAuth(bearer="admin_token", gateway=gateway),
+        client_transport=httpx.MockTransport(handler),
+    )
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._source_client = AsyncMock(return_value=client)
+    app = SimpleNamespace(emit=Mock())
+    here = {"expectedGatewayUrl": gateway}
+
+    await backend.link_invite_create(NexusLinkInviteCreateArgs(**here, mode="talk", visibility="none"), app)
+    await backend.link_accept(NexusLinkAcceptArgs(**here, inviteCode="nxinvite_peer", visibility="a_keeper"), app)
+    await backend.link_accept(NexusLinkAcceptArgs(**here, inviteCode="nxinvite_peer"), app)
+    changed = await backend.link_visibility_set(
+        NexusLinkVisibilitySetArgs(**here, node="laptop", visibility="a_keeper"), app
+    )
+    assert sent == [
+        ("/api/v1/links/invites", {"mode": "talk", "visibility": "none"}),
+        ("/api/v1/links/accept", {"inviteCode": "nxinvite_peer", "visibility": "a_keeper"}),
+        ("/api/v1/links/accept", {"inviteCode": "nxinvite_peer"}),
+        ("/api/v1/links/laptop/visibility", {"visibility": "a_keeper"}),
+    ]
+    assert changed.model_dump(by_alias=True)["link"]["visibility"]["agentIds"] == ["a_keeper"]
+    listed = (await backend.links_list(NexusLinksListArgs(**here), app)).model_dump(by_alias=True)["links"]
+    assert listed[0]["visibility"]["mode"] == "selected"
+    # A Nexus without the choice says nothing, and nothing is made up for it.
+    assert "visibility" not in listed[1]

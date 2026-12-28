@@ -3,6 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getRailShellState, resetRailShellForTests, setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
+import { followEdge } from "@/ui/workbench/layout/edgeMoves";
 import { FoldMotion } from "./FoldMotion";
 
 type Move = { name: string; frames: Keyframe[]; timing: KeyframeAnimationOptions; reverse: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn>; onfinish?: () => void };
@@ -73,6 +74,22 @@ it("the words go first, then the edges, and the new words come last", () => {
   expect(move("word").timing).toMatchObject({ delay: 200, duration: 90, fill: "backwards" });
   act(() => move("picture").onfinish!());
   expect(container.querySelector("[data-plate-picture], [data-plate-moves]")).toBeNull();
+});
+
+it("the bar is drawn along with the edge, and not after it", () => {
+  setUp();
+  const drawn = vi.fn();
+  const forget = followEdge("draw", drawn);
+  render(<Lens />);
+  act(() => setRailShellMode("spine"));
+  act(() => { vi.advanceTimersByTime(80); });
+  act(() => { vi.advanceTimersByTime(100); });
+  expect(drawn.mock.calls.length).toBeGreaterThan(3);
+  act(() => move("picture").onfinish!());
+  const all = drawn.mock.calls.length;
+  act(() => { vi.advanceTimersByTime(100); });
+  expect(drawn).toHaveBeenCalledTimes(all);
+  forget();
 });
 
 it("pressed again while the words leave, they come back and nothing changes", () => {

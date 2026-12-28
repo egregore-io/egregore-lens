@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lensVersion": "0.1.16",
+  "lensVersion": "0.1.17",
   "nexusVersion": "0.3.0",
   "minNexusVersion": "0.3.0",
   "maxNexusVersion": "0.3.x",
@@ -14,7 +14,7 @@
     "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850"
   },
   "requiredBinaries": ["bin/nexus", "bin/nexus-identities", "bin/nexus-mcp-hub"],
-  "requiredComponents": ["gateway", "acp", "PACT-MEMORY-COMMIT"],
+  "requiredComponents": ["gateway", "acp", "PACT-MEMORY-COMMIT", "plugins/known-bundled-digests.json"],
   "bundledPlugins": ["identities", "mcp-hub", "proxy", "accounts", "pact-recorder", "pact"],
   "optionalComponents": ["nexus-proxy", "share/runtime-subsystems.json", "ACCOUNTS-PLUGIN-COMMIT", "IDENTITIES-COMMIT", "PROXY-COMMIT", "RECORDER-COMMIT"],
   "healthPath": "/api/v1/health"

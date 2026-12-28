@@ -56,8 +56,8 @@ from lens.schemas import (
     NeedsYouAskUserOption,
     NeedsYouAskUserQuestion,
     NeedsYouAskUserSet,
-    NeedsYouClearForReplyArgs,
-    NeedsYouClearForReplyResult,
+    NeedsYouNoteMessageArgs,
+    NeedsYouNoteMessageResult,
     NeedsYouConversationPayload,
     NeedsYouCounts,
     NeedsYouDecisionPayload,
@@ -101,6 +101,8 @@ ASK_USER_SET_ID_MAX = 64
 ASK_USER_MAX_BYTES = 16 * 1024
 RESOLUTION_REASON_MAX = 500
 METADATA_MAX_BYTES = 8 * 1024
+# In an open question: when the person last wrote to the one who asked, in ms.
+PERSON_WROTE_AT = "personWroteAt"
 
 LIST_LIMIT_DEFAULT = 100
 LIST_LIMIT_MAX = 500
@@ -287,14 +289,19 @@ async def _notify_agent_action_done(
     verification: NeedsYouVerificationResult | None,
 ) -> tuple[bool, str | None]:
     """Best-effort post-commit Nexus notification telling the requesting agent Operator marked it Done."""
+    return await _notify_asker(
+        app_handle, item, _format_action_done_notice(item, verification), key=f"needs-you-done-{item.id}-r{item.revision}"
+    )
+
+
+async def _notify_asker(app_handle: Any, item: NeedsYouItem, message: str, *, key: str) -> tuple[bool, str | None]:
+    """Best-effort Nexus notification to the agent that asked."""
     recipient = _is_notifiable_agent(item.agent_id, item.agent_name)
     if not recipient:
         return False, None
     try:
         from lens.domains.board import delivery as board_delivery
 
-        message = _format_action_done_notice(item, verification)
-        idem_key = f"needs-you-done-{item.id}-r{item.revision}"
         gateway_url = None
         if item.conversation is not None and item.conversation.gateway_url:
             gateway_url = item.conversation.gateway_url
@@ -307,12 +314,12 @@ async def _notify_agent_action_done(
             recipient,
             message,
             priority="normal",
-            idempotency_key=idem_key,
+            idempotency_key=key,
             gateway_url=gateway_url,
         )
         return True, None
     except Exception as exc:
-        logger.debug("needs_you done notification skipped for %s (%s): %s", item.id, recipient, exc)
+        logger.debug("needs_you notification skipped for %s (%s): %s", item.id, recipient, exc)
         return False, str(exc)[:200]
 
 
@@ -1472,95 +1479,137 @@ async def needs_you_resolve_impl(
     return result
 
 
-def needs_you_clear_for_reply_sync(
-    body: NeedsYouClearForReplyArgs,
+# The first line of a message that answers or declines one question set, as the chat's card writes it.
+_ASK_USER_REPLY_RE = re.compile(r"\[lens_ask_user ([A-Za-z0-9_-]{1,64}) · (answers|declined|question [A-Za-z0-9_-]{1,32})\]")
+
+
+def needs_you_note_message_sync(
+    body: NeedsYouNoteMessageArgs,
     app_handle: Any = None,
     *,
     now_fn: Callable[[], float] | None = None,
-) -> NeedsYouClearForReplyResult:
-    """Auto-clear open ``conversation`` attention items when the operator replies after them."""
+) -> NeedsYouNoteMessageResult:
+    """What a message of the person means for the open questions of the agent that got it.
+
+    The answers to a question set close exactly that question. Any other message closes
+    nothing: nobody but the two of them knows whether it was the answer. The question keeps
+    the time of the message, and is given back in ``asked_again`` the first time.
+    """
     agent_id = _validate_optional_single_line(body.agent_id, "agent_id", max_len=AGENT_ID_MAX)
     agent_name = _validate_optional_single_line(body.agent_name, "agent_name", max_len=AGENT_NAME_MAX)
     session_id = _validate_optional_single_line(body.session_id, "session_id", max_len=SESSION_ID_MAX)
     gateway_url = _validate_gateway_url(body.gateway_url)
     if not agent_id and not agent_name and not session_id:
-        return NeedsYouClearForReplyResult(cleared_count=0, cleared_ids=[])
+        return NeedsYouNoteMessageResult()
+    reply = _ASK_USER_REPLY_RE.fullmatch(body.message.strip().split("\n", 1)[0].strip())
+    answered_set = reply.group(1) if reply and not reply.group(2).startswith("question ") else None
+    # Words about one question of a set, or written on another card, say nothing about the rest.
+    if answered_set is None and (reply is not None or body.about_something_else):
+        return NeedsYouNoteMessageResult()
 
-    resolved_by = single_line_text(body.resolved_by, "resolved_by", max_len=AGENT_ID_MAX, required=True)
-    resolution_reason = single_line_text(
-        body.resolution_reason, "resolution_reason", max_len=RESOLUTION_REASON_MAX, required=False
-    )
-    clock = now_fn or time.time
-    now = float(clock())
-    cutoff_sec = (float(body.replied_at_ms) / 1000.0) if body.replied_at_ms is not None else now
+    now = float((now_fn or time.time)())
+    sent_at = (float(body.sent_at_ms) / 1000.0) if body.sent_at_ms is not None else now
+    names = {v.strip().lower() for v in (agent_id, agent_name) if v and v.strip()}
+    here = gateway_url is None or _is_this_computer(gateway_url)
 
-    identities = {v.strip().lower() for v in (agent_id, agent_name) if v and v.strip()}
-    # Also strip trailing @node qualifier when matching local agent names
-    for ident in list(identities):
-        if "@" in ident:
-            local = ident.rpartition("@")[0].strip()
-            if local:
-                identities.add(local)
+    def meant(row: tuple[Any, ...], item: NeedsYouItem) -> bool:
+        own_session, own_gateway = str(row[15] or "").strip(), str(row[26] or "").strip().rstrip("/")
+        if gateway_url and own_gateway and own_gateway != gateway_url:
+            return False
+        asker = item.agent_id.strip()
+        if agent_id and _is_agent_key(agent_id) and _is_agent_key(asker):
+            # Two known agents are the same one or they are not. A name never decides then.
+            return agent_id.strip() == asker
+        if session_id and own_session:
+            return own_session == session_id
+        # Asked by name, on this computer: only the whole name counts. "sam" is not "sam@peer".
+        return (bool(own_gateway) or here) and bool(names & {asker.lower(), item.agent_name.strip().lower()})
 
-    cleared_items: list[NeedsYouItem] = []
-
+    closed: list[NeedsYouItem] = []
+    waiting: list[NeedsYouItem] = []
+    asked_again: list[NeedsYouItem] = []
     _ensure_tables_ready()
     with _write_transaction() as conn:
         project_names = _project_names_map(conn)
         rows = conn.execute(
-            f"{_SELECT_ITEMS} WHERE status = 'open' AND type = 'conversation' AND created_at <= ?",
-            (cutoff_sec,),
+            f"{_SELECT_ITEMS} WHERE status = 'open' AND type IN ('conversation', 'decision') AND created_at <= ?",
+            (sent_at,),
         ).fetchall()
-        matching_ids: list[tuple[str, int]] = []
         for row in rows:
-            row_id = str(row[0])
-            row_agent_id = str(row[4] or "").strip().lower()
-            row_agent_name = str(row[5] or "").strip().lower()
-            row_session_id = str(row[15] or "").strip() if row[15] is not None else ""
-            row_rev = int(row[18])
-            row_gateway_url = str(row[26] or "").strip().rstrip("/") if row[26] is not None else ""
-            if gateway_url and row_gateway_url and row_gateway_url != gateway_url:
+            item = _row_to_item(row, project_names)
+            if not meant(row, item):
                 continue
-            matched = False
-            if session_id and row_session_id and row_session_id == session_id:
-                matched = True
-            elif identities and (row_agent_id in identities or row_agent_name in identities):
-                matched = True
-            if matched:
-                matching_ids.append((row_id, row_rev))
-
-        for target_id, rev in matching_ids:
-            conn.execute(
-                """
-                UPDATE needs_you_items
-                SET status = 'resolved',
-                    revision = ?,
-                    updated_at = ?,
-                    resolved_at = ?,
-                    resolved_by = ?,
-                    resolution_reason = ?
-                WHERE id = ? AND status = 'open'
-                """,
-                (rev + 1, now, now, resolved_by, resolution_reason, target_id),
+            if answered_set is not None:
+                if _asked_set_id(item) != answered_set:
+                    continue
+                conn.execute(
+                    """
+                    UPDATE needs_you_items
+                    SET status = ?, revision = revision + 1, updated_at = ?, resolved_at = ?,
+                        resolved_by = 'user', resolution_reason = ?
+                    WHERE id = ? AND status = 'open'
+                    """,
+                    (
+                        *(("resolved", now, now, "answered") if reply.group(2) == "answers"
+                          else ("dismissed", now, now, "declined")),
+                        item.id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    "UPDATE needs_you_items SET metadata_json = ?, revision = revision + 1, updated_at = ? "
+                    "WHERE id = ? AND status = 'open'",
+                    (_validate_metadata({**item.metadata, PERSON_WROTE_AT: int(sent_at * 1000)}), now, item.id),
+                )
+            saved = _row_to_item(
+                conn.execute(f"{_SELECT_ITEMS} WHERE id = ?", (item.id,)).fetchone(), project_names
             )
-            saved = conn.execute(f"{_SELECT_ITEMS} WHERE id = ?", (target_id,)).fetchone()
-            if saved is not None:
-                cleared_items.append(_row_to_item(saved, project_names))
+            if answered_set is not None:
+                closed.append(saved)
+                continue
+            waiting.append(saved)
+            if PERSON_WROTE_AT not in item.metadata:
+                asked_again.append(saved)
 
-    for item in cleared_items:
+    for item in closed:
         _emit_post_commit(app_handle, item, event_type="needs_you.resolved", notify=False)
+    for item in waiting:
+        _emit_post_commit(app_handle, item, event_type="needs_you.updated", notify=False)
+    return NeedsYouNoteMessageResult(closed_ids=[item.id for item in closed], asked_again=asked_again)
 
-    return NeedsYouClearForReplyResult(
-        cleared_count=len(cleared_items),
-        cleared_ids=[item.id for item in cleared_items],
+
+def _is_agent_key(value: str) -> bool:
+    return value.strip().startswith("a_")
+
+
+def _is_this_computer(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
+def _asked_set_id(item: NeedsYouItem) -> str | None:
+    conversation = item.conversation
+    if conversation is None:
+        return None
+    return conversation.ask_user.set_id if conversation.ask_user else conversation.ask_user_set_id
+
+
+def _format_still_open_notice(item: NeedsYouItem) -> str:
+    return (
+        f'You still have an open question: "{item.reason}". If the message you just got answers it, '
+        f'close it: lens-cmd attention resolve --id {item.id} --reason "<the answer>"'
     )
 
 
-async def needs_you_clear_for_reply_impl(
-    body: NeedsYouClearForReplyArgs,
+async def needs_you_note_message_impl(
+    body: NeedsYouNoteMessageArgs,
     app_handle: "AppHandle",
-) -> NeedsYouClearForReplyResult:
-    return needs_you_clear_for_reply_sync(body, app_handle=app_handle)
+) -> NeedsYouNoteMessageResult:
+    """Notes the message and tells the agent, once per question, that it still stands open."""
+    result = await asyncio.to_thread(needs_you_note_message_sync, body, app_handle)
+    for item in result.asked_again:
+        await _notify_asker(app_handle, item, _format_still_open_notice(item), key=f"needs-you-open-{item.id}-r{item.revision}")
+    return result
 
 
 def notify_decision_needs_you_change(

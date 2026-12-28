@@ -1,4 +1,7 @@
 // A reference preview expands in place for this hover or focus visit.
+import type { CommitLinkTarget } from "@/ui/features/projects/commitUri";
+import type { ProjectPageLinkTarget } from "@/ui/features/projects/projectPageUri";
+import type { SymbolLinkTarget } from "@/ui/features/projects/symbolUri";
 import { loadPeekCardsModule } from "./peekCardsLoader";
 import {
   Children,
@@ -28,7 +31,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primi
 import { ThemeScope } from "@/ui/design/ThemeScope";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
-import type { DiscussionReference } from "./discussionReference";
+import type { ShownDiscussion } from "./discussionReference";
 import { PeekReplyProvider } from "./peekReplyDraft";
 import {
   resolvePeekOwnerForReferenceKind,
@@ -49,7 +52,7 @@ const NO_SUBSCRIPTION = () => () => {};
 
 /** What a peek shows: its target, as the chip knows it. */
 export type PeekTarget =
-  | { kind: "discussion"; discussion: DiscussionReference }
+  | { kind: "discussion"; discussion: ShownDiscussion }
   | { kind: "question"; ownerKey: string; setId: string; questionId?: string }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
@@ -63,6 +66,9 @@ export type PeekTarget =
       /** A rail row can supply its exact lane's live display state. */
       state?: string;
     }
+  | { kind: "commit"; commit: CommitLinkTarget; projectId: string | null }
+  | { kind: "symbol"; symbol: SymbolLinkTarget; projectId: string | null }
+  | { kind: "project-page"; page: ProjectPageLinkTarget }
   /** A person or agent the app names without a Nexus identity here (an assignee): its name, and what it is to this place. */
   | { kind: "person"; name: string; role?: string; projectId?: string | null; scope?: ReferenceScope | null; state?: string }
   /** Shared peek protocol target: resolved via the registered plugin/built-in PeekProvider. */
@@ -85,6 +91,9 @@ function phonePeekKey(target: PeekTarget): string | undefined {
     case "ticket": return key(target.alias);
     case "discussion": return key(target.discussion.projectId, target.discussion.ownerId, target.discussion.threadId);
     case "question": return key(target.ownerKey, target.setId, target.questionId);
+    case "commit": return key(target.projectId, target.commit.repo, target.commit.sha);
+    case "symbol": return key(target.projectId, target.symbol.repo, target.symbol.path, target.symbol.name);
+    case "project-page": return key(target.page.projectId, target.page.kind, target.page.slug);
     case "person": return key(target.projectId, target.scope?.gateway, target.name);
     case "protocol": return key(target.target.plugin, target.target.kind, target.target.id, target.target.nodeId, target.scope?.gateway, target.scope?.projectId);
   }
@@ -201,6 +210,13 @@ function expandGrantKey(target: PeekTarget): string | null {
     if (target.pending || target.unavailable) return null;
     return `file:${target.path}:${target.line ?? ""}:${target.projectId ?? ""}`;
   }
+  // Said yes to one of them is not said yes to the next one the same card shows.
+  if (target.kind === "symbol") {
+    const { repo, path, name } = target.symbol;
+    return JSON.stringify(["symbol", lensRuntimeVisit(), target.projectId, repo, path, name]);
+  }
+  if (target.kind === "commit") return JSON.stringify(["commit", lensRuntimeVisit(), target.projectId, target.commit.repo, target.commit.sha]);
+  if (target.kind === "project-page") return JSON.stringify(["page", lensRuntimeVisit(), target.page.projectId, target.page.kind, target.page.slug]);
   return target.kind;
 }
 

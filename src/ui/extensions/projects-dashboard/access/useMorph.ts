@@ -25,7 +25,7 @@ export function useMorph(body: RefObject<HTMLElement | null>, face: string) {
       if (width && height && (width !== before.width || height !== before.height)) {
         plate?.animate([{ transform: `scale(${before.width / width}, ${before.height / height})` }, { transform: "none" }], { duration: 340, easing: EASE });
       }
-      content?.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: 300, delay: 70, easing: EASE, fill: "backwards" });
+      content?.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: 230, delay: 140, easing: EASE, fill: "backwards" });
     }
     if (typeof ResizeObserver === "undefined") return;
     // It grows while words are written: the next change starts from there.

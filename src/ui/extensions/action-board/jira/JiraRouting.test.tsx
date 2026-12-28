@@ -59,7 +59,7 @@ it("a rejected token blocks routing and offers Reconnect", async () => {
   render(<JiraRouting projectId="c" door={door} manageConnections={manage} />);
   await screen.findByText("Destination");
   fireEvent.change(select("Connection"), { target: { value: "c2" } });
-  expect(screen.getByText("Token rejected. Replace it in Action Board before routing tickets.")).toBeTruthy();
+  expect(screen.getByText("Key no longer valid. Replace it in Action Board before routing tickets.")).toBeTruthy();
   expect(screen.queryByRole("combobox", { name: "Jira project" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
   expect(manage).toHaveBeenCalledWith("c2");
@@ -117,4 +117,20 @@ it("removes a routing after confirming", async () => {
   fireEvent.click(within(dialog).getByRole("button", { name: "Remove routing" }));
   await waitFor(() => expect(door.jiraLinkProject).toHaveBeenCalledWith({ projectId: "a", connectionId: null, jiraProjectKey: null }));
   await waitFor(() => expect(screen.queryByText("Status mapping")).toBeNull());
+});
+
+it("toggles inbound Jira import and lets the operator pick one receiver on a shared Jira project", async () => {
+  const { door, state } = fakeJiraDoor();
+  // Link project c to DEMO as well so DEMO is shared between Atlas (a) and Charlie (c).
+  Object.assign(state.links[2]!, { connectionId: "c1", jiraProjectKey: "DEMO", jiraProjectName: "Demo project" });
+  render(<JiraRouting projectId="a" door={door} />);
+  const toggle = (await screen.findByLabelText(/Import new tickets from Jira/)) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(door.jiraSetInbound).toHaveBeenCalledWith({ projectId: "a", inboundEnabled: true }));
+
+  const receiver = select("Receive new DEMO tickets");
+  expect(receiver.value).toBe("");
+  fireEvent.change(receiver, { target: { value: "c" } });
+  await waitFor(() => expect(door.jiraSetInbound).toHaveBeenCalledWith({ projectId: "c", inboundReceiver: true }));
 });

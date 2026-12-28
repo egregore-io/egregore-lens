@@ -84,6 +84,7 @@ class LinksResource(Resource):
         owner_name: str | None = None,
         expires_in_ms: int | None = None,
         public_url: str | None = None,
+        visibility: str | None = None,
         grants: Sequence[PeerInviteGrantSpec | dict[str, Any]] | None = None,
     ) -> PeerInviteCreateResult:
         body: dict[str, Any] = {}
@@ -97,6 +98,8 @@ class LinksResource(Resource):
             body["expiresInMs"] = expires_in_ms
         if public_url is not None:
             body["publicUrl"] = public_url
+        if visibility is not None:
+            body["visibility"] = visibility
         if grants is not None:
             serialized = []
             for grant in grants:
@@ -136,8 +139,11 @@ class LinksResource(Resource):
         url: str | None = None,
         token: str | None = None,
         mode: PeerLinkMode | None = None,
+        visibility: str | None = None,
     ) -> PeerLinkUpsertResult:
         body: dict[str, Any] = {}
+        if visibility is not None:
+            body["visibility"] = visibility
         if invite_code is not None:
             body["inviteCode"] = invite_code
         if node is not None:
@@ -150,6 +156,14 @@ class LinksResource(Resource):
             body["mode"] = mode
         payload = await (await self._transport()).post("/api/v1/links/accept", body)
         return PeerLinkUpsertResult.model_validate(payload)
+
+    async def set_visibility(self, node: str, visibility: str) -> PeerLinkActionResult:
+        """Which local agents the linked computer sees: ``all``, ``none``, or agent ids with commas."""
+        payload = await (await self._transport()).post(
+            f"/api/v1/links/{quote(node, safe='')}/visibility",
+            {"visibility": visibility},
+        )
+        return PeerLinkActionResult.model_validate(payload)
 
     async def list_threads(self, node: str) -> PeerSharedThreadsPage:
         payload = await (await self._transport()).get(

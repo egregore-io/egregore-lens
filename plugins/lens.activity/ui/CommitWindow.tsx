@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
 import { ArrowLeft, Check, ChevronRight, Copy, GitMerge, PanelRightOpen, X } from "lucide-react";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
@@ -104,6 +105,7 @@ export function CommitWindow({
 
   // Shared Lens CommentThreads column beside the code.
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [commentFocus, setCommentFocus] = useState<ChangeCommentFocus | null>(null);
 
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -532,7 +534,7 @@ export function CommitWindow({
             </button>
           ) : null}
 
-          <div className={`cwin-body${showCommentsColumn ? " is-withp" : ""}`}>
+          <div ref={bodyRef} className={`cwin-body${showCommentsColumn ? " is-withp" : ""}`}>
             {status === "loading" ? (
               <div className="cwin-state" role="status">
                 Reading changes…
@@ -692,6 +694,7 @@ export function CommitWindow({
                 ) : null}
               </>
             ) : null}
+            <ColumnMotion within={bodyRef} column=".chg-panel" open={showCommentsColumn} />
           </div>
         </>
       )}

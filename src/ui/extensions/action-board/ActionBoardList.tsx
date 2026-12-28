@@ -64,6 +64,7 @@ import { captureBoardIntent, dispatchBoardGesture, countsInMetrics, itemKind, re
 import { backendRefusalText, gestureVisit, groupActionBoardItemsIntoStory } from "./actionBoardStore";
 import { ActionStatusChip, PriorityGlyph, StatusRing, TicketTags } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
+import { StackMotion } from "@/ui/design/motion/StackMotion";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import { useActionBoardVirtualList } from "./useActionBoardVirtualList";
@@ -400,6 +401,7 @@ export function ActionBoardList({
         ? <p className="board-fall-none">Nothing waits for you</p> : null}
       <VirtualizedActionListGroups
         falling={falling}
+        list={JSON.stringify([scope, grouping, search, filter])}
         keep={[...answers.answers.keys()].map(id => `row:${YOUR_YES}:${id}`)}
         scope={scope}
         virtualEntries={virtualEntries}
@@ -424,6 +426,14 @@ export function ActionBoardList({
   return <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>{list}</ProjectReferenceScope>;
 }
 
+/** The lines of the list, whether all of them are drawn or only those in view. */
+const linesOf = (list: HTMLElement) => {
+  const drawn = list.querySelectorAll(":scope > .lens-abl-virtual > .lens-abl-group");
+  return drawn.length ? drawn : list.querySelectorAll(":scope > .lens-abl-group > :not(.lens-abl-body), :scope > .lens-abl-group > .lens-abl-body > *");
+};
+/** A ticket that went to another stage is still the same ticket. */
+const ticketOf = (line: HTMLElement) => line.dataset.ticket ?? line.querySelector<HTMLElement>("[data-ticket]")?.dataset.ticket;
+
 const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
   TEntry extends
     | { kind: "group-head"; key: string; estimatePx: number; group: ListGroup; folded: boolean }
@@ -434,6 +444,7 @@ const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
 >({
   falling,
   keep,
+  list,
   scope,
   virtualEntries,
   groups,
@@ -453,6 +464,8 @@ const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
   falling: boolean;
   /** Rows that stay drawn out of view: something is written in them. */
   keep: readonly string[];
+  /** Which tickets are asked for: with other ones the list stands there at once. */
+  list: string;
   scope: string | null;
   virtualEntries: readonly TEntry[];
   groups: readonly ListGroup[];
@@ -493,8 +506,10 @@ const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
     }
     return { from: top - start, parts };
   };
+  const stamp = useMemo(() => virtualEntries.map((entry) => entry.key).join("\n"), [virtualEntries]);
   return (
     <div ref={containerRef} className="lens-abl-groups">
+      <StackMotion within={containerRef} stamp={stamp} list={`${list}/${virtualize}`} still={pendingProbe} wave pieces={linesOf} nameOf={ticketOf} />
       {falling && groups.length && !pendingProbe ? <Ribbon way="down" className="board-fall-ribbon" stages={groups.map(stageOf)} plan={plan} /> : null}
       {pendingProbe ? null : virtualize ? (
         <div
@@ -575,6 +590,8 @@ const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
 >(props: {
   falling: boolean;
   keep: readonly string[];
+  /** Which tickets are asked for: with other ones the list stands there at once. */
+  list: string;
   scope: string | null;
   virtualEntries: readonly TEntry[];
   groups: readonly ListGroup[];

@@ -12,13 +12,13 @@ import pytest
 
 from lens.bus import LaneBus
 from lens.domains.projects.needs_you import (
-    needs_you_clear_for_reply_sync,
+    needs_you_note_message_sync,
     needs_you_item_to_camel,
     needs_you_list_sync,
     needs_you_request_sync,
 )
 from lens.schemas import (
-    NeedsYouClearForReplyArgs,
+    NeedsYouNoteMessageArgs,
     NeedsYouListArgs,
     NeedsYouRequestArgs,
 )
@@ -306,24 +306,26 @@ def test_clear_for_reply_respects_gateway_url_and_mcp_auto_captures_caller_gatew
 
     replied_at_ms = int(sc["item"]["createdAt"]) + 1000
 
-    # Reply on a DIFFERENT gateway must NOT clear this conversation item
-    wrong_gw = needs_you_clear_for_reply_sync(
-        NeedsYouClearForReplyArgs(
+    # Answers on a DIFFERENT gateway must NOT close this question
+    wrong_gw = needs_you_note_message_sync(
+        NeedsYouNoteMessageArgs(
             agent_id="a_validator",
             session_id="s_validator_9",
             gateway_url="https://other-gateway.example:9000",
-            replied_at_ms=replied_at_ms,
+            sent_at_ms=replied_at_ms,
+            message="[lens_ask_user ask_deadbeef1234 · answers]",
         ),
     )
-    assert wrong_gw.cleared_count == 0
+    assert wrong_gw.closed_ids == []
 
-    # Reply on the MATCHING gateway clears it
-    right_gw = needs_you_clear_for_reply_sync(
-        NeedsYouClearForReplyArgs(
+    # Answers on the MATCHING gateway close it
+    right_gw = needs_you_note_message_sync(
+        NeedsYouNoteMessageArgs(
             agent_id="a_validator",
             session_id="s_validator_9",
             gateway_url="http://127.0.0.1:4551/",
-            replied_at_ms=replied_at_ms,
+            sent_at_ms=replied_at_ms,
+            message="[lens_ask_user ask_deadbeef1234 · answers]",
         ),
     )
-    assert right_gw.cleared_count == 1
+    assert len(right_gw.closed_ids) == 1

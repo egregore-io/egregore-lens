@@ -83,6 +83,7 @@ await copyAppEntry("dist");
 await bundleDiscussionsHost();
 await copyAppEntry("electron");
 await copyAppEntry(path.join("node_modules", "ws"));
+await copyNodePty();
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");
 // The lens-cmd command (shell shims for POSIX / Git Bash, plus .cmd shims for cmd / PowerShell).
@@ -293,6 +294,50 @@ async function assertDirectory(dir, label) {
     // handled below
   }
   throw new Error(`${label} not found at ${path.relative(root, dir)}`);
+}
+
+async function copyNodePty() {
+  const rel = path.join("node_modules", "node-pty");
+  const source = path.join(root, rel);
+  const destination = path.join(appDir, rel);
+  await assertDirectory(source, "node-pty runtime dependency");
+  const nativeCandidates = [
+    path.join(source, "build", "Release", "pty.node"),
+    path.join(source, "prebuilds", `${process.platform}-${process.arch}`, "pty.node"),
+  ];
+  let foundNative = null;
+  for (const candidate of nativeCandidates) {
+    try {
+      const stat = await fs.stat(candidate);
+      if (stat.isFile()) {
+        foundNative = candidate;
+        break;
+      }
+    } catch {
+      // check next candidate
+    }
+  }
+  if (!foundNative) {
+    throw new Error(
+      `node-pty native addon missing for ${process.platform}-${process.arch}; expected one of: ${nativeCandidates.map((p) => path.relative(root, p)).join(", ")}`,
+    );
+  }
+  const skippedTopDirs = new Set(["src", "deps", "third_party", "typings", "scripts"]);
+  await fs.cp(source, destination, {
+    recursive: true,
+    dereference: true,
+    filter: (src) => {
+      if (!shouldCopyAppFile(src)) return false;
+      const inner = path.relative(source, src);
+      if (!inner) return true;
+      const parts = inner.split(path.sep);
+      if (skippedTopDirs.has(parts[0])) return false;
+      if (src.endsWith(".obj") || src.endsWith(".o") || src.endsWith(".a") || src.endsWith(".pdb")) {
+        return false;
+      }
+      return true;
+    },
+  });
 }
 
 async function copyAppEntry(relativePath) {

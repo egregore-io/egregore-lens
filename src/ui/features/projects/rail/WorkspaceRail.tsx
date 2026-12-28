@@ -47,6 +47,7 @@ import {
   WorkspaceDock,
   type DockItem,
 } from "./WorkspaceDock";
+import { Unfolds } from "@/ui/design/motion/Unfolds";
 import { FoldMotion } from "./FoldMotion";
 import { PluginBlock, pluginBlockId, type PluginBlockEntry } from "./PluginBlock";
 import { FoldedDock, type FoldedPlace } from "./FoldedRail";
@@ -142,7 +143,7 @@ function Section({
         >
           <Icon className="lens-ws-bar-icon" aria-hidden />
           <span>{title}</span>
-          {open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+          <ChevronDown aria-hidden data-turned={open ? undefined : ""} />
         </button>
         <span className="lens-ws-rule" aria-hidden />
         {search && !folded && (
@@ -166,11 +167,11 @@ function Section({
         )}
       </div>
       {/* Collapsed bodies stay mounted so the heading keeps its count. */}
-      <div id={bodyId} data-lens-opening-agents={id === "agents" ? "" : undefined} className="lens-ws-section-body" hidden={!faces && (folded || !open)}>
+      <Unfolds stays still={folded} open={faces || (!folded && open)} id={bodyId} data-lens-opening-agents={id === "agents" ? "" : undefined} className="lens-ws-section-body">
         <WorkspaceSectionContext.Provider value={reporter}>
           {children}
         </WorkspaceSectionContext.Provider>
-      </div>
+      </Unfolds>
     </section>
   );
 }

@@ -527,6 +527,9 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         jira_project_name TEXT NOT NULL DEFAULT '',
         status_mapping_json TEXT NOT NULL DEFAULT '{}',
         cached_statuses_json TEXT NOT NULL DEFAULT '[]',
+        inbound_enabled INTEGER NOT NULL DEFAULT 0 CHECK (inbound_enabled IN (0, 1)),
+        inbound_since_ms INTEGER,
+        inbound_receiver INTEGER NOT NULL DEFAULT 0 CHECK (inbound_receiver IN (0, 1)),
         last_sync_at_ms INTEGER,
         last_error TEXT,
         last_pushed_count INTEGER NOT NULL DEFAULT 0,
@@ -551,6 +554,16 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         remote_status TEXT NOT NULL DEFAULT '',
         remote_status_id TEXT NOT NULL DEFAULT '',
         remote_updated TEXT NOT NULL DEFAULT '',
+        remote_title TEXT NOT NULL DEFAULT '',
+        remote_description_md TEXT NOT NULL DEFAULT '',
+        remote_description_adf_hash TEXT NOT NULL DEFAULT '',
+        remote_description_lossy INTEGER NOT NULL DEFAULT 0 CHECK (remote_description_lossy IN (0, 1)),
+        remote_priority TEXT NOT NULL DEFAULT '',
+        base_title TEXT NOT NULL DEFAULT '',
+        base_description TEXT NOT NULL DEFAULT '',
+        base_priority TEXT NOT NULL DEFAULT '',
+        conflict_json TEXT NOT NULL DEFAULT '',
+        external_reporter_json TEXT NOT NULL DEFAULT '',
         last_synced_at_ms INTEGER,
         last_pushed_hash TEXT NOT NULL DEFAULT '',
         last_error TEXT,
@@ -559,6 +572,19 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_jira_issue_links_project ON jira_issue_links (project_id, issue_key)",
     "CREATE INDEX IF NOT EXISTS idx_jira_issue_links_pending ON jira_issue_links (pending_push, updated_at_ms) WHERE pending_push = 1",
+    """
+    CREATE TABLE IF NOT EXISTS jira_seen_issues (
+        site_url TEXT NOT NULL,
+        issue_id TEXT NOT NULL,
+        issue_key TEXT NOT NULL DEFAULT '',
+        item_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'jira',
+        created_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (site_url, issue_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_jira_seen_issues_item ON jira_seen_issues (item_id)",
 )
 
 
@@ -1175,10 +1201,11 @@ def ensure_board_schema(conn: Any) -> None:
         and _table_exists(conn, "jira_configs")
         and _table_exists(conn, "jira_project_links")
         and _table_exists(conn, "jira_issue_links")
+        and _table_exists(conn, "jira_seen_issues")
     ):
         meta = dict(
             conn.execute(
-                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_git_provenance', 'board_v2_pact_ext_cursor', 'board_v2_doc_links_synced', 'board_v2_brief_links_backfilled', 'board_v2_jira_v2_cols', 'board_v2_jira_v3_multi', 'board_v2_jira_v4_check_ts', 'board_v2_perf_indexes_v1', 'board_v2_perf_indexes_v2')"
+                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_git_provenance', 'board_v2_pact_ext_cursor', 'board_v2_doc_links_synced', 'board_v2_brief_links_backfilled', 'board_v2_jira_v2_cols', 'board_v2_jira_v3_multi', 'board_v2_jira_v4_check_ts', 'board_v2_perf_indexes_v1', 'board_v2_perf_indexes_v2', 'board_jira_inbound_sync')"
             ).fetchall()
         )
         if (
@@ -1193,6 +1220,7 @@ def ensure_board_schema(conn: Any) -> None:
             and meta.get("board_v2_jira_v4_check_ts") == "1"
             and meta.get("board_v2_perf_indexes_v1") == "1"
             and meta.get("board_v2_perf_indexes_v2") == "1"
+            and meta.get("board_jira_inbound_sync") == "1"
         ):
             if file_key is not None:
                 try:
@@ -1251,13 +1279,49 @@ def ensure_board_schema(conn: Any) -> None:
               AND (last_check_at_ms IS NULL OR last_successful_check_at_ms IS NULL)
             """
         )
+        jira_proj_cols = {row[1] for row in conn.execute("PRAGMA table_info(jira_project_links)").fetchall()}
+        for col_name, col_ddl in (
+            ("inbound_enabled", "INTEGER NOT NULL DEFAULT 0 CHECK (inbound_enabled IN (0, 1))"),
+            ("inbound_since_ms", "INTEGER"),
+            ("inbound_receiver", "INTEGER NOT NULL DEFAULT 0 CHECK (inbound_receiver IN (0, 1))"),
+        ):
+            if col_name not in jira_proj_cols:
+                conn.execute(f"ALTER TABLE jira_project_links ADD COLUMN {col_name} {col_ddl}")
         jira_link_cols = {row[1] for row in conn.execute("PRAGMA table_info(jira_issue_links)").fetchall()}
-        if "remote_status_id" not in jira_link_cols:
-            conn.execute("ALTER TABLE jira_issue_links ADD COLUMN remote_status_id TEXT NOT NULL DEFAULT ''")
-        if "connection_id" not in jira_link_cols:
-            conn.execute("ALTER TABLE jira_issue_links ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''")
+        for col_name, col_ddl in (
+            ("remote_status_id", "TEXT NOT NULL DEFAULT ''"),
+            ("connection_id", "TEXT NOT NULL DEFAULT ''"),
+            ("remote_title", "TEXT NOT NULL DEFAULT ''"),
+            ("remote_description_md", "TEXT NOT NULL DEFAULT ''"),
+            ("remote_description_adf_hash", "TEXT NOT NULL DEFAULT ''"),
+            ("remote_description_lossy", "INTEGER NOT NULL DEFAULT 0 CHECK (remote_description_lossy IN (0, 1))"),
+            ("remote_priority", "TEXT NOT NULL DEFAULT ''"),
+            ("base_title", "TEXT NOT NULL DEFAULT ''"),
+            ("base_description", "TEXT NOT NULL DEFAULT ''"),
+            ("base_priority", "TEXT NOT NULL DEFAULT ''"),
+            ("conflict_json", "TEXT NOT NULL DEFAULT ''"),
+            ("external_reporter_json", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col_name not in jira_link_cols:
+                conn.execute(f"ALTER TABLE jira_issue_links ADD COLUMN {col_name} {col_ddl}")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jira_issue_links_conn ON jira_issue_links (connection_id, project_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jira_issue_links_issue_id ON jira_issue_links (issue_id)"
+        )
+        # Seed jira_seen_issues from any pre-existing linked issues so disconnects/key rotations
+        # never re-import issues created before inbound sync existed.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO jira_seen_issues
+            (site_url, issue_id, issue_key, item_id, project_id, origin, created_at_ms)
+            SELECT RTRIM(c.site_url, '/'), l.issue_id, l.issue_key, l.item_id, l.project_id,
+                   'lens', COALESCE(l.updated_at_ms, 0)
+            FROM jira_issue_links l
+            JOIN jira_configs c ON c.connection_id = l.connection_id
+            WHERE l.issue_id <> '' AND c.site_url <> ''
+            """
         )
         _ensure_perf_indexes(conn)
         migrate_legacy_board_schema(conn)
@@ -1297,6 +1361,10 @@ def ensure_board_schema(conn: Any) -> None:
         )
         conn.execute(
             "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_perf_indexes_v2', '1', ?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_jira_inbound_sync', '1', ?)",
             (now_ts,),
         )
         if not in_tx:

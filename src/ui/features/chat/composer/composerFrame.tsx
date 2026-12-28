@@ -5,6 +5,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -76,11 +77,12 @@ export function ComposerFrame({ activity, above, children }: {
   }), [visit]);
   // What was open belongs to the conversation it was opened in.
   const seat = useSeatRefs(setSeats);
+  const box = useBarRoom();
   const frame = useMemo<Frame>(() => ({ seats, open, setOpen }), [seats, open, setOpen]);
   return (
     <FrameContext.Provider value={frame}>
       <ActivityContext.Provider value={activity}>
-        <div className="lens-composer-frame">
+        <div ref={box} className="lens-composer-frame">
           <div className="lens-composer-frame-above">{above}<div ref={seat("above")} className="lens-composer-frame-seat" /></div>
           <div className="lens-composer-strip" data-live={activity.inFlight || activity.backgroundWork || undefined}>
             <div ref={seat("bar-left")} className="lens-composer-strip-left" />
@@ -96,6 +98,39 @@ export function ComposerFrame({ activity, above, children }: {
       </ActivityContext.Provider>
     </FrameContext.Provider>
   );
+}
+
+/** Whether something stands over the message box is told to the frame and to the chat as a mark. A rule that
+ * looked into them for it (`:has`) would be asked again, with all of the chat, for every letter one writes. */
+const HOLDS = [
+  ":scope > .lens-composer-strip > * > *",
+  ":scope > .lens-composer-frame-above > :not(.lens-composer-frame-seat, .lens-composer-auxbar-action-band, :empty)",
+  ':scope > .lens-composer-frame-above > .lens-composer-auxbar-action-band > :not([data-empty="true"])',
+  ":scope > .lens-composer-frame-above > .lens-composer-frame-seat > *",
+].join();
+
+function useBarRoom() {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const frame = box.current;
+    if (!frame) return;
+    const chat = frame.closest(".lens-chat-shell-root");
+    const look = () => {
+      const holds = frame.querySelector(HOLDS) !== null;
+      frame.toggleAttribute("data-holds", holds);
+      chat?.toggleAttribute("data-bar-room", !holds);
+    };
+    look();
+    const watch = new MutationObserver(look);
+    for (const place of frame.querySelectorAll(":scope > .lens-composer-strip, :scope > .lens-composer-frame-above")) {
+      watch.observe(place, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-empty"] });
+    }
+    return () => {
+      watch.disconnect();
+      chat?.removeAttribute("data-bar-room");
+    };
+  }, []);
+  return box;
 }
 
 function useSeatRefs(setSeats: (update: (seats: Frame["seats"]) => Frame["seats"]) => void) {

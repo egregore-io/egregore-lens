@@ -9,6 +9,8 @@
  * standalone `Wizard` dialog directly without redirecting to the old dashboard.
  */
 
+import { BarFill } from "@/ui/design/motion/Rolls";
+import { useSideSheet } from "@/ui/design/motion/useSideSheet";
 import { useCallback, useEffect } from "react";
 import {
   ChevronRight,
@@ -149,6 +151,7 @@ export function NexusSettingsDeco({
   onTabChange,
 }: NexusSettingsDecoProps) {
   const look = useSettingsLook();
+  const sideSheet = useSideSheet();
   const snapshot = useNexusSnapshot(ui.store);
   const { state, actions } = useNexusSettings(ui, { tab, onTabChange });
   const { model } = state;
@@ -569,7 +572,7 @@ export function NexusSettingsDeco({
                           <span className="nx-ns-nm">{row.name}</span>
                         </span>
                         <span className="nx-ns-bar" aria-hidden="true">
-                          <i style={{ width: `${row.barPercent}%` }} />
+                          <BarFill percent={row.barPercent} />
                         </span>
                         <b className="nx-ns-gb">{row.gbLabel}</b>
                       </button>
@@ -877,6 +880,7 @@ export function NexusSettingsDeco({
             aria-hidden="true"
           />
           <section
+            ref={sideSheet}
             className="nx-ns-sheet"
             role="dialog"
             aria-label={state.selectedPlugin.name}

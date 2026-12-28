@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { Button } from "@/ui/design/primitives";
+import { isLayoutResizeActive, subscribeLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { createPortal } from "react-dom";
 import { ApproveTicketField, type ApproveTicketPicker } from "./ApproveTicketField";
@@ -220,18 +221,27 @@ const isTyping = (target: EventTarget | null) =>
   ((target instanceof HTMLElement && target.isContentEditable) ||
     Boolean(target.closest("input, textarea, select, [contenteditable=true], [contenteditable=plaintext-only]")));
 
+/** The size of a place. While an edge is dragged or the window changes its size it keeps the last one: every
+ * change draws the whole run anew, all its pictures too. It is measured once when the edge is let go. */
 function useSize<T extends HTMLElement>(): [RefObject<T>, { width: number; height: number }] {
   const ref = useRef<T>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const measure = () => setSize({ width: element.clientWidth, height: element.clientHeight });
+    const measure = () => setSize((before) => {
+      const { clientWidth: width, clientHeight: height } = element;
+      return before.width === width && before.height === height ? before : { width, height };
+    });
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => { if (!isLayoutResizeActive()) measure(); });
     observer.observe(element);
-    return () => observer.disconnect();
+    const rested = subscribeLayoutResizeActive((active) => { if (!active) measure(); });
+    return () => {
+      observer.disconnect();
+      rested();
+    };
   }, []);
   return [ref, size];
 }

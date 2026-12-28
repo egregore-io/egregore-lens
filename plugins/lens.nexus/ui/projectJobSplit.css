@@ -199,7 +199,7 @@
           align-self: stretch;
           grid-template-rows: minmax(0,1fr);
           align-items: stretch;
-          & > * { overflow: auto; align-content: start; }
+          & > :is(.nxjf-stack, .nxjf-chosen) { overflow: auto; align-content: start; }
         }
         & aside .nxjf-art { height: clamp(7rem, 16cqb, 12rem); }
       }

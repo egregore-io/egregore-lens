@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readingPosition, rememberReadingPosition } from "./chatReadingPosition";
+import { tellUnfolding } from "@/ui/design/motion/unfolding";
 import { LensMessageView } from "./LensMessageView";
 vi.mock("@/stores/userActions", () => ({ surfaceUserActionError: vi.fn() }));
 const observed: { target: Element; callback: ResizeObserverCallback }[] = [];
@@ -334,4 +335,35 @@ it("keeps what somebody reads in its place when older rows come in that they ask
   act(() => { for (const { target, callback } of observed) callback([{ target } as never], {} as never); });
   expect(document.querySelector('[data-chat-row-id="a3"]')).not.toBeNull();
   expect(reads()).toBe(was);
+});
+
+/** Steps under a heading in the chat, and a press on that heading. */
+function steps(el: HTMLElement) {
+  const work = document.createElement("div");
+  work.innerHTML = '<button aria-expanded="false">Ran 3 commands</button><div></div>';
+  el.append(work);
+  const place = work.lastElementChild as HTMLElement;
+  return { place, press: (open: boolean) => { fireEvent.click(work.firstElementChild!); act(() => tellUnfolding(place, open)); } };
+}
+
+it("lets go of the end for steps that the reader opens, and follows again once they are folded", () => {
+  render(<LensMessageView viewModel={model()} />);
+  const s = scroller();
+  expect(s.follows()).toBe(true);
+  s.g.scrollTop = 800;
+  const { press } = steps(s.el);
+  press(true);
+  expect(s.follows()).toBe(false);
+  press(false);
+  s.g.scrollHeight = 1200;
+  s.resize();
+  expect(s.follows()).toBe(true);
+});
+
+it("goes on following when something opens by itself", () => {
+  render(<LensMessageView viewModel={model()} />);
+  const s = scroller();
+  const { place } = steps(s.el);
+  act(() => tellUnfolding(place, true));
+  expect(s.follows()).toBe(true);
 });

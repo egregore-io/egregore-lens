@@ -25,6 +25,7 @@ import { commentStep } from "./commentStep";
 import { parseTaskDiscussion, readableMessage } from "./messageThread";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
+import { inputInWords } from "./agentSessionSelectors";
 import { orderPeekMessages } from "./deliveryOrder";
 import { formatNexusAttachmentBody, type NexusConversationRow } from "./chatContract";
 import { parseRequestedSchema } from "./requestFormSchema";
@@ -473,6 +474,7 @@ export function createNexusAgentPeekSession(
       if (row.channel === "reasoning" || row.channel === "compaction" || row.channel === "command") continue;
       if (row.tool) continue;
       let text = row.body;
+      let aside = false;
       if (row.mine) {
         if (hasPastedContentWrapper(text)) {
           text = unwrapPastedContent(text);
@@ -481,6 +483,11 @@ export function createNexusAgentPeekSession(
         if (delivery) {
           if (!delivery.typed.trim()) continue;
           text = delivery.typed;
+        }
+        const said = inputInWords(text);
+        if (said && !said.byPerson) {
+          text = said.words;
+          aside = true;
         }
       }
       const discussion = parseTaskDiscussion(text);
@@ -505,7 +512,8 @@ export function createNexusAgentPeekSession(
       seenIds.add(row.key);
       messages.push({
         id: row.key,
-        mine: row.mine,
+        mine: row.mine && !aside,
+        ...(aside ? { aside } : {}),
         author: row.author,
         body: decoded,
         when: row.when,

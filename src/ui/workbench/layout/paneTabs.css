@@ -115,26 +115,6 @@
   }
 }
 
-/* Where a dragged tab will land in the strip. */
-.lens-pane-tab[data-drop-before="true"]::before,
-.lens-pane-tab[data-drop-after="true"]::after {
-  content: "";
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  width: 2px;
-  border-radius: var(--lens-radius-full);
-  background: var(--lens-accent);
-}
-
-.lens-pane-tab[data-drop-before="true"]::before {
-  left: -3px;
-}
-
-.lens-pane-tab[data-drop-after="true"]::after {
-  right: -3px;
-}
-
 /* "⋯ n more" (narrow design). */
 .lens-pane-tabs .lens-pane-tabs-more {
   flex: none;
@@ -158,32 +138,3 @@
   height: 13px;
 }
 
-/* A pane under a dragged tab: the half (or centre) it would take. */
-.lens-pane-drop-zone {
-  position: absolute;
-  z-index: 7;
-  pointer-events: none;
-  border: 2px dashed color-mix(in srgb, var(--lens-accent) 70%, transparent);
-  border-radius: var(--lens-radius-sm);
-  background: color-mix(in srgb, var(--lens-accent) 10%, transparent);
-}
-
-.lens-pane-drop-zone[data-zone="center"] {
-  inset: 44px 6px 6px;
-}
-
-.lens-pane-drop-zone[data-zone="left"] {
-  inset: 6px 50% 6px 6px;
-}
-
-.lens-pane-drop-zone[data-zone="right"] {
-  inset: 6px 6px 6px 50%;
-}
-
-.lens-pane-drop-zone[data-zone="top"] {
-  inset: 6px 6px 50% 6px;
-}
-
-.lens-pane-drop-zone[data-zone="bottom"] {
-  inset: 50% 6px 6px 6px;
-}

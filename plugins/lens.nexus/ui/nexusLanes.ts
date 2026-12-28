@@ -148,11 +148,12 @@ export function subscribeNexusLanes(lanes: PluginLanes, handlers: NexusLaneHandl
  * gap may also have dropped a peer-links change (audit B7). */
 export function routeNexusLaneGap(
   lane: string,
-  actions: { refreshFleet(): void; resyncTranscripts(): void; peerLinksChanged?(): void },
+  actions: { refreshFleet(): void; resyncTranscripts(): void; peerLinksChanged?(): void; devicesChanged?(): void },
 ): void {
   if (lane === NEXUS_TRANSCRIPTS_LANE) actions.resyncTranscripts();
   else actions.refreshFleet();
   if (lane === "lens.nexus/link") actions.peerLinksChanged?.();
+  if (lane === "lens.nexus/agents") actions.devicesChanged?.();
 }
 
 export type RosterChangedRefreshDetails = {
@@ -169,6 +170,8 @@ export function routeRosterChanged(
   actions: {
     refreshFleet(details?: RosterChangedRefreshDetails): void;
     peerLinksChanged(): void;
+    /** A phone asks to pair, a device came or went, or the way in changed. */
+    devicesChanged?(): void;
     refreshPermissions?(): void;
     mcpHubChanged?(details: RosterChangedRefreshDetails): void;
   },
@@ -189,6 +192,7 @@ export function routeRosterChanged(
     actions.refreshFleet({ keys, resync });
   }
   if (keys.includes("peer-links")) actions.peerLinksChanged();
+  if (keys.includes("devices") || resync) actions.devicesChanged?.();
   if (keys.includes("permissions")) actions.refreshPermissions?.();
   if (keys.includes("mcp-grants") || keys.includes("mcp-tools") || resync) {
     actions.mcpHubChanged?.({ keys, resync });

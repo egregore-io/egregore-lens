@@ -137,3 +137,11 @@ html[data-lens-phone] .lens-phone-sheet .lens-agent-peek-head .lens-agent-peek-i
   width: 18px;
   height: 18px;
 }
+
+/* Said by a program, not by a person. */
+.lens-agent-peek-aside {
+  margin: 0;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-micro);
+  overflow-wrap: anywhere;
+}

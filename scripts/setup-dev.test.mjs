@@ -6,7 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { stageNexusSdk } from "./bundle-electron-python.mjs";
+import {
+  copyStandalonePython,
+  filterPactreeRequirementLines,
+  stageNexusSdk,
+  verifyPreinstalledPactree,
+} from "./bundle-electron-python.mjs";
 import {
   candidateNexusDirs,
   filterEditablePactreeRequirements,
@@ -606,9 +611,13 @@ test("runSetup and stageNexusSdk verify sibling egregore-nexus HEAD sdk/python b
         ? path.join(destOk, "Lib", "site-packages")
         : path.join(destOk, "lib", "python3.13", "site-packages");
     fs.mkdirSync(siteDir, { recursive: true });
+    // Even if destination already had a stale egregore/nexus copy (e.g. from installed Lens),
+    // stageNexusSdk removes it before running stage-nexus-sdk.py so there is no FileExistsError.
+    writeFile(path.join(siteDir, "egregore", "nexus", "stale.py"), "# stale\n");
     await stageNexusSdk({ root: fakeRoot, env: {}, pythonBin: hostPy, destDir: destOk });
     assert.ok(fs.existsSync(path.join(siteDir, "egregore", "nexus", "__init__.py")));
     assert.ok(fs.existsSync(path.join(siteDir, "egregore", "nexus", "LICENSE")));
+    assert.equal(fs.existsSync(path.join(siteDir, "egregore", "nexus", "stale.py")), false);
 
     // Tamper sdk/python content -> setup-dev.mjs, stageNexusSdk, and stage-nexus-sdk.py all fail closed.
     writeFile(path.join(fakeNexus, "sdk", "python", "src", "egregore", "nexus", "__init__.py"), "# tampered\n");
@@ -633,6 +642,69 @@ test("runSetup and stageNexusSdk verify sibling egregore-nexus HEAD sdk/python b
       () => stageNexusSdk({ root: fakeRoot, env: {}, pythonBin: hostPy, destDir: destBad }),
       /Wrong Nexus SDK contents/,
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("filterPactreeRequirementLines handles wheel, sibling checkout, preinstalled pactree, and missing source", async () => {
+  const req = "anyio==4.0.0\n../pactree-py\n";
+  assert.deepEqual(
+    await filterPactreeRequirementLines(req, {
+      root: "/work/egregore-lens",
+      pactreeWheel: "/wheels/pactree.whl",
+      pathExists: async () => false,
+    }),
+    ["anyio==4.0.0", "/wheels/pactree.whl", ""],
+  );
+  assert.deepEqual(
+    await filterPactreeRequirementLines(req, {
+      root: "/work/egregore-lens",
+      hasPreinstalledPactree: true,
+      pathExists: async () => false,
+    }),
+    ["anyio==4.0.0", ""],
+  );
+  await assert.rejects(
+    () =>
+      filterPactreeRequirementLines(req, {
+        root: "/work/egregore-lens",
+        hasPreinstalledPactree: false,
+        pathExists: async () => false,
+      }),
+    /Missing pactree source/,
+  );
+});
+
+test("copyStandalonePython excludes site-packages/egregore/nexus and verifyPreinstalledPactree enforces lock checksum", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-bundle-verify-"));
+  try {
+    const srcPy = path.join(tmp, "src-py");
+    const dstPy = path.join(tmp, "dst-py");
+    const fakeRoot = path.join(tmp, "lens");
+    const srcSite = path.join(srcPy, "Lib", "site-packages");
+    writeFile(path.join(srcSite, "egregore", "nexus", "old.py"), "# old\n");
+    writeFile(path.join(srcSite, "pactree", "__init__.py"), "# pactree\n");
+
+    await copyStandalonePython({ sourceDir: srcPy, destDir: dstPy });
+    const dstSite = path.join(dstPy, "Lib", "site-packages");
+    assert.equal(fs.existsSync(path.join(dstSite, "egregore", "nexus", "old.py")), false);
+    assert.equal(fs.existsSync(path.join(dstSite, "pactree", "__init__.py")), true);
+
+    const expectedSha = hashSiteEntries(dstSite, ["pactree"]);
+    writeFile(
+      path.join(fakeRoot, "nexus-version-lock.json"),
+      JSON.stringify({
+        win32X64Release: { pactreeContentsSha256: expectedSha },
+      }),
+    );
+    const ok = await verifyPreinstalledPactree(dstPy, fakeRoot, { platform: "win32", arch: "x64" });
+    assert.equal(ok.ok, true);
+
+    writeFile(path.join(dstSite, "pactree", "__init__.py"), "# tampered\n");
+    const bad = await verifyPreinstalledPactree(dstPy, fakeRoot, { platform: "win32", arch: "x64" });
+    assert.equal(bad.ok, false);
+    assert.match(bad.checksumStatus, /^mismatch:/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

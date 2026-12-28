@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { inspectInstalledPactree } from "./setup-dev.mjs";
 
 const MIN_PYTHON_MAJOR = 3;
 const MIN_PYTHON_MINOR = 11;
@@ -181,6 +182,9 @@ function shouldCopyStandalonePythonEntry(sourceRoot, srcPath) {
   if (parts.includes("__pycache__") || parts.includes(".pytest_cache")) {
     return false;
   }
+  if (relPartsContains(parts, ["site-packages", "egregore", "nexus"])) {
+    return false;
+  }
   if (
     srcPath.endsWith(".pyc") ||
     srcPath.endsWith(".pyo") ||
@@ -242,11 +246,81 @@ export async function stageNexusSdk({ root, env, pythonBin, destDir }) {
       await runProcess("git", ["-C", repo, "archive", "--format=zip", "-0", "-o", archive,
         ref, "sdk/python/src", "sdk/python/LICENSE"], { cwd: root, env });
     }
+    const targetPkg = path.join(site, "egregore", "nexus");
+    await fs.rm(targetPkg, { recursive: true, force: true });
     runCapture(pythonBin, ["-I", "-B", path.join(root, "scripts/stage-nexus-sdk.py"), archive, lock, site],
       { cwd: scratch, env });
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }
+}
+
+export function isPactreeReqLine(line) {
+  const trimmed = line.trim();
+  return (
+    trimmed === "../pactree-py" ||
+    trimmed.endsWith("/pactree-py") ||
+    trimmed.endsWith("\\pactree-py")
+  );
+}
+
+export async function filterPactreeRequirementLines(
+  reqText,
+  { root, pactreeWheel = null, hasPreinstalledPactree = false, pathExists = isDirectory } = {},
+) {
+  const out = [];
+  for (const line of reqText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      out.push(line);
+      continue;
+    }
+    if (isPactreeReqLine(trimmed)) {
+      if (pactreeWheel) {
+        out.push(pactreeWheel);
+        continue;
+      }
+      const localCheckout = trimmed.startsWith("file://")
+        ? path.resolve(root, "../pactree-py")
+        : path.resolve(root, trimmed);
+      if (await pathExists(localCheckout)) {
+        out.push(localCheckout);
+        continue;
+      }
+      if (hasPreinstalledPactree) {
+        // Keep the verified pactree* copied from LENS_BUNDLE_PYTHON_DIR (installed Lens).
+        continue;
+      }
+      throw new Error(
+        `Missing pactree source at ${localCheckout}. Set LENS_BUNDLE_PACTREE_WHEEL or point LENS_BUNDLE_PYTHON_DIR at an installed Lens resources/python containing pactree*.`,
+      );
+    }
+    if (trimmed.startsWith("./") || trimmed.startsWith("../")) {
+      out.push(path.resolve(root, trimmed));
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+export async function verifyPreinstalledPactree(destDir, root, options = {}) {
+  const lockPath = path.join(root, "nexus-version-lock.json");
+  let lock;
+  try {
+    lock = JSON.parse(await fs.readFile(lockPath, "utf8"));
+  } catch {
+    return { ok: false, checksumStatus: "missing-lock" };
+  }
+  const res = inspectInstalledPactree(destDir, lock, options);
+  return { ok: res.ok, checksumStatus: res.checksumStatus, entries: res.entries };
+}
+
+function relPartsContains(parts, seq) {
+  for (let i = 0; i <= parts.length - seq.length; i += 1) {
+    if (seq.every((token, offset) => parts[i + offset] === token)) return true;
+  }
+  return false;
 }
 
 async function installBundleDependencies({ root, pythonBin, destDir, env }) {
@@ -268,26 +342,33 @@ async function installBundleDependencies({ root, pythonBin, destDir, env }) {
 
   // Resolve relative local source paths (e.g. ../egregore-v2, ../pactree-py)
   // against `root` so `uv pip install` installs them non-editably from any cwd.
-  // When LENS_BUNDLE_PACTREE_WHEEL is set, substitute the prebuilt wheel for
-  // the local pactree-py checkout so packaging does not need a Rust toolchain.
+  // When LENS_BUNDLE_PACTREE_WHEEL is set, substitute the prebuilt wheel.
+  // When ../pactree-py is absent and destDir already carries lock-verified
+  // pactree* (copied from an installed Lens runtime), omit the line so the
+  // verified package stays.
   const pactreeWheel = env.LENS_BUNDLE_PACTREE_WHEEL?.trim()
     ? path.resolve(env.LENS_BUNDLE_PACTREE_WHEEL.trim())
     : null;
-  const normalizedLines = reqText.split(/\r?\n/).map((line) => {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) return line;
-    if (
-      pactreeWheel &&
-      (trimmed === "../pactree-py" ||
-        trimmed.endsWith("/pactree-py") ||
-        trimmed.endsWith("\\pactree-py"))
-    ) {
-      return pactreeWheel;
+  const pactreeCheck = pactreeWheel
+    ? { ok: false, checksumStatus: "wheel-override" }
+    : await verifyPreinstalledPactree(destDir, root);
+  if (
+    !pactreeWheel &&
+    !pactreeCheck.ok &&
+    pactreeCheck.checksumStatus !== "missing" &&
+    pactreeCheck.checksumStatus !== "missing-lock"
+  ) {
+    const localCheckout = path.resolve(root, "../pactree-py");
+    if (!(await isDirectory(localCheckout))) {
+      throw new Error(
+        `Preinstalled pactree in ${destDir} failed lock verification (${pactreeCheck.checksumStatus}). Reinstall the locked Lens release or set LENS_BUNDLE_PACTREE_WHEEL.`,
+      );
     }
-    if (trimmed.startsWith("./") || trimmed.startsWith("../")) {
-      return path.resolve(root, trimmed);
-    }
-    return line;
+  }
+  const normalizedLines = await filterPactreeRequirementLines(reqText, {
+    root,
+    pactreeWheel,
+    hasPreinstalledPactree: pactreeCheck.ok,
   });
 
   if (process.platform === "win32" && !normalizedLines.some((line) => /^tzdata(?:[=<>!~\[\s]|$)/i.test(line.trim()))) {

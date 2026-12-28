@@ -19,14 +19,52 @@ const remoteDebugPort =
   process.env.LENS_REMOTE_DEBUG_PORT || process.env.LENS_CDP_PORT || "";
 const glBackend = process.env.LENS_GL || "";
 
-const electronBin =
-  process.platform === "win32"
-    ? path.join(root, "node_modules", ".bin", "electron.cmd")
-    : path.join(root, "node_modules", ".bin", "electron");
-const viteBin =
-  process.platform === "win32"
-    ? path.join(root, "node_modules", ".bin", "vite.cmd")
-    : path.join(root, "node_modules", ".bin", "vite");
+export function viteSpawnSpec(
+  worktreePath,
+  platform = process.platform,
+  execPath = process.execPath,
+) {
+  if (platform === "win32") {
+    return {
+      command: execPath,
+      prefixArgs: [path.win32.join(worktreePath, "node_modules", "vite", "bin", "vite.js")],
+    };
+  }
+  return {
+    command: path.posix.join(worktreePath, "node_modules", ".bin", "vite"),
+    prefixArgs: [],
+  };
+}
+
+export function electronSpawnSpec(
+  worktreePath,
+  platform = process.platform,
+  readFileSync = fs.readFileSync,
+) {
+  if (platform === "win32") {
+    const pkgDir = path.win32.join(worktreePath, "node_modules", "electron");
+    const pathTxt = path.win32.join(pkgDir, "path.txt");
+    const rel = String(readFileSync(pathTxt, "utf8")).trim();
+    if (!rel || path.win32.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) {
+      throw new Error(`Invalid Electron executable path in ${pathTxt}`);
+    }
+    const distDir = path.win32.join(pkgDir, "dist");
+    return {
+      command: path.win32.join(distDir, rel),
+      prefixArgs: [],
+    };
+  }
+  return {
+    command: path.posix.join(worktreePath, "node_modules", ".bin", "electron"),
+    prefixArgs: [],
+  };
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const electronSpec = isDirectRun ? electronSpawnSpec(root) : null;
+const viteSpec = viteSpawnSpec(root);
 
 function log(...args) {
   console.log("[electron-dev]", ...args);
@@ -162,8 +200,8 @@ async function ensureVite(requested) {
 
   log(`starting Vite on ${devUrlFor(port)}`);
   const vite = spawn(
-    viteBin,
-    ["--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    viteSpec.command,
+    [...viteSpec.prefixArgs, "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
     {
       cwd: root,
       // Spawn Vite DIRECTLY, not through npm, so shutdown reaps the actual
@@ -207,10 +245,6 @@ async function ensureVite(requested) {
   throw new Error(`Timed out waiting for Vite to serve ${devUrlFor(port)} (60s).`);
 }
 
-const isDirectRun =
-  Boolean(process.argv[1]) &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-
 if (isDirectRun) {
   lensPython = resolveLensPython();
   await (await import("./bundle-discussions-host.mjs")).bundleDiscussionsHost();
@@ -248,7 +282,7 @@ if (isDirectRun) {
     log(`remote debugging on http://localhost:${remoteDebugPort} — attach Playwright/CDP here`);
   }
 
-  const electron = spawn(electronBin, electronArgs, {
+  const electron = spawn(electronSpec.command, [...electronSpec.prefixArgs, ...electronArgs], {
     cwd: root,
     stdio: "inherit",
     env: {

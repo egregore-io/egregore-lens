@@ -13,6 +13,14 @@
     "checksumsSha256": "7049ec7a1491906c8abd880c3db1e4c226c4d70cce0f9f62b90b2fece23c5d3b",
     "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850"
   },
+  "win32X64Release": {
+    "sourceCommit": "0b1f9235dd9971bfa4167bb7e978c45f66e07420",
+    "checksumsSha256": "e526d309574e123773e237db2870b8a35e40138c69befdfe05314c536ea7416a",
+    "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850",
+    "installerSha256": "2a6b05df3d40e2335786025f2763e9c6f796d22c1b3c5e862468cdc215bad3a2",
+    "pactreePythonAbi": "3.13",
+    "pactreeContentsSha256": "3464e9201e74346ffcfded5137949b959d40e932f87dbef16fe035ab16069af7"
+  },
   "requiredBinaries": ["bin/nexus", "bin/nexus-identities", "bin/nexus-mcp-hub"],
   "requiredComponents": ["gateway", "acp", "PACT-MEMORY-COMMIT", "plugins/known-bundled-digests.json"],
   "bundledPlugins": ["identities", "mcp-hub", "proxy", "accounts", "pact-recorder", "pact"],

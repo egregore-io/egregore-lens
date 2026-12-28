@@ -1,0 +1,418 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  candidateNexusDirs,
+  filterEditablePactreeRequirements,
+  hashSiteEntries,
+  inspectInstalledPactree,
+  inspectNexusRuntime,
+  parseArgs,
+  releaseBlockFor,
+  resolveVenvPythonBin,
+  runSetup,
+  validatePythonCandidate,
+} from "./setup-dev.mjs";
+
+function writeFile(filePath, content = "x") {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content);
+}
+
+function sha256(content) {
+  return crypto.createHash("sha256").update(content).digest("hex");
+}
+
+function buildCompleteWin32Runtime(rt) {
+  const files = {
+    "bin/nexus.exe": "nexus-bin",
+    "bin/nexus-identities.exe": "identities-bin",
+    "bin/nexus-mcp-hub.exe": "mcp-hub-bin",
+    "acp/manifest.json": "{\"acp\":true}",
+    "acp/SHA256SUMS": "acp-sums-content\n",
+    "gateway/node_modules/@libsql/win32-x64-msvc/index.node": "libsql-addon",
+    "plugins/known-bundled-digests.json": JSON.stringify({ schemaVersion: 1, digests: { proxy: ["a".repeat(64)] } }),
+    "plugins/identities/manifest.json": "{}",
+    "plugins/mcp-hub/manifest.json": "{}",
+    "plugins/proxy/manifest.json": "{}",
+    "plugins/accounts/manifest.json": "{}",
+    "plugins/pact-recorder/manifest.json": "{}",
+    "plugins/pact/manifest.json": "{}",
+    "PACT-MEMORY-COMMIT": "1".repeat(40) + "\n",
+  };
+  for (const [rel, body] of Object.entries(files)) {
+    writeFile(path.join(rt, ...rel.split("/")), body);
+  }
+  const sumsText = [
+    `${sha256(files["bin/nexus.exe"])}  bin/nexus.exe`,
+    `${sha256(files["bin/nexus-identities.exe"])}  bin/nexus-identities.exe`,
+    `${sha256(files["bin/nexus-mcp-hub.exe"])}  bin/nexus-mcp-hub.exe`,
+    `${sha256(files["acp/manifest.json"])}  acp/manifest.json`,
+  ].join("\n") + "\n";
+  writeFile(path.join(rt, "SHA256SUMS"), sumsText);
+  return {
+    lensVersion: "0.1.18",
+    nexusVersion: "0.3.7",
+    requiredBinaries: ["bin/nexus", "bin/nexus-identities", "bin/nexus-mcp-hub"],
+    requiredComponents: ["gateway", "acp", "PACT-MEMORY-COMMIT", "plugins/known-bundled-digests.json"],
+    bundledPlugins: ["identities", "mcp-hub", "proxy", "accounts", "pact-recorder", "pact"],
+    win32X64Release: {
+      sourceCommit: "0".repeat(40),
+      checksumsSha256: sha256(sumsText),
+      acpChecksumsSha256: sha256(files["acp/SHA256SUMS"]),
+    },
+  };
+}
+
+test("parseArgs supports --dry-run, --offline, --install-venv, --json, and explicit overrides", () => {
+  const opts = parseArgs(["--dry-run", "--offline", "--install-venv", "--json", "--allow-missing-pact"]);
+  assert.equal(opts.dryRun, true);
+  assert.equal(opts.offline, true);
+  assert.equal(opts.installVenv, true);
+  assert.equal(opts.json, true);
+  assert.equal(opts.allowMissingPact, true);
+});
+
+test("candidateNexusDirs includes installed Windows Lens resources/nexus", () => {
+  const cands = candidateNexusDirs({
+    root: "C:\\src\\egregore-lens",
+    env: { LOCALAPPDATA: "C:\\Users\\op\\AppData\\Local" },
+    platform: "win32",
+  });
+  assert.ok(
+    cands.some((c) => c.source === "installed-lens" && c.dir.endsWith(path.join("Egregore Lens", "resources", "nexus"))),
+  );
+});
+
+test("inspectNexusRuntime passes complete verified runtime and rejects empty, absent, or tampered artifacts", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-setup-dev-"));
+  try {
+    const rt = path.join(tmp, "nexus");
+    const lock = buildCompleteWin32Runtime(rt);
+
+    const ok = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.checksumStatus, "ok");
+
+    // Empty binary must fail.
+    writeFile(path.join(rt, "bin", "nexus.exe"), "");
+    const emptyBin = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(emptyBin.ok, false);
+    assert.ok(emptyBin.missing.includes("bin/nexus.exe"));
+
+    // Tampered binary with valid SHA256SUMS file must fail.
+    writeFile(path.join(rt, "bin", "nexus.exe"), "tampered-bytes");
+    const badBin = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(badBin.ok, false);
+    assert.ok(badBin.badHashes.some((h) => h.startsWith("bin/nexus.exe")));
+    writeFile(path.join(rt, "bin", "nexus.exe"), "nexus-bin");
+
+    // Missing SHA256SUMS when release block is pinned must fail closed.
+    fs.rmSync(path.join(rt, "SHA256SUMS"));
+    const noSums = inspectNexusRuntime(rt, lock, { platform: "win32", arch: "x64" });
+    assert.equal(noSums.ok, false);
+    assert.equal(noSums.checksumStatus, "missing-SHA256SUMS");
+
+    // Rebuild valid runtime and verify missing acp/ & plugin dir & invalid digests fail.
+    const rt2 = path.join(tmp, "nexus2");
+    const lock2 = buildCompleteWin32Runtime(rt2);
+    fs.rmSync(path.join(rt2, "acp"), { recursive: true, force: true });
+    fs.rmSync(path.join(rt2, "plugins", "proxy"), { recursive: true, force: true });
+    writeFile(path.join(rt2, "plugins", "known-bundled-digests.json"), JSON.stringify({ schemaVersion: 1, digests: {} }));
+    const broken = inspectNexusRuntime(rt2, lock2, { platform: "win32", arch: "x64" });
+    assert.equal(broken.ok, false);
+    assert.ok(broken.missing.includes("acp"));
+    assert.ok(broken.missing.includes("plugins/proxy"));
+    assert.ok(broken.missing.includes("plugins/known-bundled-digests.json(invalid)"));
+
+    // Missing pact allowed only on Windows when allowMissingPact=true.
+    const rt3 = path.join(tmp, "nexus3");
+    const lock3 = buildCompleteWin32Runtime(rt3);
+    fs.rmSync(path.join(rt3, "PACT-MEMORY-COMMIT"));
+    fs.rmSync(path.join(rt3, "plugins", "pact"), { recursive: true, force: true });
+    const denied = inspectNexusRuntime(rt3, lock3, { platform: "win32", arch: "x64", allowMissingPact: false });
+    assert.equal(denied.ok, false);
+    assert.ok(denied.missing.includes("PACT-MEMORY-COMMIT"));
+    assert.ok(denied.missing.includes("plugins/pact"));
+    const allowedWin = inspectNexusRuntime(rt3, lock3, { platform: "win32", arch: "x64", allowMissingPact: true });
+    assert.equal(allowedWin.ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("validatePythonCandidate rejects non-relocatable /usr and Python < 3.11", () => {
+  const sysPrefix = validatePythonCandidate("/usr", { platform: "linux", readVersion: () => "3.12.3" });
+  assert.equal(sysPrefix.ok, false);
+  assert.match(sysPrefix.reason, /non-relocatable/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-py-ver-"));
+  try {
+    const pyDir = path.join(tmp, "python");
+    writeFile(path.join(pyDir, "bin", "python3"), "stub");
+    const oldPy = validatePythonCandidate(pyDir, { platform: "linux", readVersion: () => "3.10.12" });
+    assert.equal(oldPy.ok, false);
+    assert.match(oldPy.reason, /3\.10\.12/);
+
+    const okPy = validatePythonCandidate(pyDir, { platform: "linux", readVersion: () => "3.12.7" });
+    assert.equal(okPy.ok, true);
+    assert.equal(okPy.version, "3.12.7");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runSetup rejects --allow-missing-pact on Linux and exports LENS_BUNDLE_WIN32_ALLOW_MISSING_PACT=1 on Windows", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-pact-flag-"));
+  try {
+    const fakeRoot = path.join(tmp, "lens");
+    writeFile(
+      path.join(fakeRoot, "nexus-version-lock.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        lensVersion: "0.1.18",
+        nexusVersion: "0.3.7",
+        pythonSdk: { sourceCommit: "a".repeat(40), contentsSha256: "b".repeat(64) },
+        requiredBinaries: ["bin/nexus"],
+        requiredComponents: ["plugins/known-bundled-digests.json"],
+      }),
+    );
+    const linuxRes = runSetup(
+      { ...parseArgs(["--dry-run", "--offline", "--allow-missing-pact"]), root: fakeRoot },
+      { env: {}, platform: "linux", arch: "x64" },
+    );
+    assert.equal(linuxRes.ok, false);
+    assert.ok(linuxRes.steps.some((s) => s.name === "allow-missing-pact" && s.status === "miss"));
+
+    const winRes = runSetup(
+      { ...parseArgs(["--dry-run", "--offline", "--allow-missing-pact"]), root: fakeRoot },
+      { env: {}, platform: "win32", arch: "x64" },
+    );
+    assert.equal(winRes.env.LENS_BUNDLE_WIN32_ALLOW_MISSING_PACT, "1");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("resolveVenvPythonBin returns Scripts/python.exe on win32 and bin/python3 on linux", () => {
+  assert.equal(resolveVenvPythonBin("C:\\work\\.venv", "win32"), path.join("C:\\work\\.venv", "Scripts", "python.exe"));
+  assert.equal(resolveVenvPythonBin("/work/.venv", "linux"), path.join("/work/.venv", "bin", "python3"));
+});
+
+test("inspectInstalledPactree finds pactree* entries, ignores __pycache__, rejects unpinned, and verifies checksum", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-pactree-"));
+  try {
+    const pyDir = path.join(tmp, "python");
+    const site = path.join(pyDir, "Lib", "site-packages");
+    writeFile(path.join(site, "pactree", "__init__.py"), "# ok\n");
+    writeFile(path.join(site, "pactree", "__pycache__", "ignored.pyc"), "cache");
+    writeFile(path.join(site, "pactree-0.1.0.dist-info", "METADATA"), "Name: pactree\n");
+    const expected = hashSiteEntries(site, ["pactree", "pactree-0.1.0.dist-info"]);
+
+    const unpinned = inspectInstalledPactree(pyDir, {}, { platform: "win32", arch: "x64" });
+    assert.equal(unpinned.ok, false);
+    assert.equal(unpinned.checksumStatus, `unpinned:${expected}`);
+
+    const pinnedOk = inspectInstalledPactree(
+      pyDir,
+      { win32X64Release: { pactreeContentsSha256: expected } },
+      { platform: "win32", arch: "x64" },
+    );
+    assert.equal(pinnedOk.ok, true);
+    assert.equal(pinnedOk.checksumStatus, "ok");
+
+    writeFile(path.join(site, "pactree", "__init__.py"), "# tampered\n");
+    const tampered = inspectInstalledPactree(
+      pyDir,
+      { win32X64Release: { pactreeContentsSha256: expected } },
+      { platform: "win32", arch: "x64" },
+    );
+    assert.equal(tampered.ok, false);
+    assert.ok(tampered.checksumStatus.startsWith("mismatch:"));
+
+    // Empty pactree directory must never hash to empty-input SHA-256 and pass.
+    const emptyPyDir = path.join(tmp, "empty-python");
+    fs.mkdirSync(path.join(emptyPyDir, "Lib", "site-packages", "pactree"), { recursive: true });
+    assert.equal(hashSiteEntries(path.join(emptyPyDir, "Lib", "site-packages"), ["pactree"]), null);
+    const emptyPkg = inspectInstalledPactree(emptyPyDir, {}, { platform: "win32", arch: "x64" });
+    assert.equal(emptyPkg.ok, false);
+    assert.equal(emptyPkg.checksumStatus, "incomplete-package");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("filterEditablePactreeRequirements removes the ../pactree-py editable block including hashes", () => {
+  const input = [
+    "aiohttp==3.11.0 \\",
+    "    --hash=sha256:aaa",
+    "-e ../pactree-py",
+    "../pactree-py \\",
+    "    --hash=sha256:bbb",
+    "C:\\work\\pactree-py",
+    "pydantic==2.10.0 \\",
+    "    --hash=sha256:ccc",
+  ].join("\n");
+  const out = filterEditablePactreeRequirements(input);
+  assert.ok(out.includes("aiohttp==3.11.0"));
+  assert.ok(out.includes("pydantic==2.10.0"));
+  assert.ok(!out.includes("pactree-py"));
+  assert.ok(!out.includes("sha256:bbb"));
+});
+
+test("runSetup rejects mismatched pactreePythonAbi and invalid --pactree-wheel", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-abi-whl-"));
+  try {
+    const fakeRoot = path.join(tmp, "lens");
+    const resources = path.join(tmp, "installed", "resources");
+    const site = path.join(resources, "python", "Lib", "site-packages");
+    writeFile(path.join(resources, "python", "python.exe"), "stub");
+    writeFile(path.join(site, "pactree", "__init__.py"), "# ok\n");
+    const expected = hashSiteEntries(site, ["pactree"]);
+
+    writeFile(
+      path.join(fakeRoot, "nexus-version-lock.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        lensVersion: "0.1.18",
+        nexusVersion: "0.3.7",
+        pythonSdk: { sourceCommit: "a".repeat(40), contentsSha256: "b".repeat(64) },
+        win32X64Release: { pactreePythonAbi: "3.13", pactreeContentsSha256: expected },
+        requiredBinaries: ["bin/nexus"],
+        requiredComponents: ["plugins/known-bundled-digests.json"],
+      }),
+    );
+
+    const abiMismatch = runSetup(
+      { ...parseArgs(["--dry-run", "--offline", "--lens-resources", resources]), root: fakeRoot },
+      { env: {}, platform: "win32", arch: "x64", readVersion: () => "3.12.9" },
+    );
+    assert.equal(abiMismatch.ok, false);
+    assert.ok(abiMismatch.steps.some((s) => s.name === "python" && s.status === "miss" && s.detail.includes("3.12")));
+
+    const badWheel = path.join(tmp, "fake.whl");
+    writeFile(badWheel, "not-a-zip");
+    const wheelRes = runSetup(
+      { ...parseArgs(["--dry-run", "--offline", "--pactree-wheel", badWheel]), root: fakeRoot },
+      { env: {}, platform: "win32", arch: "x64" },
+    );
+    assert.equal(wheelRes.ok, false);
+    assert.ok(wheelRes.steps.some((s) => s.name === "pactree" && s.status === "miss" && s.detail.includes("ZIP")));
+
+    // A 4-byte PK\x03\x04 fake.whl must NOT pass or export when pactreeWheelSha256 is unpinned.
+    const zipHeaderWheel = path.join(tmp, "header-only.whl");
+    writeFile(zipHeaderWheel, Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    const unpinnedWheelRes = runSetup(
+      { ...parseArgs(["--dry-run", "--offline", "--pactree-wheel", zipHeaderWheel]), root: fakeRoot },
+      { env: {}, platform: "win32", arch: "x64" },
+    );
+    assert.equal(unpinnedWheelRes.ok, false);
+    assert.equal(unpinnedWheelRes.env.LENS_BUNDLE_PACTREE_WHEEL, undefined);
+    assert.ok(unpinnedWheelRes.steps.some((s) => s.name === "pactree" && s.status === "miss" && s.detail.includes("not pinned")));
+
+    // Matching pinned pactreeWheelSha256 passes and exports.
+    const pinnedWheelSha = sha256(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    writeFile(
+      path.join(fakeRoot, "nexus-version-lock.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        lensVersion: "0.1.18",
+        nexusVersion: "0.3.7",
+        pythonSdk: { sourceCommit: "a".repeat(40), contentsSha256: "b".repeat(64) },
+        win32X64Release: { pactreeWheelSha256: pinnedWheelSha },
+        requiredBinaries: ["bin/nexus"],
+        requiredComponents: ["plugins/known-bundled-digests.json"],
+      }),
+    );
+    const pinnedWheelRes = runSetup(
+      { ...parseArgs(["--dry-run", "--offline", "--pactree-wheel", zipHeaderWheel]), root: fakeRoot },
+      { env: {}, platform: "win32", arch: "x64" },
+    );
+    assert.equal(pinnedWheelRes.env.LENS_BUNDLE_PACTREE_WHEEL, zipHeaderWheel);
+    assert.ok(pinnedWheelRes.steps.some((s) => s.name === "pactree" && s.status === "ok" && s.detail.includes("sha256 verified")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("releaseBlockFor selects the matching platform lock entry", () => {
+  const lock = { linuxX64Release: { sourceCommit: "l" }, win32X64Release: { sourceCommit: "w" } };
+  assert.equal(releaseBlockFor(lock, "linux", "x64")?.sourceCommit, "l");
+  assert.equal(releaseBlockFor(lock, "win32", "x64")?.sourceCommit, "w");
+  assert.equal(releaseBlockFor(lock, "darwin", "arm64"), null);
+});
+
+test("runSetup reuses installed Lens python+pactree and matches python ABI", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-setup-reuse-"));
+  try {
+    const fakeRoot = path.join(tmp, "lens");
+    const resources = path.join(tmp, "installed", "resources");
+    const site = path.join(resources, "python", "Lib", "site-packages");
+    writeFile(path.join(resources, "python", "python.exe"), "stub");
+    writeFile(path.join(site, "pactree", "__init__.py"), "# ok\n");
+    writeFile(path.join(resources, "nexus", "bin", "nexus.exe"), "stub");
+    writeFile(path.join(resources, "nexus", "plugins", "known-bundled-digests.json"), JSON.stringify({ schemaVersion: 1, digests: { proxy: ["a".repeat(64)] } }));
+    const expected = hashSiteEntries(site, ["pactree"]);
+
+    writeFile(
+      path.join(fakeRoot, "nexus-version-lock.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        lensVersion: "0.1.18",
+        nexusVersion: "0.3.7",
+        pythonSdk: { sourceCommit: "a".repeat(40), contentsSha256: "b".repeat(64) },
+        win32X64Release: { pactreeContentsSha256: expected },
+        requiredBinaries: ["bin/nexus"],
+        requiredComponents: ["plugins/known-bundled-digests.json"],
+      }),
+    );
+    const result = runSetup(
+      { ...parseArgs(["--dry-run", "--offline", "--install-venv", "--lens-resources", resources]), root: fakeRoot },
+      { env: {}, platform: "win32", arch: "x64", readVersion: () => "3.13.2" },
+    );
+    assert.equal(result.env.LENS_BUNDLE_PYTHON_DIR, path.join(resources, "python"));
+    assert.ok(result.steps.some((s) => s.name === "pactree" && s.status === "ok" && s.detail.includes("checksum: ok")));
+    assert.ok(result.steps.some((s) => s.name === "venv" && s.status === "ok" && s.detail.includes("Scripts")));
+
+    // --offline --install-venv (without --dry-run) must fail closed without invoking uv.
+    const offlineBlocked = runSetup(
+      { ...parseArgs(["--offline", "--install-venv", "--lens-resources", resources]), root: fakeRoot },
+      { env: { PATH: "" }, platform: "win32", arch: "x64", readVersion: () => "3.13.2" },
+    );
+    assert.equal(offlineBlocked.ok, false);
+    assert.ok(offlineBlocked.steps.some((s) => s.name === "venv" && s.status === "miss" && s.detail.includes("--offline")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runSetup --dry-run --offline reports missing prerequisites cleanly without mutating disk", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-setup-dry-"));
+  try {
+    const fakeRoot = path.join(tmp, "lens");
+    writeFile(
+      path.join(fakeRoot, "nexus-version-lock.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        lensVersion: "0.1.18",
+        nexusVersion: "0.3.7",
+        pythonSdk: { sourceCommit: "a".repeat(40), contentsSha256: "b".repeat(64) },
+        requiredBinaries: ["bin/nexus"],
+        requiredComponents: ["plugins/known-bundled-digests.json"],
+      }),
+    );
+    const result = runSetup(
+      { ...parseArgs(["--dry-run", "--offline"]), root: fakeRoot },
+      { env: {}, platform: "linux", arch: "x64" },
+    );
+    assert.equal(result.ok, false);
+    assert.equal(fs.existsSync(path.join(fakeRoot, ".cache")), false);
+    assert.ok(result.steps.some((s) => s.name === "node" && s.status === "ok"));
+    assert.ok(result.steps.some((s) => s.name === "pactree" && s.status === "miss"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

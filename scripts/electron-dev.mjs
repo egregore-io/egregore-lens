@@ -4,11 +4,12 @@ import fs from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 const root = fs.realpathSync(process.cwd());
 const requestedPort = Number(process.env.LENS_DEV_PORT || 1421);
 const explicitPort = Boolean(process.env.LENS_DEV_PORT);
-const lensPython = resolveLensPython();
+let lensPython;
 // Optional Chromium switches, opt-in via env so a normal launch is untouched:
 //   LENS_REMOTE_DEBUG_PORT=9222  attach Playwright/CDP to the live renderer
 //   LENS_GL=swiftshader          software GL where hardware GL crashes (headless)
@@ -31,9 +32,22 @@ function log(...args) {
   console.log("[electron-dev]", ...args);
 }
 
-function localPythonFor(worktreePath) {
-  const python = path.join(worktreePath, ".venv", "bin", "python");
-  return fs.existsSync(python) ? python : null;
+export function localPythonFor(
+  worktreePath,
+  platform = process.platform,
+  existsSync = fs.existsSync,
+) {
+  const candidates =
+    platform === "win32"
+      ? [
+          path.win32.join(worktreePath, ".venv", "Scripts", "python.exe"),
+          path.win32.join(worktreePath, ".venv", "bin", "python"),
+        ]
+      : [path.posix.join(worktreePath, ".venv", "bin", "python")];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
 }
 
 function resolveLensPython() {
@@ -193,61 +207,68 @@ async function ensureVite(requested) {
   throw new Error(`Timed out waiting for Vite to serve ${devUrlFor(port)} (60s).`);
 }
 
-await (await import("./bundle-discussions-host.mjs")).bundleDiscussionsHost();
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-log(`python: ${lensPython ?? "(electron/main.cjs default)"}`);
-const ensured = await ensureVite(requestedPort);
-const { port, vite } = ensured;
-const url = devUrlFor(port);
+if (isDirectRun) {
+  lensPython = resolveLensPython();
+  await (await import("./bundle-discussions-host.mjs")).bundleDiscussionsHost();
 
-// Once Electron is up, a Vite hiccup must NOT tear the whole app down — that aggressive
-// exit-then-process.exit() was a big source of "it just died on me". Log it loudly and
-// leave Electron running off the last-served bundle; the user decides whether to restart.
-let shuttingDown = false;
-vite?.on("exit", (code, signal) => {
-  if (shuttingDown) return;
-  log(
-    `WARNING: Vite exited (code ${code}, signal ${signal}). HMR is dead and reloads ` +
-      `may white-screen — restart \`npm run electron:dev\` when you're ready.`,
-  );
-});
+  log(`python: ${lensPython ?? "(electron/main.cjs default)"}`);
+  const ensured = await ensureVite(requestedPort);
+  const { port, vite } = ensured;
+  const url = devUrlFor(port);
 
-const electronArgs = [];
-if (glBackend === "swiftshader") {
-  // Chromium/Electron 37 no longer accepts `--use-gl=swiftshader`; it enters
-  // a GPU respawn loop and then SIGTRAPs. SwiftShader is an ANGLE backend.
-  electronArgs.push("--use-gl=angle", "--use-angle=swiftshader");
-} else if (glBackend) {
-  electronArgs.push(`--use-gl=${glBackend}`);
-}
-if (remoteDebugPort) electronArgs.push(`--remote-debugging-port=${remoteDebugPort}`);
-electronArgs.push("electron/main.cjs");
+  // Once Electron is up, a Vite hiccup must NOT tear the whole app down — that aggressive
+  // exit-then-process.exit() was a big source of "it just died on me". Log it loudly and
+  // leave Electron running off the last-served bundle; the user decides whether to restart.
+  let shuttingDown = false;
+  vite?.on("exit", (code, signal) => {
+    if (shuttingDown) return;
+    log(
+      `WARNING: Vite exited (code ${code}, signal ${signal}). HMR is dead and reloads ` +
+        `may white-screen — restart \`npm run electron:dev\` when you're ready.`,
+    );
+  });
 
-if (glBackend) log(`GL backend: ${glBackend}`);
-if (remoteDebugPort) {
-  log(`remote debugging on http://localhost:${remoteDebugPort} — attach Playwright/CDP here`);
-}
+  const electronArgs = [];
+  if (glBackend === "swiftshader") {
+    // Chromium/Electron 37 no longer accepts `--use-gl=swiftshader`; it enters
+    // a GPU respawn loop and then SIGTRAPs. SwiftShader is an ANGLE backend.
+    electronArgs.push("--use-gl=angle", "--use-angle=swiftshader");
+  } else if (glBackend) {
+    electronArgs.push(`--use-gl=${glBackend}`);
+  }
+  if (remoteDebugPort) electronArgs.push(`--remote-debugging-port=${remoteDebugPort}`);
+  electronArgs.push("electron/main.cjs");
 
-const electron = spawn(electronBin, electronArgs, {
-  cwd: root,
-  stdio: "inherit",
-  env: {
-    ...process.env,
-    NODE_ENV: "development",
-    VITE_DEV_SERVER_URL: url,
-    ...(lensPython ? { LENS_PYTHON: lensPython } : {}),
-  },
-});
+  if (glBackend) log(`GL backend: ${glBackend}`);
+  if (remoteDebugPort) {
+    log(`remote debugging on http://localhost:${remoteDebugPort} — attach Playwright/CDP here`);
+  }
 
-const shutdown = () => {
+  const electron = spawn(electronBin, electronArgs, {
+    cwd: root,
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NODE_ENV: "development",
+      VITE_DEV_SERVER_URL: url,
+      ...(lensPython ? { LENS_PYTHON: lensPython } : {}),
+    },
+  });
+
+  const shutdown = () => {
+    shuttingDown = true;
+    electron.kill();
+    vite?.kill();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  const [code] = await once(electron, "exit");
   shuttingDown = true;
-  electron.kill();
   vite?.kill();
-};
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
-
-const [code] = await once(electron, "exit");
-shuttingDown = true;
-vite?.kill();
-process.exit(code ?? 0);
+  process.exit(code ?? 0);
+}

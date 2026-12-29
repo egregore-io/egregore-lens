@@ -472,6 +472,8 @@ declare global {
           uptimeMs?: number;
         }) => void,
       ): () => void;
+      /** Fires with the first answer of the local backend after requests were left without one. */
+      onBridgeAnswers?(callback: () => void): () => void;
       /** Opt-in MessagePort transfer for the dedicated live-stream Web Worker. */
       attachStreamPort?(): void;
       detachStreamPort?(): void;

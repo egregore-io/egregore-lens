@@ -58,8 +58,7 @@ function dispatch(
 
 /** Subscribe as Lens core (kernel views may read any lane). Returns a stop. */
 export function subscribeBoardLane(): () => void {
-  let stopped = false;
-  let subscription: { close(): void } | undefined;
+  const stop = new AbortController();
   void subscribeLane(
     BOARD_LANE,
     (event) => {
@@ -69,6 +68,7 @@ export function subscribeBoardLane(): () => void {
     },
     {
       pluginId: "lens.core",
+      signal: stop.signal,
       onGap: (reason) => {
         if (reason === "delayed_subscribe") {
           // Cold-start delayed subscription catch-up: allow delta-capable stores
@@ -82,10 +82,6 @@ export function subscribeBoardLane(): () => void {
       },
     },
   )
-    .then((opened) => {
-      if (stopped) opened.close();
-      else subscription = opened;
-    })
     .catch((error: unknown) => {
       /* a host without the bus (tests, previews): the stores' own reads still work */
       reportRendererFailure(
@@ -95,9 +91,5 @@ export function subscribeBoardLane(): () => void {
         { level: "error", error, details: { lane: BOARD_LANE } },
       );
     });
-  return () => {
-    stopped = true;
-    subscription?.close();
-    subscription = undefined;
-  };
+  return () => stop.abort();
 }

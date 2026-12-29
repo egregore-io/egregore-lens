@@ -94,8 +94,7 @@ function dispatchWindowEvent(name: string, detail: unknown): void {
 
 function subscribeOne(lane: string): () => void {
   const byType = EVENT_BY_TYPE[lane];
-  let stopped = false;
-  let subscription: { close(): void } | undefined;
+  const stop = new AbortController();
   void subscribeLane(
     lane,
     (event) => {
@@ -104,6 +103,7 @@ function subscribeOne(lane: string): () => void {
     },
     {
       pluginId: "lens.core",
+      signal: stop.signal,
       onGap: (reason) => {
         for (const eventName of new Set(Object.values(byType))) {
           dispatchWindowEvent(eventName, { resync: true, reason });
@@ -111,10 +111,6 @@ function subscribeOne(lane: string): () => void {
       },
     },
   )
-    .then((opened) => {
-      if (stopped) opened.close();
-      else subscription = opened;
-    })
     .catch((error: unknown) => {
       /* a host without the bus (tests, previews): pages still read on open */
       reportRendererFailure(
@@ -124,11 +120,7 @@ function subscribeOne(lane: string): () => void {
         { level: "error", error, details: { lane } },
       );
     });
-  return () => {
-    stopped = true;
-    subscription?.close();
-    subscription = undefined;
-  };
+  return () => stop.abort();
 }
 
 /** A request says itself only once. What this window missed is read from the agents that wait. */
@@ -149,8 +141,7 @@ async function readOpenControls(): Promise<void> {
 }
 
 function subscribeControlsLane(): () => void {
-  let stopped = false;
-  let subscription: { close(): void } | undefined;
+  const stop = new AbortController();
   void subscribeLane(
     CONTROLS_LANE,
     (event) => {
@@ -167,19 +158,15 @@ function subscribeControlsLane(): () => void {
     },
     {
       pluginId: "lens.core",
+      signal: stop.signal,
       onGap: () => {
-        if (!stopped) void readOpenControls();
+        if (!stop.signal.aborted) void readOpenControls();
       },
     },
   )
     .then((opened) => {
-      if (stopped) {
-        opened.close();
-        return;
-      }
-      subscription = opened;
       // A window that was reloaded has missed every request raised before it.
-      if (opened.ack.ok) void readOpenControls();
+      if (opened.ack.ok && !stop.signal.aborted) void readOpenControls();
     })
     .catch((error: unknown) => {
       /* a host without the bus (tests, previews) */
@@ -190,16 +177,11 @@ function subscribeControlsLane(): () => void {
         { level: "error", error, details: { lane: CONTROLS_LANE } },
       );
     });
-  return () => {
-    stopped = true;
-    subscription?.close();
-    subscription = undefined;
-  };
+  return () => stop.abort();
 }
 
 function subscribeNeedsYouLane(): () => void {
-  let stopped = false;
-  let subscription: { close(): void } | undefined;
+  const stop = new AbortController();
   void subscribeLane(
     NEEDS_YOU_LANE,
     (event) => {
@@ -214,16 +196,13 @@ function subscribeNeedsYouLane(): () => void {
     },
     {
       pluginId: "lens.core",
+      signal: stop.signal,
       onGap: (reason) => {
         dispatchWindowEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { resync: true, reason });
         dispatchWindowEvent(LENS_PROJECTS_NEEDS_BADGE_EVENT, { resync: true, reason });
       },
     },
   )
-    .then((opened) => {
-      if (stopped) opened.close();
-      else subscription = opened;
-    })
     .catch((error: unknown) => {
       reportRendererFailure(
         "runtime.lane.subscribe_failed",
@@ -232,11 +211,7 @@ function subscribeNeedsYouLane(): () => void {
         { level: "error", error, details: { lane: NEEDS_YOU_LANE } },
       );
     });
-  return () => {
-    stopped = true;
-    subscription?.close();
-    subscription = undefined;
-  };
+  return () => stop.abort();
 }
 
 /** Subscribe as Lens core (kernel views may read any lane). Returns a stop. */

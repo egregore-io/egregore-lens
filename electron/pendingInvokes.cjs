@@ -279,10 +279,13 @@ function classifyInvokeLane(command, options = {}) {
 }
 
 class PendingInvokeRegistry {
-  constructor({ timeoutMs = 35_000, maxPending = 256 } = {}) {
+  /** `onAnswersAgain`: the first answer after requests were left without one. */
+  constructor({ timeoutMs = 35_000, maxPending = 256, onAnswersAgain } = {}) {
     this.timeoutMs = positiveInteger(timeoutMs, 35_000);
     this.maxPending = positiveInteger(maxPending, 256);
     this.entries = new Map();
+    this.onAnswersAgain = onAnswersAgain;
+    this.unanswered = false;
   }
 
   get size() {
@@ -328,6 +331,7 @@ class PendingInvokeRegistry {
       const pending = this.entries.get(id);
       if (!pending) return;
       this.entries.delete(id);
+      this.unanswered = true;
       const label = command || "Python bridge invoke";
       process.stderr.write(
         `[lens:bridge] ${label} timed out after ${timeoutMs}ms (remaining pending=${this.entries.size})\n`,
@@ -347,21 +351,29 @@ class PendingInvokeRegistry {
 
   resolve(id, value) {
     const pending = this.#take(id);
-    if (!pending) return false;
-    pending.resolve(value);
-    return true;
+    if (pending) pending.resolve(value);
+    this.#answered();
+    return Boolean(pending);
   }
 
   reject(id, error) {
     const pending = this.#take(id);
-    if (!pending) return false;
-    pending.reject(error);
-    return true;
+    if (pending) pending.reject(error);
+    this.#answered();
+    return Boolean(pending);
+  }
+
+  /** Any answer counts, also a late one that nobody waits for any more. */
+  #answered() {
+    if (!this.unanswered) return;
+    this.unanswered = false;
+    this.onAnswersAgain?.();
   }
 
   rejectAll(error) {
     const entries = Array.from(this.entries.values());
     this.entries.clear();
+    if (entries.length > 0) this.unanswered = true;
     for (const pending of entries) {
       clearTimeout(pending.timer);
       pending.reject(error);

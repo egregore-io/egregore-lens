@@ -121,3 +121,29 @@ test("pending invoke registry reserves write capacity under read and telemetry s
   registry.rejectAll(new Error("cleanup"));
   assert.equal(registry.size, 0);
 });
+
+test("says once that answers come again, also when the first one is late", async () => {
+  let again = 0;
+  const registry = new PendingInvokeRegistry({ timeoutMs: 10, onAnswersAgain: () => { again += 1; } });
+  const ask = (id) => new Promise((resolve, reject) => registry.register(id, "lanes.subscribe", resolve, reject));
+  const quick = ask(1);
+  registry.resolve(1, "a");
+  assert.equal(await quick, "a");
+  assert.equal(again, 0);
+
+  // The deadline alone does not keep the process running.
+  const running = setTimeout(() => {}, 5000);
+  await assert.rejects(ask(2), { code: "BACKEND_TIMEOUT" });
+  clearTimeout(running);
+  assert.equal(again, 0);
+  assert.equal(registry.resolve(2, "late"), false);
+  assert.equal(again, 1);
+  assert.equal(registry.resolve(3, "nobody asked"), false);
+  assert.equal(again, 1);
+
+  const lost = ask(4);
+  registry.rejectAll(new Error("Python bridge exited (1)"));
+  await assert.rejects(lost, /exited/);
+  registry.reject(5, new Error("an error is an answer too"));
+  assert.equal(again, 2);
+});

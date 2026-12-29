@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const listen = vi.fn();
@@ -10,6 +11,7 @@ vi.mock("../transports/nativeBackend", () => ({
   invokeBackend: (...args: unknown[]) => send(...args),
 }));
 
+import { BackendTimeoutError } from "@/lib/backendTimeout";
 import { decodeLaneFrame, subscribeLane } from "./laneChannel";
 
 const encoded = (value: unknown) => `data: ${JSON.stringify({ type: "CUSTOM", name: "lane", value })}\n\n`;
@@ -259,6 +261,96 @@ describe("lane channel", () => {
       expect(sub.ack.ok).toBe(false);
       expect(gaps).toEqual([]);
       expect(unlisten).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks again as soon as the backend answers, after the first request ran into its timeout", async () => {
+    // The registry of the main process itself: its deadline, its error and its word that answers come again.
+    const { PendingInvokeRegistry } = createRequire(import.meta.url)("../../../electron/pendingInvokes.cjs");
+    const heard = new Set<() => void>();
+    const registry = new PendingInvokeRegistry({ timeoutMs: 35_000, onAnswersAgain: () => [...heard].forEach(tell => tell()) });
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { lensElectron: { onBridgeAnswers: (tell: () => void) => { heard.add(tell); return () => heard.delete(tell); } } }));
+    vi.useFakeTimers();
+    try {
+      let native: ((event: { payload: unknown }) => void) | undefined;
+      const unlisten = vi.fn();
+      listen.mockImplementation(async (_channel: string, handler: typeof native) => { native = handler; return unlisten; });
+      const asked: number[] = [];
+      send.mockImplementation((command: string) => new Promise((resolve, reject) => {
+        if (command !== "lanes.subscribe") return resolve(undefined);
+        asked.push(asked.length + 1);
+        registry.register(asked.length, command, resolve, reject);
+      }));
+
+      const events: number[] = [], gaps: string[] = [];
+      const opening = subscribeLane("lens.action-board/items", (e) => events.push(e.seq), { pluginId: "lens.core", onGap: (reason) => gaps.push(reason) });
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(asked).toEqual([1]);
+      // Not by the clock: nothing is asked until the backend says something, here its late first answer.
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(asked).toEqual([1]);
+      registry.resolve(1, { ok: true, kind: "event", headSeq: 3 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual([1, 2]);
+      registry.resolve(2, { ok: true, kind: "event", headSeq: 4 });
+
+      const sub = await opening;
+      expect(sub.ack).toMatchObject({ ok: true, headSeq: 4 });
+      expect(unlisten).not.toHaveBeenCalled();
+      expect(gaps).toEqual(["delayed_subscribe"]);
+      expect(heard.size).toBe(0);
+      native?.({ payload: encoded({ t: "event", event: envelope(5) }) });
+      expect(events).toEqual([5]);
+      sub.close();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("asks again after growing pauses where nobody reports the backend, also when it ended", async () => {
+    vi.useFakeTimers();
+    try {
+      listen.mockResolvedValue(vi.fn());
+      const late = () => new BackendTimeoutError("lanes.subscribe", 35_000);
+      for (let time = 0; time < 4; time += 1) send.mockRejectedValueOnce(late());
+      send.mockRejectedValueOnce(new Error("Python bridge exited (1)")).mockResolvedValueOnce({ ok: true, kind: "event", headSeq: 9 });
+      const gaps: string[] = [];
+      const opening = subscribeLane("lens.board/items", () => undefined, { pluginId: "lens.core", onGap: (reason) => gaps.push(reason) });
+      const asked = () => send.mock.calls.filter(([name]) => name === "lanes.subscribe").length;
+      const seen: number[] = [];
+      for (const ms of [14_999, 1, 30_000, 60_000, 60_000, 60_000]) { await vi.advanceTimersByTimeAsync(ms); seen.push(asked()); }
+      expect(seen).toEqual([1, 2, 3, 4, 5, 6]);
+      expect((await opening).ack.ok).toBe(true);
+      expect(gaps).toEqual(["delayed_subscribe"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops trying when the view goes away, and never repeats a final error", async () => {
+    vi.useFakeTimers();
+    try {
+      const unlisten = vi.fn();
+      listen.mockResolvedValue(unlisten);
+      const subscribes = () => send.mock.calls.filter(([name]) => name === "lanes.subscribe").length;
+      send.mockRejectedValue(new BackendTimeoutError("lanes.subscribe", 35_000));
+      const controller = new AbortController();
+      const opening = subscribeLane("lens.board/items", () => undefined, { pluginId: "lens.core", signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(500);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect((await opening).ack.ok).toBe(false);
+      expect(subscribes()).toBe(1);
+      expect(unlisten).toHaveBeenCalledTimes(1);
+
+      send.mockReset();
+      send.mockRejectedValue(new Error("The app backend is unavailable right now."));
+      await expect(subscribeLane("lens.board/items", () => undefined, { pluginId: "lens.core" })).rejects.toThrow("unavailable");
+      expect(subscribes()).toBe(1);
+      expect(unlisten).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

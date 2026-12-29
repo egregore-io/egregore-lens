@@ -32,11 +32,12 @@ describe("board lane -> existing board refresh events", () => {
     let onEvent: (event: { type: string; payload: unknown; seq: number }) => void = () => {};
     let onGap: (reason: string) => void = () => {};
     const close = vi.fn();
-    subscribeLane.mockImplementation(async (lane: string, handler: typeof onEvent, options: { pluginId: string; onGap: typeof onGap }) => {
+    subscribeLane.mockImplementation(async (lane: string, handler: typeof onEvent, options: { pluginId: string; onGap: typeof onGap; signal: AbortSignal }) => {
       expect(lane).toBe(BOARD_LANE);
       expect(options.pluginId).toBe("lens.core");
       onEvent = handler;
       onGap = options.onGap;
+      options.signal.addEventListener("abort", close);
       return { channelId: "c1", ack: { ok: true }, close };
     });
     const seen: Array<[string, unknown]> = [];

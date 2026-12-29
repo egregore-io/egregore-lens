@@ -635,7 +635,7 @@ def _read_user_staged_paths(
         res = _run_git(
             git_bin,
             project_dir,
-            ["diff", "--cached", "--name-only", "-z"],
+            ["diff", "--cached", "--no-renames", "--name-only", "-z"],
             git_dir=git_dir,
             path_env=path_env,
         )

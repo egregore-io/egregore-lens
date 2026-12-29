@@ -491,3 +491,33 @@ def test_partial_failure_reported_when_index_publication_fails_after_ref_cas(tmp
         check=False,
     )
     assert cfg.returncode != 0
+
+
+def test_staged_rename_with_recreated_source_preserves_status_and_head(tmp_path: Path):
+    home = tmp_path / "staged-rename"
+    (home / "docs").mkdir(parents=True)
+    _git(home, "init", "-b", "main")
+    (home / "docs" / "a.md").write_text("# Original A\n", encoding="utf-8")
+    _git(home, "add", "docs/a.md")
+    _git(home, "commit", "-m", "Add A")
+    original_head = _git(home, "rev-parse", "HEAD").strip()
+
+    # Stage a rename (git mv docs/a.md docs/b.md), then recreate docs/a.md untracked.
+    _git(home, "mv", "docs/a.md", "docs/b.md")
+    (home / "docs" / "a.md").write_text("# Recreated A\n", encoding="utf-8")
+    status_before = _git(home, "status", "--porcelain")
+    assert "R  docs/a.md -> docs/b.md" in status_before
+    assert "?? docs/a.md" in status_before
+
+    result = project_git.ensure_project_git_repo(home)
+    assert result.status == "taken_over", result
+    assert result.commit is None
+    assert result.committed_paths == ()
+    assert set(result.deferred_paths) == {"docs/a.md", "docs/b.md"}
+
+    # HEAD and porcelain status (staged rename + untracked recreated source) remain identical.
+    assert _git(home, "rev-parse", "HEAD").strip() == original_head
+    assert _git(home, "status", "--porcelain") == status_before
+    assert _git(home, "show", "HEAD:docs/a.md") == "# Original A\n"
+    assert _git(home, "show", ":docs/b.md") == "# Original A\n"
+    assert (home / "docs" / "a.md").read_text(encoding="utf-8") == "# Recreated A\n"

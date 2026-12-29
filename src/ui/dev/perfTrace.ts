@@ -47,6 +47,11 @@ export function recordPerfTrace(
 function flushPerfTrace(): void {
   flushTimer = null;
   if (buckets.size === 0) return;
+  // A queued timer can outlive the renderer that scheduled it.
+  if (typeof window === "undefined" || window.closed) {
+    buckets.clear();
+    return;
+  }
 
   const snapshot: PerfSnapshot = {
     ts: Date.now(),

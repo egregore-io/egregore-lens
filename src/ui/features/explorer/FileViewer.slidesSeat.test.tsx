@@ -62,6 +62,18 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
+async function startEditingSlides() {
+  // The canvas renders before the editor publishes its edit capability.
+  const button = await waitFor(() => {
+    const edit = screen.getByRole<HTMLButtonElement>("button", { name: "Edit file" });
+    expect(edit.disabled).toBe(false);
+    expect(edit.getAttribute("aria-disabled")).not.toBe("true");
+    return edit;
+  });
+  fireEvent.click(button);
+  await screen.findByTestId("slides-edit-toolbar");
+}
+
 describe("FileViewer seating of lens.slides", () => {
   it("wires validation error via beforeSaveValidate into FileViewer FileEditBar data-error=true with Retry validate", async () => {
     const backend = createFakeSlidesBackend();
@@ -134,8 +146,7 @@ describe("FileViewer seating of lens.slides", () => {
     );
 
     await screen.findByTestId("slides-canvas");
-    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
-    await screen.findByTestId("slides-edit-toolbar");
+    await startEditingSlides();
 
     // Make an edit by clicking Bold so Save changes activates.
     fireEvent.click(screen.getByRole("button", { name: "Bold" }));
@@ -244,8 +255,7 @@ describe("FileViewer seating of lens.slides", () => {
     );
 
     // Enter Edit mode, add a slide (2 -> 3), then click Discard edits -> restores 2 saved slides!
-    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
-    await screen.findByTestId("slides-edit-toolbar");
+    await startEditingSlides();
     fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
     fireEvent.click(screen.getByRole("button", { name: "Add slide" }));
     await waitFor(() =>
@@ -419,8 +429,7 @@ describe("FileViewer seating of lens.slides", () => {
     );
 
     await screen.findByTestId("slides-canvas");
-    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
-    await screen.findByTestId("slides-edit-toolbar");
+    await startEditingSlides();
     fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
 
     // 1. Type a debounced inline title edit (not yet flushed to backend).

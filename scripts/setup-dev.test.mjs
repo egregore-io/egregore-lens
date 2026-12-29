@@ -25,6 +25,7 @@ import {
   releaseBlockFor,
   resolveVenvPythonBin,
   runSetup,
+  stageNexusSdkIntoVenv,
   validatePythonCandidate,
 } from "./setup-dev.mjs";
 
@@ -780,6 +781,217 @@ test("runSetup --dry-run --offline reports missing prerequisites cleanly without
     assert.equal(fs.existsSync(path.join(fakeRoot, ".cache")), false);
     assert.ok(result.steps.some((s) => s.name === "node" && s.status === "ok"));
     assert.ok(result.steps.some((s) => s.name === "pactree" && s.status === "miss"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runSetup fetches locked commit in shallow sibling egregore-nexus clone and reports missing commit offline", () => {
+  const hostPy = findNativePython();
+  assert.ok(hostPy, "native Python interpreter is required");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-sdk-shallow-"));
+  try {
+    const upstream = path.join(tmp, "upstream-nexus");
+    const fakeRoot = path.join(tmp, "egregore-lens");
+    const siblingNexus = path.join(tmp, "egregore-nexus");
+    const pyDir = process.platform === "win32" ? path.dirname(hostPy) : path.join(tmp, "py");
+    if (process.platform !== "win32") {
+      const pyBin = path.join(pyDir, "bin", "python3");
+      fs.mkdirSync(path.dirname(pyBin), { recursive: true });
+      fs.symlinkSync(hostPy, pyBin);
+    }
+
+    // Create upstream repo with locked commit followed by a newer commit that changes sdk/python.
+    writeFile(path.join(upstream, "sdk", "python", "src", "egregore", "nexus", "__init__.py"), "# locked\n");
+    writeFile(path.join(upstream, "sdk", "python", "src", "egregore", "nexus", "program.py"), "def connect_program_sync(): pass\n");
+    writeFile(path.join(upstream, "sdk", "python", "LICENSE"), "MIT\n");
+    execFileSync("git", ["init", "-q", upstream]);
+    execFileSync("git", ["-C", upstream, "config", "user.email", "test@example.test"]);
+    execFileSync("git", ["-C", upstream, "config", "user.name", "Test"]);
+    execFileSync("git", ["-C", upstream, "config", "uploadpack.allowAnySHA1InWant", "true"]);
+    execFileSync("git", ["-C", upstream, "add", "."]);
+    execFileSync("git", ["-C", upstream, "commit", "-q", "-m", "locked sdk"]);
+    const lockedCommit = execFileSync("git", ["-C", upstream, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+
+    const tmpZip = path.join(tmp, "locked.zip");
+    execFileSync("git", ["-C", upstream, "-c", "core.autocrlf=false", "archive", "--format=zip", "-0", "-o", tmpZip, lockedCommit, "sdk/python/src", "sdk/python/LICENSE"]);
+    const expectedSha = execFileSync(
+      hostPy,
+      [
+        "-I",
+        "-B",
+        "-c",
+        "import hashlib,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); h=hashlib.sha256(); [h.update(n.encode()+b'\\0'+hashlib.sha256(z.read(n)).digest()) for n in sorted(x for x in z.namelist() if not x.endswith('/'))]; print(h.hexdigest())",
+        tmpZip,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+
+    writeFile(path.join(upstream, "sdk", "python", "src", "egregore", "nexus", "job_runner.py"), "# newer\n");
+    execFileSync("git", ["-C", upstream, "add", "."]);
+    execFileSync("git", ["-C", upstream, "commit", "-q", "-m", "newer sdk"]);
+
+    // Shallow --depth 1 clone via file:// omits lockedCommit locally.
+    execFileSync("git", ["clone", "-q", "--depth", "1", `file://${upstream}`, siblingNexus]);
+    const hasLockedBefore = execFileSync(
+      "git",
+      ["-C", siblingNexus, "rev-list", "--count", "HEAD"],
+      { encoding: "utf8" },
+    ).trim();
+    assert.equal(hasLockedBefore, "1");
+
+    writeFile(
+      path.join(fakeRoot, "nexus-version-lock.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        lensVersion: "0.1.20",
+        nexusVersion: "0.3.9",
+        linuxX64Release: { sourceCommit: lockedCommit },
+        pythonSdk: { sourceCommit: lockedCommit, contentsSha256: expectedSha },
+        requiredBinaries: ["bin/nexus"],
+        requiredComponents: ["plugins/known-bundled-digests.json"],
+      }),
+    );
+
+    // Offline shallow clone fails closed with a single clear sentence naming the missing commit.
+    const offlineRes = runSetup(
+      { ...parseArgs(["--offline", "--python-dir", pyDir]), root: fakeRoot },
+      { env: {}, platform: process.platform, arch: "x64", readVersion: () => "3.13.2" },
+    );
+    const offlineSdk = offlineRes.steps.find((s) => s.name === "nexus-sdk");
+    assert.equal(offlineSdk?.status, "miss");
+    assert.ok(offlineSdk?.detail.includes(lockedCommit.slice(0, 9)));
+    assert.match(offlineSdk?.detail ?? "", /offline mode prevented fetching it/);
+
+    // Online shallow clone fetches ONLY the locked commit, verifies contentsSha256, and caches the archive.
+    const onlineRes = runSetup(
+      { ...parseArgs(["--python-dir", pyDir]), root: fakeRoot },
+      { env: {}, platform: process.platform, arch: "x64", readVersion: () => "3.13.2" },
+    );
+    const onlineSdk = onlineRes.steps.find((s) => s.name === "nexus-sdk");
+    assert.equal(onlineSdk?.status, "ok", JSON.stringify(onlineRes.steps));
+    assert.ok(onlineRes.env.LENS_BUNDLE_NEXUS_SDK_ZIP?.endsWith("nexus-sdk.zip"));
+    assert.ok(fs.existsSync(onlineRes.env.LENS_BUNDLE_NEXUS_SDK_ZIP));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runSetup downloads public Nexus SDK when no sibling checkout exists and stages into venv site-packages", () => {
+  const hostPy = findNativePython();
+  assert.ok(hostPy, "native Python interpreter is required");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lens-sdk-public-"));
+  try {
+    const fakeRoot = path.join(tmp, "egregore-lens");
+    const pyDir = process.platform === "win32" ? path.dirname(hostPy) : path.join(tmp, "py");
+    if (process.platform !== "win32") {
+      const pyBin = path.join(pyDir, "bin", "python3");
+      fs.mkdirSync(path.dirname(pyBin), { recursive: true });
+      fs.symlinkSync(hostPy, pyBin);
+    }
+
+    // Build a valid SDK zip matching stage-nexus-sdk.py's exact structure.
+    const fixtureZip = path.join(tmp, "fixture-sdk.zip");
+    execFileSync(
+      hostPy,
+      [
+        "-I",
+        "-B",
+        "-c",
+        [
+          "import sys, zipfile",
+          "with zipfile.ZipFile(sys.argv[1], 'w', compression=zipfile.ZIP_STORED) as z:",
+          "    z.writestr('sdk/python/LICENSE', 'MIT\\n')",
+          "    z.writestr('sdk/python/src/egregore/nexus/__init__.py', '# init\\n')",
+          "    z.writestr('sdk/python/src/egregore/nexus/program.py', 'MARKER = 1\\n')",
+        ].join("\n"),
+        fixtureZip,
+      ],
+    );
+    const expectedSha = execFileSync(
+      hostPy,
+      [
+        "-I",
+        "-B",
+        "-c",
+        "import hashlib,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); h=hashlib.sha256(); [h.update(n.encode()+b'\\0'+hashlib.sha256(z.read(n)).digest()) for n in sorted(x for x in z.namelist() if not x.endswith('/'))]; print(h.hexdigest())",
+        fixtureZip,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+
+    const commit = "a".repeat(40);
+    const lockPath = path.join(fakeRoot, "nexus-version-lock.json");
+    writeFile(
+      lockPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        lensVersion: "0.1.20",
+        nexusVersion: "0.3.9",
+        linuxX64Release: { sourceCommit: commit },
+        pythonSdk: { sourceCommit: commit, contentsSha256: expectedSha },
+        requiredBinaries: ["bin/nexus"],
+        requiredComponents: ["plugins/known-bundled-digests.json"],
+      }),
+    );
+    const stageSrc = fileURLToPath(new URL("./stage-nexus-sdk.py", import.meta.url));
+    fs.mkdirSync(path.join(fakeRoot, "scripts"), { recursive: true });
+    fs.copyFileSync(stageSrc, path.join(fakeRoot, "scripts", "stage-nexus-sdk.py"));
+
+    // Stranger clone (no sibling ../egregore-nexus) invokes fetchPublicSdk and verifies contentsSha256.
+    let fetchCalls = 0;
+    const res = runSetup(
+      { ...parseArgs(["--python-dir", pyDir]), root: fakeRoot },
+      {
+        env: {},
+        platform: process.platform,
+        arch: "x64",
+        readVersion: () => "3.13.2",
+        fetchPublicSdk: (_py, gotCommit, outPath) => {
+          fetchCalls += 1;
+          assert.equal(gotCommit, commit);
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.copyFileSync(fixtureZip, outPath);
+          return { ok: true, actual: expectedSha };
+        },
+      },
+    );
+    assert.equal(fetchCalls, 1);
+    const sdkStep = res.steps.find((s) => s.name === "nexus-sdk");
+    assert.equal(sdkStep?.status, "ok", JSON.stringify(res.steps));
+    const cachedZip = res.env.LENS_BUNDLE_NEXUS_SDK_ZIP;
+    assert.ok(cachedZip && fs.existsSync(cachedZip));
+
+    // stageNexusSdkIntoVenv replaces any stale copy and installs egregore.nexus.program cleanly.
+    const fakeSite = path.join(tmp, "venv-site");
+    writeFile(path.join(fakeSite, "egregore", "nexus", "stale.py"), "# stale\n");
+    const staged = stageNexusSdkIntoVenv(
+      hostPy,
+      path.join(fakeRoot, "scripts", "stage-nexus-sdk.py"),
+      cachedZip,
+      lockPath,
+      fakeSite,
+    );
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+    assert.ok(fs.existsSync(path.join(fakeSite, "egregore", "nexus", "program.py")));
+    assert.equal(fs.existsSync(path.join(fakeSite, "egregore", "nexus", "stale.py")), false);
+
+    // Failed public download reports a single clear sentence naming the missing commit.
+    fs.rmSync(cachedZip, { force: true });
+    const failRes = runSetup(
+      { ...parseArgs(["--python-dir", pyDir]), root: fakeRoot },
+      {
+        env: {},
+        platform: process.platform,
+        arch: "x64",
+        readVersion: () => "3.13.2",
+        fetchPublicSdk: () => ({ ok: false, error: "HTTP 503" }),
+      },
+    );
+    const failStep = failRes.steps.find((s) => s.name === "nexus-sdk");
+    assert.equal(failStep?.status, "miss");
+    assert.ok(failStep?.detail.includes(commit.slice(0, 9)));
+    assert.match(failStep?.detail ?? "", /HTTP 503/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

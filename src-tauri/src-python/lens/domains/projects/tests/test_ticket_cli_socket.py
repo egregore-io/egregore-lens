@@ -647,7 +647,18 @@ async def test_mcp_project_commands_follow_live_team_and_socket_identity(run, mo
             assert not result.isError, result.content
             return json.loads(result.content[0].text)
 
+        async def cli_matches():
+            response = await run("tool-search", command, "--json", ticket=False)
+            return json.loads(response)["results"]
+
         assert command not in {item["name"] for item in await matches()}
+        assert await cli_matches() == await matches()
+        with monkeypatch.context() as closed:
+            closed.setenv("LENS_DATA_HOME", str(Path(os.environ["LENS_DATA_HOME"]) / "closed"))
+            results = await cli_matches()
+            assert command not in {item["name"] for item in results}
+            plain = await run("tool-search", "proj tickets review pas", ticket=False)
+            assert plain.strip() and command not in plain
         denied = await session.call_tool("execute", {"command": command, "params": {"ref": ref}})
         assert denied.isError and "builder" in denied.content[0].text and "reviewer" in denied.content[0].text
         result = await session.call_tool("execute", {
@@ -661,6 +672,7 @@ async def test_mcp_project_commands_follow_live_team_and_socket_identity(run, mo
         home = _helpers._project_internal_workspace_dir(project)
         home.mkdir(parents=True, exist_ok=True)
         (home / "team-roles.json").write_text(json.dumps({"memberRoles": {"a_s_sender": "reviewer"}}))
+        assert await cli_matches() == await matches()
         hit = (await matches())[0]
         assert hit["name"] == command and hit["params"][0]["required"]
         # Read the project designation again even in an existing MCP session.

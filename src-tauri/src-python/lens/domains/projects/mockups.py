@@ -113,7 +113,7 @@ def project_mockups_new(project_id: str, topic: str, owner: str | None = None) -
                 recorded = line.strip()
                 break
     if recorded is None and not clean_owner:
-        raise ValueError("an owner is required for a new mock-up folder (--owner NAME, or LENS_WHO / NEXUS_NAME)")
+        raise ValueError("an owner is required for a new mock-up folder. Check nexus --json whoami.")
     folder.mkdir(parents=True, exist_ok=True)
     if recorded is None:
         tmp = folder / f".{MOCKUP_OWNER_FILE}.{os.getpid()}.tmp"

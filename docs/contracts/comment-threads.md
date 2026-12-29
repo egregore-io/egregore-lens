@@ -555,9 +555,9 @@ agent script) and run inside the status writers' own transactions
 ## Agent-side thread helper
 
 The agent runs `payload.reply` with one argument or sends UTF-8 text on
-stdin. A nonblank reply may contain up to 8,000 characters. The deprecated
-`--who NAME` label defaults to `LENS_WHO` then `NEXUS_NAME`. A speaker is
-required. Both commands use the running Lens host.
+stdin. A nonblank reply may contain up to 8,000 characters. Both commands
+use the running Lens host. Lens attributes replies to the caller verified
+by Nexus. Run `nexus --json whoami` in the same session to check the caller.
 
 `lens-cmd thread history REF` and `lens-cmd thread reply REF` accept
 `T-<n>/TH-<m>` for a task, `D-<n>/TH-<m>` for a decision and `TH-<m>` for

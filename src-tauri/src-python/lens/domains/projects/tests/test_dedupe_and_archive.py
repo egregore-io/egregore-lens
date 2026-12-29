@@ -627,6 +627,7 @@ def test_sweep_decision_options_b_superseded_and_c_related(env: dict[str, Any]) 
 def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
     import io
     from lens import cli as lens_cli
+    from lens.tests.test_lens_cli import connected_args
 
     proj = _project("CLI")
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -666,23 +667,23 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
     client = _FakeClient()
 
     # --force bypass is rejected (D-111a)
-    args_force = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--who", "validator", "--title", "Fix login crash on desktop", "--force",
+    args_force = connected_args([
+        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--title", "Fix login crash on desktop", "--force",
     ])
     with pytest.raises(lens_cli.CliError, match="--force bypass is removed"):
         _run(lens_cli.execute(args_force, client, io.StringIO("Repro details")))
 
     # Strong match blocks with exit code 3
-    args_block = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--who", "validator", "--title", "Fix login crash on desktop",
+    args_block = connected_args([
+        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--title", "Fix login crash on desktop",
     ])
     with pytest.raises(lens_cli.CliError) as exc:
         _run(lens_cli.execute(args_block, client, io.StringIO("Repro details")))
     assert exc.value.code == 3
 
     # --distinct-reason sends structured dedupe_resolution
-    args_distinct = lens_cli.parser().parse_args([
-        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--who", "validator", "--title", "Fix login crash on desktop",
+    args_distinct = connected_args([
+        "projects", "ticket", "create", "--type", "bug", "--project", "CLI", "--title", "Fix login crash on desktop",
         "--distinct-reason", "Separate Wayland keyring path",
     ])
     _run(lens_cli.execute(args_distinct, client, io.StringIO("Repro details")))
@@ -690,29 +691,29 @@ def test_cli_create_gate_archive_restore_and_sweep(env: dict[str, Any], capsys: 
     assert create_call["dedupe_resolution"] == {"action": "create_distinct", "reason": "Separate Wayland keyring path"}
 
     # archive + restore + list --archived + dedupe-sweep (+ --status/--pause/--resume)
-    args_arch = lens_cli.parser().parse_args([
-        "projects", "ticket", "archive", "T-10", "--who", "validator", "--reason", "Duplicate of T-5", "--canonical", "T-5",
+    args_arch = connected_args([
+        "projects", "ticket", "archive", "T-10", "--reason", "Duplicate of T-5", "--canonical", "T-5",
     ])
     _run(lens_cli.execute(args_arch, client, io.StringIO("")))
     assert any(m == "projects.action_item_archive" and a["reason"] == "Duplicate of T-5" for m, a in calls)
 
-    args_list_arch = lens_cli.parser().parse_args(["projects", "ticket", "list", "--archived"])
+    args_list_arch = connected_args(["projects", "ticket", "list", "--archived"])
     _run(lens_cli.execute(args_list_arch, client, io.StringIO("")))
     assert "[ARCHIVED -> T-5]" in capsys.readouterr().out
 
-    args_sweep = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "validator", "--dry-run"])
+    args_sweep = connected_args(["projects", "ticket", "dedupe-sweep", "--dry-run"])
     _run(lens_cli.execute(args_sweep, client, io.StringIO("")))
     assert any(m == "projects.action_dedupe_sweep" and a["dry_run"] is True for m, a in calls)
 
-    args_status = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--status"])
+    args_status = connected_args(["projects", "ticket", "dedupe-sweep", "--status"])
     _run(lens_cli.execute(args_status, client, io.StringIO("")))
     assert '"paused": true' in capsys.readouterr().out
 
-    args_resume = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "validator", "--resume"])
+    args_resume = connected_args(["projects", "ticket", "dedupe-sweep", "--resume"])
     _run(lens_cli.execute(args_resume, client, io.StringIO("")))
     assert any(m == "projects.action_dedupe_sweep_schedule_set" and a["paused"] is False for m, a in calls)
 
-    args_pause = lens_cli.parser().parse_args(["projects", "ticket", "dedupe-sweep", "--who", "validator", "--pause"])
+    args_pause = connected_args(["projects", "ticket", "dedupe-sweep", "--pause"])
     _run(lens_cli.execute(args_pause, client, io.StringIO("")))
     assert any(m == "projects.action_dedupe_sweep_schedule_set" and a["paused"] is True for m, a in calls)
 

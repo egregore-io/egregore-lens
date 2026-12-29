@@ -616,6 +616,7 @@ async def test_mcp_hub_plugin_tools_request_and_resolve_attention(env: dict[str,
 
 
 def test_unix_socket_and_cli_attention_roundtrip(
+    nexus_cli_identity,
     env: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -661,8 +662,6 @@ def test_unix_socket_and_cli_attention_roundtrip(
                     "/home/user/Builds",
                     "--metadata",
                     '{"component":"pact-memory-mcp"}',
-                    "--who",
-                    "job:pending-installs",
                 ],
             )
             assert rc1 == 0
@@ -693,8 +692,6 @@ def test_unix_socket_and_cli_attention_roundtrip(
                     "pending_install:pact-memory-mcp",
                     "--reason",
                     "Installed matches pending",
-                    "--who",
-                    "job:pending-installs",
                 ],
             )
             assert rc3 == 0
@@ -711,8 +708,6 @@ def test_unix_socket_and_cli_attention_roundtrip(
                     "resolve",
                     "--dedupe-key",
                     "pending_install:pact-memory-mcp",
-                    "--who",
-                    "job:pending-installs",
                 ],
             )
             assert rc4 == 0

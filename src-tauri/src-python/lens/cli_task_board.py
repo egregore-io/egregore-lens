@@ -81,11 +81,6 @@ def add_parser(plugins):
             if field.get("enum"):
                 kwargs["choices"] = field["enum"]
             parser.add_argument(option, **kwargs)
-        parser.add_argument(
-            "--who",
-            dest="legacy_who",
-            help="Deprecated. Identity is determined by Lens.",
-        )
         parser.set_defaults(board_fields=fields)
 
 
@@ -99,8 +94,6 @@ async def execute(args, client):
         for key in args.board_fields
         if getattr(args, key) is not None
     }
-    if args.legacy_who is not None and not args.legacy_who.strip():
-        raise ValueError("--who cannot be blank")
     result = await client.invoke(
         "task_board.invoke", {"verb": args.verb, "fields": fields}
     )

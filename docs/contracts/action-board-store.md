@@ -44,9 +44,8 @@ and project. General items may both be unassigned to a project.
   the same `action_board__*` tool registry and permission checks. It forces
   `workShape: "general"` for item operations. Existing MCP item tools
   default to tickets and accept that selector for general work. Attention
-  requests and resolutions have their own schemas. The socket peer supplies
-  identity. An unmatched same-user caller gets the `local-cli` agent role.
-  Deprecated `--who` cannot authorize an action.
+  requests and resolutions have their own schemas. Lens uses the caller
+  verified by the running Nexus. Check the caller with `nexus --json whoami`.
 
 ## Board item projection
 
@@ -1139,8 +1138,8 @@ and resumes work. PASS leaves the ticket in review. Merge requires PASS and
 during that round. The normal Close policy still applies. Tickets outside this
 workflow retain their existing close path.
 
-CLI writes use the local socket with a kernel peer PID corroborated against
-live Nexus ancestry. Service writes require a shared LENS_DONE_CHECK_KEY of
+CLI writes use the local socket and the caller verified by the running
+Nexus. Service writes require a shared LENS_DONE_CHECK_KEY of
 at least 32 characters. MCP uses the bound caller and existing project fence.
 No command takes a free-text author. Accepted attempts create an update and an
 append-only Board event in the same transaction as any review or status change.

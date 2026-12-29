@@ -35,9 +35,19 @@ class Client:
         return result
 
 
+def caller():
+    return cli.Caller("a_builder", "Tester", "s_builder", "agent")
+
+
+def connected_args(words):
+    args = cli.parser().parse_args(words)
+    args.caller = caller()
+    return args
+
+
 def execute(words, replies=(), stdin="", noun="ticket"):
     client = Client(replies)
-    args = cli.parser().parse_args(["projects", noun, *words])
+    args = connected_args(["projects", noun, *words])
     asyncio.run(cli.execute(args, client, io.StringIO(stdin)))
     assert not client.replies
     return client.calls
@@ -47,16 +57,16 @@ def execute(words, replies=(), stdin="", noun="ticket"):
     ("ticket", ["list", "--all", "--status", "todo", "--assignee", "Tester", "--limit", "3"]),
     ("ticket", ["show", "T-12", "--updates", "0"]),
     ("ticket", ["search", "bridge repair", "--all", "--limit", "2"]),
-    ("ticket", ["update", "T-12", "working", "--kind", "started", "--who", "Tester"]),
-    ("ticket", ["status", "T-12", "in_review", "--who", "Tester"]),
-    ("ticket", ["describe", "T-12", "--who", "Tester"]),
-    ("ticket", ["title", "T-12", "New title", "--who", "Tester"]),
-    ("ticket", ["assign", "T-12", "Operator", "--who", "Tester"]),
-    ("ticket", ["link", "T-12", "blocks", "T-13", "--who", "Tester"]),
+    ("ticket", ["update", "T-12", "working", "--kind", "started"]),
+    ("ticket", ["status", "T-12", "in_review"]),
+    ("ticket", ["describe", "T-12"]),
+    ("ticket", ["title", "T-12", "New title"]),
+    ("ticket", ["assign", "T-12", "Operator"]),
+    ("ticket", ["link", "T-12", "blocks", "T-13"]),
     ("ticket", ["create", "--title", "New work", "--type", "feature", "--project", "Board", "--label", "one", "--label", "two",
-                "--assignee", "Operator", "--priority", "high", "--status", "backlog", "--force", "--who", "Tester"]),
+                "--assignee", "Operator", "--priority", "high", "--status", "backlog", "--force"]),
     ("thread", ["history", "T-12/TH-2"]),
-    ("thread", ["reply", "T-12/TH-2", "--who", "Tester"]),
+    ("thread", ["reply", "T-12/TH-2"]),
 ])
 def test_public_command_grammar(noun, words, tmp_path):
     args = cli.parser().parse_args(["--home", str(tmp_path), "projects", noun, *words])
@@ -73,15 +83,18 @@ def test_invalid_flags_are_refused(words):
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize("who", [None, " ", "x" * 121, "Tester\nOther", "Tester\x7f"])
-def test_invalid_attribution_fails_before_connecting(monkeypatch, who, capsys):
-    monkeypatch.delenv("LENS_WHO", raising=False)
-    monkeypatch.setattr(cli, "LensClient", lambda *a: pytest.fail("opened transport before validating --who"))
-    words = ["projects", "ticket", "status", "T-12", "done"]
-    if who is not None:
-        words += ["--who", who]
-    assert cli.main(words) == 2
-    assert "--who" in capsys.readouterr().err
+@pytest.mark.parametrize("words,correction", [
+    (["status", "T-12", "done", "--who", "someone"], "--who"),
+    (["get", "T-12"], "lens-cmd projects ticket show"),
+])
+def test_invalid_ticket_command_offers_correction_before_connecting(monkeypatch, words, correction, capsys):
+    monkeypatch.setattr(cli, "resolve_caller", lambda: pytest.fail("contacted Nexus for invalid input"))
+    with pytest.raises(SystemExit) as error:
+        cli.main(["projects", "ticket", *words])
+    output = capsys.readouterr()
+    assert error.value.code == 2
+    assert not output.out
+    assert correction in output.err
 
 
 @pytest.mark.parametrize("flags,expected", [
@@ -125,7 +138,7 @@ def test_search_ranks_words_in_title_and_description_and_filters_ideas(flags, in
 
 
 def test_update_accepts_500_normalized_characters_with_author_and_project():
-    calls = execute(["update", "t-12", "  " + "x" * 500 + "\n", "--kind", "started", "--who", "Tester"], [
+    calls = execute(["update", "t-12", "  " + "x" * 500 + "\n", "--kind", "started"], [
         ("projects.ref_lookup", {"task": ticket()}), ("projects.action_item_update_add", {"ok": True}),
     ])
     assert calls == [
@@ -136,12 +149,16 @@ def test_update_accepts_500_normalized_characters_with_author_and_project():
 
 
 @pytest.mark.parametrize("body", ["x" * 501, " \n\t "])
-def test_invalid_update_never_mutates(body):
+def test_invalid_update_reports_limit_and_never_mutates(body, monkeypatch, capsys):
+    monkeypatch.delenv("LENS_CDP_URL", raising=False)
+    monkeypatch.setattr(cli, "resolve_caller", caller)
     client = Client([("projects.ref_lookup", {"task": ticket()})])
-    args = cli.parser().parse_args(["projects", "ticket", "update", "T-12", body, "--who", "Tester"])
-    with pytest.raises(cli.CliError, match="1–500"):
-        asyncio.run(cli.execute(args, client, io.StringIO()))
-    assert len(client.calls) == 1
+    monkeypatch.setattr(cli, "UnixSocketBoardClient", lambda home: client)
+    assert cli.main(["projects", "ticket", "update", "T-12", body]) == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert "500" in output.err
+    assert all(method == "projects.ref_lookup" for method, _ in client.calls)
 
 
 @pytest.mark.parametrize("words,stdin,patch,note", [
@@ -151,7 +168,7 @@ def test_invalid_update_never_mutates(body):
     (["assign", "Operator"], "", {"assignee": {"type": "user", "id": "Operator"}}, None),
 ])
 def test_patch_uses_cas_and_atomic_attributed_note(words, stdin, patch, note):
-    calls = execute([words[0], "T-12", *words[1:], "--who", "Tester"], [
+    calls = execute([words[0], "T-12", *words[1:]], [
         ("projects.ref_lookup", {"task": ticket()}), ("projects.action_item_update", {"ok": True}),
     ], stdin)
     expected = {
@@ -167,7 +184,7 @@ def test_patch_uses_cas_and_atomic_attributed_note(words, stdin, patch, note):
 def test_stale_patch_failure_propagates_without_fallback_or_note_write():
     client = Client([("projects.ref_lookup", {"task": ticket()}),
                      ("projects.action_item_update", cli.CliError("stale revision"))])
-    args = cli.parser().parse_args(["projects", "ticket", "status", "T-12", "done", "--who", "Tester"])
+    args = connected_args(["projects", "ticket", "status", "T-12", "done"])
     with pytest.raises(cli.CliError, match="stale revision"):
         asyncio.run(cli.execute(args, client, io.StringIO()))
     assert [method for method, _ in client.calls] == ["projects.ref_lookup", "projects.action_item_update"]
@@ -185,7 +202,7 @@ def test_duplicate_create_refuses_before_template_lookup_or_write(monkeypatch):
             "matches": [{"item_id": "item-12", "ref": "T-12", "title": "Repair bridge", "status": "todo", "score": 0.92, "classification": "strong_duplicate"}],
         },
     )])
-    args = cli.parser().parse_args(["projects", "ticket", "create", "--title", "Repair bridge", "--project", "Board", "--type", "bug", "--who", "Tester"])
+    args = connected_args(["projects", "ticket", "create", "--title", "Repair bridge", "--project", "Board", "--type", "bug"])
     with pytest.raises(cli.CliError, match="likely duplicate") as error:
         asyncio.run(cli.execute(args, client, io.StringIO("Current scope")))
     assert error.value.code == 3
@@ -197,13 +214,13 @@ def test_forced_create_keeps_origin_author_and_user_assignee(capsys, monkeypatch
         monkeypatch.delenv(key, raising=False)
     calls = execute(["create", "--title", "Repair bridge", "--type", "bug", "--project", "project-1",
                      "--distinct-reason", "Separate transport path",
-                     "--assignee", "Operator", "--label", "bug", "--who", "Tester"], [
+                     "--assignee", "Operator", "--label", "bug"], [
         ("projects.list_projects", {"projects": [{"id": "project-1", "name": "Board", "status": "active"}]}),
         ("projects.action_item_create", {"ref": "T-1200"}),
     ], "  Current truth\n")
     item = calls[-1][1]["item"]
     assert item["metadata"]["ticketType"] == "bug"
-    assert item["origin"] == {"type": "agent", "id": "Tester"}
+    assert item["origin"] == {"type": "agent", "id": "a_builder"}
     assert item["assignee"] == {"type": "user", "id": "Operator"}
     assert calls[-1][1]["dedupe_resolution"] == {"action": "create_distinct", "reason": "Separate transport path"}
     assert (item["description"], item["labels"], item["egregoreProjectId"], item["project"]) == (
@@ -215,7 +232,7 @@ def test_forced_create_keeps_origin_author_and_user_assignee(capsys, monkeypatch
 def test_link_checks_both_project_owners_and_keeps_author():
     target = ticket(13)
     target["egregoreProjectId"] = "project-2"
-    calls = execute(["link", "T-12", "blocks", "T-13", "--who", "Tester"], [
+    calls = execute(["link", "T-12", "blocks", "T-13"], [
         ("projects.ref_lookup", {"task": ticket()}), ("projects.ref_lookup", {"task": target}),
         ("projects.action_item_link_add", {"ok": True}),
     ])
@@ -240,10 +257,10 @@ def test_thread_history_paginates_threads_and_emits_entries_oldest_first(capsys)
 
 
 def test_file_thread_reply_and_history_accept_bare_th_ref(capsys, monkeypatch):
-    monkeypatch.delenv("LENS_WHO", raising=False)
-    monkeypatch.setenv("NEXUS_NAME", "triager")
+    monkeypatch.setenv("LENS_WHO", "untrusted")
+    monkeypatch.setenv("NEXUS_NAME", "untrusted")
 
-    # 1. `lens-cmd projects thread reply TH-628 "<text>"` (positional text + NEXUS_NAME)
+    # 1. `lens-cmd projects thread reply TH-628 "<text>"` (positional text)
     calls = execute(["reply", "th-628", "Checked the file comment."], [
         ("comments.agent_reply", {"id": "ent_1", "ref": "TH-628#2"}),
     ], noun="thread")
@@ -252,7 +269,7 @@ def test_file_thread_reply_and_history_accept_bare_th_ref(capsys, monkeypatch):
         {
             "ref": "TH-628",
             "body": "Checked the file comment.",
-            "who": "triager",
+            "who": "Tester",
             "expected_profile_binding": Client.binding,
         },
     )]
@@ -260,14 +277,14 @@ def test_file_thread_reply_and_history_accept_bare_th_ref(capsys, monkeypatch):
 
     # 2. Top-level `lens-cmd thread reply TH-628` (stdin)
     top_reply_client = Client([("comments.agent_reply", {"id": "ent_2", "ref": "TH-628#3"})])
-    top_reply_args = cli.parser().parse_args(["thread", "reply", "TH-628"])
+    top_reply_args = connected_args(["thread", "reply", "TH-628"])
     asyncio.run(cli.execute(top_reply_args, top_reply_client, io.StringIO("From stdin")))
     assert top_reply_client.calls == [(
         "comments.agent_reply",
         {
             "ref": "TH-628",
             "body": "From stdin",
-            "who": "triager",
+            "who": "Tester",
             "expected_profile_binding": Client.binding,
         },
     )]
@@ -280,7 +297,7 @@ def test_file_thread_reply_and_history_accept_bare_th_ref(capsys, monkeypatch):
         ("comments.thread_resolve", {"thread": thread, "location": location}),
         ("comments.entries_list", {"entries": [{"id": "e1", "body": "First note"}], "before": None}),
     ])
-    hist_args = cli.parser().parse_args(["thread", "history", "TH-628"])
+    hist_args = connected_args(["thread", "history", "TH-628"])
     asyncio.run(cli.execute(hist_args, hist_client, io.StringIO("")))
     assert hist_client.calls == [
         ("comments.thread_resolve", {"ref": "TH-628"}),
@@ -293,13 +310,13 @@ def test_file_thread_reply_and_history_accept_bare_th_ref(capsys, monkeypatch):
 
     # 4. Decision thread `D-12/TH-3` is also accepted
     dec_client = Client([("comments.agent_reply", {"id": "ent_3"})])
-    dec_args = cli.parser().parse_args(["projects", "thread", "reply", "D-12/TH-3", "Agreed"])
+    dec_args = connected_args(["projects", "thread", "reply", "D-12/TH-3", "Agreed"])
     asyncio.run(cli.execute(dec_args, dec_client, io.StringIO("")))
     assert dec_client.calls[0][1]["ref"] == "D-12/TH-3"
 
 
 def test_thread_reply_carries_selected_profile_binding_without_lookups():
-    calls = execute(["reply", "t-12/th-2", "--who", "Tester"], [
+    calls = execute(["reply", "t-12/th-2"], [
         ("comments.agent_reply", {"ok": True}),
     ], "  café reply\n    indented\n", noun="thread")
     assert calls == [("comments.agent_reply", {"ref": "T-12/TH-2", "body": "  café reply\n    indented\n", "who": "Tester",
@@ -468,14 +485,14 @@ def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(mon
         conn.close()
 
     board_inbox.send_message(
-        to="engineer",
+        to="sender",
         topic="Assigned: T-1285",
         body="First message body",
         priority="normal",
         sender_id="lens.action-board",
     )
     board_inbox.send_message(
-        to="engineer",
+        to="sender",
         topic="Mentioned on T-1055",
         body="Second message body",
         priority="normal",
@@ -519,8 +536,26 @@ def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(mon
 
         # 2. System python3 -I (stdlib-only, no aiohttp/pydantic/3.11+) lists unread items.
         sys_py = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else (shutil.which("python3") or sys.executable)
-        env_clean = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "LENS_WHO")}
-        env_clean["NEXUS_NAME"] = "engineer"
+        # Replay a recorded Nexus agent identity without touching a real daemon.
+        identity = {
+            "id": "a_s_8ce8edbb17d8430ebce7b4ee91c295f4",
+            "agentId": "a_s_8ce8edbb17d8430ebce7b4ee91c295f4",
+            "name": "sender",
+            "sessionId": "s_8ce8edbb17d8430ebce7b4ee91c295f4",
+            "tier": "agent", "project": "default", "presence": "online",
+        }
+        nexus = tmp_path / "nexus"
+        nexus.write_text(
+            '#!/bin/sh\n[ "$*" = "--json whoami" ] || exit 2\n'
+            f"echo '{json.dumps(identity)}'\n",
+            encoding="utf-8",
+        )
+        nexus.chmod(0o700)
+        env_clean = {k: v for k, v in os.environ.items()
+                     if k not in ("PYTHONPATH", "VIRTUAL_ENV") and not k.startswith("NEXUS_")}
+        env_clean.update(NEXUS_BIN=str(nexus), NEXUS_HOME=str(tmp_path / "nexus-home"),
+                         NEXUS_SESSION_ID=identity["sessionId"], NEXUS_NAME=identity["name"],
+                         LENS_WHO="untrusted")
 
         r_list = subprocess.run(
             [sys_py, "-I", str(cli_script), "--home", str(home), "inbox", "list"],
@@ -533,7 +568,7 @@ def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(mon
         assert "Assigned: T-1285" in r_list.stdout
         assert "Mentioned on T-1055" in r_list.stdout
 
-        # 3. Packaged `scripts/lens-cmd` marks them read (defaulting recipient from NEXUS_NAME).
+        # 3. Packaged `scripts/lens-cmd` marks them read (defaulting recipient from the Nexus caller).
         r_read = subprocess.run(
             [str(launcher), "--home", str(home), "inbox", "read"],
             env=env_clean,
@@ -561,7 +596,8 @@ def test_inbox_list_and_read_work_with_system_python_stdlib_over_unix_socket(mon
 
 
 def test_projects_page_save_outputs_canonical_link(monkeypatch, capsys):
-    import io
+    monkeypatch.setattr(cli, "resolve_caller", caller)
+    monkeypatch.setenv("LENS_WHO", "untrusted")
 
     class FakeClient:
         async def __aenter__(self):
@@ -572,6 +608,7 @@ def test_projects_page_save_outputs_canonical_link(monkeypatch, capsys):
 
         async def invoke(self, command, args):
             assert command == "projects.project_doc_write"
+            assert args["author"] == "Tester"
             return {
                 "project_id": args["project_id"],
                 "kind": args["kind"],
@@ -584,7 +621,7 @@ def test_projects_page_save_outputs_canonical_link(monkeypatch, capsys):
     monkeypatch.setattr(cli, "LensClient", lambda *a, **k: FakeClient())
     monkeypatch.setattr(sys, "stdin", io.StringIO("# Screen Inventory\n"))
     rc = cli.main(
-        ["projects", "page", "save", "proj_1", "reports", "screen-inventory", "--create-only", "--who", "Tester"],
+        ["projects", "page", "save", "proj_1", "reports", "screen-inventory", "--create-only"],
     )
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
@@ -597,7 +634,7 @@ def test_projects_page_save_outputs_canonical_link(monkeypatch, capsys):
 
     monkeypatch.setattr(sys, "stdin", io.StringIO("# Template\n"))
     rc_tpl = cli.main(
-        ["projects", "page", "save", "proj_1", "templates", "my-tpl", "--create-only", "--who", "Tester"],
+        ["projects", "page", "save", "proj_1", "templates", "my-tpl", "--create-only"],
     )
     assert rc_tpl == 0
     out_tpl = json.loads(capsys.readouterr().out)
@@ -646,7 +683,7 @@ def test_ticket_completion_rejects_ambiguous_commands(words):
 
 def test_ticket_completion_never_falls_back_to_renderer(monkeypatch, capsys):
     monkeypatch.setenv("LENS_CDP_URL", "http://localhost:9999")
-    monkeypatch.delenv("LENS_WHO", raising=False)
+    monkeypatch.setattr(cli, "resolve_caller", caller)
     monkeypatch.setattr(cli, "LensClient", lambda *a: pytest.fail("unexpected renderer fallback"))
     client = Client([("projects.ref_lookup", cli.UnsupportedSocketKindError("old socket"))])
     monkeypatch.setattr(cli, "UnixSocketBoardClient", lambda home: client)
@@ -670,20 +707,20 @@ def test_thread_cli_keeps_hex_addresses_and_machine_focus(capsys):
         ("comments.thread_resolve", {"thread": {"id": "t"}, "entry": entry}),
         ("comments.entries_list", {"thread_id": "t", "entries": [entry]}),
     ])
-    args = cli.parser().parse_args(["thread", "history", ref])
+    args = connected_args(["thread", "history", ref])
     asyncio.run(cli.execute(args, client, io.StringIO()))
     assert client.calls[0] == ("comments.thread_resolve", {"ref": ref})
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [
         {"id": "t", "entry": entry}, entry,
     ]
-    calls = execute(["reply", "t-12/th-1:0af", "--who", "label"], [
+    calls = execute(["reply", "t-12/th-1:0af"], [
         ("comments.agent_reply", {"address": "TH-1:0af:001"}),
     ], "test", noun="thread")
     assert calls[0][1]["ref"] == "T-12/TH-1:0af"
 
 
 def test_thread_cli_never_retries_shared_errors_or_prints_mixed_pages(capsys):
-    args = cli.parser().parse_args(["thread", "history", "T-1/TH-1"])
+    args = connected_args(["thread", "history", "T-1/TH-1"])
     for replies in [
         [("comments.thread_resolve", cli.CliError("Invalid discussion"))],
         [("comments.thread_resolve", {"thread": {"id": "t"}}),
@@ -708,7 +745,7 @@ def test_thread_cli_never_retries_shared_errors_or_prints_mixed_pages(capsys):
     ],
 )
 def test_windows_reports_plain_guidance_without_traceback(monkeypatch, capsys, argv, expected):
-    monkeypatch.setattr(cli, "_supports_unix_peer_socket", lambda: False)
+    monkeypatch.setattr(cli, "_supports_local_peer_transport", lambda: False)
     monkeypatch.delenv("LENS_CDP_URL", raising=False)
     rc = cli.main(argv)
     err = capsys.readouterr().err

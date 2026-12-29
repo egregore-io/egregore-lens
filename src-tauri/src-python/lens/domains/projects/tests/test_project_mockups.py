@@ -148,6 +148,7 @@ def _cli(argv: list[str], client: _WireClient) -> str:
     from lens import cli
 
     args = cli.parser().parse_args(argv)
+    args.caller = cli.Caller("a_s_sender", "sender", "s_sender", "agent")
     out = io.StringIO()
     with redirect_stdout(out):
         asyncio.run(cli.execute(args, client, io.StringIO()))
@@ -162,10 +163,10 @@ def test_cli_path_and_new_accept_id_or_name(data_home: Path):
     assert _cli(["projects", "mockups", "path", project_id], client) == f"{root}\n"
     assert _cli(["projects", "mockups", "path", "mockup home"], client) == f"{root}\n"
 
-    out = _cli(["projects", "mockups", "new", "Mockup Home", "t1754-integrations", "--owner", "Orator"], client)
+    out = _cli(["projects", "mockups", "new", "Mockup Home", "t1754-integrations"], client)
     assert out == f"{root / 't1754-integrations-mockups'}\n"
-    assert (root / "t1754-integrations-mockups" / ".mockup-owner").read_text(encoding="utf-8") == "Orator\n"
-    assert _cli(["projects", "mockups", "new", project_id, "t1754-integrations", "--owner", "Orator"], client) == out
+    assert (root / "t1754-integrations-mockups" / ".mockup-owner").read_text(encoding="utf-8") == "sender\n"
+    assert _cli(["projects", "mockups", "new", project_id, "t1754-integrations"], client) == out
 
 
 def test_cli_refuses_a_bad_topic_before_contacting_lens(capsys: pytest.CaptureFixture[str]):

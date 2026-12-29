@@ -12,6 +12,7 @@ import type {
   EmittedPatchBatch,
   LiveStreamReducerState,
   RailSummary,
+  StreamAuthority,
 } from "./liveStreamReducer";
 
 type LiveStreamStats = LiveStreamReducerState["stats"];
@@ -62,6 +63,8 @@ export class LiveStreamClient {
   private railByLane = new Map<string, RailSummary>();
   private railListeners = new Map<string, Set<RailListener>>();
   private railAnyListeners = new Set<RailListener>();
+  private railResetListeners = new Set<() => void>();
+  private lastAuthority: StreamAuthority | null = null;
   private chatListeners = new Map<string, Set<ChatListener>>();
   private statsListeners = new Set<StatsListener>();
   private readErrorListeners = new Set<ReadErrorListener>();
@@ -139,6 +142,38 @@ export class LiveStreamClient {
     return this.railByLane.get(laneKey);
   }
 
+  setAuthority(authority: StreamAuthority): void {
+    const prev = this.lastAuthority;
+    const identityChanged =
+      prev !== null &&
+      ((prev.gateway !== null && prev.gateway !== authority.gateway) ||
+        (prev.viewer !== null && prev.viewer !== authority.viewer) ||
+        (prev.sourceGeneration !== null &&
+          authority.sourceGeneration !== null &&
+          prev.sourceGeneration !== authority.sourceGeneration));
+    this.lastAuthority = authority;
+    if (identityChanged) this.clearRailCache();
+    this.worker?.postMessage({ type: "set_authority", ...authority });
+  }
+
+  reset(): void {
+    this.clearRailCache();
+    this.worker?.postMessage({ type: "reset" });
+  }
+
+  subscribeRailReset(listener: () => void): () => void {
+    this.railResetListeners.add(listener);
+    return () => this.railResetListeners.delete(listener);
+  }
+
+  private clearRailCache(): void {
+    if (this.railByLane.size === 0) return;
+    this.railByLane.clear();
+    for (const listener of this.railResetListeners) {
+      this.notifySafe(listener);
+    }
+  }
+
   subscribeRail(laneKey: string, listener: RailListener): () => void {
     let set = this.railListeners.get(laneKey);
     if (!set) {
@@ -205,6 +240,8 @@ export class LiveStreamClient {
     this.worker = null;
     this.railListeners.clear();
     this.railAnyListeners.clear();
+    this.railResetListeners.clear();
+    this.railByLane.clear();
     this.chatListeners.clear();
     this.statsListeners.clear();
     this.readErrorListeners.clear();
@@ -220,6 +257,9 @@ export class LiveStreamClient {
       const port = this.pendingPort;
       this.pendingPort = null;
       worker.postMessage({ type: "attach-port" }, [port]);
+    }
+    if (this.lastAuthority) {
+      worker.postMessage({ type: "set_authority", ...this.lastAuthority });
     }
     if (this.visibleLanes.length > 0) {
       worker.postMessage({
@@ -241,6 +281,7 @@ export class LiveStreamClient {
       this.ackSecondFrameId = null;
     }
     this.pendingAckSeq = null;
+    this.clearRailCache();
     try {
       this.worker?.terminate();
     } catch {}
@@ -294,6 +335,11 @@ export class LiveStreamClient {
       for (const listener of this.readErrorListeners) {
         this.notifySafe(() => listener(payload));
       }
+      return;
+    }
+
+    if (msg.type === "authority-reset" || msg.type === "reset-ok") {
+      this.clearRailCache();
       return;
     }
 

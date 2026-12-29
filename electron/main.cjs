@@ -117,6 +117,7 @@ const { resolveCoreFeatureSwitches } = require("./coreFeatureSwitches.cjs");
 const coreSwitches = resolveCoreFeatureSwitches(process.env);
 const { createCoreBridgeHost } = require("./coreBridgeHost.cjs");
 const { createBridgeLiveHost } = require("./bridgeLiveHost.cjs");
+const { createStreamPortBridge } = require("./streamPortBridge.cjs");
 const { registerPluginRegistryIpc } = require("./pluginRegistry.cjs");
 const { dataHomeOf, prepareDataHome } = require("./dataHome.cjs");
 const { createFileWatch } = require("./fileWatch.cjs");
@@ -393,6 +394,9 @@ class PythonBridge {
       discussions.heard({ channel: message.event, payload: message.payload });
       // The lanes that the main process asked for itself.
       if (message.event.startsWith("lanes:comments-")) return;
+      if (message.event === "nexus:session-stream" && streamPortBridge.size() > 0) {
+        streamPortBridge.forwardEvent(message.event, message.payload);
+      }
       for (const win of BrowserWindow.getAllWindows()) {
         sendToWindow(win, "lens:event", {
           event: message.event,
@@ -405,6 +409,23 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
+const streamPortBridge = createStreamPortBridge({
+  invoke: (cmd, args) => {
+    if (bridge.shuttingDown || signalQuitRequested) {
+      return Promise.reject(new Error("bridge_shutting_down"));
+    }
+    return bridge.invoke(cmd, args);
+  },
+});
+ipcMain.on("lens:stream-port-attach", (event) => {
+  if (event.senderFrame && event.sender.mainFrame && event.senderFrame !== event.sender.mainFrame) return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) streamPortBridge.attach(win);
+});
+ipcMain.on("lens:stream-port-detach", (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win) streamPortBridge.detach(win);
+});
 const commentFiles = createCommentFileService({
   root: path.join(resolveLensDataHome(), "comment-files"),
   fork: () => utilityProcess.fork(path.join(__dirname, "commentFileWorker.cjs"),
@@ -2016,6 +2037,7 @@ app.on("activate", () => {
 app.on("before-quit", () => {
   // quitting keeps every pop-out (and its tabs) for the next start.
   quittingWorkbench = true;
+  streamPortBridge.closeAll();
   if (!signalQuitRequested && nexusSupervisor.getStatus()?.ownership === "service") {
     showFirstCloseNoticeOnce({
       dataHome: resolveLensDataHome(),

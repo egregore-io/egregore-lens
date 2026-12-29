@@ -164,6 +164,13 @@ type LaneRecord = {
   partialRowOffsets: Map<string, PartialProgress>;
 };
 
+export type StreamAuthority = {
+  readonly gateway: string | null;
+  readonly sourceGeneration: string | null;
+  readonly viewer: string | null;
+  readonly awaitingProof: boolean;
+};
+
 export type LiveStreamReducerState = {
   lanes: Map<string, LaneRecord>;
   visibleLanes: Set<string>;
@@ -177,6 +184,9 @@ export type LiveStreamReducerState = {
   lastFlowingEmitAt: number;
   seq: number;
   lastAckedSeq: number;
+  authority: StreamAuthority;
+  fencedGenerations: Set<string>;
+  authorityEpoch: number;
   stats: {
     eventsIn: number;
     batchesOut: number;
@@ -205,6 +215,14 @@ export function createLiveStreamState(opts?: {
     lastFlowingEmitAt: -Infinity,
     seq: 0,
     lastAckedSeq: 0,
+    authority: {
+      gateway: null,
+      sourceGeneration: null,
+      viewer: null,
+      awaitingProof: false,
+    },
+    fencedGenerations: new Set(),
+    authorityEpoch: 0,
     stats: {
       eventsIn: 0,
       batchesOut: 0,
@@ -1046,4 +1064,230 @@ export function flushLiveStreamPatches(
   state.stats.chatPatchesOut += chats.length;
 
   return { seq: state.seq, rail, chats, hasMore };
+}
+
+function canonicalStreamLaneKey(raw: Record<string, unknown>): string | null {
+  if (typeof raw.laneKey === "string" && raw.laneKey.trim().length > 0) {
+    return raw.laneKey.trim();
+  }
+  const gateway = typeof raw.gateway === "string" ? raw.gateway.trim() : "";
+  const agentId = typeof raw.agentId === "string" ? raw.agentId.trim() : "";
+  const sessionId = typeof raw.runtimeSessionId === "string" ? raw.runtimeSessionId.trim() : "";
+  const node = typeof raw.node === "string" ? raw.node.trim().toLowerCase() : "";
+  if (gateway && agentId && sessionId) {
+    return node
+      ? JSON.stringify([gateway, agentId, sessionId, node])
+      : JSON.stringify([gateway, agentId, sessionId]);
+  }
+  if (typeof raw.session === "string" && raw.session.trim().length > 0) {
+    return raw.session.trim();
+  }
+  return null;
+}
+
+/**
+ * Pure adapter converting real `nexus:session-stream` mutation payloads into
+ * zero or more `RawStreamInput` events for `applyLiveStreamEvent`.
+ *
+ * Returns an empty array for payloads missing identity or ops handled outside
+ * the reducer (such as ephemeral `text_preview` frames).
+ */
+export function adaptSessionStreamMutation(payload: unknown): RawStreamInput[] {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
+  const raw = payload as Record<string, unknown>;
+  const op = typeof raw.op === "string" ? raw.op : "";
+  if (!op || op === "text_preview") return [];
+  const laneKey = canonicalStreamLaneKey(raw);
+  const agentId =
+    (typeof raw.agentId === "string" && raw.agentId.trim()) ||
+    (typeof raw.session === "string" && raw.session.trim()) ||
+    "";
+  if (!laneKey || !agentId) return [];
+
+  if (op === "upsert" && raw.row && typeof raw.row === "object") {
+    const normalized = normalizeReadReplyRows({ rows: [raw.row] });
+    const row = normalized[0];
+    if (!row) return [];
+    const out: RawStreamInput[] = [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "upsert",
+      row,
+    }];
+    const rowObj = raw.row as Record<string, unknown>;
+    if (rowObj.turnFailed === true) {
+      out.push({
+        type: "stream_event",
+        laneKey,
+        agentId,
+        op: "turn_failure",
+        turnFailed: true,
+      });
+    } else if (rowObj.turnEnded === true || rowObj.settled === true) {
+      out.push({
+        type: "stream_event",
+        laneKey,
+        agentId,
+        op: "turn_active",
+        turnActive: false,
+      });
+    }
+    return out;
+  }
+  if (op === "append_text" && typeof raw.rowId === "string" && typeof raw.delta === "string") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "append_text",
+      rowId: raw.rowId,
+      delta: raw.delta,
+    }];
+  }
+  if (op === "remove" && typeof raw.rowId === "string") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "remove",
+      rowId: raw.rowId,
+    }];
+  }
+  if (op === "turn_active" && typeof raw.turnActive === "boolean") {
+    const out: RawStreamInput[] = [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "turn_active",
+      turnActive: raw.turnActive,
+    }];
+    if (raw.turnFailed === true || typeof raw.turnError === "string") {
+      out.push({
+        type: "stream_event",
+        laneKey,
+        agentId,
+        op: "turn_failure",
+        turnFailed: true,
+      });
+    } else if (raw.turnFailed === false || raw.turnError === null) {
+      out.push({
+        type: "stream_event",
+        laneKey,
+        agentId,
+        op: "turn_failure",
+        turnFailed: false,
+      });
+    }
+    return out;
+  }
+  if (op === "turn_failure") {
+    // observe.py emits `turnError: null` to clear a failure, and a string
+    // (including "") when a turn failed. Never treat `null` as a failure.
+    const failed =
+      typeof raw.turnFailed === "boolean"
+        ? raw.turnFailed
+        : typeof raw.turnError === "string";
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "turn_failure",
+      turnFailed: failed,
+    }];
+  }
+  if (op === "settle" && typeof raw.rowId === "string") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "settle",
+      rowId: raw.rowId,
+    }];
+  }
+  if (op === "question") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "question",
+      waiting: raw.waiting !== false,
+    }];
+  }
+  if (op === "step") {
+    return [{
+      type: "stream_event",
+      laneKey,
+      agentId,
+      op: "step",
+      currentStep: typeof raw.currentStep === "string" ? raw.currentStep : null,
+    }];
+  }
+  return [];
+}
+
+const MAX_FENCED_GENERATIONS = 64;
+
+/**
+ * Update the worker's admitted gateway/generation/viewer authority.
+ *
+ * When gateway, sourceGeneration, or viewer changes, fences the displaced
+ * generation, clears all lane/rail/chat state, and bumps `authorityEpoch` so
+ * delayed events from the prior authority can never repopulate the rail.
+ */
+export function setLiveStreamAuthority(
+  state: LiveStreamReducerState,
+  next: Partial<StreamAuthority>,
+): boolean {
+  const gateway = next.gateway?.trim() || null;
+  const sourceGeneration = next.sourceGeneration?.trim() || null;
+  const viewer = next.viewer?.trim() || null;
+  const awaitingProof = Boolean(next.awaitingProof);
+  const prev = state.authority;
+  const identityChanged =
+    (prev.gateway !== null && prev.gateway !== gateway) ||
+    (prev.viewer !== null && prev.viewer !== viewer) ||
+    (prev.sourceGeneration !== null &&
+      sourceGeneration !== null &&
+      prev.sourceGeneration !== sourceGeneration);
+  if (identityChanged) {
+    if (prev.sourceGeneration && prev.sourceGeneration !== sourceGeneration) {
+      state.fencedGenerations.add(prev.sourceGeneration);
+      if (state.fencedGenerations.size > MAX_FENCED_GENERATIONS) {
+        const oldest = state.fencedGenerations.values().next().value;
+        if (oldest !== undefined) state.fencedGenerations.delete(oldest);
+      }
+    }
+    state.lanes.clear();
+    state.dirtyRailLanes.clear();
+    state.dirtyChatLanes.clear();
+    state.immediatePending = false;
+    state.awaitingFrameAck = false;
+    state.lastFlowingEmitAt = -Infinity;
+    state.authorityEpoch += 1;
+  }
+  state.authority = { gateway, sourceGeneration, viewer, awaitingProof };
+  return identityChanged;
+}
+
+/**
+ * Reject raw port payloads that arrive during a generation hold or carry a
+ * mismatched gateway or fenced/stale sourceGeneration.
+ */
+export function admitsRawStreamMutation(
+  state: LiveStreamReducerState,
+  payload: unknown,
+): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const auth = state.authority;
+  if (auth.awaitingProof) return false;
+  const raw = payload as Record<string, unknown>;
+  const gateway = typeof raw.gateway === "string" ? raw.gateway.trim() : "";
+  if (auth.gateway && gateway && gateway !== auth.gateway) return false;
+  const sourceGen = typeof raw.sourceGeneration === "string" ? raw.sourceGeneration.trim() : "";
+  if (sourceGen) {
+    if (state.fencedGenerations.has(sourceGen)) return false;
+    if (auth.sourceGeneration && sourceGen !== auth.sourceGeneration) return false;
+  }
+  return true;
 }

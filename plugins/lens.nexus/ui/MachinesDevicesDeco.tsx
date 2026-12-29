@@ -46,7 +46,7 @@ import {
 import { Avatar } from "./components/NexusDirectory";
 import { InviteComputer } from "./linking/InviteComputer";
 import { JoinComputer } from "./linking/JoinComputer";
-import { PanelHead, useSeenChoice, WhoTheySee } from "./linking/linkParts";
+import { OpenTheWay, PanelHead, useSeenChoice, WhoTheySee } from "./linking/linkParts";
 import { PairPhone } from "./linking/PairPhone";
 import { useNexusSnapshot } from "./hooks";
 import type { NexusUi } from "./runtime";
@@ -369,8 +369,8 @@ function WayInDetail({
           <strong>Open the way in</strong>
           <small>
             {model.wayIn.enabled
-              ? "Phones and browsers can reach this computer."
-              : "Closed. Phones and browsers cannot reach this computer."}
+              ? "Phones and browsers can reach this computer. Links between computers stay separate."
+              : "Closed for phones and browsers. Links between computers stay unaffected."}
           </small>
         </div>
         <button
@@ -895,7 +895,9 @@ function DetailPanel({
         <div className="nx-md-sheet-head">
           <div>
             <h2>The way in</h2>
-            <p className="nx-md-sheet-sub">{model.wayIn.wayName}</p>
+            <p className="nx-md-sheet-sub">
+              Phones and browsers · {model.wayIn.wayName}
+            </p>
           </div>
         </div>
         <WayInDetail model={model} busyKey={busyKey} actions={actions} />
@@ -1216,8 +1218,8 @@ export function MachinesDevicesDeco({
       <header className="nx-md-head">
         <div className="nx-md-head-title">
           <h1>Machines and Devices</h1>
-          <p className="nx-md-status">
-            {model.connectedCount} connected
+          <p className="nx-md-status" data-testid="reach-status-summary">
+            {model.statusSummary}
             {firstPending ? (
               <>
                 {", "}
@@ -1355,7 +1357,8 @@ export function MachinesDevicesDeco({
                   <span className="nx-md-door-mark">
                     <Network size={18} aria-hidden="true" />
                   </span>
-                  <span className="nx-md-door-label">{model.wayIn.wayName}</span>
+                  <span className="nx-md-door-label">Phones &amp; browsers</span>
+                  <span className="nx-md-door-sub">{model.wayIn.wayName}</span>
                 </button>
                 <button
                   type="button"
@@ -1543,7 +1546,9 @@ export function MachinesDevicesDeco({
                     <Network size={18} aria-hidden="true" />
                     {model.wayIn.wayName}
                   </span>
-                  <span className="nx-md-way-hint">{model.wayIn.wayHint}</span>
+                  <span className="nx-md-way-hint">
+                    Phones and browsers · {model.wayIn.wayHint}
+                  </span>
                 </button>
               </section>
             </div>
@@ -1924,6 +1929,15 @@ export function MachinesDevicesDeco({
                 state={state}
                 actions={actions}
                 ui={ui}
+              />
+            ) : state.sheet.kind === "open_way" ? (
+              <OpenTheWay
+                ui={ui}
+                wayIn={model.wayIn}
+                consentRequired={Boolean(state.sheet.consentRequired)}
+                onOpened={actions.completeOpenWay}
+                onCancel={actions.closeSheet}
+                onOtherWay={() => actions.openItem("door")}
               />
             ) : state.sheet.kind === "add" ? (
               <AddSheetContent

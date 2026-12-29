@@ -233,6 +233,20 @@ describe("machinesDevicesCommands security invariants", () => {
     expect(sanitized).not.toContain("inv_SuperSecretCode");
     expect(sanitized).not.toContain("topsecret999");
 
+    const rawConsent = sanitizeReachError(
+      new Error("[relay_consent_required] explicit relayConsentAccepted=true is required to enable relay mode"),
+    );
+    expect(rawConsent).not.toContain("relay_consent_required");
+    expect(rawConsent).not.toContain("relayConsentAccepted");
+    expect(rawConsent).toMatch(/Egregore relay/i);
+
+    const rawField = sanitizeReachError(
+      new Error("[invalid_request] carrierMode=relay rejected for relayUrl"),
+    );
+    expect(rawField).not.toContain("invalid_request");
+    expect(rawField).not.toContain("carrierMode");
+    expect(rawField).not.toContain("relayUrl");
+
     const { ui } = makeMockUi(async (cmd) => {
       if (cmd === "link_accept") {
         throw new Error(`Invalid invite ${secretInvite} (${secretUrl}) ${secretToken}`);

@@ -1374,7 +1374,7 @@ def begin_binary_file_edit(
         staged_candidate = os.path.join(staging_dir, staged_name)
         sfd = os.open(
             staged_candidate,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC | getattr(os, "O_BINARY", 0),
             0o600,
         )
         try:

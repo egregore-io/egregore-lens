@@ -953,7 +953,7 @@ export function useBinaryFileEditing({
       cancelSaveConfirmation,
       confirmSave,
       confirmSubtitle: validatedClean
-        ? "officecli validate: 0 errors · atomic rename (Esc to cancel)"
+        ? "officecli validate: no new errors · atomic rename (Esc to cancel)"
         : "Atomic rename on disk (Esc to cancel)",
       confirmingSave: editing && confirmingSave,
       dirty: editing && dirty,

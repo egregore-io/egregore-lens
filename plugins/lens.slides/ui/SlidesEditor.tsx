@@ -147,6 +147,18 @@ function detectLeakedStageMutation(
   return false;
 }
 
+function inspectionFailure(deck: SlidesInspectResult): string | null {
+  if (deck.error) return deck.error;
+  if (!Array.isArray(deck.slides) || deck.slideCount !== deck.slides.length) {
+    return "Lens could not read all slides in this presentation.";
+  }
+  if (!deck.officecliAvailable) return "The presentation preview requires officecli.";
+  if (deck.slideCount === 0 && (deck.legacyPpt || deck.oversize)) {
+    return "Open this presentation in its default app to view the slides.";
+  }
+  return null;
+}
+
 function errorText(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message.trim()) return cause.message.trim();
   if (typeof cause === "string" && cause.trim()) return cause.trim();
@@ -228,7 +240,7 @@ export function SlidesEditor({
     stagedPath: string | null;
   } | null>(null);
   const opChainRef = useRef<Promise<void>>(Promise.resolve());
-  const pendingAddFirstSlideRef = useRef(false);
+  const pendingAddFirstSlideRef = useRef<string | null>(null);
 
   const pendingTextRef = useRef<PendingTextEdit | null>(
     binarySession?.grantId ? initialCached?.inlineTextDraft ?? null : null,
@@ -427,11 +439,11 @@ export function SlidesEditor({
   );
   const isReadOnlyBlocked = isLegacyPpt || isOversize || isOfficecliUnavailable;
   const isEditMode = Boolean(
-    mode === "edit" && binarySession && !isReadOnlyBlocked && !loading,
+    mode === "edit" && binarySession && deck && !inspectError && !isReadOnlyBlocked && !loading,
   );
 
-  const slides = deck?.slides ?? [];
-  const slideCount = deck?.slideCount ?? slides.length;
+  const slides = inspectError ? [] : deck?.slides ?? [];
+  const slideCount = slides.length;
   const safeSlideIndex =
     slides.length > 0 ? Math.min(Math.max(0, activeSlideIndex), slides.length - 1) : 0;
   const activeSlide = slides.length > 0 ? slides[safeSlideIndex] ?? null : null;
@@ -560,7 +572,7 @@ export function SlidesEditor({
       },
     ): Promise<DispatchOpsOutcome> => {
       const session = binarySessionRef.current;
-      if (!session || ops.length === 0) {
+      if (!session || !inspectedTargetRef.current || ops.length === 0) {
         return Promise.resolve({ ok: false, stale: true, error: "No active edit session." });
       }
       if (failedStageRef.current?.unknownStage) {
@@ -878,6 +890,9 @@ export function SlidesEditor({
         });
         if (!isTargetStillCurrent(epoch, captured)) return;
 
+        const failure = inspectionFailure(inspected);
+        if (failure) throw new Error(failure);
+
         if (detectLeakedStageMutation(inspected, deckRef.current, currentFailed)) {
           const unknownMsg =
             "Staged presentation reflects the failed edit and is in an unknown state. Discard all edits and reopen Edit from disk.";
@@ -985,11 +1000,15 @@ export function SlidesEditor({
     const inspectTask = invokeRef.current<SlidesInspectResult>("inspect", args).then(
       (res) => {
         if (!isTargetStillCurrent(epoch, captured)) return;
-        inspectedTargetRef.current = { epoch, ...captured };
+        const addFirstSlide = pendingAddFirstSlideRef.current === captured.path;
+        pendingAddFirstSlideRef.current = null;
+        const failure = inspectionFailure(res);
         deckRef.current = res;
         setDeck(res);
         setLoading(false);
-        setInspectError(null);
+        setInspectError(failure);
+        if (failure) return;
+        inspectedTargetRef.current = { epoch, ...captured };
 
         const nextIdx =
           res.slides.length > 0
@@ -1084,14 +1103,13 @@ export function SlidesEditor({
 
         // Complete deferred "Add first slide" flow when user clicked it in Read mode.
         if (
-          pendingAddFirstSlideRef.current &&
+          addFirstSlide &&
           captured.grantId &&
           res.slideCount === 0 &&
           !res.legacyPpt &&
           !res.oversize &&
           res.officecliAvailable
         ) {
-          pendingAddFirstSlideRef.current = false;
           void dispatchOps(
             [{ op: "add_slide", afterIndex: 0, title: "Untitled Slide" }],
             { nextSlideIndex: 0 },
@@ -1100,6 +1118,9 @@ export function SlidesEditor({
       },
       (cause) => {
         if (!isTargetStillCurrent(epoch, captured)) return;
+        pendingAddFirstSlideRef.current = null;
+        deckRef.current = null;
+        setDeck(null);
         setLoading(false);
         setInspectError(errorText(cause, "Failed to inspect presentation."));
       },
@@ -1281,7 +1302,7 @@ export function SlidesEditor({
   useEffect(() => {
     registerDiscardHandlerRef.current(() => {
       requestEpochRef.current += 1;
-      pendingAddFirstSlideRef.current = false;
+      pendingAddFirstSlideRef.current = null;
       clearPendingTimers(true);
       const session = binarySessionRef.current;
       if (session) {
@@ -1710,9 +1731,9 @@ export function SlidesEditor({
       void handleAddSlide();
       return;
     }
-    pendingAddFirstSlideRef.current = true;
+    pendingAddFirstSlideRef.current = file.path;
     onRequestModeChange("edit");
-  }, [handleAddSlide, isEditMode, onRequestModeChange]);
+  }, [file.path, handleAddSlide, isEditMode, onRequestModeChange]);
 
   const handleMoveSlideUp = useCallback(
     async (slideNumber: number) => {
@@ -1899,7 +1920,7 @@ export function SlidesEditor({
     </>
   ) : isOfficecliUnavailable ? (
     <>
-      <strong>Read-only</strong> · officecli binary unavailable — install officecli
+      <strong>Read-only</strong> · officecli binary unavailable — reinstall Lens
       or open in default app to view and edit.
     </>
   ) : null;
@@ -2068,6 +2089,7 @@ export function SlidesEditor({
           activeSlideIndex={safeSlideIndex}
           open={filmstripOpen}
           loading={loading}
+          unavailable={Boolean(inspectError)}
           editable={isEditMode}
           busy={effectiveBusy || failedStageUnknown}
           liveTitleOverride={liveTitleOverride}
@@ -2097,7 +2119,7 @@ export function SlidesEditor({
                 ? { dataPath: inlineTextDraft.dataPath, text: inlineTextDraft.text }
                 : null
             }
-            canAddFirstSlide={!isReadOnlyBlocked}
+            canAddFirstSlide={!isReadOnlyBlocked && !effectiveBusy && !failedStageUnknown}
             onSelectElement={handleSelectElement}
             onInlineTextChange={handleInlineTextChange}
             onInlineTextBlur={handleInlineTextBlur}
@@ -2180,7 +2202,7 @@ export function SlidesEditor({
               </button>
 
               <span className="sl-nav-count" data-testid="slides-nav-count">
-                {loading
+                {loading || inspectError
                   ? "— / —"
                   : slideCount > 0
                     ? `${safeSlideIndex + 1} / ${slideCount}`

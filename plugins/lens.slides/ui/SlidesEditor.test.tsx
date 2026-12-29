@@ -193,10 +193,67 @@ describe("SlidesEditor operational states", () => {
 
     const banner = await screen.findByTestId("slides-ro-banner");
     expect(banner.textContent).toContain("officecli binary unavailable");
+    expect(screen.queryByTestId("slides-empty-state")).toBeNull();
     expect(props.onEditCapabilityChange).toHaveBeenLastCalledWith({
       editable: false,
       disabledReason: "officecli binary unavailable",
     });
+  });
+
+  it("blocks a deferred insert and Save if staged inspection reports an error", async () => {
+    const backend = createFakeSlidesBackend([]);
+    let validate: (() => Promise<{ valid: boolean }>) | null = null;
+    const props = makeBaseProps({
+      registerBeforeSaveValidate: (fn) => { validate = fn; },
+    });
+    const view = render(<SlidesEditor {...props} invoke={backend.invoke} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add first slide" }));
+
+    const inspect = asInvoke(async (verb: string, args: Record<string, unknown>) => {
+      const result = await backend.invoke<SlidesInspectResult>(verb, args);
+      return { ...result, error: "Unsupported presentation format" };
+    });
+    view.rerender(
+      <SlidesEditor
+        {...props}
+        mode="edit"
+        binarySession={{
+          grantId: "grant-staged",
+          stagedPath: "/tmp/staging/staged.pptx",
+          sha256: "abc",
+          sizeBytes: 12_000,
+        }}
+        invoke={inspect}
+      />,
+    );
+
+    await screen.findByTestId("slides-error-state");
+    expect(screen.queryByTestId("slides-empty-state")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add slide", hidden: true })).toBeNull();
+    expect((await validate!()).valid).toBe(false);
+    expect(backend.calls.map(({ verb }) => verb)).toEqual(["inspect", "inspect"]);
+  });
+
+  it("keeps the slide visible without guessed resize targets for unpositioned elements", async () => {
+    const slides = makeSampleSlides();
+    const title = slides[0]!.elements[0]!;
+    title.x = null;
+    const backend = createFakeSlidesBackend(slides);
+    const props = makeBaseProps({
+      mode: "edit",
+      binarySession: {
+        grantId: "grant-layout",
+        stagedPath: "/tmp/staging/layout.pptx",
+        sha256: "abc",
+        sizeBytes: 12_000,
+      },
+    });
+    render(<SlidesEditor {...props} invoke={backend.invoke} />);
+    const layer = await screen.findByTestId("slides-html-layer");
+    expect(within(layer).getByText(title.text)).toBeTruthy();
+    const overlay = screen.getByTestId("slides-overlay-layer");
+    expect(within(overlay).queryByRole("button", { name: /title Title/ })).toBeNull();
+    expect(within(overlay).getByRole("button", { name: /picture Hero/ })).toBeTruthy();
   });
 
   it("renders Empty state (0 slides), hides contextual Edit toolbar, and Add first slide switches into Edit & inserts slide", async () => {

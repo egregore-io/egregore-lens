@@ -2,7 +2,7 @@
 
 Covers:
 - Plugin manifest + BackendHost loading via ``load_bundled_plugins``
-- ``slides.status`` resolving real officecli v1.0.87
+- ``slides.status`` resolving real officecli
 - Read-only ``slides.inspect`` (verifying original ``.pptx`` is byte- & mtime-untouched)
 - Full edit round-trip through C30 binary door:
   begin_binary_file_edit -> set_text, set_style, set_bounds, add_textbox, add_shape,
@@ -1460,3 +1460,127 @@ def test_real_dispatch_discard_during_apply_ops_cleans_stage_and_history_on_exit
     assert retired_save["status"] == "refused"
     assert retired_save["refusal"] == "retired"
     assert deck_path.read_bytes() == original_bytes
+
+
+def test_editing_one_word_preserves_the_other_runs_link_and_bullet(tmp_path):
+    import xml.etree.ElementTree as ET
+    from zipfile import ZipFile
+
+    deck = tmp_path / "formatted.pptx"
+    _create_fixture_pptx(deck)
+    binary = resolve_officecli_path()
+    assert binary is not None
+    shape = "/slide[1]/shape[@id=2]"
+    paragraph = shape + "/paragraph[1]"
+    try:
+        run_officecli_json(
+            ["add", str(deck), paragraph, "--type", "run", "--prop", "text= headline",
+             "--prop", "bold=true", "--prop", "color=#FF0000", "--prop", "link=https://example.com"],
+            binary=binary,
+        )
+        run_officecli_json(
+            ["set", str(deck), paragraph, "--prop", "level=1", "--prop", "bullet=disc"],
+            binary=binary,
+        )
+    finally:
+        close_officecli_session(deck, binary=binary, strict=True)
+
+    _open_in_files(deck)
+    edit = _run(dispatch(
+        "workspace.begin_staged_binary_file_edit",
+        {"path": str(deck), "visit_id": VISIT},
+        object(),
+    )).model_dump()
+    stage = {key: edit[key] for key in ("grant_id", "staged_path")}
+    try:
+        _run(dispatch("slides.apply_ops", {
+            **stage,
+            "ops": [{"op": "set_text", "dataPath": shape, "text": "Launch Deck summary"}],
+        }, object()))
+        with ZipFile(stage["staged_path"]) as pptx:
+            slide = ET.fromstring(pptx.read("ppt/slides/slide1.xml"))
+            relationships = ET.fromstring(pptx.read("ppt/slides/_rels/slide1.xml.rels"))
+        p = slide.find(".//{*}sp/{*}txBody/{*}p")
+        assert p.find("{*}pPr").get("lvl") == "1"
+        assert p.find("{*}pPr/{*}buChar").get("char") == "•"
+        runs = p.findall("{*}r")
+        assert [run.find("{*}t").text for run in runs] == ["Launch Deck", " summary"]
+        style = runs[1].find("{*}rPr")
+        assert style.get("b") in {"1", "true"}
+        assert style.find("{*}solidFill/{*}srgbClr").get("val") == "FF0000"
+        link = style.find("{*}hlinkClick")
+        link_id = link.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+        assert relationships.find(f"{{*}}Relationship[@Id='{link_id}']").get("Target").rstrip("/") == "https://example.com"
+    finally:
+        _run(dispatch(
+            "workspace.discard_binary_file_edit",
+            {"grant_id": edit["grant_id"], "visit_id": VISIT},
+            object(),
+        ))
+
+
+def test_unknown_officecli_cannot_enable_first_slide():
+    from lens_slides.officecli import require_supported_version
+
+    for version in (None, "development", "1.0.169"):
+        with pytest.raises(OfficeCliError):
+            require_supported_version(version)
+
+
+def test_empty_slide_list_requires_an_empty_presentation(tmp_path, monkeypatch):
+    from lens_slides import officecli
+
+    deck = tmp_path / "nonempty.pptx"
+    _create_fixture_pptx(deck)
+    exe = resolve_officecli_path()
+    root = officecli.presentation_node(deck, binary=exe)
+    assert root["childCount"] == 1
+    monkeypatch.setattr(officecli, "get_node", lambda *a, **kw: root)
+    root["children"] = []
+    with pytest.raises(OfficeCliError):
+        officecli.presentation_node(deck, binary=exe)
+    root["childCount"] = 0
+    with pytest.raises(OfficeCliError):
+        officecli.presentation_node(deck, binary=exe)
+
+
+@pytest.mark.parametrize("deleted_index", [0, 1])
+def test_ambiguous_deletion_between_bold_and_linked_text_keeps_stage(tmp_path, deleted_index):
+    deck = tmp_path / "repeated.pptx"
+    _create_fixture_pptx(deck)
+    binary = resolve_officecli_path()
+    paragraph = "/slide[1]/shape[@id=2]/paragraph[1]"
+    try:
+        run_officecli_json(
+            ["set", str(deck), paragraph + "/run[1]", "--prop", "text=A", "--prop", "bold=true"],
+            binary=binary,
+        )
+        run_officecli_json(
+            ["add", str(deck), paragraph, "--type", "run", "--prop", "text=A",
+             "--prop", "link=https://example.com"], binary=binary,
+        )
+    finally:
+        close_officecli_session(deck, binary=binary, strict=True)
+
+    _open_in_files(deck)
+    info = {"path": str(deck), "visit_id": VISIT}
+    inspected = _run(dispatch("slides.inspect", info, object())).model_dump()
+    title = next(el for el in inspected["slides"][0]["elements"] if el["kind"] == "title")
+    text = title["text"]
+    assert text == "AA"
+    edit = _run(dispatch("workspace.begin_staged_binary_file_edit", info, object())).model_dump()
+    stage = {key: edit[key] for key in ("grant_id", "staged_path")}
+    try:
+        path = Path(stage["staged_path"])
+        before = path.read_bytes()
+        remaining = text[:deleted_index] + text[deleted_index + 1:]
+        with pytest.raises(PluginCommandError) as refused:
+            _run(dispatch("slides.apply_ops", {
+                **stage,
+                "ops": [{"op": "set_text", "dataPath": title["dataPath"], "text": remaining}],
+            }, object()))
+        assert isinstance(refused.value.__cause__, OfficeCliError)
+        assert path.read_bytes() == before == deck.read_bytes()
+    finally:
+        _run(dispatch("workspace.discard_binary_file_edit",
+                      {"grant_id": edit["grant_id"], "visit_id": VISIT}, object()))

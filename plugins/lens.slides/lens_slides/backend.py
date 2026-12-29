@@ -43,12 +43,15 @@ from lens.domains.workspace.files import _open_regular_file, _workspace_file_met
 from lens.platform_support import private_file_mode
 from lens.plugin import BackendHost, PluginCommandError
 
+from lens_slides.text_edits import set_text
 from lens_slides.officecli import (
     OfficeCliError,
     close_officecli_session,
     format_length_pt,
     get_officecli_status,
     inspect_pptx_file,
+    presentation_node,
+    require_supported_version,
     resolve_officecli_path,
     run_officecli_json,
     validate_pptx_file,
@@ -77,6 +80,7 @@ _HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _DATA_PATH_RE = re.compile(
     r"^/slide\[\d+\](?:/(?:shape|picture|group|table|connector|placeholder)(?:\[@id=\d+\]|\[\d+\])|/notes)?$"
 )
+_O_BINARY = getattr(os, "O_BINARY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 
@@ -249,7 +253,7 @@ def _unlink_quiet(path: Path) -> None:
 
 
 def _read_regular_bytes(path: Path, max_bytes: int) -> bytes:
-    fd = os.open(str(path), os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+    fd = os.open(str(path), os.O_RDONLY | _O_BINARY | _O_NOFOLLOW | _O_CLOEXEC)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -280,7 +284,7 @@ def _write_private_file(path: Path, data: bytes) -> None:
         pass
     fd = os.open(
         str(path),
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY | _O_NOFOLLOW | _O_CLOEXEC,
         0o600,
     )
     try:
@@ -485,16 +489,14 @@ def _copy_to_scratch_pptx(source: Path, metadata: os.stat_result) -> tuple[str, 
 
 
 def _current_slide_count(staged_path: Path, binary: Path) -> int:
-    env = run_officecli_json(["get", str(staged_path), "/"], binary=binary)
-    data = env.get("data")
-    if isinstance(data, dict):
-        children = data.get("children")
-        if isinstance(children, list):
-            return len(children)
-        count = data.get("childCount")
-        if isinstance(count, int):
-            return count
-    return 0
+    return len(presentation_node(staged_path, binary=binary)["children"])
+
+
+def _check_version(status: dict[str, Any]) -> None:
+    try:
+        require_supported_version(status.get("version"))
+    except OfficeCliError as exc:
+        raise PluginCommandError(str(exc), kind="config") from exc
 
 
 def _apply_single_op(staged_path: Path, op_spec: dict[str, Any], *, binary: Path) -> None:
@@ -507,10 +509,7 @@ def _apply_single_op(staged_path: Path, op_spec: dict[str, Any], *, binary: Path
         text = op_spec.get("text")
         if not isinstance(text, str):
             raise PluginCommandError("set_text requires a string 'text'.")
-        run_officecli_json(
-            ["set", str(staged_path), data_path, "--prop", f"text={text}"],
-            binary=binary,
-        )
+        set_text(staged_path, data_path, text, binary=binary)
         return
 
     if op == "set_style":
@@ -759,6 +758,7 @@ def _inspect_sync(body: SlidesInspectArgs) -> SlidesInspectResult:
                         error=None if (legacy or oversize) else "officecli binary not found",
                         **flags,
                     )
+                _check_version(status_info)
                 try:
                     deck = inspect_pptx_file(staged, binary=exe, close_after=True)
                 except OfficeCliError as exc:
@@ -804,6 +804,7 @@ def _inspect_sync(body: SlidesInspectArgs) -> SlidesInspectResult:
             error="officecli binary not found",
         )
 
+    _check_version(status_info)
     scratch_dir: str | None = None
     scratch_file: Path | None = None
     try:
@@ -869,6 +870,7 @@ def _run_staged_mutation_or_taint(
         has_last_good = hist.last_good_snap is not None and hist.last_good_snap.is_file()
     if not has_last_good:
         seed_bytes = _read_regular_bytes(pre_snap, MAX_SLIDES_EDIT_BYTES)
+        _atomic_write_private_file(staging_dir / "history" / "original.pptx", seed_bytes)
         _atomic_write_private_file(last_good_path, seed_bytes)
         with _HISTORY_LOCK:
             hist.last_good_snap = last_good_path
@@ -935,6 +937,7 @@ def _apply_ops_sync(body: SlidesApplyOpsArgs) -> SlidesApplyOpsResult:
             if exe is None:
                 raise PluginCommandError("officecli binary is not available.", kind="config")
 
+            _check_version(get_officecli_status())
             ops = body.ops
             if not ops:
                 try:
@@ -1035,7 +1038,25 @@ def _validate_sync(body: SlidesValidateArgs) -> SlidesValidateResult:
             if exe is None:
                 raise PluginCommandError("officecli binary is not available.", kind="config")
             try:
+                _check_version(get_officecli_status())
                 result = validate_pptx_file(staged, binary=exe)
+                # Some producers ship charts with schema warnings. Only allow the same
+                # structured findings at the same paths as the immutable pre-edit copy.
+                errors = result["errors"]
+                count = (len(errors) - 1) // 3
+                if (not result["valid"] and count > 0 and len(errors) == 1 + count * 3
+                        and errors[0] == f"Found {count} validation error(s):"
+                        and all(errors[i].startswith("[Schema] ") and errors[i+1].startswith("Path: /")
+                                and errors[i+2].startswith("Part: /ppt/charts/")
+                                for i in range(1, len(errors), 3))):
+                    stage_dir = file_edit.binary_staging_dir(body.grant_id, body.staged_path)
+                    baseline = stage_dir / "history" / "original.pptx"
+                    if baseline.is_file():
+                        with tempfile.TemporaryDirectory(dir=stage_dir) as scratch:
+                            copy = Path(scratch) / "baseline.pptx"
+                            _write_private_file(copy, _read_regular_bytes(baseline, MAX_SLIDES_EDIT_BYTES))
+                            if validate_pptx_file(copy, binary=exe) == result:
+                                return SlidesValidateResult(valid=True, errors=[])
             except OfficeCliError as exc:
                 raise PluginCommandError(str(exc)) from exc
             return SlidesValidateResult(**result)

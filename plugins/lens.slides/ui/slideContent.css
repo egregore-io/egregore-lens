@@ -1,0 +1,85 @@
+/* officecli emits geometry inline but relies on document styles for placement.
+   Give only the sanitized slide content these defaults, on screen and on paper. */
+:is(.sl-html-scale, .sl-pdf-page) > .slide {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  isolation: isolate;
+  background: white;
+  color: black;
+  line-height: normal;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .slide * {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) :is(.shape, .group, .picture, .connector, .table-container) {
+  position: absolute;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .shape {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) :is(.picture, .shape.has-fill) {
+  overflow: hidden;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) :is(.shape-text, .shape.sp-autofit) {
+  display: flex;
+  flex-direction: column;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .shape-text {
+  width: 100%;
+  height: 100%;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .sp-autofit > .shape-text {
+  flex: 1 0 auto;
+  height: auto;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .valign-center {
+  justify-content: center;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .valign-bottom {
+  justify-content: flex-end;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .para {
+  width: 100%;
+  line-height: 1;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) :is(.anchor-ctr, .has-vert-text) .para {
+  width: auto;
+  max-width: 100%;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .slide-table {
+  width: 100%;
+  height: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+:is(.sl-html-scale, .sl-pdf-page) .slide-table td {
+  padding: 4px 6px;
+  vertical-align: top;
+  overflow: hidden;
+  font-size: 10pt;
+  color: inherit;
+}

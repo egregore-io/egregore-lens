@@ -276,6 +276,54 @@ def test_an_approval_does_not_survive_a_replaced_home_at_the_same_path(tmp_path:
     assert fx.tree_snapshot(tmp_path) == before
 
 
+def test_an_approval_does_not_survive_a_deleted_home_within_the_same_birth_time_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pre-6.13 Linux ext4 kernels report coarse (~4 ms) statx birth times; inode generation still separates folders."""
+    home = fx.make_home(tmp_path)
+    home_fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if nh._inode_generation(home_fd) is None:
+            pytest.skip("this file system does not expose FS_IOC_GETVERSION")
+    finally:
+        os.close(home_fd)
+    monkeypatch.setattr(nh, "_born_ns", lambda _fd: 1_700_000_000_000_000_000)
+    approval = nh.inventory(home, runner=nh.GitRunner(home))
+    shutil.rmtree(home)
+    fx.make_home(tmp_path)
+    assert nh.inventory(home, runner=nh.GitRunner(home)).tracked == approval.tracked, "same pages, same bytes"
+    before = fx.tree_snapshot(tmp_path)
+    got = nh.enroll(home, digest=approval.digest, confirmed=True, runner=nh.GitRunner(home))
+    assert got.status == "refused" and CHANGED in got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+def test_inode_generation_treats_unsupported_as_none_and_raises_io_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fx.make_home(tmp_path)
+    if nh.fcntl is None:
+        pytest.skip("fcntl is unavailable on this platform")
+    monkeypatch.setattr(nh.sys, "platform", "linux")
+
+    def raise_err(code: int):
+        def _ioctl(*_args: Any) -> int:
+            raise OSError(code, os.strerror(code))
+        return _ioctl
+
+    home_fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for code in (errno.ENOTTY, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            monkeypatch.setattr(nh.fcntl, "ioctl", raise_err(code))
+            assert nh._inode_generation(home_fd) is None
+        monkeypatch.setattr(nh.fcntl, "ioctl", raise_err(errno.EIO))
+        with pytest.raises(OSError) as exc:
+            nh._inode_generation(home_fd)
+        assert exc.value.errno == errno.EIO
+    finally:
+        os.close(home_fd)
+
+
 @pytest.mark.parametrize("confirmed", [False, None, 1, "yes"])
 def test_enrollment_without_a_confirmation_writes_nothing(home: Path, tmp_path: Path, confirmed: Any) -> None:
     runner = nh.GitRunner(home)

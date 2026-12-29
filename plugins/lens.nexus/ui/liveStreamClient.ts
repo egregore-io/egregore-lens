@@ -15,6 +15,7 @@ import {
   type RailSummary,
   type ReducedStreamRow,
   type StreamAuthority,
+  type StreamCursor,
 } from "./liveStreamReducer";
 
 export type WorkerChatState = {
@@ -22,6 +23,9 @@ export type WorkerChatState = {
   readonly rev: number;
   readonly rows: ReadonlyMap<string, ReducedStreamRow>;
   readonly orderIds: readonly string[];
+  readonly hasBefore: boolean;
+  readonly hasAfter: boolean;
+  readonly cursor: StreamCursor | null;
   readonly turnActive: boolean;
   readonly turnFailed: boolean;
 };
@@ -86,6 +90,9 @@ export class LiveStreamClient {
       rows: Map<string, ReducedStreamRow>;
       orderIds: string[];
       rev: number;
+      hasBefore: boolean;
+      hasAfter: boolean;
+      cursor: StreamCursor | null;
       turnActive: boolean;
       turnFailed: boolean;
       snapshot: WorkerChatState;
@@ -207,7 +214,11 @@ export class LiveStreamClient {
   requestRead(
     laneKey: string,
     agentId: string,
-    cmd: "nexus.observe_tail" | "nexus.session_transcript" | "chat_cache_read",
+    cmd:
+      | "nexus.observe_tail"
+      | "nexus.session_transcript"
+      | "nexus.chat_cache_read"
+      | "chat_cache_read",
     args: unknown = {},
   ): void {
     this.worker?.postMessage({ type: "read", laneKey, agentId, cmd, args });
@@ -472,6 +483,9 @@ export class LiveStreamClient {
             rows,
             orderIds: [],
             rev: 0,
+            hasBefore: false,
+            hasAfter: false,
+            cursor: null,
             turnActive: false,
             turnFailed: false,
             snapshot: {
@@ -479,6 +493,9 @@ export class LiveStreamClient {
               rev: 0,
               rows,
               orderIds: [],
+              hasBefore: false,
+              hasAfter: false,
+              cursor: null,
               turnActive: false,
               turnFailed: false,
             },
@@ -488,6 +505,9 @@ export class LiveStreamClient {
         applyChatPatchToRows(entry.rows, patch);
         if (patch.orderIds) entry.orderIds = [...patch.orderIds];
         entry.rev = patch.rev;
+        if (typeof patch.hasBefore === "boolean") entry.hasBefore = patch.hasBefore;
+        if (typeof patch.hasAfter === "boolean") entry.hasAfter = patch.hasAfter;
+        if (patch.cursor !== undefined) entry.cursor = patch.cursor;
         if (typeof patch.turnActive === "boolean") entry.turnActive = patch.turnActive;
         if (typeof patch.turnFailed === "boolean") entry.turnFailed = patch.turnFailed;
         entry.snapshot = {
@@ -495,6 +515,9 @@ export class LiveStreamClient {
           rev: entry.rev,
           rows: new Map(entry.rows),
           orderIds: entry.orderIds,
+          hasBefore: entry.hasBefore,
+          hasAfter: entry.hasAfter,
+          cursor: entry.cursor,
           turnActive: entry.turnActive,
           turnFailed: entry.turnFailed,
         };

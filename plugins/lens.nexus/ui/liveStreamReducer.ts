@@ -1,0 +1,1049 @@
+/**
+ * Pure live-stream reducer for Lens (zero DOM, Worker, React, or Electron imports).
+ *
+ * Input events in, compact change-only patches out. Designed to run inside a
+ * per-window Web Worker today, move once into the host process for all windows
+ * and the phone later, and survive the retirement of the Python bridge.
+ */
+
+export const FLOWING_TEXT_PATCH_INTERVAL_MS = 50; // <= 20 patches/s for flowing text
+export const DEFAULT_VISIBLE_ROW_LIMIT = 300;
+export const DEFAULT_MAX_PATCH_ROWS = 16;
+export const DEFAULT_MAX_TEXT_CHUNK_CHARS = 4096;
+
+export type StreamRowRole = "user" | "assistant" | "agent" | "tool" | "system" | string;
+
+export type ReducedStreamRow = {
+  readonly id: string;
+  readonly occurrenceId?: string;
+  readonly role: StreamRowRole;
+  readonly text: string;
+  readonly helperId?: string;
+  readonly parentTurnId?: string;
+  readonly turnId?: string;
+  readonly stepNumber?: number | null;
+  readonly stepId?: string;
+  readonly when: number;
+  readonly tool?: string;
+  readonly status?: string;
+  readonly settled?: boolean;
+  readonly optimistic?: boolean;
+  readonly revision: number;
+};
+
+export type RailSummary = {
+  readonly agentId: string;
+  readonly laneKey: string;
+  readonly working: boolean;
+  readonly waiting: boolean;
+  readonly turnFailed: boolean;
+  readonly unread: number;
+  readonly currentStep: string | null;
+};
+
+export type TextChunk = {
+  readonly rowId: string;
+  readonly revision: number;
+  readonly offset: number;
+  readonly totalLength: number;
+  readonly text: string;
+  readonly done: boolean;
+};
+
+export type RowMetadataPatch = {
+  readonly id: string;
+  readonly revision: number;
+  readonly occurrenceId?: string;
+  readonly role: StreamRowRole;
+  readonly helperId?: string;
+  readonly parentTurnId?: string;
+  readonly turnId?: string;
+  readonly stepNumber?: number | null;
+  readonly stepId?: string;
+  readonly when: number;
+  readonly tool?: string;
+  readonly status?: string;
+  readonly settled?: boolean;
+  readonly optimistic?: boolean;
+};
+
+export type RawStreamInput =
+  | {
+      readonly type: "stream_event";
+      readonly laneKey: string;
+      readonly agentId: string;
+      readonly op:
+        | "upsert"
+        | "append_text"
+        | "remove"
+        | "settle"
+        | "turn_active"
+        | "turn_failure"
+        | "unread"
+        | "step"
+        | "question";
+      readonly row?: Omit<ReducedStreamRow, "revision">;
+      readonly rowId?: string;
+      readonly delta?: string;
+      readonly turnActive?: boolean;
+      readonly turnFailed?: boolean;
+      readonly waiting?: boolean;
+      readonly unread?: number;
+      readonly currentStep?: string | null;
+      readonly at?: number;
+    }
+  | {
+      readonly type: "read_reply";
+      readonly laneKey: string;
+      readonly agentId: string;
+      readonly command: "nexus.observe_tail" | "nexus.session_transcript" | "chat_cache_read";
+      readonly rows: readonly Omit<ReducedStreamRow, "revision">[];
+      readonly cursor?: string | null;
+      readonly laneEpoch?: number;
+      readonly startedAtRev?: number;
+    }
+  | {
+      readonly type: "set_visible";
+      readonly lanes: readonly string[];
+      readonly rowLimit?: number;
+    }
+  | {
+      readonly type: "frame_ack";
+      readonly seq: number;
+    };
+
+export type ChatPatchChunk = {
+  readonly laneKey: string;
+  readonly rev: number;
+  readonly upserts: readonly ReducedStreamRow[];
+  readonly textChunks?: readonly TextChunk[];
+  readonly metadataUpdates?: readonly RowMetadataPatch[];
+  readonly removedIds: readonly string[];
+  readonly orderIds?: readonly string[];
+  readonly turnActive?: boolean;
+  readonly turnFailed?: boolean;
+  readonly partial?: boolean;
+  readonly immediate?: boolean;
+};
+
+export type EmittedPatchBatch = {
+  readonly seq: number;
+  readonly rail: readonly RailSummary[];
+  readonly chats: readonly ChatPatchChunk[];
+  readonly hasMore: boolean;
+};
+
+type PartialProgress = {
+  offset: number;
+  revision: number;
+  sentText: string;
+};
+
+type LaneRecord = {
+  laneKey: string;
+  agentId: string;
+  rows: Map<string, ReducedStreamRow>;
+  rowOrder: string[];
+  rev: number;
+  openEpoch: number;
+  turnActive: boolean;
+  turnFailed: boolean;
+  waiting: boolean;
+  unread: number;
+  currentStep: string | null;
+  cursor: string | null;
+  dirtyRowIds: Set<string>;
+  dirtyMetaIds: Set<string>;
+  removedRowIds: Set<string>;
+  publishedRowIds: Set<string>;
+  removedRevisions: Map<string, number>;
+  minValidReadRev: number;
+  orderDirty: boolean;
+  immediateDirty: boolean;
+  lastPublishedRail: RailSummary | null;
+  partialRowOffsets: Map<string, PartialProgress>;
+};
+
+export type LiveStreamReducerState = {
+  lanes: Map<string, LaneRecord>;
+  visibleLanes: Set<string>;
+  visibleRowLimit: number;
+  maxPatchRows: number;
+  maxTextChunkChars: number;
+  dirtyRailLanes: Set<string>;
+  dirtyChatLanes: Set<string>;
+  immediatePending: boolean;
+  awaitingFrameAck: boolean;
+  lastFlowingEmitAt: number;
+  seq: number;
+  lastAckedSeq: number;
+  stats: {
+    eventsIn: number;
+    batchesOut: number;
+    railPatchesOut: number;
+    chatPatchesOut: number;
+    closedLaneEventsDropped: number;
+    coalescedWhileAwaitingAck: number;
+  };
+};
+
+export function createLiveStreamState(opts?: {
+  visibleRowLimit?: number;
+  maxPatchRows?: number;
+  maxTextChunkChars?: number;
+}): LiveStreamReducerState {
+  return {
+    lanes: new Map(),
+    visibleLanes: new Set(),
+    visibleRowLimit: Math.max(1, opts?.visibleRowLimit ?? DEFAULT_VISIBLE_ROW_LIMIT),
+    maxPatchRows: Math.max(1, opts?.maxPatchRows ?? DEFAULT_MAX_PATCH_ROWS),
+    maxTextChunkChars: Math.max(128, opts?.maxTextChunkChars ?? DEFAULT_MAX_TEXT_CHUNK_CHARS),
+    dirtyRailLanes: new Set(),
+    dirtyChatLanes: new Set(),
+    immediatePending: false,
+    awaitingFrameAck: false,
+    lastFlowingEmitAt: -Infinity,
+    seq: 0,
+    lastAckedSeq: 0,
+    stats: {
+      eventsIn: 0,
+      batchesOut: 0,
+      railPatchesOut: 0,
+      chatPatchesOut: 0,
+      closedLaneEventsDropped: 0,
+      coalescedWhileAwaitingAck: 0,
+    },
+  };
+}
+
+function getOrCreateLane(state: LiveStreamReducerState, laneKey: string, agentId: string): LaneRecord {
+  let lane = state.lanes.get(laneKey);
+  if (!lane) {
+    lane = {
+      laneKey,
+      agentId,
+      rows: new Map(),
+      rowOrder: [],
+      rev: 0,
+      openEpoch: 0,
+      turnActive: false,
+      turnFailed: false,
+      waiting: false,
+      unread: 0,
+      currentStep: null,
+      cursor: null,
+      dirtyRowIds: new Set(),
+      dirtyMetaIds: new Set(),
+      removedRowIds: new Set(),
+      publishedRowIds: new Set(),
+      removedRevisions: new Map(),
+      minValidReadRev: 0,
+      orderDirty: false,
+      immediateDirty: false,
+      lastPublishedRail: null,
+      partialRowOffsets: new Map(),
+    };
+    state.lanes.set(laneKey, lane);
+  } else if (agentId && !lane.agentId) {
+    lane.agentId = agentId;
+  }
+  return lane;
+}
+
+function buildRailSummary(lane: LaneRecord): RailSummary {
+  return {
+    agentId: lane.agentId,
+    laneKey: lane.laneKey,
+    working: lane.turnActive,
+    waiting: lane.waiting,
+    turnFailed: lane.turnFailed,
+    unread: lane.unread,
+    currentStep: lane.currentStep,
+  };
+}
+
+function railEqual(a: RailSummary | null, b: RailSummary): boolean {
+  return Boolean(
+    a &&
+      a.agentId === b.agentId &&
+      a.laneKey === b.laneKey &&
+      a.working === b.working &&
+      a.waiting === b.waiting &&
+      a.turnFailed === b.turnFailed &&
+      a.unread === b.unread &&
+      a.currentStep === b.currentStep,
+  );
+}
+
+/**
+ * Total ordering key for transcript rows:
+ * - Partition by helperId (main stream "" stays isolated from helper streams starting at 1_000_000_000).
+ * - Legacy unnumbered rows (stepNumber === null | undefined, !optimistic) sort before numbered rows.
+ * - Optimistic local rows (optimistic === true, no stepNumber yet) sort at the end after numbered rows.
+ * - Ties break strictly on stepId, then row id (deterministic total order).
+ */
+export function compareReducedRows(a: ReducedStreamRow, b: ReducedStreamRow): number {
+  const ha = a.helperId ?? "";
+  const hb = b.helperId ?? "";
+  if (ha !== hb) return ha < hb ? -1 : 1;
+
+  const rankOf = (r: ReducedStreamRow) =>
+    r.optimistic && r.stepNumber == null ? 2 : r.stepNumber != null ? 1 : 0;
+  const ra = rankOf(a);
+  const rb = rankOf(b);
+  if (ra !== rb) return ra - rb;
+
+  if (ra === 1 && a.stepNumber !== b.stepNumber) {
+    return (a.stepNumber ?? 0) - (b.stepNumber ?? 0);
+  }
+  if (ra === 0 && a.when !== b.when) {
+    return a.when - b.when;
+  }
+  const sa = a.stepId ?? "";
+  const sb = b.stepId ?? "";
+  if (sa !== sb) return sa < sb ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function markRailIfChanged(state: LiveStreamReducerState, lane: LaneRecord): void {
+  const next = buildRailSummary(lane);
+  if (!railEqual(lane.lastPublishedRail, next)) {
+    state.dirtyRailLanes.add(lane.laneKey);
+  } else {
+    state.dirtyRailLanes.delete(lane.laneKey);
+  }
+}
+
+function markVisibleChatDirty(
+  state: LiveStreamReducerState,
+  lane: LaneRecord,
+  rowId: string | null,
+  immediate: boolean,
+): void {
+  if (!state.visibleLanes.has(lane.laneKey)) {
+    state.stats.closedLaneEventsDropped += 1;
+    return;
+  }
+  if (rowId) lane.dirtyRowIds.add(rowId);
+  if (immediate) {
+    lane.immediateDirty = true;
+    state.immediatePending = true;
+  }
+  if (state.awaitingFrameAck) {
+    state.stats.coalescedWhileAwaitingAck += 1;
+  }
+  state.dirtyChatLanes.add(lane.laneKey);
+}
+
+/**
+ * Extract normalized rows from real wire shapes returned by:
+ * - explicit adapter (`{ rows }`)
+ * - `nexus.observe_tail` / `nexus.session_transcript` (`{ events }`, `NexusStreamRow[]`)
+ * - `chat_cache_read` (`{ messages }`, `NexusConversationRow[]` with key/body/mine)
+ */
+export function normalizeReadReplyRows(value: unknown): Array<Omit<ReducedStreamRow, "revision">> {
+  if (!value || typeof value !== "object") return [];
+  const obj = value as { rows?: unknown; events?: unknown; messages?: unknown };
+  const rawList = Array.isArray(obj.rows)
+    ? obj.rows
+    : Array.isArray(obj.events)
+      ? obj.events
+      : Array.isArray(obj.messages)
+        ? obj.messages
+        : [];
+  const out: Array<Omit<ReducedStreamRow, "revision">> = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const occurrenceId = typeof r.occurrenceId === "string" && r.occurrenceId ? r.occurrenceId : undefined;
+    const id =
+      typeof r.id === "string" && r.id
+        ? r.id
+        : typeof r.key === "string" && r.key
+          ? r.key
+          : occurrenceId
+            ? occurrenceId
+            : typeof r.messageId === "string"
+              ? r.messageId
+              : "";
+    if (!id) continue;
+    const role =
+      typeof r.role === "string" && r.role
+        ? r.role
+        : typeof r.mine === "boolean"
+          ? r.mine
+            ? "user"
+            : "assistant"
+          : "assistant";
+    const text =
+      typeof r.text === "string"
+        ? r.text
+        : typeof r.body === "string"
+          ? r.body
+          : typeof r.content === "string"
+            ? r.content
+            : "";
+    const toolObj = r.tool && typeof r.tool === "object" ? (r.tool as Record<string, unknown>) : null;
+    const toolName =
+      typeof r.tool === "string"
+        ? r.tool
+        : toolObj && typeof toolObj.name === "string"
+          ? toolObj.name
+          : undefined;
+    const status =
+      typeof r.status === "string"
+        ? r.status
+        : toolObj && typeof toolObj.status === "string"
+          ? toolObj.status
+          : undefined;
+    const helperId =
+      typeof r.helperId === "string"
+        ? r.helperId
+        : typeof r.bridgeHelperId === "string"
+          ? r.bridgeHelperId
+          : undefined;
+    const turnId =
+      typeof r.turnId === "string"
+        ? r.turnId
+        : typeof r.bridgeTurnId === "string"
+          ? r.bridgeTurnId
+          : undefined;
+    const stepId =
+      typeof r.stepId === "string"
+        ? r.stepId
+        : typeof r.bridgeStepId === "string"
+          ? r.bridgeStepId
+          : undefined;
+    out.push({
+      id,
+      ...(occurrenceId ? { occurrenceId } : {}),
+      role,
+      text,
+      when: typeof r.when === "number" && Number.isFinite(r.when) ? r.when : 0,
+      ...(helperId ? { helperId } : {}),
+      ...(typeof r.parentTurnId === "string" ? { parentTurnId: r.parentTurnId } : {}),
+      ...(turnId ? { turnId } : {}),
+      ...(r.stepNumber === null || typeof r.stepNumber === "number" ? { stepNumber: r.stepNumber } : {}),
+      ...(stepId ? { stepId } : {}),
+      ...(toolName ? { tool: toolName } : {}),
+      ...(status ? { status } : {}),
+      ...(typeof r.settled === "boolean" ? { settled: r.settled } : {}),
+      ...(typeof r.optimistic === "boolean" ? { optimistic: r.optimistic } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Pure patch applier for UI/test reconstruction of bounded chunked rows.
+ */
+export function applyChatPatchToRows(
+  rows: Map<string, ReducedStreamRow>,
+  patch: ChatPatchChunk,
+): void {
+  for (const id of patch.removedIds) {
+    rows.delete(id);
+  }
+  for (const row of patch.upserts) {
+    rows.set(row.id, row);
+  }
+  if (patch.metadataUpdates) {
+    for (const meta of patch.metadataUpdates) {
+      const existing = rows.get(meta.id);
+      if (!existing) continue;
+      // Metadata patches are complete snapshots so omitted optional fields are cleared.
+      rows.set(meta.id, { ...meta, text: existing.text });
+    }
+  }
+  if (patch.textChunks) {
+    for (const chunk of patch.textChunks) {
+      const existing = rows.get(chunk.rowId);
+      if (!existing) {
+        if (chunk.offset === 0) {
+          rows.set(chunk.rowId, {
+            id: chunk.rowId,
+            role: "assistant",
+            text: chunk.text,
+            when: 0,
+            revision: chunk.revision,
+          });
+        }
+        continue;
+      }
+      const nextText =
+        chunk.offset === 0
+          ? chunk.text
+          : existing.text.slice(0, chunk.offset) + chunk.text;
+      rows.set(chunk.rowId, { ...existing, text: nextText, revision: chunk.revision });
+    }
+  }
+}
+
+function recomputeLaneOrder(lane: LaneRecord, visibleRowLimit: number): void {
+  const sorted = [...lane.rows.values()].sort(compareReducedRows);
+  const bounded = sorted.length > visibleRowLimit ? sorted.slice(-visibleRowLimit) : sorted;
+  const kept = new Set(bounded.map((r) => r.id));
+  // Enforce visible window on retained rows; emit removals only for rows already published to the UI.
+  if (lane.rows.size > kept.size) {
+    for (const id of [...lane.rows.keys()]) {
+      if (!kept.has(id)) {
+        lane.rows.delete(id);
+        lane.dirtyRowIds.delete(id);
+        lane.dirtyMetaIds.delete(id);
+        lane.partialRowOffsets.delete(id);
+        if (lane.publishedRowIds.has(id)) {
+          lane.removedRowIds.add(id);
+        }
+      }
+    }
+  }
+  const nextIds = bounded.map((r) => r.id);
+  const changed =
+    nextIds.length !== lane.rowOrder.length ||
+    nextIds.some((id, idx) => id !== lane.rowOrder[idx]);
+  if (changed) {
+    lane.rowOrder = nextIds;
+    lane.orderDirty = true;
+  }
+}
+
+function upsertRow(
+  state: LiveStreamReducerState,
+  lane: LaneRecord,
+  input: Omit<ReducedStreamRow, "revision">,
+  forceImmediate: boolean,
+  minRevisionGuard?: number,
+): void {
+  if (!state.visibleLanes.has(lane.laneKey)) {
+    state.stats.closedLaneEventsDropped += 1;
+    return;
+  }
+  // Never let a delayed read resurrect a row removed after the read started.
+  if (minRevisionGuard !== undefined) {
+    const removedAtRev = lane.removedRevisions.get(input.id);
+    if (removedAtRev !== undefined && removedAtRev > minRevisionGuard) {
+      return;
+    }
+  }
+  const existing = lane.rows.get(input.id);
+  // Never let a delayed read overwrite a row that received a newer live mutation.
+  if (existing && minRevisionGuard !== undefined && existing.revision > minRevisionGuard) {
+    return;
+  }
+  const role = (input.role ?? "").trim().toLowerCase();
+  const isUser = role === "user";
+  const isFirstWord = !existing || (existing.text.length === 0 && input.text.length > 0);
+
+  if (
+    existing &&
+    existing.occurrenceId === input.occurrenceId &&
+    existing.role === input.role &&
+    existing.text === input.text &&
+    existing.helperId === input.helperId &&
+    existing.parentTurnId === input.parentTurnId &&
+    existing.turnId === input.turnId &&
+    existing.stepNumber === input.stepNumber &&
+    existing.stepId === input.stepId &&
+    existing.when === input.when &&
+    existing.tool === input.tool &&
+    existing.status === input.status &&
+    existing.settled === input.settled &&
+    existing.optimistic === input.optimistic
+  ) {
+    return;
+  }
+
+  lane.rev += 1;
+  const next: ReducedStreamRow = { ...input, revision: lane.rev };
+  lane.rows.set(input.id, next);
+  lane.removedRowIds.delete(input.id);
+  lane.removedRevisions.delete(input.id);
+  const metadataChanged =
+    Boolean(existing) &&
+    (existing!.occurrenceId !== next.occurrenceId ||
+      existing!.role !== next.role ||
+      existing!.helperId !== next.helperId ||
+      existing!.parentTurnId !== next.parentTurnId ||
+      existing!.turnId !== next.turnId ||
+      existing!.stepNumber !== next.stepNumber ||
+      existing!.stepId !== next.stepId ||
+      existing!.when !== next.when ||
+      existing!.tool !== next.tool ||
+      existing!.status !== next.status ||
+      existing!.settled !== next.settled ||
+      existing!.optimistic !== next.optimistic);
+  if (metadataChanged) {
+    if (lane.partialRowOffsets.has(input.id)) {
+      // Preserve already-delivered text while emitting updated metadata separately.
+      lane.dirtyMetaIds.add(input.id);
+    } else {
+      lane.partialRowOffsets.delete(input.id);
+    }
+  }
+
+  // Re-sort whenever any ordering key changes.
+  const orderKeyChanged =
+    !existing ||
+    existing.helperId !== next.helperId ||
+    existing.stepNumber !== next.stepNumber ||
+    existing.stepId !== next.stepId ||
+    existing.optimistic !== next.optimistic ||
+    existing.when !== next.when;
+  if (orderKeyChanged && state.visibleLanes.has(lane.laneKey)) {
+    recomputeLaneOrder(lane, state.visibleRowLimit);
+  }
+
+  // Only keep the row dirty if it survived the visible window bound.
+  if (lane.rows.has(input.id)) {
+    markVisibleChatDirty(state, lane, input.id, forceImmediate || isUser || isFirstWord);
+  }
+}
+
+export function applyLiveStreamEvent(state: LiveStreamReducerState, input: RawStreamInput): void {
+  state.stats.eventsIn += 1;
+
+  if (input.type === "frame_ack") {
+    if (input.seq >= state.lastAckedSeq) {
+      state.lastAckedSeq = input.seq;
+      if (input.seq >= state.seq) {
+        state.awaitingFrameAck = false;
+      }
+    }
+    return;
+  }
+
+  if (input.type === "set_visible") {
+    const prevLimit = state.visibleRowLimit;
+    if (typeof input.rowLimit === "number" && input.rowLimit > 0) {
+      state.visibleRowLimit = Math.floor(input.rowLimit);
+    }
+    const nextVisible = new Set(input.lanes);
+    for (const laneKey of nextVisible) {
+      if (!state.visibleLanes.has(laneKey)) {
+        const lane = getOrCreateLane(state, laneKey, "");
+        lane.openEpoch += 1;
+        recomputeLaneOrder(lane, state.visibleRowLimit);
+        for (const id of lane.rowOrder) lane.dirtyRowIds.add(id);
+        if (lane.rowOrder.length > 0) {
+          lane.orderDirty = true;
+          lane.immediateDirty = true;
+          state.dirtyChatLanes.add(laneKey);
+          state.immediatePending = true;
+        }
+      } else if (state.visibleRowLimit < prevLimit) {
+        const lane = state.lanes.get(laneKey);
+        if (lane) {
+          recomputeLaneOrder(lane, state.visibleRowLimit);
+          if (lane.orderDirty || lane.removedRowIds.size > 0) {
+            lane.immediateDirty = true;
+            state.dirtyChatLanes.add(laneKey);
+            state.immediatePending = true;
+          }
+        }
+      }
+    }
+    for (const oldKey of state.visibleLanes) {
+      if (!nextVisible.has(oldKey)) {
+        state.dirtyChatLanes.delete(oldKey);
+        const lane = state.lanes.get(oldKey);
+        if (lane) {
+          lane.openEpoch += 1;
+          lane.rows.clear();
+          lane.rowOrder = [];
+          lane.partialRowOffsets.clear();
+          lane.dirtyRowIds.clear();
+          lane.dirtyMetaIds.clear();
+          lane.removedRowIds.clear();
+          lane.publishedRowIds.clear();
+          lane.removedRevisions.clear();
+          lane.minValidReadRev = 0;
+          lane.orderDirty = false;
+          lane.immediateDirty = false;
+        }
+      }
+    }
+    state.visibleLanes = nextVisible;
+    return;
+  }
+
+  if (input.type === "read_reply") {
+    const lane = getOrCreateLane(state, input.laneKey, input.agentId);
+    // Drop delayed replies for closed or reopened lanes.
+    if (!state.visibleLanes.has(lane.laneKey)) {
+      state.stats.closedLaneEventsDropped += 1;
+      return;
+    }
+    if (input.laneEpoch !== undefined && input.laneEpoch !== lane.openEpoch) {
+      state.stats.closedLaneEventsDropped += 1;
+      return;
+    }
+    if (input.startedAtRev !== undefined && input.startedAtRev < lane.minValidReadRev) {
+      state.stats.closedLaneEventsDropped += 1;
+      return;
+    }
+    if (input.cursor !== undefined) lane.cursor = input.cursor;
+    for (const row of input.rows) {
+      upsertRow(state, lane, row, false, input.startedAtRev);
+    }
+    recomputeLaneOrder(lane, state.visibleRowLimit);
+    return;
+  }
+
+  const lane = getOrCreateLane(state, input.laneKey, input.agentId);
+  switch (input.op) {
+    case "upsert":
+      if (input.row) {
+        upsertRow(state, lane, input.row, false);
+      }
+      break;
+    case "append_text": {
+      if (!input.rowId || !input.delta) return;
+      if (!state.visibleLanes.has(lane.laneKey)) {
+        state.stats.closedLaneEventsDropped += 1;
+        return;
+      }
+      const existing = lane.rows.get(input.rowId);
+      const isFirst = !existing || existing.text.length === 0;
+      lane.rev += 1;
+      const next: ReducedStreamRow = existing
+        ? { ...existing, text: existing.text + input.delta, revision: lane.rev }
+        : {
+            id: input.rowId,
+            role: "assistant",
+            text: input.delta,
+            when: input.at ?? 0,
+            revision: lane.rev,
+          };
+      lane.rows.set(next.id, next);
+      lane.removedRowIds.delete(next.id);
+      lane.removedRevisions.delete(next.id);
+      if (!existing && state.visibleLanes.has(lane.laneKey)) {
+        recomputeLaneOrder(lane, state.visibleRowLimit);
+      }
+      if (lane.rows.has(next.id)) {
+        markVisibleChatDirty(state, lane, next.id, isFirst);
+      }
+      break;
+    }
+    case "remove": {
+      if (!input.rowId) return;
+      // Closed lanes track no removal history because openEpoch invalidates prior reads.
+      if (!state.visibleLanes.has(lane.laneKey)) {
+        state.stats.closedLaneEventsDropped += 1;
+        return;
+      }
+      // Record deletions even for non-resident IDs so delayed reads cannot resurrect them.
+      lane.rev += 1;
+      lane.removedRevisions.set(input.rowId, lane.rev);
+      if (lane.removedRevisions.size > Math.max(state.visibleRowLimit * 2, 256)) {
+        const oldest = lane.removedRevisions.entries().next().value;
+        if (oldest !== undefined) {
+          lane.removedRevisions.delete(oldest[0]);
+          lane.minValidReadRev = Math.max(lane.minValidReadRev, oldest[1]);
+        }
+      }
+      lane.dirtyRowIds.delete(input.rowId);
+      lane.dirtyMetaIds.delete(input.rowId);
+      lane.partialRowOffsets.delete(input.rowId);
+      if (lane.rows.delete(input.rowId)) {
+        if (lane.publishedRowIds.has(input.rowId)) {
+          lane.removedRowIds.add(input.rowId);
+        }
+        recomputeLaneOrder(lane, state.visibleRowLimit);
+        markVisibleChatDirty(state, lane, null, true);
+      }
+      break;
+    }
+    case "settle": {
+      if (input.rowId) {
+        const existing = lane.rows.get(input.rowId);
+        if (existing && !existing.settled) {
+          lane.rev += 1;
+          lane.rows.set(input.rowId, { ...existing, settled: true, revision: lane.rev });
+          if (lane.partialRowOffsets.has(input.rowId)) {
+            // Keep already-delivered text intact; emit settled:true via metadataUpdates.
+            lane.dirtyMetaIds.add(input.rowId);
+            markVisibleChatDirty(state, lane, null, true);
+          } else {
+            markVisibleChatDirty(state, lane, input.rowId, true);
+          }
+        }
+      }
+      if (lane.turnActive) {
+        lane.turnActive = false;
+        markRailIfChanged(state, lane);
+        markVisibleChatDirty(state, lane, null, true);
+      }
+      break;
+    }
+    case "turn_active": {
+      const active = Boolean(input.turnActive);
+      if (lane.turnActive !== active) {
+        lane.turnActive = active;
+        if (active) lane.turnFailed = false;
+        markRailIfChanged(state, lane);
+        markVisibleChatDirty(state, lane, null, !active);
+      }
+      break;
+    }
+    case "turn_failure": {
+      const failed = Boolean(input.turnFailed);
+      if (lane.turnFailed !== failed || (failed && lane.turnActive)) {
+        lane.turnFailed = failed;
+        if (failed) lane.turnActive = false;
+        markRailIfChanged(state, lane);
+        markVisibleChatDirty(state, lane, null, true);
+      }
+      break;
+    }
+    case "question": {
+      const waiting = Boolean(input.waiting);
+      if (lane.waiting !== waiting) {
+        lane.waiting = waiting;
+        markRailIfChanged(state, lane);
+        markVisibleChatDirty(state, lane, null, true);
+      }
+      break;
+    }
+    case "unread": {
+      const unread = Math.max(0, input.unread ?? 0);
+      if (lane.unread !== unread) {
+        lane.unread = unread;
+        markRailIfChanged(state, lane);
+      }
+      break;
+    }
+    case "step": {
+      const step = input.currentStep ?? null;
+      if (lane.currentStep !== step) {
+        lane.currentStep = step;
+        markRailIfChanged(state, lane);
+      }
+      break;
+    }
+  }
+}
+
+/**
+ * Emit the next bounded batch of rail & visible-chat patches.
+ * - Never lets an urgent lane flush unrelated flowing chat lanes before frame_ack.
+ * - Rate-limits flowing text to ~20/s (50 ms interval).
+ * - Sends bounded non-cumulative textChunks with explicit offset/revision.
+ */
+export function flushLiveStreamPatches(
+  state: LiveStreamReducerState,
+  nowMs: number,
+): EmittedPatchBatch | null {
+  const hasRail = state.dirtyRailLanes.size > 0;
+  const hasChat = state.dirtyChatLanes.size > 0;
+  if (!hasRail && !hasChat) return null;
+
+  const allowFlowingChats =
+    !state.awaitingFrameAck &&
+    nowMs - state.lastFlowingEmitAt >= FLOWING_TEXT_PATCH_INTERVAL_MS;
+
+  const rail: RailSummary[] = [];
+  if (hasRail) {
+    for (const laneKey of [...state.dirtyRailLanes]) {
+      const lane = state.lanes.get(laneKey);
+      if (state.awaitingFrameAck && !lane?.immediateDirty) continue;
+      state.dirtyRailLanes.delete(laneKey);
+      if (!lane) continue;
+      const summary = buildRailSummary(lane);
+      if (!railEqual(lane.lastPublishedRail, summary)) {
+        lane.lastPublishedRail = summary;
+        rail.push(summary);
+      }
+    }
+  }
+
+  const chats: ChatPatchChunk[] = [];
+  let rowBudget = state.maxPatchRows;
+  let hasMore = false;
+
+  for (const laneKey of [...state.dirtyChatLanes]) {
+    if (!state.visibleLanes.has(laneKey)) {
+      state.dirtyChatLanes.delete(laneKey);
+      continue;
+    }
+    const lane = state.lanes.get(laneKey);
+    if (!lane) {
+      state.dirtyChatLanes.delete(laneKey);
+      continue;
+    }
+    // Only urgent lanes bypass awaitingFrameAck or the 50 ms flowing cadence.
+    if (!lane.immediateDirty && !allowFlowingChats) {
+      continue;
+    }
+    if (rowBudget <= 0) {
+      hasMore = true;
+      continue;
+    }
+
+    const upserts: ReducedStreamRow[] = [];
+    const textChunks: TextChunk[] = [];
+    const metadataUpdates: RowMetadataPatch[] = [];
+    const removedIds: string[] = [];
+    let partial = false;
+
+    // Drain removals first so sustained upserts cannot starve pending deletions.
+    for (const id of [...lane.removedRowIds]) {
+      if (rowBudget <= 0) {
+        partial = true;
+        hasMore = true;
+        break;
+      }
+      removedIds.push(id);
+      lane.removedRowIds.delete(id);
+      // Clear published membership only when the removal actually emits to the UI.
+      lane.publishedRowIds.delete(id);
+      rowBudget -= 1;
+    }
+
+    for (const rowId of [...lane.dirtyMetaIds]) {
+      if (rowBudget <= 0) {
+        partial = true;
+        hasMore = true;
+        break;
+      }
+      const row = lane.rows.get(rowId);
+      lane.dirtyMetaIds.delete(rowId);
+      if (!row || !lane.publishedRowIds.has(rowId)) continue;
+      const { text: _text, ...meta } = row;
+      void _text;
+      metadataUpdates.push(meta);
+      rowBudget -= 1;
+    }
+
+    for (const rowId of [...lane.dirtyRowIds]) {
+      if (rowBudget <= 0) {
+        partial = true;
+        hasMore = true;
+        break;
+      }
+      const row = lane.rows.get(rowId);
+      if (!row) {
+        lane.dirtyRowIds.delete(rowId);
+        lane.partialRowOffsets.delete(rowId);
+        continue;
+      }
+      const prev = lane.partialRowOffsets.get(rowId);
+      let startOffset = 0;
+      if (prev) {
+        // Reuse offset when text still extends the previously sent prefix; else restart cleanly from 0.
+        if (row.text.startsWith(prev.sentText)) {
+          startOffset = prev.offset;
+        } else {
+          lane.partialRowOffsets.delete(rowId);
+        }
+      }
+      const remaining = row.text.length - startOffset;
+      if (startOffset === 0 && remaining <= state.maxTextChunkChars) {
+        upserts.push(row);
+        lane.publishedRowIds.add(row.id);
+        lane.dirtyRowIds.delete(rowId);
+        lane.partialRowOffsets.set(rowId, {
+          offset: row.text.length,
+          revision: row.revision,
+          sentText: row.text,
+        });
+      } else if (startOffset === 0) {
+        const end = state.maxTextChunkChars;
+        const slice = row.text.slice(0, end);
+        upserts.push({ ...row, text: slice });
+        lane.publishedRowIds.add(row.id);
+        lane.partialRowOffsets.set(rowId, {
+          offset: end,
+          revision: row.revision,
+          sentText: slice,
+        });
+        partial = true;
+        hasMore = true;
+      } else if (remaining > 0) {
+        const end = Math.min(row.text.length, startOffset + state.maxTextChunkChars);
+        const slice = row.text.slice(startOffset, end);
+        const done = end >= row.text.length;
+        textChunks.push({
+          rowId: row.id,
+          revision: row.revision,
+          offset: startOffset,
+          totalLength: row.text.length,
+          text: slice,
+          done,
+        });
+        lane.partialRowOffsets.set(rowId, {
+          offset: end,
+          revision: row.revision,
+          sentText: row.text.slice(0, end),
+        });
+        if (done) {
+          lane.dirtyRowIds.delete(rowId);
+        } else {
+          partial = true;
+          hasMore = true;
+        }
+      } else {
+        lane.dirtyRowIds.delete(rowId);
+      }
+      rowBudget -= 1;
+    }
+
+    const orderIds = lane.orderDirty ? [...lane.rowOrder] : undefined;
+    lane.orderDirty = false;
+    const immediate = lane.immediateDirty;
+    lane.immediateDirty = false;
+
+    if (
+      !partial &&
+      lane.dirtyRowIds.size === 0 &&
+      lane.dirtyMetaIds.size === 0 &&
+      lane.removedRowIds.size === 0
+    ) {
+      state.dirtyChatLanes.delete(laneKey);
+    }
+
+    if (
+      upserts.length > 0 ||
+      textChunks.length > 0 ||
+      metadataUpdates.length > 0 ||
+      removedIds.length > 0 ||
+      orderIds ||
+      immediate
+    ) {
+      chats.push({
+        laneKey,
+        rev: lane.rev,
+        upserts,
+        ...(textChunks.length > 0 ? { textChunks } : {}),
+        ...(metadataUpdates.length > 0 ? { metadataUpdates } : {}),
+        removedIds,
+        ...(orderIds ? { orderIds } : {}),
+        turnActive: lane.turnActive,
+        turnFailed: lane.turnFailed,
+        ...(partial ? { partial: true } : {}),
+        ...(immediate ? { immediate: true } : {}),
+      });
+    }
+  }
+
+  state.immediatePending = false;
+  for (const laneKey of state.dirtyChatLanes) {
+    if (state.lanes.get(laneKey)?.immediateDirty) {
+      state.immediatePending = true;
+      break;
+    }
+  }
+
+  if (rail.length === 0 && chats.length === 0) return null;
+
+  state.seq += 1;
+  if (chats.length > 0) {
+    state.awaitingFrameAck = true;
+    state.lastFlowingEmitAt = nowMs;
+  }
+  state.stats.batchesOut += 1;
+  state.stats.railPatchesOut += rail.length;
+  state.stats.chatPatchesOut += chats.length;
+
+  return { seq: state.seq, rail, chats, hasMore };
+}

@@ -371,7 +371,20 @@ test("suite selection includes every affected domain and runs all checks on push
   for (const path of ["src/ui/view.tsx", "electron/main.cjs", "plugins/lens.nexus/ui/runtime.ts"]) {
     assert.deepEqual(pr(path), ["ui"]);
   }
-  assert.deepEqual(pr("plugins/lens.nexus/lens_nexus_plugin/backend.py"), ["python"]);
+  assert.deepEqual(pr("plugins/lens.activity/lens_activity/backend.py"), ["python"]);
+  for (const path of [
+    "src-tauri/src-python/lens/plugin/generated_schema.py",
+    "src-tauri/src-python/lens/schemas/workspace.py",
+    "src-tauri/src-python/lens/schemas/projects.py",
+    "src-tauri/src-python/lens/domains/projects/__init__.py",
+    "plugins/lens.nexus/lens_nexus_plugin/backend.py",
+    "plugins/lens.nexus/lens_nexus/client.py",
+    "plugins/lens.nexus/lens_nexus/models/threads.py",
+    "src/plugin/__tests__/fixtures/interop_host.py",
+    "src/plugin/schema/fixtures/invalid-interop-negative-zero.json",
+    "scripts/stage-nexus-sdk.py",
+  ]) assert.deepEqual(pr(path), ["ui", "python"], path);
+  assert.deepEqual(pr("plugins/lens.activity/lens-plugin.json"), ["ui", "python", "rust"]);
   assert.deepEqual(pr("plugins/nexus-lens/src/lib.rs"), ["rust"]);
   assert.deepEqual(pr("nexus-pact-recorder/integrations/pact-recorder/src/reader.py"), ["recorder"]);
   assert.deepEqual(pr("docs/guide.md"), []);

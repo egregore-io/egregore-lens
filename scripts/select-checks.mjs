@@ -26,6 +26,16 @@ export function selectChecks(event, paths) {
   const selected = new Set();
   for (const path of paths) {
     if (sharedSetup(path)) return all;
+    // Add consumers independently of the suite that owns the file.
+    // Vitest scans Projects and the portable client, and runs Python hosts.
+    // The build also verifies the generated Python manifest schema.
+    if (/^src-tauri\/src-python\/lens\/(plugin|schemas|domains\/projects)\//.test(path) ||
+        /^plugins\/lens\.nexus\/lens_nexus(_plugin)?\//.test(path) ||
+        (path.startsWith("src/") && path.endsWith(".py")) || path === "scripts/stage-nexus-sdk.py") selected.add("ui");
+    if (path.startsWith("src/plugin/schema/")) selected.add("python");
+    // Embedded by the Rust registry and SQL passthrough tests.
+    if (path === "plugins/lens.activity/lens-plugin.json") selected.add("rust");
+
     if (path.startsWith("nexus-pact-recorder/")) selected.add("recorder");
     else if (path.startsWith("plugins/nexus-lens/") || path.endsWith(".rs") || basename(path) === "Cargo.toml") selected.add("rust");
     else if (/\.pyi?$/.test(path) || path.startsWith("src-tauri/src-python/") ||

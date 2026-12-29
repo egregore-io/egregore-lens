@@ -57,11 +57,32 @@ ipcRenderer.on("lens:core-settings-changed", (_event, id, payload) => coreSettin
 const coreSettingsOperations = preloadBoot ? preloadBoot.coreSettingsOperations : null;
 const pluginRegistryEnabled = Boolean(preloadBoot && preloadBoot.pluginRegistryEnabled === true);
 
+const discussionCapabilityListeners = new Set();
+ipcRenderer.on("lens:discussions-capabilities", (_event, caps) => {
+  if (!caps || typeof caps !== "object") return;
+  for (const listener of discussionCapabilityListeners) {
+    try { listener({ deliveryStates: caps.deliveryStates === true }); } catch { /* ignore listener errors */ }
+  }
+});
+
 contextBridge.exposeInMainWorld("lensElectron", {
   // Only there when the shared discussions are on (electron/sharedDiscussions.cjs).
   discussions: Array.isArray(discussionOperations) ? {
     localAgentRepliesOnly: process.platform === "win32",
     deliveryStates: Boolean(preloadBoot && preloadBoot.deliveryStates === true),
+    onCapabilities(changed) {
+      if (typeof changed !== "function") return () => {};
+      discussionCapabilityListeners.add(changed);
+      void ipcRenderer.invoke("lens:discussions-capabilities").then((caps) => {
+        if (!discussionCapabilityListeners.has(changed)) return;
+        if (caps && typeof caps === "object") {
+          changed({ deliveryStates: caps.deliveryStates === true });
+        }
+      }).catch(() => {});
+      return () => {
+        discussionCapabilityListeners.delete(changed);
+      };
+    },
     operations: discussionOperations,
     call: (operation, args) => ipcRenderer.invoke("lens:discussions", operation, args),
     watch(subject, changed) {

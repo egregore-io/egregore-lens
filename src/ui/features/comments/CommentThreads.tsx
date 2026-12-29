@@ -279,6 +279,11 @@ function CommentThreadsPanel({
       ? seatOwner
       : null;
   const port = givenPort === undefined ? (sharedOwner ? sharedOwner.port : runtimePort) : givenPort;
+  const [liveCapabilities, setLiveCapabilities] = useState(port?.capabilities);
+  useEffect(() => {
+    setLiveCapabilities(port?.capabilities);
+    return port?.subscribeCapabilities?.((next) => setLiveCapabilities(next));
+  }, [port]);
   const threads = useCommentThreads(port, subject, "panel", threadFilter);
   const { identity, state } = threads;
   // Per-scope UI state: a new thread's draft, the selected reply thread and
@@ -985,7 +990,7 @@ function CommentThreadsPanel({
               sendingTo: entry.sending[comment.id] ?? null,
               outcomes: entry.sendOutcomes[comment.id] ?? null,
               onSend: port?.deliverEntry ? (to) => void threads.sendAgain(entry.thread.id, comment.id, to) : undefined,
-              capabilities: port?.capabilities,
+              capabilities: liveCapabilities,
               isRecipientBusy,
             }}
           />
@@ -1065,7 +1070,7 @@ function CommentThreadsPanel({
             delivery={deliveryOn ? (comment) => <CommentDeliveryNote entry={comment} controls={{
               nameForRecipient, outcomes: entry.sendOutcomes[comment.id] ?? null, sendingTo: entry.sending[comment.id] ?? null,
               onSend: port?.deliverEntry ? (to) => void threads.sendAgain(entry.thread.id, comment.id, to) : undefined,
-              capabilities: port?.capabilities,
+              capabilities: liveCapabilities,
               isRecipientBusy,
             }} /> : undefined}
             onReply={() => {
@@ -1255,7 +1260,7 @@ function CommentThreadsPanel({
                 sendingTo: entry.sending[comment.id] ?? null,
                 outcomes: entry.sendOutcomes[comment.id] ?? null,
                 onSend: port?.deliverEntry ? (to) => void threads.sendAgain(entry.thread.id, comment.id, to) : undefined,
-                capabilities: port?.capabilities,
+                capabilities: liveCapabilities,
                 isRecipientBusy,
               }}
             />

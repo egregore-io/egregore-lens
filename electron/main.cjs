@@ -1896,6 +1896,7 @@ ipcMain.handle("lens:first-programs", event => {
 });
 
 discussions.connect(ipcMain, event => assertWorkbenchMainFrame(event, "read discussions"));
+bridgeLiveHost.onStatusChange?.(() => discussions.notifyCapabilities?.());
 bridgeLiveHost.connect(ipcMain, event => assertWorkbenchMainFrame(event, "read bridge live"));
 // Always connected: the window asks whether they are on while it loads and waits for the answer.
 // Without one it stays frozen, also when the switch is off.

@@ -424,3 +424,77 @@ test("renaming a project page via write or rename moves its file identity before
   });
   assert.equal(offline.comments_stayed, true);
 });
+
+test("propagates delivery_states capability from cold boot through connect, reconnect, and loss", async () => {
+  const { createBridgeLiveHost } = require("./bridgeLiveHost.cjs");
+  let emitBridgeEvent = null;
+  const bridgeLiveHost = createBridgeLiveHost({
+    nexusHome: "/tmp/synthetic-nexus",
+    load: () => ({
+      createBridgeLiveClient: ({ onEvent }) => {
+        emitBridgeEvent = onEvent;
+        return { start() {}, stop() {}, resetOffsets() {} };
+      },
+    }),
+  });
+  const deliveryStatesEnabled = () => {
+    const caps = bridgeLiveHost.getStatus()?.capabilities;
+    return Array.isArray(caps) && caps.includes("delivery_states");
+  };
+  const { discussions, began } = lens({
+    marker: ON,
+    parts: { deliveryStatesEnabled },
+  });
+  await began;
+  discussions.host().deliveryStates = deliveryStatesEnabled;
+
+  const handlers = new Map();
+  const listeners = new Map();
+  const ipcMain = {
+    handle: (ch, fn) => handlers.set(ch, fn),
+    on: (ch, fn) => listeners.set(ch, fn),
+  };
+  const pushed = [];
+  const sender = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    send: (ch, payload) => pushed.push([ch, payload]),
+  });
+
+  bridgeLiveHost.connect(ipcMain, () => {});
+  bridgeLiveHost.onStatusChange(() => discussions.notifyCapabilities());
+  discussions.connect(ipcMain, () => {});
+
+  // Cold boot: before bridgeLiveHost starts, deliveryStates is false.
+  assert.equal(await discussions.deliveryStatesWhenReady(), false);
+  const initialCaps = await handlers.get("lens:discussions-capabilities")({ sender });
+  assert.deepEqual(initialCaps, { deliveryStates: false });
+
+  // Renderer triggers lazy bridge startup via status read, then bridge advertises delivery_states.
+  await handlers.get("lens:bridge-live-status")({});
+  emitBridgeEvent({
+    type: "status",
+    status: { available: true, capabilities: ["live_wal", "delivery_states"] },
+  });
+  await settle();
+  assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: true }]);
+  assert.equal(await discussions.deliveryStatesWhenReady(), true);
+
+  // Reconnect without delivery_states drops UI back to false without reload.
+  emitBridgeEvent({
+    type: "status",
+    status: { available: true, capabilities: ["live_wal"] },
+  });
+  await settle();
+  assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: false }]);
+
+  // Re-advertise then stop cleanly.
+  emitBridgeEvent({
+    type: "status",
+    status: { available: true, capabilities: ["live_wal", "delivery_states"] },
+  });
+  await settle();
+  assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: true }]);
+  bridgeLiveHost.stop();
+  await settle();
+  assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: false }]);
+});

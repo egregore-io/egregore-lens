@@ -369,8 +369,9 @@ describe("operator lifecycle authority & availability", () => {
       null,
       "reviewer",
     );
-    expect(plainStatus.detailLabel).toMatch(/background work is still running/i);
-    expect(plainStatus.detailLabel).toMatch(/could not restart reviewer/i);
+    expect(plainStatus).not.toBeNull();
+    expect(plainStatus!.detailLabel).toMatch(/background work is still running/i);
+    expect(plainStatus!.detailLabel).toMatch(/could not restart reviewer/i);
 
     // Unknown, technical, ID, UUID, path, or JSON payloads must never leak into the main human-facing label.
     for (const [label, detail, forbidden] of [
@@ -400,10 +401,11 @@ describe("operator lifecycle authority & availability", () => {
         null,
         "reviewer",
       );
-      expect(status.detailLabel, label).toMatch(/could not restart reviewer/i);
-      expect(status.detailLabel, label).toMatch(/open Details/i);
-      expect(status.detailLabel, label).not.toMatch(forbidden);
-      expect(status.technicalDetail ?? "", label).not.toContain("sk-secret123456");
+      expect(status, label).not.toBeNull();
+      expect(status!.detailLabel, label).toMatch(/could not restart reviewer/i);
+      expect(status!.detailLabel, label).toMatch(/open Details/i);
+      expect(status!.detailLabel, label).not.toMatch(forbidden);
+      expect(status!.technicalDetail ?? "", label).not.toContain("sk-secret123456");
     }
     expect(() =>
       parseLifecycleStatus(

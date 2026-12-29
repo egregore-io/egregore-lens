@@ -986,14 +986,16 @@ describe("bridgeAgents", () => {
     remoteStore.dispose();
   });
 
-  it("starts cold with Gateway off, matches persisted local node address for restored chat and draft, and keeps same source when Gateway arrives", async () => {
+  it.each([true, false])("keeps restored chat state on bridge startup and rollback (existing node mapping %s)", async (mapped) => {
     const savedGateway = "http://127.0.0.1:4100";
-    // Simulate persisted nodeId -> gatewayUrl saved before Lens restarted.
-    writePersistedLocalNodeAddress("node_local_restart", savedGateway);
+    window.localStorage.removeItem(LOCAL_NODE_ADDRESS_STORAGE_KEY);
+    if (mapped) writePersistedLocalNodeAddress("node_local_restart", savedGateway);
 
     let gatewayUp = false;
     const invoke = vi.fn(async (verb: string) => {
       if (verb === "status") {
+        if (!gatewayUp && !mapped) return { configured: true, connected: true, recordingMode: "bridge",
+          gatewayUrl: LOCAL_BRIDGE_AUTHORITY, localGatewayUrl: savedGateway };
         if (!gatewayUp) {
           return { configured: true, connected: false, error: "Gateway stopped" };
         }
@@ -1010,7 +1012,11 @@ describe("bridgeAgents", () => {
       throw new Error(`Unexpected Gateway call: ${verb}`);
     });
 
-    const ui = new NexusUi(makeCtx(invoke));
+    const ctx = makeCtx(invoke);
+    const storage = new Map<string, unknown>([["rail-pinned-agents", ["a_worker"]]]);
+    ctx.storage.get = <T>(key: string, fallback?: T) => (storage.get(key) ?? fallback) as T;
+    ctx.storage.set = async (key, value) => { storage.set(key, value); };
+    const ui = new NexusUi(ctx);
     const mock = createMockTransport({
       onRequest: async (_method, params) => {
         if (params?.method === "whoami") {
@@ -1044,12 +1050,16 @@ describe("bridgeAgents", () => {
     mock.connect("boot_cold");
     await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
 
+    if (!mapped) await ui.store.refresh();
     const coldSnap = ui.store.getSnapshot();
     expect(coldSnap.status?.connected).toBe(true);
     expect(coldSnap.status?.gatewayUrl).toBe(savedGateway);
     expect(coldSnap.status?.nodeId).toBe("node_local_restart");
     const coldEpoch = coldSnap.sourceEpoch;
-    expect(ui.sessionLaneKey("worker", authority)).toBe(restoredLaneKey);
+    const live = { ...authority, gatewayUrl: coldSnap.status!.gatewayUrl! };
+    expect(ui.sessionLaneKey("worker", live)).toBe(restoredLaneKey);
+    expect(normalizeLocalCacheGateway(live.gatewayUrl)).toBe(savedGateway);
+    expect(storage.get("rail-pinned-agents")).toContain(coldSnap.members[0].agentId);
     expect(
       (drafts.retained.get(restoredLaneKey) as { draft: ComposerDraft } | undefined)?.draft.getSnapshot().text,
     ).toBe("draft saved before restart");

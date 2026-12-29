@@ -22,6 +22,7 @@ import {
   viewerCacheKey,
   writeCachedFleetStatus,
 } from "./nexusStatusCache";
+import type { NexusStatus } from "./model";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
 import { NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn } from "./recordingEvidence";
@@ -96,14 +97,14 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-function makeHarness(member = AGENT_MEMBER, runtimes: unknown[] = []) {
+function makeHarness(member = AGENT_MEMBER, runtimes: unknown[] = [], status: NexusStatus = STATUS_CONNECTED) {
   const membersDeferred = createDeferred<{ members: (typeof AGENT_MEMBER)[] }>();
   const threadsDeferred = createDeferred<{ threads: unknown[] }>();
   const runtimesDeferred = createDeferred<{ runtimes: unknown[] }>();
 
   let releaseRoster = false;
   const invoke = vi.fn(async (verb: string) => {
-    if (verb === "status") return STATUS_CONNECTED;
+    if (verb === "status") return status;
     if (verb === "members") {
       return releaseRoster ? { members: [member] } : membersDeferred.promise;
     }
@@ -186,6 +187,23 @@ function makeHarness(member = AGENT_MEMBER, runtimes: unknown[] = []) {
 }
 
 describe("restored linked session pane on cold boot / page reload", () => {
+  it("opens a saved HTTP tab on the first bridge roster without an existing node mapping", async () => {
+    const nodeId = "node_local";
+    const { ui } = makeHarness(AGENT_MEMBER, [], {
+      ...STATUS_CONNECTED, gatewayUrl: "bridge://local", localGatewayUrl: GW, recordingMode: "bridge",
+    });
+    await ui.store.refresh();
+    ui.store.applyBridgeRoster({
+      bootId: "boot_local", liveSeq: 1,
+      viewer: { nodeId, localOperatorName: "Supervisor", localOperatorProject: "egregore" },
+      members: [{ ...AGENT_MEMBER, presence: "online" }], runtimes: [], openQuestionsByAgent: {},
+    });
+    const Conversation = makeConversation(ui);
+    render(<Conversation params={RESTORED_PARAMS} active updateParams={() => {}} />);
+    expect(await screen.findByPlaceholderText(/Message planner/)).toBeTruthy();
+    expect(screen.queryByTestId("nexus-linked-source-unavailable")).toBeNull();
+  });
+
   it.each([false, true])("restored working indicator respects exact runtime liveness (active: %s)", async (active) => {
     const { ui, completeInitialRoster } = makeHarness({ ...AGENT_MEMBER, presence: "offline" }, active ? [{
       agentId: AGENT_IDS.agentId, runtimeId: AGENT_IDS.sessionId, active: true, presence: "busy", harness: "claude",

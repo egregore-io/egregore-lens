@@ -1,3 +1,4 @@
+import { sameNexus } from "../lib/nexusIdentity";
 // The sending of comments, in Lens's main process. Who gets a comment is stored with it before anything leaves Lens, so
 // a send goes on when the window that asked for it is gone, and is finished by the next start of Lens. One comment goes
 // to one agent under one number for good: Nexus is asked by it whenever it is not certain that it has the message.
@@ -24,6 +25,7 @@ export type DeliveryParts = {
   messages: Messages;
   /** The Gateway that this Nexus has, as recipients name it. */
   source(): string | null;
+  localGateway?(): string | null;
   person(): Promise<{ id: string; name: string | null }>;
   address(entryId: string, recipients: CommentAddressRecipient[]): Promise<CommentEntryAddressResult>;
   /** Several comments of one place in one write, those for the same agent as one message. */
@@ -42,15 +44,6 @@ export type DeliveryParts = {
 };
 
 const pause = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); (timer as { unref?(): void }).unref?.(); });
-
-const origin = (url: string) => { try { return new URL(url).origin; } catch { return null; } };
-const isLocalBridge = (url: string) => url.trim().replace(/\/+$/, "") === "bridge://local";
-const sameNexus = (a: string, b: string | null) => {
-  if (b === null) return false;
-  if (isLocalBridge(a) || isLocalBridge(b)) return isLocalBridge(a) && isLocalBridge(b);
-  const oa = origin(a);
-  return oa !== null && oa !== "null" && oa === origin(b);
-};
 
 /** The agent behind a recipient as it is stored: a project's link names it, a direct one names its computer too. */
 function agentOf({ kind, target_id: target }: { kind: string; target_id: string }): { agentId: string; node: string | null } | null {
@@ -159,7 +152,7 @@ export function commentDelivery(parts: DeliveryParts) {
     if (delivery_state === "accepted_by_bus" || delivery_state === "delivered") return { ...base, state: "sent" };
     const agent = agentOf(recipient);
     const refused = !agent || !number || tried === undefined ? "Lens cannot send comments there."
-      : !sameNexus(recipient.source, parts.source()) ? "This agent belongs to another Nexus." : null;
+      : !sameNexus(recipient.source, parts.source(), parts.localGateway?.()) ? "This agent belongs to another Nexus." : null;
     if (refused) {
       if (number) await parts.record(snapshot_id, { state: "failed", detail: refused, dispatch_key: number }).catch(() => {});
       return { ...base, state: "refused", detail: refused };
@@ -262,7 +255,7 @@ export function commentDelivery(parts: DeliveryParts) {
         const member = members.get(claim.batch_id);
         const agent = batch && agentOf({ kind: String(batch.recipient_kind), target_id: String(batch.recipient_target_id) });
         const number = String(claim.dispatch_key);
-        if (!batch || !member || !agent || underWay.has(number) || !sameNexus(String(batch.recipient_source), parts.source())) return;
+        if (!batch || !member || !agent || underWay.has(number) || !sameNexus(String(batch.recipient_source), parts.source(), parts.localGateway?.())) return;
         const snapshotId = String(claim.entry_recipient_id);
         const job: Job = { snapshotId, number, message: String(batch.message_body), tried: Math.round(Number(claim.updated_at) * 1000), ...agent,
           label: String(batch.recipient_label), asked: true, since: Math.round(Number(batch.created_at) * 1000) - 60_000 };

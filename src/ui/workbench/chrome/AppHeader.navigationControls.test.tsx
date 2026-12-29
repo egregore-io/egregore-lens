@@ -35,7 +35,7 @@ type Probe = {
   navigation: ReturnType<typeof useNavigation>;
 };
 
-function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Probe) => void }) {
+function Shell({ children, onProbe, windowId }: { children: ReactNode; onProbe: (probe: Probe) => void; windowId?: string }) {
   function ProbeReader() {
     onProbe({ layout: useLayoutPort(), navigation: useNavigation() });
     return null;
@@ -45,7 +45,7 @@ function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Pr
       <WorkbenchEngineProvider>
         <WindowStoreProvider>
           <SessionStoreProvider>
-            <LayoutStoreProvider ephemeral>
+            <LayoutStoreProvider ephemeral windowId={windowId}>
               <SettingsProvider>
                 <NavigationProvider>
                   <ProbeReader />
@@ -60,10 +60,10 @@ function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Pr
   );
 }
 
-function mountHeader() {
+function mountHeader(windowId?: string) {
   let probe: Probe | null = null;
   const view = render(
-    <Shell onProbe={(next) => { probe = next; }}>
+    <Shell windowId={windowId} onProbe={(next) => { probe = next; }}>
       <AppHeader />
     </Shell>,
   );
@@ -186,6 +186,13 @@ describe("AppHeader top-left navigation controls across rail modes", () => {
     expect(getRailShellState().mode).toBe("spine");
     fireEvent.click(screen.getByTestId("rail-toggle"));
     expect(getRailShellState().mode).toBe("expanded");
+  });
+
+  it("hides rail-toggle in a separate window while keeping Back and Forward", () => {
+    mountHeader("popout-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    expect(screen.queryByTestId("rail-toggle")).toBeNull();
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Forward" })).toBeTruthy();
   });
 
   it("pins shell-base.css edge slot and pill group against shrinking below the 3-button pill width", () => {

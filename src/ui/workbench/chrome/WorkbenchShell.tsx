@@ -61,7 +61,6 @@ import { useChatTabOpeners } from "./chatTabOpeners";
 import { useWorkbenchEngine } from "@/stores/workbench/engine";
 import { MAIN_WINDOW_ID, isPopoutWindowId } from "@/stores/workbench/windows/osWindows";
 import { useOsWindowHost } from "@/ui/workbench/windows/useOsWindowHost";
-import { WindowRail, windowHasRail } from "@/ui/workbench/windows/WindowRail";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { surfaceForDisplay, WORKSPACE_TITLE } from "@/ui/workbench/surfaces/surfaceForDisplay";
 
@@ -384,8 +383,9 @@ function WorkbenchShellFrame({
           ? layout.state.regions.left.mode === "open"
           : layout.state.regions.left.mode === "open" &&
             railShell.mode === "expanded",
-        // A pop-out has no main-window rail to toggle (its own slim rail, if any, stays).
+        // A separate window has no left rail to fold.
         leftLocked: leftRailLocked || popout,
+        popout,
         rightOpen: layout.state.regions.right.mode === "open",
         session: {
           cycle: egregoreChatEnabled ? episode : null,
@@ -568,15 +568,7 @@ function WorkbenchShellFrame({
       <TitleBar contract={titlebarContract} />
       {document.documentElement.dataset.lensMobile && <MobileHeader />}
       {mobileNotices}
-      {popout ? (
-        // a pop-out: its own slim rail (window types that have one), then its work area.
-        <div className="lens-window-body">
-          {windowHasRail(layout.state) ? <WindowRail port={layout} /> : null}
-          {work}
-        </div>
-      ) : (
-        work
-      )}
+      {work}
       <OverlayHost />
       {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
     </div>

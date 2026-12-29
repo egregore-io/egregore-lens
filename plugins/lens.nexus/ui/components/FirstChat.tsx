@@ -12,6 +12,7 @@ import type { FirstMessage } from "../firstMessage";
 import { NativeModelSwitchOutcomeError, type NexusSessionLaneAuthority, type NexusUi } from "../runtime";
 import { isRosterCurrentForAuthority, type NexusSnapshot } from "../store";
 import { isRemoteLensClient, sameHarness, signInHostFromUi } from "../accountSignIn";
+import { isBridgeOnlyAuthority } from "../bridgeAgents";
 import { isLocalGateway } from "./GatewaySettings";
 import { AccountSignInDialog } from "./AccountSignIn";
 import { formatHarnessLabel } from "./HarnessMark";
@@ -240,7 +241,10 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
     startOver();
     setPending(null);
     setText(rest);
-    const where = ui.store.getSnapshot().status?.gatewayUrl === sent.gateway ? `for ${sent.viewer}` : `on ${new URL(sent.gateway).host}`;
+    const sentHost = isBridgeOnlyAuthority(sent.gateway)
+      ? "this computer"
+      : (() => { try { return new URL(sent.gateway).host || sent.gateway; } catch { return sent.gateway; } })();
+    const where = ui.store.getSnapshot().status?.gatewayUrl === sent.gateway ? `for ${sent.viewer}` : `on ${sentHost}`;
     setError(started ? `${sent.name} was started ${where} and answers there.`
       : `Your message went to ${sent.name} ${where}. Look there before you send it again.`);
   }

@@ -9,7 +9,7 @@ that HOME stands in for the real one. These tests prove that:
 * an isolated run leaves it byte-for-byte alone and does its writes under the
   temporary roots instead;
 * the sentinel can see a leak: with no overrides (the old in-process setup),
-  production truncates the seeded debug log and appends to lens.log;
+  production preserves the seeded debug log and appends to lens.log;
 * the runner owns its sandbox: a reused, pre-existing or symlinked base, home
   or roots is refused before anything is written or launched;
 * the runner fails closed, before importing Lens or Egregore, when a root,
@@ -82,7 +82,7 @@ def test_sentinel_sees_a_run_on_the_default_roots(tmp_path):
 
     assert run.home_changes
     debug_log = (run.home / LENS_DEBUG_LOG).read_bytes()
-    assert HOME_SENTINEL_FILES[LENS_DEBUG_LOG] not in debug_log  # truncated on import
+    assert debug_log.startswith(HOME_SENTINEL_FILES[LENS_DEBUG_LOG])  # rotating handler appends
     lens_log = (run.home / LENS_LOG).read_bytes()
     assert lens_log.startswith(HOME_SENTINEL_FILES[LENS_LOG])
     assert len(lens_log) > len(HOME_SENTINEL_FILES[LENS_LOG])  # appended to

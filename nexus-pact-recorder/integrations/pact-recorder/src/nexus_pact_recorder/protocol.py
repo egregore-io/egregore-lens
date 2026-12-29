@@ -16,6 +16,7 @@ MAX_ROWS = 16_382
 VERSION_FIELDS = {"file_identity", "generation", "branch_id", "revision"}
 RECEIPT_FIELDS = {"version", "transaction_id", "source", "batch_id", "request_digest", "checkpoint", "row_ids"}
 BATCH_FIELDS = {"source", "batch_id", "expected", "previous_checkpoint", "checkpoint", "messages"}
+RECORD_FIELDS = {"schema", "kind", "record_id", "payload", "content_refs", "external_refs", "index_keys"}
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _RECORDING = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(10)), *(f"LPT{i}" for i in range(10))}
@@ -95,7 +96,12 @@ def validate_batch(value: Any) -> None:
         require(type(records) is list and 0 < len(records) <= MAX_ROWS)
         ids = []
         for record in records:
-            fields(record, {"schema", "kind", "record_id", "payload", "content_refs", "external_refs", "index_keys"})
+            require(type(record) is dict)
+            keys = set(record)
+            require(RECORD_FIELDS <= keys <= (RECORD_FIELDS | {"created_at_ns"}))
+            if "created_at_ns" in record:
+                ts = record["created_at_ns"]
+                require(type(ts) is int and 0 <= ts < 2 ** 64)
             ids.append(identifier(record["record_id"]))
             for key in ("schema", "kind"):
                 identifier(record[key])

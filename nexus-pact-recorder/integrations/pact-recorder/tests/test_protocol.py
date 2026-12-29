@@ -106,6 +106,38 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(self.p.RecorderError):
             self.parse(envelope(op="append", batch={**batch, "messages": rows}))
 
+    def test_neutral_record_accepts_optional_created_at_ns_and_rejects_bad_or_unknown_fields(self):
+        record = {
+            "schema": "s1",
+            "kind": "k1",
+            "record_id": "r1",
+            "payload": {"text": "hi"},
+            "content_refs": [],
+            "external_refs": [],
+            "index_keys": ["idx1"],
+        }
+        batch = {
+            "source": "gateway",
+            "batch_id": "b1",
+            "expected": {"file_identity": "a" * 64, "generation": 0, "branch_id": "main", "revision": 0},
+            "previous_checkpoint": None,
+            "checkpoint": None,
+            "records": [record],
+        }
+        # Without created_at_ns: accepted.
+        self.parse(envelope(op="append", batch=batch))
+        # With valid non-negative int created_at_ns: accepted and preserved.
+        for valid_ts in (0, 1_700_000_000_000_000_000):
+            parsed = self.parse(envelope(op="append", batch={**batch, "records": [{**record, "created_at_ns": valid_ts}]}))
+            self.assertEqual(parsed["batch"]["records"][0]["created_at_ns"], valid_ts)
+        # Invalid created_at_ns values are rejected.
+        for bad_ts in (True, False, -1, 1.5, "123", None, 2 ** 64):
+            with self.subTest(bad_ts=bad_ts), self.assertRaises(self.p.RecorderError):
+                self.parse(envelope(op="append", batch={**batch, "records": [{**record, "created_at_ns": bad_ts}]}))
+        # Unknown extra fields remain strictly rejected.
+        with self.assertRaises(self.p.RecorderError):
+            self.parse(envelope(op="append", batch={**batch, "records": [{**record, "unknown_field": 1}]}))
+
 
 if __name__ == "__main__":
     unittest.main()

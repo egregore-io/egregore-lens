@@ -482,6 +482,7 @@ _PROOF_FORBIDDEN_WORD_RE = re.compile(
     r"don['’]?t|doesn['’]?t|didn['’]?t|stop|hold|wait|cancel|abort|refuse|"
     r"except|excluding|exclude|without|other\s+than|leave\s+out|skip|skipping|omit|omitting|"
     r"unless|if|when|whether|maybe|might|perhaps|later|after|once|before|but|only|however|just|"
+    r"today|tonight|tomorrow|soon|eventually|"
     r"should|can|could|shall|would|may)\b",
     re.IGNORECASE,
 )
@@ -494,20 +495,15 @@ _WHOLE_QUEUE_CONSENT_RE = re.compile(
     r"(?:go\s+ahead\s+(?:and\s+)?)?"
     r"(?:approve|merge|ship)\s+"
     r"(?:all(?:\s+ready)?(?:\s+changes)?|everything|the\s+(?:ready\s+)?(?:queue|changes|merges))"
-    r"(?:\s+(?:into|for|onto|to|on|in)\s+(?:project\s+)?[A-Za-z0-9._/@:-]{1,128})*"
-    r"(?:\s+(?:now|today|tonight|please))*"
+    r"(?P<qualifiers>(?:\s+(?:into|for|onto|to|on|in)\s+(?:project\s+)?[A-Za-z0-9._/@:-]{1,128})+)"
+    r"(?:\s+(?:now|please))*"
     r"[.!]*$",
     re.IGNORECASE,
 )
-_PROOF_BRANCH_HINT_RE = re.compile(
-    r"\b(?:into|for|onto|to)\s+([A-Za-z0-9._/-]{2,64})\b",
+_QUALIFIER_CLAUSE_RE = re.compile(
+    r"(?:^|\s+)(?P<prep>into|for|onto|to|on|in)\s+(?P<proj_kw>project\s+)?(?P<val>[A-Za-z0-9._/@:-]{1,128})(?=\s|$)",
     re.IGNORECASE,
 )
-_PROOF_NON_BRANCH_WORDS = frozenset({
-    "all", "everything", "now", "me", "us", "them", "today", "tonight", "review",
-    "merge", "merging", "release", "changes", "ready", "queue", "this", "that", "it",
-    "project", "the", "our", "my",
-})
 
 
 def _project_scope_tokens(project_id: str) -> set[str]:
@@ -533,18 +529,6 @@ def _project_scope_tokens(project_id: str) -> set[str]:
     except Exception:
         pass
     return tokens
-
-
-def _body_mentions_token(body: str, token: str, *, case_sensitive: bool = False) -> bool:
-    clean = (token or "").strip()
-    if not clean:
-        return False
-    flags = 0 if case_sensitive else re.IGNORECASE
-    pattern = re.compile(
-        rf"(?<![A-Za-z0-9._/-]){re.escape(clean)}(?![A-Za-z0-9._/-])",
-        flags,
-    )
-    return bool(pattern.search(body))
 
 
 def _thread_belongs_to_project(project_id: str, thread_ref: str) -> bool:
@@ -617,8 +601,8 @@ async def _verify_operator_approval_proof(
             f"Approval proof message exceeds maximum length ({MAX_PROOF_TEXT_CHARS} characters)"
         )
 
-    # Require an unambiguous whole-command affirmative queue consent — reject questions,
-    # negations, conditions, exclusions, single-item instructions, or trailing caveats.
+    # Require an unambiguous whole-command immediate affirmative queue consent — reject
+    # questions, negations, conditions, exclusions, deferred timing, or single-item text.
     normalized_body = " ".join(raw_body.split())
     if "?" in normalized_body:
         raise ToolInvalidInputError(
@@ -626,32 +610,64 @@ async def _verify_operator_approval_proof(
         )
     if _PROOF_FORBIDDEN_WORD_RE.search(normalized_body):
         raise ToolInvalidInputError(
-            "Approval proof message contains a refusal, condition, or exclusion; approve-all requires unconditional queue consent"
+            "Approval proof message contains a refusal, condition, exclusion, or deferred timing; approve-all requires immediate unconditional queue consent"
         )
     if _PROOF_SINGLE_ITEM_RE.search(normalized_body):
         raise ToolInvalidInputError(
             "Approval proof message refers to an individual item, not an unambiguous approve-all queue command"
         )
-    if not _WHOLE_QUEUE_CONSENT_RE.fullmatch(normalized_body):
+    consent_match = _WHOLE_QUEUE_CONSENT_RE.fullmatch(normalized_body)
+    if consent_match is None:
         raise ToolInvalidInputError(
-            "Approval proof message must be an unambiguous whole-command approve-all or merge-all instruction"
+            "Approval proof message must be an unambiguous whole-command approve-all or merge-all instruction naming the target branch"
         )
 
-    # Require exact-case target-branch scoping and reject any conflicting branch target.
+    # Structurally validate EVERY qualifier clause: exactly one exact-case destination branch,
+    # and any named project clause must match this project even when metadata is present.
     clean_target = (target_branch or "").strip()
+    if not clean_target:
+        raise ToolInvalidInputError("targetBranch is required to verify approval proof")
     project_tokens = _project_scope_tokens(project_id)
     project_tokens_lower = {tok.lower() for tok in project_tokens}
-    for match in _PROOF_BRANCH_HINT_RE.finditer(normalized_body):
-        hint = match.group(1).strip().rstrip(".,;:!?")
-        if hint.lower() in _PROOF_NON_BRANCH_WORDS or hint.lower() in project_tokens_lower:
-            continue
-        if clean_target and hint != clean_target:
-            raise ToolInvalidInputError(
-                f"Approval proof message targets '{hint}', not exact branch '{target_branch}'"
-            )
-    if not clean_target or not _body_mentions_token(normalized_body, clean_target, case_sensitive=True):
+    branch_targets: list[str] = []
+    project_mentions: list[str] = []
+    qualifiers_str = consent_match.group("qualifiers") or ""
+    for clause in _QUALIFIER_CLAUSE_RE.finditer(qualifiers_str):
+        prep = clause.group("prep").lower()
+        has_proj_kw = bool(clause.group("proj_kw"))
+        val = clause.group("val").strip().rstrip(".,;:!?")
+        if has_proj_kw:
+            if prep in ("into", "onto", "to"):
+                raise ToolInvalidInputError(
+                    f"Approval proof message uses '{prep} project {val}', not a valid destination branch"
+                )
+            if val.lower() not in project_tokens_lower:
+                raise ToolInvalidInputError(
+                    f"Approval proof message names project '{val}', which does not match this project"
+                )
+            project_mentions.append(val)
+        elif prep in ("into", "onto", "to"):
+            branch_targets.append(val)
+        else:
+            # 'for' / 'in' / 'on' without explicit 'project': exact target branch counts as
+            # destination; known project token counts as project scope; anything else is
+            # treated as a destination branch (and rejected below if not exact target_branch).
+            if val == clean_target:
+                branch_targets.append(val)
+            elif val.lower() in project_tokens_lower:
+                project_mentions.append(val)
+            else:
+                branch_targets.append(val)
+
+    if len(project_mentions) > 1:
+        raise ToolInvalidInputError("Approval proof message names multiple project scopes")
+    if len(branch_targets) != 1:
         raise ToolInvalidInputError(
-            f"Approval proof message must explicitly name exact target branch '{target_branch}'"
+            f"Approval proof message must name exactly one destination branch ('{target_branch}')"
+        )
+    if branch_targets[0] != clean_target:
+        raise ToolInvalidInputError(
+            f"Approval proof message targets '{branch_targets[0]}', not exact branch '{target_branch}'"
         )
 
     sender = str(raw_msg.get("from") or "").strip()
@@ -718,7 +734,7 @@ async def _verify_operator_approval_proof(
             raise ToolInvalidInputError("Approval proof DM is missing its verified recipient")
         if dm_hint.lower() not in caller_tokens:
             raise ToolInvalidInputError("Approval proof DM was addressed to a different recipient")
-        if not msg_project_id and not any(_body_mentions_token(raw_body, tok) for tok in project_tokens):
+        if not msg_project_id and not project_mentions:
             raise ToolInvalidInputError(
                 "Approval proof DM must be scoped to this project (matching projectId or explicit project name)"
             )

@@ -4201,6 +4201,28 @@ def test_branch_without_recorded_commits_belongs_to_the_agent_it_names_else_to_t
     assert makers(f"fix/t{unowned.ref.removeprefix('T-')}-keep-words") == ["?"]
     assert makers("fix/keep-words-somebody") == ["?"]
 
+    # A branch without a trailing agent suffix attributes to the agent working in its worktree before ticket owner.
+    from lens.domains.board import store as board_store
+
+    wt_dir = tmp_path / "worktree-helper"
+    wt_branch = f"fix/t{number}-keep-words"
+    git(repo["root"], "worktree", "add", "-b", wt_branch, str(wt_dir), "HEAD")
+    (wt_dir / "note.txt").write_text("worktree change\n", encoding="utf-8")
+    git(wt_dir, "add", "note.txt")
+    git(wt_dir, "commit", "-m", "Add worktree note")
+    board_store.add_link(
+        from_id=owned.id,
+        kind="implemented_in",
+        to_type="worktree",
+        to_ref=str(wt_dir),
+        metadata={"agentId": helper, "agentName": "helper"},
+        actor=helper,
+    )
+    world.live_agents = {builder: ("Builder", "builder-seed"), helper: ("helper", "helper-seed")}
+    listed = world.run("activity.changes_list", projectId=project_id)
+    wt_change = next(item for item in listed["branches"] if item.get("branch") == wt_branch)
+    assert wt_change["agents"] == [{"id": helper, "name": "helper", "avatarSeed": "helper-seed"}]
+
 
 def test_reviewer_who_owns_the_ticket_is_not_its_builder_even_when_the_branch_ends_in_that_name(
     world: ChangesWorld, tmp_path: Path

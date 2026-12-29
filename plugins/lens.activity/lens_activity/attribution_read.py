@@ -87,6 +87,8 @@ class AttributionIndex:
     known_agent_names: frozenset[str] = frozenset()
     owners_by_ref: Mapping[str, AgentAttribution] = field(default_factory=dict)
     live_agents_by_name: Mapping[str, AgentAttribution] = field(default_factory=dict)
+    by_worktree: Mapping[str, tuple[list[TicketSummary], list[AgentAttribution]]] = field(default_factory=dict)
+    branch_worktrees: Mapping[str, str] = field(default_factory=dict)
 
     def _owner_of_branch(self, branch: str, linked: Iterable[TicketSummary]) -> AgentAttribution | None:
         named = _REF_IN_BRANCH_RE.search(branch)
@@ -137,6 +139,7 @@ class AttributionIndex:
         commit_oids: Iterable[str] = (),
         own_oids: Iterable[str] | None = None,
         branch: str | None = None,
+        worktree: str | None = None,
         subject: str | None = None,
         extra_refs: Iterable[str] = (),
     ) -> dict[str, Any]:
@@ -183,6 +186,24 @@ class AttributionIndex:
                 tickets.setdefault(ref, known)
             else:
                 tickets.setdefault(ref, TicketSummary(item_id="", ref=ref, title="", status="unknown"))
+
+        effective_worktree = (worktree or "").strip()
+        if not effective_worktree and effective_branch:
+            effective_worktree = (self.branch_worktrees.get(effective_branch) or "").strip()
+        if effective_worktree and self.by_worktree:
+            wt_entry = self.by_worktree.get(os.path.normpath(effective_worktree))
+            if wt_entry is None:
+                wt_entry = self.by_worktree.get(os.path.realpath(effective_worktree))
+            if wt_entry is not None:
+                wt_tickets, wt_agents = wt_entry
+                if not tickets:
+                    for ticket in wt_tickets:
+                        tickets.setdefault(ticket.ref, ticket)
+                if not agents:
+                    reviewers = {ticket.reviewer_id for ticket in tickets.values() if ticket.reviewer_id}
+                    for agent in wt_agents:
+                        if agent.id not in reviewers:
+                            agents.setdefault(agent.id or agent.name, agent)
 
         if effective_branch and not agents:
             # Only now every ticket of the change is known, also those linked by hand.
@@ -303,6 +324,7 @@ def load_project_attribution(
     *,
     live_agents: Mapping[str, tuple[str, str]] | None = None,
     repo_stamp_sig: tuple[Any, ...] | None = None,
+    branch_worktrees: Mapping[str, str] | None = None,
 ) -> AttributionIndex:
     """Read known commit, merge, push, and branch links from Action Board tables.
 
@@ -320,12 +342,22 @@ def load_project_attribution(
 
     live_map = live_agents or {}
     live_sig = tuple(sorted((str(k), str(v[0]), str(v[1])) for k, v in live_map.items()))
+    clean_branch_worktrees = {
+        str(b).strip(): os.path.normpath(str(p).strip())
+        for b, p in (branch_worktrees or {}).items()
+        if str(b).strip() and str(p).strip()
+    }
+    worktree_sig = tuple(sorted(clean_branch_worktrees.items()))
     with _ATTR_CACHE_LOCK:
         gen = (_ATTR_GLOBAL_GENERATION, _ATTR_GENERATION.get(project_id, 0))
 
     with _read_connection() as conn:
         db_sig = _sqlite_attribution_sig(conn, project_id)
-        cache_key = (project_id, db_sig, live_sig, repo_stamp_sig, gen) if db_sig is not None else None
+        cache_key = (
+            (project_id, db_sig, live_sig, repo_stamp_sig, worktree_sig, gen)
+            if db_sig is not None
+            else None
+        )
         if cache_key is not None:
             with _ATTR_CACHE_LOCK:
                 cached = _ATTR_CACHE.get(cache_key)
@@ -337,6 +369,8 @@ def load_project_attribution(
     by_sha_agents: dict[str, dict[str, AgentAttribution]] = {}
     by_branch_tickets: dict[str, dict[str, TicketSummary]] = {}
     by_branch_agents: dict[str, dict[str, AgentAttribution]] = {}
+    by_worktree_tickets: dict[str, dict[str, TicketSummary]] = {}
+    by_worktree_agents: dict[str, dict[str, AgentAttribution]] = {}
     tickets_by_ref: dict[str, TicketSummary] = {}
     durable_ids: set[str] = set()
     # A name two agents carry names neither of them.
@@ -412,7 +446,7 @@ def load_project_attribution(
             LEFT JOIN action_items a ON a.id = l.from_id
             WHERE l.state = 'active'
               AND l.kind = 'implemented_in'
-              AND l.to_type IN ('pin', 'commit', 'merge_commit', 'branch', 'push')
+              AND l.to_type IN ('pin', 'commit', 'merge_commit', 'branch', 'push', 'worktree')
               AND (
                 l.to_type IN ('pin', 'commit', 'merge_commit', 'push')
                 OR COALESCE(a.project_id, '') = ?
@@ -604,6 +638,7 @@ def load_project_attribution(
 
         sha_keys: list[str] = []
         branch_keys: list[str] = []
+        worktree_keys: list[str] = []
         if to_type in ("pin", "commit", "merge_commit"):
             clean_sha = to_ref.strip().lower()
             if len(clean_sha) >= 7:
@@ -622,6 +657,17 @@ def load_project_attribution(
             push_branch = str(meta.get("branch") or "").strip()
             if push_branch:
                 branch_keys.append(push_branch)
+        elif to_type == "worktree":
+            raw_wt = to_ref.strip()
+            if raw_wt:
+                norm_wt = os.path.normpath(raw_wt)
+                worktree_keys.append(norm_wt)
+                real_wt = os.path.realpath(raw_wt)
+                if real_wt and real_wt != norm_wt:
+                    worktree_keys.append(real_wt)
+            wt_branch = str(meta.get("branch") or "").strip()
+            if wt_branch:
+                branch_keys.append(wt_branch)
 
         for sha in sha_keys:
             if ticket is not None:
@@ -633,6 +679,11 @@ def load_project_attribution(
                 by_branch_tickets.setdefault(branch, {}).setdefault(ticket.ref, ticket)
             if agent is not None:
                 by_branch_agents.setdefault(branch, {}).setdefault(agent.id or agent.name, agent)
+        for wt_key in worktree_keys:
+            if ticket is not None:
+                by_worktree_tickets.setdefault(wt_key, {}).setdefault(ticket.ref, ticket)
+            if agent is not None:
+                by_worktree_agents.setdefault(wt_key, {}).setdefault(agent.id or agent.name, agent)
 
     by_sha = {
         sha: (list(by_sha_tickets.get(sha, {}).values()), list(by_sha_agents.get(sha, {}).values()))
@@ -645,6 +696,13 @@ def load_project_attribution(
         branch: (list(by_branch_tickets.get(branch, {}).values()), list(by_branch_agents.get(branch, {}).values()))
         for branch in by_branch_tickets.keys() | by_branch_agents.keys()
     }
+    by_worktree = {
+        wt_key: (
+            list(by_worktree_tickets.get(wt_key, {}).values()),
+            list(by_worktree_agents.get(wt_key, {}).values()),
+        )
+        for wt_key in by_worktree_tickets.keys() | by_worktree_agents.keys()
+    }
     result = AttributionIndex(
         by_sha=by_sha,
         by_sha_prefix=by_sha_prefix,
@@ -653,6 +711,8 @@ def load_project_attribution(
         known_agent_names=frozenset(known_names),
         owners_by_ref=owners_by_ref,
         live_agents_by_name=live_by_name,
+        by_worktree=by_worktree,
+        branch_worktrees=clean_branch_worktrees,
     )
     if cache_key is not None:
         with _ATTR_CACHE_LOCK:

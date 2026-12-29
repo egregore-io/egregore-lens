@@ -38,8 +38,9 @@ AUDIT_INTERVAL_MS = 15 * 60 * 1000
 NERVE_CENTER_DEBOUNCE_SEC = 1.5
 
 VALID_BRANCH_RE = re.compile(
-    r"^(feat|fix|refactor|test|docs|chore|perf|rc)/t\d+-[a-z0-9._-]+-[a-z0-9._-]+$"
+    r"^(feat|fix|refactor|test|docs|chore|perf|rc)/t\d+-[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$"
 )
+_INVALID_BRANCH_CHARS_RE = re.compile(r"[\s<>\{\}\~\^\:\?\*\[\\]|(?:\.\.)")
 TICKET_REF_RE = re.compile(r"(?<![A-Za-z0-9_])[Tt]-?(\d{1,6})(?![A-Za-z0-9_])")
 IGNORED_REF_PREFIX_RE = re.compile(
     r"(?:regression\s+of|supersedes|follow-up\s+to|replaces)\s*[:#]?\s*$",
@@ -712,6 +713,20 @@ def _has_unexpanded_shell_var(token: str) -> bool:
     return "$" in token or "`" in token
 
 
+def _is_placeholder_branch(token: str) -> bool:
+    """True when a branch token is empty, a shell variable, or a documentation placeholder like '<type>/t<number>-<slug>'."""
+    clean = (token or "").strip()
+    if not clean:
+        return True
+    if _has_unexpanded_shell_var(clean):
+        return True
+    if _INVALID_BRANCH_CHARS_RE.search(clean):
+        return True
+    if clean.startswith("/") or clean.endswith("/") or "//" in clean:
+        return True
+    return False
+
+
 def _resolve_dir(base_cwd: str, target: str) -> str:
     clean_target = (target or "").strip()
     if not clean_target or clean_target == "-":
@@ -828,7 +843,7 @@ def _parse_single_git_segment(
                     ):
                         worktree = _resolve_dir(eff_cwd, tok)
                 j += 1
-            clean_branch = branch if not _has_unexpanded_shell_var(branch) else ""
+            clean_branch = branch if not _is_placeholder_branch(branch) else ""
             if not worktree and not clean_branch:
                 return None
             return {
@@ -860,7 +875,7 @@ def _parse_single_git_segment(
             if tok in (flag, flag.upper()) and j + 1 < len(rest):
                 branch = rest[j + 1]
                 break
-        if branch and not _has_unexpanded_shell_var(branch):
+        if branch and not _is_placeholder_branch(branch):
             return {"kind": "git.branch", "branch": branch, "worktree": eff_cwd}
         return None
 
@@ -873,7 +888,7 @@ def _parse_single_git_segment(
         if not positional or flags - moves - _BRANCH_CREATE_FLAGS:
             return None
         name = positional[-1] if moves else positional[0]
-        if _has_unexpanded_shell_var(name):
+        if _is_placeholder_branch(name):
             return None
         return {"kind": "git.branch", "branch": name, "worktree": eff_cwd}
 
@@ -1004,7 +1019,8 @@ def suggest_conforming_branch_name(
     agent_name: str = "",
     kind: str = "feat",
 ) -> str:
-    """Build a concrete conforming ``<kind>/t<number>-<short-slug>-<agent>`` suggestion."""
+    """Build a concrete conforming ``<kind>/t<number>-<short-slug>`` suggestion."""
+    _ = agent_name
     clean_kind = kind.strip().lower() if kind else "feat"
     if clean_kind not in ("feat", "fix", "refactor", "test", "docs", "chore", "perf", "rc"):
         clean_kind = "feat"
@@ -1018,10 +1034,7 @@ def suggest_conforming_branch_name(
     if not raw_slug or re.fullmatch(r"t\d+", raw_slug):
         raw_slug = "short-slug"
     slug = raw_slug[:32].rstrip("-._") or "short-slug"
-    clean_agent = re.sub(r"[^a-z0-9._-]+", "-", (agent_name or "").lower()).strip("-._")
-    if not clean_agent or clean_agent.startswith(("a_s_", "agt_")):
-        clean_agent = "agent"
-    return f"{clean_kind}/t{num}-{slug}-{clean_agent}"
+    return f"{clean_kind}/t{num}-{slug}"
 
 
 # ── Deterministic reminder hooks R1–R3 (§10.6, D-88) ─────────────────────────
@@ -1069,7 +1082,7 @@ def evaluate_branch_naming_conn(
     now_ms: int | None = None,
 ) -> dict[str, Any] | None:
     """R1 (D-88): non-blocking naming notice when a created branch/worktree does not match the scheme."""
-    if not branch or is_valid_branch_name(branch):
+    if not branch or _is_placeholder_branch(branch) or is_valid_branch_name(branch):
         return None
     ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
     if not _check_and_mark_reminder_rate_limit_conn(
@@ -1082,7 +1095,7 @@ def evaluate_branch_naming_conn(
         agent_name=agent_name or agent_id,
     )
     text = (
-        f"Naming tip: branch '{branch}' does not match <type>/t<id>-<slug>-<agent> "
+        f"Naming tip: branch '{branch}' does not match <type>/t<id>-<slug> "
         f"(suggested: {suggested}) so Action Board auto-links your worktree, branch, and commits."
     )
     # Route branch_naming telemetry as a structured, correlated Lens log bridge event into logs.db.
@@ -1179,7 +1192,7 @@ def evaluate_missing_link_at_handoff(
             "tier": "annotate",
             "itemId": item_id,
             "ref": ref,
-            "text": f"Reminder ({ref}): no branch, worktree, or doc is linked yet. Name your branch <type>/t{num}-<slug>-<agent> or run 'lens-cmd projects ticket link-work {ref} branch <branch-name> --who <agent>' so reviewers can find your work.",
+            "text": f"Reminder ({ref}): no branch, worktree, or doc is linked yet. Name your branch <type>/t{num}-<slug> or run 'lens-cmd projects ticket link-work {ref} branch <branch-name> --who <agent>' so reviewers can find your work.",
         }
     except Exception:
         conn.rollback()
@@ -1237,7 +1250,7 @@ def evaluate_unlinked_work_on_idle(
             "tier": "annotate",
             "itemId": item_id,
             "ref": ref,
-            "text": f"Reminder ({ref}): recent edits/commits were not auto-linked to a branch or doc. Use <type>/t{num}-<slug>-<agent> or link manually with 'lens-cmd projects ticket link-work {ref} branch <branch-name> --who <agent>'.",
+            "text": f"Reminder ({ref}): recent edits/commits were not auto-linked to a branch or doc. Use <type>/t{num}-<slug> or link manually with 'lens-cmd projects ticket link-work {ref} branch <branch-name> --who <agent>'.",
         }
     except Exception:
         conn.rollback()
@@ -1864,14 +1877,50 @@ def _ingest_single_envelope(
         ):
             target_tid = resolution["targets"][0][0] if resolution["targets"] else "_"
             target_ref = resolution["targets"][0][1] if resolution["targets"] else ""
+            branch_agent_id = str(env.get("agentId") or "").strip()
+            branch_agent_name = str(env.get("agentName") or payload.get("agentName") or "").strip()
+            if not branch_agent_id and not branch_agent_name:
+                wt_path = str(payload.get("worktree") or env.get("cwd") or "").strip()
+                if wt_path:
+                    wt_row = conn.execute(
+                        """
+                        SELECT metadata_json FROM board_links
+                        WHERE state = 'active' AND kind = 'implemented_in' AND to_type = 'worktree'
+                          AND to_ref = ?
+                        ORDER BY updated_at DESC LIMIT 1
+                        """,
+                        (wt_path,),
+                    ).fetchone()
+                    if wt_row and wt_row[0]:
+                        try:
+                            wt_meta = json.loads(wt_row[0])
+                        except ValueError:
+                            wt_meta = {}
+                        if isinstance(wt_meta, dict):
+                            branch_agent_id = str(wt_meta.get("agentId") or "").strip()
+                            branch_agent_name = str(wt_meta.get("agentName") or "").strip()
+                if not branch_agent_id and not branch_agent_name and target_tid not in ("", "_"):
+                    owner_row = conn.execute(
+                        "SELECT assignee_json FROM action_items WHERE id = ? LIMIT 1",
+                        (target_tid,),
+                    ).fetchone()
+                    if owner_row and owner_row[0]:
+                        try:
+                            assignee = json.loads(owner_row[0])
+                        except ValueError:
+                            assignee = {}
+                        if isinstance(assignee, dict):
+                            owner_id = str(assignee.get("id") or "").strip()
+                            if owner_id and not board_store.is_person(owner_id):
+                                branch_agent_id = owner_id
             branch_reminder = evaluate_branch_naming_conn(
                 conn,
                 branch=str(payload["branch"]),
                 session_id=str(env.get("sessionId") or "_"),
                 ticket_id=target_tid,
                 ticket_ref=target_ref,
-                agent_id=str(env.get("agentId") or ""),
-                agent_name=str(env.get("agentName") or payload.get("agentName") or ""),
+                agent_id=branch_agent_id,
+                agent_name=branch_agent_name,
                 now_ms=ts_ms,
             )
             if branch_reminder is not None:

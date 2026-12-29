@@ -1668,6 +1668,8 @@ class GitChangesReader:
         self._verbatim_patch_cache: OrderedDict[tuple[str, str], str | None] = OrderedDict()
         # Per repo_real: branch name -> worktree folder basename
         self._worktree_cache: OrderedDict[str, dict[str, str]] = OrderedDict()
+        # Per repo_real: branch name -> full worktree path
+        self._worktree_paths_cache: OrderedDict[str, dict[str, str]] = OrderedDict()
 
     def invalidate(self, repo_real: str) -> None:
         real = os.path.realpath(repo_real)
@@ -1679,6 +1681,7 @@ class GitChangesReader:
             for key in [k for k in self._range_cache if k[0] == real]:
                 self._range_cache.pop(key, None)
             self._worktree_cache.pop(real, None)
+            self._worktree_paths_cache.pop(real, None)
 
     def clear(self) -> None:
         with self._lock:
@@ -1694,6 +1697,7 @@ class GitChangesReader:
             self._branch_merge_cache.clear()
             self._verbatim_patch_cache.clear()
             self._worktree_cache.clear()
+            self._worktree_paths_cache.clear()
 
     def _put_lru(self, cache: OrderedDict[Any, Any], key: Any, value: Any, *, max_entries: int = MAX_CACHE_ENTRIES) -> None:
         cache[key] = value
@@ -1715,16 +1719,16 @@ class GitChangesReader:
             self._put_lru(self._repo_info, cache_key, info)
         return info
 
-    def branch_worktree_map(
+    def branch_worktree_paths(
         self, real: str, *, git: _Git | None = None, strict: bool = False
     ) -> dict[str, str]:
-        """Return ``branch_name -> worktree_folder_basename`` for all checked-out worktrees."""
+        """Return ``branch_name -> full worktree path`` for all checked-out worktrees."""
         canon = os.path.realpath(real)
         if not strict:
             with self._lock:
-                cached = self._worktree_cache.get(canon)
+                cached = self._worktree_paths_cache.get(canon)
                 if cached is not None:
-                    self._worktree_cache.move_to_end(canon)
+                    self._worktree_paths_cache.move_to_end(canon)
                     return dict(cached)
         runner = git or _Git()
         try:
@@ -1737,7 +1741,8 @@ class GitChangesReader:
             if strict:
                 raise RuntimeError(f"git worktree list exited {code} in {canon}")
             return {}
-        mapping: dict[str, str] = {}
+        paths_map: dict[str, str] = {}
+        basenames_map: dict[str, str] = {}
         if raw:
             cur_path: str | None = None
             for line in raw.decode("utf-8", "replace").splitlines():
@@ -1745,14 +1750,36 @@ class GitChangesReader:
                     cur_path = line[len("worktree "):].strip()
                 elif line.startswith("branch refs/heads/") and cur_path:
                     branch_name = line[len("branch refs/heads/"):].strip()
-                    base = os.path.basename(cur_path.rstrip("/\\"))
+                    clean_path = os.path.normpath(cur_path)
+                    base = os.path.basename(clean_path.rstrip("/\\"))
+                    if branch_name and clean_path:
+                        paths_map[branch_name] = clean_path
                     if branch_name and base:
-                        mapping[branch_name] = base
+                        basenames_map[branch_name] = base
                 elif not line.strip():
                     cur_path = None
         with self._lock:
-            self._put_lru(self._worktree_cache, canon, mapping)
-        return dict(mapping)
+            self._put_lru(self._worktree_paths_cache, canon, paths_map)
+            self._put_lru(self._worktree_cache, canon, basenames_map)
+        return dict(paths_map)
+
+    def branch_worktree_map(
+        self, real: str, *, git: _Git | None = None, strict: bool = False
+    ) -> dict[str, str]:
+        """Return ``branch_name -> worktree_folder_basename`` for all checked-out worktrees."""
+        canon = os.path.realpath(real)
+        if not strict:
+            with self._lock:
+                cached = self._worktree_cache.get(canon)
+                if cached is not None:
+                    self._worktree_cache.move_to_end(canon)
+                    return dict(cached)
+        paths_map = self.branch_worktree_paths(real, git=git, strict=strict)
+        return {
+            branch_name: os.path.basename(wt_path.rstrip("/\\"))
+            for branch_name, wt_path in paths_map.items()
+            if os.path.basename(wt_path.rstrip("/\\"))
+        }
 
     def branch_contains_any_sha(
         self,

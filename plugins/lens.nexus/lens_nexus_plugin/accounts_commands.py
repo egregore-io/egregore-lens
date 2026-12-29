@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from lens.plugin import PluginCommandError
 from lens_nexus.errors import NexusUpstreamError
+from lens_nexus_plugin.daemon_ipc import DaemonIpcCommandRefused, DaemonIpcCommandUncertain
 
 # The window waits half a minute for an answer.
 _REMOVE_TIMEOUT_S = 25.0
@@ -250,6 +251,7 @@ class AccountsManagerCommands:
         scope_key_fn: Callable[[], str] | None = None,
         on_this_computer: Callable[[], bool] = lambda: False,
         local_bridge_read: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
+        local_bridge_write: Callable[[str, dict[str, Any], float | None], Awaitable[dict[str, Any] | None]] | None = None,
         cache_ttl_s: float = 30.0,
     ) -> None:
         self._get_nexus = get_nexus
@@ -261,6 +263,7 @@ class AccountsManagerCommands:
         self._list_cache_gen: int = 0
         self._on_this_computer = on_this_computer
         self._local_bridge_read = local_bridge_read
+        self._local_bridge_write = local_bridge_write
         # Where Nexus kept what existed only with an account that is gone. Never sent to the window.
         self._kept: dict[str, Path] = {}
 
@@ -271,6 +274,19 @@ class AccountsManagerCommands:
         if reader is None:
             return None
         res = await reader(method, params or {})
+        return scrub_account_secrets(res) if isinstance(res, dict) else None
+
+    async def _try_local_bridge_write(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any] | None:
+        writer = self._local_bridge_write
+        if writer is None:
+            return None
+        res = await writer(method, params or {}, timeout_s)
         return scrub_account_secrets(res) if isinstance(res, dict) else None
 
     def invalidate_cache(self, reason: str = "mutation") -> None:
@@ -414,14 +430,25 @@ class AccountsManagerCommands:
         return inner if isinstance(inner, dict) else data
 
     async def accounts_rename(self, body: AccountRenameArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
-        enc = quote(body.id.strip(), safe="")
-        data = scrub_account_secrets(
-            await transport.patch(
-                f"/api/v1/accounts/{enc}/label",
-                {"label": body.label.strip()},
+        account_id = body.id.strip()
+        label = body.label.strip()
+        try:
+            data = await self._try_local_bridge_write(
+                "accounts.rename", {"id": account_id, "label": label}
             )
-        )
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            enc = quote(account_id, safe="")
+            data = scrub_account_secrets(
+                await transport.patch(
+                    f"/api/v1/accounts/{enc}/label",
+                    {"label": label},
+                )
+            )
         if not isinstance(data, dict):
             raise PluginCommandError("Unexpected response from Gateway rename endpoint", kind="user")
         self.invalidate_cache("accounts_rename")
@@ -429,27 +456,53 @@ class AccountsManagerCommands:
         return inner if isinstance(inner, dict) else data
 
     async def accounts_pause(self, body: AccountIdArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
-        enc = quote(body.id.strip(), safe="")
-        data = scrub_account_secrets(await transport.post(f"/api/v1/accounts/{enc}/pause", {}))
+        account_id = body.id.strip()
+        try:
+            data = await self._try_local_bridge_write("accounts.pause", {"id": account_id})
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            enc = quote(account_id, safe="")
+            data = scrub_account_secrets(await transport.post(f"/api/v1/accounts/{enc}/pause", {}))
         self.invalidate_cache("accounts_pause")
         if isinstance(data, dict) and isinstance(data.get("account"), dict):
             return data["account"]
         return data if isinstance(data, dict) else {}
 
     async def accounts_resume(self, body: AccountIdArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
-        enc = quote(body.id.strip(), safe="")
-        data = scrub_account_secrets(await transport.post(f"/api/v1/accounts/{enc}/resume", {}))
+        account_id = body.id.strip()
+        try:
+            data = await self._try_local_bridge_write("accounts.resume", {"id": account_id})
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            enc = quote(account_id, safe="")
+            data = scrub_account_secrets(await transport.post(f"/api/v1/accounts/{enc}/resume", {}))
         self.invalidate_cache("accounts_resume")
         if isinstance(data, dict) and isinstance(data.get("account"), dict):
             return data["account"]
         return data if isinstance(data, dict) else {}
 
     async def accounts_refresh_usage(self, body: AccountIdArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
-        enc = quote(body.id.strip(), safe="")
-        data = scrub_account_secrets(await transport.post(f"/api/v1/accounts/{enc}/refresh-usage", {}))
+        account_id = body.id.strip()
+        try:
+            data = await self._try_local_bridge_write(
+                "accounts.usage.refresh", {"id": account_id}
+            )
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            enc = quote(account_id, safe="")
+            data = scrub_account_secrets(await transport.post(f"/api/v1/accounts/{enc}/refresh-usage", {}))
         self.invalidate_cache("accounts_refresh_usage")
         if isinstance(data, dict) and isinstance(data.get("account"), dict):
             return data["account"]
@@ -491,20 +544,49 @@ class AccountsManagerCommands:
     async def accounts_remove(self, body: AccountRemoveArgs) -> dict[str, Any]:
         """Removes an account as it was when the person agreed, and says what became of it."""
         account_id = body.id.strip()
-        transport = await self._admin_transport()
+        data: dict[str, Any] | None = None
+        bridge_attempted = False
         try:
-            data = await transport.delete(
-                f"/api/v1/accounts/{quote(account_id, safe='')}",
-                payload={"revision": body.revision},
-                timeout_s=_REMOVE_TIMEOUT_S,
-                # A refusal says why, and for whom.
-                accept_status=(409,),
-            )
-        except NexusUpstreamError as error:
-            if error.status_code is not None and error.status_code < 500:
-                raise PluginCommandError("Nexus refused to remove this account. Nothing was removed.", kind="user") from None
-            # No answer, or a broken one: it may have happened all the same.
-            return {"outcome": "unknown"}
+            try:
+                data = await self._try_local_bridge_write(
+                    "accounts.remove",
+                    {"id": account_id, "revision": body.revision},
+                    timeout_s=_REMOVE_TIMEOUT_S,
+                )
+                bridge_attempted = data is not None
+            except DaemonIpcCommandRefused as err:
+                err_data = err.data if isinstance(err.data, dict) else {}
+                err_code = err_data.get("errorCode")
+                if isinstance(err_code, str) and err_code:
+                    return self._refusal(
+                        {
+                            "error": {
+                                "code": err_code,
+                                "agents": err_data.get("agents"),
+                            }
+                        }
+                    )
+                raise PluginCommandError(
+                    "Nexus refused to remove this account. Nothing was removed.", kind="user"
+                ) from None
+            except DaemonIpcCommandUncertain:
+                return {"outcome": "unknown"}
+
+            if not bridge_attempted:
+                transport = await self._admin_transport()
+                try:
+                    data = await transport.delete(
+                        f"/api/v1/accounts/{quote(account_id, safe='')}",
+                        payload={"revision": body.revision},
+                        timeout_s=_REMOVE_TIMEOUT_S,
+                        # A refusal says why, and for whom.
+                        accept_status=(409,),
+                    )
+                except NexusUpstreamError as error:
+                    if error.status_code is not None and error.status_code < 500:
+                        raise PluginCommandError("Nexus refused to remove this account. Nothing was removed.", kind="user") from None
+                    # No answer, or a broken one: it may have happened all the same.
+                    return {"outcome": "unknown"}
         finally:
             self.invalidate_cache("accounts_remove")
         if not isinstance(data, dict):
@@ -566,26 +648,51 @@ class AccountsManagerCommands:
         return {"shown": True}
 
     async def identity_attach_account(self, body: IdentityAttachAccountArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
-        enc_agent = quote(body.agent_id.strip(), safe="")
-        data = scrub_account_secrets(
-            await transport.post(
-                f"/api/v1/identities/{enc_agent}/accounts/attach",
-                {"accountId": body.account_id.strip(), "replace": bool(body.replace)},
+        agent_id = body.agent_id.strip()
+        account_id = body.account_id.strip()
+        replace = bool(body.replace)
+        try:
+            data = await self._try_local_bridge_write(
+                "accounts.attach",
+                {"agentId": agent_id, "accountId": account_id, "replace": replace},
             )
-        )
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            enc_agent = quote(agent_id, safe="")
+            data = scrub_account_secrets(
+                await transport.post(
+                    f"/api/v1/identities/{enc_agent}/accounts/attach",
+                    {"accountId": account_id, "replace": replace},
+                )
+            )
         self.invalidate_cache("identity_attach_account")
         return data if isinstance(data, dict) else {}
 
     async def identity_detach_account(self, body: IdentityDetachAccountArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
-        enc_agent = quote(body.agent_id.strip(), safe="")
-        enc_harness = quote(body.harness.strip(), safe="")
-        data = scrub_account_secrets(
-            await transport.delete(
-                f"/api/v1/identities/{enc_agent}/accounts/{enc_harness}"
+        agent_id = body.agent_id.strip()
+        harness = body.harness.strip()
+        try:
+            data = await self._try_local_bridge_write(
+                "accounts.detach",
+                {"agentId": agent_id, "harness": harness},
             )
-        )
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            enc_agent = quote(agent_id, safe="")
+            enc_harness = quote(harness, safe="")
+            data = scrub_account_secrets(
+                await transport.delete(
+                    f"/api/v1/identities/{enc_agent}/accounts/{enc_harness}"
+                )
+            )
         self.invalidate_cache("identity_detach_account")
         return data if isinstance(data, dict) else {}
 
@@ -602,7 +709,6 @@ class AccountsManagerCommands:
         }
 
     async def accounts_login_start(self, body: AccountLoginStartArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
         payload: dict[str, Any] = {"harness": body.harness.strip()}
         if body.label is not None:
             payload["label"] = body.label.strip()
@@ -612,7 +718,15 @@ class AccountsManagerCommands:
             payload["proxyUrl"] = body.proxy_url.strip() if isinstance(body.proxy_url, str) else None
         if body.prefer_device_code is not None:
             payload["preferDeviceCode"] = bool(body.prefer_device_code)
-        data = scrub_account_secrets(await transport.post("/api/v1/accounts/login/start", payload))
+        try:
+            data = await self._try_local_bridge_write("accounts.login.start", payload)
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            data = scrub_account_secrets(await transport.post("/api/v1/accounts/login/start", payload))
         if not isinstance(data, dict):
             raise PluginCommandError("Unexpected response from Gateway login start endpoint", kind="user")
         return _runnable_here(data)
@@ -633,19 +747,39 @@ class AccountsManagerCommands:
         return _runnable_here(data)
 
     async def accounts_login_cancel(self, body: AccountLoginIdArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
-        enc = quote(body.login_id.strip(), safe="")
-        data = scrub_account_secrets(await transport.post(f"/api/v1/accounts/login/{enc}/cancel", {}))
+        login_id = body.login_id.strip()
+        try:
+            data = await self._try_local_bridge_write(
+                "accounts.login.cancel", {"loginId": login_id}
+            )
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            enc = quote(login_id, safe="")
+            data = scrub_account_secrets(await transport.post(f"/api/v1/accounts/login/{enc}/cancel", {}))
         if not isinstance(data, dict):
             raise PluginCommandError("Unexpected response from Gateway login cancel endpoint", kind="user")
         self.invalidate_cache("accounts_login_cancel")
         return data
 
     async def accounts_set_proxy(self, body: AccountSetProxyArgs) -> dict[str, Any]:
-        transport = await self._admin_transport()
-        enc = quote(body.id.strip(), safe="")
+        account_id = body.id.strip()
         proxy_val = body.proxy_url.strip() if isinstance(body.proxy_url, str) and body.proxy_url.strip() else None
-        data = scrub_account_secrets(await transport.patch(f"/api/v1/accounts/{enc}/proxy", {"proxyUrl": proxy_val}))
+        try:
+            data = await self._try_local_bridge_write(
+                "accounts.proxy.set", {"id": account_id, "proxyUrl": proxy_val}
+            )
+        except DaemonIpcCommandRefused as err:
+            raise PluginCommandError(str(err), kind="user") from None
+        except DaemonIpcCommandUncertain as err:
+            raise PluginCommandError(str(err), kind="upstream") from None
+        if data is None:
+            transport = await self._admin_transport()
+            enc = quote(account_id, safe="")
+            data = scrub_account_secrets(await transport.patch(f"/api/v1/accounts/{enc}/proxy", {"proxyUrl": proxy_val}))
         if not isinstance(data, dict):
             raise PluginCommandError("Unexpected response from Gateway account proxy endpoint", kind="user")
         self.invalidate_cache("accounts_set_proxy")

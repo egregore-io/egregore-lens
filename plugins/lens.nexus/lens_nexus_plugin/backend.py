@@ -15675,26 +15675,66 @@ def register(host: BackendHost) -> None:
     host.command(gateway_probe_cmds.gateway_probe)
     from lens_nexus_plugin.accounts_commands import AccountsManagerCommands
     from lens_nexus_plugin.daemon_ipc import (
+        DaemonIpcCommandRefused,
         DaemonIpcUnavailable,
         bridge_advertises_capability,
         query_accounts_ipc,
+        send_accounts_ipc,
     )
+
+    def _is_local_accounts_source() -> bool:
+        if backend._is_remote_gateway_override():
+            return False
+        configured = backend._configured_gateway()
+        if configured and str(configured).strip():
+            is_local = is_local_gateway_url(configured)
+        else:
+            effective = backend._effective_local_skills_gateway(None)
+            is_local = is_local_gateway_url(effective)
+        return is_local and bridge_advertises_capability("accounts")
 
     async def _local_bridge_accounts_read(
         method: str, params: dict[str, Any]
     ) -> dict[str, Any] | None:
-        effective = backend._effective_local_skills_gateway(None)
-        configured = backend._configured_gateway()
-        is_local = (
-            not configured
-            or str(configured).strip().startswith("bridge://")
-            or is_local_gateway_url(effective)
-        )
-        if not is_local or not bridge_advertises_capability("accounts"):
+        if not _is_local_accounts_source():
             return None
         try:
             return await query_accounts_ipc(method, params)
         except DaemonIpcUnavailable:
+            return None
+
+    async def _local_bridge_accounts_write(
+        method: str, params: dict[str, Any], timeout_s: float | None = None
+    ) -> dict[str, Any] | None:
+        backend._check_link_login_in_progress()
+        if not _is_local_accounts_source():
+            return None
+        start_gen = backend._session_source_generation
+
+        def _guard_source() -> None:
+            backend._check_link_login_in_progress()
+            if (
+                not _is_local_accounts_source()
+                or backend._session_source_generation != start_gen
+            ):
+                raise DaemonIpcCommandRefused(
+                    "Active Nexus source changed before the local account update was sent."
+                )
+
+        try:
+            kwargs: dict[str, Any] = {"before_write": _guard_source}
+            if timeout_s is not None:
+                kwargs["timeout"] = timeout_s
+            return await send_accounts_ipc(method, params, **kwargs)
+        except DaemonIpcUnavailable:
+            backend._check_link_login_in_progress()
+            if (
+                not _is_local_accounts_source()
+                or backend._session_source_generation != start_gen
+            ):
+                raise DaemonIpcCommandRefused(
+                    "Active Nexus source changed before the local account update was sent."
+                )
             return None
 
     accounts_mgr = AccountsManagerCommands(
@@ -15703,6 +15743,7 @@ def register(host: BackendHost) -> None:
         scope_key_fn=lambda: f"{backend._configured_gateway() or ''}|{backend._session_source_generation}",
         on_this_computer=lambda: is_local_gateway_url(backend._effective_local_skills_gateway(None)),
         local_bridge_read=_local_bridge_accounts_read,
+        local_bridge_write=_local_bridge_accounts_write,
     )
     backend._accounts_mgr = accounts_mgr
     host.command(accounts_mgr.accounts_list)

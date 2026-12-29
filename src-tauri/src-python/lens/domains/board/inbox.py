@@ -344,25 +344,33 @@ def is_shadow_banned(agent_id: str) -> bool:
         conn.close()
 
 
-def _canonical_agent_id_conn(conn: Any, raw_id: str) -> str:
+def _require_durable_agent_id_conn(conn: Any, raw_id: str) -> str:
     clean = str(raw_id or "").strip()
     if not clean:
-        return ""
-    try:
-        from lens.domains.projects._agent_identity import resolve_stored_agent_id
+        raise ValueError("agent_id is required")
+    from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_stored_agent_id
 
-        return resolve_stored_agent_id(conn, clean)
-    except Exception:
+    if is_durable_agent_id(clean):
         return clean
+    resolved = resolve_stored_agent_id(conn, clean)
+    if not is_durable_agent_id(resolved):
+        raise ValueError(
+            f"Agent target '{clean}' must resolve uniquely to a durable agent ID"
+        )
+    return resolved
 
 
 def _is_shadow_banned_conn(conn: Any, agent_id: str) -> bool:
-    clean = _canonical_agent_id_conn(conn, agent_id)
+    clean = str(agent_id or "").strip()
     if not clean:
+        return False
+    try:
+        resolved = _require_durable_agent_id_conn(conn, clean)
+    except Exception:
         return False
     row = conn.execute(
         "SELECT lifted_at_ms FROM board_msg_shadow_bans WHERE agent_id = ?",
-        (clean,),
+        (resolved,),
     ).fetchone()
     return row is not None and row[0] is None
 
@@ -404,7 +412,7 @@ def record_infraction(
     try:
         ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
-        clean_agent = _canonical_agent_id_conn(conn, raw_agent)
+        clean_agent = _require_durable_agent_id_conn(conn, raw_agent)
         if clean_msg_id:
             existing = conn.execute(
                 """
@@ -551,7 +559,7 @@ def lift_shadow_ban(
     try:
         ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
-        clean_agent = _canonical_agent_id_conn(conn, raw_agent)
+        clean_agent = _require_durable_agent_id_conn(conn, raw_agent)
         cur = conn.execute(
             """
             UPDATE board_msg_shadow_bans

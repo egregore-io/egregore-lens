@@ -206,6 +206,8 @@ class ScopedAuth:
         self._now_ms = now_ms or (lambda: int(time.time() * 1000))
         self._monotonic = monotonic or time.monotonic
         self._mint_attempts = _MINT_ATTEMPTS if mint_attempts is None else mint_attempts
+        self._cross_boot_mint_attempts: deque[float] = deque()
+        self._last_mint_boot_id: str | None = None
         self._local_gateway_check = local_gateway_check or is_proven_local_gateway
         self._lock = threading.Lock()
         self._cache: dict[RecordingAuthScope, RecordingCredential] = {}
@@ -277,13 +279,27 @@ class ScopedAuth:
                     if self._pending.get(pending_key) is pending:
                         del self._pending[pending_key]
 
+    def note_daemon_boot_changed(self, boot_id: str | None) -> None:
+        """Reset per-boot mint budget when the local daemon restarts with a new boot ID."""
+        if not isinstance(boot_id, str) or not boot_id.strip():
+            return
+        normalized = boot_id.strip()
+        with self._lock:
+            if self._last_mint_boot_id is not None and self._last_mint_boot_id != normalized:
+                self._mint_attempts.clear()
+            self._last_mint_boot_id = normalized
+
     def _reserve_mint(self) -> None:
         now = self._monotonic()
-        while self._mint_attempts and self._mint_attempts[0] <= now - 3600:
-            self._mint_attempts.popleft()
-        if len(self._mint_attempts) >= 8:
-            raise RecordingAuthError("Gateway recording unavailable: hourly credential mint budget exhausted")
-        self._mint_attempts.append(now)
+        with self._lock:
+            while self._mint_attempts and self._mint_attempts[0] <= now - 3600:
+                self._mint_attempts.popleft()
+            while self._cross_boot_mint_attempts and self._cross_boot_mint_attempts[0] <= now - 3600:
+                self._cross_boot_mint_attempts.popleft()
+            if len(self._mint_attempts) >= 8 or len(self._cross_boot_mint_attempts) >= 64:
+                raise RecordingAuthError("Gateway recording unavailable: hourly credential mint budget exhausted")
+            self._mint_attempts.append(now)
+            self._cross_boot_mint_attempts.append(now)
 
     async def _request(self, scope, epoch, is_current, method, path, *, payload=None, headers=None, mint=False,
                        require_local_gateway=False, proof: OperatorProof | None = None):

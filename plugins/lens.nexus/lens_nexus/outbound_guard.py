@@ -27,6 +27,12 @@ class OperatorAddressChangedError(RuntimeError):
     """Raised when an operator proof does not match both target and daemon discovery."""
 
 
+class OperatorGatewayUnavailableError(RuntimeError):
+    """Raised when local daemon discovery temporarily reports no live Gateway
+    (for example during a Nexus restart). Credentials are still withheld before
+    any network I/O, while stream readers back off and retry instead of stopping."""
+
+
 @dataclass(frozen=True)
 class OperatorProof:
     token: str = field(repr=False)
@@ -113,6 +119,35 @@ def authorization_header(bearer: str | OperatorProof) -> str:
     return f"Bearer {bearer}"
 
 
+def classify_operator_proof(
+    proof: OperatorProof,
+    target_url: object,
+    *,
+    current_origin_getter: Callable[[], str | None] | None = None,
+) -> str:
+    """Classify an operator proof against `target_url` and current daemon discovery.
+
+    Returns:
+      - ``"valid"`` when ``issued_by == actual_target == current_discovered_gateway``.
+      - ``"unavailable"`` when ``issued_by == actual_target`` (valid origin) and
+        daemon discovery is temporarily absent / has no live PID (e.g. restarting).
+      - ``"drifted"`` on any mismatch, invalid origin, or missing discovery getter.
+    """
+    issued_origin = normalize_origin(proof.issued_by)
+    target_origin = normalize_origin(target_url)
+    if issued_origin is None or target_origin is None or issued_origin != target_origin:
+        return "drifted"
+    getter = current_origin_getter or _CURRENT_ORIGIN_GETTER
+    if getter is None:
+        return "drifted"
+    current_origin = normalize_origin(getter())
+    if current_origin is None:
+        return "unavailable"
+    if current_origin != issued_origin:
+        return "drifted"
+    return "valid"
+
+
 def is_proof_valid_for(
     proof: OperatorProof,
     target_url: object,
@@ -120,15 +155,11 @@ def is_proof_valid_for(
     current_origin_getter: Callable[[], str | None] | None = None,
 ) -> bool:
     """True iff issued_by == actual_target == current_discovered_gateway."""
-    getter = current_origin_getter or _CURRENT_ORIGIN_GETTER
-    issued_origin = normalize_origin(proof.issued_by)
-    target_origin = normalize_origin(target_url)
-    current_origin = normalize_origin(getter()) if getter is not None else None
-    return bool(
-        issued_origin is not None
-        and target_origin is not None
-        and current_origin is not None
-        and issued_origin == target_origin == current_origin
+    return (
+        classify_operator_proof(
+            proof, target_url, current_origin_getter=current_origin_getter
+        )
+        == "valid"
     )
 
 
@@ -138,13 +169,19 @@ def verify_operator_proof(
     *,
     on_drift: Callable[[], Any] | None = None,
 ) -> None:
-    if not is_proof_valid_for(proof, target_url):
-        if on_drift is not None:
-            try:
-                on_drift()
-            except Exception:
-                pass
-        raise OperatorAddressChangedError("Gateway address changed, sign in anew")
+    status = classify_operator_proof(proof, target_url)
+    if status == "valid":
+        return
+    if status == "unavailable":
+        raise OperatorGatewayUnavailableError(
+            "Local Nexus Gateway is temporarily unavailable"
+        )
+    if on_drift is not None:
+        try:
+            on_drift()
+        except Exception:
+            pass
+    raise OperatorAddressChangedError("Gateway address changed, sign in anew")
 
 
 def _materialize_headers(

@@ -1401,6 +1401,7 @@ function createNexusSupervisor(options = {}) {
     healthCheckInFlight = (async () => {
       const daemon = child;
       const gateway = gatewayChild;
+      const prevBootId = daemonBootId;
       const probe = await runHealthProbe();
       if (stopping || gen !== generation || child !== daemon || gateway !== gatewayChild) return statusSnapshot();
 
@@ -1417,14 +1418,21 @@ function createNexusSupervisor(options = {}) {
           backoffAttempt = 0;
         }
         const wasUnhealthy = state !== "healthy";
+        const nextBootId = probe.ipc?.daemonBootId ?? null;
+        const bootChanged = Boolean(
+          nextBootId && prevBootId && nextBootId !== prevBootId,
+        );
+        if (nextBootId) daemonBootId = nextBootId;
+        if (probe.ipc?.pid != null) adoptedPid = probe.ipc.pid;
         consecutiveFailures = 0;
         busy = false;
         lastError = null;
         firstStart = false;
-        if (wasUnhealthy) {
+        if (wasUnhealthy || bootChanged) {
           healthySinceMs = Date.now();
           setState("healthy", "lens.nexus.supervisor.recovered", {
             daemonBootId,
+            ...(bootChanged ? { bootChanged: true } : {}),
           });
         }
         return statusSnapshot();

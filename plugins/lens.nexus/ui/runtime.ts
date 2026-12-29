@@ -223,6 +223,7 @@ import {
   isLivePresence,
   isLocalityCompatibleRuntime,
   isRemoteMember,
+  isHumanKind,
   isStartingPresence,
   memberShortName,
   remoteNodeOf,
@@ -9396,6 +9397,26 @@ export class NexusUi {
           (typeof data.wakeupSource === "string" && data.wakeupSource.trim()) ||
           (typeof data.wakeup_source === "string" && data.wakeup_source.trim()) ||
           null;
+        const rawSenderKind =
+          typeof data.kind === "string" ? data.kind.trim().toLowerCase() : "";
+        const isNonHumanSender =
+          rawSenderKind.length > 0 &&
+          !isHumanKind(rawSenderKind) &&
+          rawSenderKind !== "operator" &&
+          rawSenderKind !== "user" &&
+          (rawSenderKind === "agent" ||
+            rawSenderKind === "system" ||
+            rawSenderKind === "notification" ||
+            rawSenderKind === "cron" ||
+            rawSenderKind === "hook" ||
+            rawSenderKind === "timer" ||
+            rawSenderKind === "watcher" ||
+            rawSenderKind.endsWith(".agent") ||
+            rawSenderKind.endsWith(".system"));
+        const senderName =
+          (typeof data.name === "string" && data.name.trim()) ||
+          (typeof data.source === "string" && data.source.trim()) ||
+          "";
         const row: HistoryRow = {
           ...base,
           messageId,
@@ -9405,9 +9426,9 @@ export class NexusUi {
           ...(turnOrigin ? { turnOrigin } : {}),
           ...(isMeta ? { isMeta: true } : {}),
           ...(wakeupSource ? { wakeupSource } : {}),
-          author: me,
-          authorKind: "human",
-          mine: true,
+          author: isNonHumanSender ? (senderName || rawSenderKind) : me,
+          authorKind: isNonHumanSender ? rawSenderKind : "human",
+          mine: !isNonHumanSender,
           presence: null,
           currentWork: null,
           body: data.text,
@@ -10104,22 +10125,60 @@ export class NexusUi {
         entry.occurrenceId !== null &&
         liveOcc !== null &&
         entry.occurrenceId === liveOcc;
+      const matchesUniqueAnchorDespiteOccurrenceMismatch = (
+        entry: SavedAnchorEntry,
+      ): boolean => {
+        if (
+          entry.occurrenceId === null ||
+          liveOcc === null ||
+          entry.occurrenceId === liveOcc ||
+          savedEntries.length !== 1 ||
+          liveIndices.length !== 1 ||
+          liveIndicesByAnchor.has(anchorTupleKey("occurrence", entry.docKind, entry.occurrenceId)) ||
+          (liveRow.turnId && entry.row.nativeTurnId && liveRow.turnId !== entry.row.nativeTurnId)
+        ) {
+          return false;
+        }
+        if (entry.docKind === "text" && liveRow.role === "agent" && !liveRow.tool) {
+          const savedText = normalizeSettledBody(entry.row.body);
+          return savedText.length > 0 && normalizeSettledBody(liveRow.text) === savedText;
+        }
+        if (entry.docKind === "tool_call" && entry.row.tool && liveRow.tool) {
+          const sameResult =
+            !entry.row.tool.result ||
+            !liveRow.tool.result ||
+            entry.row.tool.result === liveRow.tool.result;
+          return (
+            entry.row.tool.name === liveRow.tool.name &&
+            entry.row.tool.args === liveRow.tool.args &&
+            sameResult
+          );
+        }
+        return false;
+      };
       const occurrenceMatches = (entry: SavedAnchorEntry): boolean => {
         if (entry.occurrenceConflict) return false;
         if (entry.hasExplicitOccurrence && entry.occurrenceId !== liveOcc) {
           // A reconnect can seed an occurrence for a settled reply whose
           // live producer did not yet supply one. Require exact evidence
           // on the unique producer anchor and defer to any occurrence peer.
-          return liveOcc === null && entry.occurrenceId !== null &&
+          if (
+            liveOcc === null && entry.occurrenceId !== null &&
             entry.docKind === "text" && liveRow.role === "agent" &&
             savedEntries.length === 1 && liveIndices.length === 1 &&
             !liveIndicesByAnchor.has(anchorTupleKey("occurrence", "text", entry.occurrenceId)) &&
             liveRow.settled === true && !isLiveRowIncomplete(liveRow) &&
             Number.isFinite(liveRow.when) && liveRow.when > 0 && liveRow.when === entry.row.when &&
             (!liveRow.turnId || !entry.row.nativeTurnId || liveRow.turnId === entry.row.nativeTurnId) &&
-            liveRow.text.trim().length > 0 && liveRow.text === entry.row.body;
+            liveRow.text.trim().length > 0 && liveRow.text === entry.row.body
+          ) {
+            return true;
+          }
+          return matchesUniqueAnchorDespiteOccurrenceMismatch(entry);
         }
-        if (entry.occurrenceId && liveOcc && entry.occurrenceId !== liveOcc) return false;
+        if (entry.occurrenceId && liveOcc && entry.occurrenceId !== liveOcc) {
+          return matchesUniqueAnchorDespiteOccurrenceMismatch(entry);
+        }
         return true;
       };
       const bodyCompatible = (entry: SavedAnchorEntry): boolean => {

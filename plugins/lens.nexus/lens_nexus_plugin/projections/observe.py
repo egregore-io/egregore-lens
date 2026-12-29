@@ -1197,6 +1197,9 @@ class ObserveReader:
             self._latest_run_started_cursor = None
             getattr(self, "_current_turn_rows", {}).clear()
             getattr(self, "_recording_carried_tools", {}).clear()
+            getattr(self, "_settled_messages", set()).clear()
+            getattr(self, "_settled_tools", set()).clear()
+            getattr(self, "_seen_event_keys", set()).clear()
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
             self._initial_stream_id_unconfirmed = False
@@ -1220,6 +1223,9 @@ class ObserveReader:
             self._latest_run_started_cursor = None
             getattr(self, "_current_turn_rows", {}).clear()
             getattr(self, "_recording_carried_tools", {}).clear()
+            getattr(self, "_settled_messages", set()).clear()
+            getattr(self, "_settled_tools", set()).clear()
+            getattr(self, "_seen_event_keys", set()).clear()
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
             self._initial_stream_id_unconfirmed = False
@@ -4226,6 +4232,7 @@ class ObserveReader:
                 raise _ResumeCursorRejectedError(
                     "resume cursor rejected by gateway; reattaching without afterId"
                 )
+            self._emit_mutation({"op": "cursor_reset"})
             return  # A suggested resync cursor is never a durable checkpoint.
         if (
             isinstance(event, dict)
@@ -8250,6 +8257,7 @@ class _RecordingTurn:
                 row["occurrenceId"] = occurrence
             if channel == "reasoning":
                 row["channel"] = "reasoning"
+            _copy_row_origin_marks(row, event)
             _copy_step_marks(row, event)
             if text:
                 row.update(mid=source_id, sid=self.stream_id)

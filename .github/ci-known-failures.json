@@ -26,7 +26,6 @@
     "plugins/lens.nexus/ui/silentFailuresLint.test.ts::silent-failure CI lint (plugins/lens.nexus/ui) forbids bare empty catch blocks across plugins/lens.nexus/ui production files",
     "src/plugin/__tests__/interopHost.integration.test.ts::production TypeScript → Python Electron interop enforces discovery/grants and exact results, keeps four workers responsive, revokes and cancels without disclosing held results",
     "src/plugin/__tests__/registerManifestPlugins.test.tsx::registerManifestPlugins ctx.terminal.open reaches PluginNavBridge and opens a main terminal surface with the binding",
-    "src/plugin/__tests__/registerManifestPlugins.test.tsx::registerManifestPlugins omits props.close and omits Conversation's Close button for a native host-shaped SurfaceContract with no close delegate",
     "src/runtime/agui/actionBoardProjectTab.test.tsx::Action Board in a project tab shares the store's one window listener with the global board",
     "src/ui/design/primitives/controls/noRawControlledTextFields.test.ts::noRawControlledTextFields guard prevents new raw controlled <textarea>/<input value=...> outside shared primitives",
     "src/ui/design/tokens/designTokenRegistry.test.ts::design token registry makes the style audit consume the registry instead of parallel lists",

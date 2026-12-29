@@ -46,6 +46,15 @@ export const fileReview: FileReviewRuntime = {
       ...(input.acceptedSuggestionIds !== undefined
         ? { accepted_suggestion_ids: input.acceptedSuggestionIds }
         : {}),
+      ...(input.markRebinds !== undefined && input.markRebinds.length > 0
+        ? {
+            mark_rebinds: input.markRebinds.map((item) => ({
+              thread_id: item.threadId,
+              page: item.page,
+              key: item.key,
+            })),
+          }
+        : {}),
     }),
   suggestionCreate: (input) =>
     invokeBackend("comments.review_suggestion_create", {

@@ -16,11 +16,15 @@ import {
   REVIEW_MENTION_HINT,
 } from "../review/reviewMentions";
 import type { ReviewAnchor, ReviewNote } from "../review/reviewTypes";
+import type { PdfPageItem } from "./pdfDocumentModel";
+import { markMatchesPageItem, resolveMarkDisplayIndex } from "./pdfPageIdentity";
 import type { PdfAiSendPhase } from "./PdfInlineAskPopover";
 
 export interface PdfPageMarksLayerProps {
-  /** 1-based PDF page number. */
+  /** 1-based displayed PDF page number. */
   pageNumber: number;
+  /** Page item for unified source / non-source mark matching across edits. */
+  pageItem?: PdfPageItem;
   marks: readonly ReviewMark[];
   activeMarkId: string | null;
   draftAnchor?: ReviewAnchor | null;
@@ -33,13 +37,19 @@ function stopSheetPointer(event: PointerEvent<HTMLElement> | MouseEvent<HTMLElem
 
 export function PdfPageMarksLayer({
   pageNumber,
+  pageItem,
   marks,
   activeMarkId,
   draftAnchor = null,
   onSelectMark,
 }: PdfPageMarksLayerProps) {
-  const pageMarks = marks.filter((m) => m.page === pageNumber);
-  const showDraft = draftAnchor && draftAnchor.page === pageNumber;
+  const pageMarks = marks.filter((m) =>
+    pageItem ? markMatchesPageItem(m, pageItem) : m.page === pageNumber,
+  );
+  const showDraft = Boolean(
+    draftAnchor &&
+      (pageItem ? markMatchesPageItem(draftAnchor, pageItem) : draftAnchor.page === pageNumber),
+  );
   if (pageMarks.length === 0 && !showDraft) return null;
 
   return (
@@ -90,7 +100,7 @@ export function PdfPageMarksLayer({
         );
       })}
 
-      {showDraft ? (
+      {showDraft && draftAnchor ? (
         <div
           className="pdf-mark-rect is-draft"
           style={{
@@ -113,10 +123,10 @@ export function matchMentionedTarget(
   return resolveReviewMentionTarget(body, targets);
 }
 
-function markToReviewAnchor(mark: ReviewMark): ReviewAnchor {
+function markToReviewAnchor(mark: ReviewMark, displayPageNumber?: number | null): ReviewAnchor {
   const [x, y, width, height] = mark.rect;
   return {
-    page: mark.page,
+    page: displayPageNumber ?? mark.page,
     x,
     y,
     width,
@@ -131,6 +141,7 @@ export interface PdfMarkFloatingCardProps {
   scrollRef: RefObject<HTMLDivElement | null>;
   positionKey: string;
   pageCount: number;
+  pages?: readonly PdfPageItem[];
   displayWidth: number;
   zoom: number;
   sheetDimensions?: { width: number; height: number };
@@ -172,13 +183,13 @@ const DEFAULT_PDF_SHEET_SIZE = { width: 680, height: 880 };
 const pdfPageSelector = (page: number) => `[data-pdf-page-number="${page}"]`;
 
 /** The mark as the note card has it. */
-function noteOf(mark: ReviewMark): ReviewNote {
+function noteOf(mark: ReviewMark, displayPageNumber?: number | null): ReviewNote {
   return {
     id: mark.thread.id,
     number: mark.number,
     projectId: mark.thread.project_id ?? null,
     version: mark.version,
-    anchor: markToReviewAnchor(mark),
+    anchor: markToReviewAnchor(mark, displayPageNumber),
     entries: mark.entries.map((entry) => ({
       ...reviewEntryAuthor(entry.author),
       body: entry.body,
@@ -198,6 +209,7 @@ export function PdfMarkFloatingCard({
   scrollRef,
   positionKey,
   pageCount,
+  pages,
   displayWidth,
   zoom,
   sheetDimensions = DEFAULT_PDF_SHEET_SIZE,
@@ -228,19 +240,50 @@ export function PdfMarkFloatingCard({
     () => withMentionOwner(buildReviewMentionControl(targets), owner?.label),
     [owner?.label, targets],
   );
-  const note = useMemo(() => activeMark && noteOf(activeMark), [activeMark]);
+  const resolvedMarkDisplayIdx = useMemo(() => {
+    if (!activeMark) return null;
+    if (pages) return resolveMarkDisplayIndex(activeMark, pages);
+    return activeMark.page > 0 && activeMark.page <= pageCount ? activeMark.page - 1 : null;
+  }, [activeMark, pages, pageCount]);
+  const resolvedMarkDisplayPage =
+    resolvedMarkDisplayIdx !== null ? resolvedMarkDisplayIdx + 1 : null;
+  const note = useMemo(
+    () => (activeMark ? noteOf(activeMark, resolvedMarkDisplayPage) : null),
+    [activeMark, resolvedMarkDisplayPage],
+  );
   if (!activeMark && !draftAnchor) return null;
 
-  const anchor = draftAnchor ?? (activeMark ? markToReviewAnchor(activeMark) : null);
-  const targetPage = anchor?.page ?? null;
+  const resolvedDraftDisplayIdx =
+    draftAnchor && pages
+      ? resolveMarkDisplayIndex(draftAnchor, pages)
+      : draftAnchor
+        ? draftAnchor.page - 1
+        : null;
+  const anchor = draftAnchor
+    ? {
+        ...draftAnchor,
+        page:
+          resolvedDraftDisplayIdx !== null
+            ? resolvedDraftDisplayIdx + 1
+            : draftAnchor.page,
+      }
+    : activeMark
+      ? markToReviewAnchor(activeMark, resolvedMarkDisplayPage)
+      : null;
+  const targetPage = draftAnchor
+    ? resolvedDraftDisplayIdx !== null
+      ? resolvedDraftDisplayIdx + 1
+      : null
+    : resolvedMarkDisplayPage;
   const detached = Boolean(
     !draftAnchor &&
       activeMark &&
-      pageCount > 0 &&
-      activeMark.page > pageCount,
+      (pages
+        ? resolvedMarkDisplayIdx === null
+        : pageCount > 0 && activeMark.page > pageCount),
   );
   const activeCardKey = draftAnchor
-    ? `draft:${draftAnchor.page}:${draftAnchor.x}:${draftAnchor.y}`
+    ? `draft:${draftAnchor.key ?? draftAnchor.page}:${draftAnchor.x}:${draftAnchor.y}`
     : activeMark!.thread.id;
   const number = activeMark?.number ?? nextMarkNumber;
 

@@ -6,6 +6,12 @@ import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import { clearRelocatedSnapshots, markSurfaceRelocating } from "@/stores/workbench/explorer";
 import { FileViewer } from "./FileViewer";
 import { PdfFileViewer } from "./PdfFileViewer";
+import {
+  WholeScreenOwnerContext,
+  WholeScreenRightTarget,
+  WholeScreenSlotsProvider,
+} from "@/ui/workbench/wholeScreen";
+import type { ReviewFile, ReviewMark } from "@/runtime/types/reviews";
 import { buildPageViewportGeometry } from "./pdf/pdfDocumentModel";
 import { sha256Hex } from "./pdf/pdfSha256";
 import type { PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
@@ -658,6 +664,914 @@ describe("PdfFileViewer + FileViewer binary edit integration", () => {
     await waitFor(() => {
       expect(beginBinaryFileEdit).toHaveBeenCalledTimes(2);
       expect(screen.getByText("Pages · 3")).toBeTruthy();
+    });
+  });
+
+  it("keeps PDF comment pins, drawer jumps, and new non-source comments aligned across insert, reorder, delete, save, and reopen", async () => {
+    const initialBytes = await makeTestPdfBytes(3);
+    let diskBytes = initialBytes.slice();
+    const initialDigest = await sha256Hex(initialBytes);
+    const path = "/repo/aligned.pdf";
+
+    let nextThreadNum = 3;
+    let marks: ReviewMark[] = [
+      {
+        number: 1,
+        version: 1,
+        page: 2,
+        rect: [0.15, 0.25, 0.25, 0.05],
+        quote: "Page 2 clause",
+        key: null,
+        sent: true,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_mark_1",
+          ref: "C-1",
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 1000,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "en_mark_1",
+            ref: "C-1.1",
+            thread_id: "th_mark_1",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Check page 2 clause.",
+            created_at: 1000,
+            recipients: [],
+          },
+        ],
+      },
+      {
+        number: 2,
+        version: 1,
+        page: 3,
+        rect: [0.15, 0.25, 0.25, 0.05],
+        quote: "Page 3 appendix",
+        key: null,
+        sent: true,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_mark_2",
+          ref: "C-2",
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 1100,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "en_mark_2",
+            ref: "C-2.1",
+            thread_id: "th_mark_2",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Check page 3 appendix.",
+            created_at: 1100,
+            recipients: [],
+          },
+        ],
+      },
+    ];
+
+    const snapshotReview = (createdThreadId: string | null = null): ReviewFile => ({
+      path,
+      project_id: "proj-1",
+      versions: [
+        {
+          number: 1,
+          hash: initialDigest,
+          source_hash: initialDigest,
+          author: "You",
+          created_at: 1000,
+          edits: [],
+          texts: {},
+          kind: "initial",
+          summary: "Initial",
+          merged_count: 1,
+          updated_at: 1000,
+        },
+      ],
+      marks: [...marks],
+      suggestions: [],
+      sidecar_error: null,
+      file_id: "file-aligned",
+      created_thread_id: createdThreadId,
+    });
+
+    const noteSpy = vi.fn(async (input: {
+      page: number;
+      rect: [number, number, number, number];
+      key?: string;
+      quote?: string;
+      body: string;
+    }) => {
+      const num = nextThreadNum++;
+      const threadId = `th_mark_${num}`;
+      marks.push({
+        number: num,
+        version: 1,
+        page: input.page,
+        rect: input.rect,
+        quote: input.quote ?? null,
+        key: input.key ?? null,
+        sent: false,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: threadId,
+          ref: `C-${num}`,
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 2000,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: `en_mark_${num}`,
+            ref: `C-${num}.1`,
+            thread_id: threadId,
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: input.body,
+            created_at: 2000,
+            recipients: [],
+          },
+        ],
+      });
+      return snapshotReview(threadId);
+    });
+
+    const recordSaveSpy = vi.fn(async (input: {
+      markRebinds?: readonly { threadId: string; page: number; key: string | null }[];
+    }) => {
+      if (input.markRebinds && input.markRebinds.length > 0) {
+        const byId = new Map(input.markRebinds.map((item) => [item.threadId, item]));
+        marks = marks.map((mark) => {
+          const rebind = byId.get(mark.thread.id);
+          return rebind ? { ...mark, page: rebind.page, key: rebind.key } : mark;
+        });
+      }
+      return snapshotReview();
+    });
+
+    const baseRuntime = createTestRuntime();
+    const runtime = createTestRuntime({
+      workspace: {
+        ...baseRuntime.workspace,
+        readBinaryFile: vi.fn(async () => diskBytes.slice()),
+        beginBinaryFileEdit: vi.fn(async () => ({
+          path,
+          editable: true,
+          reason: null,
+          grant_id: "grant-aligned-1",
+          sha256: initialDigest,
+          size_bytes: diskBytes.byteLength,
+          max_bytes: 64 * 1024 * 1024,
+        })),
+        saveBinaryFileEdit: vi.fn(async (input: { bytes: Uint8Array }) => {
+          diskBytes = input.bytes.slice();
+          return {
+            path,
+            status: "saved" as const,
+            refusal: null,
+            message: null,
+            written: true,
+            replayed: false,
+            size_bytes: diskBytes.byteLength,
+            sha256: initialDigest,
+          };
+        }),
+      },
+      comments: {
+        ...baseRuntime.comments,
+        review: {
+          ...baseRuntime.comments.review,
+          open: vi.fn(async () => snapshotReview()),
+          note: noteSpy,
+          recordSave: recordSaveSpy,
+        },
+      },
+    });
+
+    const scrolledPages: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      const pageNum = this.getAttribute("data-pdf-page-number");
+      if (pageNum) scrolledPages.push(pageNum);
+    };
+
+    try {
+      const renderViewer = () =>
+        render(
+          <LensRuntimeProvider runtime={runtime}>
+            <WholeScreenSlotsProvider>
+              <WholeScreenOwnerContext.Provider
+                value={{
+                  surfaceId: "pdf-pane",
+                  wholeScreen: true,
+                  ownsLeftRail: true,
+                  ownsRightDrawer: true,
+                }}
+              >
+                <PdfFileViewer
+                  file={{
+                    path,
+                    contents: "",
+                    lines: 0,
+                    tokens: 0,
+                    size_bytes: diskBytes.byteLength,
+                    truncated: false,
+                    binary: true,
+                  }}
+                  projectId="proj-1"
+                  editable={true}
+                />
+              </WholeScreenOwnerContext.Provider>
+              <WholeScreenRightTarget owner="pdf-pane" tabId="comments" shown />
+            </WholeScreenSlotsProvider>
+          </LensRuntimeProvider>,
+        );
+
+      const firstRender = renderViewer();
+      const { container } = firstRender;
+
+      await waitFor(() => {
+        expect(screen.getByText("Pages · 3")).toBeTruthy();
+        expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_1"]')).not.toBeNull();
+        expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+      });
+
+      // Whole-screen Comments panel in the regular right rail.
+      const commentsPanel = container.querySelector<HTMLElement>('[data-whole-screen-right-tab="comments"]')!;
+      expect(within(commentsPanel).getByText("Page 2")).toBeTruthy();
+      expect(within(commentsPanel).getByText("Page 3")).toBeTruthy();
+
+      // 1. Insert a blank page after page 1 (activePageIdx = 0 -> insertAt = 1):
+      //    display order becomes [source:0, blank, source:1, source:2].
+      fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+      await waitFor(() => expect(screen.getByText("Pages · 4")).toBeTruthy());
+
+      // Pin for source page 2 mark MUST move to display page 3 (NOT stay on blank page 2).
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_1"]')).toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_1"]')).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="4"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+      expect(within(commentsPanel).getByText("Page 3")).toBeTruthy();
+
+      // Clicking the comment in the drawer jumps to display page 3.
+      scrolledPages.length = 0;
+      fireEvent.click(within(commentsPanel).getByText("Check page 2 clause."));
+      expect(scrolledPages).toEqual(["3"]);
+
+      // 2. Create a new comment on the inserted blank page (display page 2):
+      //    it must persist with a non-source page key and render its pin ONLY on blank page 2.
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      const blankSheet = container.querySelector<HTMLElement>('[data-pdf-page-number="2"]')!;
+      const blankLayer = blankSheet.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+      blankLayer.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width: 200, height: 200, right: 200, bottom: 200, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      fireEvent.pointerDown(blankLayer, { button: 0, clientX: 40, clientY: 50, pointerId: 1 });
+      fireEvent.pointerUp(blankLayer, { button: 0, clientX: 40, clientY: 50, pointerId: 1 });
+
+      const draftCard = await screen.findByRole("dialog", { name: "Note 3" });
+      fireEvent.change(within(draftCard).getByLabelText("What should change, and how?"), {
+        target: { value: "Blank page note." },
+      });
+      fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
+
+      await waitFor(() => {
+        expect(noteSpy).toHaveBeenCalledTimes(1);
+        expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_3"]')).not.toBeNull();
+      });
+      expect(noteSpy.mock.calls[0]?.[0]?.key).toMatch(/^pdf-page:/);
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_3"]')).toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_1"]')).not.toBeNull();
+
+      // 3. Reorder blank page down past source page 2 (blank -> display 3, source 2 -> display 2):
+      //    both pins and drawer page labels swap cleanly.
+      fireEvent.click(screen.getByRole("button", { name: "Move page 2 down" }));
+      await waitFor(() => {
+        expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_1"]')).not.toBeNull();
+        expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_3"]')).not.toBeNull();
+      });
+
+      // 4. Delete source page 2 (currently at display page 2):
+      //    display order becomes [source:0, blank (display 2), source:2 (display 3)].
+      fireEvent.click(screen.getByRole("button", { name: "Delete page 2" }));
+      await waitFor(() => {
+        expect(container.querySelector('[data-pdf-mark-pin="th_mark_1"]')).toBeNull();
+        expect(within(commentsPanel).getByText("Page removed")).toBeTruthy();
+      });
+      scrolledPages.length = 0;
+      fireEvent.click(within(commentsPanel).getByText("Check page 2 clause."));
+      expect(scrolledPages).toEqual([]);
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_3"]')).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+
+      // 5. Move source page 3 up above the blank page:
+      //    final saved order is [source:0 (p1), source:2 (p2, th_mark_2), blank (p3, th_mark_3)],
+      //    while source:1 (th_mark_1) is deleted.
+      fireEvent.click(screen.getByRole("button", { name: "Move page 3 up" }));
+      await waitFor(() => {
+        expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+        expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_3"]')).not.toBeNull();
+      });
+
+      // Save the PDF structurally: review.recordSave must receive exact rebinds, and the reloaded
+      // baseline (fresh source pages 1..3) must preserve all pins, drawer labels, and jumps.
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(recordSaveSpy).toHaveBeenCalledTimes(1));
+      expect(recordSaveSpy.mock.calls[0]?.[0]?.markRebinds).toEqual(
+        expect.arrayContaining([
+          { threadId: "th_mark_1", page: 2, key: "pdf-page-removed" },
+          { threadId: "th_mark_2", page: 2, key: null },
+          { threadId: "th_mark_3", page: 3, key: null },
+        ]),
+      );
+
+      await waitFor(() => {
+        expect(container.querySelector('[data-pdf-mark-pin="th_mark_1"]')).toBeNull();
+        expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+        expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_3"]')).not.toBeNull();
+      });
+      expect(within(commentsPanel).getByText("Page removed")).toBeTruthy();
+      expect(within(commentsPanel).getByText("Page 2")).toBeTruthy();
+      expect(within(commentsPanel).getByText("Page 3")).toBeTruthy();
+
+      scrolledPages.length = 0;
+      fireEvent.click(within(commentsPanel).getByText("Check page 2 clause."));
+      fireEvent.click(within(commentsPanel).getByText("Check page 3 appendix."));
+      fireEvent.click(within(commentsPanel).getByText("Blank page note."));
+      expect(scrolledPages).toEqual(["2", "3"]);
+
+      // 6. Unmount and reopen a fresh viewer from the saved bytes + persisted review snapshot:
+      //    pins, drawer page labels, and jumps must remain exact across reopen.
+      firstRender.unmount();
+      const reopened = renderViewer();
+      await waitFor(() => {
+        expect(screen.getByText("Pages · 3")).toBeTruthy();
+        expect(reopened.container.querySelector('[data-pdf-mark-pin="th_mark_1"]')).toBeNull();
+        expect(reopened.container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_mark_2"]')).not.toBeNull();
+        expect(reopened.container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_mark_3"]')).not.toBeNull();
+      });
+      const reopenedComments = reopened.container.querySelector<HTMLElement>('[data-whole-screen-right-tab="comments"]')!;
+      expect(within(reopenedComments).getByText("Page removed")).toBeTruthy();
+      expect(within(reopenedComments).getByText("Page 2")).toBeTruthy();
+      expect(within(reopenedComments).getByText("Page 3")).toBeTruthy();
+
+      scrolledPages.length = 0;
+      fireEvent.click(within(reopenedComments).getByText("Check page 2 clause."));
+      fireEvent.click(within(reopenedComments).getByText("Check page 3 appendix."));
+      fireEvent.click(within(reopenedComments).getByText("Blank page note."));
+      expect(scrolledPages).toEqual(["2", "3"]);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("persists rebinds from a deferred reorder save when another edit arrives, is discarded, and the PDF reopens", async () => {
+    let diskBytes = await makeTestPdfBytes(3);
+    const initialDigest = await sha256Hex(diskBytes);
+    const path = "/repo/docs/deferred-reorder.pdf";
+
+    let marks: ReviewMark[] = [
+      {
+        number: 1,
+        version: 1,
+        page: 2,
+        rect: [0.1, 0.2, 0.3, 0.1],
+        quote: "Page 2 clause",
+        key: null,
+        sent: false,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_def_1",
+          ref: "C-1",
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 1000,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "en_def_1",
+            ref: "C-1.1",
+            thread_id: "th_def_1",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Clause originally on page 2.",
+            created_at: 1000,
+            recipients: [],
+          },
+        ],
+      },
+      {
+        number: 2,
+        version: 1,
+        page: 3,
+        rect: [0.1, 0.3, 0.3, 0.1],
+        quote: "Page 3 appendix",
+        key: null,
+        sent: false,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_def_2",
+          ref: "C-2",
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 1100,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "en_def_2",
+            ref: "C-2.1",
+            thread_id: "th_def_2",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Appendix originally on page 3.",
+            created_at: 1100,
+            recipients: [],
+          },
+        ],
+      },
+    ];
+
+    const snapshotReview = (): ReviewFile => ({
+      path,
+      project_id: "proj-1",
+      versions: [
+        {
+          number: 1,
+          hash: initialDigest,
+          source_hash: initialDigest,
+          author: "You",
+          created_at: 1000,
+          edits: [],
+          texts: {},
+          kind: "initial",
+          summary: "Initial",
+          merged_count: 1,
+          updated_at: 1000,
+        },
+      ],
+      marks: [...marks],
+      suggestions: [],
+      sidecar_error: null,
+      file_id: "file-deferred",
+      created_thread_id: null,
+    });
+
+    const recordSaveSpy = vi.fn(async (input: {
+      markRebinds?: readonly { threadId: string; page: number; key: string | null }[];
+    }) => {
+      if (input.markRebinds && input.markRebinds.length > 0) {
+        const byId = new Map(input.markRebinds.map((item) => [item.threadId, item]));
+        marks = marks.map((mark) => {
+          const rebind = byId.get(mark.thread.id);
+          return rebind ? { ...mark, page: rebind.page, key: rebind.key } : mark;
+        });
+      }
+      return snapshotReview();
+    });
+
+    const baseRuntime = createTestRuntime();
+    const runtime = createTestRuntime({
+      workspace: {
+        ...baseRuntime.workspace,
+        readBinaryFile: vi.fn(async () => diskBytes.slice()),
+      },
+      comments: {
+        ...baseRuntime.comments,
+        review: {
+          ...baseRuntime.comments.review,
+          open: vi.fn(async () => snapshotReview()),
+          recordSave: recordSaveSpy,
+        },
+      },
+    });
+
+    let bridge: PdfEditorBridge | null = null;
+    const renderViewer = () =>
+      render(
+        <LensRuntimeProvider runtime={runtime}>
+          <WholeScreenSlotsProvider>
+            <WholeScreenOwnerContext.Provider
+              value={{
+                surfaceId: "pdf-deferred",
+                wholeScreen: true,
+                ownsLeftRail: true,
+                ownsRightDrawer: true,
+              }}
+            >
+              <PdfFileViewer
+                file={{
+                  path,
+                  contents: "",
+                  lines: 0,
+                  tokens: 0,
+                  size_bytes: diskBytes.byteLength,
+                  truncated: false,
+                  binary: true,
+                }}
+                projectId="proj-1"
+                editable={true}
+                onRegisterBridge={(next) => {
+                  bridge = next;
+                }}
+              />
+            </WholeScreenOwnerContext.Provider>
+            <WholeScreenRightTarget owner="pdf-deferred" tabId="comments" shown />
+          </WholeScreenSlotsProvider>
+        </LensRuntimeProvider>,
+      );
+
+    const firstRender = renderViewer();
+    const { container } = firstRender;
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
+      expect(bridge).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_def_1"]')).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_def_2"]')).not.toBeNull();
+    });
+
+    // 1. Reorder page 2 down so order becomes [src:0 (p1), src:2 (p2, th_def_2), src:1 (p3, th_def_1)].
+    fireEvent.click(screen.getByRole("button", { name: "Move page 2 down" }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_def_2"]')).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_def_1"]')).not.toBeNull();
+    });
+
+    // 2. Start deferred save: serialize the reordered 3-page PDF, then apply another edit before committing disk write.
+    const serialized = await act(async () => bridge!.serializeForSave());
+    expect(serialized).not.toBeNull();
+    diskBytes = serialized!.bytes.slice();
+    const savedSha = await sha256Hex(diskBytes);
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 4")).toBeTruthy());
+
+    // 3. Deferred disk write finishes with newer edits present: must persist serialized rebinds while keeping 4-page edit.
+    await act(async () => {
+      await bridge!.commitSavedBaseline(diskBytes, {
+        sha256: savedSha,
+        snapshotRevision: serialized!.snapshotRevision,
+        preserveNewerEdits: true,
+      });
+    });
+
+    expect(recordSaveSpy).toHaveBeenCalledTimes(1);
+    expect(recordSaveSpy.mock.calls[0]?.[0]?.markRebinds).toEqual(
+      expect.arrayContaining([
+        { threadId: "th_def_1", page: 3, key: null },
+        { threadId: "th_def_2", page: 2, key: null },
+      ]),
+    );
+    // Newer unsaved 4-page edit (blank appended after moved page 3) stays alive with its pins aligned.
+    expect(screen.getByText("Pages · 4")).toBeTruthy();
+    expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_def_2"]')).not.toBeNull();
+    expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_def_1"]')).not.toBeNull();
+
+    // 4. Discard the newer edit: reloads the saved 3-page PDF and its persisted rebinds.
+    act(() => {
+      bridge!.discardToBaseline();
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_def_2"]')).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_def_1"]')).not.toBeNull();
+    });
+
+    // 5. Unmount and reopen: saved 3-page order and rebound comments remain aligned.
+    firstRender.unmount();
+    const reopened = renderViewer();
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
+      expect(reopened.container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_def_2"]')).not.toBeNull();
+      expect(reopened.container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_def_1"]')).not.toBeNull();
+    });
+    const commentsPanel = reopened.container.querySelector<HTMLElement>('[data-whole-screen-right-tab="comments"]')!;
+    expect(within(commentsPanel).getByText("Page 2")).toBeTruthy();
+    expect(within(commentsPanel).getByText("Page 3")).toBeTruthy();
+  });
+
+  it("emits reverse mark rebinds when live edits revert during an in-flight reorder save and then save again", async () => {
+    let diskBytes = await makeTestPdfBytes(3);
+    const initialDigest = await sha256Hex(diskBytes);
+    const path = "/repo/docs/revert-resave.pdf";
+
+    let marks: ReviewMark[] = [
+      {
+        number: 1,
+        version: 1,
+        page: 2,
+        rect: [0.1, 0.2, 0.3, 0.1],
+        quote: "Page B clause",
+        key: null,
+        sent: false,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_rev_b",
+          ref: "C-1",
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 1000,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "en_rev_b",
+            ref: "C-1.1",
+            thread_id: "th_rev_b",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Note on B",
+            created_at: 1000,
+            recipients: [],
+          },
+        ],
+      },
+      {
+        number: 2,
+        version: 1,
+        page: 3,
+        rect: [0.1, 0.3, 0.3, 0.1],
+        quote: "Page C clause",
+        key: null,
+        sent: false,
+        working: false,
+        resend: false,
+        addressed_version: null,
+        kept_version: null,
+        agent: null,
+        thread: {
+          id: "th_rev_c",
+          ref: "C-2",
+          subject_kind: "file",
+          subject_key: path,
+          subject: {},
+          subject_ref: null,
+          project_id: "proj-1",
+          title: null,
+          state: "open",
+          created_at: 1100,
+          closed_at: null,
+          entry_count: 1,
+        },
+        entries: [
+          {
+            id: "en_rev_c",
+            ref: "C-2.1",
+            thread_id: "th_rev_c",
+            number: 1,
+            kind: "note",
+            author: { type: "user", id: "user-self", label: "Self" },
+            source: "local_user",
+            relay: null,
+            body: "Note on C",
+            created_at: 1100,
+            recipients: [],
+          },
+        ],
+      },
+    ];
+
+    const snapshotReview = (): ReviewFile => ({
+      path,
+      project_id: "proj-1",
+      versions: [
+        {
+          number: 1,
+          hash: initialDigest,
+          source_hash: initialDigest,
+          author: "You",
+          created_at: 1000,
+          edits: [],
+          texts: {},
+          kind: "initial",
+          summary: "Initial",
+          merged_count: 1,
+          updated_at: 1000,
+        },
+      ],
+      marks: [...marks],
+      suggestions: [],
+      sidecar_error: null,
+      file_id: "file-revert-resave",
+      created_thread_id: null,
+    });
+
+    const recordSaveSpy = vi.fn(async (input: {
+      markRebinds?: readonly { threadId: string; page: number; key: string | null }[];
+    }) => {
+      if (input.markRebinds && input.markRebinds.length > 0) {
+        const byId = new Map(input.markRebinds.map((item) => [item.threadId, item]));
+        marks = marks.map((mark) => {
+          const rebind = byId.get(mark.thread.id);
+          return rebind ? { ...mark, page: rebind.page, key: rebind.key } : mark;
+        });
+      }
+      return snapshotReview();
+    });
+
+    const baseRuntime = createTestRuntime();
+    const runtime = createTestRuntime({
+      workspace: {
+        ...baseRuntime.workspace,
+        readBinaryFile: vi.fn(async () => diskBytes.slice()),
+      },
+      comments: {
+        ...baseRuntime.comments,
+        review: {
+          ...baseRuntime.comments.review,
+          open: vi.fn(async () => snapshotReview()),
+          recordSave: recordSaveSpy,
+        },
+      },
+    });
+
+    let bridge: PdfEditorBridge | null = null;
+    const renderViewer = () =>
+      render(
+        <LensRuntimeProvider runtime={runtime}>
+          <WholeScreenSlotsProvider>
+            <WholeScreenOwnerContext.Provider
+              value={{
+                surfaceId: "pdf-revert-resave",
+                wholeScreen: true,
+                ownsLeftRail: true,
+                ownsRightDrawer: true,
+              }}
+            >
+              <PdfFileViewer
+                file={{
+                  path,
+                  contents: "",
+                  lines: 0,
+                  tokens: 0,
+                  size_bytes: diskBytes.byteLength,
+                  truncated: false,
+                  binary: true,
+                }}
+                projectId="proj-1"
+                editable={true}
+                onRegisterBridge={(next) => {
+                  bridge = next;
+                }}
+              />
+            </WholeScreenOwnerContext.Provider>
+            <WholeScreenRightTarget owner="pdf-revert-resave" tabId="comments" shown />
+          </WholeScreenSlotsProvider>
+        </LensRuntimeProvider>,
+      );
+
+    const firstRender = renderViewer();
+    const { container } = firstRender;
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
+      expect(bridge).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_rev_b"]')).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_rev_c"]')).not.toBeNull();
+    });
+
+    // 1. Reorder [A, B, C] -> [A, C, B] and start Save #1.
+    fireEvent.click(screen.getByRole("button", { name: "Move page 2 down" }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_rev_c"]')).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_rev_b"]')).not.toBeNull();
+    });
+    const firstSave = await act(async () => bridge!.serializeForSave());
+    expect(firstSave).not.toBeNull();
+    diskBytes = firstSave!.bytes.slice();
+    const firstSha = await sha256Hex(diskBytes);
+
+    // 2. While Save #1 is in flight, revert live edits back to [A, B, C].
+    fireEvent.click(screen.getByRole("button", { name: "Move page 2 down" }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_rev_b"]')).not.toBeNull();
+      expect(container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_rev_c"]')).not.toBeNull();
+    });
+
+    // 3. Save #1 finishes on disk: persisted marks are now swapped (B -> 3, C -> 2) while live marks stay at original [A, B, C].
+    await act(async () => {
+      await bridge!.commitSavedBaseline(diskBytes, {
+        sha256: firstSha,
+        snapshotRevision: firstSave!.snapshotRevision,
+        preserveNewerEdits: true,
+      });
+    });
+    expect(marks.find((m) => m.thread.id === "th_rev_b")?.page).toBe(3);
+    expect(marks.find((m) => m.thread.id === "th_rev_c")?.page).toBe(2);
+
+    // 4. Save #2 writes reverted [A, B, C]: must emit reverse rebinds (B -> 2, C -> 3) despite live marks matching original coordinates.
+    const secondSave = await act(async () => bridge!.serializeForSave());
+    expect(secondSave).not.toBeNull();
+    diskBytes = secondSave!.bytes.slice();
+    const secondSha = await sha256Hex(diskBytes);
+    await act(async () => {
+      await bridge!.commitSavedBaseline(diskBytes, {
+        sha256: secondSha,
+        snapshotRevision: secondSave!.snapshotRevision,
+      });
+    });
+
+    expect(recordSaveSpy).toHaveBeenCalledTimes(2);
+    expect(recordSaveSpy.mock.calls[1]?.[0]?.markRebinds).toEqual(
+      expect.arrayContaining([
+        { threadId: "th_rev_b", page: 2, key: null },
+        { threadId: "th_rev_c", page: 3, key: null },
+      ]),
+    );
+    expect(marks.find((m) => m.thread.id === "th_rev_b")?.page).toBe(2);
+    expect(marks.find((m) => m.thread.id === "th_rev_c")?.page).toBe(3);
+
+    // 5. Reopen confirms persisted B -> page 2 and C -> page 3.
+    firstRender.unmount();
+    const reopened = renderViewer();
+    await waitFor(() => {
+      expect(screen.getByText("Pages · 3")).toBeTruthy();
+      expect(reopened.container.querySelector('[data-pdf-page-number="2"] [data-pdf-mark-pin="th_rev_b"]')).not.toBeNull();
+      expect(reopened.container.querySelector('[data-pdf-page-number="3"] [data-pdf-mark-pin="th_rev_c"]')).not.toBeNull();
     });
   });
 });

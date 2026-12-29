@@ -120,6 +120,13 @@ class ReviewSuggestionRect(BaseModel):
         return self
 
 
+class ReviewMarkPageRebind(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: str = Field(min_length=1, max_length=128)
+    page: Page
+    key: str | None = Field(default=None, max_length=256)
+
+
 class ReviewRecordSaveArgs(ReviewOpenArgs):
     model_config = ConfigDict(extra="forbid")
     author: str = "You"
@@ -128,6 +135,7 @@ class ReviewRecordSaveArgs(ReviewOpenArgs):
     merge_window_sec: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 120.0
     expected_sha256: str | None = Field(default=None, min_length=1, max_length=128)
     accepted_suggestion_ids: list[str] = Field(default_factory=list, max_length=512)
+    mark_rebinds: list[ReviewMarkPageRebind] = Field(default_factory=list, max_length=2048)
 
 
 class ReviewSuggestionCreateArgs(ReviewOpenArgs):

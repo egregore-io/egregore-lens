@@ -10,6 +10,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 import json
+import logging
 import threading
 import time
 
@@ -31,6 +32,9 @@ from lens_nexus_plugin.program_authority import (
     PROGRAM_TOKEN_HEADER,
     ProgramUnavailable,
 )
+
+_LOG = logging.getLogger(__name__)
+OPERATOR_TOKEN_HEADER = "x-nexus-operator-token"
 
 
 READ_SCOPES = ("message:read", "agent:read")
@@ -197,6 +201,50 @@ def _unique_object(pairs):
     return result
 
 
+class LocalAuthModeCache:
+    """Per-(connection, daemon boot) auth mode decision shared across local auth owners.
+
+    Decided once per (gateway, generation, daemon_boot_id), logged once, and cleared
+    whenever the connection resets or Nexus restarts.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._modes: dict[tuple[str, str | None, str | None], tuple[str, bool]] = {}
+
+    def get(self, key: tuple[str, str | None, str | None]) -> tuple[str, bool] | None:
+        with self._lock:
+            return self._modes.get(key)
+
+    def record(
+        self,
+        key: tuple[str, str | None, str | None],
+        mode: str,
+        *,
+        enforced: bool,
+        reason: str,
+    ) -> None:
+        gateway, generation, boot_id = key
+        with self._lock:
+            previous = self._modes.get(key)
+            if previous == (mode, enforced):
+                return
+            for stale in [k for k in self._modes if k[0] == gateway and k[1] == generation and k[2] != boot_id]:
+                self._modes.pop(stale, None)
+            self._modes[key] = (mode, enforced)
+        _LOG.info(
+            "auth.local_gateway.mode gateway=%s boot=%s mode=%s reason=%s",
+            gateway,
+            boot_id or "unknown",
+            mode,
+            reason,
+        )
+
+    def clear(self) -> None:
+        with self._lock:
+            self._modes.clear()
+
+
 class ScopedAuth:
     """Shared bounded protocol; each owner supplies immutable exact scopes."""
 
@@ -205,7 +253,8 @@ class ScopedAuth:
     def __init__(self, *, client_factory: Callable[[], httpx.AsyncClient] | None = None,
                  now_ms: Callable[[], int] | None = None, monotonic: Callable[[], float] | None = None,
                  mint_attempts: deque[float] | None = None,
-                 local_gateway_check: Callable[[str], bool] | None = None):
+                 local_gateway_check: Callable[[str], bool] | None = None,
+                 auth_mode_cache: LocalAuthModeCache | None = None):
         self._client_factory = client_factory or (lambda: open_httpx_client(
             trust_env=False, follow_redirects=False, timeout=5.0))
         self._now_ms = now_ms or (lambda: int(time.time() * 1000))
@@ -214,6 +263,7 @@ class ScopedAuth:
         self._cross_boot_mint_attempts: deque[float] = deque()
         self._last_mint_boot_id: str | None = None
         self._local_gateway_check = local_gateway_check or is_proven_local_gateway
+        self._auth_mode_cache = auth_mode_cache if auth_mode_cache is not None else LocalAuthModeCache()
         self._lock = threading.Lock()
         self._cache: dict[RecordingAuthScope, RecordingCredential] = {}
         self._pending: dict[tuple[int, RecordingAuthScope], asyncio.Task[RecordingCredential]] = {}
@@ -224,6 +274,7 @@ class ScopedAuth:
             self._epoch = object()
             self._cache.clear()
             self._pending.clear()
+        self._auth_mode_cache.clear()
 
     def invalidate_family(self, scope: RecordingAuthScope, credential: RecordingCredential) -> None:
         with self._lock:
@@ -289,10 +340,14 @@ class ScopedAuth:
         if not isinstance(boot_id, str) or not boot_id.strip():
             return
         normalized = boot_id.strip()
+        changed = False
         with self._lock:
             if self._last_mint_boot_id is not None and self._last_mint_boot_id != normalized:
                 self._mint_attempts.clear()
+                changed = True
             self._last_mint_boot_id = normalized
+        if changed:
+            self._auth_mode_cache.clear()
 
     def _reserve_mint(self) -> None:
         now = self._monotonic()
@@ -439,7 +494,7 @@ class ScopedAuth:
                     value = await self._request(scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
                                                 payload=payload, headers=headers, mint=True)
                 else:
-                    value, local_identity = await self._acquire_as_program(
+                    value, local_identity = await self._acquire_local(
                         scope, epoch, is_current, payload
                     )
             except AuthHTTPError as error:
@@ -463,16 +518,88 @@ class ScopedAuth:
             self._cache[scope] = result
         return result
 
-    async def _acquire_as_program(self, scope, epoch, is_current, payload):
-        """Exchange the Lens program token for one narrow credential family."""
-        def _require_proven_local():
-            if not self._local_gateway_check(scope.gateway):
-                raise LocalOperatorUnavailable(
-                    "Gateway recording unavailable: operator proof is only sent to the local daemon's discovered Gateway"
-                )
+    def _require_proven_local(self, scope: RecordingAuthScope) -> None:
+        if not self._local_gateway_check(scope.gateway):
+            raise LocalOperatorUnavailable(
+                "Gateway recording unavailable: operator proof is only sent to the local daemon's discovered Gateway"
+            )
 
+    async def _acquire_local(self, scope, epoch, is_current, payload):
+        """Decide once per (connection, daemon boot) whether to authenticate with Lens's
+        program token or fall back to the local operator token while enforcement is off."""
+        from lens_nexus_plugin import daemon_ipc
+
+        self._require_proven_local(scope)
+        await self._current(epoch, is_current)
+        gateway_key = scope.gateway.rstrip("/")
+        boot_id = daemon_ipc.peek_daemon_boot_id()
+        decision_key = (gateway_key, scope.generation, boot_id)
+        cached = self._auth_mode_cache.get(decision_key) if boot_id is not None else None
+        if cached is not None:
+            mode, enforced = cached
+            if mode == "operator_token":
+                return await self._acquire_via_operator_token(
+                    scope, epoch, is_current, payload, expected_boot_id=boot_id
+                )
+            return await self._acquire_as_program(
+                scope,
+                epoch,
+                is_current,
+                payload,
+                enforced=enforced,
+                decision_key=decision_key,
+                expected_boot_id=boot_id,
+            )
+
+        probe = await program_authority.probe_program_auth()
+        await self._current(epoch, is_current)
+        effective_boot = probe.boot_id or boot_id
+        decision_key = (gateway_key, scope.generation, effective_boot)
+        if probe.mode == "operator_fallback":
+            current_boot = daemon_ipc.peek_daemon_boot_id()
+            if not effective_boot or current_boot != effective_boot:
+                self._auth_mode_cache.clear()
+                raise LocalOperatorUnavailable(
+                    "Gateway recording unavailable: Nexus restarted during authentication"
+                ) from None
+            self._auth_mode_cache.record(
+                decision_key, "operator_token", enforced=False, reason=probe.reason
+            )
+            return await self._acquire_via_operator_token(
+                scope, epoch, is_current, payload, expected_boot_id=effective_boot
+            )
+        if probe.mode == "enforced_refused":
+            raise TransientAuthError(
+                probe.user_message or program_authority.enforced_guidance(probe.reason)
+            ) from None
+        if probe.mode == "unavailable":
+            raise LocalOperatorUnavailable(
+                f"Gateway recording unavailable: {probe.user_message or probe.reason}"
+            ) from None
+        return await self._acquire_as_program(
+            scope,
+            epoch,
+            is_current,
+            payload,
+            enforced=probe.enforced,
+            decision_key=decision_key,
+            expected_boot_id=effective_boot,
+        )
+
+    async def _acquire_as_program(
+        self,
+        scope,
+        epoch,
+        is_current,
+        payload,
+        *,
+        enforced: bool = True,
+        decision_key: tuple[str, str | None, str | None] | None = None,
+        expected_boot_id: str | None = None,
+    ):
+        """Exchange the Lens program token for one narrow credential family."""
         async def fetch(denied: str | None = None) -> str:
-            _require_proven_local()
+            self._require_proven_local(scope)
             await self._current(epoch, is_current)
             try:
                 token = await program_authority.program_token(
@@ -485,14 +612,14 @@ class ScopedAuth:
                 # Shown to the operator, and retried with back-off: a renewed
                 # registration or sign-in must recover without a Lens restart.
                 raise TransientAuthError(message) from None
-            _require_proven_local()
+            self._require_proven_local(scope)
             await self._current(epoch, is_current)
             if not _text(token):
                 raise RecordingAuthError("Gateway recording unavailable: invalid program token")
             return token
 
         async def mint(token: str) -> dict:
-            _require_proven_local()
+            self._require_proven_local(scope)
             prog_token = OperatorToken(token, issued_by=scope.gateway, kind="program_token")
             return await self._request(
                 scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
@@ -500,23 +627,125 @@ class ScopedAuth:
                 require_local_gateway=True,
             )
 
+        async def handle_403(error: AuthHTTPError):
+            from lens_nexus_plugin import daemon_ipc
+
+            if not enforced:
+                if self._mint_attempts:
+                    self._mint_attempts.pop()
+                current_boot = daemon_ipc.peek_daemon_boot_id()
+                if not expected_boot_id or current_boot != expected_boot_id:
+                    self._auth_mode_cache.clear()
+                    raise LocalOperatorUnavailable(
+                        "Gateway recording unavailable: Nexus restarted during authentication"
+                    ) from None
+                if decision_key is not None:
+                    self._auth_mode_cache.record(
+                        decision_key,
+                        "operator_token",
+                        enforced=False,
+                        reason="gateway_refused_403",
+                    )
+                return await self._acquire_via_operator_token(
+                    scope, epoch, is_current, payload, expected_boot_id=expected_boot_id
+                )
+            self._refused_program(error)
+
         token = await fetch()
         viewer = program_authority.local_viewer()
         if not all(map(_identity_text, viewer)):
             raise RecordingAuthError("Gateway recording unavailable: invalid local-operator identity")
         try:
-            return await mint(token), viewer
+            result = await mint(token)
         except AuthHTTPError as error:
             if error.status == 403:
-                self._refused_program(error)
+                return await handle_403(error)
             if error.status != 401:
                 raise
+            try:
+                result = await mint(await fetch(denied=token))
+            except AuthHTTPError as retry_error:
+                if retry_error.status == 403:
+                    return await handle_403(retry_error)
+                raise
+        if decision_key is not None:
+            self._auth_mode_cache.record(
+                decision_key, "program", enforced=enforced, reason="delegated"
+            )
+        return result, viewer
+
+    async def _acquire_via_operator_token(
+        self,
+        scope,
+        epoch,
+        is_current,
+        payload,
+        *,
+        expected_boot_id: str | None,
+    ):
+        """Legacy local-operator bootstrap when program auth is absent or unenforced."""
+        from lens_nexus_plugin import daemon_ipc
+
+        def _require_same_boot(returned_boot: str | None = None) -> None:
+            current_boot = daemon_ipc.peek_daemon_boot_id()
+            if (
+                not expected_boot_id
+                or current_boot != expected_boot_id
+                or (returned_boot is not None and returned_boot != expected_boot_id)
+            ):
+                self._auth_mode_cache.clear()
+                daemon_ipc.invalidate_operator_token()
+                raise LocalOperatorUnavailable(
+                    "Gateway recording unavailable: Nexus restarted during authentication"
+                ) from None
+
+        async def fetch_op(*, force_refresh: bool):
+            self._require_proven_local(scope)
+            _require_same_boot()
+            await self._current(epoch, is_current)
+            try:
+                op = await daemon_ipc.fetch_operator_token(force_refresh=force_refresh)
+            except daemon_ipc.DaemonIpcUnavailable as err:
+                raise LocalOperatorUnavailable(
+                    f"Gateway recording unavailable: {err}"
+                ) from None
+            self._require_proven_local(scope)
+            _require_same_boot(getattr(op, "daemon_boot_id", None))
+            await self._current(epoch, is_current)
+            if (
+                not _identity_text(getattr(op, "name", None))
+                or not _identity_text(getattr(op, "project", None))
+                or not _text(getattr(op, "token", None))
+            ):
+                raise RecordingAuthError("Gateway recording unavailable: invalid local-operator identity")
+            return op
+
+        op = await fetch_op(force_refresh=False)
+        op_token = OperatorToken(op.token, issued_by=scope.gateway, kind="operator_token")
+        local_identity = (op.name, op.project)
         try:
-            return await mint(await fetch(denied=token)), viewer
+            self._require_proven_local(scope)
+            _require_same_boot(op.daemon_boot_id)
+            value = await self._request(
+                scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
+                payload=payload, headers={OPERATOR_TOKEN_HEADER: op_token}, mint=True,
+                require_local_gateway=True,
+            )
+            return value, local_identity
         except AuthHTTPError as error:
-            if error.status == 403:
-                self._refused_program(error)
-            raise
+            if error.status != 401:
+                raise
+            op = await fetch_op(force_refresh=True)
+            op_token = OperatorToken(op.token, issued_by=scope.gateway, kind="operator_token")
+            local_identity = (op.name, op.project)
+            self._require_proven_local(scope)
+            _require_same_boot(op.daemon_boot_id)
+            value = await self._request(
+                scope, epoch, is_current, "POST", "/api/v1/auth/tokens",
+                payload=payload, headers={OPERATOR_TOKEN_HEADER: op_token}, mint=True,
+                require_local_gateway=True,
+            )
+            return value, local_identity
 
     def _refused_program(self, error: AuthHTTPError) -> None:
         """What a program may do changes with its registration and the operator's sign-in.
@@ -525,7 +754,9 @@ class ScopedAuth:
         credential was issued, so it does not use up the hourly budget."""
         if self._mint_attempts:
             self._mint_attempts.pop()
-        raise TransientAuthError(str(error)) from None
+        raise TransientAuthError(
+            "Gateway refused Lens program access (HTTP 403). Open Settings -> Nexus to register Lens or sign in again."
+        ) from None
 
 
 class RecordingAuth(ScopedAuth):

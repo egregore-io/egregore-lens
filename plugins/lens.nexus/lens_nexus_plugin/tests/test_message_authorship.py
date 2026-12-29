@@ -333,13 +333,24 @@ def test_rename_is_a_daemon_command_from_the_lens_program(tmp_path):
     assert (caller["kind"], caller["tier"], caller["name"]) == ("system", "system", "lens")
 
 
-def test_the_plugin_never_claims_to_be_the_operator():
-    """Neither a borrowed operator token nor a caller row written past the daemon."""
-    forbidden = ("local.operator.token", "x-nexus-operator-token", "INSERT INTO command_intents",
-                 '"sessionId": "local-operator"')
+def test_the_plugin_never_writes_past_the_daemon_or_smuggles_operator_tokens():
+    """No direct DB writes anywhere; legacy operator fallback stays strictly bounded."""
     root = Path(plugin.__file__).parent
-    found = [
-        f"{path.name}: {text}" for path in root.rglob("*.py") if "tests" not in path.parts
-        for text in forbidden if text in path.read_text()
-    ]
+    banned_everywhere = ("INSERT INTO command_intents",)
+    bounded_fallback_only = {
+        "local.operator.token": {"daemon_ipc.py"},
+        '"sessionId": "local-operator"': {"daemon_ipc.py"},
+        "x-nexus-operator-token": {"recording_auth.py"},
+    }
+    found = []
+    for path in root.rglob("*.py"):
+        if "tests" in path.parts:
+            continue
+        content = path.read_text()
+        for text in banned_everywhere:
+            if text in content:
+                found.append(f"{path.name}: {text}")
+        for text, allowed_files in bounded_fallback_only.items():
+            if text in content and path.name not in allowed_files:
+                found.append(f"{path.name}: {text}")
     assert found == []

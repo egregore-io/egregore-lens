@@ -20,7 +20,16 @@ def registered_lens(monkeypatch):
     async def login_epoch():
         return "test-login"
 
+    async def probe_program_auth(_nexus_home=None):
+        return program_authority.ProgramAuthProbe(
+            mode="program",
+            reason="delegated",
+            boot_id="boot-test",
+            enforced=True,
+        )
+
     monkeypatch.setattr(program_authority, "login_epoch", login_epoch)
     monkeypatch.setattr(program_authority, "program_token", program_token)
     monkeypatch.setattr(program_authority, "daemon_caller", daemon_caller)
+    monkeypatch.setattr(program_authority, "probe_program_auth", probe_program_auth)
     monkeypatch.setattr(program_authority, "operator_proof", lambda *_args: "test-proof")

@@ -7,16 +7,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
 import struct
+import threading
 import time
 from typing import Any
 import uuid
 
 from lens_nexus_plugin import program_authority
 from lens_nexus_plugin.program_authority import ProgramUnavailable
+
+_LOG = logging.getLogger(__name__)
 
 MAX_MANIFEST_BYTES = 8193
 MAX_IPC_FRAME_BYTES = 1024 * 1024
@@ -52,6 +56,205 @@ class DaemonIpcEndpoint:
     token: str = field(repr=False)
     daemon_boot_id: str
     created_at: int | None = None
+
+
+@dataclass(frozen=True)
+class DaemonOperatorToken:
+    token: str = field(repr=False)
+    daemon_boot_id: str
+    name: str
+    project: str
+
+
+@dataclass(frozen=True)
+class LocalPolicyProbe:
+    enforced: bool
+    daemon_boot_id: str
+    reason: str
+
+
+_LEGACY_LOCAL_OPERATOR_CALLER: dict[str, str] = {
+    "name": "lens",
+    "project": "default",
+    "sessionId": "local-operator",
+    "kind": "human",
+    "locality": "local",
+    "tier": "admin",
+}
+_TOKEN_CACHE: dict[str, DaemonOperatorToken] = {}
+_CALLER_MODE_LOCK = threading.Lock()
+_CALLER_MODE_CACHE: dict[tuple[str, str], str] = {}
+
+
+def invalidate_operator_token(nexus_home: Path | None = None) -> None:
+    if nexus_home is None:
+        _TOKEN_CACHE.clear()
+        return
+    _TOKEN_CACHE.pop(str(resolve_nexus_home(nexus_home)), None)
+
+
+def invalidate_daemon_caller_mode(nexus_home: Path | None = None) -> None:
+    with _CALLER_MODE_LOCK:
+        if nexus_home is None:
+            _CALLER_MODE_CACHE.clear()
+            return
+        home_key = str(resolve_nexus_home(nexus_home))
+        for key in [k for k in _CALLER_MODE_CACHE if k[0] == home_key]:
+            _CALLER_MODE_CACHE.pop(key, None)
+
+
+def _is_verified_legacy_method_not_found(err: object, *, method: str) -> bool:
+    """True only for an unambiguous JSON-RPC -32601 method-not-found reply for `method`.
+
+    Request/schema/caller/auth refusals (such as missing caller or invalid params)
+    never qualify and must fail closed.
+    """
+    if not isinstance(err, dict):
+        return False
+    if type(err.get("code")) is not int or err["code"] != -32601:
+        return False
+    msg = err.get("message")
+    if not isinstance(msg, str):
+        return False
+    normalized = msg.strip().lower()
+    return normalized in (
+        "method not found",
+        f"method not found: {method.lower()}",
+        f"unknown method: {method.lower()}",
+    )
+
+
+async def query_local_policy(
+    nexus_home: Path | None = None,
+    *,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> LocalPolicyProbe:
+    """Authoritatively query the local daemon's enforcement policy without the Nexus SDK.
+
+    Uses the OS-peer-verified `local.operator.session.status` RPC and confirms the same
+    `daemonBootId` before and after the round-trip. Fails closed if the daemon is
+    unreachable, reboots mid-probe, or omits a boolean `enforceOperatorLoginProof` field.
+    """
+    home = resolve_nexus_home(nexus_home)
+    endpoint = read_daemon_ipc_endpoint(home)
+    boot_before = endpoint.daemon_boot_id
+    request_id = str(uuid.uuid4())
+    request_payload = {
+        "version": 1,
+        "requestId": request_id,
+        "token": endpoint.token,
+        "call": {
+            "mode": "query",
+            "method": "local.operator.session.status",
+            "params": {},
+        },
+    }
+
+    async def _round_trip() -> dict:
+        frame = _encode_ipc_frame(request_payload)
+        if _is_windows_pipe_path(endpoint.path) or not hasattr(asyncio, "open_unix_connection"):
+            response = await asyncio.to_thread(
+                _windows_named_pipe_round_trip,
+                endpoint.path,
+                frame,
+                timeout,
+            )
+        else:
+            writer: asyncio.StreamWriter | None = None
+            try:
+                reader, writer = await asyncio.open_unix_connection(endpoint.path)
+                writer.write(frame)
+                await writer.drain()
+                response = await _read_ipc_frame(reader)
+            finally:
+                if writer is not None:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except OSError:
+                        pass
+        if response.get("version") != 1 or response.get("requestId") != request_id:
+            raise DaemonIpcUnavailable("Local Nexus daemon IPC returned a mismatched policy response")
+        return response
+
+    try:
+        response = await asyncio.wait_for(_round_trip(), timeout=timeout)
+    except DaemonIpcUnavailable:
+        raise
+    except (OSError, EOFError, asyncio.IncompleteReadError, TimeoutError, ValueError, UnicodeDecodeError):
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC policy query failed") from None
+
+    boot_after = peek_daemon_boot_id(home)
+    if boot_after != boot_before:
+        raise DaemonIpcUnavailable("Local Nexus daemon restarted during policy check")
+
+    err = response.get("error")
+    if err is not None:
+        if _is_verified_legacy_method_not_found(err, method="local.operator.session.status"):
+            return LocalPolicyProbe(
+                enforced=False,
+                daemon_boot_id=boot_before,
+                reason="legacy_method_not_found",
+            )
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC refused local.operator.session.status")
+
+    result = response.get("result")
+    if not isinstance(result, dict):
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC returned an invalid policy result")
+    returned_boot = _non_empty_text(result.get("daemonBootId"), max_len=128)
+    if returned_boot is not None and returned_boot != boot_before:
+        raise DaemonIpcUnavailable("Local Nexus daemon restarted during policy check")
+    enforced_raw = result.get("enforceOperatorLoginProof")
+    enforced = enforced_raw if isinstance(enforced_raw, bool) else True
+    return LocalPolicyProbe(
+        enforced=enforced,
+        daemon_boot_id=boot_before,
+        reason="enforced" if enforced else "pass_through",
+    )
+
+
+async def _resolve_daemon_caller(
+    endpoint: DaemonIpcEndpoint,
+    nexus_home: Path | None,
+) -> dict[str, Any]:
+    home = resolve_nexus_home(nexus_home)
+    home_key = str(home)
+    cache_key = (home_key, endpoint.daemon_boot_id)
+    with _CALLER_MODE_LOCK:
+        cached_mode = _CALLER_MODE_CACHE.get(cache_key)
+    if cached_mode == "legacy_operator":
+        if peek_daemon_boot_id(home) != endpoint.daemon_boot_id:
+            invalidate_daemon_caller_mode(home)
+            raise DaemonIpcUnavailable("Local Nexus daemon restarted before IPC call")
+        return dict(_LEGACY_LOCAL_OPERATOR_CALLER)
+    try:
+        return await program_authority.daemon_caller(nexus_home)
+    except ProgramUnavailable as error:
+        if error.reason in ("sdk_missing", "unsupported"):
+            policy = await query_local_policy(home)
+            if (
+                policy.enforced
+                or policy.daemon_boot_id != endpoint.daemon_boot_id
+                or peek_daemon_boot_id(home) != endpoint.daemon_boot_id
+            ):
+                raise DaemonIpcUnavailable(
+                    "Local Nexus daemon requires verified program identity"
+                ) from None
+            should_log = False
+            with _CALLER_MODE_LOCK:
+                if _CALLER_MODE_CACHE.get(cache_key) != "legacy_operator":
+                    for old in [k for k in _CALLER_MODE_CACHE if k[0] == home_key]:
+                        _CALLER_MODE_CACHE.pop(old, None)
+                    _CALLER_MODE_CACHE[cache_key] = "legacy_operator"
+                    should_log = True
+            if should_log:
+                _LOG.info(
+                    "daemon_ipc.caller.mode boot=%s mode=legacy_operator reason=%s",
+                    endpoint.daemon_boot_id,
+                    error.reason,
+                )
+            return dict(_LEGACY_LOCAL_OPERATOR_CALLER)
+        raise DaemonIpcUnavailable(str(error)) from None
 
 
 def _non_empty_text(value: object, *, max_len: int = 4096) -> str | None:
@@ -270,12 +473,14 @@ async def _call_daemon(
     expected: type = dict,
     not_found_returns_none: bool = False,
     before_write: Callable[[], None] | None = None,
+    caller_override: dict[str, Any] | None = None,
 ) -> Any:
     endpoint = read_daemon_ipc_endpoint(nexus_home)
-    try:
-        caller = await program_authority.daemon_caller(nexus_home)
-    except ProgramUnavailable as error:
-        raise DaemonIpcUnavailable(str(error)) from None
+    caller = (
+        dict(caller_override)
+        if caller_override is not None
+        else await _resolve_daemon_caller(endpoint, nexus_home)
+    )
     if before_write is not None:
         before_write()
     request_id = str(uuid.uuid4())
@@ -369,6 +574,62 @@ async def query_whoami(
         nexus_home=nexus_home,
         timeout=timeout,
     )
+
+
+async def _query_operator_token_once(
+    endpoint: DaemonIpcEndpoint,
+    *,
+    nexus_home: Path | None,
+    timeout: float,
+) -> DaemonOperatorToken:
+    result = await _call_daemon(
+        {"mode": "query", "method": "local.operator.token", "params": None},
+        label="local.operator.token",
+        nexus_home=nexus_home,
+        timeout=timeout,
+        caller_override=_LEGACY_LOCAL_OPERATOR_CALLER,
+    )
+    op_token = _non_empty_text(result.get("token"), max_len=4096)
+    boot_id = _non_empty_text(result.get("daemonBootId"), max_len=128) or endpoint.daemon_boot_id
+    name = _non_empty_text(result.get("name"), max_len=256)
+    project = _non_empty_text(result.get("project"), max_len=256)
+    if not op_token or not name or not project:
+        raise DaemonIpcUnavailable("Local Nexus daemon IPC returned incomplete operator identity")
+    return DaemonOperatorToken(
+        token=op_token,
+        daemon_boot_id=boot_id,
+        name=name,
+        project=project,
+    )
+
+
+async def fetch_operator_token(
+    *,
+    nexus_home: Path | None = None,
+    force_refresh: bool = False,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> DaemonOperatorToken:
+    """Fetch (or return boot-cached) local operator bootstrap token from daemon IPC."""
+    home = resolve_nexus_home(nexus_home)
+    cache_key = str(home)
+    try:
+        endpoint = read_daemon_ipc_endpoint(home)
+    except DaemonIpcUnavailable:
+        _TOKEN_CACHE.pop(cache_key, None)
+        raise
+
+    if not force_refresh:
+        cached = _TOKEN_CACHE.get(cache_key)
+        if cached is not None and cached.daemon_boot_id == endpoint.daemon_boot_id:
+            return cached
+
+    try:
+        result = await _query_operator_token_once(endpoint, nexus_home=home, timeout=timeout)
+    except DaemonIpcUnavailable:
+        _TOKEN_CACHE.pop(cache_key, None)
+        raise
+    _TOKEN_CACHE[cache_key] = result
+    return result
 
 
 async def query_agents_roster(
@@ -584,10 +845,7 @@ async def send_daemon_ipc_command(
     if not idem_key:
         raise DaemonIpcUnavailable("Command idempotency key is required")
     del caller_name  # Verified program identity is authoritative on daemon IPC.
-    try:
-        caller = await program_authority.daemon_caller(nexus_home)
-    except ProgramUnavailable as error:
-        raise DaemonIpcUnavailable(str(error)) from None
+    caller = await _resolve_daemon_caller(endpoint, nexus_home)
     if before_write is not None:
         before_write()
     request_payload = {

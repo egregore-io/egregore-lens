@@ -3,8 +3,10 @@ import { LiveStreamClient } from "./liveStreamClient";
 import {
   admitsRawStreamMutation,
   applyLiveStreamEvent,
+  beginLaneRead,
   createLiveStreamState,
   flushLiveStreamPatches,
+  normalizeReadReply,
   setLiveStreamAuthority,
   type EmittedPatchBatch,
   type RawStreamInput,
@@ -420,6 +422,82 @@ describe("LiveStreamClient open-chat state mirror", () => {
     expect(client.getChatState("lane-auth")?.rows.has("row-a")).toBe(false);
     expect(client.getChatState("lane-auth")?.rows.get("row-b")?.text).toBe("from gen-B");
     expect(client.getChatState("lane-auth")?.turnActive).toBe(true);
+
+    client.dispose();
+  });
+
+  it("mirrors pagination metadata (hasBefore, hasAfter, object cursor) and accepts nexus.chat_cache_read", () => {
+    const state = createLiveStreamState();
+    const worker = new FakeWorker();
+    const origPost = worker.postMessage.bind(worker);
+    worker.postMessage = (msg: unknown) => {
+      origPost(msg);
+      const m = msg as Record<string, unknown>;
+      if (m.type === "set_visible" || m.type === "frame_ack") {
+        applyLiveStreamEvent(state, m as unknown as RawStreamInput);
+      }
+    };
+
+    const client = new LiveStreamClient({
+      createWorker: () => worker as unknown as Worker,
+      scheduleFrame: (cb) => {
+        cb();
+        return 1;
+      },
+      cancelFrame: () => {},
+    });
+    client.start();
+    client.setVisibleLanes(["lane-meta"], 50);
+
+    client.requestRead("lane-meta", "a1", "nexus.chat_cache_read", { limit: 50 });
+    expect(worker.posted.some((m) => (m as { cmd?: string }).cmd === "nexus.chat_cache_read")).toBe(true);
+
+    const read = beginLaneRead(state, "lane-meta", "a1");
+    const parsed = normalizeReadReply(
+      {
+        events: [{ id: "m1", role: "assistant", text: "saved", when: 10 }],
+        has_before: true,
+        has_after: false,
+        cursors: { before: { row_id: "cur-row", seq: 7 }, after: null },
+      },
+      "nexus.session_transcript",
+    );
+    applyLiveStreamEvent(state, {
+      type: "read_reply",
+      laneKey: "lane-meta",
+      agentId: "a1",
+      command: "nexus.session_transcript",
+      ...parsed,
+      ...read,
+    });
+    const b1 = flushLiveStreamPatches(state, 100)!;
+    worker.emit({ type: "patch", batch: b1 });
+    expect(client.getChatState("lane-meta")).toMatchObject({
+      hasBefore: true,
+      hasAfter: false,
+      cursor: { row_id: "cur-row", seq: 7 },
+    });
+
+    // Subsequent row-only patch must preserve mirrored pagination metadata.
+    applyLiveStreamEvent(state, {
+      type: "stream_event",
+      laneKey: "lane-meta",
+      agentId: "a1",
+      op: "upsert",
+      row: { id: "m2", role: "assistant", text: "live", when: 20 },
+    });
+    const b2 = flushLiveStreamPatches(state, 200)!;
+    worker.emit({ type: "patch", batch: b2 });
+    expect(client.getChatState("lane-meta")).toMatchObject({
+      hasBefore: true,
+      hasAfter: false,
+      cursor: { row_id: "cur-row", seq: 7 },
+    });
+    expect(client.getChatState("lane-meta")?.rows.get("m2")?.text).toBe("live");
+
+    // Closing the lane drops mirrored metadata.
+    client.setVisibleLanes([], 50);
+    expect(client.getChatState("lane-meta")).toBeUndefined();
 
     client.dispose();
   });

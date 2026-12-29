@@ -13,10 +13,11 @@ import {
   hasCoveredInteger,
   helperIdOf,
   type IntRange,
+  type SavedTurnsWatermark,
   type TurnTableHistoryTurn,
 } from "./bridgeTurnTable";
 
-export { BridgeTurnTable };
+export { BridgeTurnTable, type SavedTurnsWatermark };
 
 const BRIDGE_CHAT_AGENTS_KEY = "lens.bridgeChat.agents";
 const BRIDGE_HEADED_CHAT_AGENTS_KEY = "lens.bridgeChat.headedAgents";
@@ -479,6 +480,7 @@ type AccumulatedStep = {
   isMeta?: boolean;
   wakeupSource?: string | null;
   occurredAt: number;
+  hasLiveFrame?: boolean;
   text: string;
   chunks?: TextChunk[];
   seenPieceSeqs?: Set<number>;
@@ -728,6 +730,74 @@ export class BridgeChatReader {
 
   stepCount(): number {
     return this.steps.size + this.turnTable.unsavedTurnCount();
+  }
+
+  pruneStaleLiveTurns(watermark: SavedTurnsWatermark): number {
+    let pruned = this.turnTable.pruneStaleLiveTurns(watermark).length;
+    if (this.steps.size > 0) {
+      let clearedActive = false;
+      for (const [key, entry] of [...this.steps.entries()]) {
+        let stale = false;
+        if (entry.explicitTurnId && watermark.completeTurnIds.has(entry.explicitTurnId)) {
+          stale = true;
+        } else if (
+          !entry.explicitTurnId &&
+          entry.clientMessageId &&
+          watermark.savedClientMessageIds.has(entry.clientMessageId)
+        ) {
+          stale = true;
+        } else if (
+          !entry.explicitTurnId &&
+          entry.stepId &&
+          watermark.savedStepIds.has(entry.stepId)
+        ) {
+          stale = true;
+        } else if (entry.occurredAt > 0) {
+          const predatesLoadedPage =
+            watermark.hasMore && watermark.oldestSavedAt > 0 && entry.occurredAt < watermark.oldestSavedAt;
+          const isEnded =
+            this.endedTurns.has(entry.turnId) ||
+            (entry.explicitTurnId !== null && this.endedTurns.has(entry.explicitTurnId));
+          if (isEnded) {
+            if (
+              predatesLoadedPage ||
+              (watermark.newestSavedAt > 0 && watermark.newestSavedAt - entry.occurredAt > 60_000)
+            ) {
+              stale = true;
+            }
+          } else if (!entry.hasLiveFrame) {
+            if (
+              predatesLoadedPage ||
+              (watermark.newestSavedStartedAt > 0 &&
+                watermark.newestSavedStartedAt - entry.occurredAt > 60_000)
+            ) {
+              stale = true;
+            }
+          }
+        }
+        if (!stale) continue;
+        this.steps.delete(key);
+        if (entry.tool) {
+          this.toolsByCallId.delete(this.toolCallKey(entry.explicitTurnId, entry.tool.id));
+        }
+        if (
+          this.activeExplicitTurnId !== null &&
+          entry.explicitTurnId === this.activeExplicitTurnId
+        ) {
+          clearedActive = true;
+        }
+        pruned += 1;
+      }
+      if (clearedActive || this.steps.size === 0) {
+        this.liveTurnActive = false;
+        this.activeExplicitTurnId = null;
+      }
+    }
+    if (pruned > 0) {
+      this.cachedRows = null;
+      this.cachedRowsKey = "";
+    }
+    return pruned;
   }
 
   /** Drop legacy live steps ONLY when saved history contains a complete, finished copy for the same turn (never crossing turnIds). */
@@ -988,6 +1058,7 @@ export class BridgeChatReader {
               messageId: null,
               clientMessageId: null,
               occurredAt: piece.occurredAt,
+              hasLiveFrame: source === "live",
               text: sayStopped(false),
               role: "assistant",
               channel: null,
@@ -1045,6 +1116,7 @@ export class BridgeChatReader {
           existingTool.tool.result = result;
         }
         if (status) existingTool.tool.status = mergeToolStatus(existingTool.tool.status, status);
+        if (source === "live") existingTool.hasLiveFrame = true;
         if (!existingTool.stepId && piece.stepId) existingTool.stepId = piece.stepId;
         if (piece.liveSeq > existingTool.liveSeq) existingTool.liveSeq = piece.liveSeq;
         if (piece.bridgeSeq > existingTool.bridgeSeq) existingTool.bridgeSeq = piece.bridgeSeq;
@@ -1067,6 +1139,7 @@ export class BridgeChatReader {
         messageId: piece.messageId,
         clientMessageId: piece.clientMessageId,
         occurredAt: piece.occurredAt,
+        hasLiveFrame: source === "live",
         text: "",
         role: "assistant",
         channel: null,
@@ -1100,6 +1173,7 @@ export class BridgeChatReader {
           existingTool.tool.result = result;
         }
         existingTool.tool.status = mergeToolStatus(existingTool.tool.status, status);
+        if (source === "live") existingTool.hasLiveFrame = true;
         if (!existingTool.stepId && piece.stepId) existingTool.stepId = piece.stepId;
         if (piece.liveSeq > existingTool.liveSeq) existingTool.liveSeq = piece.liveSeq;
         if (piece.bridgeSeq > existingTool.bridgeSeq) existingTool.bridgeSeq = piece.bridgeSeq;
@@ -1128,6 +1202,7 @@ export class BridgeChatReader {
         messageId: piece.messageId,
         clientMessageId: piece.clientMessageId,
         occurredAt: piece.occurredAt,
+        hasLiveFrame: source === "live",
         text: "",
         role: "assistant",
         channel: null,
@@ -1205,6 +1280,7 @@ export class BridgeChatReader {
           }
         }
       }
+      if (source === "live") existing.hasLiveFrame = true;
       if (!existing.explicitTurnId && piece.explicitTurnId) existing.explicitTurnId = piece.explicitTurnId;
       if (existing.pieceSeq === null && piece.pieceSeq !== null) existing.pieceSeq = piece.pieceSeq;
       if (!existing.stepId && piece.stepId) existing.stepId = piece.stepId;
@@ -1251,6 +1327,7 @@ export class BridgeChatReader {
       ...(isMeta ? { isMeta: true } : {}),
       ...(wakeupSource ? { wakeupSource } : {}),
       occurredAt: piece.occurredAt,
+      hasLiveFrame: source === "live",
       text: chunkText,
       ...(!isUserInput && chunkText
         ? {
@@ -2070,18 +2147,51 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
     merged.push(saved);
   }
 
-  // Insert unconsumed live rows in step order relative to stepped saved rows,
-  // while leaving rows without step numbers in their exact chronological place.
+  // Insert unconsumed live rows in step order relative to stepped saved rows
+  // (falling back to timestamp order if step numbers reset across a daemon restart),
+  // while leaving rows without step numbers in their chronological place.
   for (let i = 0; i < liveRows.length; i += 1) {
     if (consumedLive.has(i)) continue;
     const liveRow = liveRows[i]!;
+    const liveWhen =
+      typeof liveRow.when === "number" && Number.isFinite(liveRow.when) && liveRow.when > 0
+        ? liveRow.when
+        : 0;
     if (liveRow.order?.kind === "step") {
       const liveStep = liveRow.order.step;
-      const insertAt = merged.findIndex(
-        (existing) => existing.order?.kind === "step" && existing.order.step > liveStep,
+      const stepConflictWithTime =
+        liveWhen > 0 &&
+        merged.some(
+          (existing) =>
+            existing.order?.kind === "step" &&
+            typeof existing.when === "number" &&
+            existing.when > 0 &&
+            ((existing.when > liveWhen + 5_000 && existing.order.step < liveStep) ||
+              (existing.when + 5_000 < liveWhen && existing.order.step > liveStep)),
+        );
+      if (stepConflictWithTime) {
+        const byTime = merged.findIndex(
+          (existing) => typeof existing.when === "number" && existing.when > liveWhen,
+        );
+        if (byTime >= 0) {
+          merged.splice(byTime, 0, liveRow);
+          continue;
+        }
+      } else {
+        const insertAt = merged.findIndex(
+          (existing) => existing.order?.kind === "step" && existing.order.step > liveStep,
+        );
+        if (insertAt >= 0) {
+          merged.splice(insertAt, 0, liveRow);
+          continue;
+        }
+      }
+    } else if (liveWhen > 0) {
+      const byTime = merged.findIndex(
+        (existing) => typeof existing.when === "number" && existing.when > liveWhen + 5_000,
       );
-      if (insertAt >= 0) {
-        merged.splice(insertAt, 0, liveRow);
+      if (byTime >= 0) {
+        merged.splice(byTime, 0, liveRow);
         continue;
       }
     }
@@ -2642,6 +2752,15 @@ export class BridgeLiveHub {
 
   openReaderCount(): number {
     return this.readers.size;
+  }
+
+  pruneStaleLiveTurns(
+    agentId: string,
+    sessionId: string,
+    watermark: SavedTurnsWatermark,
+  ): number {
+    const reader = this.readers.get(sessionKey(agentId, sessionId));
+    return reader ? reader.pruneStaleLiveTurns(watermark) : 0;
   }
 
   pruneFinishedSteps(

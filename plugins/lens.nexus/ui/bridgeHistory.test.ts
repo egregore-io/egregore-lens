@@ -13,6 +13,7 @@ import {
   type BridgeLiveTransport,
 } from "./bridgeChatReader";
 import { BRIDGE_SWITCH_KEYS } from "./bridgeSwitches";
+import { orderConversationRows } from "./conversationOrder";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
 
@@ -78,6 +79,7 @@ describe("bridgeHistory", () => {
             sessionId: "s_worker",
             agentId: "a_worker",
             livePosition: { bootId: "boot_1", liveSeq: 5 },
+            recordingSource: "pact",
             contiguousFinishedStep: 10,
             turns: [
               {
@@ -176,6 +178,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_worker",
           agentId: "a_worker",
           livePosition: { bootId: "boot_1", liveSeq: 6 },
+          recordingSource: "pact",
           contiguousFinishedStep: 11,
           turns: [
             {
@@ -289,6 +292,7 @@ describe("bridgeHistory", () => {
       sessionId: "s_worker",
       agentId: "a_worker",
       livePosition: { bootId: "boot_1", liveSeq: 10 },
+      recordingSource: "pact",
       contiguousFinishedStep: 1,
       turns: [
         {
@@ -417,6 +421,7 @@ describe("bridgeHistory", () => {
             sessionId: "s_legacy",
             agentId: "a_legacy",
             livePosition: { bootId: "boot_1", liveSeq: 1 },
+            recordingSource: "pact",
             contiguousFinishedStep: null,
             turns: [
               {
@@ -483,6 +488,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_legacy",
           agentId: "a_legacy",
           livePosition: { bootId: "boot_1", liveSeq: 1 },
+          recordingSource: "pact",
           contiguousFinishedStep: null,
           turns: [
             {
@@ -562,6 +568,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_worker",
           agentId: "a_worker",
           livePosition: { bootId: activeBoot, liveSeq: calls },
+          recordingSource: "pact",
           contiguousFinishedStep: 1,
           turns: [
             {
@@ -661,6 +668,7 @@ describe("bridgeHistory", () => {
         sessionId: "s_open",
         agentId: "a_open",
         livePosition: { bootId: "boot_1", liveSeq: 1 },
+        recordingSource: "pact",
         contiguousFinishedStep: 1,
         turns: [],
         openTurn: null,
@@ -741,6 +749,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_worker",
           agentId: "a_worker",
           livePosition: { bootId: "boot_1", liveSeq: 1 },
+          recordingSource: "pact",
           contiguousFinishedStep: 1,
           turns: [
             {
@@ -832,6 +841,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_worker",
           agentId: "a_worker",
           livePosition: { bootId: "boot_1", liveSeq: 2 },
+          recordingSource: "pact",
           contiguousFinishedStep: 2,
           turns: [
             {
@@ -893,6 +903,7 @@ describe("bridgeHistory", () => {
       sessionId: "s_worker",
       agentId: "a_worker",
       livePosition: { bootId: "boot_1", liveSeq: 1 },
+      recordingSource: "pact",
       contiguousFinishedStep: 1,
       turns: [
         {
@@ -977,6 +988,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_worker",
           agentId: "a_worker",
           livePosition: { bootId: "boot_h", liveSeq: 3 },
+          recordingSource: "pact",
           contiguousFinishedStep: 2,
           turns: [
             {
@@ -1113,6 +1125,7 @@ describe("bridgeHistory", () => {
             sessionId: "s_worker",
             agentId: "a_worker",
             livePosition: { bootId: "boot_p", liveSeq: 1 },
+            recordingSource: "pact",
             contiguousFinishedStep: null,
             turns: [],
             openTurn: null,
@@ -1124,6 +1137,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_worker",
           agentId: "a_worker",
           livePosition: { bootId: "boot_p", liveSeq: 5 },
+          recordingSource: "pact",
           contiguousFinishedStep: 2,
           turns: [
             {
@@ -1267,6 +1281,7 @@ describe("bridgeHistory", () => {
             sessionId: "s_worker",
             agentId: "a_worker",
             livePosition: { bootId: "boot_e", liveSeq: 1 },
+            recordingSource: "pact",
             contiguousFinishedStep: 2,
             turns: [
               {
@@ -1315,6 +1330,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_worker",
           agentId: "a_worker",
           livePosition: { bootId: "boot_e", liveSeq: 1 },
+          recordingSource: "pact",
           contiguousFinishedStep: 1,
           turns: [
             {
@@ -1536,6 +1552,7 @@ describe("bridgeHistory", () => {
       sessionId: "s_worker",
       agentId: "a_worker",
       livePosition: { bootId: "boot_tool", liveSeq: 10 },
+      recordingSource: "pact",
       contiguousFinishedStep: 2,
       turns: recordedTurns,
       openTurn: {
@@ -1620,6 +1637,7 @@ describe("bridgeHistory", () => {
             sessionId: "s_worker",
             agentId: "a_worker",
             livePosition: { bootId: "boot_one", liveSeq: 1 },
+            recordingSource: "pact",
             contiguousFinishedStep: 1,
             turns: [
               {
@@ -1722,6 +1740,7 @@ describe("bridgeHistory", () => {
       sessionId: "s_worker",
       agentId: "a_worker",
       livePosition: { bootId: "boot_two", liveSeq: 2 },
+      recordingSource: "pact",
       contiguousFinishedStep: 1,
       turns: [
         {
@@ -2412,6 +2431,7 @@ describe("bridgeHistory", () => {
           sessionId: sid,
           agentId: "a_worker",
           livePosition: { bootId: "boot_rec", liveSeq: queriedSessions.length },
+          recordingSource: "pact",
           contiguousFinishedStep: queriedSessions.length > 1 ? 1 : null,
           turns:
             queriedSessions.length > 1
@@ -2584,6 +2604,7 @@ describe("bridgeHistory", () => {
       sessionId: "s_worker",
       agentId: "a_worker",
       livePosition: { bootId: "boot_cursor", liveSeq: 1 },
+      recordingSource: "pact",
       contiguousFinishedStep: null,
       turns,
       openTurn: null,
@@ -2696,6 +2717,7 @@ describe("bridgeHistory", () => {
         sessionId: "s_merge",
         agentId: "a_merge",
         livePosition: { bootId: "boot_m", liveSeq: 10 },
+        recordingSource: "pact",
         contiguousFinishedStep: null,
         turns: [
           {
@@ -2783,6 +2805,7 @@ describe("bridgeHistory", () => {
         sessionId: "s_gap",
         agentId: "a_gap",
         livePosition: { bootId: "boot_g", liveSeq: 5 },
+        recordingSource: "pact",
         contiguousFinishedStep: null,
         turns: [
           {
@@ -2882,6 +2905,7 @@ describe("bridgeHistory", () => {
       sessionId: "s_early",
       agentId: "a_early",
       livePosition: { bootId: "boot_e", liveSeq: 1 },
+      recordingSource: "pact",
       contiguousFinishedStep: 0,
       turns: [],
       openTurn: null,
@@ -2940,6 +2964,7 @@ describe("bridgeHistory", () => {
       sessionId: "s_early",
       agentId: "a_early",
       livePosition: { bootId: "boot_e", liveSeq: 3 },
+      recordingSource: "pact",
       contiguousFinishedStep: 5,
       turns: [
         {
@@ -3005,6 +3030,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_r",
           agentId: "a_r",
           livePosition: { bootId: "boot_r", liveSeq: 2 },
+          recordingSource: "pact",
           contiguousFinishedStep: 0,
           turns: [],
           openTurn: null,
@@ -3073,6 +3099,7 @@ describe("bridgeHistory", () => {
         sessionId: "s_wal_err",
         agentId: "a_wal_err",
         livePosition: { bootId: "boot_w", liveSeq: 1 },
+        recordingSource: "pact",
         contiguousFinishedStep: 0,
         turns: [],
         openTurn: null,
@@ -3144,6 +3171,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_exp",
           agentId: "a_exp",
           livePosition: { bootId: "boot_e", liveSeq: 1 },
+          recordingSource: "pact",
           contiguousFinishedStep: 1,
           turns: [
             {
@@ -3241,6 +3269,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_mexp",
           agentId: "a_mexp",
           livePosition: { bootId: "boot_me", liveSeq: 1 },
+          recordingSource: "pact",
           contiguousFinishedStep: 1,
           turns: [
             {
@@ -3349,6 +3378,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_off",
           agentId: "a_off",
           livePosition: { bootId: "boot_same", liveSeq: 1 },
+          recordingSource: "pact",
           contiguousFinishedStep: 0,
           turns: [],
           openTurn: null,
@@ -3448,6 +3478,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_perm",
           agentId: "a_perm",
           livePosition: { bootId: "boot_p", liveSeq: 1 },
+          recordingSource: "pact",
           contiguousFinishedStep: 0,
           turns: [],
           openTurn: null,
@@ -3499,6 +3530,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_sub_err",
           agentId: "a_sub_err",
           livePosition: { bootId: "boot_se", liveSeq: 1 },
+          recordingSource: "pact",
           contiguousFinishedStep: 0,
           turns: [],
           openTurn: null,
@@ -3602,6 +3634,7 @@ describe("bridgeHistory", () => {
             sessionId: "s_rehyd",
             agentId: "a_rehyd",
             livePosition: { bootId: "boot_same", liveSeq: 1 },
+            recordingSource: "pact",
             contiguousFinishedStep: 1,
             turns: [makeTurn("t_1", 1, "Older turn")],
             openTurn: null,
@@ -3613,6 +3646,7 @@ describe("bridgeHistory", () => {
           sessionId: "s_rehyd",
           agentId: "a_rehyd",
           livePosition: { bootId: "boot_same", liveSeq: 2 },
+          recordingSource: "pact",
           contiguousFinishedStep: 2,
           turns: [makeTurn("t_2", 2, "Recent turn")],
           openTurn: null,
@@ -3697,6 +3731,7 @@ describe("bridgeHistory", () => {
       sessionId: "s_scout",
       agentId: "a_scout",
       livePosition: { bootId: "boot_1", liveSeq: 5 },
+      recordingSource: "pact",
       contiguousFinishedStep: 5,
       turns: [
         {
@@ -4002,5 +4037,837 @@ describe("bridgeHistory", () => {
       endedAt: 2500,
       durationMs: 1500,
     });
+  });
+
+  it("drops stale leftover WAL turns from hours ago while preserving an actively running turn", async () => {
+    const BASE_TS = 1_798_500_000_000;
+    const TEN_HOURS_MS = 10 * 60 * 60 * 1000;
+    const leftoverFinishedFrames = [
+      {
+        event: "live.piece",
+        bootId: "boot_old",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 1_000_009_258,
+        occurredAt: BASE_TS - TEN_HOURS_MS,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_leftover_finished",
+          pieceSeq: 1,
+          stepId: "st_leftover_1",
+          payload: { text: "Stale finished message from ten hours ago" },
+        },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_old",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 1_000_009_258,
+        occurredAt: BASE_TS - TEN_HOURS_MS + 1000,
+        data: {
+          pieceKind: "turn_end",
+          turnId: "turn_leftover_finished",
+          pieceSeq: 2,
+          pieceCount: 2,
+          payload: { status: "completed" },
+        },
+      },
+    ];
+    const leftoverCrashedFrames = [
+      {
+        event: "live.piece",
+        bootId: "boot_old",
+        liveSeq: 3,
+        bridgeSeq: 3,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 1_000_009_259,
+        occurredAt: BASE_TS - TEN_HOURS_MS + 60_000,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_leftover_crashed",
+          pieceSeq: 1,
+          stepId: "st_leftover_crashed",
+          payload: { text: "Unended crashed WAL turn from hours ago" },
+        },
+      },
+    ];
+    const runningFrames = [
+      {
+        event: "live.piece",
+        bootId: "boot_new",
+        liveSeq: 50,
+        bridgeSeq: 50,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 42,
+        occurredAt: BASE_TS + 20_000,
+        data: {
+          pieceKind: "turn_start",
+          turnId: "turn_running_now",
+          payload: {},
+        },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_new",
+        liveSeq: 51,
+        bridgeSeq: 51,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 42,
+        occurredAt: BASE_TS + 21_000,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_running_now",
+          pieceSeq: 1,
+          stepId: "st_running",
+          payload: { text: "Currently streaming answer" },
+        },
+      },
+    ];
+
+    const savedTurns = Array.from({ length: 20 }, (_, i) => {
+      const idx = 20 - i; // newest-first
+      const ts = BASE_TS - (20 - idx) * 60_000;
+      return {
+        turnId: `turn_saved_${idx}`,
+        status: "finalized",
+        complete: true,
+        firstStep: idx,
+        lastStep: idx,
+        startedAt: ts,
+        finalizedAt: ts + 5_000,
+        messages: [
+          {
+            id: `msg_saved_${idx}`,
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: ts,
+            finalizedAt: ts + 5_000,
+            blocks: [
+              {
+                blockId: `blk_saved_${idx}`,
+                type: "text",
+                stepNumber: idx,
+                stepId: `st_saved_${idx}`,
+                pieceSeq: 1,
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: `Saved reply ${idx}`,
+                createdAt: ts,
+              },
+            ],
+          },
+        ],
+      };
+    });
+
+    const walPayload = {
+      turns: [
+        { walKey: "wal_old_finished", frames: leftoverFinishedFrames },
+        { walKey: "wal_old_crashed", frames: leftoverCrashedFrames },
+        { walKey: "wal_running", frames: runningFrames },
+      ],
+    };
+
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method) => {
+        if (method === "live.wal.read") return walPayload;
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_new", liveSeq: 51 },
+          contiguousFinishedStep: 20,
+          turns: savedTurns,
+          openTurn: null,
+          hasMore: true,
+          nextBefore: "cursor_earlier",
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_new");
+
+    const close = history.openSession("a_worker", "s_worker");
+    await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+
+    const rows = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
+    const bodies = rows.map((r) => r.body);
+    expect(bodies).not.toContain("Stale finished message from ten hours ago");
+    expect(bodies).not.toContain("Unended crashed WAL turn from hours ago");
+    expect(bodies[0]).toBe("Saved reply 1");
+    expect(bodies[19]).toBe("Saved reply 20");
+    expect(bodies[20]).toBe("Currently streaming answer");
+    expect(rows.filter((r) => r.bridgeUnsaved === true).map((r) => r.body)).toEqual([
+      "Currently streaming answer",
+    ]);
+
+    // Reconnect replaying the exact same leftover WAL files must not resurrect them.
+    mock.emitRef.current?.({
+      type: "subscribed",
+      daemonBootId: "boot_new",
+      snapshot: null,
+      replay: walPayload.turns,
+    });
+    await vi.waitFor(() => {
+      const latest = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
+      expect(latest.map((r) => r.body)).not.toContain("Stale finished message from ten hours ago");
+      expect(latest.map((r) => r.body)).not.toContain("Unended crashed WAL turn from hours ago");
+      expect(latest.at(-1)?.body).toBe("Currently streaming answer");
+    });
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("matches stale WAL turns against saved PACT history by turnId, clientMessageId, and stepId first", async () => {
+    const BASE_TS = 1_798_510_000_000;
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method) => {
+        if (method === "live.wal.read") {
+          return {
+            turns: [
+              {
+                walKey: "wal_same_turn_id",
+                frames: [
+                  {
+                    event: "live.piece",
+                    bootId: "boot_1",
+                    liveSeq: 1,
+                    bridgeSeq: 1,
+                    agentId: "a_id",
+                    sessionId: "s_id",
+                    step: 1,
+                    occurredAt: BASE_TS,
+                    data: {
+                      pieceKind: "text",
+                      turnId: "turn_exact_id",
+                      pieceSeq: 1,
+                      payload: { text: "Exact turnId reply" },
+                    },
+                  },
+                  {
+                    event: "live.piece",
+                    bootId: "boot_1",
+                    liveSeq: 2,
+                    bridgeSeq: 2,
+                    agentId: "a_id",
+                    sessionId: "s_id",
+                    step: 1,
+                    occurredAt: BASE_TS + 100,
+                    data: {
+                      pieceKind: "turn_end",
+                      turnId: "turn_exact_id",
+                      pieceSeq: 2,
+                      pieceCount: 2,
+                      payload: { status: "completed" },
+                    },
+                  },
+                ],
+              },
+              {
+                walKey: "wal_legacy_client_msg",
+                frames: [
+                  {
+                    event: "live.piece",
+                    bootId: "boot_1",
+                    liveSeq: 3,
+                    bridgeSeq: 3,
+                    agentId: "a_id",
+                    sessionId: "s_id",
+                    step: 2,
+                    occurredAt: BASE_TS + 200,
+                    clientMessageId: "cmsg_dup_1",
+                    data: {
+                      pieceKind: "user_input",
+                      clientMessageId: "cmsg_dup_1",
+                      payload: { text: "User prompt" },
+                    },
+                  },
+                ],
+              },
+              {
+                walKey: "wal_legacy_step_id",
+                frames: [
+                  {
+                    event: "live.piece",
+                    bootId: "boot_1",
+                    liveSeq: 5,
+                    bridgeSeq: 5,
+                    agentId: "a_id",
+                    sessionId: "s_id",
+                    step: 3,
+                    occurredAt: BASE_TS + 400,
+                    data: {
+                      pieceKind: "text",
+                      stepId: "st_saved_step_3",
+                      payload: { text: "Duplicate stepId answer" },
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        return {
+          sessionId: "s_id",
+          agentId: "a_id",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_1", liveSeq: 5 },
+          contiguousFinishedStep: 3,
+          turns: [
+            {
+              turnId: "turn_saved_step_3",
+              status: "finalized",
+              firstStep: 3,
+              lastStep: 3,
+              startedAt: BASE_TS + 350,
+              finalizedAt: BASE_TS + 400,
+              messages: [
+                {
+                  id: "m_3",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: BASE_TS + 350,
+                  finalizedAt: BASE_TS + 400,
+                  blocks: [
+                    {
+                      blockId: "m_3:0",
+                      type: "text",
+                      stepNumber: 3,
+                      stepId: "st_saved_step_3",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Saved stepId answer",
+                      createdAt: BASE_TS + 350,
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              turnId: "turn_saved_client_2",
+              status: "finalized",
+              firstStep: 2,
+              lastStep: 2,
+              startedAt: BASE_TS + 150,
+              finalizedAt: BASE_TS + 250,
+              messages: [
+                {
+                  id: "m_2u",
+                  ordinal: 0,
+                  role: "user",
+                  author: "operator",
+                  clientMessageId: "cmsg_dup_1",
+                  createdAt: BASE_TS + 150,
+                  finalizedAt: BASE_TS + 150,
+                  blocks: [
+                    {
+                      blockId: "m_2u:0",
+                      type: "text",
+                      stepNumber: 2,
+                      stepId: "st_2u",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "User prompt",
+                      createdAt: BASE_TS + 150,
+                    },
+                  ],
+                },
+                {
+                  id: "m_2a",
+                  ordinal: 1,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: BASE_TS + 200,
+                  finalizedAt: BASE_TS + 250,
+                  blocks: [
+                    {
+                      blockId: "m_2a:0",
+                      type: "text",
+                      stepNumber: 2,
+                      stepId: "st_2a",
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Saved clientMessageId answer",
+                      createdAt: BASE_TS + 200,
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              // Legacy finalized PACT turn omitting `complete` must still upgrade matching WAL turn to saved.
+              turnId: "turn_exact_id",
+              status: "finalized",
+              firstStep: 1,
+              lastStep: 1,
+              startedAt: BASE_TS,
+              finalizedAt: BASE_TS + 100,
+              messages: [
+                {
+                  id: "m_1",
+                  ordinal: 0,
+                  role: "assistant",
+                  author: "worker",
+                  createdAt: BASE_TS,
+                  finalizedAt: BASE_TS + 100,
+                  blocks: [
+                    {
+                      blockId: "m_1:0",
+                      type: "text",
+                      stepNumber: 1,
+                      stepId: "st_1",
+                      pieceSeq: 1,
+                      helperId: null,
+                      callId: null,
+                      finished: true,
+                      truncated: false,
+                      text: "Exact turnId reply",
+                      createdAt: BASE_TS,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          openTurn: null,
+          hasMore: false,
+          nextBefore: null,
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_1");
+
+    const close = history.openSession("a_id", "s_id");
+    await vi.waitFor(() => expect(history.sessionState("a_id", "s_id")?.status).toBe("ready"));
+
+    const rows = history.rowsForSession("a_id", "s_id", { author: "worker", me: "operator" }) ?? [];
+    expect(rows.map((r) => r.body)).toEqual([
+      "Exact turnId reply",
+      "User prompt",
+      "Saved clientMessageId answer",
+      "Saved stepId answer",
+    ]);
+    expect(rows.some((r) => r.bridgeUnsaved === true)).toBe(false);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("keeps a long chat across a Nexus restart in exact chronological order with zero gaps when step numbers reset", async () => {
+    const PRE_BASE = 1_798_500_000_000;
+    const POST_BASE = 1_798_520_000_000;
+    const preRestartTurns = Array.from({ length: 10 }, (_, idx) => {
+      const n = 10 - idx; // newest-first: 10..1
+      const ts = PRE_BASE + n * 60_000;
+      const step = 1_000_009_250 + n;
+      return {
+        turnId: `turn_pre_${n}`,
+        status: "finalized",
+        complete: true,
+        firstStep: step,
+        lastStep: step,
+        startedAt: ts,
+        finalizedAt: ts + 5_000,
+        messages: [
+          {
+            id: `m_pre_${n}`,
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: ts,
+            finalizedAt: ts + 5_000,
+            blocks: [
+              {
+                blockId: `b_pre_${n}`,
+                type: "text",
+                stepNumber: step,
+                stepId: `st_pre_${n}`,
+                pieceSeq: 1,
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: `Pre-restart ${n}`,
+                createdAt: ts,
+              },
+            ],
+          },
+        ],
+      };
+    });
+    const postRestartTurns = Array.from({ length: 10 }, (_, idx) => {
+      const n = 10 - idx; // newest-first: 10..1
+      const ts = POST_BASE + n * 60_000;
+      return {
+        turnId: `turn_post_${n}`,
+        status: "finalized",
+        complete: true,
+        firstStep: n,
+        lastStep: n,
+        startedAt: ts,
+        finalizedAt: ts + 5_000,
+        messages: [
+          {
+            id: `m_post_${n}`,
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: ts,
+            finalizedAt: ts + 5_000,
+            blocks: [
+              {
+                blockId: `b_post_${n}`,
+                type: "text",
+                stepNumber: n,
+                stepId: `st_post_${n}`,
+                pieceSeq: 1,
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: `Post-restart ${n}`,
+                createdAt: ts,
+              },
+            ],
+          },
+        ],
+      };
+    });
+
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method, params) => {
+        if (method === "live.wal.read") {
+          return {
+            turns: [
+              {
+                walKey: "wal_pre_restart_leftover",
+                frames: [
+                  {
+                    event: "live.piece",
+                    bootId: "boot_before_restart",
+                    liveSeq: 80,
+                    bridgeSeq: 80,
+                    agentId: "a_long",
+                    sessionId: "s_long",
+                    step: 1_000_009_258,
+                    occurredAt: PRE_BASE + 8 * 60_000,
+                    data: {
+                      pieceKind: "text",
+                      turnId: "turn_pre_8",
+                      pieceSeq: 1,
+                      stepId: "st_pre_8",
+                      payload: { text: "Pre-restart 8" },
+                    },
+                  },
+                  {
+                    event: "live.piece",
+                    bootId: "boot_before_restart",
+                    liveSeq: 81,
+                    bridgeSeq: 81,
+                    agentId: "a_long",
+                    sessionId: "s_long",
+                    step: 1_000_009_258,
+                    occurredAt: PRE_BASE + 8 * 60_000 + 5_000,
+                    data: {
+                      pieceKind: "turn_end",
+                      turnId: "turn_pre_8",
+                      pieceSeq: 2,
+                      pieceCount: 2,
+                      payload: { status: "completed" },
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        const inner = (params?.params ?? {}) as { before?: string };
+        if (inner.before === "cursor_pre") {
+          return {
+            sessionId: "s_long",
+            agentId: "a_long",
+            recordingSource: "pact",
+            livePosition: { bootId: "boot_after_restart", liveSeq: 20 },
+            contiguousFinishedStep: 10,
+            turns: preRestartTurns,
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        }
+        return {
+          sessionId: "s_long",
+          agentId: "a_long",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_after_restart", liveSeq: 20 },
+          contiguousFinishedStep: 10,
+          turns: postRestartTurns,
+          openTurn: null,
+          hasMore: true,
+          nextBefore: "cursor_pre",
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_after_restart");
+
+    const close = history.openSession("a_long", "s_long");
+    await vi.waitFor(() => expect(history.sessionState("a_long", "s_long")?.status).toBe("ready"));
+
+    // Page 1 must contain only the 10 post-restart turns (leftover pre-restart WAL turn dropped).
+    const page1 = history.rowsForSession("a_long", "s_long", { author: "worker", me: "operator" }) ?? [];
+    expect(page1.map((r) => r.body)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `Post-restart ${i + 1}`),
+    );
+    expect(page1.some((r) => r.bridgeUnsaved === true)).toBe(false);
+
+    // Paging earlier restores all 10 pre-restart turns BEFORE post-restart turns despite higher pre-restart steps.
+    await history.loadEarlier("a_long", "s_long");
+    const full = history.rowsForSession("a_long", "s_long", { author: "worker", me: "operator" }) ?? [];
+    const expectedAll = [
+      ...Array.from({ length: 10 }, (_, i) => `Pre-restart ${i + 1}`),
+      ...Array.from({ length: 10 }, (_, i) => `Post-restart ${i + 1}`),
+    ];
+    expect(full.map((r) => r.body)).toEqual(expectedAll);
+    expect(orderConversationRows(full).map((r) => r.body)).toEqual(expectedAll);
+    expect(full.some((r) => r.bridgeUnsaved === true)).toBe(false);
+
+    close();
+    history.stop();
+    hub.stop();
+  });
+
+  it("refuses non-PACT bridge history (sqlite or omitted recordingSource): takes Gateway when online and errors clearly when Gateway is off", async () => {
+    for (const mode of ["sqlite", "omitted"] as const) {
+      let gatewayOnline = true;
+      let bootId = `boot_no_rec_${mode}`;
+      let historyCalls = 0;
+
+      const mock = createMockTransport({
+        capabilities: ["agents", "history", "live_wal", "send"],
+        onRequest: async (_method, params) => {
+          if (params?.method === "whoami") {
+            return { name: "person", project: "main-project", nodeId: "node_local_nr" };
+          }
+          if (params?.method === "agents.roster") {
+            return {
+              livePosition: { bootId, liveSeq: 2 },
+              agents: [
+                {
+                  agentId: "a_worker",
+                  sessionId: "s_worker",
+                  name: "worker",
+                  harness: "claude",
+                  mode: "headless",
+                  computer: "local",
+                  project: "main-project",
+                  avatar: null,
+                  presence: "online",
+                  currentWork: null,
+                  turnActive: false,
+                  backgroundTasks: 0,
+                  subagents: [],
+                  openQuestions: [],
+                  lastActiveAt: 1700000005000,
+                },
+              ],
+            };
+          }
+          if (params?.method === "local.sessionQueue.read") {
+            return { commands: [], seq: 0, revision: 0 };
+          }
+          historyCalls += 1;
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            ...(mode === "sqlite" ? { recordingSource: "sqlite" } : {}),
+            livePosition: { bootId, liveSeq: 2 },
+            contiguousFinishedStep: 1,
+            turns: [
+              {
+                turnId: "t_partial_sqlite",
+                status: "finalized",
+                complete: true,
+                firstStep: 1,
+                lastStep: 1,
+                startedAt: 1000,
+                finalizedAt: 2000,
+                messages: [
+                  {
+                    id: "m_sql",
+                    ordinal: 0,
+                    role: "assistant",
+                    author: "worker",
+                    createdAt: 1000,
+                    finalizedAt: 2000,
+                    blocks: [
+                      {
+                        blockId: "m_sql:0",
+                        type: "text",
+                        stepNumber: 1,
+                        stepId: "st_sql",
+                        helperId: null,
+                        callId: null,
+                        finished: true,
+                        truncated: false,
+                        text: "Incomplete sqlite-only history",
+                        createdAt: 1000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            openTurn: null,
+            hasMore: false,
+            nextBefore: null,
+          };
+        },
+      });
+
+      const gatewayUrl = "http://127.0.0.1:4199";
+      const invoke = vi.fn(async (verb: string) => {
+        if (verb === "status") {
+          return gatewayOnline
+            ? {
+                configured: true,
+                connected: true,
+                gatewayUrl,
+                nodeId: "node_local_nr",
+                recordingMode: "gateway",
+                writeAuthenticated: true,
+              }
+            : {
+                configured: true,
+                connected: false,
+                gatewayUrl,
+                nodeId: "node_local_nr",
+                error: "Gateway stopped",
+              };
+        }
+        if (verb === "members") {
+          return {
+            members: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                presence: "online",
+                harness: "claude",
+                mode: "headless",
+              },
+            ],
+          };
+        }
+        if (verb === "channels") return { channels: [] };
+        if (verb === "threads") return { threads: [] };
+        if (verb === "inbox" || verb === "hook_requests_global") return { items: [] };
+        if (verb === "observe_tail") return { events: [] };
+        if (verb === "session_transcript") {
+          return {
+            events: [
+              { id: "gw_1", role: "agent", when: 5000, text: "Complete PACT history from Gateway" },
+            ],
+          };
+        }
+        if (verb === "submission_recovery") {
+          return { sessionId: "s_worker", sourceGeneration: "gen-1", entries: [], dismissed: [] };
+        }
+        return {};
+      });
+
+      const prevElectron = window.lensElectron;
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: { bridgeLive: mock.transport },
+      });
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+      const ctx = {
+        backend: { invoke },
+        storage: { get: (_: string, v: unknown) => v, set: () => {} },
+        events: { on: () => () => {} },
+        fail: vi.fn(),
+      } as unknown as PluginContext;
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        mock.connect(bootId);
+        await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+
+        const authority = {
+          agentId: "a_worker",
+          sessionId: "s_worker",
+          gatewayUrl,
+        };
+        const unsub = ui.subscribeBridgeLiveSession("a_worker", "s_worker", () => {});
+        await ui.bootstrapSession("worker", "s_worker", true, authority);
+
+        // 1. Gateway ON + daemon without PACT: takes Gateway for history with no silent hole and no bridge error banner.
+        expect(historyCalls).toBeGreaterThanOrEqual(1);
+        expect(invoke.mock.calls.some(([v]) => v === "session_transcript")).toBe(true);
+        const gatewayRows = ui.sessionConversationRows("worker", "person", authority);
+        expect(gatewayRows.map((r) => r.body)).toEqual(["Complete PACT history from Gateway"]);
+        expect(gatewayRows.map((r) => r.body)).not.toContain("Incomplete sqlite-only history");
+        expect(ui.bridgeSessionHistoryState("a_worker", "s_worker")).toBeNull();
+        unsub();
+
+        // 2. Gateway OFF + daemon without PACT: refuses partial bridge history and surfaces plain error.
+        gatewayOnline = false;
+        await ui.store.refresh();
+        const unsubOff = ui.subscribeBridgeLiveSession("a_worker", "s_worker", () => {});
+        await expect(ui.bootstrapSession("worker", "s_worker", true, authority)).rejects.toThrow(
+          /not serving saved PACT history/i,
+        );
+        expect(ui.bridgeHistory.rowsForSession("a_worker", "s_worker", { author: "worker", me: "person" })).toBeNull();
+        expect(ui.bridgeSessionHistoryState("a_worker", "s_worker")?.pactSourceUnavailable).toBe(true);
+        unsubOff();
+      } finally {
+        ui.dispose();
+        Object.defineProperty(window, "lensElectron", {
+          configurable: true,
+          value: prevElectron,
+        });
+      }
+    }
   });
 });

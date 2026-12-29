@@ -84,6 +84,7 @@ function makeBridgeTransport(opts?: { historyTurns?: readonly Record<string, unk
             result: {
               sessionId: "s_1",
               agentId: "a_1",
+              recordingSource: "pact",
               livePosition: { bootId: "boot_1", liveSeq: 1 },
               turns: opts?.historyTurns ?? [],
               lastRecordedStep: opts?.historyTurns?.length ?? 0,

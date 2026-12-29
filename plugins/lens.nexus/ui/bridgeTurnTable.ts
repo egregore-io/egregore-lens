@@ -242,6 +242,27 @@ type StoredPiece = {
   };
 };
 
+export type SavedTurnsWatermark = Readonly<{
+  /** Turn IDs of saved turns confirmed complete (`complete === true`). */
+  completeTurnIds: ReadonlySet<string>;
+  /** Turn IDs of all saved finalized turns (`complete !== false`). */
+  savedTurnIds: ReadonlySet<string>;
+  /** Client message IDs present in saved finalized turns. */
+  savedClientMessageIds: ReadonlySet<string>;
+  /** Step IDs present in finished blocks of saved finalized turns. */
+  savedStepIds: ReadonlySet<string>;
+  /** True when PACT history has additional older pages before `oldestSavedAt`. */
+  hasMore: boolean;
+  /** Oldest timestamp (`startedAt` / block `createdAt`) among saved finalized turns in the loaded window. */
+  oldestSavedAt: number;
+  /** Max timestamp (`finalizedAt ?? startedAt` / piece timestamps) among saved finalized turns. */
+  newestSavedAt: number;
+  /** Max `startedAt` among saved finalized turns (safe floor for unended replay-only turns). */
+  newestSavedStartedAt: number;
+}>;
+
+const STALE_WAL_AGE_MS = 60_000;
+
 type InternalTurn = {
   turnId: string;
   orderIndex: number;
@@ -258,6 +279,8 @@ type InternalTurn = {
   stopped: boolean;
   failed: boolean;
   saved: boolean;
+  walOnly: boolean;
+  hasLiveFrame: boolean;
   expectedPieces: number | null;
   turnEndPieceSeq: number | null;
   active: boolean;
@@ -1110,7 +1133,124 @@ export class BridgeTurnTable {
     return best ? best.turnId : null;
   }
 
-  private getOrCreateTurn(turnId: string, startedAt: number, step: number | null, bootId = ""): InternalTurn {
+  private turnMaxTimestamp(turn: InternalTurn): number {
+    let maxTs = Math.max(turn.finalizedAt ?? 0, turn.startedAt);
+    for (const p of turn.pieces.values()) {
+      if (p.occurredAt > maxTs) maxTs = p.occurredAt;
+    }
+    for (const p of turn.unsequenced.values()) {
+      if (p.occurredAt > maxTs) maxTs = p.occurredAt;
+    }
+    return maxTs;
+  }
+
+  private hasPactPiece(turn: InternalTurn): boolean {
+    for (const p of turn.pieces.values()) {
+      if (p.source === "pact") return true;
+    }
+    for (const p of turn.unsequenced.values()) {
+      if (p.source === "pact") return true;
+    }
+    return false;
+  }
+
+  private turnMatchesSavedIds(turn: InternalTurn, watermark: SavedTurnsWatermark): boolean {
+    // Turns in BridgeTurnTable always carry an explicit turnId and never
+    // cross-join with a different turnId by stepId or clientMessageId.
+    return watermark.savedTurnIds.has(turn.turnId);
+  }
+
+  /**
+   * Drop stale unsaved live/WAL turns that are already present in saved PACT
+   * history (matched by turnId, clientMessageId, or stepId) or strictly older
+   * than the newest saved turn. Incomplete PACT turns, genuinely running live
+   * turns, and newer unsaved turns are never dropped.
+   */
+  pruneStaleLiveTurns(watermark: SavedTurnsWatermark): string[] {
+    const pruned: string[] = [];
+    for (const [turnId, turn] of [...this.turns.entries()]) {
+      if (turn.saved) continue;
+      // Preserve incomplete PACT turns (`complete: false`) merged with live/WAL pieces.
+      if (this.hasPactPiece(turn)) continue;
+
+      let stale = false;
+      if (this.turnMatchesSavedIds(turn, watermark)) {
+        stale = true;
+      } else {
+        const turnTs = this.turnMaxTimestamp(turn);
+        if (turnTs > 0) {
+          const predatesLoadedPage =
+            watermark.hasMore && watermark.oldestSavedAt > 0 && turnTs < watermark.oldestSavedAt;
+          if (turn.ended) {
+            if (
+              predatesLoadedPage ||
+              (watermark.newestSavedAt > 0 && watermark.newestSavedAt - turnTs > STALE_WAL_AGE_MS)
+            ) {
+              stale = true;
+            }
+          } else if (!turn.hasLiveFrame) {
+            // Unended leftover WAL/snapshot replay from an earlier turn that never
+            // received a live streaming event on this connection.
+            if (
+              predatesLoadedPage ||
+              (watermark.newestSavedStartedAt > 0 &&
+                watermark.newestSavedStartedAt - turnTs > STALE_WAL_AGE_MS)
+            ) {
+              stale = true;
+            }
+          }
+        }
+      }
+
+      if (!stale) continue;
+      this.turns.delete(turnId);
+      this.earlyCompleteTurnIds.delete(turnId);
+      this.rememberEvictedTurn(turn);
+      pruned.push(turnId);
+    }
+
+    // Also drop stale pending ambiguous WAL buckets that match saved IDs or predate saved history.
+    if (this.pendingAmbiguousWalFrames.size > 0) {
+      for (const [turnId, bucket] of [...this.pendingAmbiguousWalFrames.entries()]) {
+        if (watermark.savedTurnIds.has(turnId)) {
+          this.pendingAmbiguousWalFrames.delete(turnId);
+          this.ambiguousReplayTurnIds.delete(turnId);
+          this.evictedTurnIds.add(turnId);
+          continue;
+        }
+        if (watermark.newestSavedStartedAt > 0 || (watermark.hasMore && watermark.oldestSavedAt > 0)) {
+          let maxTs = 0;
+          for (const entry of bucket.frames) {
+            const outer = asRecord(entry.raw.data) ?? entry.raw;
+            const inner = asRecord(outer.data) ?? outer;
+            const ts = asTimestampMs(entry.raw.occurredAt ?? outer.occurredAt ?? inner.occurredAt);
+            if (ts > maxTs) maxTs = ts;
+          }
+          const predatesLoadedPage =
+            watermark.hasMore && watermark.oldestSavedAt > 0 && maxTs > 0 && maxTs < watermark.oldestSavedAt;
+          const agedOut =
+            maxTs > 0 &&
+            watermark.newestSavedStartedAt > 0 &&
+            watermark.newestSavedStartedAt - maxTs > STALE_WAL_AGE_MS;
+          if (predatesLoadedPage || agedOut) {
+            this.pendingAmbiguousWalFrames.delete(turnId);
+            this.ambiguousReplayTurnIds.delete(turnId);
+            this.evictedTurnIds.add(turnId);
+          }
+        }
+      }
+    }
+
+    return pruned;
+  }
+
+  private getOrCreateTurn(
+    turnId: string,
+    startedAt: number,
+    step: number | null,
+    bootId = "",
+    source: TurnPieceSource = "pact",
+  ): InternalTurn {
     let turn = this.turns.get(turnId);
     if (!turn) {
       const stepsByBoot = new Map<string, Set<number>>();
@@ -1133,12 +1273,16 @@ export class BridgeTurnTable {
         stopped: false,
         failed: false,
         saved: this.earlyCompleteTurnIds.delete(turnId),
+        walOnly: source === "wal",
+        hasLiveFrame: source === "live",
         expectedPieces: null,
         turnEndPieceSeq: null,
         active: false,
       };
       this.turns.set(turnId, turn);
     } else {
+      if (source !== "wal") turn.walOnly = false;
+      if (source === "live") turn.hasLiveFrame = true;
       if (startedAt > 0 && (turn.startedAt === 0 || startedAt < turn.startedAt)) {
         turn.startedAt = startedAt;
       }
@@ -2039,7 +2183,7 @@ export class BridgeTurnTable {
       outer.clientMessageId ?? inner.clientMessageId ?? payload.clientMessageId,
     );
 
-    const turn = this.getOrCreateTurn(turnId, occurredAt, step, bootId);
+    const turn = this.getOrCreateTurn(turnId, occurredAt, step, bootId, source);
 
     // 3. `turn_start`: marks this turn active (if not already ended by its own turn_end).
     if (pieceKind === "turn_start") {
@@ -2407,7 +2551,7 @@ export class BridgeTurnTable {
       }
     }
 
-    const turn = this.getOrCreateTurn(turnId, startedAt, firstStep);
+    const turn = this.getOrCreateTurn(turnId, startedAt, firstStep, "", "pact");
     let changed = false;
 
     if (lastStep !== null && lastStep > 0) {
@@ -2438,6 +2582,20 @@ export class BridgeTurnTable {
       }
     }
     if (historyTurn.complete === true) {
+      if (!turn.saved) {
+        turn.saved = true;
+        changed = true;
+      }
+      if (!turn.ended) {
+        turn.ended = true;
+        turn.active = false;
+        changed = true;
+      }
+      if (turn.expectedPieces !== null && turn.turnEndPieceSeq === null) {
+        turn.turnEndPieceSeq = turn.expectedPieces;
+      }
+    } else if (historyTurn.complete === undefined && (finalizedAt !== null || stoppedStatus)) {
+      // Legacy finalized PACT turns (omitting `complete`) are durable saved turns.
       if (!turn.saved) {
         turn.saved = true;
         changed = true;
@@ -2673,9 +2831,35 @@ export class BridgeTurnTable {
     return changed;
   }
 
+  private hasCrossBootStepReset(list: readonly InternalTurn[]): boolean {
+    // Detect an actual step counter reset across a daemon restart where a strictly
+    // earlier timed turn (>5s) has a higher firstStep than a later timed turn.
+    // Monotonic steps across multiple boots (e.g. step 1 -> 3 -> 10) are NOT a reset.
+    const timed = list
+      .filter((t) => t.startedAt > 0 && t.firstStep !== null && t.firstStep > 0)
+      .sort((a, b) => a.startedAt - b.startedAt);
+    if (timed.length < 2) return false;
+    let left = 0;
+    let maxEarlierStep = 0;
+    for (let right = 0; right < timed.length; right += 1) {
+      const cur = timed[right]!;
+      while (left < right && timed[left]!.startedAt + 5_000 < cur.startedAt) {
+        const s = timed[left]!.firstStep as number;
+        if (s > maxEarlierStep) maxEarlierStep = s;
+        left += 1;
+      }
+      if (maxEarlierStep > 0 && (cur.firstStep as number) < maxEarlierStep) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private orderedInternalTurns(): InternalTurn[] {
     const list = [...this.turns.values()];
-    const allHaveStep = list.every((t) => t.firstStep !== null && t.firstStep > 0);
+    const allHaveStep =
+      list.every((t) => t.firstStep !== null && t.firstStep > 0) &&
+      !this.hasCrossBootStepReset(list);
     return list.sort((a, b) => {
       if (allHaveStep) {
         if (a.firstStep !== b.firstStep) {

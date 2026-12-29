@@ -417,6 +417,7 @@ function buildHistoryPayload(
   return {
     sessionId: scenario.sessionId,
     agentId: scenario.agentId,
+    recordingSource: "pact",
     livePosition: { bootId, liveSeq },
     contiguousFinishedStep: null,
     turns: historyTurns,
@@ -456,6 +457,7 @@ function makeFuzzTransport(initialBootId: string): FuzzTransportController {
   let historyResponder: () => Record<string, unknown> = () => ({
     sessionId: "",
     agentId: null,
+    recordingSource: "pact",
     livePosition: { bootId: currentBootId, liveSeq: 0 },
     contiguousFinishedStep: null,
     turns: [],

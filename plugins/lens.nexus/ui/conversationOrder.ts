@@ -795,9 +795,43 @@ export function orderConversationRows<T extends NexusConversationRow>(
         else tailBand2.push(row);
       }
       const orderedBand0 = band0.length > 1 ? orderLegacyRows(band0) : band0;
+      // Detect a genuine cross-epoch step counter reset across a daemon restart
+      // (an earlier row carried a monotonic >= 1_000_000_000 step while a later row
+      // >60s afterwards reset to a small < 1_000_000_000 step). Same-epoch rows
+      // strictly preserve step order regardless of clock skew or synthetic timestamps.
+      const band1StepsReset = (() => {
+        if (band1.length < 2) return false;
+        const timed = band1
+          .map((entry) => ({ ts: validPositiveNumber(entry.row.when) ?? 0, step: entry.key.step }))
+          .filter((entry) => entry.ts > 0)
+          .sort((a, b) => a.ts - b.ts);
+        if (timed.length < 2) return false;
+        let left = 0;
+        let sawHighEpochStep = false;
+        for (let right = 0; right < timed.length; right += 1) {
+          const cur = timed[right]!;
+          while (left < right && timed[left]!.ts + 60_000 < cur.ts) {
+            if (timed[left]!.step >= 1_000_000_000) sawHighEpochStep = true;
+            left += 1;
+          }
+          if (sawHighEpochStep && cur.step < 1_000_000_000) {
+            return true;
+          }
+        }
+        return false;
+      })();
       const orderedBand1 =
         band1.length > 1
-          ? band1.sort((a, b) => compareConversationOrderKeys(a.key, b.key)).map((entry) => entry.row)
+          ? band1
+              .sort((a, b) => {
+                if (band1StepsReset) {
+                  const aTs = validPositiveNumber(a.row.when) ?? 0;
+                  const bTs = validPositiveNumber(b.row.when) ?? 0;
+                  if (aTs > 0 && bTs > 0 && aTs !== bTs) return aTs - bTs;
+                }
+                return compareConversationOrderKeys(a.key, b.key);
+              })
+              .map((entry) => entry.row)
           : band1.map((entry) => entry.row);
       const base: T[] = [...orderedBand0, ...orderedBand1];
       if (placedBand2.length > 0) {

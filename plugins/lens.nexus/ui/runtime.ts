@@ -59,7 +59,11 @@ import type {
   NexusAgentLaunchResult,
 } from "./model";
 import type { NexusHistoryRpcResult } from "./sessionHistory";
-import { BridgeHistoryController, type BridgeHistorySessionStatus } from "./bridgeHistory";
+import {
+  BridgeHistoryController,
+  type BridgeHistoryRecordingSource,
+  type BridgeHistorySessionStatus,
+} from "./bridgeHistory";
 import { assertBridgeChannelCommandOk, BridgeChannelsController } from "./bridgeChannels";
 import {
   BridgeMcpGrantsClient,
@@ -6957,8 +6961,20 @@ export class NexusUi {
         this.bridgeHistory.ensureLoaded(bridgeAgentId!, bridgeSessionId!),
         queueHydrate,
       ])
-        .then(() => {
+        .then(async () => {
           const st = this.bridgeHistory.sessionState(bridgeAgentId, bridgeSessionId);
+          if (st?.pactSourceUnavailable) {
+            // When Nexus answers `session.history` without PACT (e.g. daemon without recording
+            // root or older Nexus without `recordingSource: "pact"`), take the Gateway for
+            // history whenever the Gateway is online instead of rendering partial history.
+            if (this.store.getSnapshot().status === null && !this.store.getSnapshot().gatewayOffline) {
+              await this.store.refresh().catch(() => {});
+            }
+            if (this.canFallBackToGatewayHistory(exact ?? authority)) {
+              release();
+              return this.bootstrapSession(target, runtimeSessionId, verifyRuntime, authority);
+            }
+          }
           if (st?.error) {
             this.publishSessionHistory(key, st.error);
             throw new Error(st.error);
@@ -9955,6 +9971,12 @@ export class NexusUi {
     };
   }
 
+  private canFallBackToGatewayHistory(authority?: NexusSessionLaneAuthority): boolean {
+    if (!this.store.isGatewayHistoryAvailable?.()) return false;
+    if (authority?.gatewayUrl && !this.laneSourceCurrent(authority)) return false;
+    return true;
+  }
+
   private canUseBridgeHistory(
     agentId: string | null | undefined,
     sessionId: string | null | undefined,
@@ -9963,6 +9985,12 @@ export class NexusUi {
     if (!agentId || !sessionId || authority?.node) return false;
     if (!isLocalOrBridgeGatewayUrl(authority?.gatewayUrl)) return false;
     if (!this.bridgeHistory.isActive()) return false;
+    if (
+      this.bridgeHistory.isPactHistoryRejected?.(agentId, sessionId) &&
+      this.canFallBackToGatewayHistory(authority)
+    ) {
+      return false;
+    }
     const status = this.store.getSnapshot().status;
     const bridgeNodeId = this.bridgeAgents.nodeId()?.trim() || null;
     const statusNodeId = status?.nodeId?.trim() || null;
@@ -10106,9 +10134,15 @@ export class NexusUi {
     hasMore: boolean;
     loadingOlder: boolean;
     bootId: string;
+    recordingSource: BridgeHistoryRecordingSource | null;
+    pactSourceUnavailable: boolean;
   }> | null {
     if (!this.bridgeHistory.isActive()) return null;
-    return this.bridgeHistory.sessionState(agentId, sessionId);
+    const state = this.bridgeHistory.sessionState(agentId, sessionId);
+    if (state?.pactSourceUnavailable && this.canFallBackToGatewayHistory()) {
+      return null;
+    }
+    return state;
   }
 
   retryBridgeSessionHistory(

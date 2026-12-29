@@ -618,6 +618,7 @@ describe("BridgeTurnTable & BridgeChatReader bounded eviction", () => {
     const makeHistoryPage = (from: number, count: number) => ({
       agentId: "a_hc",
       sessionId: "s_hc",
+      recordingSource: "pact",
       livePosition: { bootId: "b1", liveSeq: from + count },
       contiguousFinishedStep: from + count - 1,
       openTurn: null,
@@ -797,6 +798,7 @@ describe("BridgeTurnTable & BridgeChatReader bounded eviction", () => {
             result: {
               agentId: "a_pg1200",
               sessionId: "s_pg1200",
+              recordingSource: "pact",
               livePosition: { bootId: "b1", liveSeq: TOTAL },
               contiguousFinishedStep: TOTAL,
               openTurn: null,
@@ -894,6 +896,7 @@ describe("BridgeTurnTable & BridgeChatReader bounded eviction", () => {
               result: {
                 agentId: "a_ov",
                 sessionId: "s_ov",
+                recordingSource: "pact",
                 livePosition: { bootId: "b1", liveSeq: 1 },
                 contiguousFinishedStep: 1,
                 openTurn: null,

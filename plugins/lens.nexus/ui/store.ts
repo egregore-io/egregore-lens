@@ -1087,6 +1087,7 @@ export class NexusStore {
   private lastKnownLocalGatewayUrl: string | null = null;
   private discoveredGateway: string | null = null;
   private lastKnownLocalNodeId: string | null = null;
+  private lastGatewayProbeConnected: boolean | null = null;
   private bridgeAgentsSource: {
     isActive(): boolean;
     nodeId(): string | null;
@@ -1138,6 +1139,22 @@ export class NexusStore {
         writePersistedLocalNodeAddress(cleanNode, normalized);
       }
     }
+  }
+
+  /**
+   * True when the real Nexus Gateway (not synthetic bridge-only status) is
+   * currently reachable for Gateway history reads.
+   */
+  isGatewayHistoryAvailable(): boolean {
+    if (this.snapshot.gatewayOffline) return false;
+    if (this.lastGatewayProbeConnected !== null) {
+      return this.lastGatewayProbeConnected;
+    }
+    const status = this.snapshot.status;
+    if (!status || status.connected !== true) return false;
+    if (status.recordingMode === "bridge") return false;
+    if (status.gatewayUrl?.startsWith("bridge://")) return false;
+    return true;
   }
 
   private knownGatewayUrlForNode(bridgeNodeId: string): string | null {
@@ -1553,6 +1570,7 @@ export class NexusStore {
       this.recoveryFailureRevision++;
     }
     if (!this.offlineViewer) {
+      this.lastGatewayProbeConnected = false;
       this.clearPendingConversationFlush();
       this.offlineReadEpoch = this.snapshot.sourceEpoch;
       this.offlineViewer = viewer;
@@ -2661,6 +2679,7 @@ export class NexusStore {
     if (requestEpoch !== this.snapshot.sourceEpoch &&
         !(bridge && this.snapshot.status?.recordingMode === "bridge" &&
           this.snapshot.status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY)) return;
+    this.lastGatewayProbeConnected = Boolean(status.connected && status.recordingMode !== "bridge");
     this.discoveredGateway = bridge && isLocalHttpGatewayUrl(status.localGatewayUrl)
       ? normalizeGatewayUrl(status.localGatewayUrl!) : null;
     this.recordLocalNodeAddress(status.nodeId, status.gatewayUrl ?? status.offlineGatewayUrl);

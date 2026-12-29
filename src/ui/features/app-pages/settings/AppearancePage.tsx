@@ -1108,8 +1108,8 @@ function PresetPickerModal({
   onPickUserTheme: (themeId: string) => void;
   onOpenFolder: () => void;
 }) {
-  if (!open) return null;
   const look = useSettingsLook();
+  if (!open) return null;
   const empty = presets.length === 0 && userThemes.length === 0;
   return (
     <ModalDialog

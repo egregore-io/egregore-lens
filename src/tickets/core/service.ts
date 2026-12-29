@@ -484,7 +484,7 @@ export function createTicketService({
     taskId: string,
     input: Parameters<TicketService["promoteTaskToTicket"]>[1] = {},
     options: { isCreator: boolean },
-  ): Promise<TicketRecord> {
+  ): Promise<TicketView> {
     const existingTask = await tasks.getTask(taskId);
     if (!existingTask) {
       throw new LensStoreError("precondition_failed", `Task ${taskId} not found`);

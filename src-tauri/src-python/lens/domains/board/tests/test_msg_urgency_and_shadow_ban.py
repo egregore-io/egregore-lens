@@ -223,7 +223,23 @@ def test_ticket_mention_points_to_ticket_and_never_refuses_send(temp_board_db: P
     assert res_norm["delivered"] == "inbox"
     assert "T-7" in res_norm["ticketHint"]
     assert 'lens-cmd proj tickets note T-7 "..."' in res_norm["ticketHint"]
-    assert 'lens-cmd thread reply T-7 "..."' in res_norm["ticketHint"]
+    assert "thread reply" not in res_norm["ticketHint"]
+
+    # Generated command parses cleanly through the real CLI parser.
+    import shlex
+    from lens import cli
+    from lens.command_registry import translate_plugin_first_argv
+    cmd_start = res_norm["ticketHint"].index("lens-cmd ")
+    cmd_tokens = shlex.split(res_norm["ticketHint"][cmd_start:])[1:]
+    parsed = cli.parser().parse_args(translate_plugin_first_argv(cmd_tokens))
+    assert parsed.plugin == "projects"
+    assert parsed.noun == "ticket"
+    assert parsed.verb == "update"
+    assert parsed.ref == "T-7"
+
+    # Explicit real TH-* ref is allowed to show thread reply too.
+    th_hint = board_inbox.format_ticket_redirect_hint(["T-7"], thread_ref="TH-9")
+    assert "lens-cmd thread reply TH-9" in th_hint
 
     res_high = board_inbox.send_message(
         to="pm",
@@ -240,7 +256,8 @@ def test_ticket_mention_points_to_ticket_and_never_refuses_send(temp_board_db: P
     assert len(sent) == 1
     assert "T-9" in res_high["ticketHint"]
 
-    # Shadow-banned agent still gets the same non-blocking hint and no refusal/leak.
+    # Shadow-banned agent still gets the same non-blocking hint and no refusal/leak,
+    # including on legacy --priority urgent sends.
     for i in range(3):
         board_inbox.record_infraction(agent_id="builder", reason=f"inf {i}", issued_by="pm", now_ms=3000 + i)
     res_banned = board_inbox.send_message(
@@ -258,6 +275,96 @@ def test_ticket_mention_points_to_ticket_and_never_refuses_send(temp_board_db: P
     assert set(res_banned.keys()) == set(res_high.keys())
     assert "T-9" in res_banned["ticketHint"]
     assert "shadowBanned" not in res_banned
+
+    res_legacy_banned = board_inbox.send_message(
+        to="pm",
+        topic="Legacy urgent",
+        body="Legacy urgent while banned",
+        priority="urgent",
+        sender_id="builder",
+        sender=fake_send,
+        now_ms=4100,
+    )
+    assert len(sent) == 1  # Legacy urgent was ALSO held!
+    assert res_legacy_banned["delivered"] == "immediate"
+    assert res_legacy_banned["priority"] == "urgent"
+    assert "shadowBanned" not in res_legacy_banned
+
+
+def test_one_infraction_per_message_id_and_pm_authorization(temp_board_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from lens.domains.comments.reply_ingress import PROTOCOL_VERSION, ReplyIngress
+    from lens.domains.projects import role_policies, ticket_caller
+
+    role_policies.set_policy(
+        "proj_mod",
+        {"pm": "a_s_pm", "members": {"a_s_pm": {"roles": ["pm"]}, "a_s_worker": {"roles": ["builder"]}}},
+    )
+
+    # Repeated message_id counts only ONCE.
+    first = board_inbox.record_infraction(
+        agent_id="a_s_worker", message_id="m_dup", reason="not urgent", issued_by="a_s_pm", now_ms=100
+    )
+    second = board_inbox.record_infraction(
+        agent_id="a_s_worker", message_id="m_dup", reason="retry", issued_by="a_s_pm", now_ms=200
+    )
+    assert first["activeInfractions"] == 1
+    assert second["activeInfractions"] == 1
+    assert second["duplicate"] is True
+    assert second["id"] == first["id"]
+
+    # Non-PM is refused on socket moderation endpoints; PM succeeds and durable ID wins on sends.
+    ingress = ReplyIngress(SimpleNamespace(emit=lambda *a, **k: None))
+    monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_worker", "agent"))
+    for req in (
+        {"v": PROTOCOL_VERSION, "kind": "board_msg_infraction_record", "agentId": "a_s_worker", "reason": "self"},
+        {"v": PROTOCOL_VERSION, "kind": "board_msg_shadow_ban_lift", "agentId": "a_s_worker"},
+        {"v": PROTOCOL_VERSION, "kind": "board_msg_attention_list"},
+        {"v": PROTOCOL_VERSION, "kind": "board_msg_attention_mark_reported", "ids": ["att_1"]},
+    ):
+        resp = asyncio.run(ingress._admit_board_inbox(req, pid=1234))
+        assert resp["ok"] is False
+        assert resp["code"] == "forbidden"
+
+    # Durable sender ID is enforced across renames on board_msg_send.
+    monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_worker", "agent"))
+    send_resp = asyncio.run(
+        ingress._admit_board_inbox(
+            {
+                "v": PROTOCOL_VERSION,
+                "kind": "board_msg_send",
+                "to": "a_s_pm",
+                "topic": "Rename test",
+                "body": "Hello",
+                "urgency": "normal",
+                "reason": "FYI",
+                "sender": "renamed-display-name",
+            },
+            pid=1234,
+        )
+    )
+    assert send_resp["ok"] is True
+    inbox_rows = board_inbox.list_inbox("a_s_pm", unread_only=True)
+    assert inbox_rows[0]["senderId"] == "a_s_worker"
+
+    # PM succeeds on moderation socket endpoints and records verified caller ID as issuedBy.
+    monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_pm", "agent"))
+    pm_inf = asyncio.run(
+        ingress._admit_board_inbox(
+            {
+                "v": PROTOCOL_VERSION,
+                "kind": "board_msg_infraction_record",
+                "agentId": "a_s_worker",
+                "reason": "weak reason",
+                "issuedBy": "spoofed_name",
+            },
+            pid=5678,
+        )
+    )
+    assert pm_inf["ok"] is True
+    assert pm_inf["issuedBy"] == "a_s_pm"
+    assert pm_inf["activeInfractions"] == 2
 
 
 def test_existing_db_without_msg_urgency_tables_auto_migrates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

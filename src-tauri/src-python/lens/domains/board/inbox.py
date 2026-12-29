@@ -52,15 +52,35 @@ def detect_ticket_refs(*texts: str) -> list[str]:
     return seen
 
 
-def format_ticket_redirect_hint(refs: list[str]) -> str:
-    """Return a non-blocking pointer naming the ticket and ready ticket commands."""
+def format_ticket_redirect_hint(refs: list[str], *, thread_ref: str | None = None) -> str:
+    """Return a non-blocking pointer naming the ticket and valid CLI commands.
+
+    Shows ``thread reply`` only when a real ``TH-*`` thread ref is provided, since
+    ``lens-cmd thread reply`` rejects ticket refs.
+    """
     if not refs:
         return ""
     ref = refs[0]
-    return (
-        f"This mentions {ref}. Prefer discussing it on the ticket instead: "
-        f'lens-cmd proj tickets note {ref} "..." or lens-cmd thread reply {ref} "..."'
-    )
+    cmd = f'lens-cmd proj tickets note {ref} "..."'
+    if thread_ref and str(thread_ref).strip().startswith("TH-"):
+        cmd += f' or lens-cmd thread reply {str(thread_ref).strip()} "..."'
+    return f"This mentions {ref}. Prefer discussing it on the ticket instead: {cmd}"
+
+
+def require_pm_or_operator(actor_id: str, *, actor_kind: str = "agent") -> None:
+    """Raise ``PermissionError`` unless ``actor_id`` is the operator or a PM in any project."""
+    if str(actor_kind or "").strip().lower() == "operator":
+        return
+    clean = str(actor_id or "").strip()
+    if not clean:
+        raise PermissionError("PM or operator authority is required")
+    conn = _connect_ui_cache_db()
+    try:
+        ensure_board_schema(conn)
+        if not _is_pm_in_any_project_conn(conn, clean):
+            raise PermissionError("PM or operator authority is required for message moderation")
+    finally:
+        conn.close()
 
 
 def _is_non_agent_recipient(recipient_id: str) -> bool:
@@ -368,6 +388,42 @@ def record_infraction(
     try:
         ensure_board_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
+        if clean_msg_id:
+            existing = conn.execute(
+                """
+                SELECT id, agent_id, message_id, reason, note, issued_by, created_at_ms
+                FROM board_msg_infractions
+                WHERE agent_id = ? AND message_id = ?
+                LIMIT 1
+                """,
+                (clean_agent, clean_msg_id),
+            ).fetchone()
+            if existing is not None:
+                ban_row = conn.execute(
+                    "SELECT banned_at_ms, lifted_at_ms FROM board_msg_shadow_bans WHERE agent_id = ?",
+                    (clean_agent,),
+                ).fetchone()
+                since_ms = int(ban_row[1]) if ban_row is not None and ban_row[1] is not None else -1
+                count_row = conn.execute(
+                    "SELECT COUNT(*) FROM board_msg_infractions WHERE agent_id = ? AND created_at_ms > ?",
+                    (clean_agent, since_ms),
+                ).fetchone()
+                active_count = int(count_row[0]) if count_row else 0
+                shadow_banned = ban_row is not None and ban_row[1] is None
+                conn.commit()
+                return {
+                    "id": str(existing[0]),
+                    "agentId": str(existing[1]),
+                    "messageId": existing[2],
+                    "reason": str(existing[3]),
+                    "note": str(existing[4] or ""),
+                    "issuedBy": str(existing[5]),
+                    "createdAtMs": int(existing[6]),
+                    "activeInfractions": active_count,
+                    "threshold": min_threshold,
+                    "shadowBanned": shadow_banned,
+                    "duplicate": True,
+                }
         conn.execute(
             """
             INSERT INTO board_msg_infractions
@@ -653,52 +709,52 @@ def send_message(
         )
 
     if clean_prio == "urgent":
-        if urgency is not None:
-            # Shadow-ban gate: hold high-urgency messages silently for the 20-minute summary.
-            conn = _connect_ui_cache_db()
-            try:
-                ensure_board_schema(conn)
-                if _is_shadow_banned_conn(conn, clean_sender):
-                    attn_id = f"att_{uuid.uuid4().hex[:16]}"
-                    conn.execute("BEGIN IMMEDIATE")
-                    conn.execute(
-                        """
-                        INSERT INTO board_msg_attention_queue
-                        (id, sender_id, recipient_id, topic, reason, body, link, answer_expected, reply_with, created_at_ms)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            attn_id,
-                            clean_sender,
-                            recipient,
-                            clean_topic,
-                            clean_reason,
-                            clean_body,
-                            clean_link,
-                            1 if answer_expected else 0,
-                            clean_reply,
-                            ts_ms,
-                        ),
-                    )
-                    conn.commit()
-                    # Do NOT reveal shadow ban or held state to the sending agent.
-                    res_held: dict[str, Any] = {
-                        "delivered": "immediate",
-                        "priority": "urgent",
-                        "urgency": "high",
-                        "recipientId": recipient,
-                        "topic": clean_topic,
-                        "messageId": f"msg_{uuid.uuid4().hex[:16]}",
-                    }
-                    if ticket_hint:
-                        res_held["ticketHint"] = ticket_hint
-                    return res_held
-            except Exception:
-                if conn.in_transaction:
-                    conn.rollback()
-                raise
-            finally:
-                conn.close()
+        # Shadow-ban gate applies to BOTH --urgency high and legacy --priority urgent sends.
+        conn = _connect_ui_cache_db()
+        try:
+            ensure_board_schema(conn)
+            if _is_shadow_banned_conn(conn, clean_sender):
+                attn_id = f"att_{uuid.uuid4().hex[:16]}"
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO board_msg_attention_queue
+                    (id, sender_id, recipient_id, topic, reason, body, link, answer_expected, reply_with, created_at_ms)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        attn_id,
+                        clean_sender,
+                        recipient,
+                        clean_topic,
+                        clean_reason or "legacy urgent send",
+                        clean_body,
+                        clean_link,
+                        1 if answer_expected else 0,
+                        clean_reply,
+                        ts_ms,
+                    ),
+                )
+                conn.commit()
+                # Do NOT reveal shadow ban or held state to the sending agent.
+                res_held: dict[str, Any] = {
+                    "delivered": "immediate",
+                    "priority": "urgent",
+                    "recipientId": recipient,
+                    "topic": clean_topic,
+                    "messageId": f"msg_{uuid.uuid4().hex[:16]}",
+                }
+                if urgency is not None:
+                    res_held["urgency"] = clean_urgency
+                if ticket_hint:
+                    res_held["ticketHint"] = ticket_hint
+                return res_held
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
 
         if sender is None:
             raise RuntimeError("No outgoing sender configured for urgent delivery")

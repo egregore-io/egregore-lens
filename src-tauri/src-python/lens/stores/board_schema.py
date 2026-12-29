@@ -385,6 +385,7 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_board_msg_infractions_agent ON board_msg_infractions (agent_id, created_at_ms DESC)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_board_msg_infractions_agent_msg ON board_msg_infractions (agent_id, message_id) WHERE message_id IS NOT NULL AND message_id <> ''",
     """
     CREATE TABLE IF NOT EXISTS board_msg_shadow_bans (
         agent_id TEXT PRIMARY KEY,

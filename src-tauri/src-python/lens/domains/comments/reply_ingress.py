@@ -695,7 +695,7 @@ class ReplyIngress:
             "board_msg_attention_list",
             "board_msg_attention_mark_reported",
         ):
-            return await self._admit_board_inbox(request)
+            return await self._admit_board_inbox(request, pid)
         if request.get("kind") in ("needs_you_request", "needs_you_resolve", "needs_you_list"):
             return await self._admit_needs_you(request, pid)
         if request.get("kind") == "cli_invoke":
@@ -815,9 +815,10 @@ class ReplyIngress:
         return {"v": PROTOCOL_VERSION, "ok": True, "ref": ref, "thread_id": entry["thread_id"],
                 "entry_id": entry["id"], "warning": None}
 
-    async def _admit_board_inbox(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def _admit_board_inbox(self, request: dict[str, Any], pid: int = 0) -> dict[str, Any]:
         from lens.domains.board import delivery as board_delivery
         from lens.domains.board import inbox as board_inbox
+        from lens.domains.projects.ticket_caller import identify
 
         kind = request.get("kind")
         keys = set(request)
@@ -871,6 +872,14 @@ class ReplyIngress:
                     return _refusal("invalid")
                 if not isinstance(answer_expected, bool) or not isinstance(envelope, bool):
                     return _refusal("invalid")
+                effective_sender = sender_id
+                if pid > 0:
+                    try:
+                        peer_id, peer_kind = await asyncio.to_thread(identify, pid, False)
+                        if peer_kind == "agent" and peer_id:
+                            effective_sender = peer_id
+                    except ValueError:
+                        return {"v": PROTOCOL_VERSION, "ok": False, "code": "forbidden", "message": "Verified local agent identity is required."}
                 sender = board_delivery.make_nexus_sender(self._app_handle)
                 result = await asyncio.to_thread(
                     board_inbox.send_message,
@@ -884,73 +893,92 @@ class ReplyIngress:
                     reply_with=reply_with,
                     link=link,
                     envelope=envelope,
-                    sender_id=sender_id,
+                    sender_id=effective_sender,
                     sender=sender,
                 )
                 return {"v": PROTOCOL_VERSION, "ok": True, **result}
 
-            if kind == "board_msg_infraction_record":
-                if not _BOARD_MSG_INFRACTION_KEYS <= keys or keys - _BOARD_MSG_INFRACTION_KEYS - _BOARD_MSG_INFRACTION_OPTIONAL_KEYS:
-                    return _refusal("invalid")
-                agent_id = request["agentId"]
-                reason = request["reason"]
-                issued_by = request.get("issuedBy", "pm")
-                message_id = request.get("messageId")
-                note = request.get("note", "")
-                if not all(isinstance(v, str) for v in (agent_id, reason, issued_by, note)):
-                    return _refusal("invalid")
-                if message_id is not None and not isinstance(message_id, str):
-                    return _refusal("invalid")
-                result = await asyncio.to_thread(
-                    board_inbox.record_infraction,
-                    agent_id=agent_id,
-                    reason=reason,
-                    issued_by=issued_by,
-                    message_id=message_id,
-                    note=note,
-                )
-                return {"v": PROTOCOL_VERSION, "ok": True, **result}
+            if kind in (
+                "board_msg_infraction_record",
+                "board_msg_shadow_ban_lift",
+                "board_msg_attention_list",
+                "board_msg_attention_mark_reported",
+            ):
+                if pid <= 0:
+                    return {"v": PROTOCOL_VERSION, "ok": False, "code": "forbidden", "message": "Verified local peer identity is required."}
+                try:
+                    peer_id, peer_kind = await asyncio.to_thread(identify, pid, False)
+                except ValueError:
+                    return {"v": PROTOCOL_VERSION, "ok": False, "code": "forbidden", "message": "Verified local peer identity is required."}
+                try:
+                    await asyncio.to_thread(
+                        board_inbox.require_pm_or_operator,
+                        peer_id,
+                        actor_kind=peer_kind,
+                    )
+                except PermissionError as exc:
+                    return {"v": PROTOCOL_VERSION, "ok": False, "code": "forbidden", "message": str(exc)}
 
-            if kind == "board_msg_shadow_ban_lift":
-                if not _BOARD_MSG_SHADOW_BAN_LIFT_KEYS <= keys or keys - _BOARD_MSG_SHADOW_BAN_LIFT_KEYS - _BOARD_MSG_SHADOW_BAN_LIFT_OPTIONAL_KEYS:
-                    return _refusal("invalid")
-                agent_id = request["agentId"]
-                lifted_by = request.get("liftedBy", "pm")
-                if not all(isinstance(v, str) for v in (agent_id, lifted_by)):
-                    return _refusal("invalid")
-                result = await asyncio.to_thread(
-                    board_inbox.lift_shadow_ban,
-                    agent_id=agent_id,
-                    lifted_by=lifted_by,
-                )
-                return {"v": PROTOCOL_VERSION, "ok": True, **result}
+                if kind == "board_msg_infraction_record":
+                    if not _BOARD_MSG_INFRACTION_KEYS <= keys or keys - _BOARD_MSG_INFRACTION_KEYS - _BOARD_MSG_INFRACTION_OPTIONAL_KEYS:
+                        return _refusal("invalid")
+                    agent_id = request["agentId"]
+                    reason = request["reason"]
+                    message_id = request.get("messageId")
+                    note = request.get("note", "")
+                    if not all(isinstance(v, str) for v in (agent_id, reason, note)):
+                        return _refusal("invalid")
+                    if message_id is not None and not isinstance(message_id, str):
+                        return _refusal("invalid")
+                    result = await asyncio.to_thread(
+                        board_inbox.record_infraction,
+                        agent_id=agent_id,
+                        reason=reason,
+                        issued_by=peer_id,
+                        message_id=message_id,
+                        note=note,
+                    )
+                    return {"v": PROTOCOL_VERSION, "ok": True, **result}
 
-            if kind == "board_msg_attention_list":
-                if not _BOARD_MSG_ATTENTION_LIST_KEYS <= keys or keys - _BOARD_MSG_ATTENTION_LIST_KEYS - _BOARD_MSG_ATTENTION_LIST_OPTIONAL_KEYS:
-                    return _refusal("invalid")
-                recipient = request.get("recipient")
-                unreported_only = request.get("unreportedOnly", True)
-                limit = request.get("limit", 200)
-                if recipient is not None and not isinstance(recipient, str):
-                    return _refusal("invalid")
-                if not isinstance(unreported_only, bool) or not isinstance(limit, int) or isinstance(limit, bool):
-                    return _refusal("invalid")
-                items = await asyncio.to_thread(
-                    board_inbox.list_attention_items,
-                    recipient_id=recipient,
-                    unreported_only=unreported_only,
-                    limit=limit,
-                )
-                return {"v": PROTOCOL_VERSION, "ok": True, "items": items}
+                if kind == "board_msg_shadow_ban_lift":
+                    if not _BOARD_MSG_SHADOW_BAN_LIFT_KEYS <= keys or keys - _BOARD_MSG_SHADOW_BAN_LIFT_KEYS - _BOARD_MSG_SHADOW_BAN_LIFT_OPTIONAL_KEYS:
+                        return _refusal("invalid")
+                    agent_id = request["agentId"]
+                    if not isinstance(agent_id, str):
+                        return _refusal("invalid")
+                    result = await asyncio.to_thread(
+                        board_inbox.lift_shadow_ban,
+                        agent_id=agent_id,
+                        lifted_by=peer_id,
+                    )
+                    return {"v": PROTOCOL_VERSION, "ok": True, **result}
 
-            if kind == "board_msg_attention_mark_reported":
-                if keys != _BOARD_MSG_ATTENTION_MARK_KEYS:
-                    return _refusal("invalid")
-                raw_ids = request["ids"]
-                if not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
-                    return _refusal("invalid")
-                count = await asyncio.to_thread(board_inbox.mark_attention_reported, ids=raw_ids)
-                return {"v": PROTOCOL_VERSION, "ok": True, "markedReported": count}
+                if kind == "board_msg_attention_list":
+                    if not _BOARD_MSG_ATTENTION_LIST_KEYS <= keys or keys - _BOARD_MSG_ATTENTION_LIST_KEYS - _BOARD_MSG_ATTENTION_LIST_OPTIONAL_KEYS:
+                        return _refusal("invalid")
+                    recipient = request.get("recipient")
+                    unreported_only = request.get("unreportedOnly", True)
+                    limit = request.get("limit", 200)
+                    if recipient is not None and not isinstance(recipient, str):
+                        return _refusal("invalid")
+                    if not isinstance(unreported_only, bool) or not isinstance(limit, int) or isinstance(limit, bool):
+                        return _refusal("invalid")
+                    items = await asyncio.to_thread(
+                        board_inbox.list_attention_items,
+                        recipient_id=recipient,
+                        unreported_only=unreported_only,
+                        limit=limit,
+                    )
+                    return {"v": PROTOCOL_VERSION, "ok": True, "items": items}
+
+                if kind == "board_msg_attention_mark_reported":
+                    if keys != _BOARD_MSG_ATTENTION_MARK_KEYS:
+                        return _refusal("invalid")
+                    raw_ids = request["ids"]
+                    if not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
+                        return _refusal("invalid")
+                    count = await asyncio.to_thread(board_inbox.mark_attention_reported, ids=raw_ids)
+                    return {"v": PROTOCOL_VERSION, "ok": True, "markedReported": count}
         except ValueError as exc:
             return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc)}
         except Exception as exc:  # noqa: BLE001 - one connection never takes the door down

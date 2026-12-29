@@ -335,11 +335,11 @@ GATE_FIXES = {
   },
   "surfaceWholeScreenInvalid": {
     "violation": "surface wholeScreen declaration is invalid",
-    "fix": "Use { eligible?: boolean, leftTabs?: (up to 2), rightTabs?: (up to 3) } with unique id and label on each tab"
+    "fix": "Use { eligible?: boolean, leftTabs?: (up to 4), rightTabs?: (up to 4) } with unique id and label on each tab"
   },
   "fileEditorWholeScreenInvalid": {
     "violation": "file editor wholeScreen declaration is invalid",
-    "fix": "Use { eligible?: boolean, leftTab?: { id, label, icon? }, rightTabs?: (up to 3) } with unique id and label on each tab"
+    "fix": "Use { eligible?: boolean, leftTab?: { id, label, icon? }, rightTabs?: (up to 4) } with unique id and label on each tab"
   },
   "panePickerRegionInvalid": {
     "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
@@ -1338,8 +1338,8 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     ws_rec is None
                     or _extra_key(ws_rec, ("eligible", "leftTabs", "rightTabs"))
                     or ("eligible" in ws_rec and not isinstance(ws_rec.get("eligible"), bool))
-                    or ("leftTabs" in ws_rec and (not isinstance(ws_rec.get("leftTabs"), list) or len(ws_rec["leftTabs"]) > 2 or not all(_ws_left(x) for x in ws_rec["leftTabs"]) or not _ws_unique_ids(ws_rec["leftTabs"])))
-                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 3 or not all(_ws_right(x) for x in ws_rec["rightTabs"]) or not _ws_unique_ids(ws_rec["rightTabs"])))
+                    or ("leftTabs" in ws_rec and (not isinstance(ws_rec.get("leftTabs"), list) or len(ws_rec["leftTabs"]) > 4 or not all(_ws_left(x) for x in ws_rec["leftTabs"]) or not _ws_unique_ids(ws_rec["leftTabs"])))
+                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 4 or not all(_ws_right(x) for x in ws_rec["rightTabs"]) or not _ws_unique_ids(ws_rec["rightTabs"])))
                 ):
                     return _gate(folder, f"{locus}.wholeScreen", "surfaceWholeScreenInvalid")
 
@@ -1488,7 +1488,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     or _extra_key(ws_rec, ("eligible", "leftTab", "rightTabs"))
                     or ("eligible" in ws_rec and not isinstance(ws_rec.get("eligible"), bool))
                     or ("leftTab" in ws_rec and not _fe_left(ws_rec.get("leftTab")))
-                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 3 or not all(_fe_right(x) for x in ws_rec["rightTabs"]) or not _fe_unique_ids(ws_rec["rightTabs"])))
+                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 4 or not all(_fe_right(x) for x in ws_rec["rightTabs"]) or not _fe_unique_ids(ws_rec["rightTabs"])))
                 ):
                     return _gate(folder, f"{locus}.wholeScreen", "fileEditorWholeScreenInvalid")
 

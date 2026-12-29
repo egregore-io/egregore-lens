@@ -14,6 +14,7 @@ import {
 import { Home, Lock, Plus, Search, Settings } from "lucide-react";
 import { StampedIcon } from "@/ui/design/icons/StampedIcon";
 import { FoldMotion } from "@/ui/features/projects/rail/FoldMotion";
+import { MAX_WHOLE_SCREEN_LEFT_TABS } from "@/ui/workbench/wholeScreen";
 import { PagesDrawer } from "./PagesDrawer";
 import type { RailPage } from "./railPages";
 import { useSlidingPlate } from "./useSlidingPlate";
@@ -40,7 +41,7 @@ export type LeftRailProps = {
   windowId: string;
   /** Single-tab shorthand (backward compatible). */
   half?: WindowHalf | null;
-  /** Up to two own tabs beside Workspace (e.g. Mock-ups, or Files + Outline). */
+  /** Up to four own tabs beside Workspace (e.g. Mock-ups, Files + Outline, or four plugin tabs). */
   halves?: readonly WindowHalf[];
   /** True when the rail owner is taking the whole screen. */
   wholeScreen?: boolean;
@@ -66,7 +67,7 @@ export function LeftRail({
   const rail = useRef<HTMLElement>(null);
   const ownTabs: readonly WindowHalf[] =
     givenHalves && givenHalves.length > 0
-      ? givenHalves.slice(0, 2)
+      ? givenHalves.slice(0, MAX_WHOLE_SCREEN_LEFT_TABS)
       : half
         ? [half]
         : [];
@@ -128,6 +129,7 @@ export function LeftRail({
   const unfold = useCallback(() => latest.current(), []);
 
   const showTwoShape = ownTabs.length > 1 || wholeScreen;
+  const compactOwnTabs = ownTabs.length > 2;
 
   return (
     <aside
@@ -230,6 +232,7 @@ export function LeftRail({
                 "--lr-at": Math.max(activeOwnIndex, 0),
               } as CSSProperties
             }
+            data-compact={compactOwnTabs ? "true" : undefined}
             data-none={activeOwnIndex < 0 ? "true" : undefined}
           >
             <i aria-hidden="true" />
@@ -238,6 +241,7 @@ export function LeftRail({
                 key={tab.id}
                 type="button"
                 aria-pressed={activeOwnTab?.id === tab.id}
+                aria-label={tab.label}
                 title={tab.label}
                 data-rail-own-tab={tab.id}
                 onClick={() => selectOwn(tab.id)}

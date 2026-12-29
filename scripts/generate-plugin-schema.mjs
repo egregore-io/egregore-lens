@@ -964,8 +964,8 @@ export function validateRawPluginManifest(
           !isRecord(ws) ||
           !!firstExtraKey(ws, ["eligible", "leftTabs", "rightTabs"]) ||
           (ws.eligible !== undefined && typeof ws.eligible !== "boolean") ||
-          (ws.leftTabs !== undefined && (!Array.isArray(ws.leftTabs) || ws.leftTabs.length > 2 || !ws.leftTabs.every(validLeftTab) || !uniqueTabIds(ws.leftTabs))) ||
-          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 3 || !ws.rightTabs.every(validRightTab) || !uniqueTabIds(ws.rightTabs)))
+          (ws.leftTabs !== undefined && (!Array.isArray(ws.leftTabs) || ws.leftTabs.length > 4 || !ws.leftTabs.every(validLeftTab) || !uniqueTabIds(ws.leftTabs))) ||
+          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 4 || !ws.rightTabs.every(validRightTab) || !uniqueTabIds(ws.rightTabs)))
         ) {
           return fail(folder, \`\${locus}.wholeScreen\`, "surfaceWholeScreenInvalid");
         }
@@ -1135,7 +1135,7 @@ export function validateRawPluginManifest(
           !!firstExtraKey(ws, ["eligible", "leftTab", "rightTabs"]) ||
           (ws.eligible !== undefined && typeof ws.eligible !== "boolean") ||
           (ws.leftTab !== undefined && !validLeftTab(ws.leftTab)) ||
-          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 3 || !ws.rightTabs.every(validRightTab) || !uniqueRightIds(ws.rightTabs)))
+          (ws.rightTabs !== undefined && (!Array.isArray(ws.rightTabs) || ws.rightTabs.length > 4 || !ws.rightTabs.every(validRightTab) || !uniqueRightIds(ws.rightTabs)))
         ) {
           return fail(folder, \`\${locus}.wholeScreen\`, "fileEditorWholeScreenInvalid");
         }
@@ -2560,8 +2560,8 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     ws_rec is None
                     or _extra_key(ws_rec, ("eligible", "leftTabs", "rightTabs"))
                     or ("eligible" in ws_rec and not isinstance(ws_rec.get("eligible"), bool))
-                    or ("leftTabs" in ws_rec and (not isinstance(ws_rec.get("leftTabs"), list) or len(ws_rec["leftTabs"]) > 2 or not all(_ws_left(x) for x in ws_rec["leftTabs"]) or not _ws_unique_ids(ws_rec["leftTabs"])))
-                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 3 or not all(_ws_right(x) for x in ws_rec["rightTabs"]) or not _ws_unique_ids(ws_rec["rightTabs"])))
+                    or ("leftTabs" in ws_rec and (not isinstance(ws_rec.get("leftTabs"), list) or len(ws_rec["leftTabs"]) > 4 or not all(_ws_left(x) for x in ws_rec["leftTabs"]) or not _ws_unique_ids(ws_rec["leftTabs"])))
+                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 4 or not all(_ws_right(x) for x in ws_rec["rightTabs"]) or not _ws_unique_ids(ws_rec["rightTabs"])))
                 ):
                     return _gate(folder, f"{locus}.wholeScreen", "surfaceWholeScreenInvalid")
 
@@ -2710,7 +2710,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     or _extra_key(ws_rec, ("eligible", "leftTab", "rightTabs"))
                     or ("eligible" in ws_rec and not isinstance(ws_rec.get("eligible"), bool))
                     or ("leftTab" in ws_rec and not _fe_left(ws_rec.get("leftTab")))
-                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 3 or not all(_fe_right(x) for x in ws_rec["rightTabs"]) or not _fe_unique_ids(ws_rec["rightTabs"])))
+                    or ("rightTabs" in ws_rec and (not isinstance(ws_rec.get("rightTabs"), list) or len(ws_rec["rightTabs"]) > 4 or not all(_fe_right(x) for x in ws_rec["rightTabs"]) or not _fe_unique_ids(ws_rec["rightTabs"])))
                 ):
                     return _gate(folder, f"{locus}.wholeScreen", "fileEditorWholeScreenInvalid")
 

@@ -324,9 +324,11 @@ export interface LensActionItemsRuntime {
 /** Core comment threads (wire domain `comments`). */
 export interface LensCommentsRuntime {
   /** Optional capability flags advertised by the active comments bridge. */
-  capabilities?: {
+  readonly capabilities?: {
     readonly deliveryStates: boolean;
   };
+  /** Subscribe to live capability updates when the bridge connects, reconnects, or drops. */
+  subscribeCapabilities?(listener: (capabilities: { readonly deliveryStates: boolean }) => void): () => void;
   /** Where the files of comments are. Absent: comments take none here. */
   files?: import("@/ports/attachments/AttachmentStore").AttachmentStore;
   subscribeSubject?(subject: import("./types/comments").CommentSubjectFilter, invalidate: () => void): () => void;

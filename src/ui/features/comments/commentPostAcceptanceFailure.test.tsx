@@ -530,4 +530,58 @@ describe("three-state comment delivery presentation and host recording", () => {
     );
     expect(screen.getByRole("status").textContent).toContain("Not sure it arrived at @scout");
   });
+
+  it("propagates live deliveryStates updates through sharedComments and runtimeCommentsPort into UI without reload", async () => {
+    const { useEffect, useState } = await import("react");
+    const { act } = await import("@testing-library/react");
+    const { sharedComments } = await import("@/runtime/implementations/sharedComments");
+    const { createRuntimeCommentsPort } = await import("@/ports/comments/runtimeCommentsPort");
+
+    let pushCaps: ((caps: { readonly deliveryStates: boolean }) => void) | null = null;
+    const bridge = {
+      deliveryStates: false,
+      operations: ["listThreads"],
+      call: async () => ({ ok: true as const, value: { threads: [], threads_before: null, last_sent: null } }),
+      watch: () => () => {},
+      boardChanged: () => {},
+      onCapabilities(changed: (caps: { readonly deliveryStates: boolean }) => void) {
+        pushCaps = changed;
+        return () => { pushCaps = null; };
+      },
+    };
+    const runtime = sharedComments({ review: {} } as never, bridge);
+    const port = createRuntimeCommentsPort(runtime);
+    const acceptedView = entryWithReceipt("accepted_by_bus");
+
+    function LiveNote() {
+      const [caps, setCaps] = useState(port.capabilities);
+      useEffect(() => port.subscribeCapabilities?.((next) => setCaps(next)), []);
+      return (
+        <CommentDeliveryNote
+          entry={acceptedView}
+          controls={{
+            nameForRecipient: () => "scout",
+            sendingTo: null,
+            outcomes: null,
+            capabilities: caps,
+            isRecipientBusy: () => false,
+          }}
+        />
+      );
+    }
+
+    const { unmount } = render(<LiveNote />);
+    expect(screen.getByText("Sent to @scout")).toBeTruthy();
+
+    await act(async () => { pushCaps!({ deliveryStates: true }); });
+    expect(port.capabilities?.deliveryStates).toBe(true);
+    expect(screen.getByText("Taken by Nexus for @scout")).toBeTruthy();
+
+    await act(async () => { pushCaps!({ deliveryStates: false }); });
+    expect(port.capabilities?.deliveryStates).toBe(false);
+    expect(screen.getByText("Sent to @scout")).toBeTruthy();
+
+    unmount();
+    expect(pushCaps).toBeNull();
+  });
 });

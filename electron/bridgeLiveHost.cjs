@@ -278,6 +278,25 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
   const recentRecordedTurns = [];
   const latestStateEvents = new Map();
   const subscribers = new Set();
+  const statusListeners = new Set();
+
+  function notifyStatus() {
+    for (const listener of statusListeners) {
+      try {
+        listener(lastStatus);
+      } catch {
+        // Never let a listener break status delivery.
+      }
+    }
+  }
+
+  function onStatusChange(listener) {
+    if (typeof listener !== "function") return () => {};
+    statusListeners.add(listener);
+    return () => {
+      statusListeners.delete(listener);
+    };
+  }
 
   function resetCatchupState() {
     baseSubscribed = null;
@@ -533,6 +552,7 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
           if (event.type === "status") {
             lastStatus = event.status;
             if (!event.status.available) resetCatchupState();
+            notifyStatus();
           } else if (event.type === "subscribed") {
             seedFromSubscribed(event);
           } else if (event.type === "event") {
@@ -661,11 +681,14 @@ function createBridgeLiveHost({ load, nexusHome, warn = () => {} }) {
     resetCatchupState();
     client?.stop?.();
     client = null;
+    lastStatus = { available: false, reason: "stopped" };
+    notifyStatus();
   }
 
   return {
     connect,
     stop,
+    onStatusChange,
     getStatus: () => lastStatus,
   };
 }

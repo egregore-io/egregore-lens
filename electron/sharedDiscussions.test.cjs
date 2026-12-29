@@ -352,6 +352,12 @@ test("a paired owner uses the same commands and gets pushes until the phone disc
   const caps = await invoke("comments.capabilities");
   assert.ok(caps.operations.includes("listThreads"));
   assert.equal(caps.deliveryStates, false);
+  assert.equal(await discussions.deliveryStatesWhenReady(), false);
+  live.deliveryStates = () => true;
+  const enabledCaps = await invoke("comments.capabilities");
+  assert.equal(enabledCaps.deliveryStates, true);
+  assert.equal(await discussions.deliveryStatesWhenReady(), true);
+  live.deliveryStates = () => false;
   const event = "lens:phone-discussions";
   send({ type: "subscribe", event });
   assert.equal(host.listeners.size, 1);
@@ -417,4 +423,122 @@ test("renaming a project page via write or rename moves its file identity before
     renamed_from_path: "/proj/plans/offline-old.md",
   });
   assert.equal(offline.comments_stayed, true);
+});
+
+test("propagates delivery_states capability from cold boot through connect, reconnect, and loss", async () => {
+  const { createBridgeLiveHost } = require("./bridgeLiveHost.cjs");
+  let emitBridgeEvent = null;
+  const bridgeLiveHost = createBridgeLiveHost({
+    nexusHome: "/tmp/synthetic-nexus",
+    load: () => ({
+      createBridgeLiveClient: ({ onEvent }) => {
+        emitBridgeEvent = onEvent;
+        return { start() {}, stop() {}, resetOffsets() {} };
+      },
+    }),
+  });
+  const deliveryStatesEnabled = () => {
+    const caps = bridgeLiveHost.getStatus()?.capabilities;
+    return Array.isArray(caps) && caps.includes("delivery_states");
+  };
+  const { discussions, began } = lens({
+    marker: ON,
+    parts: { deliveryStatesEnabled },
+  });
+  await began;
+  discussions.host().deliveryStates = deliveryStatesEnabled;
+
+  const handlers = new Map();
+  const listeners = new Map();
+  const ipcMain = {
+    handle: (ch, fn) => handlers.set(ch, fn),
+    on: (ch, fn) => listeners.set(ch, fn),
+  };
+  const pushed = [];
+  const sender = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    send: (ch, payload) => pushed.push([ch, payload]),
+  });
+
+  bridgeLiveHost.connect(ipcMain, () => {});
+  bridgeLiveHost.onStatusChange(() => discussions.notifyCapabilities());
+  discussions.connect(ipcMain, () => {});
+
+  // Cold boot: before bridgeLiveHost starts, deliveryStates is false.
+  assert.equal(await discussions.deliveryStatesWhenReady(), false);
+  const initialCaps = await handlers.get("lens:discussions-capabilities")({ sender });
+  assert.deepEqual(initialCaps, { deliveryStates: false });
+
+  // Renderer triggers lazy bridge startup via status read, then bridge advertises delivery_states.
+  await handlers.get("lens:bridge-live-status")({});
+  emitBridgeEvent({
+    type: "status",
+    status: { available: true, capabilities: ["live_wal", "delivery_states"] },
+  });
+  await settle();
+  assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: true }]);
+  assert.equal(await discussions.deliveryStatesWhenReady(), true);
+
+  // Reconnect without delivery_states drops UI back to false without reload.
+  emitBridgeEvent({
+    type: "status",
+    status: { available: true, capabilities: ["live_wal"] },
+  });
+  await settle();
+  assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: false }]);
+
+  // Re-advertise then stop cleanly.
+  emitBridgeEvent({
+    type: "status",
+    status: { available: true, capabilities: ["live_wal", "delivery_states"] },
+  });
+  await settle();
+  assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: true }]);
+  bridgeLiveHost.stop();
+  await settle();
+  assert.deepEqual(pushed.at(-1), ["lens:discussions-capabilities", { deliveryStates: false }]);
+});
+
+test("capabilities pull before watch still drops old watches on main-frame navigation", async () => {
+  const { discussions, began } = lens({ marker: ON });
+  await began;
+  const host = discussions.host();
+  const subjectListeners = new Map();
+  host.comments.subscribeSubject = (subject, listener) => {
+    const key = subject.id;
+    subjectListeners.set(key, listener);
+    return () => { if (subjectListeners.get(key) === listener) subjectListeners.delete(key); };
+  };
+
+  const handlers = new Map();
+  const listeners = new Map();
+  const ipcMain = {
+    handle: (ch, fn) => handlers.set(ch, fn),
+    on: (ch, fn) => listeners.set(ch, fn),
+  };
+  discussions.connect(ipcMain, () => {});
+
+  const sent = [];
+  const sender = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    send: (ch, payload) => sent.push([ch, payload]),
+  });
+
+  // Capabilities pull happens first before WATCH.
+  await handlers.get("lens:discussions-capabilities")({ sender });
+  listeners.get("lens:discussions-watch")({ sender }, "w1", { id: "A" });
+  await settle();
+  assert.equal(subjectListeners.has("A"), true);
+
+  // Main-frame navigation must drop watch A so reusing w1 binds B cleanly.
+  sender.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  assert.equal(subjectListeners.has("A"), false);
+
+  listeners.get("lens:discussions-watch")({ sender }, "w1", { id: "B" });
+  await settle();
+  assert.equal(subjectListeners.has("B"), true);
+
+  subjectListeners.get("A")?.();
+  subjectListeners.get("B")();
+  assert.deepEqual(sent, [["lens:discussions-changed", "w1"]]);
 });

@@ -92,6 +92,8 @@ export type Parts = {
   fetch?: typeof fetch;
   /** An event's name for Lens's log, never a text, a name or a token. */
   warn(event: string): void;
+  /** Whether the connected bridge advertises delivery settlement capability for 3-state comment status. */
+  deliveryStatesEnabled?: boolean | (() => boolean);
 };
 
 type Links = readonly ProjectRuntimeLink[];
@@ -332,9 +334,14 @@ export function sharedDiscussionsHost(parts: Parts) {
     } catch { /* It may have gone out. */ }
     return { state: "unknown" };
   }
+  const deliveryStatesOn = () =>
+    typeof parts.deliveryStatesEnabled === "function"
+      ? parts.deliveryStatesEnabled()
+      : parts.deliveryStatesEnabled === true;
   const delivery = commentDelivery({
     messages: parts.messages, person: personNow, elsewhere, warn,
     source: () => visit?.source ?? null, live: currentId,
+    deliveryStatesEnabled: deliveryStatesOn,
     address: (entryId, recipients) => comments.address(entryId, recipients),
     addressTogether: (sends) => comments.addressTogether!(sends),
     record: (snapshotId, answer) => comments.recordReceipt(snapshotId, answer),
@@ -620,6 +627,8 @@ export function sharedDiscussionsHost(parts: Parts) {
     },
     /** The Board says which ticket or decision changed, or null when any may have. */
     boardChanged: facts.told,
+    /** Whether 3-state post-acceptance delivery status is enabled by the connected bridge. */
+    deliveryStates: deliveryStatesOn,
     start() {
       if (running) return;
       running = true;

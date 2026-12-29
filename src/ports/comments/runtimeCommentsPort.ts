@@ -282,7 +282,12 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
     | "observeFile" | "listFileChanges"
   >> {
   return {
-    capabilities: { deliveryStates: runtime.capabilities?.deliveryStates === true },
+    get capabilities() {
+      return { deliveryStates: runtime.capabilities?.deliveryStates === true };
+    },
+    ...(runtime.subscribeCapabilities
+      ? { subscribeCapabilities: (listener) => runtime.subscribeCapabilities!(listener) }
+      : {}),
     ...(runtime.files ? { attachments: runtime.files } : {}),
     subjectKey,
     listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),

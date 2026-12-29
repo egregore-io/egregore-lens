@@ -622,6 +622,8 @@ export type CommentsCapabilities = Readonly<{
 export interface CommentsPort {
   /** Capabilities advertised by the active comments bridge (all opt-in flags default to false). */
   readonly capabilities?: CommentsCapabilities;
+  /** Subscribe to live capability changes (connect, reconnect, disconnect). */
+  subscribeCapabilities?(listener: (capabilities: CommentsCapabilities) => void): () => void;
   /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
   listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
   listTaskCommentThreads?(taskIds: readonly string[]): Promise<ProjectTaskCommentThread[]>;

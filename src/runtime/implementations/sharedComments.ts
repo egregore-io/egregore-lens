@@ -24,9 +24,35 @@ export function sharedComments(former: LensCommentsRuntime, bridge: DiscussionsB
   const shared = Object.fromEntries(bridge.operations.filter(name => !name.startsWith("review.")).map(name => [name, command(name)]));
   const { review } = former;
   const files = window.lensElectron?.commentFiles;
+  let deliveryStates = bridge.deliveryStates === true;
+  const capabilityListeners = new Set<(caps: { readonly deliveryStates: boolean }) => void>();
+  let stopBridgeCaps: (() => void) | null = null;
+  const ensureBridgeCaps = () => {
+    if (stopBridgeCaps || !bridge.onCapabilities) return;
+    stopBridgeCaps = bridge.onCapabilities((caps) => {
+      const next = caps.deliveryStates === true;
+      if (next === deliveryStates) return;
+      deliveryStates = next;
+      const snapshot = { deliveryStates };
+      for (const listener of capabilityListeners) listener(snapshot);
+    });
+  };
   return {
     ...shared as unknown as LensCommentsRuntime,
-    capabilities: { deliveryStates: bridge.deliveryStates === true },
+    get capabilities() {
+      return { deliveryStates };
+    },
+    subscribeCapabilities(listener) {
+      ensureBridgeCaps();
+      capabilityListeners.add(listener);
+      return () => {
+        capabilityListeners.delete(listener);
+        if (capabilityListeners.size === 0 && stopBridgeCaps) {
+          stopBridgeCaps();
+          stopBridgeCaps = null;
+        }
+      };
+    },
     ...(files ? { files: commentFiles(files, getPathForFile) } : {}),
     review: "open" in reviews ? {
       ...sharedReviews(() => reviews as unknown as ReturnType<typeof reviewCommands>),

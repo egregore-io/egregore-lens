@@ -221,6 +221,7 @@ declare global {
       readonly discussions?: {
         readonly localAgentRepliesOnly?: boolean;
         readonly deliveryStates?: boolean;
+        onCapabilities?(changed: (caps: { readonly deliveryStates: boolean }) => void): () => void;
         readonly operations: readonly string[];
         call(operation: string, args: unknown[]): Promise<{ ok: true; value: unknown } | { ok: false; kind: string | null; message: string }>;
         watch(subject: import("@/runtime/types/comments").CommentSubjectFilter | null, changed: () => void): () => void;

@@ -17,6 +17,7 @@ const WATCH = "lens:discussions-watch";
 const UNWATCH = "lens:discussions-unwatch";
 const BOARD = "lens:discussions-board";
 const CHANGED = "lens:discussions-changed";
+const CAPABILITIES = "lens:discussions-capabilities";
 const REPLY_INSTRUCTION_SET = "lens:discussions-reply-instruction-set";
 
 // Versions of files and design runs stay where they are. All else is a discussion.
@@ -210,21 +211,40 @@ function createSharedDiscussions({ invoke, load, parts, warn }) {
 
   function connect(ipcMain, assertWindow) {
     const watches = new Map();
+    const capabilitySenders = new Set();
     const known = new WeakSet();
     function drop(sender) {
       const mine = watches.get(sender);
       watches.delete(sender);
+      capabilitySenders.delete(sender);
       for (const stop of mine?.values() ?? []) stop();
+    }
+    const readCapabilities = async () => {
+      const started = await ready;
+      return { deliveryStates: Boolean(started?.deliveryStates?.()) };
+    };
+    pushCapabilities = () => {
+      void readCapabilities().then(caps => {
+        for (const sender of [...capabilitySenders]) {
+          if (sender.isDestroyed?.()) {
+            capabilitySenders.delete(sender);
+            continue;
+          }
+          try { sender.send(CAPABILITIES, caps); } catch { capabilitySenders.delete(sender); }
+        }
+      });
+    };
+    function trackSender(sender) {
+      if (known.has(sender)) return;
+      known.add(sender);
+      sender.once?.("destroyed", () => drop(sender));
+      // A window that loads again watches anew.
+      sender.on?.("did-start-navigation", details => { if (details.isMainFrame && !details.isSameDocument) drop(sender); });
     }
     function watchesOf(sender) {
       let mine = watches.get(sender);
       if (!mine) {
-        if (!known.has(sender)) {
-          known.add(sender);
-          sender.once("destroyed", () => drop(sender));
-          // A window that loads again watches anew.
-          sender.on("did-start-navigation", details => { if (details.isMainFrame && !details.isSameDocument) drop(sender); });
-        }
+        trackSender(sender);
         watches.set(sender, mine = new Map());
       }
       return mine;
@@ -239,6 +259,13 @@ function createSharedDiscussions({ invoke, load, parts, warn }) {
     ipcMain.handle(CALL, async (event, operation, args) => {
       try { assertWindow(event); } catch { return { ok: false, kind: "forbidden", message: REFUSAL }; }
       return call(operation, args);
+    });
+    ipcMain.handle(CAPABILITIES, async event => {
+      if (!allowed(event)) return { deliveryStates: false };
+      const { sender } = event;
+      capabilitySenders.add(sender);
+      trackSender(sender);
+      return readCapabilities();
     });
     ipcMain.on(WATCH, async (event, id, subject) => {
       if (!allowed(event)) return;
@@ -309,8 +336,14 @@ function createSharedDiscussions({ invoke, load, parts, warn }) {
     const started = await ready;
     return started && operations(started);
   };
+  const deliveryStatesWhenReady = async () => {
+    const started = await ready;
+    return Boolean(started?.deliveryStates?.());
+  };
+  let pushCapabilities = () => {};
+  const notifyCapabilities = () => { pushCapabilities(); };
 
-  return (discussions = { admit, connect, start, on, operationsWhenReady, phone, heard, reviewContent, reviewOf, host: () => host, stop: () => { stopped = true; host?.stop(); } });
+  return (discussions = { admit, connect, start, on, operationsWhenReady, deliveryStatesWhenReady, notifyCapabilities, phone, heard, reviewContent, reviewOf, host: () => host, stop: () => { stopped = true; host?.stop(); } });
 }
 
 /** A private frame that Python's reply door hands on. Always an answer, never a throw. */

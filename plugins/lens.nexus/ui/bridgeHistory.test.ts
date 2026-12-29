@@ -15,6 +15,7 @@ import {
   type BridgeLiveTransport,
 } from "./bridgeChatReader";
 import { BRIDGE_SWITCH_KEYS } from "./bridgeSwitches";
+import { writePersistedLocalNodeAddress } from "./bridgeAgents";
 import { orderConversationRows } from "./conversationOrder";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
@@ -6019,6 +6020,483 @@ describe("bridgeHistory", () => {
       expect(ui.store.isGatewayHistoryAvailable()).toBe(true);
       expect(ui.sessionConversationRows("worker", "operator", liveAuthority).map((r) => r.body)).toEqual([
         "Recovered via Gateway after cold-boot status probe",
+      ]);
+    } finally {
+      ui.dispose();
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: prevElectron,
+      });
+    }
+  });
+
+  it("decides WAL pruning per turn in joinHistoryWithBridgeRows without hiding recent ended turns, splitting unended turns, or counting incomplete saved rows", () => {
+    const T = 1_700_000_000_000;
+    const makeRow = (overrides: Record<string, unknown>) =>
+      ({
+        key: "k",
+        rowSource: "live",
+        channel: null,
+        author: "worker",
+        authorKind: "agent",
+        sessionId: "s_worker",
+        mine: false,
+        when: T,
+        body: "",
+        markdownSettled: true,
+        ...overrides,
+      }) as Parameters<typeof joinHistoryWithBridgeRows>[0][number];
+
+    // 1. Ended unsaved WAL turn A at T must NOT be hidden when unrelated B saves at T+1ms.
+    const endedRecent = joinHistoryWithBridgeRows(
+      [
+        makeRow({
+          key: "saved_b",
+          rowSource: "pact",
+          bridgeTurnId: "turn_b",
+          bridgeTurnComplete: true,
+          bridgeFinished: true,
+          when: T + 1,
+          body: "Unrelated B saved 1ms later",
+        }),
+      ],
+      [
+        makeRow({
+          key: "wal_a",
+          bridgeTurnId: "turn_a",
+          bridgeWalOnly: true,
+          bridgeTurnEnded: true,
+          bridgeUnsaved: true,
+          when: T,
+          body: "Ended unsaved WAL A at T",
+        }),
+      ],
+    );
+    expect(endedRecent.map((r) => r.body)).toContain("Ended unsaved WAL A at T");
+
+    // 2. Unended WAL turn A with question at T and answer at T+65s must NOT lose its question
+    //    when unrelated B saves at T+61s.
+    const unendedMultiRow = joinHistoryWithBridgeRows(
+      [
+        makeRow({
+          key: "saved_b2",
+          rowSource: "pact",
+          bridgeTurnId: "turn_b2",
+          bridgeTurnComplete: true,
+          bridgeFinished: true,
+          when: T + 61_000,
+          body: "Unrelated B saved at T+61s",
+        }),
+      ],
+      [
+        makeRow({
+          key: "wal_a_q",
+          bridgeTurnId: "turn_a_unended",
+          bridgeWalOnly: true,
+          mine: true,
+          author: "operator",
+          authorKind: "human",
+          when: T,
+          body: "Question at T",
+        }),
+        makeRow({
+          key: "wal_a_ans",
+          bridgeTurnId: "turn_a_unended",
+          bridgeWalOnly: true,
+          bridgeUnsaved: true,
+          when: T + 65_000,
+          body: "Answer at T+65s",
+        }),
+      ],
+    );
+    expect(unendedMultiRow.map((r) => r.body)).toContain("Question at T");
+    expect(unendedMultiRow.map((r) => r.body)).toContain("Answer at T+65s");
+
+    // 3. Incomplete saved rows (bridgeTurnComplete: false / bridgeUnsaved: true) must NOT
+    //    advance the finalized watermark and hide older WAL turns.
+    const incompleteSaved = joinHistoryWithBridgeRows(
+      [
+        makeRow({
+          key: "saved_incomplete",
+          rowSource: "pact",
+          bridgeTurnId: "turn_inc",
+          bridgeTurnComplete: false,
+          bridgeUnsaved: true,
+          bridgeFinished: false,
+          when: T + 180_000,
+          body: "Incomplete saved row",
+        }),
+      ],
+      [
+        makeRow({
+          key: "wal_older",
+          bridgeTurnId: "turn_wal_older",
+          bridgeWalOnly: true,
+          bridgeTurnEnded: true,
+          bridgeUnsaved: true,
+          when: T,
+          body: "Unconfirmed WAL turn",
+        }),
+      ],
+    );
+    expect(incompleteSaved.map((r) => r.body)).toContain("Unconfirmed WAL turn");
+
+    // 4. Stale WAL-only turn whose entire turn max timestamp is >60s behind finalized saved
+    //    history is dropped as one unit, while an active live turn (!bridgeWalOnly) stays.
+    const staleDropped = joinHistoryWithBridgeRows(
+      [
+        makeRow({
+          key: "saved_final",
+          rowSource: "pact",
+          bridgeTurnId: "turn_final",
+          bridgeTurnComplete: true,
+          bridgeFinished: true,
+          when: T + 300_000,
+          body: "Finalized saved turn",
+        }),
+      ],
+      [
+        makeRow({
+          key: "wal_stale_q",
+          bridgeTurnId: "turn_stale",
+          bridgeWalOnly: true,
+          bridgeTurnEnded: true,
+          mine: true,
+          when: T,
+          body: "Stale WAL question",
+        }),
+        makeRow({
+          key: "wal_stale_a",
+          bridgeTurnId: "turn_stale",
+          bridgeWalOnly: true,
+          bridgeTurnEnded: true,
+          bridgeUnsaved: true,
+          when: T + 2_000,
+          body: "Stale WAL answer",
+        }),
+        makeRow({
+          key: "live_active",
+          bridgeTurnId: "turn_live_now",
+          bridgeWalOnly: false,
+          bridgeUnsaved: true,
+          when: T + 1_000,
+          body: "Active live turn",
+        }),
+      ],
+    );
+    expect(staleDropped.map((r) => r.body)).toEqual(["Active live turn", "Finalized saved turn"]);
+  });
+
+  it("settles Gateway fallback history despite hung observe_tail and serializes overlapping earlier paging in bridge mode", async () => {
+    const bootId = "boot_delayed_observe";
+    const localGatewayUrl = "http://127.0.0.1:4100";
+    let releasePage1!: () => void;
+    const page1Gate = new Promise<void>((resolve) => {
+      releasePage1 = resolve;
+    });
+    let page1StartedResolve!: () => void;
+    const page1Started = new Promise<void>((resolve) => {
+      page1StartedResolve = resolve;
+    });
+    const transcriptOrder: string[] = [];
+
+    const mock = createMockTransport({
+      capabilities: ["agents", "history", "live_wal", "send"],
+      onRequest: async (_method, params) => {
+        if (params?.method === "whoami") {
+          return { name: "operator", project: "default", nodeId: "node_delayed_obs" };
+        }
+        if (params?.method === "agents.roster") {
+          return {
+            livePosition: { bootId, liveSeq: 1 },
+            agents: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                harness: "claude",
+                mode: "headless",
+                computer: "local",
+                project: "default",
+                avatar: null,
+                presence: "online",
+                currentWork: null,
+                turnActive: false,
+                backgroundTasks: 0,
+                subagents: [],
+                openQuestions: [],
+                lastActiveAt: 1_700_020_002_000,
+              },
+            ],
+          };
+        }
+        if (params?.method === "local.sessionQueue.read") {
+          return { commands: [], seq: 0, revision: 0 };
+        }
+        if (params?.method === "session.history") {
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId, liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    });
+
+    const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          gatewayUrl: "bridge://local",
+          localGatewayUrl,
+          nodeId: "node_delayed_obs",
+          recordingMode: "bridge",
+          writeAuthenticated: true,
+          localOperatorName: "operator",
+          localOperatorProject: "default",
+        };
+      }
+      if (verb === "queue_snapshot") return { sessionId: "s_worker", queue: [] };
+      if (verb === "submission_recovery") {
+        return { sessionId: "s_worker", sourceGeneration: "gen-1", entries: [], dismissed: [] };
+      }
+      if (verb === "observe_tail") {
+        // Hung observe_tail: never resolves.
+        return new Promise(() => {});
+      }
+      if (verb === "session_transcript") {
+        if (args?.anchorRowId === "cursor_p1") {
+          transcriptOrder.push("earlier");
+          return {
+            mode: "append",
+            head: { root_id: "root_obs", revision: 4 },
+            events: [
+              { id: "ev_old", role: "agent", when: 1_700_010_000_000, text: "Older page row" },
+            ],
+            has_before: false,
+            cursors: {
+              before: { row_id: "cursor_p0", seq: 1 },
+              after: { row_id: "cursor_p1", seq: 2 },
+            },
+          };
+        }
+        transcriptOrder.push("latest:start");
+        page1StartedResolve();
+        await page1Gate;
+        transcriptOrder.push("latest:end");
+        return {
+          mode: "replace",
+          head: { root_id: "root_obs", revision: 4 },
+          events: [
+            { id: "ev_new", role: "agent", when: 1_700_020_000_000, text: "Latest saved row" },
+          ],
+          has_before: true,
+          cursors: {
+            before: { row_id: "cursor_p1", seq: 3 },
+            after: { row_id: "cursor_latest", seq: 4 },
+          },
+        };
+      }
+      return {};
+    });
+
+    const prevElectron = window.lensElectron;
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport },
+    });
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+    const ctx = {
+      backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v, set: () => {} },
+      events: { on: () => () => {} },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      mock.connect(bootId);
+      await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+
+      const authority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl: localGatewayUrl };
+      const bootPromise = ui.bootstrapSession("worker", "s_worker", true, authority);
+      await page1Started;
+
+      // Start overlapping loadEarlierSessionPage while latest hydration is still in flight.
+      const earlierPromise = ui.loadEarlierSessionPage("worker", authority);
+      releasePage1();
+
+      // Saved history must settle despite hung observe_tail (boundedObserve 1750ms timeout)
+      // and overlapping earlier page must serialize strictly after latest hydration completes.
+      await bootPromise;
+      await earlierPromise;
+
+      expect(transcriptOrder).toEqual(["latest:start", "latest:end", "earlier"]);
+      expect(ui.sessionConversationRows("worker", "operator", authority).map((r) => r.body)).toEqual([
+        "Older page row",
+        "Latest saved row",
+      ]);
+    } finally {
+      ui.dispose();
+      Object.defineProperty(window, "lensElectron", {
+        configurable: true,
+        value: prevElectron,
+      });
+    }
+  });
+
+  it("updates current authority to fresh localGatewayUrl port B over persisted port A while keeping an open pane pinned to port A fenced", async () => {
+    const bootId = "boot_port_change";
+    const nodeId = "node_port_change";
+    const portA = "http://127.0.0.1:4100";
+    const portB = "http://127.0.0.1:4199";
+    let currentLocalGatewayUrl = portA;
+
+    // Seed persisted local node address on port A before boot.
+    writePersistedLocalNodeAddress(nodeId, portA);
+
+    const mock = createMockTransport({
+      capabilities: ["agents", "history", "live_wal", "send"],
+      onRequest: async (_method, params) => {
+        if (params?.method === "whoami") {
+          return { name: "operator", project: "default", nodeId };
+        }
+        if (params?.method === "agents.roster") {
+          return {
+            livePosition: { bootId, liveSeq: 1 },
+            agents: [
+              {
+                agentId: "a_worker",
+                sessionId: "s_worker",
+                name: "worker",
+                harness: "claude",
+                mode: "headless",
+                computer: "local",
+                project: "default",
+                avatar: null,
+                presence: "online",
+                currentWork: null,
+                turnActive: false,
+                backgroundTasks: 0,
+                subagents: [],
+                openQuestions: [],
+                lastActiveAt: 1_700_020_002_000,
+              },
+            ],
+          };
+        }
+        if (params?.method === "local.sessionQueue.read") {
+          return { commands: [], seq: 0, revision: 0 };
+        }
+        if (params?.method === "session.history") {
+          return {
+            sessionId: "s_worker",
+            agentId: "a_worker",
+            livePosition: { bootId, liveSeq: 1 },
+            contiguousFinishedStep: 1,
+            turns: [],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    });
+
+    const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          gatewayUrl: "bridge://local",
+          localGatewayUrl: currentLocalGatewayUrl,
+          nodeId,
+          recordingMode: "bridge",
+          writeAuthenticated: true,
+          localOperatorName: "operator",
+          localOperatorProject: "default",
+        };
+      }
+      if (verb === "queue_snapshot") return { sessionId: "s_worker", queue: [] };
+      if (verb === "observe_tail") return { events: [] };
+      if (verb === "submission_recovery") {
+        return { sessionId: "s_worker", sourceGeneration: "gen-1", entries: [], dismissed: [] };
+      }
+      if (verb === "session_transcript") {
+        return {
+          mode: "replace",
+          events: [
+            {
+              id: `ev_${String(args?.expectedGatewayUrl)}`,
+              role: "agent",
+              when: 1_700_020_000_000,
+              text: `History from ${String(args?.expectedGatewayUrl)}`,
+            },
+          ],
+          has_before: false,
+        };
+      }
+      return {};
+    });
+
+    const prevElectron = window.lensElectron;
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { bridgeLive: mock.transport },
+    });
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
+
+    const ctx = {
+      backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v, set: () => {} },
+      events: { on: () => () => {} },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      mock.connect(bootId);
+      await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+      expect(ui.store.getSnapshot().status?.gatewayUrl).toBe(portA);
+
+      // Open pane pinned to port A works before the port change.
+      const authorityA = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl: portA };
+      await ui.bootstrapSession("worker", "s_worker", true, authorityA);
+      expect(ui.sessionConversationRows("worker", "operator", authorityA).map((r) => r.body)).toEqual([
+        `History from ${portA}`,
+      ]);
+
+      // Local Gateway restarts on port B on the same node while persisted/previous was port A.
+      currentLocalGatewayUrl = portB;
+      await ui.store.refresh();
+      expect(ui.store.gatewayHistoryUrl()).toBe(portB);
+      expect(ui.store.getSnapshot().status?.gatewayUrl).toBe(portB);
+
+      // The already-open pane pinned to port A MUST stay fenced (never silently send A or hijack B).
+      expect(ui.laneSourceCurrent(authorityA)).toBe(false);
+      invoke.mockClear();
+      await expect(ui.bootstrapSession("worker", "s_worker", true, authorityA)).rejects.toThrow(
+        /another Gateway/i,
+      );
+      expect(invoke.mock.calls.filter(([v]) => v === "session_transcript")).toHaveLength(0);
+
+      // A pane opened on current authority B sends expectedGatewayUrl = port B (never stale A).
+      const authorityB = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl: portB };
+      await ui.bootstrapSession("worker", "s_worker", true, authorityB);
+      const transcriptCalls = invoke.mock.calls.filter(([v]) => v === "session_transcript");
+      expect(transcriptCalls).toHaveLength(1);
+      expect(transcriptCalls[0]?.[1]).toMatchObject({ expectedGatewayUrl: portB });
+      expect(ui.sessionConversationRows("worker", "operator", authorityB).map((r) => r.body)).toEqual([
+        `History from ${portB}`,
       ]);
     } finally {
       ui.dispose();

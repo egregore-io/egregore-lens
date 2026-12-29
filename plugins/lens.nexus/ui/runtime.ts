@@ -7770,7 +7770,7 @@ export class NexusUi {
     // saved history through Gateway (falling back to live observe_tail if the
     // remote node has no recording service).
     const gatewayHistory =
-      !skipRemoteHistory && this.store.getSnapshot().status?.recordingMode === "gateway";
+      !skipRemoteHistory && this.canReadGatewayHistory(authority);
     const olderRead = this.sessionPageLoads.get(key);
     if (gatewayHistory && olderRead) return olderRead.promise.then(() =>
       historyReadCurrent() && isMountEpochCurrent()
@@ -8765,7 +8765,7 @@ export class NexusUi {
     const historyReadCurrent = this.captureHistoryRead(target, authority);
     const observer = this.sessionObserverRefs.get(key);
     const latestRead = this.sessionBootstraps.get(key);
-    if (this.store.getSnapshot().status?.recordingMode === "gateway" && latestRead) {
+    if (this.canReadGatewayHistory(authority) && latestRead) {
       this.callerOwnedHistoryFailures.add(latestRead.promise);
       return latestRead.promise.then(() =>
         historyReadCurrent()
@@ -18876,6 +18876,11 @@ export class NexusUi {
 
   private sessionHistoryArgs(target: string, authority?: NexusSessionLaneAuthority): Record<string, unknown> {
     const exact = normalizeSessionLaneAuthority(authority);
+    const rawGateway = this.laneGateway(authority);
+    const expectedGatewayUrl =
+      rawGateway === "bridge://local"
+        ? (this.store.gatewayHistoryUrl() ?? rawGateway)
+        : rawGateway;
     return {
       ...this.sessionBackendArgs(target, authority),
       // History may outlive the roster. An explicit retained identity is still
@@ -18883,7 +18888,7 @@ export class NexusUi {
       ...(authority ? { agentId: authority.agentId, sessionId: authority.sessionId } : {}),
       ...(exact?.node ? { node: exact.node } : {}),
       // A captured lane reads from its captured Gateway, never the newest one.
-      expectedGatewayUrl: this.laneGateway(authority),
+      expectedGatewayUrl,
     };
   }
 

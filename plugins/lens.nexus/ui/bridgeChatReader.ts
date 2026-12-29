@@ -2164,20 +2164,42 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
 
   // Insert unconsumed live rows in step order relative to stepped saved rows
   // (falling back to timestamp order if step numbers reset across a daemon restart),
-  // while dropping stale leftover WAL-only replay rows older than finalized saved history.
+  // deciding per turn whether a strictly WAL-only leftover turn has aged out behind
+  // authoritative finalized saved history (never splitting a turn's rows or hiding
+  // recently ended unconfirmed turns / active live turns).
   const STALE_WAL_JOIN_GRACE_MS = 60_000;
   let newestSavedWhen = 0;
   for (const saved of savedRows) {
-    const isPending =
-      saved.bridgeFinished !== true &&
-      (Boolean(saved.outgoingStatus) ||
-        saved.deliveryStatus === "not_delivered" ||
-        Boolean(saved.systemLine));
-    if (isPending) continue;
+    if (saved.rowSource === "live") continue;
+    if (saved.bridgeTurnComplete === false || saved.bridgeUnsaved === true) continue;
+    if (saved.bridgeFinished === false) continue;
+    if (Boolean(saved.outgoingStatus) || saved.deliveryStatus === "not_delivered") continue;
+    if (Boolean(saved.systemLine) && saved.bridgeFinished !== true) continue;
     if (typeof saved.when === "number" && Number.isFinite(saved.when) && saved.when > newestSavedWhen) {
       newestSavedWhen = saved.when;
     }
   }
+
+  // Group live rows by explicit turnId (untagged rows are evaluated individually)
+  // so a turn with a question at T and an answer at T+65s is decided as one unit.
+  const turnStats = new Map<string, { walOnly: boolean; maxWhen: number }>();
+  for (let i = 0; i < liveRows.length; i += 1) {
+    const row = liveRows[i]!;
+    const tid = (row.bridgeTurnId ?? "").trim();
+    if (!tid) continue;
+    const when =
+      typeof row.when === "number" && Number.isFinite(row.when) && row.when > 0
+        ? row.when
+        : 0;
+    const prev = turnStats.get(tid);
+    if (!prev) {
+      turnStats.set(tid, { walOnly: row.bridgeWalOnly === true, maxWhen: when });
+    } else {
+      if (row.bridgeWalOnly !== true) prev.walOnly = false;
+      if (when > prev.maxWhen) prev.maxWhen = when;
+    }
+  }
+
   for (let i = 0; i < liveRows.length; i += 1) {
     if (consumedLive.has(i)) continue;
     const liveRow = liveRows[i]!;
@@ -2185,10 +2207,21 @@ export function joinHistoryWithBridgeRows<T extends SeamJoinRow>(
       typeof liveRow.when === "number" && Number.isFinite(liveRow.when) && liveRow.when > 0
         ? liveRow.when
         : 0;
-    if (liveRow.bridgeWalOnly === true && newestSavedWhen > 0 && liveWhen > 0) {
-      if (
-        (liveRow.bridgeTurnEnded === true && liveWhen <= newestSavedWhen) ||
-        liveWhen + STALE_WAL_JOIN_GRACE_MS < newestSavedWhen
+    const tid = (liveRow.bridgeTurnId ?? "").trim();
+    if (newestSavedWhen > 0) {
+      if (tid) {
+        const stats = turnStats.get(tid);
+        if (
+          stats?.walOnly === true &&
+          stats.maxWhen > 0 &&
+          newestSavedWhen - stats.maxWhen > STALE_WAL_JOIN_GRACE_MS
+        ) {
+          continue;
+        }
+      } else if (
+        liveRow.bridgeWalOnly === true &&
+        liveWhen > 0 &&
+        newestSavedWhen - liveWhen > STALE_WAL_JOIN_GRACE_MS
       ) {
         continue;
       }

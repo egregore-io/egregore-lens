@@ -1395,7 +1395,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     }
   });
 
-  it("shows only the opened agent's saved messages after another agent takes its name", async () => {
+  it("never shows the replacement agent's messages when another agent takes the opened agent's name", async () => {
     const replacement = { ...REMOTE_ONLINE, agentId: "a_replacement", sessionId: "s_replacement" };
     const roster = [{ ...REMOTE_ONLINE }];
     let body = "from the opened agent";
@@ -1424,20 +1424,24 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
           active
         />
       );
+      // On desktop without localChatCache, the replaced remote agent shows the
+      // plain unavailability notice and never leaks the replacement's messages.
       const old = render(chat(REMOTE_ONLINE));
-      expect(await screen.findByText("from the opened agent")).toBeTruthy();
+      expect((await screen.findByTestId("nexus-dm-recipient-unavailable")).textContent).toMatch(/reopen/i);
       expect(screen.queryByText("from the replacement")).toBeNull();
+      expect(screen.queryByText("from the opened agent")).toBeNull();
       old.unmount();
 
       const live = render(chat(replacement));
       expect(await screen.findByText("from the replacement")).toBeTruthy();
       expect(screen.queryByText("from the opened agent")).toBeNull();
 
-      // The same pane, reused for the other agent and back, without unmounting.
+      // The same pane, reused for the old agent and back, without unmounting.
       live.rerender(chat(REMOTE_ONLINE));
-      expect(await screen.findByText("from the opened agent")).toBeTruthy();
+      expect((await screen.findByTestId("nexus-dm-recipient-unavailable")).textContent).toMatch(/reopen/i);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
       expect(screen.queryByText("from the replacement")).toBeNull();
+      expect(screen.queryByText("from the opened agent")).toBeNull();
       live.rerender(chat(replacement));
       expect(await screen.findByText("from the replacement")).toBeTruthy();
       expect(screen.queryByText("from the opened agent")).toBeNull();

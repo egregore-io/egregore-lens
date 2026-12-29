@@ -1057,7 +1057,7 @@ it("deduplicates eager warm /models calls while keeping explicit refreshes fresh
   expect(fresh.catalog?.catalogRevision).toBe("rev-2");
 });
 
-it("SQLite cache is non-authoritative fallback only on PACT failure and is unconditionally replaced when PACT recovers", async () => {
+it("desktop surfaces PACT failure without showing stale SQLite cache rows and recovers cleanly once PACT answers", async () => {
   let pactDown = true;
   const cachedRow = live("stale-sql-1", "Stale SQLite fallback row");
   const pactRow = live("pact-1", "Authoritative PACT row");
@@ -1083,14 +1083,13 @@ it("SQLite cache is non-authoritative fallback only on PACT failure and is uncon
   });
   await ui.store.refresh();
 
-  // While PACT fails on an empty pane, non-authoritative SQLite fallback paints.
+  // While PACT fails on desktop, never paint stale SQLite cached rows; surface the error clearly.
   await expect(ui.bootstrapSession(target, authority.sessionId, true, authority)).rejects.toThrow("recording service unavailable");
-  await waitFor(() => {
-    expect(ui.sessionConversationRows(target, "me", authority).map(r => r.body)).toEqual([cachedRow.text]);
-  });
+  expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
+  expect(ui.sessionConversationRows(target, "me", authority)).toEqual([]);
 
   // Once PACT recovers, desktop forces a fresh direction="before" direct PACT
-  // replace (never trusting SQLite's stale-cursor-1) and replaces the fallback.
+  // replace and shows the authoritative PACT row.
   pactDown = false;
   await ui.refreshSessionDelta(target, authority);
   const lastPactArgs = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1];
@@ -1100,6 +1099,7 @@ it("SQLite cache is non-authoritative fallback only on PACT failure and is uncon
 
   // After PACT is authoritative, a late/explicit restoreKeptSession never overwrites PACT.
   await ui.restoreKeptSession(target, authority);
+  expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
   expect(ui.sessionConversationRows(target, "me", authority).map(r => r.body)).toEqual([pactRow.text]);
 });
 

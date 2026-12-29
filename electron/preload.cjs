@@ -303,6 +303,26 @@ contextBridge.exposeInMainWorld("lensElectron", {
   setWindowAppearance(input) {
     return ipcRenderer.invoke("lens:set-window-appearance", input || {});
   },
+  graphicsGetStatus() {
+    return ipcRenderer.invoke("lens:graphics-get-status");
+  },
+  graphicsSetCard(cardId) {
+    return ipcRenderer.invoke("lens:graphics-set-card", cardId);
+  },
+  graphicsNotifyPainted() {
+    return ipcRenderer.invoke("lens:graphics-painted");
+  },
+  graphicsAckFallback() {
+    return ipcRenderer.invoke("lens:graphics-ack-fallback");
+  },
+  onGraphicsStatus(callback) {
+    const wrapped = (_event, status) => callback(status);
+    ipcRenderer.on("lens:graphics-status", wrapped);
+    return () => ipcRenderer.removeListener("lens:graphics-status", wrapped);
+  },
+  restartApp() {
+    return ipcRenderer.invoke("lens:restart-app");
+  },
   onMockupReport(callback) {
     const wrapped = (_event, report) => callback(report);
     ipcRenderer.on("lens:mockup-report", wrapped);

@@ -14,6 +14,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { useControlRequests } from "@/stores/controlRequests/controlRequests";
 import { PhoneBannerProvider } from "@/ui/features/notifications/PhoneBanner";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
+import { toast } from "@/stores/toasts";
 import { useHookRequestPluginActivation } from "@/plugin/registerManifestPlugins";
 import { useReportPluginsOff } from "@/plugin/runtime/reportPluginsOff";
 import { TooltipProvider } from "@/ui/design/primitives";
@@ -168,6 +169,36 @@ function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundR
   useHookRequestPluginActivation(startBackgroundRequests);
   useReportPluginsOff(startBackgroundRequests);
   const phone = usePhoneLayout();
+  useEffect(() => {
+    if (!startBackgroundRequests || typeof window === "undefined") return;
+    const api = window.lensElectron;
+    if (!api?.graphicsGetStatus) return;
+    let cancelled = false;
+    let rafFirst = 0;
+    let rafSecond = 0;
+    const maybeNotify = (status: { fallbackNotice?: { message: string; shown: boolean } | null } | null) => {
+      if (cancelled || !status?.fallbackNotice || status.fallbackNotice.shown) return;
+      toast({ kind: "info", message: status.fallbackNotice.message, durationMs: 7000 });
+      void api.graphicsAckFallback?.().catch(() => {});
+    };
+    void api.graphicsGetStatus().then(maybeNotify).catch(() => {});
+    const unsubscribe = api.onGraphicsStatus?.(maybeNotify);
+    if (api.graphicsNotifyPainted && typeof window.requestAnimationFrame === "function") {
+      rafFirst = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        rafSecond = window.requestAnimationFrame(() => {
+          if (cancelled) return;
+          void api.graphicsNotifyPainted?.().catch(() => {});
+        });
+      });
+    }
+    return () => {
+      cancelled = true;
+      if (rafFirst) window.cancelAnimationFrame(rafFirst);
+      if (rafSecond) window.cancelAnimationFrame(rafSecond);
+      unsubscribe?.();
+    };
+  }, [startBackgroundRequests]);
   // Live agent prompts are entries of Needs you; there is no separate toast for them.
   return <>
     <ToastHost />

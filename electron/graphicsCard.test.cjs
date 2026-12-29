@@ -1,0 +1,1001 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const {
+  AUTO_CARD_ID,
+  LENS_GRAPHICS_ENV_APPLIED,
+  LENS_GRAPHICS_ENV_SNAPSHOT,
+  VENDOR_AMD,
+  VENDOR_INTEL,
+  VENDOR_NVIDIA,
+  buildSelectableChoices,
+  clearAppliedGraphicsEnv,
+  computeLaunchDirectives,
+  createGraphicsController,
+  createGraphicsStateStore,
+  detectCanSelfRestart,
+  detectLinuxGraphicsCards,
+  formatFallbackMessage,
+  formatMemoryUsage,
+  handleGraphicsPainted,
+  handleGraphicsSetCard,
+  parseNvidiaPmonByGpuForPids,
+  parseNvidiaPmonMbForPids,
+  parseNvidiaSmiGpus,
+  parseWindowsVideoControllers,
+  prepareStartupGraphicsSelection,
+  readLinuxFdinfoVramByPci,
+  stripManagedGraphicsEnv,
+} = require("./graphicsCard.cjs");
+
+function makeTempDir(prefix = "lens-gpu-card-") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function sampleTwoCards() {
+  return [
+    {
+      id: "pci:0x10de:0x2d04:0000:01:00.0",
+      vendor: VENDOR_NVIDIA,
+      device: "0x2d04",
+      pciBusId: "0000:01:00.0",
+      renderNode: "renderD129",
+      nvidiaIndex: 0,
+      bootVga: false,
+      integrated: false,
+      vramBytes: 16311 * 1024 * 1024,
+      name: "NVIDIA GeForce RTX 5060 Ti",
+      shortName: "NVIDIA GeForce RTX 5060 Ti",
+      label: "NVIDIA GeForce RTX 5060 Ti, 16 GB",
+    },
+    {
+      id: "pci:0x1002:0x13c0:0000:10:00.0",
+      vendor: VENDOR_AMD,
+      device: "0x13c0",
+      pciBusId: "0000:10:00.0",
+      renderNode: "renderD128",
+      nvidiaIndex: null,
+      bootVga: true,
+      integrated: true,
+      vramBytes: 536870912,
+      name: "AMD Radeon",
+      shortName: "AMD Radeon",
+      label: "AMD Radeon, in the processor",
+    },
+  ];
+}
+
+test("graphics choice persists across restarts and applies minimal Linux NVIDIA / Mesa env vars", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    // Initial start in Automatic applies zero overrides
+    const initialEnv = {};
+    const initialBoot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: initialEnv,
+    });
+    assert.equal(initialBoot.supported, true);
+    assert.equal(initialBoot.appliedCard, null);
+    assert.deepEqual(initialEnv, {});
+
+    // Selecting RTX 5060 Ti persists and marks restartRequired until next boot
+    const initialController = createGraphicsController({
+      stateStore: store,
+      startupResult: initialBoot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+    });
+    const afterSelect = initialController.setSelectedCard(cards[0].id);
+    assert.equal(afterSelect.ok, true);
+    assert.equal(afterSelect.error, null);
+    assert.equal(afterSelect.selectedCardId, cards[0].id);
+    assert.equal(afterSelect.restartRequired, true);
+
+    // Next start writes trying marker BEFORE Chromium spawns and sets NVIDIA offload env
+    const nextStartEnv = { DRI_PRIME: "1" };
+    const nextBoot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: nextStartEnv,
+    });
+    assert.equal(nextBoot.appliedCard?.id, cards[0].id);
+    assert.equal(nextStartEnv.__NV_PRIME_RENDER_OFFLOAD, "1");
+    assert.equal(nextStartEnv.__GLX_VENDOR_LIBRARY_NAME, "nvidia");
+    assert.equal(nextStartEnv.DRI_PRIME, undefined);
+    assert.equal(store.load().tryingCardId, cards[0].id);
+
+    // First paint with hardware compositing clears trying marker and keeps selection
+    const nextController = createGraphicsController({
+      stateStore: store,
+      startupResult: nextBoot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+    });
+    const paint = await nextController.verifyFirstPaint();
+    assert.equal(paint.checked, true);
+    assert.equal(paint.reverted, false);
+    assert.equal(paint.hardwareOk, true);
+    assert.equal(store.load().tryingCardId, null);
+    assert.equal(store.load().selectedCardId, cards[0].id);
+
+    // Mesa card uses DRI_PRIME=pci-... and strips NVIDIA vars
+    const mesaDir = computeLaunchDirectives(cards[1], { platform: "linux" });
+    assert.equal(mesaDir.envSet.DRI_PRIME, "pci-0000_10_00_0");
+    assert.ok(mesaDir.envDelete.includes("__NV_PRIME_RENDER_OFFLOAD"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("unfinished trying marker reverts to Automatic on next start with one-time notice", () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    // Previous launch selected RTX and started trying, then crashed/froze black before first paint
+    store.save({
+      selectedCardId: cards[0].id,
+      selectedCardName: cards[0].shortName,
+      tryingCardId: cards[0].id,
+      tryingCardName: cards[0].shortName,
+      tryingStartedAt: Date.now() - 5000,
+    });
+
+    const env = {};
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env,
+    });
+    assert.equal(boot.revertedOnStartup, true);
+    assert.equal(boot.appliedCard, null);
+    assert.deepEqual(env, {});
+
+    const persisted = store.load();
+    assert.equal(persisted.selectedCardId, AUTO_CARD_ID);
+    assert.equal(persisted.tryingCardId, null);
+    assert.equal(persisted.fallbackNotice.reason, "previous_start_incomplete");
+    assert.equal(persisted.fallbackNotice.shown, false);
+    assert.equal(
+      formatFallbackMessage(persisted.fallbackNotice.cardName),
+      "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it is back on Automatic.",
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("software compositing (e.g. Xvfb No DRI3) reverts chosen card to Automatic immediately", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    assert.equal(boot.appliedCard?.id, cards[0].id);
+
+    const ctrl = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "disabled_software" }),
+    });
+    const res = await ctrl.verifyFirstPaint();
+    assert.equal(res.checked, true);
+    assert.equal(res.reverted, true);
+    assert.equal(res.software, true);
+
+    const snap = ctrl.getSyncSnapshot();
+    assert.equal(snap.selectedCardId, AUTO_CARD_ID);
+    assert.equal(
+      snap.fallbackNotice?.message,
+      "Lens could not draw on NVIDIA GeForce RTX 5060 Ti, so it is back on Automatic.",
+    );
+    assert.equal(snap.fallbackNotice?.shown, false);
+    assert.equal(ctrl.acknowledgeFallbackNotice(), true);
+    assert.equal(ctrl.getSyncSnapshot().fallbackNotice?.shown, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("two GPU crashes at startup revert chosen card to Automatic", () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+  let clock = 10_000;
+
+  try {
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+      now: () => clock,
+    });
+    const ctrl = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      now: () => clock,
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+    });
+
+    const first = ctrl.noteGpuCrash({ recentCrashTimestamps: [clock - 300_000] });
+    assert.equal(first.reverted, false);
+    assert.equal(store.load().selectedCardId, cards[0].id);
+
+    clock += 5_000;
+    const second = ctrl.noteGpuCrash({ recentCrashTimestamps: [clock - 5_000] });
+    assert.equal(second.reverted, true);
+    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().fallbackNotice.reason, "startup_gpu_crash");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("unknown or removed card falls back cleanly to Automatic with zero overrides", () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    store.save({
+      selectedCardId: "pci:0x10de:0x9999:0000:99:00.0",
+      selectedCardName: "NVIDIA GeForce RTX 9999",
+    });
+    const env = {};
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env,
+    });
+    assert.equal(boot.revertedOnStartup, true);
+    assert.equal(boot.appliedCard, null);
+    assert.deepEqual(env, {});
+    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().fallbackNotice.reason, "card_missing");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("single card or macOS hides the Graphics group; Windows uses high-performance/low-power switches", () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    const single = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards: [cards[1]],
+      platform: "linux",
+      env: {},
+    });
+    assert.equal(single.supported, false);
+
+    const mac = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "darwin",
+      env: {},
+    });
+    assert.equal(mac.supported, false);
+
+    const winSwitches = [];
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const winBoot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "win32",
+      env: {},
+      appendSwitch: (s) => winSwitches.push(s),
+    });
+    assert.equal(winBoot.appliedCard?.id, cards[0].id);
+    assert.deepEqual(winSwitches, ["force_high_performance_gpu"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Linux DRM detection, Windows WMI parsing, and true VRAM reading", async () => {
+  const tmp = makeTempDir();
+  const drmRoot = path.join(tmp, "drm");
+  const nvDev = path.join(tmp, "pci", "0000:01:00.0");
+  const amdDev = path.join(tmp, "pci", "0000:10:00.0");
+  fs.mkdirSync(path.join(nvDev, "drm", "renderD129"), { recursive: true });
+  fs.mkdirSync(path.join(amdDev, "drm", "renderD128"), { recursive: true });
+  fs.writeFileSync(path.join(nvDev, "vendor"), "0x10de\n");
+  fs.writeFileSync(path.join(nvDev, "device"), "0x2d04\n");
+  fs.writeFileSync(path.join(nvDev, "boot_vga"), "0\n");
+  fs.writeFileSync(path.join(amdDev, "vendor"), "0x1002\n");
+  fs.writeFileSync(path.join(amdDev, "device"), "0x13c0\n");
+  fs.writeFileSync(path.join(amdDev, "boot_vga"), "1\n");
+  fs.writeFileSync(path.join(amdDev, "mem_info_vram_total"), "536870912\n");
+  fs.mkdirSync(path.join(drmRoot, "card0"), { recursive: true });
+  fs.mkdirSync(path.join(drmRoot, "card1"), { recursive: true });
+  fs.symlinkSync(nvDev, path.join(drmRoot, "card0", "device"));
+  fs.symlinkSync(amdDev, path.join(drmRoot, "card1", "device"));
+
+  try {
+    const detected = detectLinuxGraphicsCards({
+      drmRoot,
+      execFileSyncFn: () => "0, NVIDIA GeForce RTX 5060 Ti, 16311, 00000000:01:00.0\n",
+    });
+    assert.equal(detected.length, 2);
+    assert.equal(detected[0].nvidiaIndex, 0);
+    assert.equal(detected[0].label, "NVIDIA GeForce RTX 5060 Ti, 16 GB");
+    assert.equal(detected[1].label, "AMD Radeon, in the processor");
+
+    const winRaw = [
+      { Name: "Microsoft Basic Display Adapter", AdapterRAM: 0, PNPDeviceID: "ROOT\\BASIC" },
+      {
+        Name: "NVIDIA GeForce RTX 4070",
+        AdapterRAM: 4293918720,
+        PNPDeviceID: "PCI\\VEN_10DE&DEV_2786\\4&AAA&0&0008",
+      },
+      {
+        Name: "NVIDIA GeForce RTX 5060 Ti",
+        AdapterRAM: 4293918720,
+        QwMemorySize: 17179869184,
+        PNPDeviceID: "PCI\\VEN_10DE&DEV_2D04\\4&BBB&0&0010",
+      },
+      {
+        Name: "Intel(R) UHD Graphics 770",
+        AdapterRAM: 1073741824,
+        PNPDeviceID: "PCI\\VEN_8086&DEV_4680\\3&CCC&0&0000",
+      },
+    ];
+    const winCards = parseWindowsVideoControllers(JSON.stringify(winRaw));
+    const winCardsReversed = parseWindowsVideoControllers(JSON.stringify([...winRaw].reverse()));
+    assert.equal(winCards.length, 3);
+    assert.equal(winCards[0].label, "NVIDIA GeForce RTX 5060 Ti, 16 GB");
+    assert.equal(winCards[1].label, "NVIDIA GeForce RTX 4070");
+    assert.equal(winCards[2].integrated, true);
+    // Windows card IDs are derived from PNPDeviceID and never depend on enumeration order.
+    assert.deepEqual(
+      winCards.map((c) => c.id),
+      winCardsReversed.map((c) => c.id),
+    );
+    assert.equal(winCards[0].id, "win:pci\\ven_10de&dev_2d04\\4&bbb&0&0010");
+
+    const pmonOut = [
+      "# gpu         pid   type     fb   ccpm    command",
+      "    0       4242      G    240      -    electron",
+      "    0       9999      G    800      -    other",
+    ].join("\n");
+    const usedBytes = parseNvidiaPmonMbForPids(pmonOut, [4242]);
+    assert.equal(formatMemoryUsage(usedBytes, 16311 * 1024 * 1024), "240 MB of 16 GB");
+    assert.equal(parseNvidiaPmonMbForPids(pmonOut, [1111]), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("relaunch strips Lens-applied env vars, failed marker write refuses override, and shown fallback clears next start", () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    // 1. User-provided DRI_PRIME without LENS_GRAPHICS_ENV_APPLIED is preserved
+    const externalEnv = { DRI_PRIME: "1" };
+    assert.equal(clearAppliedGraphicsEnv(externalEnv), false);
+    assert.equal(externalEnv.DRI_PRIME, "1");
+
+    // 2. Lens-applied NVIDIA env is stripped cleanly on revert/Automatic
+    const lensEnv = {
+      __NV_PRIME_RENDER_OFFLOAD: "1",
+      __GLX_VENDOR_LIBRARY_NAME: "nvidia",
+      [LENS_GRAPHICS_ENV_APPLIED]: "1",
+    };
+    const autoBoot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: lensEnv,
+    });
+    assert.equal(autoBoot.appliedCard, null);
+    assert.equal(lensEnv.__NV_PRIME_RENDER_OFFLOAD, undefined);
+    assert.equal(lensEnv.__GLX_VENDOR_LIBRARY_NAME, undefined);
+    assert.equal(lensEnv[LENS_GRAPHICS_ENV_APPLIED], undefined);
+
+    // 3. If tryingCardId cannot be saved to disk, overrides are NOT applied
+    const failingStore = {
+      load: () => ({
+        selectedCardId: cards[0].id,
+        selectedCardName: cards[0].shortName,
+        tryingCardId: null,
+        tryingCardName: null,
+        tryingStartedAt: null,
+        fallbackNotice: null,
+      }),
+      save: () => false,
+    };
+    const safeEnv = {};
+    const safeBoot = prepareStartupGraphicsSelection({
+      stateStore: failingStore,
+      cards,
+      platform: "linux",
+      env: safeEnv,
+    });
+    assert.equal(safeBoot.appliedCard, null);
+    assert.deepEqual(safeEnv, {});
+
+    // 4. Clean GPU exits do not trigger crash fallback; acknowledged fallback clears on next start
+    store.save({
+      selectedCardId: AUTO_CARD_ID,
+      fallbackNotice: {
+        cardId: cards[0].id,
+        cardName: cards[0].shortName,
+        reason: "software_compositing",
+        shown: true,
+        at: Date.now() - 10_000,
+      },
+    });
+    const cleanedBoot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    assert.equal(cleanedBoot.state.fallbackNotice, null);
+    assert.equal(store.load().fallbackNotice, null);
+
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const activeBoot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const ctrl = createGraphicsController({
+      stateStore: store,
+      startupResult: activeBoot,
+      platform: "linux",
+    });
+    assert.equal(ctrl.noteGpuCrash({ reason: "clean-exit", crashesInWindow: 5 }).reverted, false);
+    assert.equal(ctrl.didRevertOnCrash(), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("systemd user services disable self-restart while desktop launches allow it", () => {
+  const fakeCgroupService = {
+    readFileSync: () => "0::/user.slice/user-1000.slice/user@1000.service/app.slice/lens-projects-run.service\n",
+  };
+  const fakeCgroupScope = {
+    readFileSync: () => "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-egregore-1234.scope\n",
+  };
+
+  // Unpackaged / dev launch: never self-restart
+  assert.equal(
+    detectCanSelfRestart({ platform: "linux", isPackaged: false, env: {}, fsMod: fakeCgroupScope }),
+    false,
+  );
+  // Packaged under systemd service via INVOCATION_ID: refuse self-restart
+  assert.equal(
+    detectCanSelfRestart({
+      platform: "linux",
+      isPackaged: true,
+      env: { INVOCATION_ID: "abc123def456" },
+      fsMod: fakeCgroupScope,
+    }),
+    false,
+  );
+  // Packaged under systemd .service cgroup even without INVOCATION_ID: refuse self-restart
+  assert.equal(
+    detectCanSelfRestart({ platform: "linux", isPackaged: true, env: {}, fsMod: fakeCgroupService }),
+    false,
+  );
+  // Normal Linux desktop launch (.scope, no INVOCATION_ID): allow self-restart
+  assert.equal(
+    detectCanSelfRestart({ platform: "linux", isPackaged: true, env: {}, fsMod: fakeCgroupScope }),
+    true,
+  );
+  // Packaged Windows launch: allow self-restart
+  assert.equal(
+    detectCanSelfRestart({ platform: "win32", isPackaged: true, env: {} }),
+    true,
+  );
+});
+
+test("child processes spawned from Lens restore inherited user env and strip Lens overrides", () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const parentEnv = { PATH: process.env.PATH, LENS_CHILD_KEEP: "yes", DRI_PRIME: "1" };
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: parentEnv,
+    });
+    assert.equal(boot.appliedCard?.id, cards[0].id);
+    assert.equal(parentEnv.__NV_PRIME_RENDER_OFFLOAD, "1");
+    assert.equal(parentEnv.__GLX_VENDOR_LIBRARY_NAME, "nvidia");
+    assert.equal(parentEnv.DRI_PRIME, undefined);
+    assert.equal(parentEnv[LENS_GRAPHICS_ENV_APPLIED], "1");
+    assert.equal(typeof parentEnv[LENS_GRAPHICS_ENV_SNAPSHOT], "string");
+
+    // Child process restores inherited DRI_PRIME="1" and strips Lens-applied NVIDIA vars & metadata
+    const childRes = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        "process.stdout.write(JSON.stringify({nv:process.env.__NV_PRIME_RENDER_OFFLOAD??null,glx:process.env.__GLX_VENDOR_LIBRARY_NAME??null,vk:process.env.__VK_LAYER_NV_optimus??null,dri:process.env.DRI_PRIME??null,flag:process.env.LENS_GRAPHICS_ENV_APPLIED??null,snap:process.env.LENS_GRAPHICS_ENV_SNAPSHOT??null,keep:process.env.LENS_CHILD_KEEP??null}))",
+      ],
+      { env: stripManagedGraphicsEnv(parentEnv), encoding: "utf8" },
+    );
+    assert.equal(childRes.status, 0, childRes.stderr);
+    const seen = JSON.parse(childRes.stdout);
+    assert.deepEqual(seen, {
+      nv: null,
+      glx: null,
+      vk: null,
+      dri: "1",
+      flag: null,
+      snap: null,
+      keep: "yes",
+    });
+
+    // Automatic relaunch restores inherited DRI_PRIME="1" and leaves absent keys absent
+    store.save({ selectedCardId: AUTO_CARD_ID, selectedCardName: null });
+    const autoEnv = { ...parentEnv };
+    prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: autoEnv,
+    });
+    assert.equal(autoEnv.DRI_PRIME, "1");
+    assert.equal("__NV_PRIME_RENDER_OFFLOAD" in autoEnv, false);
+    assert.equal("__GLX_VENDOR_LIBRARY_NAME" in autoEnv, false);
+    assert.equal("__VK_LAYER_NV_optimus" in autoEnv, false);
+    assert.equal(LENS_GRAPHICS_ENV_APPLIED in autoEnv, false);
+    assert.equal(LENS_GRAPHICS_ENV_SNAPSHOT in autoEnv, false);
+
+    // Switching from AMD with inherited __NV_PRIME_RENDER_OFFLOAD="0" restores both values
+    store.save({ selectedCardId: cards[1].id, selectedCardName: cards[1].shortName });
+    const mesaEnv = { __NV_PRIME_RENDER_OFFLOAD: "0", DRI_PRIME: "1" };
+    prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: mesaEnv,
+    });
+    assert.equal(mesaEnv.DRI_PRIME, "pci-0000_10_00_0");
+    assert.equal(mesaEnv.__NV_PRIME_RENDER_OFFLOAD, undefined);
+    const restoredMesaChild = stripManagedGraphicsEnv(mesaEnv);
+    assert.equal(restoredMesaChild.__NV_PRIME_RENDER_OFFLOAD, "0");
+    assert.equal(restoredMesaChild.DRI_PRIME, "1");
+    assert.equal("__GLX_VENDOR_LIBRARY_NAME" in restoredMesaChild, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("load without paint signal leaves trying marker intact for next-start recovery", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    assert.equal(store.load().tryingCardId, cards[0].id);
+
+    // Controller created and window loaded without ever delivering a paint confirmation:
+    // tryingCardId must still remain on disk so the next start reverts automatically.
+    const ctrl = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+    });
+    assert.equal(store.load().tryingCardId, cards[0].id);
+    await ctrl.getStatus();
+    assert.equal(store.load().tryingCardId, cards[0].id);
+
+    // Next start observes the unfinished marker and recovers back to Automatic
+    const recoveryEnv = {};
+    const recoveryBoot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: recoveryEnv,
+    });
+    assert.equal(recoveryBoot.revertedOnStartup, true);
+    assert.equal(recoveryBoot.appliedCard, null);
+    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().fallbackNotice?.reason, "previous_start_incomplete");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("confirmed active-adapter mismatch reverts chosen card even when hardware compositing is enabled", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const logs = [];
+    const ctrl = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+      }),
+    });
+
+    const verifyRes = await handleGraphicsPainted(ctrl, { tellLogs: (entry) => logs.push(entry) });
+    assert.equal(verifyRes.reverted, true);
+    assert.equal(verifyRes.mismatch, true);
+    assert.equal(verifyRes.activeCardId, cards[1].id);
+    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().fallbackNotice?.reason, "active_adapter_mismatch");
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].data.reason, "active_adapter_mismatch");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("same-class Windows GPUs and multiple NVIDIA Linux GPUs collapse into distinguishable choices", () => {
+  const winTwoDiscreteOnly = parseWindowsVideoControllers(
+    JSON.stringify([
+      {
+        Name: "NVIDIA GeForce RTX 5060 Ti",
+        QwMemorySize: 17179869184,
+        PNPDeviceID: "PCI\\VEN_10DE&DEV_2D04\\4&1&0&0008",
+      },
+      {
+        Name: "NVIDIA GeForce RTX 4070",
+        QwMemorySize: 12884901888,
+        PNPDeviceID: "PCI\\VEN_10DE&DEV_2786\\4&2&0&0010",
+      },
+    ]),
+  );
+  const winTwoDiscreteChoices = buildSelectableChoices(winTwoDiscreteOnly, { platform: "win32" });
+  assert.equal(winTwoDiscreteChoices.length, 1);
+  assert.equal(winTwoDiscreteChoices[0].id, "win:class:high_performance");
+
+  const winMixed = [
+    ...winTwoDiscreteOnly,
+    ...parseWindowsVideoControllers(
+      JSON.stringify([
+        {
+          Name: "Intel(R) UHD Graphics 770",
+          AdapterRAM: 1073741824,
+          PNPDeviceID: "PCI\\VEN_8086&DEV_4680\\3&3&0&0000",
+        },
+      ]),
+    ),
+  ];
+  const winMixedChoices = buildSelectableChoices(winMixed, { platform: "win32" });
+  assert.equal(winMixedChoices.length, 2);
+  assert.deepEqual(
+    winMixedChoices.map((c) => computeLaunchDirectives(c, { platform: "win32" }).chromiumSwitches),
+    [["force_high_performance_gpu"], ["force_low_power_gpu"]],
+  );
+
+  const linuxTwoNvidiaOnly = [
+    {
+      id: "pci:0x10de:0x2d04:0000:01:00.0",
+      vendor: VENDOR_NVIDIA,
+      device: "0x2d04",
+      pciBusId: "0000:01:00.0",
+      nvidiaIndex: 0,
+      integrated: false,
+      vramBytes: 16311 * 1024 * 1024,
+      name: "NVIDIA GeForce RTX 5060 Ti",
+      shortName: "NVIDIA GeForce RTX 5060 Ti",
+      label: "NVIDIA GeForce RTX 5060 Ti, 16 GB",
+    },
+    {
+      id: "pci:0x10de:0x2786:0000:02:00.0",
+      vendor: VENDOR_NVIDIA,
+      device: "0x2786",
+      pciBusId: "0000:02:00.0",
+      nvidiaIndex: 1,
+      integrated: false,
+      vramBytes: 12288 * 1024 * 1024,
+      name: "NVIDIA GeForce RTX 4070",
+      shortName: "NVIDIA GeForce RTX 4070",
+      label: "NVIDIA GeForce RTX 4070, 12 GB",
+    },
+  ];
+  assert.equal(buildSelectableChoices(linuxTwoNvidiaOnly, { platform: "linux" }).length, 1);
+  const linuxTwoNvidiaPlusAmd = [...linuxTwoNvidiaOnly, sampleTwoCards()[1]];
+  const linuxMixedChoices = buildSelectableChoices(linuxTwoNvidiaPlusAmd, { platform: "linux" });
+  assert.equal(linuxMixedChoices.length, 2);
+  assert.equal(linuxMixedChoices[0].id, "linux:class:nvidia");
+  assert.equal(linuxMixedChoices[1].id, sampleTwoCards()[1].id);
+});
+
+test("VRAM matching uses NVIDIA GPU index and DRM PCI bus ID and never guesses active card without evidence", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const twoNvidiaPlusAmd = [
+    {
+      id: "pci:0x10de:0x2d04:0000:01:00.0",
+      vendor: VENDOR_NVIDIA,
+      device: "0x2d04",
+      pciBusId: "0000:01:00.0",
+      nvidiaIndex: 0,
+      bootVga: false,
+      integrated: false,
+      vramBytes: 16311 * 1024 * 1024,
+      name: "NVIDIA GeForce RTX 5060 Ti",
+      shortName: "NVIDIA GeForce RTX 5060 Ti",
+      label: "NVIDIA GeForce RTX 5060 Ti, 16 GB",
+    },
+    {
+      id: "pci:0x10de:0x2786:0000:02:00.0",
+      vendor: VENDOR_NVIDIA,
+      device: "0x2786",
+      pciBusId: "0000:02:00.0",
+      nvidiaIndex: 1,
+      bootVga: false,
+      integrated: false,
+      vramBytes: 12288 * 1024 * 1024,
+      name: "NVIDIA GeForce RTX 4070",
+      shortName: "NVIDIA GeForce RTX 4070",
+      label: "NVIDIA GeForce RTX 4070, 12 GB",
+    },
+    sampleTwoCards()[1],
+  ];
+
+  try {
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards: twoNvidiaPlusAmd,
+      platform: "linux",
+      env: {},
+    });
+
+    // 1. NVIDIA pmon on GPU index 1 maps to RTX 4070 (12 GB), never GPU 0
+    const ctrlGpuOne = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => null,
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) =>
+        cb(null, "# gpu pid type fb ccpm command\n 1 4242 G 240 - electron\n"),
+      fsMod: { readdirSync: () => { throw new Error("ENOENT"); } },
+    });
+    const stGpuOne = await ctrlGpuOne.getStatus();
+    assert.equal(stGpuOne.activeCardId, twoNvidiaPlusAmd[1].id);
+    assert.equal(stGpuOne.activeCardName, "NVIDIA GeForce RTX 4070");
+    assert.equal(stGpuOne.vramLabel, "240 MB of 12 GB");
+
+    // 2. Multi-GPU pmon usage is ambiguous -> omit VRAM and active card
+    const multiPmon = parseNvidiaPmonByGpuForPids(
+      "# gpu pid type fb ccpm command\n 0 4242 G 120 - electron\n 1 4242 G 120 - electron\n",
+      [4242],
+    );
+    assert.equal(multiPmon.ambiguous, true);
+    assert.equal(multiPmon.bytes, null);
+
+    // 3. Linux fdinfo matches drm-pdev PCI bus ID; missing drm-pdev is omitted
+    const fakeFdFsMatched = {
+      readdirSync: () => ["12"],
+      readFileSync: () => "drm-pdev:\t0000:10:00.0\ndrm-client-id:\t7\ndrm-memory-vram:\t131072 KiB\n",
+    };
+    const fdMatched = readLinuxFdinfoVramByPci([4242], fakeFdFsMatched);
+    assert.equal(fdMatched.ambiguous, false);
+    assert.equal(fdMatched.pciBusId, "0000:10:00.0");
+
+    const fakeFdFsNoPdev = {
+      readdirSync: () => ["12"],
+      readFileSync: () => "drm-client-id:\t7\ndrm-memory-vram:\t131072 KiB\n",
+    };
+    const fdNoPdev = readLinuxFdinfoVramByPci([4242], fakeFdFsNoPdev);
+    assert.equal(fdNoPdev.ambiguous, true);
+    assert.equal(fdNoPdev.bytes, null);
+
+    // 4. Zero evidence returns activeCardName=null (never guesses applied/boot/first card)
+    const ctrlNoEvidence = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({}),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) => cb(new Error("unavailable")),
+      fsMod: fakeFdFsNoPdev,
+    });
+    const stNoEvidence = await ctrlNoEvidence.getStatus();
+    assert.equal(stNoEvidence.activeCardId, null);
+    assert.equal(stNoEvidence.activeCardName, null);
+    assert.equal(stNoEvidence.vramLabel, null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("failed preference save keeps prior selection and surfaces save error through main handler", async () => {
+  const cards = sampleTwoCards();
+  const failingStore = {
+    load: () => ({
+      selectedCardId: AUTO_CARD_ID,
+      selectedCardName: null,
+      tryingCardId: null,
+      tryingCardName: null,
+      tryingStartedAt: null,
+      fallbackNotice: null,
+    }),
+    save: () => false,
+  };
+
+  const boot = prepareStartupGraphicsSelection({
+    stateStore: failingStore,
+    cards,
+    platform: "linux",
+    env: {},
+  });
+  let statusEvents = 0;
+  const ctrl = createGraphicsController({
+    stateStore: failingStore,
+    startupResult: boot,
+    platform: "linux",
+    getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+    onStatusChange: () => {
+      statusEvents += 1;
+    },
+  });
+
+  const ipcResult = await handleGraphicsSetCard(ctrl, cards[0].id);
+  assert.equal(ipcResult.ok, false);
+  assert.equal(ipcResult.error, "save_failed");
+  assert.equal(ipcResult.selectedCardId, AUTO_CARD_ID);
+  assert.equal(ipcResult.restartRequired, false);
+  assert.equal(statusEvents, 0);
+
+  const unknownResult = await handleGraphicsSetCard(ctrl, "pci:0x0000:0x0000:0000:99:00.0");
+  assert.equal(unknownResult.ok, false);
+  assert.equal(unknownResult.error, "unknown_card");
+  assert.equal(unknownResult.selectedCardId, AUTO_CARD_ID);
+  assert.equal(unknownResult.restartRequired, false);
+});
+
+test("same vendor with different known device ID omits active name, overrides VRAM inference, and triggers Automatic fallback", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards(); // NVIDIA 0x10de:0x2d04 + AMD 0x1002:0x13c0
+
+  try {
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const ctrl = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      // Active device has same vendor (NVIDIA 0x10de) but a different known device ID (0x2786 vs 0x2d04).
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x10de, deviceId: 0x2786, active: true }],
+      }),
+      // Even if pmon reports VRAM on GPU 0 (0x2d04), contradictory exact device ID takes precedence.
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) =>
+        cb(null, "# gpu pid type fb ccpm command\n 0 4242 G 240 - electron\n"),
+      fsMod: { readdirSync: () => { throw new Error("ENOENT"); } },
+    });
+
+    // Status must not falsely attribute active card or VRAM to 0x2d04.
+    const statusBefore = await ctrl.getStatus();
+    assert.equal(statusBefore.activeCardId, null);
+    assert.equal(statusBefore.activeCardName, null);
+    assert.equal(statusBefore.vramLabel, null);
+
+    // Paint verification detects the exact-ID mismatch and falls back to Automatic.
+    const verifyRes = await ctrl.verifyFirstPaint();
+    assert.equal(verifyRes.reverted, true);
+    assert.equal(verifyRes.mismatch, true);
+    assert.equal(verifyRes.activeCardId, null);
+    assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
+    assert.equal(store.load().fallbackNotice?.reason, "active_adapter_mismatch");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("failed Automatic fallback save after paint does not claim revert or bypass software recovery", async () => {
+  const tmp = makeTempDir();
+  const realStore = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+  let allowSave = true;
+  const flakyStore = {
+    load: () => realStore.load(),
+    save: (next) => (allowSave ? realStore.save(next) : false),
+  };
+  let clock = 10_000;
+
+  try {
+    realStore.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: flakyStore,
+      cards,
+      platform: "linux",
+      env: {},
+      now: () => clock,
+    });
+    const ctrl = createGraphicsController({
+      stateStore: flakyStore,
+      startupResult: boot,
+      platform: "linux",
+      now: () => clock,
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+    });
+
+    // First paint succeeds and clears tryingCardId on disk while keeping selectedCardId = cards[0].id.
+    const painted = await ctrl.verifyFirstPaint();
+    assert.equal(painted.reverted, false);
+    assert.equal(realStore.load().tryingCardId, null);
+    assert.equal(realStore.load().selectedCardId, cards[0].id);
+
+    // Disk now refuses saves during two startup GPU crashes.
+    allowSave = false;
+    ctrl.noteGpuCrash({ recentCrashTimestamps: [] });
+    clock += 5_000;
+    const secondCrash = ctrl.noteGpuCrash({ recentCrashTimestamps: [clock - 5_000] });
+
+    // Revert must NOT report success or set didRevertOnCrash() when Automatic was not durably saved.
+    assert.equal(secondCrash.reverted, false);
+    assert.equal(ctrl.didRevertOnCrash(), false);
+    assert.equal(realStore.load().selectedCardId, cards[0].id);
+    assert.equal(ctrl.getSyncSnapshot().selectedCardId, cards[0].id);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

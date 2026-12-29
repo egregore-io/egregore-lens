@@ -1,0 +1,1556 @@
+"use strict";
+
+/**
+ * Graphics card discovery, startup selection, and automatic fallback.
+ *
+ * Keeps hardware acceleration safe against black windows:
+ * 1. Before applying a chosen card, writes a "trying" marker to disk.
+ * 2. Only clears the marker once the first window renders with hardware compositing enabled.
+ * 3. If the marker is still present on the next start, if the chosen card is missing, if
+ *    Chromium falls back to software compositing (e.g. missing DRI3), or if the GPU process
+ *    crashes twice at startup, Lens reverts to Automatic and records a one-time notice.
+ */
+
+const { execFileSync: defaultExecFileSync, execFile: defaultExecFile } = require("node:child_process");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const GRAPHICS_STATE_FILE = "lens-graphics.json";
+const AUTO_CARD_ID = "auto";
+const LENS_GRAPHICS_ENV_APPLIED = "LENS_GRAPHICS_ENV_APPLIED";
+const LENS_GRAPHICS_ENV_SNAPSHOT = "LENS_GRAPHICS_ENV_SNAPSHOT";
+const GRAPHICS_OFFLOAD_ENV_KEYS = [
+  "__NV_PRIME_RENDER_OFFLOAD",
+  "__GLX_VENDOR_LIBRARY_NAME",
+  "__VK_LAYER_NV_optimus",
+  "DRI_PRIME",
+];
+const STARTUP_CRASH_WINDOW_MS = 60_000;
+const STARTUP_CRASH_THRESHOLD = 2;
+const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
+
+function parseEnvSnapshot(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const out = {};
+    for (const key of GRAPHICS_OFFLOAD_ENV_KEYS) {
+      const val = parsed[key];
+      if (val === null || val === undefined) {
+        out[key] = null;
+      } else if (typeof val === "string") {
+        out[key] = val;
+      } else {
+        return null;
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function captureGraphicsEnvSnapshot(env = process.env) {
+  const snapshot = {};
+  for (const key of GRAPHICS_OFFLOAD_ENV_KEYS) {
+    snapshot[key] =
+      env && typeof env === "object" && Object.prototype.hasOwnProperty.call(env, key) && env[key] !== undefined
+        ? String(env[key])
+        : null;
+  }
+  return snapshot;
+}
+
+function clearAppliedGraphicsEnv(env = process.env) {
+  if (!env || typeof env !== "object") return false;
+  if (env[LENS_GRAPHICS_ENV_APPLIED] !== "1") return false;
+  const snapshot = parseEnvSnapshot(env[LENS_GRAPHICS_ENV_SNAPSHOT]);
+  if (snapshot) {
+    for (const key of GRAPHICS_OFFLOAD_ENV_KEYS) {
+      if (snapshot[key] === null) {
+        delete env[key];
+      } else {
+        env[key] = snapshot[key];
+      }
+    }
+  } else {
+    for (const key of GRAPHICS_OFFLOAD_ENV_KEYS) {
+      delete env[key];
+    }
+  }
+  delete env[LENS_GRAPHICS_ENV_APPLIED];
+  delete env[LENS_GRAPHICS_ENV_SNAPSHOT];
+  return true;
+}
+
+/**
+ * Return a shallow copy of `env` with Lens-applied GPU offload overrides restored to the
+ * inherited user environment (including absent keys) so child processes spawned by Lens
+ * (Python bridge, Nexus, terminals, plugins, agents, external openers) never inherit Lens's
+ * GPU choice while preserving any variables the user explicitly set before launching Lens.
+ */
+function stripManagedGraphicsEnv(env = process.env) {
+  const copy = env && typeof env === "object" ? { ...env } : {};
+  clearAppliedGraphicsEnv(copy);
+  return copy;
+}
+
+/**
+ * Determine whether Electron's `app.relaunch()` can safely restart Lens.
+ * Under a Linux systemd `.service` unit (such as a user service with `Restart=no` and
+ * `KillMode=control-group`), `app.relaunch()` spawns the new process inside the same cgroup and
+ * systemd kills it as soon as the original process exits. Dev/unpackaged launches also cannot
+ * relaunch reliably. In those cases the UI offers "Close Lens" instead of "Restart Lens".
+ */
+function detectCanSelfRestart({
+  platform = process.platform,
+  isPackaged = false,
+  env = process.env,
+  fsMod = fs,
+} = {}) {
+  if (!isPackaged) return false;
+  if (platform === "linux") {
+    if (typeof env?.INVOCATION_ID === "string" && env.INVOCATION_ID.trim()) {
+      return false;
+    }
+    try {
+      const cgroup = fsMod.readFileSync("/proc/self/cgroup", "utf8");
+      for (const line of String(cgroup).split(/\r?\n/)) {
+        const cgroupPath = line.split(":").slice(2).join(":").trim();
+        const leaf = cgroupPath.split("/").filter(Boolean).pop() || "";
+        if (leaf.endsWith(".service")) {
+          return false;
+        }
+      }
+    } catch {
+      // Unreadable /proc/self/cgroup: treat as desktop launch
+    }
+  }
+  return true;
+}
+
+const VENDOR_NVIDIA = "0x10de";
+const VENDOR_AMD = "0x1002";
+const VENDOR_INTEL = "0x8086";
+
+function normalizePciBusId(raw) {
+  const trimmed = String(raw || "").trim().toLowerCase();
+  if (!trimmed) return "";
+  // nvidia-smi emits 8-hex-digit domain ("00000000:01:00.0"); sysfs uses 4-digit ("0000:01:00.0").
+  const m = trimmed.match(/^(?:0{4})?([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])$/);
+  return m ? m[1] : trimmed;
+}
+
+function formatGigabytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return null;
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) {
+    // 16311 MiB (NVIDIA reportable VRAM on 16 GB cards) rounds cleanly to 16 GB.
+    const rounded = gb >= 3 ? Math.round(gb) : Math.round(gb * 10) / 10;
+    return `${rounded} GB`;
+  }
+  const mb = Math.round(bytes / (1024 * 1024));
+  return mb > 0 ? `${mb} MB` : null;
+}
+
+function formatMemoryUsage(usedBytes, totalBytes) {
+  if (!Number.isFinite(usedBytes) || usedBytes <= 0) return null;
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
+  const usedMb = Math.round(usedBytes / (1024 * 1024));
+  if (usedMb <= 0) return null;
+  const usedLabel = usedMb >= 1024 ? `${(usedMb / 1024).toFixed(1)} GB` : `${usedMb} MB`;
+  const totalLabel = formatGigabytes(totalBytes);
+  if (!totalLabel) return null;
+  return `${usedLabel} of ${totalLabel}`;
+}
+
+function formatCardChoiceLabel(card) {
+  if (!card || typeof card !== "object") return "";
+  if (card.integrated) {
+    if (card.vendor === VENDOR_AMD) return "AMD Radeon, in the processor";
+    if (card.vendor === VENDOR_INTEL) return "Intel Graphics, in the processor";
+    return card.name ? `${card.name}, in the processor` : "Graphics in the processor";
+  }
+  const name = String(card.name || "").trim() || "Graphics card";
+  const mem = formatGigabytes(card.vramBytes);
+  return mem ? `${name}, ${mem}` : name;
+}
+
+function formatCardShortName(card) {
+  if (!card || typeof card !== "object") return "the selected graphics card";
+  if (card.integrated) {
+    if (card.vendor === VENDOR_AMD) return "AMD Radeon";
+    if (card.vendor === VENDOR_INTEL) return "Intel Graphics";
+  }
+  return String(card.name || "").trim() || "the selected graphics card";
+}
+
+function defaultGraphicsState() {
+  return {
+    selectedCardId: AUTO_CARD_ID,
+    selectedCardName: null,
+    tryingCardId: null,
+    tryingCardName: null,
+    tryingStartedAt: null,
+    fallbackNotice: null,
+  };
+}
+
+function sanitizeGraphicsState(raw) {
+  const base = defaultGraphicsState();
+  if (!raw || typeof raw !== "object") return base;
+  if (typeof raw.selectedCardId === "string" && raw.selectedCardId.trim()) {
+    base.selectedCardId = raw.selectedCardId.trim();
+  }
+  if (typeof raw.selectedCardName === "string" && raw.selectedCardName.trim()) {
+    base.selectedCardName = raw.selectedCardName.trim();
+  }
+  if (typeof raw.tryingCardId === "string" && raw.tryingCardId.trim()) {
+    base.tryingCardId = raw.tryingCardId.trim();
+  }
+  if (typeof raw.tryingCardName === "string" && raw.tryingCardName.trim()) {
+    base.tryingCardName = raw.tryingCardName.trim();
+  }
+  if (typeof raw.tryingStartedAt === "number" && Number.isFinite(raw.tryingStartedAt)) {
+    base.tryingStartedAt = Math.trunc(raw.tryingStartedAt);
+  }
+  if (raw.fallbackNotice && typeof raw.fallbackNotice === "object") {
+    const fn = raw.fallbackNotice;
+    if (typeof fn.cardName === "string" && fn.cardName.trim()) {
+      base.fallbackNotice = {
+        cardId: typeof fn.cardId === "string" ? fn.cardId.trim() : "",
+        cardName: fn.cardName.trim(),
+        reason: typeof fn.reason === "string" ? fn.reason.trim() : "fallback",
+        shown: fn.shown === true,
+        at: typeof fn.at === "number" && Number.isFinite(fn.at) ? Math.trunc(fn.at) : 0,
+      };
+    }
+  }
+  return base;
+}
+
+function createGraphicsStateStore(filePath, { fsMod = fs } = {}) {
+  return {
+    filePath,
+    load() {
+      try {
+        const raw = fsMod.readFileSync(filePath, "utf8");
+        return sanitizeGraphicsState(JSON.parse(raw));
+      } catch {
+        return defaultGraphicsState();
+      }
+    },
+    save(nextState) {
+      const clean = sanitizeGraphicsState(nextState);
+      let tmp = null;
+      try {
+        fsMod.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+        const suffix = crypto.randomBytes(6).toString("hex");
+        tmp = `${filePath}.${process.pid}.${suffix}.tmp`;
+        fsMod.writeFileSync(tmp, `${JSON.stringify(clean, null, 2)}\n`, {
+          encoding: "utf8",
+          flag: "wx",
+          mode: 0o600,
+        });
+        fsMod.renameSync(tmp, filePath);
+        tmp = null;
+        return true;
+      } catch {
+        if (tmp) {
+          try {
+            fsMod.unlinkSync(tmp);
+          } catch {
+            // best-effort cleanup
+          }
+        }
+        return false;
+      }
+    },
+  };
+}
+
+function parseNvidiaSmiGpus(stdout) {
+  const byBus = new Map();
+  const lines = String(stdout || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (const line of lines) {
+    const parts = line.split(",").map((p) => p.trim());
+    if (parts.length < 3) continue;
+    let nvidiaIndex = null;
+    let name = "";
+    let memMiB = NaN;
+    let busId = "";
+    if (parts.length >= 4 && /^\d+$/.test(parts[0])) {
+      nvidiaIndex = Number(parts[0]);
+      name = parts[1];
+      memMiB = Number(parts[2]);
+      busId = normalizePciBusId(parts[3]);
+    } else {
+      name = parts[0];
+      memMiB = Number(parts[1]);
+      busId = normalizePciBusId(parts[2]);
+    }
+    if (!busId) continue;
+    byBus.set(busId, {
+      nvidiaIndex,
+      name,
+      vramBytes: Number.isFinite(memMiB) && memMiB > 0 ? Math.round(memMiB * 1024 * 1024) : null,
+    });
+  }
+  return byBus;
+}
+
+function readNvidiaProcModel(pciBusId, fsMod = fs) {
+  if (!pciBusId) return "";
+  const candidates = [
+    `/proc/driver/nvidia/gpus/${pciBusId}/information`,
+    `/proc/driver/nvidia/gpus/0000${pciBusId}/information`,
+  ];
+  for (const p of candidates) {
+    try {
+      const text = fsMod.readFileSync(p, "utf8");
+      const m = text.match(/^Model:\s*(.+)$/im);
+      if (m && m[1].trim()) return m[1].trim();
+    } catch {
+      // try next
+    }
+  }
+  return "";
+}
+
+function detectLinuxGraphicsCards({
+  drmRoot = "/sys/class/drm",
+  fsMod = fs,
+  execFileSyncFn = defaultExecFileSync,
+} = {}) {
+  let entries = [];
+  try {
+    entries = fsMod.readdirSync(drmRoot);
+  } catch {
+    return [];
+  }
+
+  const cardDirs = entries
+    .filter((name) => /^card\d+$/.test(name))
+    .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+
+  let nvidiaByBus = null;
+  const loadNvidiaInfo = () => {
+    if (nvidiaByBus !== null) return nvidiaByBus;
+    nvidiaByBus = new Map();
+    try {
+      const out = execFileSyncFn(
+        "nvidia-smi",
+        ["--query-gpu=index,name,memory.total,pci.bus_id", "--format=csv,noheader,nounits"],
+        { timeout: DEFAULT_PROBE_TIMEOUT_MS, encoding: "utf8" },
+      );
+      nvidiaByBus = parseNvidiaSmiGpus(out);
+    } catch {
+      // nvidia-smi unavailable or timed out
+    }
+    return nvidiaByBus;
+  };
+
+  const cards = [];
+  const seenBus = new Set();
+
+  for (const cardName of cardDirs) {
+    const devDir = path.join(drmRoot, cardName, "device");
+    const readTrim = (rel) => {
+      try {
+        return String(fsMod.readFileSync(path.join(devDir, rel), "utf8")).trim();
+      } catch {
+        return "";
+      }
+    };
+    const vendor = readTrim("vendor").toLowerCase();
+    const device = readTrim("device").toLowerCase();
+    if (!vendor || !device) continue;
+
+    let realDev = "";
+    try {
+      realDev = fsMod.realpathSync(devDir);
+    } catch {
+      realDev = devDir;
+    }
+    const pciBusId = normalizePciBusId(path.basename(realDev));
+    if (pciBusId && seenBus.has(pciBusId)) continue;
+    if (pciBusId) seenBus.add(pciBusId);
+
+    const bootVga = readTrim("boot_vga") === "1";
+    const vramRaw = Number(readTrim("mem_info_vram_total"));
+    let vramBytes = Number.isFinite(vramRaw) && vramRaw > 0 ? vramRaw : null;
+
+    let renderNode = null;
+    try {
+      const drmNodes = fsMod.readdirSync(path.join(devDir, "drm"));
+      renderNode = drmNodes.find((n) => /^renderD\d+$/.test(n)) || null;
+    } catch {
+      // ignore
+    }
+
+    let name = "";
+    let integrated = false;
+    let nvidiaIndex = null;
+
+    if (vendor === VENDOR_NVIDIA) {
+      const nv = loadNvidiaInfo().get(pciBusId);
+      name = nv?.name || readNvidiaProcModel(pciBusId, fsMod) || "NVIDIA Graphics";
+      if (!vramBytes && nv?.vramBytes) vramBytes = nv.vramBytes;
+      if (Number.isInteger(nv?.nvidiaIndex) && nv.nvidiaIndex >= 0) nvidiaIndex = nv.nvidiaIndex;
+      integrated = false;
+    } else if (vendor === VENDOR_AMD) {
+      const productName = readTrim("product_name");
+      // Integrated AMD Ryzen graphics typically report boot_vga=1 with <= 2 GB dedicated carveout.
+      integrated = bootVga && (!vramBytes || vramBytes <= 2 * 1024 * 1024 * 1024);
+      name = productName || (integrated ? "AMD Radeon" : "AMD Radeon Graphics");
+    } else if (vendor === VENDOR_INTEL) {
+      integrated = bootVga || !vramBytes || vramBytes <= 2 * 1024 * 1024 * 1024;
+      name = integrated ? "Intel Graphics" : "Intel Arc Graphics";
+    } else {
+      name = readTrim("product_name") || "Graphics card";
+      integrated = bootVga && (!vramBytes || vramBytes <= 1024 * 1024 * 1024);
+    }
+
+    const card = {
+      id: pciBusId ? `pci:${vendor}:${device}:${pciBusId}` : `drm:${cardName}:${vendor}:${device}`,
+      vendor,
+      device,
+      pciBusId,
+      renderNode,
+      nvidiaIndex,
+      bootVga,
+      integrated,
+      vramBytes,
+      name,
+    };
+    card.shortName = formatCardShortName(card);
+    card.label = formatCardChoiceLabel(card);
+    cards.push(card);
+  }
+
+  // Sort discrete cards first (largest VRAM first), then integrated cards.
+  cards.sort((a, b) => {
+    if (a.integrated !== b.integrated) return a.integrated ? 1 : -1;
+    const va = a.vramBytes || 0;
+    const vb = b.vramBytes || 0;
+    if (va !== vb) return vb - va;
+    return a.id.localeCompare(b.id);
+  });
+
+  return cards;
+}
+
+function parseWindowsVideoControllers(stdout) {
+  let parsed = null;
+  try {
+    parsed = JSON.parse(String(stdout || "").trim() || "[]");
+  } catch {
+    return [];
+  }
+  const items = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" ? [parsed] : [];
+  const cards = [];
+  const seenIds = new Set();
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const name = String(item.Name || "").trim();
+    if (!name || /microsoft basic|remote display|virtual|indirect/i.test(name)) continue;
+    const pnp = String(item.PNPDeviceID || "").trim();
+    const venMatch = pnp.match(/VEN_([0-9A-F]{4})/i);
+    const devMatch = pnp.match(/DEV_([0-9A-F]{4})/i);
+    const vendor = venMatch ? `0x${venMatch[1].toLowerCase()}` : "";
+    const device = devMatch ? `0x${devMatch[1].toLowerCase()}` : "";
+    const qwRaw = Number(item.QwMemorySize);
+    const vramRaw = Number(item.AdapterRAM);
+    // Win32_VideoController.AdapterRAM is uint32 (caps at ~4 GB for larger cards);
+    // prefer 64-bit HardwareInformation.qwMemorySize and omit capped uint32 values
+    // rather than falsely labeling an 8/16 GB card as "4 GB".
+    let vramBytes = null;
+    if (Number.isFinite(qwRaw) && qwRaw > 0) {
+      vramBytes = qwRaw;
+    } else if (Number.isFinite(vramRaw) && vramRaw > 0 && vramRaw < 0xfff00000) {
+      vramBytes = vramRaw;
+    }
+    const integrated =
+      vendor === VENDOR_INTEL && !/\barc\b/i.test(name)
+        ? true
+        : vendor === VENDOR_AMD && /\bradeon\(tm\)\s*graphics\b|\bvega\b/i.test(name)
+          ? true
+          : false;
+    const normalizedPnp = pnp.toLowerCase();
+    const id = normalizedPnp
+      ? `win:${normalizedPnp}`
+      : vendor && device
+        ? `win:${vendor}:${device}:${name.toLowerCase()}`
+        : `win:${name.toLowerCase()}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const card = {
+      id,
+      vendor,
+      device,
+      pciBusId: "",
+      renderNode: null,
+      nvidiaIndex: null,
+      bootVga: integrated,
+      integrated,
+      vramBytes,
+      name,
+    };
+    card.shortName = formatCardShortName(card);
+    card.label = formatCardChoiceLabel(card);
+    cards.push(card);
+  }
+  cards.sort((a, b) => {
+    if (a.integrated !== b.integrated) return a.integrated ? 1 : -1;
+    const va = a.vramBytes || 0;
+    const vb = b.vramBytes || 0;
+    if (va !== vb) return vb - va;
+    return a.id.localeCompare(b.id);
+  });
+  return cards;
+}
+
+function detectWindowsGraphicsCards({ execFileSyncFn = defaultExecFileSync } = {}) {
+  try {
+    const out = execFileSyncFn(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        "$qw = @{}; Get-ItemProperty 'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | ForEach-Object { if ($_.DriverDesc -and $_.'HardwareInformation.qwMemorySize') { $qw[$_.DriverDesc] = [int64]$_.'HardwareInformation.qwMemorySize' } }; Get-CimInstance Win32_VideoController | ForEach-Object { [PSCustomObject]@{ Name=$_.Name; AdapterRAM=$_.AdapterRAM; QwMemorySize=$qw[$_.Name]; PNPDeviceID=$_.PNPDeviceID } } | ConvertTo-Json -Compress",
+      ],
+      { timeout: DEFAULT_PROBE_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
+    );
+    return parseWindowsVideoControllers(out);
+  } catch {
+    return [];
+  }
+}
+
+function detectGraphicsCards({
+  platform = process.platform,
+  drmRoot = "/sys/class/drm",
+  fsMod = fs,
+  execFileSyncFn = defaultExecFileSync,
+} = {}) {
+  if (platform === "darwin") return [];
+  if (platform === "linux") return detectLinuxGraphicsCards({ drmRoot, fsMod, execFileSyncFn });
+  if (platform === "win32") return detectWindowsGraphicsCards({ execFileSyncFn });
+  return [];
+}
+
+function isSoftwareCompositingStatus(gpuFeatureStatus) {
+  if (!gpuFeatureStatus || typeof gpuFeatureStatus !== "object") return false;
+  const comp = String(gpuFeatureStatus.gpu_compositing || "").trim().toLowerCase();
+  if (!comp) return false;
+  return (
+    comp.includes("software") ||
+    comp === "disabled_off" ||
+    comp === "unavailable_off" ||
+    comp === "disabled_off_ok"
+  );
+}
+
+function isHardwareCompositingEnabled(gpuFeatureStatus) {
+  if (!gpuFeatureStatus || typeof gpuFeatureStatus !== "object") return false;
+  const comp = String(gpuFeatureStatus.gpu_compositing || "").trim().toLowerCase();
+  return comp === "enabled" || comp === "enabled_on" || comp === "enabled_force";
+}
+
+function computeLaunchDirectives(card, { platform = process.platform } = {}) {
+  const envSet = {};
+  const envDelete = [];
+  const chromiumSwitches = [];
+  if (!card) return { envSet, envDelete, chromiumSwitches };
+
+  if (platform === "linux") {
+    if (card.vendor === VENDOR_NVIDIA) {
+      envSet.__NV_PRIME_RENDER_OFFLOAD = "1";
+      envSet.__GLX_VENDOR_LIBRARY_NAME = "nvidia";
+      envSet.__VK_LAYER_NV_optimus = "NVIDIA_only";
+      envDelete.push("DRI_PRIME");
+    } else {
+      envDelete.push("__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME", "__VK_LAYER_NV_optimus");
+      if (card.pciBusId) {
+        envSet.DRI_PRIME = `pci-${card.pciBusId.replace(/[:.]/g, "_")}`;
+      }
+    }
+  } else if (platform === "win32") {
+    if (card.integrated) {
+      chromiumSwitches.push("force_low_power_gpu");
+    } else {
+      chromiumSwitches.push("force_high_performance_gpu");
+    }
+  }
+  return { envSet, envDelete, chromiumSwitches };
+}
+
+function directiveSignature(directives) {
+  if (!directives || typeof directives !== "object") return "";
+  const envSetEntries = Object.entries(directives.envSet || {}).sort(([a], [b]) => a.localeCompare(b));
+  const switches = [...(directives.chromiumSwitches || [])].sort();
+  if (envSetEntries.length === 0 && switches.length === 0) return "";
+  const envDelete = [...(directives.envDelete || [])].sort();
+  return JSON.stringify({ envSet: envSetEntries, envDelete, chromiumSwitches: switches });
+}
+
+/**
+ * Collapse detected hardware adapters into selectable choices with strictly distinct launch
+ * directives. Two cards that would emit identical directives (for example, two discrete GPUs
+ * on Windows that both map to `force_high_performance_gpu`, or two NVIDIA GPUs on Linux that
+ * both map to generic PRIME render offload) are represented by a single class choice rather
+ * than presenting indistinguishable entries.
+ */
+function buildSelectableChoices(cards, { platform = process.platform } = {}) {
+  if (platform === "darwin" || !Array.isArray(cards) || cards.length === 0) {
+    return [];
+  }
+  const bySignature = new Map();
+  for (const card of cards) {
+    if (!card || typeof card !== "object" || !card.id) continue;
+    const directives = computeLaunchDirectives(card, { platform });
+    const sig = directiveSignature(directives);
+    if (!sig) continue;
+    if (!bySignature.has(sig)) bySignature.set(sig, []);
+    bySignature.get(sig).push(card);
+  }
+
+  const choices = [];
+  for (const group of bySignature.values()) {
+    if (group.length === 1) {
+      const card = group[0];
+      choices.push({
+        ...card,
+        matchedCardIds: [card.id],
+      });
+      continue;
+    }
+    if (platform === "win32") {
+      const integrated = Boolean(group[0].integrated);
+      const id = integrated ? "win:class:low_power" : "win:class:high_performance";
+      const label = integrated ? "Power-saving graphics" : "High-performance graphics";
+      choices.push({
+        id,
+        vendor: "",
+        device: "",
+        pciBusId: "",
+        renderNode: null,
+        nvidiaIndex: null,
+        bootVga: integrated,
+        integrated,
+        vramBytes: null,
+        name: label,
+        shortName: label,
+        label,
+        matchedCardIds: group.map((c) => c.id),
+      });
+    } else if (platform === "linux" && group.every((c) => c.vendor === VENDOR_NVIDIA)) {
+      const label = "NVIDIA graphics";
+      choices.push({
+        id: "linux:class:nvidia",
+        vendor: VENDOR_NVIDIA,
+        device: "",
+        pciBusId: "",
+        renderNode: null,
+        nvidiaIndex: null,
+        bootVga: false,
+        integrated: false,
+        vramBytes: null,
+        name: label,
+        shortName: label,
+        label,
+        matchedCardIds: group.map((c) => c.id),
+      });
+    }
+  }
+
+  choices.sort((a, b) => {
+    if (a.integrated !== b.integrated) return a.integrated ? 1 : -1;
+    const va = a.vramBytes || 0;
+    const vb = b.vramBytes || 0;
+    if (va !== vb) return vb - va;
+    return a.id.localeCompare(b.id);
+  });
+  return choices;
+}
+
+function formatFallbackMessage(cardName) {
+  const safe = String(cardName || "").trim() || "the selected graphics card";
+  return `Lens could not draw on ${safe}, so it is back on Automatic.`;
+}
+
+/**
+ * Run BEFORE `app.whenReady()` and BEFORE Chromium spawns its GPU process.
+ * Enforces black-window safety:
+ * - Unfinished prior trial (`tryingCardId` still present on disk) -> revert to Automatic.
+ * - Selected card no longer present -> revert to Automatic.
+ * - Valid chosen card -> write `tryingCardId` to disk first, then apply minimal env/switches.
+ */
+function prepareStartupGraphicsSelection({
+  stateStore,
+  cards,
+  platform = process.platform,
+  env = process.env,
+  appendSwitch = null,
+  now = Date.now,
+} = {}) {
+  const state = stateStore ? stateStore.load() : defaultGraphicsState();
+  const detectedCards = Array.isArray(cards) ? cards : [];
+  const selectableChoices = buildSelectableChoices(detectedCards, { platform });
+
+  if (platform === "darwin") {
+    clearAppliedGraphicsEnv(env);
+    return {
+      supported: false,
+      cards: [],
+      detectedCards: [],
+      appliedCard: null,
+      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      revertedOnStartup: false,
+      state,
+    };
+  }
+
+  // Guard A: Previous launch tried a card and never painted a hardware-composited frame.
+  if (state.tryingCardId) {
+    clearAppliedGraphicsEnv(env);
+    const failedName =
+      state.tryingCardName ||
+      selectableChoices.find((c) => c.id === state.tryingCardId)?.shortName ||
+      detectedCards.find((c) => c.id === state.tryingCardId)?.shortName ||
+      state.selectedCardName ||
+      "the selected graphics card";
+    const nextState = {
+      ...defaultGraphicsState(),
+      selectedCardId: AUTO_CARD_ID,
+      fallbackNotice: {
+        cardId: state.tryingCardId,
+        cardName: failedName,
+        reason: "previous_start_incomplete",
+        shown: false,
+        at: now(),
+      },
+    };
+    stateStore?.save(nextState);
+    return {
+      supported: selectableChoices.length >= 2,
+      cards: selectableChoices,
+      detectedCards,
+      appliedCard: null,
+      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      revertedOnStartup: true,
+      state: nextState,
+    };
+  }
+
+  // Automatic mode: restore any Lens-applied overrides from a prior relaunch and apply nothing.
+  if (!state.selectedCardId || state.selectedCardId === AUTO_CARD_ID) {
+    clearAppliedGraphicsEnv(env);
+    let nextState = state;
+    // The fallback notice is shown once (in the session right after fallback). Once already
+    // acknowledged and shown, clear it on the next clean start so the row returns to normal.
+    if (state.fallbackNotice?.shown === true) {
+      nextState = { ...state, fallbackNotice: null };
+      stateStore?.save(nextState);
+    }
+    return {
+      supported: selectableChoices.length >= 2,
+      cards: selectableChoices,
+      detectedCards,
+      appliedCard: null,
+      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      revertedOnStartup: false,
+      state: nextState,
+    };
+  }
+
+  // Guard B: Chosen choice no longer present (or system no longer has >=2 distinguishable choices).
+  const matched =
+    selectableChoices.length >= 2
+      ? selectableChoices.find((c) => c.id === state.selectedCardId) || null
+      : null;
+  if (!matched) {
+    clearAppliedGraphicsEnv(env);
+    const missingName = state.selectedCardName || "the selected graphics card";
+    const nextState = {
+      ...defaultGraphicsState(),
+      selectedCardId: AUTO_CARD_ID,
+      fallbackNotice: {
+        cardId: state.selectedCardId,
+        cardName: missingName,
+        reason: "card_missing",
+        shown: false,
+        at: now(),
+      },
+    };
+    stateStore?.save(nextState);
+    return {
+      supported: selectableChoices.length >= 2,
+      cards: selectableChoices,
+      detectedCards,
+      appliedCard: null,
+      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      revertedOnStartup: true,
+      state: nextState,
+    };
+  }
+
+  // Guard D: Persist "trying card X" BEFORE Chromium launches the GPU process.
+  // If we cannot persist the safety marker to disk, refuse to apply GPU overrides so
+  // Lens can never get trapped in a black-window loop without a recovery note.
+  const nextState = {
+    ...state,
+    selectedCardId: matched.id,
+    selectedCardName: matched.shortName,
+    tryingCardId: matched.id,
+    tryingCardName: matched.shortName,
+    tryingStartedAt: now(),
+  };
+  const markerSaved = stateStore ? stateStore.save(nextState) : true;
+  if (!markerSaved) {
+    clearAppliedGraphicsEnv(env);
+    return {
+      supported: selectableChoices.length >= 2,
+      cards: selectableChoices,
+      detectedCards,
+      appliedCard: null,
+      directives: { envSet: {}, envDelete: [], chromiumSwitches: [] },
+      revertedOnStartup: false,
+      state,
+    };
+  }
+
+  const directives = computeLaunchDirectives(matched, { platform });
+  if (env && typeof env === "object") {
+    // Restore original user-inherited values before capturing the baseline snapshot so
+    // chained relaunches across different choices never lose inherited user variables.
+    clearAppliedGraphicsEnv(env);
+    const shouldMutateEnv =
+      Object.keys(directives.envSet).length > 0 || directives.envDelete.length > 0;
+    if (shouldMutateEnv) {
+      const snapshot = captureGraphicsEnvSnapshot(env);
+      for (const key of directives.envDelete) {
+        delete env[key];
+      }
+      for (const [k, v] of Object.entries(directives.envSet)) {
+        env[k] = v;
+      }
+      env[LENS_GRAPHICS_ENV_APPLIED] = "1";
+      env[LENS_GRAPHICS_ENV_SNAPSHOT] = JSON.stringify(snapshot);
+    }
+  }
+  if (typeof appendSwitch === "function") {
+    for (const sw of directives.chromiumSwitches) {
+      appendSwitch(sw);
+    }
+  }
+
+  return {
+    supported: selectableChoices.length >= 2,
+    cards: selectableChoices,
+    detectedCards,
+    appliedCard: matched,
+    directives,
+    revertedOnStartup: false,
+    state: nextState,
+  };
+}
+
+function parseNvidiaPmonByGpuForPids(stdout, pids) {
+  const pidSet = new Set(pids.map((p) => Number(p)).filter((n) => Number.isInteger(n) && n > 0));
+  if (pidSet.size === 0) return null;
+  const byGpu = new Map();
+  const lines = String(stdout || "").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const cols = trimmed.split(/\s+/);
+    if (cols.length < 4) continue;
+    const gpuIndex = Number(cols[0]);
+    const pid = Number(cols[1]);
+    if (!Number.isInteger(gpuIndex) || gpuIndex < 0) continue;
+    if (!pidSet.has(pid)) continue;
+    const fbMb = Number(cols[3]);
+    if (Number.isFinite(fbMb) && fbMb > 0) {
+      byGpu.set(gpuIndex, (byGpu.get(gpuIndex) || 0) + fbMb * 1024 * 1024);
+    }
+  }
+  if (byGpu.size === 0) return null;
+  const byGpuIndex = Object.fromEntries(byGpu.entries());
+  if (byGpu.size > 1) {
+    return { ambiguous: true, gpuIndex: null, bytes: null, byGpuIndex };
+  }
+  const [[gpuIndex, bytes]] = byGpu.entries();
+  return { ambiguous: false, gpuIndex, bytes, byGpuIndex };
+}
+
+function parseNvidiaPmonMbForPids(stdout, pids) {
+  const res = parseNvidiaPmonByGpuForPids(stdout, pids);
+  return res && !res.ambiguous ? res.bytes : null;
+}
+
+function readLinuxFdinfoVramByPci(pids, fsMod = fs) {
+  const byPci = new Map();
+  let foundAny = false;
+  let hasUnattributed = false;
+  const seenClientIds = new Set();
+  for (const pid of pids) {
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const fdinfoDir = `/proc/${pid}/fdinfo`;
+    let entries = [];
+    try {
+      entries = fsMod.readdirSync(fdinfoDir);
+    } catch {
+      continue;
+    }
+    for (const fd of entries) {
+      let text = "";
+      try {
+        text = fsMod.readFileSync(path.join(fdinfoDir, fd), "utf8");
+      } catch {
+        continue;
+      }
+      if (!text.includes("drm-memory-vram:")) continue;
+      const memMatch = text.match(/^drm-memory-vram:\s*(\d+)\s*(KiB|MiB|GiB|B)?/im);
+      if (!memMatch) continue;
+      const val = Number(memMatch[1]);
+      const unit = (memMatch[2] || "KiB").toLowerCase();
+      if (!Number.isFinite(val) || val <= 0) continue;
+      const mult =
+        unit === "gib"
+          ? 1024 * 1024 * 1024
+          : unit === "mib"
+            ? 1024 * 1024
+            : unit === "kib"
+              ? 1024
+              : 1;
+      const bytes = val * mult;
+      foundAny = true;
+      const pdevMatch = text.match(/^drm-pdev:\s*(\S+)/im);
+      const pciBusId = pdevMatch ? normalizePciBusId(pdevMatch[1]) : "";
+      if (!pciBusId) {
+        hasUnattributed = true;
+        continue;
+      }
+      const clientMatch = text.match(/^drm-client-id:\s*(\S+)/im);
+      const dedupeKey = clientMatch ? `${pid}:${pciBusId}:${clientMatch[1]}` : `${pid}:${pciBusId}:${fd}`;
+      if (seenClientIds.has(dedupeKey)) continue;
+      seenClientIds.add(dedupeKey);
+      byPci.set(pciBusId, (byPci.get(pciBusId) || 0) + bytes);
+    }
+  }
+  if (!foundAny) return null;
+  const byPciBusId = Object.fromEntries(byPci.entries());
+  if (hasUnattributed || byPci.size !== 1) {
+    return { ambiguous: true, pciBusId: null, bytes: null, byPciBusId };
+  }
+  const [[pciBusId, bytes]] = byPci.entries();
+  return { ambiguous: false, pciBusId, bytes, byPciBusId };
+}
+
+function readLinuxFdinfoVramBytes(pids, fsMod = fs) {
+  const res = readLinuxFdinfoVramByPci(pids, fsMod);
+  return res && !res.ambiguous ? res.bytes : null;
+}
+
+function extractGpuInfoActiveSignal(gpuInfo) {
+  if (!gpuInfo || typeof gpuInfo !== "object") return null;
+  const devices = Array.isArray(gpuInfo.gpuDevice) ? gpuInfo.gpuDevice : [];
+  const activeDevs = devices.filter(
+    (d) => d && d.active === true && Number.isInteger(d.vendorId) && Number.isInteger(d.deviceId),
+  );
+  if (activeDevs.length === 1) {
+    const activeDev = activeDevs[0];
+    return {
+      vendor: `0x${activeDev.vendorId.toString(16).padStart(4, "0")}`,
+      device: `0x${activeDev.deviceId.toString(16).padStart(4, "0")}`,
+      renderer: "",
+    };
+  }
+  if (activeDevs.length > 1) {
+    return { ambiguous: true };
+  }
+  const renderer = String(gpuInfo.auxAttributes?.glRenderer || "").toLowerCase();
+  if (renderer && !renderer.includes("swiftshader") && !renderer.includes("llvmpipe")) {
+    let vendor = "";
+    if (renderer.includes("nvidia")) vendor = VENDOR_NVIDIA;
+    else if (renderer.includes("amd") || renderer.includes("radeon")) vendor = VENDOR_AMD;
+    else if (renderer.includes("intel")) vendor = VENDOR_INTEL;
+    if (vendor) {
+      return { vendor, device: "", renderer };
+    }
+  }
+  return null;
+}
+
+function cardMatchesGpuSignal(card, signal) {
+  if (!card || !signal || signal.ambiguous || !signal.vendor) return true;
+  if (card.vendor && card.vendor !== signal.vendor) return false;
+  if (signal.device && card.device && card.device !== signal.device) return false;
+  return true;
+}
+
+function inferActiveCardFromGpuInfo(gpuInfo, cards) {
+  if (!gpuInfo || typeof gpuInfo !== "object" || !Array.isArray(cards) || cards.length === 0) {
+    return null;
+  }
+  const signal = extractGpuInfoActiveSignal(gpuInfo);
+  if (!signal || signal.ambiguous) return null;
+
+  if (signal.vendor && signal.device) {
+    const exact = cards.filter((c) => c.vendor === signal.vendor && c.device === signal.device);
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) return null;
+    // Never map an explicit active vendor/device pair onto a card with a different known device ID.
+    const sameVendorUnknownDevice = cards.filter((c) => c.vendor === signal.vendor && !c.device);
+    const sameVendorContradictory = cards.some(
+      (c) => c.vendor === signal.vendor && c.device && c.device !== signal.device,
+    );
+    if (!sameVendorContradictory && sameVendorUnknownDevice.length === 1) {
+      return sameVendorUnknownDevice[0];
+    }
+    return null;
+  }
+
+  if (signal.renderer) {
+    const byName = cards.filter(
+      (c) => typeof c.name === "string" && c.name.trim().length >= 6 && signal.renderer.includes(c.name.trim().toLowerCase()),
+    );
+    if (byName.length === 1) return byName[0];
+    const byVendor = cards.filter((c) => c.vendor === signal.vendor);
+    if (byVendor.length === 1) return byVendor[0];
+  }
+  return null;
+}
+
+function isConfirmedAdapterMismatch(triedChoice, evidence, detectedCards) {
+  if (!triedChoice || !evidence) return false;
+  const allowedIds = new Set(
+    Array.isArray(triedChoice.matchedCardIds) && triedChoice.matchedCardIds.length > 0
+      ? triedChoice.matchedCardIds
+      : [triedChoice.id],
+  );
+  const allowedCards = (Array.isArray(detectedCards) ? detectedCards : []).filter((c) =>
+    allowedIds.has(c.id),
+  );
+  const comparisonCards = allowedCards.length > 0 ? allowedCards : [triedChoice];
+
+  // Prioritize contradictory exact vendor/device IDs from Chromium GPUInfo over any secondary inference.
+  const signal = extractGpuInfoActiveSignal(evidence.gpuInfo);
+  if (signal && !signal.ambiguous && signal.vendor) {
+    if (signal.device) {
+      const matchesAllowed = comparisonCards.some(
+        (c) => c.vendor === signal.vendor && (!c.device || c.device === signal.device),
+      );
+      if (!matchesAllowed) return true;
+    } else {
+      const matchesVendor = comparisonCards.some((c) => c.vendor === signal.vendor);
+      if (!matchesVendor) return true;
+    }
+  }
+
+  if (evidence.activeCard) {
+    return !allowedIds.has(evidence.activeCard.id);
+  }
+  return false;
+}
+
+/**
+ * Runtime controller wired in `electron/main.cjs` after `prepareStartupGraphicsSelection`.
+ */
+function createGraphicsController({
+  stateStore,
+  startupResult,
+  platform = process.platform,
+  canSelfRestart = true,
+  getGPUFeatureStatus = () => ({}),
+  getGPUInfo = async () => null,
+  getAppMetrics = () => [],
+  execFileFn = defaultExecFile,
+  fsMod = fs,
+  now = Date.now,
+  onStatusChange = null,
+} = {}) {
+  const startedAtMs = now();
+  let state = startupResult ? sanitizeGraphicsState(startupResult.state) : stateStore.load();
+  const cards = Array.isArray(startupResult?.cards) ? startupResult.cards : [];
+  const detectedCards = Array.isArray(startupResult?.detectedCards)
+    ? startupResult.detectedCards
+    : cards;
+  const appliedCard = startupResult?.appliedCard || null;
+  let startupGpuCrashes = 0;
+  let firstPaintPromise = null;
+  let softwareDetected = false;
+  let revertedOnCrash = false;
+
+  function emitChange() {
+    if (typeof onStatusChange === "function") {
+      try {
+        onStatusChange(getSyncSnapshot());
+      } catch {
+        // ignore listener failures
+      }
+    }
+  }
+
+  function revertToAutomatic(reason, cardId = null, cardName = null) {
+    const targetId = cardId || state.tryingCardId || appliedCard?.id || state.selectedCardId;
+    if (!targetId || targetId === AUTO_CARD_ID) return false;
+    const targetName =
+      cardName ||
+      state.tryingCardName ||
+      appliedCard?.shortName ||
+      state.selectedCardName ||
+      cards.find((c) => c.id === targetId)?.shortName ||
+      detectedCards.find((c) => c.id === targetId)?.shortName ||
+      "the selected graphics card";
+    const nextState = {
+      ...defaultGraphicsState(),
+      selectedCardId: AUTO_CARD_ID,
+      fallbackNotice: {
+        cardId: targetId,
+        cardName: targetName,
+        reason,
+        shown: false,
+        at: now(),
+      },
+    };
+    if (!stateStore.save(nextState)) {
+      return false;
+    }
+    state = nextState;
+    emitChange();
+    return true;
+  }
+
+  async function readGpuProcessPids() {
+    const metrics = typeof getAppMetrics === "function" ? getAppMetrics() : [];
+    const gpuPids = [];
+    const allPids = [];
+    for (const m of Array.isArray(metrics) ? metrics : []) {
+      if (!m || !Number.isInteger(m.pid) || m.pid <= 0) continue;
+      allPids.push(m.pid);
+      if (String(m.type || "").toUpperCase() === "GPU") {
+        gpuPids.push(m.pid);
+      }
+    }
+    return gpuPids.length > 0 ? gpuPids : allPids;
+  }
+
+  async function readLinuxNvidiaVramByGpu(pids) {
+    return new Promise((resolve) => {
+      execFileFn(
+        "nvidia-smi",
+        ["pmon", "-c", "1", "-s", "m"],
+        { timeout: DEFAULT_PROBE_TIMEOUT_MS, encoding: "utf8" },
+        (err, stdout) => {
+          if (err) {
+            resolve(null);
+            return;
+          }
+          resolve(parseNvidiaPmonByGpuForPids(stdout, pids));
+        },
+      );
+    });
+  }
+
+  async function resolveActiveEvidence() {
+    let gpuInfo = null;
+    try {
+      gpuInfo = await getGPUInfo("basic");
+    } catch {
+      gpuInfo = null;
+    }
+
+    const gpuSignal = extractGpuInfoActiveSignal(gpuInfo);
+    const gpuInfoCard = inferActiveCardFromGpuInfo(gpuInfo, detectedCards);
+    const vramSources = [];
+    let vramAmbiguous = false;
+
+    if (platform === "linux") {
+      const pids = await readGpuProcessPids();
+      if (pids.length > 0) {
+        const hasNvidia = detectedCards.some((c) => c.vendor === VENDOR_NVIDIA);
+        if (hasNvidia) {
+          const pmon = await readLinuxNvidiaVramByGpu(pids);
+          if (pmon) {
+            if (pmon.ambiguous) {
+              vramAmbiguous = true;
+            } else {
+              const nvMatches = detectedCards.filter(
+                (c) => c.vendor === VENDOR_NVIDIA && Number.isInteger(c.nvidiaIndex) && c.nvidiaIndex === pmon.gpuIndex,
+              );
+              if (nvMatches.length === 1) {
+                vramSources.push({ card: nvMatches[0], bytes: pmon.bytes });
+              } else {
+                vramAmbiguous = true;
+              }
+            }
+          }
+        }
+        const fdRes = readLinuxFdinfoVramByPci(pids, fsMod);
+        if (fdRes) {
+          if (fdRes.ambiguous) {
+            vramAmbiguous = true;
+          } else {
+            const fdMatches = detectedCards.filter(
+              (c) => c.pciBusId && c.pciBusId === fdRes.pciBusId,
+            );
+            if (fdMatches.length === 1) {
+              vramSources.push({ card: fdMatches[0], bytes: fdRes.bytes });
+            } else {
+              vramAmbiguous = true;
+            }
+          }
+        }
+      }
+    }
+
+    const distinctVramCardIds = new Set(vramSources.map((s) => s.card.id));
+    if (distinctVramCardIds.size > 1) {
+      vramAmbiguous = true;
+    }
+
+    let activeCard = null;
+    if (gpuInfoCard) {
+      activeCard = gpuInfoCard;
+    } else if (
+      !vramAmbiguous &&
+      vramSources.length === 1 &&
+      cardMatchesGpuSignal(vramSources[0].card, gpuSignal)
+    ) {
+      activeCard = vramSources[0].card;
+    }
+
+    let vramBytesUsed = null;
+    let vramLabel = null;
+    if (
+      !vramAmbiguous &&
+      vramSources.length === 1 &&
+      activeCard &&
+      vramSources[0].card.id === activeCard.id
+    ) {
+      vramBytesUsed = vramSources[0].bytes;
+      if (activeCard.vramBytes) {
+        vramLabel = formatMemoryUsage(vramBytesUsed, activeCard.vramBytes);
+      }
+    }
+
+    return {
+      gpuInfo,
+      activeCard,
+      vramBytesUsed,
+      vramLabel,
+      vramAmbiguous,
+    };
+  }
+
+  async function runVerifyFirstPaint() {
+    const featureStatus = getGPUFeatureStatus() || {};
+    const software = isSoftwareCompositingStatus(featureStatus);
+    const hardwareOk = isHardwareCompositingEnabled(featureStatus);
+    softwareDetected = software;
+
+    const triedId = state.tryingCardId;
+    const triedName = state.tryingCardName;
+    if (!triedId) {
+      return { checked: true, reverted: false, software, hardwareOk, mismatch: false };
+    }
+
+    if (software || !hardwareOk) {
+      const reverted = revertToAutomatic(
+        software ? "software_compositing" : "compositing_unavailable",
+        triedId,
+        triedName,
+      );
+      return { checked: true, reverted, software, hardwareOk, mismatch: false };
+    }
+
+    const evidence = await resolveActiveEvidence();
+    // Re-check in case a startup crash or user selection already resolved the trial while probing.
+    if (state.tryingCardId !== triedId) {
+      return { checked: true, reverted: false, software: false, hardwareOk: true, mismatch: false };
+    }
+
+    const triedChoice = cards.find((c) => c.id === triedId) || appliedCard;
+    if (isConfirmedAdapterMismatch(triedChoice, evidence, detectedCards)) {
+      const reverted = revertToAutomatic("active_adapter_mismatch", triedId, triedName);
+      return {
+        checked: true,
+        reverted,
+        software: false,
+        hardwareOk: true,
+        mismatch: true,
+        activeCardId: evidence.activeCard?.id || null,
+      };
+    }
+
+    // Workbench painted with hardware compositing enabled and no confirmed adapter mismatch.
+    const nextState = {
+      ...state,
+      tryingCardId: null,
+      tryingCardName: null,
+      tryingStartedAt: null,
+    };
+    if (!stateStore.save(nextState)) {
+      return {
+        checked: true,
+        reverted: false,
+        saveFailed: true,
+        software: false,
+        hardwareOk: true,
+        mismatch: false,
+        activeCardId: evidence.activeCard?.id || null,
+      };
+    }
+    state = nextState;
+    emitChange();
+    return {
+      checked: true,
+      reverted: false,
+      software: false,
+      hardwareOk: true,
+      mismatch: false,
+      activeCardId: evidence.activeCard?.id || null,
+    };
+  }
+
+  /**
+   * Called after the main workbench window reports its first painted frame.
+   * Clears the "trying" marker only when hardware compositing is active and no confirmed
+   * active-adapter mismatch is detected; otherwise reverts to Automatic.
+   */
+  function verifyFirstPaint() {
+    if (firstPaintPromise) return firstPaintPromise;
+    firstPaintPromise = runVerifyFirstPaint();
+    return firstPaintPromise;
+  }
+
+  /**
+   * Called whenever Chromium's GPU process exits unexpectedly (`onGpuGone`).
+   * If a chosen card causes 2 crashes during startup (or while the trial marker is active),
+   * reverts immediately to Automatic so Lens never gets stuck in a black window.
+   */
+  function noteGpuCrash({ reason = null, crashesInWindow = null, recentCrashTimestamps = null } = {}) {
+    if (reason === "clean-exit") {
+      return { reverted: false };
+    }
+    const activeChoiceId = state.tryingCardId || (appliedCard ? appliedCard.id : null);
+    if (!activeChoiceId || activeChoiceId === AUTO_CARD_ID) {
+      return { reverted: false };
+    }
+    const at = now();
+    const withinStartup = Boolean(state.tryingCardId) || at - startedAtMs <= STARTUP_CRASH_WINDOW_MS;
+    if (!withinStartup) {
+      return { reverted: false };
+    }
+    startupGpuCrashes += 1;
+    let effectiveCount = startupGpuCrashes;
+    if (Array.isArray(recentCrashTimestamps)) {
+      const recentValid = recentCrashTimestamps.filter(
+        (t) => typeof t === "number" && Number.isFinite(t) && t <= at && at - t <= STARTUP_CRASH_WINDOW_MS,
+      ).length;
+      effectiveCount = Math.max(effectiveCount, recentValid + 1);
+    }
+    if (typeof crashesInWindow === "number" && Number.isFinite(crashesInWindow)) {
+      effectiveCount = Math.max(effectiveCount, crashesInWindow);
+    }
+    if (effectiveCount >= STARTUP_CRASH_THRESHOLD) {
+      const reverted = revertToAutomatic("startup_gpu_crash", activeChoiceId);
+      if (reverted) revertedOnCrash = true;
+      return { reverted, crashes: effectiveCount };
+    }
+    return { reverted: false, crashes: effectiveCount };
+  }
+
+  function didRevertOnCrash() {
+    return revertedOnCrash;
+  }
+
+  function setSelectedCard(cardId) {
+    const requested = typeof cardId === "string" ? cardId.trim() : "";
+    let nextState;
+    if (!requested || requested === AUTO_CARD_ID) {
+      nextState = {
+        ...state,
+        selectedCardId: AUTO_CARD_ID,
+        selectedCardName: null,
+        tryingCardId: null,
+        tryingCardName: null,
+        tryingStartedAt: null,
+        fallbackNotice: null,
+      };
+    } else {
+      const matched = cards.find((c) => c.id === requested);
+      if (!matched) {
+        return { ...getSyncSnapshot(), ok: false, error: "unknown_card" };
+      }
+      nextState = {
+        ...state,
+        selectedCardId: matched.id,
+        selectedCardName: matched.shortName,
+        tryingCardId: null,
+        tryingCardName: null,
+        tryingStartedAt: null,
+        fallbackNotice: null,
+      };
+    }
+    if (!stateStore.save(nextState)) {
+      return { ...getSyncSnapshot(), ok: false, error: "save_failed" };
+    }
+    state = nextState;
+    emitChange();
+    return { ...getSyncSnapshot(), ok: true, error: null };
+  }
+
+  function acknowledgeFallbackNotice() {
+    if (!state.fallbackNotice || state.fallbackNotice.shown) return false;
+    const nextState = {
+      ...state,
+      fallbackNotice: { ...state.fallbackNotice, shown: true },
+    };
+    if (!stateStore.save(nextState)) return false;
+    state = nextState;
+    return true;
+  }
+
+  function getSyncSnapshot() {
+    const appliedId = appliedCard ? appliedCard.id : AUTO_CARD_ID;
+    const restartRequired = state.selectedCardId !== appliedId;
+    return {
+      supported: platform !== "darwin" && cards.length >= 2,
+      canSelfRestart: Boolean(canSelfRestart),
+      selectedCardId: state.selectedCardId,
+      appliedCardId: appliedId,
+      restartRequired,
+      softwareRendering: softwareDetected,
+      cards: cards.map((c) => ({
+        id: c.id,
+        label: c.label,
+        shortName: c.shortName,
+        integrated: c.integrated,
+        vramBytes: c.vramBytes,
+      })),
+      fallbackNotice: state.fallbackNotice
+        ? {
+            cardName: state.fallbackNotice.cardName,
+            message: formatFallbackMessage(state.fallbackNotice.cardName),
+            reason: state.fallbackNotice.reason,
+            shown: state.fallbackNotice.shown,
+          }
+        : null,
+    };
+  }
+
+  async function getStatus() {
+    const snap = getSyncSnapshot();
+    const featureStatus = getGPUFeatureStatus() || {};
+    const software = isSoftwareCompositingStatus(featureStatus);
+    softwareDetected = software;
+
+    let activeCard = null;
+    let vramBytesUsed = null;
+    let vramLabel = null;
+
+    if (!software && detectedCards.length > 0) {
+      const evidence = await resolveActiveEvidence();
+      activeCard = evidence.activeCard;
+      vramBytesUsed = evidence.vramBytesUsed;
+      vramLabel = evidence.vramLabel;
+    }
+
+    return {
+      ...snap,
+      softwareRendering: software,
+      activeCardId: activeCard ? activeCard.id : null,
+      activeCardName: activeCard ? activeCard.shortName : null,
+      vramUsedBytes: vramBytesUsed,
+      vramTotalBytes: activeCard?.vramBytes || null,
+      vramLabel,
+    };
+  }
+
+  return {
+    verifyFirstPaint,
+    noteGpuCrash,
+    didRevertOnCrash,
+    setSelectedCard,
+    acknowledgeFallbackNotice,
+    getSyncSnapshot,
+    getStatus,
+  };
+}
+
+async function handleGraphicsSetCard(graphicsController, cardId) {
+  const safeId = typeof cardId === "string" ? cardId.trim() : AUTO_CARD_ID;
+  const setResult = graphicsController.setSelectedCard(safeId);
+  const status = await graphicsController.getStatus();
+  if (!setResult || setResult.ok === false || setResult.error) {
+    return { ...status, ok: false, error: setResult?.error || "save_failed" };
+  }
+  return { ...status, ok: true, error: null };
+}
+
+async function handleGraphicsPainted(graphicsController, { tellLogs } = {}) {
+  const verifyRes = await graphicsController.verifyFirstPaint();
+  if (verifyRes.reverted && typeof tellLogs === "function") {
+    const notice = graphicsController.getSyncSnapshot().fallbackNotice;
+    tellLogs({
+      event: "lens.graphics.fallback",
+      summary: notice?.message || "Reverted graphics card to Automatic",
+      level: "warn",
+      component: "lens.electron",
+      outcome: "fallback",
+      data: { reason: notice?.reason || "fallback" },
+    });
+  }
+  return verifyRes;
+}
+
+module.exports = {
+  AUTO_CARD_ID,
+  GRAPHICS_STATE_FILE,
+  LENS_GRAPHICS_ENV_APPLIED,
+  LENS_GRAPHICS_ENV_SNAPSHOT,
+  STARTUP_CRASH_THRESHOLD,
+  STARTUP_CRASH_WINDOW_MS,
+  VENDOR_AMD,
+  VENDOR_INTEL,
+  VENDOR_NVIDIA,
+  buildSelectableChoices,
+  captureGraphicsEnvSnapshot,
+  clearAppliedGraphicsEnv,
+  computeLaunchDirectives,
+  createGraphicsController,
+  createGraphicsStateStore,
+  detectCanSelfRestart,
+  detectGraphicsCards,
+  detectLinuxGraphicsCards,
+  formatCardChoiceLabel,
+  formatFallbackMessage,
+  formatGigabytes,
+  formatMemoryUsage,
+  handleGraphicsPainted,
+  handleGraphicsSetCard,
+  inferActiveCardFromGpuInfo,
+  isConfirmedAdapterMismatch,
+  isHardwareCompositingEnabled,
+  isSoftwareCompositingStatus,
+  normalizePciBusId,
+  parseNvidiaPmonByGpuForPids,
+  parseNvidiaPmonMbForPids,
+  parseNvidiaSmiGpus,
+  parseWindowsVideoControllers,
+  prepareStartupGraphicsSelection,
+  readLinuxFdinfoVramByPci,
+  readLinuxFdinfoVramBytes,
+  stripManagedGraphicsEnv,
+};

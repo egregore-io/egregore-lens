@@ -31,6 +31,7 @@ import { replayOpening } from "@/ui/workbench/surfaces/firstChatIntro";
 import { openingSoundOn, setOpeningSound } from "@/ui/workbench/surfaces/openingSound";
 import { useChatVersionsOffered } from "@/ui/features/chat/versions/chatVersion";
 import { ChatDetailChoice } from "./ChatDetailChoice";
+import { GraphicsGroup } from "./GraphicsGroup";
 import { PlainPreview } from "./PlainPreview";
 import { ThemeScreen } from "./ThemeScreen";
 import bundledThemes from "./bundledThemes.json";
@@ -317,7 +318,7 @@ export function AppearancePage({
       />
       {look ? (
         <div className="native-appearance">
-          {sectionId === "layout" ? <><RowGroup>{layoutRows}</RowGroup><MotionRows appearance={appearance} onChange={updateAppearance} /></>
+          {sectionId === "layout" ? <><RowGroup>{layoutRows}</RowGroup><MotionRows appearance={appearance} onChange={updateAppearance} /><GraphicsGroup /></>
             : sectionId === "typography" ? <RowGroup>{textRows}</RowGroup>
               : sectionId === "colors" ? <RowGroup say="These come from the theme until you change them.">{colourRows}</RowGroup>
                 : <ThemesCard loader={loader} appearance={appearance} onApplyKnobs={updateAppearance} actions={<>{themeActions}
@@ -394,6 +395,7 @@ export function AppearancePage({
           {preview}
         </div>
         {ownThemes}
+        <GraphicsGroup />
       </div>}
     </div>
   );

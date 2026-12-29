@@ -58,6 +58,7 @@ const PAGES: Readonly<Record<string, PageWords>> = {
     more: [
       { id: "opening-animation", section: "layout", label: "Opening animation", keywords: ["startup", "motion"] },
       { id: "moving-backgrounds", section: "layout", label: "Moving backgrounds", keywords: ["background animation", "motion", "drawings"] },
+      { id: "graphics-card", section: "layout", label: "Graphics card", keywords: ["graphics", "gpu", "video", "card", "memory"] },
     ],
   },
   context: {

@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { stripManagedGraphicsEnv } = require("./graphicsCard.cjs");
 const { randomUUID } = require("node:crypto");
 const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
 
@@ -733,7 +734,7 @@ function defaultSystem() {
     realpath: (target) => fs.realpathSync(target),
     stat: (target) => fs.statSync(target),
     accessDirectory: (target) => fs.accessSync(target, fs.constants.X_OK),
-    env: process.env,
+    env: stripManagedGraphicsEnv(process.env),
   };
 }
 

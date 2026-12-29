@@ -92,20 +92,25 @@ export function conversationRowStepOf(
  * local errors, and unrecorded live rows return `false` so they stay in tail band `2`.
  */
 export function isLegacyRecordedRow(row: NexusConversationRow): boolean {
-  if (row.outgoingStatus && UNCONFIRMED_OUTGOING_STATUSES.has(row.outgoingStatus)) {
-    return false;
-  }
   if (row.systemLine === true || row.channel === "command") {
     return false;
   }
   if (row.turnFailed === true || row.isApiErrorMessage === true) {
     return false;
   }
+  const hasDurableRecord = Boolean(
+    row.evidence || row.pactOrder || row.order?.kind === "pact",
+  );
+  // A row already durably recorded in PACT must stay in band 0 even if it still
+  // carries a stale outgoingStatus from before confirmation.
+  if (hasDurableRecord) {
+    return true;
+  }
+  if (row.outgoingStatus && UNCONFIRMED_OUTGOING_STATUSES.has(row.outgoingStatus)) {
+    return false;
+  }
   return Boolean(
-    row.evidence ||
-      row.pactOrder ||
-      row.order?.kind === "pact" ||
-      row.rowSource === "pact" ||
+    row.rowSource === "pact" ||
       row.rowSource === "cache",
   );
 }
@@ -747,12 +752,27 @@ export function orderConversationRows<T extends NexusConversationRow>(
     if (slots.length <= 1) continue;
     const partRows = slots.map((slot) => rows[slot]!);
     const hasAnyStep = partRows.some((row) => conversationRowStepOf(row) !== null);
-    const ordered = hasAnyStep
-      ? partRows
-          .map((row, index) => ({ row, key: conversationOrderKey(row, index) }))
-          .sort((a, b) => compareConversationOrderKeys(a.key, b.key))
-          .map((entry) => entry.row)
-      : orderLegacyRows(partRows);
+    let ordered: T[];
+    if (!hasAnyStep) {
+      ordered = orderLegacyRows(partRows);
+    } else {
+      const band0: T[] = [];
+      const band1: Array<{ row: T; key: ConversationOrderKey }> = [];
+      const band2: T[] = [];
+      for (let i = 0; i < partRows.length; i += 1) {
+        const row = partRows[i]!;
+        const key = conversationOrderKey(row, i);
+        if (key.band === 0) band0.push(row);
+        else if (key.band === 1) band1.push({ row, key });
+        else band2.push(row);
+      }
+      const orderedBand0 = band0.length > 1 ? orderLegacyRows(band0) : band0;
+      const orderedBand1 =
+        band1.length > 1
+          ? band1.sort((a, b) => compareConversationOrderKeys(a.key, b.key)).map((entry) => entry.row)
+          : band1.map((entry) => entry.row);
+      ordered = [...orderedBand0, ...orderedBand1, ...band2];
+    }
     for (let k = 0; k < slots.length; k += 1) {
       out[slots[k]!] = ordered[k]!;
     }

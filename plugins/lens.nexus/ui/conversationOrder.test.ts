@@ -192,6 +192,62 @@ describe("single monotonic conversation order", () => {
     expect(ordered.map((r) => r.key)).toEqual(["m-0", "h-0", "m-2", "h-1"]);
   });
 
+  it("orders legacy band-0 rows via orderLegacyRows and keeps earlier recorded rows before later live rows even with stale outgoingStatus", () => {
+    const earlierQuestionTime = Date.parse("2026-12-29T02:20:00Z");
+    const earlierAnswerTime = Date.parse("2026-12-29T02:22:00Z");
+    const liveAnswerTime = Date.parse("2026-12-29T04:12:00Z");
+
+    const earlierRecorded = row({
+      key: "recorded-question",
+      body: "Earlier question",
+      mine: true,
+      rowSource: "pact",
+      outgoingStatus: "sent",
+      when: earlierQuestionTime,
+      order: { kind: "pact", fileIdentity: "f1", revision: 10, ordinal: 0 },
+    });
+    const laterRecorded = row({
+      key: "recorded-answer",
+      body: "Earlier answer",
+      rowSource: "pact",
+      when: earlierAnswerTime,
+      order: { kind: "pact", fileIdentity: "f1", revision: 11, ordinal: 0 },
+    });
+    const liveAnswer = row({
+      key: "live-answer",
+      body: "Running answer",
+      rowSource: "live",
+      stepNumber: 1_000_000_001,
+      stepId: "st_live_1",
+      when: liveAnswerTime,
+    });
+    const lateRecordedArrival = row({
+      key: "recorded-middle",
+      body: "Recorded between earlier question and answer",
+      rowSource: "pact",
+      when: earlierQuestionTime + 60_000,
+      order: { kind: "transcript", index: 1, tsMs: earlierQuestionTime + 60_000 },
+    });
+
+    const ordered = orderConversationRows([
+      laterRecorded,
+      liveAnswer,
+      earlierRecorded,
+      lateRecordedArrival,
+    ]);
+    expect(ordered.map((r) => r.key)).toEqual([
+      "recorded-question",
+      "recorded-middle",
+      "recorded-answer",
+      "live-answer",
+    ]);
+    // Every rendered row has non-empty content and rising timestamps.
+    for (let i = 0; i < ordered.length; i += 1) {
+      expect(ordered[i]!.body.length).toBeGreaterThan(0);
+      if (i > 0) expect(ordered[i]!.when).toBeGreaterThanOrEqual(ordered[i - 1]!.when);
+    }
+  });
+
   it("orders NexusSessionStreamStore rows identically using stepNumber, stepId, and helperId", () => {
     const map = new Map<string, NexusStreamRow>([
       [

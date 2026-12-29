@@ -4826,10 +4826,48 @@ class NexusBackend:
             if inflight.get(scope_key) is task:
                 inflight.pop(scope_key, None)
 
+    def _ensure_local_bridge_read_source(
+        self,
+        *,
+        start_gen: str | None = None,
+        expected_viewer: Any = None,
+    ) -> str:
+        if not getattr(self, "_local_bridge_mode", False) or self._is_remote_gateway_override():
+            raise PluginCommandError("Local bridge is not active for this source", kind="unavailable")
+        if expected_viewer is not None:
+            raise PluginCommandError("Viewer-pinned roster recovery is not supported on bridge://local", kind="user")
+        current_gen = getattr(self, "_session_source_generation", "")
+        if not isinstance(current_gen, str):
+            current_gen = str(current_gen)
+        if start_gen is not None and current_gen != start_gen:
+            raise PluginCommandError("Local bridge source changed; discard stale read", kind="user")
+        return current_gen
+
     async def threads(
         self, body: NexusThreadsArgs, app_handle: "AppHandle"
     ) -> NexusThreadsResult:
         """The thread list. With `expectedGatewayUrl`, only that Gateway's."""
+        expected_gw = (getattr(body, "expected_gateway_url", None) or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source(
+                expected_viewer=getattr(body, "expected_viewer", None),
+            )
+            try:
+                payload = await _daemon_ipc.query_channels_list()
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            raw_threads = payload.get("threads") if isinstance(payload, dict) else None
+            if not isinstance(raw_threads, list):
+                raise PluginCommandError("Invalid Nexus threads response", kind="upstream")
+            try:
+                return NexusThreadsResult.model_validate({"threads": raw_threads})
+            except ValueError as error:
+                raise PluginCommandError("Invalid Nexus threads response", kind="upstream") from error
         async with self._roster_source(body) as (client, captured):
             scope_key = (
                 (captured[0], captured[1].bearer, captured[1].human_cookie, captured[1].csrf_token, self._session_source_generation)
@@ -5552,6 +5590,20 @@ class NexusBackend:
     async def harness_availability(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusHarnessAvailabilityResult | None:
+        if (
+            getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+            try:
+                payload = await _daemon_ipc.query_harness_availability()
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            try:
+                return NexusHarnessAvailabilityResult.model_validate(payload)
+            except ValueError as error:
+                raise PluginCommandError("Invalid Nexus harness availability response", kind="upstream") from error
         # The Gateway owns the five-second probe cache. Never reuse it across sign-ins.
         path = "/api/v1/harnesses/availability"
         try:
@@ -5567,6 +5619,20 @@ class NexusBackend:
     async def harness_models(
         self, body: NexusHarnessModelsArgs, app_handle: "AppHandle"
     ) -> NexusHarnessModelsResult | None:
+        if (
+            getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source()
+            try:
+                payload = await _daemon_ipc.query_harness_models(body.kind, refresh=body.refresh)
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            try:
+                return NexusHarnessModelsResult.model_validate(payload)
+            except ValueError as error:
+                raise PluginCommandError("Invalid Nexus model list response", kind="upstream") from error
         # Answered from the Gateway's cache; it reads the program in the background.
         path = f"/api/v1/harnesses/{body.kind}/models"
         try:
@@ -6902,6 +6968,31 @@ class NexusBackend:
         self, body: NexusRuntimesArgs, app_handle: "AppHandle"
     ) -> NexusRuntimesResult:
         """Active fleet runtime rows. With `expectedGatewayUrl`, only that Gateway's."""
+        expected_gw = (getattr(body, "expected_gateway_url", None) or "").strip()
+        if expected_gw == "bridge://local" or (
+            not expected_gw
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+        ):
+            start_gen = self._ensure_local_bridge_read_source(
+                expected_viewer=getattr(body, "expected_viewer", None),
+            )
+            ended_for = getattr(body, "ended_for_agent", None)
+            try:
+                payload = await _daemon_ipc.query_agent_runtimes(
+                    agent_id=ended_for if ended_for else None,
+                    include_stopped=bool(ended_for),
+                )
+            except _daemon_ipc.DaemonIpcUnavailable as err:
+                raise PluginCommandError(str(err), kind="unavailable") from None
+            self._ensure_local_bridge_read_source(start_gen=start_gen)
+            raw_runtimes = payload.get("runtimes") if isinstance(payload, dict) else None
+            if not isinstance(raw_runtimes, list):
+                raise PluginCommandError("Invalid Nexus runtimes response", kind="upstream")
+            try:
+                return NexusRuntimesResult.model_validate({"runtimes": raw_runtimes})
+            except ValueError as error:
+                raise PluginCommandError("Invalid Nexus runtimes response", kind="upstream") from error
         async with self._roster_source(body) as (client, captured):
             ended_for = getattr(body, "ended_for_agent", None)
             if ended_for:

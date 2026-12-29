@@ -16,9 +16,11 @@ import type {
   NexusSupervisionReport,
 } from "./model";
 import {
+  isErroredPresence,
   isLivePresence,
   isQuotaExhaustedPresence,
   isRemoteMember,
+  isSignInRequiredPresence,
   isStartingPresence,
 } from "./model";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
@@ -325,11 +327,14 @@ export function isOperatorStoppedRuntime(
   }
   // A stale `supervisionReport.reason === "operator_stop"` left on
   // gateway runtime_descriptors after resume/restart must never override an
-  // explicitly live, active runtime.
+  // explicitly live, starting, quota-paused, or sign-in-waiting active runtime.
   if (
     runtime.active === true &&
     runtime.stoppedAt == null &&
-    (isLivePresence(runtime.presence) || isQuotaExhaustedPresence(runtime.presence))
+    (isLivePresence(runtime.presence) ||
+      isStartingPresence(runtime.presence) ||
+      isQuotaExhaustedPresence(runtime.presence) ||
+      isSignInRequiredPresence(runtime.presence))
   ) {
     return false;
   }
@@ -350,14 +355,17 @@ export function isRuntimeLiveForLifecycle(
     return (
       isLivePresence(runtime.presence) ||
       isStartingPresence(runtime.presence) ||
-      isQuotaExhaustedPresence(runtime.presence)
+      isQuotaExhaustedPresence(runtime.presence) ||
+      isSignInRequiredPresence(runtime.presence) ||
+      (runtime.active === true && isErroredPresence(runtime.presence))
     );
   }
   return Boolean(
     member &&
       (isLivePresence(member.presence) ||
         isStartingPresence(member.presence) ||
-        isQuotaExhaustedPresence(member.presence)),
+        isQuotaExhaustedPresence(member.presence) ||
+        isSignInRequiredPresence(member.presence)),
   );
 }
 
@@ -375,14 +383,17 @@ export function isRuntimeStoppedOrOffline(
     return (
       !isLivePresence(runtime.presence) &&
       !isStartingPresence(runtime.presence) &&
-      !isQuotaExhaustedPresence(runtime.presence)
+      !isQuotaExhaustedPresence(runtime.presence) &&
+      !isSignInRequiredPresence(runtime.presence) &&
+      !(runtime.active === true && isErroredPresence(runtime.presence))
     );
   }
   return Boolean(
     member &&
       !isLivePresence(member.presence) &&
       !isStartingPresence(member.presence) &&
-      !isQuotaExhaustedPresence(member.presence),
+      !isQuotaExhaustedPresence(member.presence) &&
+      !isSignInRequiredPresence(member.presence),
   );
 }
 

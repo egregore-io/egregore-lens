@@ -177,10 +177,44 @@ type ActiveTerminalHandle = {
   resize: (cols: number, rows: number) => Promise<void>;
 };
 
+type OpenSessionTerminalEntry = {
+  readonly endpoint: TerminalEndpointRef;
+  readonly target: {
+    readonly gatewayUrl: string;
+    readonly agentId: string;
+    readonly sessionId: string;
+    readonly node: string | null;
+  };
+};
+
 const NOT_ATTACHED_SNAPSHOT: AttachedTerminalScreenSnapshot = Object.freeze({ attached: false });
 const activeTerminalHandles = new Map<string, ActiveTerminalHandle>();
+const openSessionTerminals = new Map<string, OpenSessionTerminalEntry>();
+const openSessionTerminalListeners = new Set<() => void>();
 const attachedTerminalSnapshots = new Map<string, AttachedTerminalScreenSnapshot>();
 const attachedTerminalListeners = new Set<() => void>();
+
+function notifyOpenSessionTerminalListeners(): void {
+  for (const listener of openSessionTerminalListeners) {
+    try {
+      listener();
+    } catch {
+      /* Open-endpoint observers must never disrupt terminal streaming. */
+    }
+  }
+}
+
+/** Snapshot of currently open exact-session agent terminal endpoints (never opens new ones). */
+export function listOpenSessionTerminalEndpoints(): readonly OpenSessionTerminalEntry[] {
+  return [...openSessionTerminals.values()];
+}
+
+export function subscribeOpenSessionTerminalEndpoints(listener: () => void): () => void {
+  openSessionTerminalListeners.add(listener);
+  return () => {
+    openSessionTerminalListeners.delete(listener);
+  };
+}
 
 function notifyAttachedTerminalListeners(): void {
   for (const listener of attachedTerminalListeners) {
@@ -282,6 +316,8 @@ export async function sendAttachedTerminalKey(
 
 export function _resetAttachedTerminalSnapshotsForTest(): void {
   activeTerminalHandles.clear();
+  openSessionTerminals.clear();
+  openSessionTerminalListeners.clear();
   attachedTerminalSnapshots.clear();
   attachedTerminalListeners.clear();
 }
@@ -296,6 +332,16 @@ export function createNexusTerminalProvider(
         ? createBridgeTerminalDeps(deps.bridgeLive)
         : deps;
       const trackedSessionId = "sessionId" in args ? args.sessionId.trim() : null;
+      const openSessionKey = "sessionId" in args ? endpoint.endpointId : null;
+      const trackedTarget =
+        "sessionId" in args
+          ? {
+              gatewayUrl: args.expectedGatewayUrl,
+              agentId: args.agentId,
+              sessionId: args.sessionId,
+              node: args.node ?? null,
+            }
+          : null;
       const textDecoder = new TextDecoder("utf-8", { fatal: false });
       let trackedHandle: ActiveTerminalHandle | null = null;
       let attachId: string | undefined;
@@ -608,6 +654,10 @@ export function createNexusTerminalProvider(
           activeTerminalHandles.set(trackedSessionId, trackedHandle);
           publishTerminalSnapshot(trackedSessionId, trackedHandle);
         }
+        if (openSessionKey && trackedTarget) {
+          openSessionTerminals.set(openSessionKey, { endpoint, target: trackedTarget });
+          notifyOpenSessionTerminalListeners();
+        }
         const earlyError = initialErrors.get(attachId);
         initialErrors.clear();
         if (earlyError) {
@@ -700,6 +750,10 @@ export function createNexusTerminalProvider(
           closed = true;
           pendingOutput.length = 0;
           pendingExitAfterDrain = null;
+          if (openSessionKey && openSessionTerminals.get(openSessionKey)?.endpoint === endpoint) {
+            openSessionTerminals.delete(openSessionKey);
+            notifyOpenSessionTerminalListeners();
+          }
           if (trackedSessionId && trackedHandle) {
             trackedHandle.closed = true;
             if (activeTerminalHandles.get(trackedSessionId) === trackedHandle) {

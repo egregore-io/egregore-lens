@@ -676,3 +676,93 @@ it("exposes Restart/Stop/Resume/Kill in chat header overflow only for authorized
   resumeItem?.onSelect?.();
   expect(onResume).toHaveBeenCalledTimes(1);
 });
+
+it("keeps an open LaneTerminal mounted while stopped with a Resume button, shows Resuming…, and re-attaches when live", async () => {
+  const listeners = new Set<() => void>();
+  const runAgentLifecycleAction = vi.fn(async () => {});
+  let snapshot = {
+    status: { connected: true, configured: true, gatewayUrl: "http://gw", agentLifecycleAuthorized: true },
+    members: [member({ presence: "online" })],
+    runtimes: [runtime({ presence: "online", transport: "pty" })],
+    threads: [{ name: "Nexus", members: ["coordinator"], lastAt: null }],
+    avatars: new Map(),
+    errors: {},
+  };
+  const emit = (next: typeof snapshot) => {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  };
+  const ui = {
+    store: {
+      getSnapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      refresh: async () => {},
+    },
+    laneSourceCurrent: () => true,
+    memberForAgent: (name: string) => (name === "coordinator" ? snapshot.members[0] : null),
+    sessionLaneKey: (target: string) => target,
+    sessionStream: { subscribe: () => () => {}, getSnapshot: () => ({ turnActive: false }) },
+    interruptSession: vi.fn(async () => {}),
+    runAgentLifecycleAction,
+    ctx: {
+      backend: { invoke: vi.fn(async () => ({ runtimes: snapshot.runtimes })) },
+      fail: vi.fn(),
+    },
+  } as unknown as NexusUi;
+
+  renderLane(ui, { mode: "session", target: "coordinator" });
+  await openTerminalThroughDoor();
+  expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
+
+  // Stopping keeps the open terminal frame, shows Stopped + Resume (never "Shell ended.").
+  act(() => {
+    emit({
+      ...snapshot,
+      members: [member({ presence: "offline" })],
+      runtimes: [{
+        ...runtime({ presence: "offline", transport: "pty" }),
+        active: false,
+        stoppedAt: 1000,
+        supervisionReport: { state: "disabled", reason: "operator_stop" },
+      }],
+    });
+  });
+  const stoppedBanner = await screen.findByTestId("nexus-lane-terminal-stopped");
+  expect(stoppedBanner.textContent).toContain("Stopped");
+  expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+  const resumeBtn = within(stoppedBanner).getByTestId("nexus-lane-terminal-resume");
+  fireEvent.click(resumeBtn);
+  expect(runAgentLifecycleAction).toHaveBeenCalledTimes(1);
+  expect(runAgentLifecycleAction).toHaveBeenCalledWith(expect.objectContaining({ name: "coordinator" }), "resume");
+
+  // Starting state displays Resuming… instead of Stopped or Shell ended.
+  act(() => {
+    emit({
+      ...snapshot,
+      members: [member({ presence: "starting" })],
+      runtimes: [{
+        ...runtime({ presence: "starting", transport: "pty" }),
+        active: true,
+        stoppedAt: null,
+      }],
+    });
+  });
+  expect((await screen.findByTestId("nexus-lane-terminal-starting")).textContent).toContain("Resuming…");
+
+  // Returning live automatically re-mounts the terminal pane.
+  act(() => {
+    emit({
+      ...snapshot,
+      members: [member({ presence: "online" })],
+      runtimes: [{
+        ...runtime({ presence: "online", transport: "pty" }),
+        active: true,
+        stoppedAt: null,
+      }],
+    });
+  });
+  expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
+});

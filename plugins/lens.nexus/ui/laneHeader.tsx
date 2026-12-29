@@ -53,6 +53,7 @@ import {
   harnessKind,
   harnessLabel,
   isRemoteMember,
+  isStartingPresence,
   remoteNodeOf,
   offersAgentTerminal,
   runtimeCapabilities,
@@ -86,6 +87,8 @@ import { AgentLifecycleDialog, useAgentMenuActions } from "./components/AgentCon
 import { useRestartConfirm } from "./components/RestartAgentSheet";
 import {
   agentLifecycleTargetKey,
+  isActiveLifecyclePhase,
+  isRuntimeStoppedOrOffline,
   resolveAgentLifecycleAvailability,
 } from "./agentLifecycle";
 import type { SurfaceRenderProps } from "./plugin-api";
@@ -751,9 +754,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       : runtimeSnapshot.phase === "awaitingSnapshot"
         ? (cachedHeaderRuntime ?? exactFleetRuntime)
         : null
-    : restRead && restRead.owner === liveAuthority
-      ? restRead.runtime
-      : exactFleetRuntime;
+    : exactFleetRuntime ?? (restRead && restRead.owner === liveAuthority ? restRead.runtime : null);
   // Only a last-proved exact lane supplies terminal presentation. Its daemon
   // connection is independent of Gateway status (including C6 stale-PID loss).
   // Every new attach still revalidates the local agent/session at the daemon.
@@ -812,11 +813,12 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const onLinkedComputer = Boolean(remoteNode || isRemoteMember(member));
   const allowRemoteLaneTerminal = !onLinkedComputer || isOwnerPeerLink(remoteLink);
   // A peer lane without an Owner link never shows a terminal, whatever IDs collide.
-  const terminalOpen = attached?.owner === selectionOwner && !!authority && allowRemoteLaneTerminal &&
+  const terminalMatched = attached?.owner === selectionOwner && !!authority && allowRemoteLaneTerminal &&
     attached.identity.gatewayUrl === authority.gatewayUrl &&
     attached.identity.agentId === authority.agentId && attached.identity.sessionId === authority.sessionId &&
-    (attached.identity.node ?? null) === (authority.node ?? null) && !!runtime && runtime.presence !== "offline" &&
-    member?.presence !== "offline" && offersAgentTerminal(runtime, onLinkedComputer, snapshot.status);
+    (attached.identity.node ?? null) === (authority.node ?? null);
+  const terminalOpen = terminalMatched &&
+    (!runtime || isRuntimeStoppedOrOffline(member, runtime) || offersAgentTerminal(runtime, onLinkedComputer, snapshot.status));
   const setFace = (next: LaneFace) => setAttached(next === "terminal" && authority ? {identity:authority,owner:selectionOwner} : undefined);
   const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority?.gatewayUrl, authority?.agentId, authority?.sessionId, authority?.node]);
   const attention = useLaneAttention(endpoint?.endpointId);
@@ -1130,6 +1132,23 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     return registerModalEscapeDismissal(cancelTerminalConfirm);
   }, [cancelTerminalConfirm, confirmOpen]);
 
+  const terminalOpActive = Boolean(activeLifecycleOp && isActiveLifecyclePhase(activeLifecycleOp.phase));
+  const terminalRestartOrResumeInFlight =
+    terminalOpActive && (activeLifecycleOp?.action === "restart" || activeLifecycleOp?.action === "resume");
+  const terminalStopped = Boolean(
+    terminalOpen &&
+      !terminalRestartOrResumeInFlight &&
+      (activeLifecycleOp?.phase === "stopped" ||
+        (runtime
+          ? isRuntimeStoppedOrOffline(member, runtime)
+          : !member || isRuntimeStoppedOrOffline(member, null))),
+  );
+  const terminalStartingLabel =
+    terminalOpen && !terminalStopped && (terminalRestartOrResumeInFlight || isStartingPresence(runtime?.presence ?? member?.presence))
+      ? activeLifecycleOp?.action === "restart"
+        ? "Restarting…"
+        : "Resuming…"
+      : null;
   const terminal = terminalOpen && !sessionUnretained ? endpoint : null;
   return {
     decl,
@@ -1137,6 +1156,10 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     intent: liveAuthority && !sessionUnretained ?
       <SheetIntent authority={liveAuthority} epoch={snapshot.sourceEpoch ?? 0} /> : null,
     terminal,
+    terminalStopped,
+    terminalStartingLabel,
+    terminalCanResume: Boolean(lifecycleActions?.canResume),
+    onTerminalResume: lifecycleActions?.onResume,
     terminalDoor,
     agentName: member?.name ?? target,
     confirmOpen,
@@ -1152,8 +1175,20 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   };
 }
 
-function LaneTerminal({ endpoint, onDetach }: {
-  endpoint: ReturnType<typeof agentTerminalEndpoint>; onDetach: () => void;
+function LaneTerminal({
+  endpoint,
+  onDetach,
+  stopped = false,
+  startingLabel = null,
+  canResume = false,
+  onResume,
+}: {
+  endpoint: ReturnType<typeof agentTerminalEndpoint>;
+  onDetach: () => void;
+  stopped?: boolean;
+  startingLabel?: string | null;
+  canResume?: boolean;
+  onResume?: () => void;
 }) {
   const { title: name, endpointId } = endpoint;
   const [clearEpoch, setClearEpoch] = useState(0);
@@ -1245,9 +1280,28 @@ function LaneTerminal({ endpoint, onDetach }: {
           <span>Detach</span>
         </button>
       </div>
-      <Suspense fallback={<div className="nx-banner" role="status">Attaching…</div>}>
-        <TerminalPane key={clearEpoch} pane={pane} />
-      </Suspense>
+      {stopped ? (
+        <div className="nx-banner" data-testid="nexus-lane-terminal-stopped" role="status">
+          <span>Stopped</span>
+          {canResume && onResume ? (
+            <Button
+              variant="primary"
+              data-testid="nexus-lane-terminal-resume"
+              onClick={onResume}
+            >
+              Resume
+            </Button>
+          ) : null}
+        </div>
+      ) : startingLabel ? (
+        <div className="nx-banner" data-testid="nexus-lane-terminal-starting" role="status">
+          <span>{startingLabel}</span>
+        </div>
+      ) : (
+        <Suspense fallback={<div className="nx-banner" role="status">Attaching…</div>}>
+          <TerminalPane key={clearEpoch} pane={pane} />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -1297,7 +1351,14 @@ export function makeFramedConversation(
           <Inner {...props} />
         </div>
         {lane.terminal ? (
-          <LaneTerminal endpoint={lane.terminal} onDetach={lane.detach} />
+          <LaneTerminal
+            endpoint={lane.terminal}
+            onDetach={lane.detach}
+            stopped={lane.terminalStopped}
+            startingLabel={lane.terminalStartingLabel}
+            canResume={lane.terminalCanResume}
+            onResume={lane.onTerminalResume}
+          />
         ) : null}
         {lane.confirmOpen && typeof document !== "undefined"
           ? createPortal(

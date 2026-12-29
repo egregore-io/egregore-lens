@@ -1,5 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { deliveryStatusStage, isNexusDeliveryConfirmed } from "./deliveryOrder";
+import {
+  deliveryStatusStage,
+  isNexusDeliveryConfirmed,
+} from "./deliveryStatus";
 import type { NexusMember } from "./model";
 import type { NexusSessionStreamState, NexusSessionStreamStore } from "./sessionStreamStore";
 

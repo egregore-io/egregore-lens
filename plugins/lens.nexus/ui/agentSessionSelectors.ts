@@ -57,7 +57,9 @@ import { grantsView, type AgentLibrary } from "./agentProfileModel";
 import { resolveBriefLiveFacts } from "./briefLiveFacts";
 import { deriveContextFullness } from "./chatHeaderCardModel";
 import { compactSupport } from "./composerCompact";
-import { isNexusDeliveryQueuedInHarness } from "./deliveryOrder";
+import {
+  isNexusDeliveryQueuedInHarness,
+} from "./deliveryStatus";
 import { findExactRuntimeForMember } from "./components/CompactingStrip";
 import { useAgentAutoApprove, type AutoApproveScope } from "./components/AgentAutoApprove";
 import type { LaneHookRequest } from "./hookRequests";

@@ -11,9 +11,11 @@ import {
   isNexusDeliveryConfirmed,
   isNexusDeliveryQueuedInHarness,
   nexusConfirmationTier,
+} from "./deliveryStatus";
+import {
   orderEvidenceRowIds,
   orderStreamRowsMap,
-} from "./deliveryOrder";
+} from "./conversationOrder";
 import { emitChatStreamLog } from "./chatStreamLog";
 import { withoutKeys } from "./keyText";
 import { helperIdOf } from "./bridgeTurnTable";
@@ -184,6 +186,11 @@ export type NexusStreamRow = {
   aliases?: readonly string[];
   /** Native upstream turn identity (e.g. Codex turnId) when recorded on the row. */
   turnId?: string | null;
+  /** Monotonic Nexus core step/helper fields passed through verbatim from Nexus. */
+  stepNumber?: number | null;
+  stepId?: string | null;
+  helperId?: string | null;
+  parentTurnId?: string | null;
   streamEventId?: string | number | null;
   role: string;
   channel?: "reasoning" | "compaction" | "command" | null;

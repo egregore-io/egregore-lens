@@ -6,11 +6,13 @@ import {
   isNexusDeliveryConfirmed,
   isNexusDeliveryQueuedInHarness,
   nexusConfirmationTier,
-  orderConversationRows,
   pactOrderOf,
   sameRowOrder,
   type NexusNativeDeliveryPosition,
-} from "./deliveryOrder";
+} from "./deliveryStatus";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 import {
   operatorInput,
   type NexusDeliveryStatusEvent,

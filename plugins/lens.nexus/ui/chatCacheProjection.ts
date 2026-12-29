@@ -15,7 +15,12 @@
 import type { NexusConversationRow } from "./chatContract";
 import type { NexusObserveToolCall } from "./runtime";
 import { stepOutcome } from "./commentStep";
-import { orderConversationRows, sameRowOrder } from "./deliveryOrder";
+import {
+  sameRowOrder,
+} from "./deliveryStatus";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 
 export const LOCAL_CHAT_CACHE_LIMIT = 50;
 export const LOCAL_CHAT_CACHE_MAX_CONVERSATIONS = 64;
@@ -264,6 +269,14 @@ function sameCachedRow(a: NexusConversationRow, b: NexusConversationRow): boolea
     (a.nativeMessageId ?? null) !== (b.nativeMessageId ?? null) ||
     (a.nativeTurnId ?? null) !== (b.nativeTurnId ?? null) ||
     (a.clientMessageId ?? null) !== (b.clientMessageId ?? null) ||
+    (a.stepNumber ?? null) !== (b.stepNumber ?? null) ||
+    (a.stepId ?? null) !== (b.stepId ?? null) ||
+    (a.turnId ?? null) !== (b.turnId ?? null) ||
+    (a.helperId ?? null) !== (b.helperId ?? null) ||
+    (a.parentTurnId ?? null) !== (b.parentTurnId ?? null) ||
+    (a.bridgeHelperId ?? null) !== (b.bridgeHelperId ?? null) ||
+    (a.bridgeStepId ?? null) !== (b.bridgeStepId ?? null) ||
+    (a.bridgePieceSeq ?? null) !== (b.bridgePieceSeq ?? null) ||
     (a.rowSource ?? null) !== (b.rowSource ?? null) ||
     (a.channel ?? null) !== (b.channel ?? null) ||
     Boolean(a.recordedTurnEnded) !== Boolean(b.recordedTurnEnded) ||
@@ -410,6 +423,32 @@ export function sanitizeRowForLocalCache(row: NexusConversationRow): NexusConver
       : {}),
     ...(typeof row.nativeTurnId === "string" && row.nativeTurnId.trim()
       ? { nativeTurnId: row.nativeTurnId.trim() }
+      : {}),
+    ...(typeof row.stepNumber === "number" && Number.isFinite(row.stepNumber)
+      ? { stepNumber: row.stepNumber }
+      : row.stepNumber === null
+        ? { stepNumber: null }
+        : {}),
+    ...(typeof row.stepId === "string" && row.stepId.trim()
+      ? { stepId: row.stepId.trim() }
+      : {}),
+    ...(typeof row.turnId === "string" && row.turnId.trim()
+      ? { turnId: row.turnId.trim() }
+      : {}),
+    ...(typeof row.helperId === "string" && row.helperId.trim()
+      ? { helperId: row.helperId.trim() }
+      : {}),
+    ...(typeof row.parentTurnId === "string" && row.parentTurnId.trim()
+      ? { parentTurnId: row.parentTurnId.trim() }
+      : {}),
+    ...(typeof row.bridgeHelperId === "string" && row.bridgeHelperId.trim()
+      ? { bridgeHelperId: row.bridgeHelperId.trim() }
+      : {}),
+    ...(typeof row.bridgeStepId === "string" && row.bridgeStepId.trim()
+      ? { bridgeStepId: row.bridgeStepId.trim() }
+      : {}),
+    ...(typeof row.bridgePieceSeq === "number" && Number.isFinite(row.bridgePieceSeq)
+      ? { bridgePieceSeq: row.bridgePieceSeq }
       : {}),
     ...(row.channel === "reasoning" || row.channel === "command" ? { channel: row.channel } : {}),
     ...(row.tool && typeof row.tool === "object"

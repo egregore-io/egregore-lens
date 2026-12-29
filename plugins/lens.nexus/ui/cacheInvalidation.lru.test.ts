@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { NexusSessionStreamStore, type NexusDeliveryStatusEvent } from "./sessionStreamStore";
-import { SessionOrderAuditor } from "./deliveryOrder";
+import {
+  SessionOrderAuditor,
+} from "./conversationOrder";
 import {
   clearDeliveryCache,
   deliveryCacheSize,

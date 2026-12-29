@@ -24,7 +24,9 @@ import {
   type ChatPipelineRequest,
   type ChatPipelineResponse,
 } from "./chatPipelineTypes";
-import { orderConversationRows } from "./deliveryOrder";
+import {
+  orderConversationRows,
+} from "./conversationOrder";
 
 function boundVisibleRows(
   rows: readonly NexusConversationRow[],

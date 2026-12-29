@@ -12,325 +12,161 @@ import type {
   NexusRowTranscriptOrder,
 } from "./chatContract";
 import {
+  comparePactOrder,
+  extractNormalizedOrderKey,
+  hasPactOrder,
+  nexusConfirmationTier,
+  pactOrderFromStreamRow,
+  pactOrderOf,
+} from "./deliveryStatus";
+import {
   operatorInput,
   type NexusDeliveryStatusEvent,
   type NexusStreamRow,
 } from "./sessionStreamStore";
 
-export type NexusDeliveryConfirmationTier = "proxy" | "transcript" | "hook" | "pact" | "acp";
+export type ConversationOrderKey = Readonly<{
+  /** 0 = legacy recorded row (no step number), 1 = Nexus core step row, 2 = local/unconfirmed/error tail row. */
+  band: 0 | 1 | 2;
+  step: number;
+  liveSeq: number;
+  bridgeSeq: number;
+  pieceSeq: number;
+  stepId: string;
+  index: number;
+}>;
 
-export type NexusDeliveryNormalizedStage =
-  | "accepted"
-  | "queued_in_tui"
-  | "in_context"
-  | "failed"
-  | "deferred"
-  | "sent";
+const UNCONFIRMED_OUTGOING_STATUSES = new Set([
+  "sending",
+  "sent",
+  "unconfirmed",
+  "failed",
+  "waiting",
+  "not_delivered",
+]);
 
-export type NexusNativeDeliveryPosition = {
-  /** Monotonic 0-based index/ordinal from proxy request or harness transcript JSON. */
-  index?: number;
-  /** Epoch milliseconds observed by proxy or harness transcript JSON. */
-  tsMs?: number;
-};
+function validPositiveNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
 
-/** Extract all non-empty deduplicated clientMessageIds carried by a delivery_status event. */
-export function deliveryStatusClientIds(
-  event: NexusDeliveryStatusEvent | undefined | null,
-): string[] {
-  if (!event || typeof event !== "object") return [];
-  const out: string[] = [];
-  const add = (value: unknown) => {
-    if (typeof value !== "string") return;
-    const trimmed = value.trim();
-    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+function validNonNegNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Normalized `(session_id, helper_id)` partition key: main stream is `""`. */
+export function helperPartitionOf(
+  row: Pick<NexusConversationRow, "bridgeHelperId" | "helperId">,
+): string {
+  const raw = row.bridgeHelperId ?? row.helperId;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+/** Authoritative Nexus core step coordinates carried by a row, or `null` when unnumbered. */
+export function conversationRowStepOf(
+  row: Pick<NexusConversationRow, "order" | "stepNumber" | "stepId" | "bridgeStepId">,
+): { step: number; stepId: string; liveSeq: number; bridgeSeq: number } | null {
+  const stepFromOrder = row.order?.kind === "step" && Number.isFinite(row.order.step)
+    ? row.order.step
+    : null;
+  const stepFromField = typeof row.stepNumber === "number" && Number.isFinite(row.stepNumber)
+    ? row.stepNumber
+    : null;
+  const step = stepFromOrder ?? stepFromField;
+  if (step === null) return null;
+  const rawStepId = row.stepId ?? row.bridgeStepId;
+  return {
+    step,
+    stepId: typeof rawStepId === "string" ? rawStepId.trim() : "",
+    liveSeq: row.order?.kind === "step" ? (row.order.liveSeq ?? 0) : 0,
+    bridgeSeq: row.order?.kind === "step" ? (row.order.bridgeSeq ?? 0) : 0,
   };
-  if (Array.isArray(event.clientMessageIds)) {
-    for (const id of event.clientMessageIds) add(id);
-  }
-  add(event.clientMessageId);
-  return out;
-}
-
-/** Resolve the normalized stage from either new `stage` or legacy `state`/`kind` fields. */
-export function deliveryStatusStage(
-  event: NexusDeliveryStatusEvent | undefined | null,
-): NexusDeliveryNormalizedStage | undefined {
-  if (!event || typeof event !== "object") return undefined;
-  const rawStage = typeof event.stage === "string" ? event.stage.trim() : "";
-  if (rawStage === "in_context") return "in_context";
-  if (rawStage === "accepted" || rawStage === "accepted_by_harness") return "accepted";
-  if (rawStage === "queued_in_tui") return "queued_in_tui";
-  if (rawStage === "deferred") return "deferred";
-  if (rawStage === "failed") return "failed";
-  if (event.state === "in_context" || event.kind === "pact_recorded") return "in_context";
-  if (event.state === "failed" || event.kind === "proxy_error" || event.kind === "turn_error") {
-    return "failed";
-  }
-  if (event.state === "sent") return "sent";
-  return undefined;
-}
-
-/** True when Nexus proved the message entered the harness's own TUI queue (suspends Unconfirmed timer). */
-export function isNexusDeliveryQueuedInHarness(
-  event: NexusDeliveryStatusEvent | undefined | null,
-): boolean {
-  return deliveryStatusStage(event) === "queued_in_tui";
 }
 
 /**
- * Single Lens helper interpreting Nexus's unified delivery-confirmation signal.
- *
- * Nexus owns delivery confirmation via its single normalized DeliveryStatus contract.
- * `queued_in_tui` proves terminal admission (holding the queue row without timing out)
- * but is NOT final delivery; `accepted` / `accepted_by_harness` / `in_context` / proxy /
- * transcript confirmations leave the queue immediately.
+ * True only for recorded legacy history rows (no step number) that belong strictly before
+ * numbered live rows (`>= 1_000_000_000`). Newly typed unconfirmed messages, local notes,
+ * local errors, and unrecorded live rows return `false` so they stay in tail band `2`.
  */
-export function isNexusDeliveryConfirmed(
-  event: NexusDeliveryStatusEvent | undefined | null,
-): boolean {
-  if (!event) return false;
-  const stage = deliveryStatusStage(event);
-  if (stage === "failed" || stage === "deferred" || stage === "queued_in_tui") return false;
-  if (stage === "in_context" || stage === "accepted") return true;
-  if (event.confirmed === true) return true;
-  if (
-    event.confirmedBy === "proxy" ||
-    event.confirmedBy === "transcript" ||
-    event.confirmedBy === "acp"
-  ) {
-    return true;
+export function isLegacyRecordedRow(row: NexusConversationRow): boolean {
+  if (row.outgoingStatus && UNCONFIRMED_OUTGOING_STATUSES.has(row.outgoingStatus)) {
+    return false;
   }
-  return (
-    event.kind === "input_seen" ||
-    event.kind === "transcript_seen" ||
-    (event.kind === "hook_seen" && event.confirmed !== false) ||
-    event.kind === "pact_recorded"
+  if (row.systemLine === true || row.channel === "command") {
+    return false;
+  }
+  if (row.turnFailed === true || row.isApiErrorMessage === true) {
+    return false;
+  }
+  return Boolean(
+    row.evidence ||
+      row.pactOrder ||
+      row.order?.kind === "pact" ||
+      row.rowSource === "pact" ||
+      row.rowSource === "cache",
   );
 }
 
-/** Section 11 #8 edit lock: non-editable at `in_context`, and at `accepted` unless adapter sets `locksEdit: false`. */
-export function isNexusDeliveryEditLocked(
-  event: NexusDeliveryStatusEvent | undefined | null,
-): boolean {
-  if (!event) return false;
-  const stage = deliveryStatusStage(event);
-  if (stage === "in_context") return true;
-  if (stage === "accepted") return event.locksEdit !== false;
-  return isNexusDeliveryConfirmed(event) && event.locksEdit !== false;
-}
-
-/** Resolve the canonical delivery tier from a Nexus `delivery_status` event. */
-export function nexusConfirmationTier(
-  event: NexusDeliveryStatusEvent | undefined | null,
-): NexusDeliveryConfirmationTier | undefined {
-  if (!event) return undefined;
-  const stage = deliveryStatusStage(event);
-  if (stage === "failed" || stage === "deferred" || stage === "queued_in_tui") return undefined;
-  if (stage === "in_context" || event.kind === "pact_recorded" || event.tier === "pact") {
-    return "pact";
-  }
-  if (
-    event.orderKey?.source === "proxy" ||
-    event.confirmedBy === "proxy" ||
-    event.tier === "proxy" ||
-    event.kind === "input_seen"
-  ) {
-    return "proxy";
-  }
-  if (
-    event.orderKey?.source === "transcript" ||
-    event.confirmedBy === "transcript" ||
-    event.tier === "transcript" ||
-    event.kind === "transcript_seen"
-  ) {
-    return "transcript";
-  }
-  if (
-    event.tier === "acp" ||
-    event.confirmedBy === "acp" ||
-    event.transport === "acp" ||
-    stage === "accepted"
-  ) {
-    return "acp";
-  }
-  if (event.tier === "hook" || event.kind === "hook_seen") {
-    return "hook";
-  }
-  return event.tier;
-}
-
-/** Extract Nexus's native position (`index` / `tsMs`) from a `delivery_status` event. */
-export function extractNativeDeliveryPosition(
-  event: NexusDeliveryStatusEvent | undefined | null,
-): NexusNativeDeliveryPosition | undefined {
-  if (!event) return undefined;
-  const raw = event.orderKey ?? event.nativePosition;
-  const index =
-    typeof raw?.index === "number" && Number.isFinite(raw.index) && raw.index >= 0
-      ? raw.index
-      : typeof event.nativePosition?.index === "number" &&
-          Number.isFinite(event.nativePosition.index) &&
-          event.nativePosition.index >= 0
-        ? event.nativePosition.index
-        : undefined;
-  const tsMs =
-    typeof raw?.tsMs === "number" && Number.isFinite(raw.tsMs) && raw.tsMs > 0
-      ? raw.tsMs
-      : typeof event.nativePosition?.tsMs === "number" &&
-          Number.isFinite(event.nativePosition.tsMs) &&
-          event.nativePosition.tsMs > 0
-        ? event.nativePosition.tsMs
-        : typeof event.ts === "number" && Number.isFinite(event.ts) && event.ts > 0
-          ? event.ts
-          : undefined;
-  if (index === undefined && tsMs === undefined) return undefined;
-  return {
-    ...(index !== undefined ? { index } : {}),
-    ...(tsMs !== undefined ? { tsMs } : {}),
-  };
-}
-
 /**
- * Extract the normalized primary order key (`proxy` or `transcript`) emitted by Nexus's
- * harness ordering provider hierarchy. Returns `undefined` for non-authoritative or
- * failed events. Never branches on harness name.
+ * Assign ONE total-order key to any row within its `helperId` partition:
+ *   - band 0: legacy recorded rows (`stepNumber: null` with durable history), preserving read order.
+ *   - band 1: numbered Nexus core step rows, sorted by `(step, stepId, liveSeq, bridgeSeq, index)`.
+ *   - band 2: unconfirmed newly typed messages, local notes, local errors, and unrecorded live rows.
  */
-export function extractNormalizedOrderKey(
-  event: NexusDeliveryStatusEvent | undefined | null,
-): NexusRowProxyOrder | NexusRowTranscriptOrder | undefined {
-  if (!event || event.state === "failed") return undefined;
-  const pos = extractNativeDeliveryPosition(event);
-  if (!pos) return undefined;
-  const source =
-    event.orderKey?.source === "proxy" ||
-    event.confirmedBy === "proxy" ||
-    event.kind === "input_seen" ||
-    event.tier === "proxy"
-      ? "proxy"
-      : event.orderKey?.source === "transcript" ||
-          event.confirmedBy === "transcript" ||
-          event.kind === "transcript_seen" ||
-          event.tier === "transcript"
-        ? "transcript"
-        : null;
-  if (!source) return undefined;
-  return {
-    kind: source,
-    ...(pos.index !== undefined ? { index: pos.index } : {}),
-    ...(pos.tsMs !== undefined ? { tsMs: pos.tsMs } : {}),
-  };
-}
-
-/** True when two optional `NexusNativeDeliveryPosition` values are equal by value. */
-export function sameNativeDeliveryPosition(
-  a: NexusNativeDeliveryPosition | undefined,
-  b: NexusNativeDeliveryPosition | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.index === b.index && a.tsMs === b.tsMs;
-}
-
-/** True when two optional `NexusRowOrder` descriptors are equal by value. */
-export function sameRowOrder(
-  a: NexusRowOrder | undefined,
-  b: NexusRowOrder | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.kind !== b.kind) return false;
-  if (a.kind === "pact" && b.kind === "pact") {
-    return (
-      a.fileIdentity === b.fileIdentity &&
-      a.revision === b.revision &&
-      a.ordinal === b.ordinal
-    );
-  }
-  if (
-    (a.kind === "proxy" && b.kind === "proxy") ||
-    (a.kind === "transcript" && b.kind === "transcript")
-  ) {
-    return a.index === b.index && a.tsMs === b.tsMs;
-  }
-  if (a.kind === "arrival" && b.kind === "arrival") {
-    if (
-      a.tsMs !== b.tsMs ||
-      a.placeByOrder !== b.placeByOrder ||
-      a.emptyLaneAtSend !== b.emptyLaneAtSend ||
-      a.queueCreatedAt !== b.queueCreatedAt ||
-      a.queueSequence !== b.queueSequence ||
-      a.beforeAnchor !== b.beforeAnchor ||
-      a.beforePact?.rootId !== b.beforePact?.rootId ||
-      a.beforePact?.revision !== b.beforePact?.revision
-    ) {
-      return false;
-    }
-    const aa = a.afterAnchors;
-    const ba = b.afterAnchors;
-    if (aa === ba) return true;
-    if (!aa || !ba || aa.length !== ba.length) return false;
-    for (let i = 0; i < aa.length; i += 1) {
-      if (aa[i] !== ba[i]) return false;
-    }
-    return true;
-  }
-  return false;
-}
-
-/** Build a PACT `NexusRowPactOrder` from a `NexusStreamRow` carrying recording evidence. */
-export function pactOrderFromStreamRow(
-  row: Pick<NexusStreamRow, "evidence">,
-): NexusRowPactOrder | undefined {
-  const fileIdentity = row.evidence?.nativeVersion?.fileIdentity;
-  const entry = row.evidence?.entry;
-  if (
-    typeof fileIdentity === "string" &&
-    fileIdentity.length > 0 &&
-    entry &&
-    Number.isFinite(entry.revision)
-  ) {
+export function conversationOrderKey(
+  row: NexusConversationRow,
+  index: number,
+): ConversationOrderKey {
+  const stepInfo = conversationRowStepOf(row);
+  if (stepInfo !== null) {
+    const pieceSeq =
+      typeof row.bridgePieceSeq === "number" && Number.isFinite(row.bridgePieceSeq)
+        ? row.bridgePieceSeq
+        : Number.MAX_SAFE_INTEGER;
     return {
-      kind: "pact",
-      fileIdentity,
-      revision: entry.revision,
-      ordinal: Number.isFinite(entry.ordinal) ? entry.ordinal : 0,
+      band: 1,
+      step: stepInfo.step,
+      liveSeq: stepInfo.liveSeq,
+      bridgeSeq: stepInfo.bridgeSeq,
+      pieceSeq,
+      stepId: stepInfo.stepId,
+      index,
     };
   }
-  return undefined;
+  return {
+    band: isLegacyRecordedRow(row) ? 0 : 2,
+    step: 0,
+    liveSeq: 0,
+    bridgeSeq: 0,
+    pieceSeq: 0,
+    stepId: "",
+    index,
+  };
 }
 
-/** Extract PACT ordering coordinates from `row.pactOrder`, `row.order`, or raw `row.evidence`. */
-export function pactOrderOf(
-  row: Pick<NexusConversationRow, "order" | "pactOrder" | "evidence">,
-): NexusRowPactOrder | null {
-  const po = row.pactOrder;
-  if (
-    po?.kind === "pact" &&
-    typeof po.fileIdentity === "string" &&
-    po.fileIdentity.length > 0 &&
-    Number.isFinite(po.revision) &&
-    Number.isFinite(po.ordinal)
-  ) {
-    return po;
+/** Strict, cycle-free total comparator over single `ConversationOrderKey` values. */
+export function compareConversationOrderKeys(
+  a: ConversationOrderKey,
+  b: ConversationOrderKey,
+): number {
+  if (a.band !== b.band) return a.band - b.band;
+  if (a.band === 1) {
+    const aMissingStepId = a.stepId === "" ? 1 : 0;
+    const bMissingStepId = b.stepId === "" ? 1 : 0;
+    return (
+      a.step - b.step ||
+      a.liveSeq - b.liveSeq ||
+      a.bridgeSeq - b.bridgeSeq ||
+      a.pieceSeq - b.pieceSeq ||
+      aMissingStepId - bMissingStepId ||
+      compareStrings(a.stepId, b.stepId) ||
+      a.index - b.index
+    );
   }
-  const ord = row.order;
-  if (
-    ord?.kind === "pact" &&
-    typeof ord.fileIdentity === "string" &&
-    ord.fileIdentity.length > 0 &&
-    Number.isFinite(ord.revision) &&
-    Number.isFinite(ord.ordinal)
-  ) {
-    return ord;
-  }
-  return pactOrderFromStreamRow(row) ?? null;
-}
-
-/** True when a row has PACT recording coordinates. */
-export function hasPactOrder(
-  row: Pick<NexusConversationRow, "order" | "pactOrder" | "evidence">,
-): boolean {
-  return pactOrderOf(row) !== null;
+  return a.index - b.index;
 }
 
 /** Extract primary `proxy` or `transcript` position key from `row.order` when present. */
@@ -348,8 +184,17 @@ export function primaryPositionOf(
   };
 }
 
-/** Resolve the single unified order descriptor for any row: proxy -> transcript -> pact -> arrival. */
+/** Resolve the single unified order descriptor for any row: step -> proxy -> transcript -> pact -> arrival. */
 export function rowOrderOf(row: NexusConversationRow): NexusRowOrder {
+  const stepInfo = conversationRowStepOf(row);
+  if (stepInfo !== null) {
+    return {
+      kind: "step",
+      step: stepInfo.step,
+      ...(stepInfo.liveSeq ? { liveSeq: stepInfo.liveSeq } : {}),
+      ...(stepInfo.bridgeSeq ? { bridgeSeq: stepInfo.bridgeSeq } : {}),
+    };
+  }
   if (row.order?.kind === "proxy" || row.order?.kind === "transcript") return row.order;
   const pact = pactOrderOf(row);
   if (pact) return pact;
@@ -358,19 +203,6 @@ export function rowOrderOf(row: NexusConversationRow): NexusRowOrder {
     kind: "arrival",
     tsMs: validPositiveNumber(row.when) ?? 0,
   };
-}
-
-/** Compare two PACT coordinates from the same recording file. */
-export function comparePactOrder(a: NexusRowPactOrder, b: NexusRowPactOrder): number {
-  return a.revision - b.revision || a.ordinal - b.ordinal;
-}
-
-function validPositiveNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
-}
-
-function validNonNegNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function rowMarkersOf(row: NexusConversationRow): string[] {
@@ -409,12 +241,6 @@ function effectivePrimaryPositionOf(
   return pos;
 }
 
-/**
- * Detect whether a batch's `transcript` indices contradict monotonic order against shared PACT
- * revisions or wall-clock timestamps (e.g. an older Nexus daemon falling back to relative
- * post-baseline offsets `0, 1, 2` on large transcripts). Evaluated once per batch so ordering
- * remains a strict, cycle-free total order with no pairwise skew threshold.
- */
 function hasResetTranscriptIndices(rows: readonly NexusConversationRow[]): boolean {
   const transcriptRows: Array<{
     index: number;
@@ -451,6 +277,21 @@ function hasResetTranscriptIndices(rows: readonly NexusConversationRow[]): boole
   return false;
 }
 
+function comparePrimaryEntries(
+  a: { row: NexusConversationRow; pos: NexusRowProxyOrder | NexusRowTranscriptOrder; originalIndex: number },
+  b: { row: NexusConversationRow; pos: NexusRowProxyOrder | NexusRowTranscriptOrder; originalIndex: number },
+): number {
+  if (a.pos.kind === b.pos.kind) {
+    const ai = validNonNegNumber(a.pos.index);
+    const bi = validNonNegNumber(b.pos.index);
+    if (ai !== null && bi !== null && ai !== bi) return ai - bi;
+  }
+  const at = validPositiveNumber(a.pos.tsMs) ?? validPositiveNumber(a.row.when) ?? Number.POSITIVE_INFINITY;
+  const bt = validPositiveNumber(b.pos.tsMs) ?? validPositiveNumber(b.row.when) ?? Number.POSITIVE_INFINITY;
+  if (at !== bt) return at - bt;
+  return a.originalIndex - b.originalIndex;
+}
+
 function findPrimaryPositionSlot(
   rows: readonly NexusConversationRow[],
   row: NexusConversationRow,
@@ -480,11 +321,6 @@ function findPrimaryPositionSlot(
   for (let i = 0; i < rows.length; i += 1) {
     const candidate = rows[i]!;
     const candPos = effectivePrimaryPositionOf(candidate, ignoreResetTranscript);
-    // 1. Against an already-placed primary row (`proxy` / monotonic `transcript`):
-    //    delegate strictly to `comparePrimaryEntries` so both sort and slot
-    //    insertion agree on relative order. Placed primary rows comparing <=
-    //    establish a strict lower bound `minSlot = i + 1` so two primary rows
-    //    can never invert; a placed primary row comparing > bounds the upper slot.
     if (candPos !== null) {
       const cmp = comparePrimaryEntries(
         { row: candidate, pos: candPos, originalIndex: 0 },
@@ -508,13 +344,6 @@ function findPrimaryPositionSlot(
       rowOriginalIndex !== undefined &&
       candOrigIdx >= 0 &&
       candOrigIdx < rowOriginalIndex;
-    // An unsettled live agent/tool row from an earlier turn that was
-    // ALREADY visible at or before this user message's timestamp (msg1 ->
-    // reply1 -> msg2 while reply1 is still streaming/unrecorded in PACT) MUST
-    // stay ahead of msg2 so msg2 never transiently sorts above reply1 and
-    // reshuffles when PACT settles. Require `candTs <= myTs` so an early ACP
-    // reply TO this user prompt (`candTs > myTs`) is never treated as an
-    // earlier turn.
     if (candWasEarlierUnsettledAgentRow) {
       const candTs = effectiveTimestampOf(candidate);
       if (myTs !== null && candTs !== null && candTs <= myTs) {
@@ -522,12 +351,6 @@ function findPrimaryPositionSlot(
         continue;
       }
     }
-    // 2. Against a row that has no primary key of its own (e.g. a PACT assistant reply whose
-    //    projected `when` is 0 on Back/Forward remount): align by shared PACT file order.
-    //    - Earlier PACT predecessors (`candPact < myPact`) establish a lower bound `minSlot = i + 1`
-    //      so timestamp skew on an earlier row can NEVER teleport `row` above its own PACT
-    // predecessors (prevented -210 jump to index 0).
-    //    - Later PACT successors (`candPact > myPact`) establish an upper bound `pactMatch = i`.
     if (myPact !== null) {
       if (candPact && candPact.fileIdentity === myPact.fileIdentity) {
         const pactCmp = comparePactOrder(candPact, myPact);
@@ -545,16 +368,11 @@ function findPrimaryPositionSlot(
         candidate.authorKind !== "human"
       ) {
         const candTs = effectiveTimestampOf(candidate);
-        // Only treat an unrecorded live assistant/tool row as a streaming reply to this
-        // prompt if its timestamp is unknown or >= myTs; earlier non-PACT rows (e.g. a
-        // previous turn's unrecorded reply or an earlier channel message from another
-        // agent) must stay BEFORE this prompt (review r1).
         if (candTs === null || myTs === null || candTs >= myTs) {
           liveReplyMatch = i;
         }
       }
     }
-    // 3. Timestamp fallback against pre-PACT live rows (when > 0).
     if (myTs !== null && tsMatch === null) {
       const candTs = effectiveTimestampOf(candidate);
       if (candTs !== null && candTs > myTs) {
@@ -564,21 +382,6 @@ function findPrimaryPositionSlot(
   }
   const chosen = indexMatch ?? pactMatch ?? liveReplyMatch ?? tsMatch ?? rows.length;
   return Math.max(minSlot, chosen);
-}
-
-function comparePrimaryEntries(
-  a: { row: NexusConversationRow; pos: NexusRowProxyOrder | NexusRowTranscriptOrder; originalIndex: number },
-  b: { row: NexusConversationRow; pos: NexusRowProxyOrder | NexusRowTranscriptOrder; originalIndex: number },
-): number {
-  if (a.pos.kind === b.pos.kind) {
-    const ai = validNonNegNumber(a.pos.index);
-    const bi = validNonNegNumber(b.pos.index);
-    if (ai !== null && bi !== null && ai !== bi) return ai - bi;
-  }
-  const at = validPositiveNumber(a.pos.tsMs) ?? validPositiveNumber(a.row.when) ?? Number.POSITIVE_INFINITY;
-  const bt = validPositiveNumber(b.pos.tsMs) ?? validPositiveNumber(b.row.when) ?? Number.POSITIVE_INFINITY;
-  if (at !== bt) return at - bt;
-  return a.originalIndex - b.originalIndex;
 }
 
 function isCeilingBeforePactRow(
@@ -664,11 +467,6 @@ function findArrivalSlot(
         break;
       }
     }
-    // If pre-send anchors were replaced (e.g. cursor-less reconnect replay with rotated IDs
-    // and newer timestamps), stay at the tail rather than splicing above historical rows.
-    // However, if this row's own timestamp is strictly older than the tail of `base` by >60s,
-    // its neighbor was front-evicted from an older window — fall through to timestamp placement
-    // instead of pinning an old user/agent message to the bottom below later replies.
     if (anchorIdx >= 0) {
       minPosition = anchorIdx + 1;
       hasAfterAnchorFloor = true;
@@ -711,22 +509,35 @@ function findArrivalSlot(
   return position;
 }
 
-// A live producer can resume the same display item as "id#1" after a
-// queued prompt. Keep adjacent blocks together until the recording arrives.
-// Only reorder the projection, preserving both block keys and their bodies.
 function keepLiveReplyTogether<T extends NexusConversationRow>(rows: T[]): T[] {
   for (let i = 2; i < rows.length; i++) {
     const prompt = rows[i - 1]!;
     if (!prompt.mine || prompt.gapBefore || prompt.tool || prompt.channel) continue;
     const first = rows[i - 2]!;
     const next = rows[i]!;
-    if (!first.messageId || !next.messageId || next.gapBefore ||
-        first.projection !== "live-aggregate" || next.projection !== "live-aggregate" ||
-        first.mine || next.mine || first.channel || next.channel || first.tool || next.tool ||
-        first.author !== next.author || first.sessionId !== next.sessionId ||
-        first.sessionId !== prompt.sessionId || first.nativeTurnId !== next.nativeTurnId ||
-        !(first.when > 0) || first.when !== next.when ||
-        hasPactOrder(first) || hasPactOrder(next)) continue;
+    if (
+      !first.messageId ||
+      !next.messageId ||
+      next.gapBefore ||
+      first.projection !== "live-aggregate" ||
+      next.projection !== "live-aggregate" ||
+      first.mine ||
+      next.mine ||
+      first.channel ||
+      next.channel ||
+      first.tool ||
+      next.tool ||
+      first.author !== next.author ||
+      first.sessionId !== next.sessionId ||
+      first.sessionId !== prompt.sessionId ||
+      first.nativeTurnId !== next.nativeTurnId ||
+      !(first.when > 0) ||
+      first.when !== next.when ||
+      hasPactOrder(first) ||
+      hasPactOrder(next)
+    ) {
+      continue;
+    }
     const match = /^(.*)#([1-9]\d*)$/.exec(next.messageId);
     if (!match) continue;
     const index = Number(match[2]);
@@ -737,56 +548,10 @@ function keepLiveReplyTogether<T extends NexusConversationRow>(rows: T[]): T[] {
   return rows;
 }
 
-/**
- * THE ONE unified conversation-row ordering module across EVERY surface in Lens
- * (session chat live + reload, Nexus channels/DMs, agent peeks, local chat cache, phone)
- *. Never branches on harness name.
- *
- * Priority chain:
- *   1. `proxy`: position at which the message reached the model in the proxy request
- *      (only when proxy is installed and the session is routed through it).
- *   2. `transcript`: harness transcript JSON position (primary source when no proxy / direct).
- *   3. `pact`: PACT recorded `(revision, ordinal)` for rows without a `proxy`/`transcript`
- *      key (e.g. assistant replies, reload history). PACT NEVER overrides `proxy`/`transcript`
- *      order; disagreements are flagged in `SessionOrderAuditor`.
- *   4. `arrival`: last-resort fallback (ceiling, queue, anchor, timestamp).
- */
-export function orderConversationRows<T extends NexusConversationRow>(
-  rows: readonly T[],
-): T[] {
-  if (rows.length <= 1) return [...rows];
-
-  // Step 0: Authoritative Nexus core step numbers (bridge-sourced headless chats).
-  // Sort step-ordered slots strictly by `step` ascending (tie-breaking on liveSeq/bridgeSeq/index),
-  // never comparing step numbers with wall-clock timestamps or WAL byte offsets.
-  const stepSlots: number[] = [];
-  for (let i = 0; i < rows.length; i += 1) {
-    if (rows[i]!.order?.kind === "step") stepSlots.push(i);
-  }
-  if (stepSlots.length > 0 && stepSlots.length === rows.length) {
-    return rows
-      .map((row, index) => ({
-        row,
-        order: row.order as Extract<NexusRowOrder, { kind: "step" }>,
-        index,
-      }))
-      .sort(
-        (a, b) =>
-          a.order.step - b.order.step ||
-          (a.order.liveSeq ?? 0) - (b.order.liveSeq ?? 0) ||
-          (a.order.bridgeSeq ?? 0) - (b.order.bridgeSeq ?? 0) ||
-          a.index - b.index,
-      )
-      .map((entry) => entry.row);
-  }
-
-  // When a batch's `transcript` indices were reset (e.g. older daemon relative offsets on
-  // large transcripts), demote those rows to PACT (if recorded) and arrival (if live-only) so
-  // ordering stays a strict, cycle-free total order. Proxy rows are never demoted.
+/** Ordering for pre-step-number legacy streams (zero rows carry a Nexus core step number). */
+function orderLegacyRows<T extends NexusConversationRow>(rows: readonly T[]): T[] {
   const ignoreResetTranscript = hasResetTranscriptIndices(rows);
 
-  // Step 1: Order PACT-only rows (those without a higher-priority proxy/monotonic-transcript key)
-  // strictly by PACT `(revision, ordinal)` per `fileIdentity`.
   const slotsByFile = new Map<string, number[]>();
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]!;
@@ -823,8 +588,6 @@ export function orderConversationRows<T extends NexusConversationRow>(
     }
   }
 
-  // Step 2: Place primary-key rows (`proxy` first, then `transcript`) and explicit `arrival`
-  // fallback rows relative to the PACT-ordered base. Proxy/transcript ALWAYS win over PACT.
   const primaryRows: Array<{
     row: T;
     pos: NexusRowProxyOrder | NexusRowTranscriptOrder;
@@ -835,7 +598,6 @@ export function orderConversationRows<T extends NexusConversationRow>(
     arrival: Extract<NexusRowOrder, { kind: "arrival" }>;
     originalIndex: number;
   }> = [];
-
   const demotedTranscriptArrival: Array<{
     row: T;
     arrival: Extract<NexusRowOrder, { kind: "arrival" }>;
@@ -854,11 +616,7 @@ export function orderConversationRows<T extends NexusConversationRow>(
       const ts = validPositiveNumber(row.order.tsMs) ?? validPositiveNumber(row.when);
       demotedTranscriptArrival.push({
         row,
-        arrival: {
-          kind: "arrival",
-          tsMs: ts ?? 0,
-          placeByOrder: true,
-        },
+        arrival: { kind: "arrival", tsMs: ts ?? 0, placeByOrder: true },
         tsSortKey: ts ?? Number.POSITIVE_INFINITY,
         originalIndex: i,
       });
@@ -901,7 +659,6 @@ export function orderConversationRows<T extends NexusConversationRow>(
   }
   const placedMovingKeys = new Set<string>();
 
-  // Insert primary (`proxy` / monotonic `transcript`) rows strictly by their normalized order key.
   const orderedPrimary = [...primaryRows].sort(comparePrimaryEntries);
   for (const entry of orderedPrimary) {
     let insertAt = findPrimaryPositionSlot(
@@ -930,7 +687,6 @@ export function orderConversationRows<T extends NexusConversationRow>(
     placedMovingKeys.add(entry.row.key);
   }
 
-  // Insert last-resort arrival-fallback rows.
   const orderedArrival = [...placedArrival].sort((a, b) => {
     const at = validPositiveNumber(a.arrival.tsMs);
     const bt = validPositiveNumber(b.arrival.tsMs);
@@ -957,9 +713,54 @@ export function orderConversationRows<T extends NexusConversationRow>(
 }
 
 /**
- * Single authoritative PACT evidence-ID ordering helper for `NexusSessionStreamStore`
- * (replaces the deleted duplicate `orderEvidenceIds` inside `sessionStreamStore.ts`).
+ * Single conversation-row ordering function shared by both the default stream path
+ * and the bridge path across every Lens surface.
+ *
+ * 1. Partition by `(session_id, helper_id)` first so helper streams starting at
+ *    `LIVE_STEP_NUMBER_BASE` never collide with main-stream step numbers.
+ * 2. When a partition carries any Nexus core step number (including mixed legacy +
+ *    numbered chats), assign every row ONE total-order key:
+ *      - band 0: legacy recorded rows (`stepNumber: null` with durable history), preserving read order.
+ *      - band 1: numbered rows sorted by `(step, stepId, liveSeq, bridgeSeq, index)`.
+ *      - band 2: unconfirmed newly typed messages, local notes, local errors, and unrecorded live rows.
+ * 3. For partitions with zero step numbers (pure legacy recordings), order through
+ *    `orderLegacyRows` (`proxy` -> `transcript` -> `pact` -> `arrival`).
  */
+export function orderConversationRows<T extends NexusConversationRow>(
+  rows: readonly T[],
+): T[] {
+  if (rows.length <= 1) return [...rows];
+
+  const buckets = new Map<string, number[]>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const partition = helperPartitionOf(rows[i]!);
+    let slots = buckets.get(partition);
+    if (!slots) {
+      slots = [];
+      buckets.set(partition, slots);
+    }
+    slots.push(i);
+  }
+
+  const out = [...rows];
+  for (const slots of buckets.values()) {
+    if (slots.length <= 1) continue;
+    const partRows = slots.map((slot) => rows[slot]!);
+    const hasAnyStep = partRows.some((row) => conversationRowStepOf(row) !== null);
+    const ordered = hasAnyStep
+      ? partRows
+          .map((row, index) => ({ row, key: conversationOrderKey(row, index) }))
+          .sort((a, b) => compareConversationOrderKeys(a.key, b.key))
+          .map((entry) => entry.row)
+      : orderLegacyRows(partRows);
+    for (let k = 0; k < slots.length; k += 1) {
+      out[slots[k]!] = ordered[k]!;
+    }
+  }
+  return out;
+}
+
+/** Single authoritative PACT evidence-ID ordering helper for `NexusSessionStreamStore`. */
 export function orderEvidenceRowIds(
   ids: Set<string>,
   rows: ReadonlyMap<string, NexusStreamRow>,
@@ -984,9 +785,8 @@ export function orderEvidenceRowIds(
 }
 
 /**
- * Order a `NexusSessionStreamStore` row map using the exact same proxy -> transcript -> pact -> arrival
- * rule as `orderConversationRows` so live `upsert` / `delivery_status` mutations in the store
- * never remain in stale arrival order.
+ * Order a `NexusSessionStreamStore` row map through the exact same `orderConversationRows`
+ * engine used by the bridge path and chat projection.
  */
 export function orderStreamRowsMap(
   rows: ReadonlyMap<string, NexusStreamRow>,
@@ -997,12 +797,17 @@ export function orderStreamRowsMap(
   const entries = [...rows.entries()];
   const wrapped = entries.map(([id, row]) => {
     const pactOrder = pactOrderFromStreamRow(row);
+    const stepOrder: NexusRowOrder | undefined =
+      typeof row.stepNumber === "number" && Number.isFinite(row.stepNumber)
+        ? { kind: "step", step: row.stepNumber }
+        : undefined;
     const opInput = row.role === "operator" ? operatorInput(row) : null;
     const deliveryOrder =
       opInput?.clientMessageId && deliveryEvents
         ? extractNormalizedOrderKey(deliveryEvents.get(opInput.clientMessageId))
         : undefined;
     const order: NexusRowOrder =
+      stepOrder ??
       deliveryOrder ??
       pactOrder ?? {
         kind: "arrival",
@@ -1016,6 +821,17 @@ export function orderStreamRowsMap(
       mine: row.role === "operator",
       when: row.when,
       body: row.text,
+      rowSource: row.source ?? (row.evidence ? "pact" : "live"),
+      ...(row.evidence ? { evidence: row.evidence } : {}),
+      ...(row.turnFailed === true ? { turnFailed: true } : {}),
+      ...(row.isApiErrorMessage === true ? { isApiErrorMessage: true } : {}),
+      ...(typeof row.stepNumber === "number" && Number.isFinite(row.stepNumber)
+        ? { stepNumber: row.stepNumber }
+        : {}),
+      ...(row.stepId ? { stepId: row.stepId } : {}),
+      ...(row.turnId ? { turnId: row.turnId } : {}),
+      ...(row.helperId ? { helperId: row.helperId } : {}),
+      ...(row.parentTurnId ? { parentTurnId: row.parentTurnId } : {}),
       order,
       ...(pactOrder ? { pactOrder } : {}),
       __entry: [id, row] as [string, NexusStreamRow],
@@ -1031,10 +847,7 @@ export function orderStreamRowsMap(
   return new Map(ordered.map((item) => item.__entry));
 }
 
-/**
- * Order lightweight peek messages (e.g. `AgentPeekMessage`) through the exact same
- * `orderConversationRows` engine so agent peeks never keep a bespoke splice path.
- */
+/** Order lightweight peek messages through the exact same `orderConversationRows` engine. */
 export function orderPeekMessages<
   T extends { id: string; mine: boolean; author: string; body: string; when?: number | null },
 >(
@@ -1066,9 +879,7 @@ export function orderPeekMessages<
 }
 
 /**
- * Detect rows whose recorded PACT `(revision, ordinal)` disagrees with their rendered order
- * (e.g. proxy or transcript position placed the row before/after another PACT row in reverse
- * of PACT's `(revision, ordinal)`). Returns the set of disagreeing row indices.
+ * Detect rows whose recorded PACT `(revision, ordinal)` disagrees with their rendered order.
  */
 export function detectPactOrderDisagreements(
   rows: readonly NexusConversationRow[],
@@ -1082,7 +893,6 @@ export function detectPactOrderDisagreements(
     const hasPrimary = primaryPositionOf(row) !== null;
     const prev = lastByFile.get(coord.fileIdentity);
     if (prev && comparePactOrder(prev.coord, coord) > 0) {
-      // Flag whichever side carries proxy/transcript authority (or the later row if both/neither do).
       if (hasPrimary) disagreements.add(i);
       else if (prev.hasPrimary) disagreements.add(prev.index);
       else disagreements.add(i);
@@ -1160,7 +970,6 @@ function primaryPosKeyOf(row: NexusConversationRow): string | null {
 
 export interface SessionOrderAuditContext {
   session: string;
-  /** Optional per-view identifier so concurrently mounted panes/peeks for the same session do not cross-contaminate indices. */
   viewerId?: string | null;
   harness?: string | null;
   isReload?: boolean;
@@ -1168,27 +977,6 @@ export interface SessionOrderAuditContext {
   now?: () => number;
 }
 
-/**
- * Per-session chat order auditor.
- *
- * Tracks each row's initial rendered index vs its current rendered index as live
- * events, proxy/transcript position, PACT coordinates, and reloads arrive:
- * - Uniform prefix shifts (e.g. loading an earlier history page or head eviction)
- *   adjust baselines without generating false misplacements.
- * - Flags any disagreement between PACT `(revision, ordinal)` and proxy/transcript order.
- * - Emits one structured line via `recordChatOrderAuditEvent` (Lens Logs + `[lens:order]`).
- */
-/**
- * Compute per-row RELATIVE order moves between the previous and current
- * observations of shared rows using a Longest Increasing Subsequence (LIS)
- * backbone (with ties broken in favor of rows whose order key did not change).
- *
- * Rows on the LIS preserved their relative order with respect to existing
- * neighbours and therefore have relative move `0` regardless of prepended
- * history pages, interleaved insertions, tail growth, or front window trims.
- * Only rows that actually crossed existing neighbours receive a non-zero
- * relative displacement.
- */
 export function computeRelativeOrderMoves(
   shared: ReadonlyArray<{
     id: string;
@@ -1203,7 +991,6 @@ export function computeRelativeOrderMoves(
     return moves;
   }
 
-  // Assign dense 0..n-1 ranks in previous order (ties broken by current order).
   const byPrev = shared
     .map((entry, currRank) => ({ currRank, prevIndex: entry.prevIndex }))
     .sort((a, b) => a.prevIndex - b.prevIndex || a.currRank - b.currRank);
@@ -1212,7 +999,6 @@ export function computeRelativeOrderMoves(
     prevRankOf[byPrev[r]!.currRank] = r;
   }
 
-  // Fast path: already strictly increasing -> zero relative order changes.
   let monotonic = true;
   for (let i = 1; i < n; i += 1) {
     if (prevRankOf[i]! < prevRankOf[i - 1]!) {
@@ -1225,11 +1011,6 @@ export function computeRelativeOrderMoves(
     return moves;
   }
 
-  // O(n log n) weighted LIS over dense prevRankOf[0..n-1] using a 1-indexed
-  // Fenwick tree (BIT) storing the best (len, stableWeight, index) prefix max.
-  // Primary weight is sequence length (1); tie-breaker prefers keeping
-  // unchanged rows (!keyChanged) on the stationary backbone — mathematically
-  // identical to the quadratic DP without blocking on large transcripts.
   const bitLen = new Int32Array(n + 1);
   const bitStable = new Int32Array(n + 1);
   const bitIdx = new Int32Array(n + 1).fill(-1);
@@ -1243,7 +1024,6 @@ export function computeRelativeOrderMoves(
     const ri = prevRankOf[i]!;
     const selfStable = shared[i]!.keyChanged ? 0 : 1;
 
-    // Prefix max over strictly smaller previous ranks [0 .. ri - 1].
     let prevBestLen = 0;
     let prevBestStable = 0;
     let prevBestIdx = -1;
@@ -1274,7 +1054,6 @@ export function computeRelativeOrderMoves(
       bestEnd = i;
     }
 
-    // Update Fenwick tree at 1-indexed position (ri + 1).
     for (let p = ri + 1; p <= n; p += p & -p) {
       const curBitLen = bitLen[p]!;
       if (
@@ -1377,7 +1156,6 @@ export class SessionOrderAuditor {
         this.sessions.delete(oldest);
       }
     } else {
-      // Promote active session to MRU so open chats are never evicted.
       this.sessions.delete(stateKey);
       this.sessions.set(stateKey, state);
     }
@@ -1441,10 +1219,6 @@ export class SessionOrderAuditor {
     state.epoch += 1;
     const nextEpoch = state.epoch;
 
-    // Only compare relative positions among rows that were ALL present in the
-    // immediately preceding observation (`prev.lastObservedEpoch === prevEpoch`).
-    // Mixing a row's stale `lastIndex` from an earlier window size against freshly
-    // updated indices from `prevEpoch` produces phantom inversions.
     const sharedEntries: Array<{
       id: string;
       prevIndex: number;
@@ -1561,7 +1335,6 @@ export class SessionOrderAuditor {
         prev.primaryPosKey = item.primaryPosKey;
       }
       prev.flaggedPactDisagreement = item.pactDisagrees;
-      // Refresh LRU insertion order so currently visible rows are never evicted.
       state.rows.delete(item.id);
       state.rows.set(item.id, prev);
     }

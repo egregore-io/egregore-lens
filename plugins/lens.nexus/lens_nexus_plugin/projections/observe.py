@@ -6577,6 +6577,7 @@ class ObserveReader:
                     }
                     if len(compaction_rows) >= _COMPACTION_ROW_LIMIT:
                         compaction_rows.pop(next(iter(compaction_rows)), None)
+                    _copy_step_marks(row, event)
                     compaction_rows[row_id] = row
                     self._append_event_locked(row)
                 mutations.append(
@@ -6645,6 +6646,7 @@ class ObserveReader:
                     }
                     if len(compaction_rows) >= _COMPACTION_ROW_LIMIT:
                         compaction_rows.pop(next(iter(compaction_rows)), None)
+                    _copy_step_marks(row, event)
                     compaction_rows[row_id] = row
                     self._append_event_locked(row)
                 mutations.append(
@@ -6949,6 +6951,7 @@ class ObserveReader:
                     if _event_is_api_error_message(event):
                         row["isApiErrorMessage"] = True
                     _copy_row_origin_marks(row, event)
+                    _copy_step_marks(row, event)
                     if len(self._open_messages) > 64:
                         self._open_messages.clear()
                         getattr(self, "_open_message_open_cursors", {}).clear()
@@ -7334,6 +7337,7 @@ class ObserveReader:
                                 }
                                 if unfinished is None:
                                     unfinished = self._unfinished_tool_rows = {}
+                                _copy_step_marks(target_row, event)
                                 unfinished.pop(expected_occ, None)
                                 unfinished[expected_occ] = target_row
                                 self._prune_unfinished_tools_locked()
@@ -7474,6 +7478,7 @@ class ObserveReader:
                             self._open_tool_occurrence_sources[tool_id] = (source, identity[0])
                             if unfinished is None:
                                 unfinished = self._unfinished_tool_rows = {}
+                            _copy_step_marks(row, event)
                             unfinished.pop(expected_occ, None)
                             unfinished[expected_occ] = row
                             self._prune_unfinished_tools_locked()
@@ -7557,6 +7562,7 @@ class ObserveReader:
                         }
                         if aliases := item_aliases(event):
                             row["aliases"] = aliases
+                        _copy_step_marks(row, event)
                         if len(self._open_tools) > 256:
                             self._open_tools.clear()
                             self._open_tool_arg_chunks.clear()
@@ -8244,6 +8250,7 @@ class _RecordingTurn:
                 row["occurrenceId"] = occurrence
             if channel == "reasoning":
                 row["channel"] = "reasoning"
+            _copy_step_marks(row, event)
             if text:
                 row.update(mid=source_id, sid=self.stream_id)
                 self.open_text[bracket_key] = row_id
@@ -8776,6 +8783,31 @@ def _copy_row_origin_marks(row: dict[str, Any], event: Any) -> None:
         row["wakeupSource"] = wakeup_source.strip()
 
 
+def _copy_step_marks(row: dict[str, Any], event: Any) -> None:
+    """Pass through Nexus core step/helper fields verbatim without inventing absent values."""
+    if not isinstance(event, dict):
+        return
+    if "stepNumber" not in row:
+        for key in ("stepNumber", "step_number", "step"):
+            value = event.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                row["stepNumber"] = value
+                break
+    for dst, snake in (
+        ("stepId", "step_id"),
+        ("turnId", "turn_id"),
+        ("helperId", "helper_id"),
+        ("parentTurnId", "parent_turn_id"),
+    ):
+        if dst in row:
+            continue
+        raw = event.get(dst)
+        if not (isinstance(raw, str) and raw.strip()):
+            raw = event.get(snake)
+        if isinstance(raw, str) and raw.strip():
+            row[dst] = raw.strip()
+
+
 def _normalize(event: Any) -> dict[str, Any] | None:
     """AG-UI event → row: operator-injected input vs agent output text.
     Defensive: anything with readable text survives as an opaque row."""
@@ -8811,6 +8843,7 @@ def _normalize(event: Any) -> dict[str, Any] | None:
     if _event_is_api_error_message(event):
         row["isApiErrorMessage"] = True
     _copy_row_origin_marks(row, event)
+    _copy_step_marks(row, event)
     return row
 
 

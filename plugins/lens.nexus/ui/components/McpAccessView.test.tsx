@@ -586,7 +586,7 @@ describe("McpAccessView", () => {
       expect(cal?.tools).toEqual(["read"]);
 
       const unnamed = catalog.find((p) => p.providerId === "opaque_provider");
-      expect(unnamed?.displayName).toBe("Provider");
+      expect(unnamed?.displayName).toBe("Provider without a name");
       expect(unnamed?.displayName).not.toContain("opaque_provider");
     }
   });

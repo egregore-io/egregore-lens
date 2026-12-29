@@ -226,8 +226,11 @@ def _windows_named_pipe_round_trip(
     frame: bytes,
     timeout: float,
     on_written=None,
+    before_write: Callable[[], None] | None = None,
 ) -> dict:
     with _open_windows_named_pipe(path, timeout) as pipe:
+        if before_write is not None:
+            before_write()
         pipe.write(frame)
         if on_written is not None:
             on_written()
@@ -588,11 +591,14 @@ async def send_daemon_ipc_command(
                 frame,
                 timeout,
                 _mark_written,
+                before_write,
             )
         else:
             writer: asyncio.StreamWriter | None = None
             try:
                 reader, writer = await asyncio.open_unix_connection(endpoint.path)
+                if before_write is not None:
+                    before_write()
                 writer.write(frame)
                 written = True
                 await writer.drain()
@@ -778,6 +784,7 @@ async def _raw_ipc_round_trip(
     kind: str,
     timeout: float,
     mark_uncertain_after_write: bool,
+    before_write: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     written = False
     dispatched_thread = False
@@ -797,11 +804,14 @@ async def _raw_ipc_round_trip(
                 frame,
                 timeout,
                 _mark_written,
+                before_write,
             )
         else:
             writer: asyncio.StreamWriter | None = None
             try:
                 reader, writer = await asyncio.open_unix_connection(endpoint.path)
+                if before_write is not None:
+                    before_write()
                 writer.write(frame)
                 written = True
                 await writer.drain()
@@ -984,6 +994,7 @@ async def send_live_operator_command(
             kind=f"live.command:{method}",
             timeout=timeout,
             mark_uncertain_after_write=True,
+            before_write=before_write,
         )
         if response.get("version") != 1 or response.get("requestId") != request_id:
             raise DaemonIpcCommandUncertain(

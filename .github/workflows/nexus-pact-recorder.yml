@@ -38,4 +38,4 @@ jobs:
       - name: Verify package imports and CLI help
         run: python -c "import os, subprocess, sys; env = dict(os.environ, PYTHONPATH='integrations/pact-recorder/src'); raise SystemExit(subprocess.call([sys.executable, '-m', 'nexus_pact_recorder', '--help'], env=env))"
       - name: Run standalone Python unit tests (without external pactree)
-        run: python -c "import sys, unittest; sys.path[:0] = ['integrations/pact-recorder/src', 'integrations/pact-recorder/tests']; suite = unittest.defaultTestLoader.loadTestsFromNames(['test_evidence', 'test_hook_codec', 'test_pipeline_codec', 'test_pipeline_producers', 'test_protocol']); res = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if res.wasSuccessful() else 1)"
+        run: python -c "import sys, unittest; sys.path[:0] = ['integrations/pact-recorder/src', 'integrations/pact-recorder/tests']; suite = unittest.defaultTestLoader.loadTestsFromNames(['test_canonical', 'test_evidence', 'test_hook_codec', 'test_pipeline_codec', 'test_pipeline_producers', 'test_protocol']); res = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if res.wasSuccessful() else 1)"

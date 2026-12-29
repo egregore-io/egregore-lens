@@ -624,4 +624,29 @@ test("everything the window waits for while it loads is answered with every swit
     h.handlers.get(channel)(event);
     assert.ok(event.returnValue === null || event.returnValue === false, `${channel} is off`);
   }
+  const bootEvent = { sender: webContents, senderFrame: webContents.mainFrame, returnValue: "no answer" };
+  assert.ok(h.handlers.has("lens:preload-boot"));
+  await h.handlers.get("lens:preload-boot")(bootEvent);
+  assert.equal(bootEvent.returnValue.discussionOperations, null);
+  assert.equal(bootEvent.returnValue.projectOperations, null);
+  assert.equal(bootEvent.returnValue.coreSettingsOperations, null);
+  assert.equal(bootEvent.returnValue.pluginRegistryEnabled, false);
+  assert.equal(bootEvent.returnValue.commentFilesLimits, null);
+  assert.equal(bootEvent.returnValue.initialAppLoad, true);
+  // Second call cannot re-acquire initialAppLoad.
+  const secondBoot = { sender: webContents, senderFrame: webContents.mainFrame, returnValue: "no answer" };
+  await h.handlers.get("lens:preload-boot")(secondBoot);
+  assert.equal(secondBoot.returnValue.initialAppLoad, false);
+  // Subframe receives safe false/null defaults.
+  const subBoot = { sender: webContents, senderFrame: {}, returnValue: "no answer" };
+  await h.handlers.get("lens:preload-boot")(subBoot);
+  assert.deepEqual({ ...subBoot.returnValue }, {
+    discussionOperations: null,
+    projectOperations: null,
+    coreSettingsOperations: null,
+    pluginRegistryEnabled: false,
+    commentFilesLimits: null,
+    initialAppLoad: false,
+    localShells: false,
+  });
 });

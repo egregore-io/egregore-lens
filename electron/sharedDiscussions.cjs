@@ -305,8 +305,12 @@ function createSharedDiscussions({ invoke, load, parts, warn }) {
 
   /** Whether the shared discussions are the ones that count. */
   const on = async () => { await ready; return !!await marked(); };
+  const operationsWhenReady = async () => {
+    const started = await ready;
+    return started && operations(started);
+  };
 
-  return (discussions = { admit, connect, start, on, phone, heard, reviewContent, reviewOf, host: () => host, stop: () => { stopped = true; host?.stop(); } });
+  return (discussions = { admit, connect, start, on, operationsWhenReady, phone, heard, reviewContent, reviewOf, host: () => host, stop: () => { stopped = true; host?.stop(); } });
 }
 
 /** A private frame that Python's reply door hands on. Always an answer, never a throw. */

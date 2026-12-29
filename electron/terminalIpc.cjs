@@ -179,6 +179,7 @@ function createTerminalIpc(options) {
       ipcMain.on("lens:terminal-local-shells", (event) => { event.returnValue = localShellsSupported(); });
       for (const channel of TERMINAL_CHANNELS) ipcMain.handle(channel, terminals.handlers[channel]);
     },
+    localShellsSupported,
     attachCount: terminals.attachCount,
   };
 }

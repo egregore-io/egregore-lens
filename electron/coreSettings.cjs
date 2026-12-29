@@ -285,12 +285,16 @@ function createCoreSettingsHost({ load, warn = () => {} }) {
     await current?.stop?.();
   }
 
+  const currentOperations = () =>
+    host && (typeof host.visit !== "function" || host.visit()) ? operations(host) : null;
+
   return {
     start,
     call,
     connect,
     stop,
     retryPlugin,
+    currentOperations,
     host: () => host,
     channels: { ON, CALL, WATCH, UNWATCH, CHANGED },
   };

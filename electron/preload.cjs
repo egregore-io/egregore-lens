@@ -40,18 +40,22 @@ if (process.isMainFrame) {
   });
 }
 
-const discussionOperations = process.isMainFrame ? ipcRenderer.sendSync("lens:discussions-on") : null;
+// Coalesce all synchronous renderer boot reads into one IPC roundtrip so startup
+// avoids seven sequential sendSync stalls before the app entry module executes.
+const rawPreloadBoot = process.isMainFrame ? ipcRenderer.sendSync("lens:preload-boot") : null;
+const preloadBoot = rawPreloadBoot && typeof rawPreloadBoot === "object" ? rawPreloadBoot : null;
+const discussionOperations = preloadBoot ? preloadBoot.discussionOperations : null;
 
 const projectWatches = new Map();
 let projectWatch = 0;
 ipcRenderer.on("lens:projects-changed", (_event, id, change) => projectWatches.get(id)?.(change));
-const projectOperations = process.isMainFrame ? ipcRenderer.sendSync("lens:projects-on") : null;
+const projectOperations = preloadBoot ? preloadBoot.projectOperations : null;
 const coreSettingsWatches = new Map();
 let coreSettingsWatch = 0;
 ipcRenderer.on("lens:core-settings-changed", (_event, id, payload) => coreSettingsWatches.get(id)?.(payload));
 
-const coreSettingsOperations = process.isMainFrame ? ipcRenderer.sendSync("lens:core-settings-on") : null;
-const pluginRegistryEnabled = process.isMainFrame && ipcRenderer.sendSync("lens:plugins-on") === true;
+const coreSettingsOperations = preloadBoot ? preloadBoot.coreSettingsOperations : null;
+const pluginRegistryEnabled = Boolean(preloadBoot && preloadBoot.pluginRegistryEnabled === true);
 
 contextBridge.exposeInMainWorld("lensElectron", {
   // Only there when the shared discussions are on (electron/sharedDiscussions.cjs).
@@ -72,7 +76,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
     setReplyInstruction: config => ipcRenderer.send("lens:discussions-reply-instruction-set", config),
   } : undefined,
   commentFiles: Array.isArray(discussionOperations) ? {
-    limits: ipcRenderer.sendSync("lens:comment-files-limits"),
+    limits: preloadBoot ? preloadBoot.commentFilesLimits : null,
     call: (operation, args) => ipcRenderer.invoke("lens:comment-files", operation, args),
     onState(told) {
       ipcRenderer.on("lens:comment-files-state", (_event, { id, state }) => told(id, state));
@@ -138,7 +142,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
       };
     },
   } : undefined,
-  initialAppLoad: process.isMainFrame && ipcRenderer.sendSync("lens:take-opening") === true,
+  initialAppLoad: Boolean(preloadBoot && preloadBoot.initialAppLoad === true),
   draftUnsafe(key, unsafe) {
     ipcRenderer.send("lens:draft-unsafe", key, unsafe);
   },
@@ -393,7 +397,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
     return ipcRenderer.invoke("lens:localhost-tracker-list");
   },
   // Whether this computer can start the person's own shell (electron/terminalPtyHost.cjs).
-  localShells: process.isMainFrame ? ipcRenderer.sendSync("lens:terminal-local-shells") : false,
+  localShells: Boolean(preloadBoot && preloadBoot.localShells === true),
   terminalAttach(input) {
     // Main resolves the program, argv and env from the profile; nothing else is forwarded.
     const request = input || {};

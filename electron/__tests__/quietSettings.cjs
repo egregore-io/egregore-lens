@@ -7,6 +7,7 @@ module.exports = {
   createCoreSettingsHost: () => ({
     connect: real.createCoreSettingsHost({ load: () => null }).connect,
     start: () => null,
+    currentOperations: () => null,
     host: () => null,
     stop() {},
     call: async () => ({ ok: false, kind: "unavailable", message: "off" }),

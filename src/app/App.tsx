@@ -188,7 +188,8 @@ function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundR
         if (cancelled) return;
         rafSecond = window.requestAnimationFrame(() => {
           if (cancelled) return;
-          void api.graphicsNotifyPainted?.().catch(() => {});
+          const renderer = readWebglRendererString();
+          void api.graphicsNotifyPainted?.(renderer ? { renderer } : undefined).catch(() => {});
         });
       });
     }
@@ -206,6 +207,28 @@ function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundR
       {phone ? <LazyPhoneNeedsYou /> : <LazyEaseOfAccess popout={!startBackgroundRequests} />}
     </Suspense>
   </>;
+}
+
+function readWebglRendererString(): string | null {
+  try {
+    const canvas = document.createElement("canvas");
+    const gl =
+      (canvas.getContext("webgl2") as WebGLRenderingContext | null) ||
+      (canvas.getContext("webgl") as WebGLRenderingContext | null);
+    if (!gl) return null;
+    let renderer: unknown = null;
+    const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
+    if (debugExt) {
+      renderer = gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL);
+    }
+    if (typeof renderer !== "string" || !renderer.trim()) {
+      renderer = gl.getParameter(gl.RENDERER);
+    }
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return typeof renderer === "string" && renderer.trim() ? renderer.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 export default function App() {

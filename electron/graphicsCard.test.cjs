@@ -667,10 +667,14 @@ test("confirmed active-adapter mismatch reverts chosen card even when hardware c
       getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
       getGPUInfo: async () => ({
         gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "" },
       }),
     });
 
-    const verifyRes = await handleGraphicsPainted(ctrl, { tellLogs: (entry) => logs.push(entry) });
+    const verifyRes = await handleGraphicsPainted(ctrl, {
+      renderer: "ANGLE (AMD, AMD Radeon Graphics (radeonsi, raphael_mendocino), OpenGL 4.6)",
+      tellLogs: (entry) => logs.push(entry),
+    });
     assert.equal(verifyRes.reverted, true);
     assert.equal(verifyRes.mismatch, true);
     assert.equal(verifyRes.activeCardId, cards[1].id);
@@ -678,6 +682,266 @@ test("confirmed active-adapter mismatch reverts chosen card even when hardware c
     assert.equal(store.load().fallbackNotice?.reason, "active_adapter_mismatch");
     assert.equal(logs.length, 1);
     assert.equal(logs[0].data.reason, "active_adapter_mismatch");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Linux PRIME offload: active flag on AMD with NVIDIA WebGL renderer keeps NVIDIA and reports it in Settings", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const boot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const logs = [];
+    const ctrl = createGraphicsController({
+      stateStore: store,
+      startupResult: boot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      // System display GPU (AMD) is marked active=true and glRenderer is empty, while WebGL draws on RTX 5060 Ti.
+      getGPUInfo: async () => ({
+        gpuDevice: [
+          { vendorId: 0x1002, deviceId: 0x13c0, active: true },
+          { vendorId: 0x10de, deviceId: 0x2d04, active: false },
+        ],
+        auxAttributes: { glRenderer: "" },
+      }),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) =>
+        cb(null, "# gpu pid type fb ccpm command\n 0 4242 G 240 - electron\n"),
+      fsMod: {
+        readdirSync: (p) => (p.endsWith("/fdinfo") ? ["12"] : []),
+        readFileSync: () => "drm-pdev:\t0000:10:00.0\ndrm-client-id:\t7\ndrm-memory-vram:\t4096 KiB\n",
+      },
+    });
+
+    const verifyRes = await handleGraphicsPainted(ctrl, {
+      renderer: "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 5060 Ti/PCIe/SSE2, OpenGL 4.5.0)",
+      tellLogs: (entry) => logs.push(entry),
+    });
+    assert.equal(verifyRes.reverted, false);
+    assert.equal(verifyRes.mismatch, false);
+    assert.equal(verifyRes.activeCardId, cards[0].id);
+    assert.equal(store.load().selectedCardId, cards[0].id);
+    assert.equal(store.load().tryingCardId, null);
+    assert.equal(store.load().fallbackNotice, null);
+    assert.equal(logs.length, 0);
+
+    // Settings uses the exact same renderer source and VRAM reading for the active card.
+    const status = await ctrl.getStatus();
+    assert.equal(status.activeCardId, cards[0].id);
+    assert.equal(status.activeCardName, "NVIDIA GeForce RTX 5060 Ti");
+    assert.equal(status.vramLabel, "240 MB of 16 GB");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Linux fallback evidence uses concrete GPU device nodes, ignores generic control handles, and keeps conflicting evidence unknown", async () => {
+  const tmp = makeTempDir();
+  const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
+  const cards = sampleTwoCards();
+
+  try {
+    // 1. Concrete single-card open device nodes (/dev/nvidia0 + /dev/dri/renderD129 for the same RTX card)
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const bootOpenFd = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const ctrlOpenFd = createGraphicsController({
+      stateStore: store,
+      startupResult: bootOpenFd,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "" },
+      }),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) => cb(new Error("nvidia-smi unavailable")),
+      fsMod: {
+        readdirSync: (p) => (p === "/proc/4242/fd" ? ["10", "11"] : []),
+        readlinkSync: (p) => (p.endsWith("/10") ? "/dev/dri/renderD129" : "/dev/nvidia0"),
+      },
+    });
+    const resOpenFd = await handleGraphicsPainted(ctrlOpenFd, { renderer: null });
+    assert.equal(resOpenFd.reverted, false);
+    assert.equal(resOpenFd.activeCardId, cards[0].id);
+    const statusOpenFd = await ctrlOpenFd.getStatus();
+    assert.equal(statusOpenFd.activeCardId, cards[0].id);
+    assert.equal(statusOpenFd.activeCardName, "NVIDIA GeForce RTX 5060 Ti");
+
+    // 2. Generic control handle only (/dev/nvidiactl) is NOT proof of rendering -> unknown, no false fallback
+    store.save({ selectedCardId: cards[1].id, selectedCardName: cards[1].shortName });
+    const bootCtlOnly = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const ctrlCtlOnly = createGraphicsController({
+      stateStore: store,
+      startupResult: bootCtlOnly,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({ auxAttributes: { glRenderer: "" } }),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) => cb(new Error("unavailable")),
+      fsMod: {
+        readdirSync: (p) => (p === "/proc/4242/fd" ? ["10", "11"] : []),
+        readlinkSync: (p) => (p.endsWith("/10") ? "/dev/nvidiactl" : "/dev/nvidia-modeset"),
+      },
+    });
+    const resCtlOnly = await handleGraphicsPainted(ctrlCtlOnly, { renderer: null });
+    assert.equal(resCtlOnly.reverted, false);
+    assert.equal(resCtlOnly.mismatch, false);
+    assert.equal(resCtlOnly.activeCardId, null);
+    assert.equal(store.load().selectedCardId, cards[1].id);
+    assert.equal(store.load().tryingCardId, null);
+    const statusCtlOnly = await ctrlCtlOnly.getStatus();
+    assert.equal(statusCtlOnly.activeCardId, null);
+    assert.equal(statusCtlOnly.activeCardName, null);
+
+    // 3. Control handle + AMD render node (/dev/nvidiactl + /dev/dri/renderD128): resolves to AMD, keeps AMD choice
+    store.save({ selectedCardId: cards[1].id, selectedCardName: cards[1].shortName });
+    const bootCtlAmd = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const ctrlCtlAmd = createGraphicsController({
+      stateStore: store,
+      startupResult: bootCtlAmd,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({ auxAttributes: { glRenderer: "" } }),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) => cb(new Error("unavailable")),
+      fsMod: {
+        readdirSync: (p) => (p === "/proc/4242/fd" ? ["10", "11"] : []),
+        readlinkSync: (p) => (p.endsWith("/10") ? "/dev/nvidiactl" : "/dev/dri/renderD128"),
+      },
+    });
+    const resCtlAmd = await handleGraphicsPainted(ctrlCtlAmd, { renderer: null });
+    assert.equal(resCtlAmd.reverted, false);
+    assert.equal(resCtlAmd.mismatch, false);
+    assert.equal(resCtlAmd.activeCardId, cards[1].id);
+    assert.equal(store.load().selectedCardId, cards[1].id);
+    assert.equal(store.load().tryingCardId, null);
+    const statusCtlAmd = await ctrlCtlAmd.getStatus();
+    assert.equal(statusCtlAmd.activeCardId, cards[1].id);
+    assert.equal(statusCtlAmd.activeCardName, "AMD Radeon");
+
+    // 4. Distinct adapter device nodes (/dev/nvidia0 + /dev/dri/renderD128) without renderer/VRAM: ambiguous -> unknown, no false fallback
+    store.save({ selectedCardId: cards[1].id, selectedCardName: cards[1].shortName });
+    const bootMixedNodes = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const ctrlMixedNodes = createGraphicsController({
+      stateStore: store,
+      startupResult: bootMixedNodes,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({ auxAttributes: { glRenderer: "" } }),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) => cb(new Error("unavailable")),
+      fsMod: {
+        readdirSync: (p) => (p === "/proc/4242/fd" ? ["10", "11"] : []),
+        readlinkSync: (p) => (p.endsWith("/10") ? "/dev/nvidia0" : "/dev/dri/renderD128"),
+      },
+    });
+    const resMixedNodes = await handleGraphicsPainted(ctrlMixedNodes, { renderer: null });
+    assert.equal(resMixedNodes.reverted, false);
+    assert.equal(resMixedNodes.mismatch, false);
+    assert.equal(resMixedNodes.activeCardId, null);
+    assert.equal(store.load().selectedCardId, cards[1].id);
+    assert.equal(store.load().tryingCardId, null);
+
+    // 5. Conflicting VRAM evidence (pmon NVIDIA + fdinfo AMD) with one open device (/dev/nvidia0) and no renderer:
+    //    stays unknown (open device does not override conflicting VRAM) and causes no false fallback
+    store.save({ selectedCardId: cards[1].id, selectedCardName: cards[1].shortName });
+    const bootConflictVram = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const ctrlConflictVram = createGraphicsController({
+      stateStore: store,
+      startupResult: bootConflictVram,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({ auxAttributes: { glRenderer: "" } }),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) =>
+        cb(null, "# gpu pid type fb ccpm command\n 0 4242 G 240 - electron\n"),
+      fsMod: {
+        readdirSync: (p) => (p.endsWith("/fdinfo") ? ["12"] : p === "/proc/4242/fd" ? ["10"] : []),
+        readFileSync: () => "drm-pdev:\t0000:10:00.0\ndrm-client-id:\t7\ndrm-memory-vram:\t65536 KiB\n",
+        readlinkSync: () => "/dev/nvidia0",
+      },
+    });
+    const resConflictVram = await handleGraphicsPainted(ctrlConflictVram, { renderer: null });
+    assert.equal(resConflictVram.reverted, false);
+    assert.equal(resConflictVram.mismatch, false);
+    assert.equal(resConflictVram.activeCardId, null);
+    assert.equal(store.load().selectedCardId, cards[1].id);
+    assert.equal(store.load().tryingCardId, null);
+    const statusConflictVram = await ctrlConflictVram.getStatus();
+    assert.equal(statusConflictVram.activeCardId, null);
+    assert.equal(statusConflictVram.activeCardName, null);
+    assert.equal(statusConflictVram.vramLabel, null);
+
+    // 6. No renderer string, no VRAM, no open device files, and gpuDevice[].active on AMD:
+    //    unknown active card is NOT a mismatch when compositing is enabled, and Settings omits activeCardName.
+    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    const bootUnknown = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards,
+      platform: "linux",
+      env: {},
+    });
+    const ctrlUnknown = createGraphicsController({
+      stateStore: store,
+      startupResult: bootUnknown,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "" },
+      }),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) => cb(new Error("unavailable")),
+      fsMod: {
+        readdirSync: () => {
+          throw new Error("EACCES");
+        },
+      },
+    });
+    const resUnknown = await handleGraphicsPainted(ctrlUnknown, { renderer: null });
+    assert.equal(resUnknown.reverted, false);
+    assert.equal(resUnknown.mismatch, false);
+    assert.equal(resUnknown.activeCardId, null);
+    assert.equal(store.load().selectedCardId, cards[0].id);
+    assert.equal(store.load().tryingCardId, null);
+    const statusUnknown = await ctrlUnknown.getStatus();
+    assert.equal(statusUnknown.activeCardId, null);
+    assert.equal(statusUnknown.activeCardName, null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -903,36 +1167,44 @@ test("failed preference save keeps prior selection and surfaces save error throu
   assert.equal(unknownResult.restartRequired, false);
 });
 
-test("same vendor with different known device ID omits active name, overrides VRAM inference, and triggers Automatic fallback", async () => {
+test("same vendor with different known device ID omits active name, overrides secondary inference, and triggers Automatic fallback", async () => {
   const tmp = makeTempDir();
   const store = createGraphicsStateStore(path.join(tmp, "lens-graphics.json"));
-  const cards = sampleTwoCards(); // NVIDIA 0x10de:0x2d04 + AMD 0x1002:0x13c0
+  const winCards = parseWindowsVideoControllers(
+    JSON.stringify([
+      {
+        Name: "NVIDIA GeForce RTX 5060 Ti",
+        QwMemorySize: 17179869184,
+        PNPDeviceID: "PCI\\VEN_10DE&DEV_2D04\\4&1&0&0008",
+      },
+      {
+        Name: "AMD Radeon(TM) Graphics",
+        AdapterRAM: 536870912,
+        PNPDeviceID: "PCI\\VEN_1002&DEV_13C0\\4&2&0&0000",
+      },
+    ]),
+  );
 
   try {
-    store.save({ selectedCardId: cards[0].id, selectedCardName: cards[0].shortName });
+    store.save({ selectedCardId: winCards[0].id, selectedCardName: winCards[0].shortName });
     const boot = prepareStartupGraphicsSelection({
       stateStore: store,
-      cards,
-      platform: "linux",
+      cards: winCards,
+      platform: "win32",
       env: {},
     });
     const ctrl = createGraphicsController({
       stateStore: store,
       startupResult: boot,
-      platform: "linux",
+      platform: "win32",
       getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
-      // Active device has same vendor (NVIDIA 0x10de) but a different known device ID (0x2786 vs 0x2d04).
+      // Active device on Windows has same vendor (NVIDIA 0x10de) but a different known device ID (0x2786 vs 0x2d04).
       getGPUInfo: async () => ({
         gpuDevice: [{ vendorId: 0x10de, deviceId: 0x2786, active: true }],
       }),
-      // Even if pmon reports VRAM on GPU 0 (0x2d04), contradictory exact device ID takes precedence.
-      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
-      execFileFn: (_cmd, _args, _opts, cb) =>
-        cb(null, "# gpu pid type fb ccpm command\n 0 4242 G 240 - electron\n"),
-      fsMod: { readdirSync: () => { throw new Error("ENOENT"); } },
     });
 
-    // Status must not falsely attribute active card or VRAM to 0x2d04.
+    // Status must not falsely attribute active card to 0x2d04.
     const statusBefore = await ctrl.getStatus();
     assert.equal(statusBefore.activeCardId, null);
     assert.equal(statusBefore.activeCardName, null);
@@ -945,6 +1217,37 @@ test("same vendor with different known device ID omits active name, overrides VR
     assert.equal(verifyRes.activeCardId, null);
     assert.equal(store.load().selectedCardId, AUTO_CARD_ID);
     assert.equal(store.load().fallbackNotice?.reason, "active_adapter_mismatch");
+
+    // On Linux, a renderer string naming a different NVIDIA model also triggers mismatch and omits active name.
+    const linuxCards = sampleTwoCards();
+    store.save({ selectedCardId: linuxCards[0].id, selectedCardName: linuxCards[0].shortName });
+    const linuxBoot = prepareStartupGraphicsSelection({
+      stateStore: store,
+      cards: linuxCards,
+      platform: "linux",
+      env: {},
+    });
+    const linuxCtrl = createGraphicsController({
+      stateStore: store,
+      startupResult: linuxBoot,
+      platform: "linux",
+      getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
+      getGPUInfo: async () => ({
+        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x13c0, active: true }],
+        auxAttributes: { glRenderer: "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 4070/PCIe/SSE2, OpenGL 4.5.0)" },
+      }),
+      getAppMetrics: () => [{ type: "GPU", pid: 4242 }],
+      execFileFn: (_cmd, _args, _opts, cb) =>
+        cb(null, "# gpu pid type fb ccpm command\n 0 4242 G 240 - electron\n"),
+      fsMod: { readdirSync: () => { throw new Error("ENOENT"); } },
+    });
+    const linuxStatus = await linuxCtrl.getStatus();
+    assert.equal(linuxStatus.activeCardId, null);
+    assert.equal(linuxStatus.activeCardName, null);
+    const linuxVerify = await linuxCtrl.verifyFirstPaint();
+    assert.equal(linuxVerify.reverted, true);
+    assert.equal(linuxVerify.mismatch, true);
+    assert.equal(linuxVerify.activeCardId, null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

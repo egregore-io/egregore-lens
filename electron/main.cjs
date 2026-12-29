@@ -1454,10 +1454,14 @@ ipcMain.handle("lens:graphics-set-card", async (event, cardId) => {
   return handleGraphicsSetCard(graphicsController, cardId);
 });
 
-ipcMain.handle("lens:graphics-painted", async (event) => {
+ipcMain.handle("lens:graphics-painted", async (event, info) => {
   assertWorkbenchMainFrame(event, "confirm graphics first paint");
   if (!mainWorkbenchWindows.has(event.sender)) return false;
-  const verifyRes = await handleGraphicsPainted(graphicsController, { tellLogs });
+  const renderer =
+    info && typeof info === "object" && typeof info.renderer === "string"
+      ? info.renderer.trim().slice(0, 512)
+      : null;
+  const verifyRes = await handleGraphicsPainted(graphicsController, { renderer, tellLogs });
   return !verifyRes.reverted;
 });
 

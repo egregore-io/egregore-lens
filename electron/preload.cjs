@@ -309,8 +309,12 @@ contextBridge.exposeInMainWorld("lensElectron", {
   graphicsSetCard(cardId) {
     return ipcRenderer.invoke("lens:graphics-set-card", cardId);
   },
-  graphicsNotifyPainted() {
-    return ipcRenderer.invoke("lens:graphics-painted");
+  graphicsNotifyPainted(info) {
+    const renderer =
+      info && typeof info === "object" && typeof info.renderer === "string"
+        ? info.renderer.slice(0, 512)
+        : null;
+    return ipcRenderer.invoke("lens:graphics-painted", renderer ? { renderer } : undefined);
   },
   graphicsAckFallback() {
     return ipcRenderer.invoke("lens:graphics-ack-fallback");

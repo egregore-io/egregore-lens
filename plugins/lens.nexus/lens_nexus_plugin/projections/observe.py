@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 import uuid
@@ -6226,7 +6227,7 @@ class ObserveReader:
         unfinished = getattr(self, "_unfinished_tool_rows", None)
         if unfinished:
             for row in settled:
-                if row["tool"]["status"] in ("done", "error"):
+                if row["tool"]["status"] in ("done", "error", "stopped"):
                     occ_id = row.get("occurrenceId")
                     if isinstance(occ_id, str) and occ_id:
                         unfinished.pop(occ_id, None)
@@ -7233,10 +7234,20 @@ class ObserveReader:
             target_row["tool"]["status"] = _tool_outcome(event, target_row["tool"]["status"])
             content = event.get("content")
             if isinstance(content, str):
-                target_row["tool"]["result"] = bounded_text(
-                    (target_row["tool"]["result"] if event.get("append") is True else "") + content,
-                    TOOL_FIELD_PREVIEW_CHARS,
+                combined = (
+                    (target_row["tool"]["result"] if event.get("append") is True else "")
+                    + content
                 )
+                target_row["tool"]["result"] = (
+                    ""
+                    if target_row["tool"]["status"] == "stopped"
+                    and _is_stopped_tool_output(combined)
+                    else bounded_text(combined, TOOL_FIELD_PREVIEW_CHARS)
+                )
+            elif target_row["tool"]["status"] == "stopped" and _is_stopped_tool_output(
+                target_row["tool"].get("result")
+            ):
+                target_row["tool"]["result"] = ""
             target_row["sourceSeq"] = stream_event_id
         else:
             return "rejected"
@@ -7251,7 +7262,7 @@ class ObserveReader:
             side_open[expected_occ] = target_row
             if not was_open or expected_occ not in side_open_cursors:
                 side_open_cursors[expected_occ] = _recording_cursor_identity(event.get("cursor"))
-        elif status in ("done", "error"):
+        elif status in ("done", "error", "stopped"):
             side_open.pop(expected_occ, None)
             side_open_cursors.pop(expected_occ, None)
             if unfinished is not None:
@@ -7713,12 +7724,17 @@ class ObserveReader:
                     row["tool"]["result"] = bounded_text(
                         (row["tool"]["result"] if event.get("append") is True else "") + content, TOOL_FIELD_PREVIEW_CHARS
                     )
+                if _is_stopped_tool_output(row["tool"]["result"]):
+                    row["tool"]["status"] = "stopped"
+                    row["tool"]["result"] = ""
+                elif row["tool"]["status"] == "stopped" and _is_stopped_tool_output(row["tool"]["result"], in_stopped_turn=True):
+                    row["tool"]["result"] = ""
                 arg_key = _tool_arg_key(row, tool_id)
                 row["tool"]["args"] = "".join(
                     self._open_tool_arg_chunks.get(arg_key, [])
                 )
                 row["sourceSeq"] = getattr(self, "_last_stream_id", None)
-                if row["tool"]["status"] in ("done", "error"):
+                if row["tool"]["status"] in ("done", "error", "stopped"):
                     occ_id = row.get("occurrenceId")
                     if unfinished is not None and isinstance(occ_id, str) and occ_id:
                         unfinished.pop(occ_id, None)
@@ -7873,7 +7889,7 @@ class ObserveReader:
                 continue
             tool = row.get("tool") or {}
             status = tool.get("status")
-            if status in ("done", "error"):
+            if status in ("done", "error", "stopped"):
                 carried.pop(occ_id, None)
             elif status in ("running", "unknown"):
                 start_id = turn.tool_start_identities.get(row_id)
@@ -8370,11 +8386,16 @@ class _RecordingTurn:
                     row["tool"]["result"] = bounded_text(content, TOOL_FIELD_PREVIEW_CHARS)
                     if row_id in self.carried_row_ids:
                         self.row_result_mode[row_id] = "replace"
+            if _is_stopped_tool_output(row["tool"]["result"]):
+                row["tool"]["status"] = "stopped"
+                row["tool"]["result"] = ""
+            elif row["tool"]["status"] == "stopped" and _is_stopped_tool_output(row["tool"]["result"], in_stopped_turn=True):
+                row["tool"]["result"] = ""
             row["sourceSeq"] = self.stream_id
             settled = self._settle(row_id)
             standalone_terminal = (
                 row_id in self.carried_row_ids
-                and row["tool"]["status"] in ("done", "error")
+                and row["tool"]["status"] in ("done", "error", "stopped")
                 and not self.open_text
                 and all(rid in self.carried_row_ids for rid in self.rows)
                 and not any(
@@ -8421,10 +8442,35 @@ def _is_newer_stream_seq(candidate: Any, current: Any) -> bool:
     return False
 
 
+_CLAUDE_STOPPED_WHILE_RUNNING_RE = re.compile(
+    r"^\s*The user doesn't want to proceed with this tool use\b[\s\S]*\bstopped while running\b",
+    re.IGNORECASE,
+)
+_HARNESS_STOPPED_TOOL_RE = re.compile(
+    r"^\s*(?:The user doesn't want to proceed with this tool use\b|User rejected tool use\b|Tool use was cancelled\b|Tool execution aborted\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_stopped_tool_output(content: Any, *, in_stopped_turn: bool = False) -> bool:
+    if not isinstance(content, str):
+        return False
+    trimmed = content.strip()
+    if not trimmed:
+        return False
+    if _CLAUDE_STOPPED_WHILE_RUNNING_RE.search(trimmed):
+        return True
+    return in_stopped_turn and bool(_HARNESS_STOPPED_TOOL_RE.search(trimmed))
+
+
 def _tool_outcome(event: dict[str, Any], previous: str = "running") -> str:
+    if _is_stopped_tool_output(event.get("content")):
+        return "stopped"
     status = event.get("status")
     if status is not None and not isinstance(status, str):
-        return previous if previous in {"done", "error"} else "unknown"
+        return previous if previous in {"done", "error", "stopped"} else "unknown"
+    if status in {"stopped", "interrupted"}:
+        return "stopped"
     if status in {"error", "failed", "cancelled", "canceled"}:
         return "error"
     if status in {"in_progress", "running", "pending"}:
@@ -8433,7 +8479,7 @@ def _tool_outcome(event: dict[str, Any], previous: str = "running") -> str:
         return "done"
     if status is None and event.get("type") == "TOOL_CALL_RESULT":
         return "done"  # Legacy result-only contract; END alone is not a result.
-    return previous if previous in {"done", "error"} else "unknown"
+    return previous if previous in {"done", "error", "stopped"} else "unknown"
 
 
 def _recording_batch_key(batch: tuple[list[dict[str, Any]], str | None]) -> str:

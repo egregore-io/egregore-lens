@@ -15,6 +15,7 @@ import {
   anyBridgeChatEnabled,
   isBridgeChatEnabled,
   isBridgeHeadedChatEnabled,
+  isStoppedToolOutput,
   joinHistoryWithBridgeRows,
 } from "./bridgeChatReader";
 import { BridgeAgentsController, canBridgeTakeOverLocalNode, isBridgeOnlyAuthority } from "./bridgeAgents";
@@ -9083,6 +9084,7 @@ export class NexusUi {
     let openUnkeyed: { kind: "text" | "thinking"; row: HistoryRow } | null = null;
     let finalText: HistoryRow | undefined;
     let finalTool: HistoryRow | undefined;
+    let lastTurnEndRowIndex = 0;
     let lastUnansweredUserInput: HistoryRow | undefined;
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
@@ -9188,10 +9190,28 @@ export class NexusUi {
       }
       const { kind, data } = document;
       const pactOrder = pactOrderFromStreamRow(event);
+      const rawStepNumber = data.stepNumber ?? data.step_number;
+      const stepNumber =
+        typeof rawStepNumber === "number" &&
+        Number.isSafeInteger(rawStepNumber) &&
+        rawStepNumber > 0
+          ? rawStepNumber
+          : null;
+      const rawStepId = data.stepId ?? data.step_id;
+      const stepId =
+        typeof rawStepId === "string" && rawStepId.trim()
+          ? rawStepId.trim()
+          : null;
       const base = {
         key: eventKey,
         rowSource: "pact" as const,
-        ...(pactOrder ? { order: pactOrder, pactOrder } : {}),
+        ...(pactOrder ? { pactOrder } : {}),
+        ...(stepNumber !== null
+          ? { stepNumber, order: { kind: "step" as const, step: stepNumber } }
+          : pactOrder
+            ? { order: pactOrder }
+            : {}),
+        ...(stepId ? { stepId } : {}),
         messageId: null,
         sessionId,
         when: pactRowWhenMs(event, data, legacyDeliveryTs),
@@ -9703,6 +9723,52 @@ export class NexusUi {
         push(row);
       } else if (kind === "turn_end") {
         if (isInterruptedTurnEndData(data)) {
+          const turnEndTurnId =
+            (typeof data.turnId === "string" && data.turnId.trim()) ||
+            (typeof data.turn_id === "string" && data.turn_id.trim()) ||
+            (typeof event.turnId === "string" && event.turnId.trim()) ||
+            null;
+          // Mark still-running or synthetic-rejected tools in this interrupted turn as stopped.
+          // When turn_end carries a turnId, keep matching tagged tools eligible while preventing
+          // untagged tools from earlier turns (across a user prompt or ended turn) from matching.
+          let crossedTurnBoundary = false;
+          for (let idx = rows.length - 1; idx >= 0; idx -= 1) {
+            const candidate = rows[idx]!;
+            const candidateTurn = (candidate.nativeTurnId ?? candidate.turnId ?? "").trim();
+            if (idx < lastTurnEndRowIndex) {
+              if (!turnEndTurnId) {
+                break;
+              }
+              crossedTurnBoundary = true;
+            }
+            if ((candidate.mine && !candidate.tool) || candidate.recordedTurnEnded) {
+              if (!turnEndTurnId) {
+                break;
+              }
+              crossedTurnBoundary = true;
+              if (!candidate.tool) continue;
+            }
+            if (turnEndTurnId && candidateTurn && candidateTurn !== turnEndTurnId) {
+              continue;
+            }
+            if (turnEndTurnId && !candidateTurn && crossedTurnBoundary) {
+              continue;
+            }
+            if (!candidate.tool) continue;
+            const resText = candidate.tool.result ?? "";
+            if (
+              candidate.tool.status === "running" ||
+              candidate.tool.status === "in_progress" ||
+              candidate.tool.status === "pending" ||
+              isStoppedToolOutput(resText, true)
+            ) {
+              candidate.tool = {
+                ...candidate.tool,
+                status: "stopped",
+                result: isStoppedToolOutput(resText, true) ? "" : resText,
+              };
+            }
+          }
           const rawTurnEndCid =
             typeof data.clientMessageId === "string"
               ? data.clientMessageId
@@ -9725,7 +9791,8 @@ export class NexusUi {
         }
         endedText = finalText;
         if (finalText) finalText.recordedTurnEnded = true;
-        else if (finalTool) finalTool.recordedTurnEnded = true;
+        if (finalTool) finalTool.recordedTurnEnded = true;
+        lastTurnEndRowIndex = rows.length;
         finalText = undefined;
         finalTool = undefined;
         lastUnansweredUserInput = undefined;
@@ -9744,8 +9811,14 @@ export class NexusUi {
           if (sameIdRows.length === 1) {
             const candidate = sameIdRows[0]!;
             const candidateTurn = (candidate.nativeTurnId ?? "").trim();
-            // Allow untagged fallback only when unambiguous across this tool ID.
-            if (!candidateTurn || !nativeToolTurnId) {
+            const sameStepId = Boolean(
+              candidate.stepId && stepId && candidate.stepId === stepId,
+            );
+            const sameStepNumber = Boolean(
+              candidate.stepNumber && stepNumber !== null && candidate.stepNumber === stepNumber,
+            );
+            // Allow untagged or step-linked fallback only when unambiguous across this tool ID.
+            if (!candidateTurn || !nativeToolTurnId || sameStepId || sameStepNumber) {
               existing = candidate;
             }
           }
@@ -9753,15 +9826,35 @@ export class NexusUi {
         const previous = existing?.tool;
         const input = data.input == null ? undefined
           : typeof data.input === "string" ? data.input : JSON.stringify(data.input);
+        const rawStatus =
+          typeof data.status === "string" ? data.status : previous?.status ?? "unknown";
+        const rawResult =
+          typeof data.content === "string" ? data.content : previous?.result ?? "";
+        const stoppedByOutput = isStoppedToolOutput(rawResult, false);
+        const normalizedStatus =
+          stoppedByOutput || rawStatus === "stopped" || rawStatus === "interrupted"
+            ? "stopped"
+            : rawStatus;
+        const normalizedResult =
+          normalizedStatus === "stopped" && isStoppedToolOutput(rawResult, true)
+            ? ""
+            : rawResult;
         const tool = {
           id: data.id,
           name: typeof data.tool === "string" && data.tool ? data.tool : previous?.name ?? "tool",
-          status: typeof data.status === "string" ? data.status : previous?.status ?? "unknown",
+          status: normalizedStatus,
           args: input ?? previous?.args ?? "",
-          result: typeof data.content === "string" ? data.content : previous?.result ?? "",
+          result: normalizedResult,
         };
         if (existing) {
           existing.tool = tool;
+          if ((existing.stepNumber == null || existing.order?.kind !== "step") && stepNumber !== null) {
+            existing.stepNumber = stepNumber;
+            existing.order = { kind: "step", step: stepNumber };
+          }
+          if (!existing.stepId && stepId) {
+            existing.stepId = stepId;
+          }
           if (!existing.nativeTurnId && nativeToolTurnId) {
             tools.delete(`\u0000${data.id}`);
             existing.nativeTurnId = nativeToolTurnId;

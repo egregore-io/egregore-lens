@@ -538,7 +538,7 @@ pub fn sync_manifest_with_fault(
     }
 
     // Validate all store/table names and compare against existing files BEFORE any write.
-    let mut planned: Vec<(&StoreSpec, PathBuf, Vec<String>)> = Vec::new();
+    let mut planned: Vec<(&StoreSpec, PathBuf, Vec<String>, i64)> = Vec::new();
     let mut seen_stores = HashSet::new();
     for store in &stores {
         let slug = validate_slug(&store.slug, "store")?;
@@ -558,35 +558,84 @@ pub fn sync_manifest_with_fault(
             }
             tbls.push(tbl);
         }
+
+        // Inspect existing registry state for this (plugin, store) before touching disk.
+        let mut existing_stmt = lens_db.prepare(
+            "SELECT tbl, enabled, state FROM plugin_tables WHERE plugin = ?1 AND store = ?2",
+        )?;
+        let existing_rows: Vec<(String, i64, String)> = existing_stmt
+            .query_map(params![plugin, slug], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut ready_tables: Vec<String> = Vec::new();
+        let mut initial_enabled: i64 = 1;
+        for (tbl, enabled, state) in &existing_rows {
+            if state == "removing" {
+                return Err(Error::Refused(
+                    "store_removing",
+                    format!("store '{plugin}/{slug}' has an incomplete removal; retry remove"),
+                ));
+            }
+            if *enabled == 0 {
+                initial_enabled = 0;
+            }
+            if state == "ready" {
+                ready_tables.push(tbl.clone());
+            }
+        }
+
         let path = store_file_path(home, plugin, slug)?;
         check_no_symlink_chain(&path)?;
+        if !ready_tables.is_empty() && !path.exists() {
+            return Err(Error::Refused(
+                "missing_ready_store",
+                format!("store file missing for ready plugin store '{plugin}/{slug}'"),
+            ));
+        }
         if path.exists() {
             let conn = Connection::open_with_flags(
                 &path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
             )?;
             conn.busy_timeout(Duration::from_secs(5))?;
+            if !ready_tables.is_empty() {
+                let actual_tables: HashSet<String> = {
+                    let mut s = conn.prepare(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'
+                         AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_lens_%'",
+                    )?;
+                    s.query_map([], |r| r.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<HashSet<_>>>()?
+                };
+                for rt in &ready_tables {
+                    if !actual_tables.contains(rt) {
+                        return Err(Error::Refused(
+                            "missing_ready_table",
+                            format!("ready table '{rt}' missing from '{plugin}/{slug}'"),
+                        ));
+                    }
+                }
+            }
             check_store_compatible(&conn, store)?;
         }
-        planned.push((store, path, tbls));
+        planned.push((store, path, tbls, initial_enabled));
     }
 
     let ts = now_ms();
-    // Phase 1: record intent in lens.db with state = 'applying' (atomic).
+    // Phase 1: record intent in lens.db with state = 'applying' (atomic), preserving disabled state.
     {
         let tx = lens_db.unchecked_transaction()?;
-        for (store, path, tbls) in &planned {
+        for (store, path, tbls, initial_enabled) in &planned {
             let file_str = path.to_string_lossy().to_string();
             for tbl in tbls {
                 tx.execute(
                     "INSERT INTO plugin_tables(plugin, store, tbl, version, file, enabled, state, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 1, 'applying', ?6)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'applying', ?7)
                      ON CONFLICT(plugin, store, tbl) DO UPDATE SET
                         version = excluded.version,
                         file = excluded.file,
                         state = 'applying',
                         updated_at_ms = excluded.updated_at_ms",
-                    params![plugin, store.slug, tbl, version, file_str, ts],
+                    params![plugin, store.slug, tbl, version, file_str, initial_enabled, ts],
                 )?;
             }
         }
@@ -600,7 +649,7 @@ pub fn sync_manifest_with_fault(
 
     // Phase 2: apply additive DDL inside each plugin store DB transaction.
     let mut ddl_changes = 0u64;
-    for (store, path, _) in &planned {
+    for (store, path, _, _) in &planned {
         let conn = open_store_rw(path)?;
         ddl_changes += apply_store_ddl(&conn, store)?;
     }
@@ -615,7 +664,7 @@ pub fn sync_manifest_with_fault(
     let mut registered_tables = Vec::new();
     {
         let tx = lens_db.unchecked_transaction()?;
-        for (store, _, tbls) in &planned {
+        for (store, _, tbls, _) in &planned {
             for tbl in tbls {
                 tx.execute(
                     "UPDATE plugin_tables SET state = 'ready', updated_at_ms = ?1
@@ -694,16 +743,35 @@ pub fn remove(lens_db: &Connection, home: &Path, params: &Value) -> Result<Value
     }
     let path = store_file_path(home, plugin, store)?;
     check_no_symlink_chain(&path)?;
+
+    // Mark rows `removing` BEFORE unlinking files so writes are refused immediately
+    // and a failed unlink stays recoverable by retrying `remove` with `confirmed: true`.
+    lens_db.execute(
+        "UPDATE plugin_tables SET state = 'removing', updated_at_ms = ?1
+         WHERE plugin = ?2 AND store = ?3",
+        params![now_ms(), plugin, store],
+    )?;
+
+    let mut unlink_errors: Vec<String> = Vec::new();
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let p = PathBuf::from(format!("{}{suffix}", path.display()));
+        match fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => unlink_errors.push(format!("{}: {err}", p.display())),
+        }
+    }
+    if !unlink_errors.is_empty() {
+        return Err(Error::Unavailable(format!(
+            "failed to remove plugin store files (registry kept in removing state): {}",
+            unlink_errors.join("; ")
+        )));
+    }
+
     let deleted = lens_db.execute(
         "DELETE FROM plugin_tables WHERE plugin = ?1 AND store = ?2",
         params![plugin, store],
     )?;
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let p = PathBuf::from(format!("{}{suffix}", path.display()));
-        if p.exists() {
-            let _ = fs::remove_file(&p);
-        }
-    }
     Ok(json!({"plugin": plugin, "store": store, "removed": true, "deletedRows": deleted}))
 }
 
@@ -719,8 +787,8 @@ pub fn writable_tables(lens_db: &Connection, plugin: &str, store: &str) -> Resul
     Ok(rows.into_iter().map(|s| s.to_ascii_lowercase()).collect())
 }
 
-/// Compare `plugin_tables` against files on disk without repairing anything.
-pub fn verify(lens_db: &Connection, _home: &Path) -> Result<Value> {
+/// Compare `plugin_tables` against files on disk in both directions without repairing anything.
+pub fn verify(lens_db: &Connection, home: &Path) -> Result<Value> {
     let mut stmt = lens_db.prepare(
         "SELECT plugin, store, tbl, file, state FROM plugin_tables ORDER BY plugin, store, tbl",
     )?;
@@ -738,20 +806,84 @@ pub fn verify(lens_db: &Connection, _home: &Path) -> Result<Value> {
 
     let mut drift: Vec<Value> = Vec::new();
     let mut by_store: HashMap<(String, String, String), HashSet<String>> = HashMap::new();
+    let mut registered_stores: HashSet<(String, String)> = HashSet::new();
     for (plugin, store, tbl, file, state) in rows {
         if state != "ready" {
+            let kind = if state == "removing" {
+                "incomplete_remove"
+            } else {
+                "incomplete_sync"
+            };
             drift.push(json!({
-                "kind": "incomplete_sync",
+                "kind": kind,
                 "plugin": plugin,
                 "store": store,
                 "table": tbl,
                 "state": state,
             }));
         }
+        registered_stores.insert((plugin.clone(), store.clone()));
         by_store
             .entry((plugin, store, file))
             .or_default()
             .insert(tbl);
+    }
+
+    // Check disk -> registry for orphan `.sqlite3` files with zero registry rows.
+    let plugins_root = home.join("lens-bridge").join("plugins");
+    if plugins_root.exists() {
+        match fs::read_dir(&plugins_root) {
+            Ok(plugin_entries) => {
+                for pe in plugin_entries.flatten() {
+                    let p_name = pe.file_name().to_string_lossy().into_owned();
+                    let p_path = pe.path();
+                    if check_no_symlink_chain(&p_path).is_err() {
+                        drift.push(json!({
+                            "kind": "symlink_path",
+                            "plugin": p_name,
+                            "file": p_path.to_string_lossy(),
+                        }));
+                        continue;
+                    }
+                    if !p_path.is_dir() {
+                        continue;
+                    }
+                    if let Ok(store_entries) = fs::read_dir(&p_path) {
+                        for se in store_entries.flatten() {
+                            let s_file = se.file_name().to_string_lossy().into_owned();
+                            let Some(s_name) = s_file.strip_suffix(".sqlite3") else {
+                                continue;
+                            };
+                            let s_path = se.path();
+                            if check_no_symlink_chain(&s_path).is_err() {
+                                drift.push(json!({
+                                    "kind": "symlink_path",
+                                    "plugin": p_name,
+                                    "store": s_name,
+                                    "file": s_path.to_string_lossy(),
+                                }));
+                                continue;
+                            }
+                            if !registered_stores.contains(&(p_name.clone(), s_name.to_string())) {
+                                drift.push(json!({
+                                    "kind": "orphan_file",
+                                    "plugin": p_name,
+                                    "store": s_name,
+                                    "file": s_path.to_string_lossy(),
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                drift.push(json!({
+                    "kind": "unreadable_dir",
+                    "file": plugins_root.to_string_lossy(),
+                    "message": err.to_string(),
+                }));
+            }
+        }
     }
 
     for ((plugin, store, file), expected) in by_store {
@@ -1109,6 +1241,148 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|r| r["version"] == "0.2.0" && r["state"] == "ready"));
+        }
+    }
+
+    #[test]
+    fn disabled_store_keeps_new_collection_disabled_and_non_writable() {
+        let dir = TempDir::new().unwrap();
+        let store = open_test_store(dir.path());
+        let v_one = json!({
+            "id": "demo.disabled",
+            "version": "0.1.0",
+            "data": {"stores": [{"slug": "items", "collections": [
+                {"name": "first", "base": "LensRecord"}
+            ]}]}
+        });
+        let v_two = json!({
+            "id": "demo.disabled",
+            "version": "0.2.0",
+            "data": {"stores": [{"slug": "items", "collections": [
+                {"name": "first", "base": "LensRecord"},
+                {"name": "second", "base": "LensRecord"}
+            ]}]}
+        });
+        let db = store.lock().unwrap();
+        sync_manifest(db.conn(), dir.path(), &json!({"manifest": v_one})).unwrap();
+        set_enabled(
+            db.conn(),
+            &json!({"plugin": "demo.disabled", "store": "items", "enabled": false}),
+        )
+        .unwrap();
+        sync_manifest(db.conn(), dir.path(), &json!({"manifest": v_two})).unwrap();
+        let listed = list_tables(db.conn(), &json!({"plugin": "demo.disabled"})).unwrap();
+        let rows = listed["tables"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r["enabled"] == false && r["state"] == "ready"));
+        assert!(writable_tables(db.conn(), "demo.disabled", "items").unwrap().is_empty());
+    }
+
+    #[test]
+    fn ready_store_or_table_loss_refuses_recreation_before_writes() {
+        let dir = TempDir::new().unwrap();
+        let store = open_test_store(dir.path());
+        let manifest = json!({
+            "id": "demo.loss",
+            "version": "0.1.0",
+            "data": {"stores": [{"slug": "items", "collections": [
+                {"name": "alpha", "base": "LensRecord"},
+                {"name": "beta", "base": "LensRecord"}
+            ]}]}
+        });
+        let db = store.lock().unwrap();
+        sync_manifest(db.conn(), dir.path(), &json!({"manifest": manifest})).unwrap();
+        let path = store_file_path(dir.path(), "demo.loss", "items").unwrap();
+
+        // Drop one ready table on disk: sync must refuse rather than recreating it empty.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("DROP TABLE col_beta", []).unwrap();
+        }
+        let err_tbl = sync_manifest(db.conn(), dir.path(), &json!({"manifest": manifest}))
+            .unwrap_err();
+        assert!(
+            matches!(err_tbl, Error::Refused("missing_ready_table", _)),
+            "expected missing_ready_table, got {err_tbl:?}"
+        );
+
+        // Remove the entire ready store file on disk: sync must refuse and NOT recreate the file.
+        fs::remove_file(&path).unwrap();
+        let err_file = sync_manifest(db.conn(), dir.path(), &json!({"manifest": manifest}))
+            .unwrap_err();
+        assert!(
+            matches!(err_file, Error::Refused("missing_ready_store", _)),
+            "expected missing_ready_store, got {err_file:?}"
+        );
+        assert!(!path.exists(), "must not recreate missing ready store file");
+    }
+
+    #[test]
+    fn verify_detects_orphan_files_and_remove_preserves_state_on_unlink_error() {
+        let dir = TempDir::new().unwrap();
+        let store = open_test_store(dir.path());
+        let orphan_path = store_file_path(dir.path(), "ghost.plugin", "orphan").unwrap();
+        fs::create_dir_all(orphan_path.parent().unwrap()).unwrap();
+        let _ = Connection::open(&orphan_path).unwrap();
+
+        let db = store.lock().unwrap();
+        let report = verify(db.conn(), dir.path()).unwrap();
+        assert_eq!(report["ok"], false);
+        assert!(
+            report["drift"].as_array().unwrap().iter().any(|d| {
+                d["kind"] == "orphan_file" && d["plugin"] == "ghost.plugin" && d["store"] == "orphan"
+            }),
+            "expected orphan_file drift, got {report}"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let manifest = json!({
+                "id": "demo.rm",
+                "version": "0.1.0",
+                "data": {"stores": [{"slug": "items", "collections": [
+                    {"name": "rows", "base": "LensRecord"}
+                ]}]}
+            });
+            sync_manifest(db.conn(), dir.path(), &json!({"manifest": manifest})).unwrap();
+            let path = store_file_path(dir.path(), "demo.rm", "items").unwrap();
+            let parent = path.parent().unwrap();
+            let orig_mode = fs::metadata(parent).unwrap().permissions().mode();
+            // Make parent directory read-only so unlinking fails deterministically.
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o500)).unwrap();
+            let rm_res = remove(
+                db.conn(),
+                dir.path(),
+                &json!({"plugin": "demo.rm", "store": "items", "confirmed": true}),
+            );
+            assert!(rm_res.is_err(), "remove must surface unlink error");
+            let listed = list_tables(db.conn(), &json!({"plugin": "demo.rm"})).unwrap();
+            let rows = listed["tables"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["state"], "removing");
+            assert!(writable_tables(db.conn(), "demo.rm", "items").unwrap().is_empty());
+            let v_rm = verify(db.conn(), dir.path()).unwrap();
+            assert!(
+                v_rm["drift"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["kind"] == "incomplete_remove" && d["plugin"] == "demo.rm"),
+                "expected incomplete_remove drift, got {v_rm}"
+            );
+            // Restore permissions and retry remove -> completes cleanly.
+            fs::set_permissions(parent, fs::Permissions::from_mode(orig_mode)).unwrap();
+            let ok = remove(
+                db.conn(),
+                dir.path(),
+                &json!({"plugin": "demo.rm", "store": "items", "confirmed": true}),
+            )
+            .unwrap();
+            assert_eq!(ok["removed"], true);
+            assert!(!path.exists());
+            let listed_after = list_tables(db.conn(), &json!({"plugin": "demo.rm"})).unwrap();
+            assert!(listed_after["tables"].as_array().unwrap().is_empty());
         }
     }
 }

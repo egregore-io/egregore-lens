@@ -227,14 +227,14 @@ def _register_core(registry: CommandRegistry) -> None:
             plugin="core",
             thing="",
             verb="search",
-            summary="Search project content (excluded until host search route lands).",
+            summary="Find readable tickets, pages, decisions, comments, mockups, and changes (verified local agents).",
             params=(
-                ParamSpec("query", "string", "Words to search across readable projects.", required=True),
+                ParamSpec("query", "string", "Words to search across readable projects (1-200 chars).", required=True),
+                ParamSpec("--limit", "integer", "Maximum matches to return (1-50, default 20)."),
                 ParamSpec("--json", "boolean", "Output results as JSON."),
             ),
             roles=ALL_ROLES,
-            example='lens-cmd search "delivery timeout"',
-            published=False,
+            example='lens-cmd search "delivery timeout" --limit 20',
         ),
         CommandSpec(
             name="logs",

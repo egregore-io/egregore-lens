@@ -452,6 +452,139 @@ describe("sharedBoardHost", () => {
     },
   );
 
+  it("never attaches an already-captured stale snapshot after PM turns off or switches off/on", async () => {
+    const dataHome = makeTempDataHome();
+    const taskTransport = guardedStore(taskSchemaSql).client("lens-tasks");
+    const oldTicketTransport = guardedStore(ticketSchemaSql).client("lens-tickets");
+    const newTicketTransport = guardedStore(ticketSchemaSql).client("lens-tickets");
+
+    const seedHost = sharedBoardHost({
+      dataHome,
+      taskStorage: async () => taskTransport,
+      ticketStorage: async () => oldTicketTransport,
+      projectManagementEnabled: true,
+    });
+    expect(await seedHost.start()).toBe(true);
+    const sharedTask = await seedHost.tickets.createTicket({
+      title: "Shared task across snapshots",
+      projectId: "proj-1",
+      kind: "feature",
+      refNumber: 11,
+      reviewer: "old-reviewer",
+    });
+    seedHost.stop();
+
+    // Seed the replacement ticket store with different overlay metadata for the same task.
+    const seedNew = sharedBoardHost({
+      dataHome,
+      taskStorage: async () => taskTransport,
+      ticketStorage: async () => newTicketTransport,
+      projectManagementEnabled: true,
+    });
+    expect(await seedNew.start()).toBe(true);
+    await seedNew.tickets.promoteTaskToTicket(sharedTask.task.id, {
+      kind: "bug",
+      refNumber: 99,
+      reviewer: "new-reviewer",
+    });
+    seedNew.stop();
+
+    // Delay returning the already-read old snapshot page from attempt 1.
+    const snapshotGate = deferred<void>();
+    const readEntered = deferred<void>();
+    let attempt = 0;
+
+    const host = sharedBoardHost({
+      dataHome,
+      taskStorage: async () => taskTransport,
+      ticketStorage: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            ...oldTicketTransport,
+            read: async (req) => {
+              const captured = await oldTicketTransport.read(req);
+              if (req.table === "project_tickets") {
+                readEntered.resolve();
+                await snapshotGate.promise;
+              }
+              return captured;
+            },
+          };
+        }
+        return newTicketTransport;
+      },
+      projectManagementEnabled: true,
+    });
+
+    try {
+      const firstStart = host.start();
+      await readEntered.promise;
+
+      // Turning PM off while the old snapshot is in flight keeps task free of ticket fields.
+      expect(await host.setProjectManagementEnabled(false)).toBe(true);
+      expect((await host.tasks.getTask(sharedTask.task.id))?.ticket).toBeNull();
+
+      // Releasing the stale snapshot while PM is off must NOT attach old ticket fields.
+      snapshotGate.resolve();
+      await firstStart;
+      expect((await host.tasks.getTask(sharedTask.task.id))?.ticket).toBeNull();
+
+      // Turning PM back on attaches only the new overlay metadata.
+      expect(await host.setProjectManagementEnabled(true)).toBe(true);
+      expect((await host.tasks.getTask(sharedTask.task.id))?.ticket?.refNumber).toBe(99);
+      expect((await host.tasks.getTask(sharedTask.task.id))?.ticket?.kind).toBe("bug");
+    } finally {
+      host.stop();
+    }
+
+    // Also test releasing the already-captured old snapshot AFTER off -> on completes.
+    const secondGate = deferred<void>();
+    const secondReadEntered = deferred<void>();
+    let secondAttempt = 0;
+    const host2 = sharedBoardHost({
+      dataHome,
+      taskStorage: async () => taskTransport,
+      ticketStorage: async () => {
+        secondAttempt += 1;
+        if (secondAttempt === 1) {
+          return {
+            ...oldTicketTransport,
+            read: async (req) => {
+              const captured = await oldTicketTransport.read(req);
+              if (req.table === "project_tickets") {
+                secondReadEntered.resolve();
+                await secondGate.promise;
+              }
+              return captured;
+            },
+          };
+        }
+        return newTicketTransport;
+      },
+      projectManagementEnabled: true,
+    });
+
+    try {
+      const firstStart = host2.start();
+      await secondReadEntered.promise;
+
+      expect(await host2.setProjectManagementEnabled(false)).toBe(true);
+      expect((await host2.tasks.getTask(sharedTask.task.id))?.ticket).toBeNull();
+
+      expect(await host2.setProjectManagementEnabled(true)).toBe(true);
+      expect((await host2.tasks.getTask(sharedTask.task.id))?.ticket?.refNumber).toBe(99);
+
+      secondGate.resolve();
+      await firstStart;
+
+      expect((await host2.tasks.getTask(sharedTask.task.id))?.ticket?.refNumber).toBe(99);
+      expect((await host2.tasks.getTask(sharedTask.task.id))?.ticket?.kind).toBe("bug");
+    } finally {
+      host2.stop();
+    }
+  });
+
   it("keeps src/tasks/core free of any imports from tickets/core", () => {
     const tasksCoreDir = path.resolve(process.cwd(), "src/tasks/core");
     for (const file of readdirSync(tasksCoreDir)) {

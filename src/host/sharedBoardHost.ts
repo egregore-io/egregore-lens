@@ -84,6 +84,7 @@ export function sharedBoardHost(parts: SharedBoardHostParts): SharedBoardHost {
     activeTickets = null;
     ticketController?.abort();
     ticketController = null;
+    activeTasks?.setTicketContributor(null);
   }
 
   async function startTickets(taskStore: LensStoreTransport, taskService: TaskService): Promise<boolean> {
@@ -91,9 +92,25 @@ export function sharedBoardHost(parts: SharedBoardHostParts): SharedBoardHost {
     stopTickets();
     const controller = new AbortController();
     ticketController = controller;
+    let canAttach = false;
+    const isCurrent = (): boolean =>
+      !stopped &&
+      !controller.signal.aborted &&
+      ticketController === controller &&
+      activeTasks === taskService &&
+      pmEnabled;
+    // Isolate all contributor writes (including createTicketService's constructor
+    // attach and post-loadSnapshot reattaches) strictly to this active attempt.
+    const scopedTasks: TaskService = {
+      ...taskService,
+      setTicketContributor(contributor) {
+        if (!canAttach || !isCurrent()) return;
+        taskService.setTicketContributor(contributor);
+      },
+    };
     try {
       const ticketStore = await parts.ticketStorage({ signal: controller.signal });
-      if (stopped || controller.signal.aborted || ticketController !== controller || activeTasks !== taskService) {
+      if (!isCurrent()) {
         return false;
       }
       const report = await takeoverLegacyBoard({
@@ -103,7 +120,7 @@ export function sharedBoardHost(parts: SharedBoardHostParts): SharedBoardHost {
         ticketTransport: ticketStore,
         now: parts.now,
       });
-      if (stopped || controller.signal.aborted || ticketController !== controller || activeTasks !== taskService) {
+      if (!isCurrent()) {
         return false;
       }
       takeoverReport = report;
@@ -111,18 +128,17 @@ export function sharedBoardHost(parts: SharedBoardHostParts): SharedBoardHost {
       emitTakeoverNotices(report);
       const ticketService = createTicketService({
         transport: ticketStore,
-        tasks: taskService,
+        tasks: scopedTasks,
         onError: () => warn("board.tickets.change_stream_error"),
       });
-      // Warm the ticket snapshot BEFORE start() attaches the contributor or
-      // opens change streams, so a superseded attempt can never clear a newer
-      // overlay's contributor.
+      // Warm the ticket snapshot BEFORE attaching or starting change streams.
       await ticketService.countTickets();
-      if (stopped || controller.signal.aborted || ticketController !== controller || activeTasks !== taskService) {
+      if (!isCurrent()) {
         return false;
       }
       needPlugin = false;
       needNewerNexus = false;
+      canAttach = true;
       ticketService.start();
       activeTickets = ticketService;
       return true;

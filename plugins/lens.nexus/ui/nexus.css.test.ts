@@ -54,6 +54,18 @@ describe("agent chat widths", () => {
     const frame = readFileSync(new URL("../../../src/ui/features/chat/composer/composerFrame.css", import.meta.url), "utf8");
     expect(frame).toMatch(/^  \.lens-composer-auxbar\[data-framed="true"\] \{[^}]*max-width: 42rem;/m);
   });
+  it("excludes chat version turns from the horizontal user action basis and wrap rule", () => {
+    const actions = cssRule(
+      "html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions:not(.lens-chat-version .lens-chat-user-actions)",
+    );
+    const actionRow = cssRule(
+      "html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions:not(.lens-chat-version .lens-chat-user-actions) .lens-chat-action-row",
+    );
+    expect(actions).toMatch(/flex:\s*0 0 min\(34%, 10rem\)/);
+    expect(actionRow).toMatch(/flex-wrap:\s*wrap/);
+    expect(cssRule("html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions")).toBe("");
+    expect(cssRule("html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions .lens-chat-action-row")).toBe("");
+  });
 });
 
 describe("signal tile disclosure caret", () => {

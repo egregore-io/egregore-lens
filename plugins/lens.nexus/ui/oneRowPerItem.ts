@@ -37,12 +37,76 @@ function withDocument(row: NexusStreamRow, kind: string, data: Record<string, un
 /** The record stays where it is, and shows nothing: a gap before it is still known. */
 const silent = (row: NexusStreamRow) => withDocument(row, "commands", { commands: [] });
 
+const turnOf = (row: NexusStreamRow) => words(row.turnId);
+
+function hasDistinctTurn(rows: readonly NexusStreamRow[], last: readonly number[], index: number): boolean {
+  const currTurn = turnOf(rows[index]!);
+  if (!currTurn) return false;
+  return last.some((at) => {
+    const prevTurn = turnOf(rows[at]!);
+    return prevTurn !== "" && prevTurn !== currTurn;
+  });
+}
+
+function isOperatorRow(row: NexusStreamRow, item: Item | null): boolean {
+  if (item?.kind === "user_input") return true;
+  if (row.evidence) return savedHookDocument(row)?.kind === "user_input";
+  return row.role === "operator";
+}
+
+function hasOperatorBetween(
+  rows: readonly NexusStreamRow[],
+  items: readonly (Item | null)[],
+  start: number,
+  end: number,
+): boolean {
+  for (let at = start + 1; at < end; at += 1) {
+    if (isOperatorRow(rows[at]!, items[at] ?? null)) return true;
+  }
+  return false;
+}
+
+function sameLiveCopy(
+  rows: readonly NexusStreamRow[],
+  items: readonly (Item | null)[],
+  last: readonly number[],
+  index: number,
+  kind: Kind,
+  incomplete: (row: NexusStreamRow) => boolean,
+): boolean {
+  if (kind === "tool_call") return false;
+  if (hasDistinctTurn(rows, last, index)) return false;
+  const prevText = last.reduce((best, at) => {
+    const text = rows[at]!.text.trim();
+    return text.length > best.length ? text : best;
+  }, "");
+  const currText = rows[index]!.text.trim();
+  if (prevText.length > 0 && prevText === currText) return true;
+  if (hasOperatorBetween(rows, items, last[last.length - 1]!, index)) return false;
+  return currText.startsWith(prevText)
+    || prevText.startsWith(currText)
+    || last.some((at) => incomplete(rows[at]!))
+    || incomplete(rows[index]!);
+}
+
 export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row: NexusStreamRow) => boolean): readonly NexusStreamRow[] {
   const items = rows.map(itemOf);
-  if (!items.some((item) => item?.aliases.length)) return rows;
+  const key = (kind: Kind, id: string) => `${kind}\u0000${id}`;
+  const liveCounts = new Map<string, number>();
+  let hasAlias = false;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (!item) continue;
+    if (item.aliases.length) hasAlias = true;
+    if (!rows[i]!.evidence && item.kind !== "tool_call") {
+      const k = key(item.kind, item.id);
+      liveCounts.set(k, (liveCounts.get(k) ?? 0) + 1);
+    }
+  }
+  const hasDupLiveId = [...liveCounts.values()].some((count) => count > 1);
+  if (!hasAlias && !hasDupLiveId) return rows;
   // The id that Nexus gave out, by every other name.
   const given = new Map<string, string>();
-  const key = (kind: Kind, id: string) => `${kind}\u0000${id}`;
   for (const item of items) for (const alias of item?.aliases ?? []) if (alias !== item!.id) given.set(key(item!.kind, alias), item!.id);
   const itemId = (kind: Kind, id: string) => {
     const seen = new Set<string>();
@@ -51,6 +115,11 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
   };
   const affected = new Set<string>();
   for (const item of items) if (item?.aliases.length) affected.add(key(item.kind, itemId(item.kind, item.id)));
+  for (const [k, count] of liveCounts) if (count > 1) {
+    const split = k.indexOf("\u0000");
+    const kind = k.slice(0, split) as Kind;
+    affected.add(key(kind, itemId(kind, k.slice(split + 1))));
+  }
 
   const out: (NexusStreamRow | null)[] = [...rows];
   const savedItems = new Map<string, Copy[]>();
@@ -74,7 +143,8 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
     liveItems.set(group, heard);
     const last = heard.at(-1);
     const lateBefore = last?.every((at) => items[at]!.aliases.length > 0 || items[at]!.id !== id);
-    if (last && (late || lateBefore)) last.push(index);
+    const sameLiveId = last && !late && !lateBefore && sameLiveCopy(rows, items, last, index, item.kind, incomplete);
+    if (last && (late || lateBefore || sameLiveId)) last.push(index);
     else heard.push([index]);
   });
 
@@ -110,11 +180,16 @@ export function oneRowPerItem(rows: readonly NexusStreamRow[], incomplete: (row:
   for (const [group, heard] of liveItems) {
     const kind = group.slice(0, group.indexOf("\u0000")) as Kind, id = group.slice(kind.length + 1);
     for (const copies of heard) {
+      if (copies.length === 1 && items[copies[0]!]!.id === id) continue;
       const known = (at: number) => {
         const row = rows[at]!;
         return kind === "tool_call" ? (ended(row.tool!.status) ? 1e9 : 0) + (row.tool!.result?.length ?? 0) : row.text.trim().length;
       };
-      const best = copies.reduce((one, other) => known(other) > known(one) ? other : one);
+      const best = copies.reduce((one, other) => {
+        const otherKnown = known(other), oneKnown = known(one);
+        if (otherKnown !== oneKnown) return otherKnown > oneKnown ? other : one;
+        return incomplete(rows[one]!) && !incomplete(rows[other]!) ? other : one;
+      });
       const first = rows[copies[0]!]!, most = rows[best]!;
       // It is the row that is there already, unless that one never came to its end.
       const stays = incomplete(first) && !incomplete(most) ? most : first;

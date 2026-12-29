@@ -1260,12 +1260,14 @@ html[data-lens-theme="obsidian-deco"]:not([data-lens-phone]) .nx-session-chat .n
   color: var(--lens-text-secondary);
 }
 /* Reserve the same space before and after the live turn gains hover
-   controls. Let controls wrap in narrow panes instead of reflowing the text. */
-html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions {
+   controls. Let controls wrap in narrow panes instead of reflowing the text.
+   Chat versions stack actions under the bubble in column flow, so they keep
+   their own flex and nowrap rules. */
+html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions:not(.lens-chat-version .lens-chat-user-actions) {
   flex: 0 0 min(34%, 10rem);
   min-inline-size: 0;
 }
-html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions .lens-chat-action-row {
+html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions:not(.lens-chat-version .lens-chat-user-actions) .lens-chat-action-row {
   flex-wrap: wrap;
 }
 .nx-chat-plane .lens-chat-panel-header {

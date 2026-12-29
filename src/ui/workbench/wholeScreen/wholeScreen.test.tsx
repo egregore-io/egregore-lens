@@ -563,6 +563,8 @@ describe("whole-screen slots, left rail multi-tab, right drawer, docked chat, an
   it("hosts own right tabs in the regular right rail alongside docked chat and + tabs, and returns docked chat on leave", async () => {
     const wb = mountWorkbench();
     act(() => wb.layout().maximizeSurface(wb.surfaceId));
+    // The list of the left rail has come in with the large window.
+    clearMovements();
 
     // No second right-drawer button exists; the regular side-panel button opens it.
     expect(document.querySelector("[data-whole-screen-right-toggle]")).toBeNull();

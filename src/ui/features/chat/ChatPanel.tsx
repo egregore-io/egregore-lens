@@ -8,7 +8,7 @@
 // Composer until step 2 makes it contract-fed) arrives through slots from the
 // caller. ChatSurface (sessions) and the nexus conversation both compose this
 // one panel — same shell, same virtualization, same classes.
-import { useTranscriptOpening, useTranscriptReveal } from "./useTranscriptReveal";
+import { useRowsAfterGlide, useTranscriptOpening, useTranscriptReveal } from "./useTranscriptReveal";
 import {
   useCallback,
   useContext,
@@ -46,6 +46,7 @@ import {
   createComposerInstanceId,
   isComposerElementDisplayed,
 } from "./composer/composerRouting";
+import { chatStillKey } from "./keptChatStills";
 import { TranscriptStill, type ChatStill } from "./TranscriptStill";
 import { FooterStatusBar } from "./FooterStatusBar";
 import { ChatQuoteMenu } from "./quotes/ChatQuoteMenu";
@@ -108,6 +109,8 @@ export type ChatPanelProps = {
   transcriptAlreadyVisible?: boolean;
   /** The picture of a chat with the same rows that this one replaces. */
   transcriptStill?: RefObject<ChatStill | null>;
+  /** Whose view of the chat this is, where that is proven. Without it no still is kept and none is shown. */
+  stillSeenAs?: string | null;
   /** Measure cached rows while waiting for this visit's history read. */
   transcriptRefreshPending?: boolean;
   /** Shown in the transcript slot while `transcriptReady` is false. */
@@ -134,6 +137,7 @@ export function ChatPanel({
   transcriptAlreadyVisible = false,
   transcriptRefreshPending = false,
   transcriptStill,
+  stillSeenAs,
   transcriptFallback,
   assistantMarkdownComponents,
   assistantMarkdownTransform,
@@ -471,8 +475,16 @@ export function ChatPanel({
     };
   }, []);
 
-  const { phase, soon } = useTranscriptReveal(bottomChromeRef, chatId, transcriptPaintKey, transcriptReady, transcriptFallback != null, transcriptAlreadyVisible, transcriptRefreshPending);
   const rows = contract.core.transcript.rows;
+  const pagination = contract.core.transcript.pagination;
+  const lastSent = lastSentRow(rows);
+  const sentBefore = useRef(lastSent);
+  const sent = lastSent !== undefined && lastSent !== sentBefore.current;
+  const { phase, soon, still } = useTranscriptReveal(bottomChromeRef, chatId, transcriptPaintKey, transcriptReady, transcriptFallback != null, transcriptAlreadyVisible, transcriptRefreshPending,
+    { key: stillSeenAs ? chatStillKey(chatId, stillSeenAs) : null, more: Boolean(pagination?.hasBefore || pagination?.loadingBefore), sent });
+  const ownStill = useRef(still);
+  ownStill.current = still;
+  const buildsRows = useRowsAfterGlide(transcriptReady, still !== null, sent);
   useTranscriptOpening(bottomChromeRef, chatId, transcriptPaintKey,
     // A settled error withholds the empty transcript and has no loader left to paint.
     transcriptReady ? !transcriptRefreshPending && phase === "shown" : transcriptFallback == null,
@@ -534,7 +546,8 @@ export function ChatPanel({
           {header}
         </div>
       ) : null}
-      {transcriptReady ? (
+      {still ? <TranscriptStill still={ownStill} /> : null}
+      {buildsRows ? (
         <ChatQuoteMenu
           enabled={composer != null}
           allowQuote={chatQuotes.rowActions.messageAction === "quote" && !contract.core.composer.readonly}
@@ -555,7 +568,8 @@ export function ChatPanel({
                   className="lens-chat-shell-history"
                   contract={contract}
                   exitingFallback={
-                    phase === "covered" && replaces.current && transcriptStill ? <TranscriptStill still={transcriptStill} />
+                    still ? null
+                    : phase === "covered" && replaces.current && transcriptStill ? <TranscriptStill still={transcriptStill} />
                     : phase === "covered" || (revealActive && !prefersReducedMotion) ? (
                       <ChatTranscriptSkeleton
                         exiting={revealActive}
@@ -568,13 +582,14 @@ export function ChatPanel({
                   revealFromSkeleton={revealActive}
                   surfaceId={surfaceId}
                   topOcclusionPx={topOcclusionPx}
+                  underStill={still !== null}
                 />
               </OperatorChatTranscript.Provider>
             </ChatFileOpenContext.Provider>
           </ChatListItemRepliesContext.Provider>
         </ChatQuoteMenu>
-      ) : (
-        transcriptFallback ?? null
+      ) : still ? null : (
+        transcriptFallback ?? (transcriptReady ? <ChatTranscriptSkeleton className="lens-chat-shell-history" /> : null)
       )}
       <div
         aria-hidden="true"
@@ -633,6 +648,15 @@ export function ChatPanel({
     </ChatRowRevealContext.Provider>
     </TicketReferenceTarget.Provider>
   );
+}
+
+function lastSentRow(rows: ChatContract["core"]["transcript"]["rows"]): string | undefined {
+  for (let at = rows.length - 1; at >= 0; at -= 1) {
+    const row = rows[at]!;
+    const status = row.kind === "message" ? row.metadata?.outgoingStatus : undefined;
+    if (status === "sending" || status === "sent") return row.id;
+  }
+  return undefined;
 }
 
 function readCssPx(

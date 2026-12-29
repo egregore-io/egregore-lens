@@ -133,10 +133,11 @@ import {
   noteDeliberateMainTabTarget,
   onDeliberateMainTab,
 } from "./deliberateMainTab";
+import { LAYOUT_SURFACE_CLOSED_EVENT } from "./surfaceReveal";
 
 const PERSIST_DEBOUNCE_MS = 250;
 const SESSION_LAYOUT_PERSIST_DEBOUNCE_MS = 140;
-export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
+export { LAYOUT_SURFACE_CLOSED_EVENT };
 export const LAYOUT_MAIN_SURFACE_FOCUSED_EVENT = "lens:main-surface-focused";
 
 function leftRailCompanionOwnerOf(

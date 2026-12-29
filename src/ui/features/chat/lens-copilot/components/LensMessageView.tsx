@@ -84,6 +84,8 @@ void import("@/ui/features/chat/rendering/StreamdownMarkdown").catch(() => undef
 
 export type LensMessageViewProps = {
   revealingTranscript?: boolean;
+  /** One sees how the chat stood before, and not yet these rows. */
+  underStill?: boolean;
   viewModel: LensChatViewModel;
   bottomOcclusionPx?: number;
   topOcclusionPx?: number;
@@ -92,6 +94,8 @@ export type LensMessageViewProps = {
 };
 
 const LOAD_BEFORE_PX = 160;
+/** So many pages are fetched to come back to where one read. */
+const MAX_PAGES_BACK = 24;
 /** Older rows are asked for so many views before the reader is at the top. */
 const LOAD_AHEAD_VIEWS = 2;
 const DRAWN_AHEAD_VIEWS = 1.5;
@@ -126,6 +130,7 @@ function lastOwnMessage(rows: LensChatViewModel["rows"]): string | null {
 
 export function LensMessageView({
   revealingTranscript = false,
+  underStill = false,
   assistantMarkdownComponents,
   assistantMarkdownTransform,
   bottomOcclusionPx = 0,
@@ -1397,6 +1402,7 @@ export function LensMessageView({
   }, [scrollEl, positionKey, version]);
   // Another version, chosen while one reads further up: back to the same message.
   const [placeSought, setPlaceSought] = useState(0);
+  const pagesBack = useRef(0);
   const drawnAs = useRef(version);
   useLayoutEffect(() => {
     if (drawnAs.current === version) return;
@@ -1412,7 +1418,19 @@ export function LensMessageView({
     const saved = readingPosition(positionKey);
     const elsewhere = saved && saved.version !== version ? saved.message : undefined;
     const index = !saved ? -1 : turns.findIndex(turn => elsewhere ? holdsRow(turn, elsewhere.id) : turnAnchor(turn) === saved.rowId);
-    if (index < 0) {
+    const pages = viewModel.pagination;
+    if (index < 0 && saved && underStill && pages?.hasBefore && !pages.loadBeforeError && pagesBack.current < MAX_PAGES_BACK) {
+      // One sees the place in the still. The page that holds it is fetched before the rows are seen.
+      if (pages.loadingBefore || paginationRequestRef.current) return;
+      pagesBack.current += 1;
+      paginationRequestRef.current = true;
+      Promise.resolve(pages.loadBefore())
+        .catch(() => { pagesBack.current = MAX_PAGES_BACK; })
+        .finally(() => {
+          paginationRequestRef.current = false;
+          if (mountedRef.current) setPlaceSought((count) => count + 1);
+        });
+    } else if (index < 0) {
       if (saved && saved.version !== version) forgetReadingPosition(positionKey);
       // A different retained window may no longer have the saved row.
       // Keep this reader detached without initiating unbounded history reads.
@@ -1425,7 +1443,7 @@ export function LensMessageView({
       virtualizerRef.current.scrollToIndex(index - visibleStartIndex, { align: "start" });
     }
   }, [restoring, scrollEl, deferredRowsAligned, hasRows, restorePosition, positionKey,
-      turns, threadKey, visibleStartIndex, virtualize, virtualItemKeySignature, version, placeSought]);
+      turns, threadKey, visibleStartIndex, virtualize, virtualItemKeySignature, version, placeSought, underStill, viewModel.pagination]);
 
   /** Puts the message somebody reads back to where it stood, whatever came in around it. */
   const holdMessage = useCallback((): boolean => {

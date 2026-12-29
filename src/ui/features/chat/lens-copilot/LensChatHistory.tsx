@@ -17,6 +17,7 @@ export type LensChatHistoryProps = {
   topOcclusionPx?: number;
   revealFromSkeleton?: boolean;
   exitingFallback?: ReactNode;
+  underStill?: boolean;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
 };
@@ -31,6 +32,7 @@ export const LensChatHistory = memo(function LensChatHistory({
   revealFromSkeleton,
   surfaceId,
   topOcclusionPx,
+  underStill,
 }: LensChatHistoryProps) {
   const composerInstanceId = useChatComposerOwner() ?? undefined;
   const viewModel = useMemo(
@@ -56,6 +58,7 @@ export const LensChatHistory = memo(function LensChatHistory({
         exitingFallback={exitingFallback}
         revealFromSkeleton={revealFromSkeleton}
         topOcclusionPx={topOcclusionPx}
+        underStill={underStill}
         viewModel={viewModel}
       />
     </ChatImageGalleryContext.Provider>

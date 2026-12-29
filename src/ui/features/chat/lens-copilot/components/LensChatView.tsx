@@ -12,6 +12,8 @@ export type LensChatViewProps = {
   topOcclusionPx?: number;
   revealFromSkeleton?: boolean;
   exitingFallback?: ReactNode;
+  /** The panel shows how this chat stood before, over rows that are still being built. */
+  underStill?: boolean;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
 };
@@ -24,6 +26,7 @@ export function LensChatView({
   exitingFallback,
   revealFromSkeleton = false,
   topOcclusionPx = 0,
+  underStill = false,
   viewModel,
 }: LensChatViewProps) {
   const style = {
@@ -34,13 +37,14 @@ export function LensChatView({
     <section
       className={["lens-copilot", className].filter(Boolean).join(" ")}
       data-lens-copilot
-      data-covered={exitingFallback != null && !revealFromSkeleton ? "" : undefined}
+      data-covered={underStill || (exitingFallback != null && !revealFromSkeleton) ? "" : undefined}
       data-chat-id={viewModel.chatId}
       data-transcript-reveal={revealFromSkeleton ? "true" : undefined}
       style={style}
     >
       <LensMessageView
-        revealingTranscript={exitingFallback != null || revealFromSkeleton}
+        revealingTranscript={underStill || exitingFallback != null || revealFromSkeleton}
+        underStill={underStill}
         assistantMarkdownComponents={assistantMarkdownComponents}
         assistantMarkdownTransform={assistantMarkdownTransform}
         bottomOcclusionPx={bottomOcclusionPx}

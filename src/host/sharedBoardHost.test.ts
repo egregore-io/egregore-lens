@@ -1,7 +1,8 @@
 // @vitest-environment node
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { guardedStore } from "@/stores/threads/__tests__/guardedStore";
 import { taskTables } from "@/tasks/core/schema";
@@ -35,6 +36,158 @@ function makeTempDataHome(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "lens-shared-board-host-"));
   tempDirs.push(dir);
   return dir;
+}
+
+function seedLegacyBoardDb(dbPath: string): void {
+  mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE action_items (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        assignee_json TEXT NOT NULL DEFAULT '{}',
+        acceptance_criteria TEXT NOT NULL DEFAULT '',
+        origin_json TEXT NOT NULL DEFAULT '{}',
+        parent_id TEXT,
+        project_id TEXT,
+        repo TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        item_json TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        completed_at REAL,
+        track_id TEXT,
+        ref_number INTEGER,
+        status_changed_at REAL,
+        archived_at REAL,
+        archived_by TEXT,
+        archive_reason TEXT
+      );
+      CREATE TABLE action_item_updates (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        body TEXT NOT NULL,
+        findings_json TEXT,
+        author TEXT NOT NULL,
+        source TEXT NOT NULL,
+        auto INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL,
+        bus_message_id TEXT
+      );
+      CREATE TABLE action_item_documents (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        target TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL,
+        created_by TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE action_item_links (
+        id TEXT PRIMARY KEY,
+        source_item_id TEXT NOT NULL,
+        target_item_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        created_by TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE board_links (
+        id TEXT PRIMARY KEY,
+        from_id TEXT NOT NULL,
+        to_type TEXT NOT NULL,
+        to_ref TEXT NOT NULL,
+        to_version TEXT,
+        kind TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'active',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at REAL NOT NULL,
+        created_by TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE board_columns (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        colour TEXT NOT NULL DEFAULT '',
+        position INTEGER NOT NULL DEFAULT 0,
+        counts_in_metrics INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE board_column_scopes (
+        scope TEXT PRIMARY KEY,
+        updated_at REAL NOT NULL
+      );
+      CREATE TABLE project_tracks (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        position INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT 'active',
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+      );
+      CREATE TABLE deleted_ticket_refs (
+        item_id TEXT PRIMARY KEY,
+        ref_number INTEGER,
+        deleted_at REAL NOT NULL
+      );
+      CREATE TABLE ticket_ref_counters (
+        name TEXT PRIMARY KEY,
+        next_value INTEGER NOT NULL
+      );
+      CREATE TABLE stage_history (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL,
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        changed_at REAL NOT NULL,
+        note TEXT NOT NULL DEFAULT ''
+      );
+    `);
+    const now = 1_700_000_000_000;
+    db.prepare(`
+      INSERT INTO action_items (
+        id, title, description, status, priority, assignee_json, acceptance_criteria,
+        origin_json, project_id, metadata_json, item_json, created_at, updated_at,
+        ref_number, status_changed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      "legacy-1",
+      "Imported legacy item",
+      "Brought over from old store",
+      "todo",
+      "medium",
+      "{}",
+      "",
+      "{}",
+      "proj-1",
+      JSON.stringify({ ticketType: "feature" }),
+      JSON.stringify({ id: "legacy-1", ref: "T-7", kind: "ticket", projectId: "proj-1" }),
+      now,
+      now,
+      7,
+      now,
+    );
+    db.prepare("INSERT INTO ticket_ref_counters (name, next_value) VALUES ('default', 8)").run();
+  } finally {
+    db.close();
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 afterEach(() => {
@@ -167,6 +320,137 @@ describe("sharedBoardHost", () => {
       host.stop();
     }
   });
+
+  it("imports legacy tasks on first boot with PM off and attaches legacy tickets when PM turns on", async () => {
+    const dataHome = makeTempDataHome();
+    seedLegacyBoardDb(path.join(dataHome, "cache", "ui-cache.sqlite3"));
+    const taskTransport = guardedStore(taskSchemaSql).client("lens-tasks");
+    const ticketTransport = guardedStore(ticketSchemaSql).client("lens-tickets");
+    const ticketStorage = vi.fn(async () => ticketTransport);
+
+    const host = sharedBoardHost({
+      dataHome,
+      taskStorage: async () => taskTransport,
+      ticketStorage,
+      projectManagementEnabled: false,
+    });
+
+    try {
+      expect(await host.start()).toBe(true);
+      expect(ticketStorage).not.toHaveBeenCalled();
+      expect(host.tasksTakeover()?.status).toBe("imported");
+
+      const importedTask = await host.tasks.getTask("legacy-1");
+      expect(importedTask?.title).toBe("Imported legacy item");
+      expect(importedTask?.ticket).toBeNull();
+
+      expect(await host.setProjectManagementEnabled(true)).toBe(true);
+      expect(ticketStorage).toHaveBeenCalledTimes(1);
+      expect(host.lastTakeover()?.tasksReport.status).toBe("unchanged");
+      expect(host.lastTakeover()?.ticketsReport.status).toBe("imported");
+      expect((await host.tickets.getTicket(7))?.task.id).toBe("legacy-1");
+      expect((await host.tasks.getTask("legacy-1"))?.ticket?.refNumber).toBe(7);
+    } finally {
+      host.stop();
+    }
+  });
+
+  it("imports legacy tasks when ticket startup fails and attaches overlay on retryPlugin", async () => {
+    const dataHome = makeTempDataHome();
+    seedLegacyBoardDb(path.join(dataHome, "cache", "ui-cache.sqlite3"));
+    const taskTransport = guardedStore(taskSchemaSql).client("lens-tasks");
+    const ticketTransport = guardedStore(ticketSchemaSql).client("lens-tickets");
+    let failTicket = true;
+    const ticketStorage = vi.fn(async () => {
+      if (failTicket) {
+        throw new LensStoreError("plugin_required", "Ticket plugin unavailable");
+      }
+      return ticketTransport;
+    });
+
+    const host = sharedBoardHost({
+      dataHome,
+      taskStorage: async () => taskTransport,
+      ticketStorage,
+      projectManagementEnabled: true,
+    });
+
+    try {
+      expect(await host.start()).toBe(true);
+      expect(host.pluginRequired()).toBe(true);
+      expect((await host.tasks.getTask("legacy-1"))?.title).toBe("Imported legacy item");
+      expect((await host.tasks.getTask("legacy-1"))?.ticket).toBeNull();
+
+      failTicket = false;
+      host.retryPlugin();
+      await vi.waitFor(async () => {
+        expect(host.pluginRequired()).toBe(false);
+        expect((await host.tickets.getTicket(7))?.task.id).toBe("legacy-1");
+      });
+      expect((await host.tasks.getTask("legacy-1"))?.ticket?.refNumber).toBe(7);
+      expect(ticketStorage).toHaveBeenCalledTimes(2);
+    } finally {
+      host.stop();
+    }
+  });
+
+  it.each(["resolve", "reject"] as const)(
+    "isolates stale ticket startup %s across off/on so the newer overlay stays live",
+    async (staleOutcome) => {
+      const dataHome = makeTempDataHome();
+      const taskTransport = guardedStore(taskSchemaSql).client("lens-tasks");
+      const ticketTransport = guardedStore(ticketSchemaSql).client("lens-tickets");
+      const staleGate = deferred<void>();
+      let attempt = 0;
+
+      const host = sharedBoardHost({
+        dataHome,
+        taskStorage: async () => taskTransport,
+        ticketStorage: async () => {
+          attempt += 1;
+          if (attempt === 1) {
+            return {
+              ...ticketTransport,
+              read: async (req) => {
+                await staleGate.promise;
+                if (staleOutcome === "reject") {
+                  throw new LensStoreError("plugin_required", "Stale attempt failed");
+                }
+                return ticketTransport.read(req);
+              },
+            };
+          }
+          return ticketTransport;
+        },
+        projectManagementEnabled: true,
+      });
+
+      try {
+        const firstStart = host.start();
+        await vi.waitFor(() => expect(attempt).toBe(1));
+
+        expect(await host.setProjectManagementEnabled(false)).toBe(true);
+        expect(await host.setProjectManagementEnabled(true)).toBe(true);
+
+        const created = await host.tickets.createTicket({
+          title: "Overlay winner",
+          projectId: "proj-1",
+          kind: "feature",
+          refNumber: staleOutcome === "resolve" ? 77 : 88,
+        });
+
+        staleGate.resolve();
+        await firstStart;
+
+        const expectedRef = staleOutcome === "resolve" ? 77 : 88;
+        expect(host.pluginRequired()).toBe(false);
+        expect((await host.tickets.getTicket(expectedRef))?.task.id).toBe(created.task.id);
+        expect((await host.tasks.getTask(created.task.id))?.ticket?.refNumber).toBe(expectedRef);
+      } finally {
+        host.stop();
+      }
+    },
+  );
 
   it("keeps src/tasks/core free of any imports from tickets/core", () => {
     const tasksCoreDir = path.resolve(process.cwd(), "src/tasks/core");

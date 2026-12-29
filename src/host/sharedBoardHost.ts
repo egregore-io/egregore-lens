@@ -18,6 +18,7 @@ import type { Subscribe } from "./pluginEvents";
 import { pluginStore } from "./pluginStore";
 import {
   takeoverLegacyBoard,
+  takeoverLegacyTasks,
   type LegacyBoardTakeoverReport,
 } from "./takeoverLegacyBoard";
 
@@ -69,6 +70,7 @@ export function sharedBoardHost(parts: SharedBoardHostParts): SharedBoardHost {
   let needNewerNexus = false;
   let stopped = false;
   let takeoverReport: LegacyBoardTakeoverReport | null = null;
+  let tasksTakeoverReport: CoreTakeoverReport | null = null;
 
   const warn = parts.warn ?? (() => {});
 
@@ -105,29 +107,35 @@ export function sharedBoardHost(parts: SharedBoardHostParts): SharedBoardHost {
         return false;
       }
       takeoverReport = report;
+      tasksTakeoverReport = report.tasksReport;
       emitTakeoverNotices(report);
       const ticketService = createTicketService({
         transport: ticketStore,
         tasks: taskService,
         onError: () => warn("board.tickets.change_stream_error"),
       });
-      ticketService.start();
-      // Warm the ticket snapshot so task views reflect ticket fields immediately.
+      // Warm the ticket snapshot BEFORE start() attaches the contributor or
+      // opens change streams, so a superseded attempt can never clear a newer
+      // overlay's contributor.
       await ticketService.countTickets();
       if (stopped || controller.signal.aborted || ticketController !== controller || activeTasks !== taskService) {
-        ticketService.stop();
         return false;
       }
+      needPlugin = false;
+      needNewerNexus = false;
+      ticketService.start();
       activeTickets = ticketService;
       return true;
     } catch (error) {
-      if (error instanceof LensStoreError) {
-        if (error.kind === "plugin_required") needPlugin = true;
-        else if (error.kind === "nexus_too_old") needNewerNexus = true;
+      if (ticketController === controller) {
+        if (error instanceof LensStoreError) {
+          if (error.kind === "plugin_required") needPlugin = true;
+          else if (error.kind === "nexus_too_old") needNewerNexus = true;
+        }
+        const reason = error instanceof Error ? error.message : String(error);
+        warn(`board.tickets.start_failed:${reason}`);
+        stopTickets();
       }
-      const reason = error instanceof Error ? error.message : String(error);
-      warn(`board.tickets.start_failed:${reason}`);
-      stopTickets();
       return false;
     }
   }
@@ -155,13 +163,37 @@ export function sharedBoardHost(parts: SharedBoardHostParts): SharedBoardHost {
 
       if (pmEnabled && parts.ticketStorage) {
         const pmStarted = await startTickets(taskStore, taskService);
-        if (!pmStarted && !pmEnabled) {
-          return true;
-        }
         if (!pmStarted && (stopped || controller.signal.aborted || taskController !== controller)) {
           stop();
           return false;
         }
+        if (!pmStarted && !ticketController && !takeoverReport) {
+          const report = await takeoverLegacyTasks({
+            dataHome: parts.dataHome,
+            legacyDbPath: parts.legacyDbPath,
+            taskTransport: taskStore,
+            now: parts.now,
+          });
+          if (stopped || controller.signal.aborted || taskController !== controller) {
+            stop();
+            return false;
+          }
+          tasksTakeoverReport = report;
+          if (report.notice) parts.onTakeoverNotice?.(report.notice);
+        }
+      } else {
+        const report = await takeoverLegacyTasks({
+          dataHome: parts.dataHome,
+          legacyDbPath: parts.legacyDbPath,
+          taskTransport: taskStore,
+          now: parts.now,
+        });
+        if (stopped || controller.signal.aborted || taskController !== controller) {
+          stop();
+          return false;
+        }
+        tasksTakeoverReport = report;
+        if (report.notice) parts.onTakeoverNotice?.(report.notice);
       }
       return true;
     } catch (error) {
@@ -277,13 +309,29 @@ export function sharedBoardHost(parts: SharedBoardHostParts): SharedBoardHost {
     stop,
     visit: () => activeVisit,
     lastTakeover: () => takeoverReport,
-    tasksTakeover: () => takeoverReport?.tasksReport ?? null,
+    tasksTakeover: () => tasksTakeoverReport,
     projectManagementEnabled: () => pmEnabled,
     setProjectManagementEnabled,
     pluginRequired: () => needPlugin,
     tooOld: () => needNewerNexus,
     retryPlugin: () => {
-      if (!stopped && !activeVisit) void start();
+      if (stopped) return;
+      if (!activeVisit) {
+        void start();
+        return;
+      }
+      if (
+        pmEnabled &&
+        parts.ticketStorage &&
+        !activeTickets &&
+        !ticketController &&
+        activeTaskStore &&
+        activeTasks
+      ) {
+        needPlugin = false;
+        needNewerNexus = false;
+        void startTickets(activeTaskStore, activeTasks);
+      }
     },
   };
 }

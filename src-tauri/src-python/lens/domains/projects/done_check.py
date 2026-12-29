@@ -142,6 +142,7 @@ def _review(conn, body, item, actor) -> tuple[str, str]:
         if (
             active["verdict"] != "PASS"
             or not body.merge_commit
+            or body.commit
             or (latest and latest.get("roundRef") == round_ref and latest["action"] != "pass")
         ):
             raise ValueError(
@@ -169,6 +170,7 @@ def _review(conn, body, item, actor) -> tuple[str, str]:
         round_ref=round_ref,
         verdict="PASS" if body.verdict == "pass" else "HOLD",
         body=body.note,
+        receipt=body.commit,
         actor=actor,
     )
     return ("in_progress" if body.verdict == "reject" else "in_review"), round_ref

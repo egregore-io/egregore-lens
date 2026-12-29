@@ -548,7 +548,7 @@
           { "name": "project_config", "base": "LensRecord", "indexes": [["project_id"]] },
           { "name": "change_reminders", "base": "LensRecord", "indexes": [["project_id", "change_key", "reviewer_id"]] },
           { "name": "branch_merge_checks", "base": "LensRecord", "indexes": [["project_id"], ["project_id", "repo_id", "branch"]] },
-          { "name": "change_merge_batches", "base": "LensRecord", "indexes": [["project_id", "repo_id", "target_branch"], ["project_id", "created_ms"]] },
+          { "name": "change_merge_batches", "base": "LensRecord", "indexes": [["project_id", "repo_id", "target_branch"], ["project_id", "created_ms"], ["proof_message_id"]] },
           { "name": "change_merge_approvals", "base": "LensRecord", "indexes": [["project_id", "batch_id"], ["project_id", "change_key"], ["project_id", "target_branch"]] }
         ]
       }

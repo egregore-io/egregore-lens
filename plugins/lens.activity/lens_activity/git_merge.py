@@ -439,6 +439,71 @@ def _stage_with_temp_worktree(
         shutil.rmtree(tmp_parent, ignore_errors=True)
 
 
+def _tree_oid_for_commit(
+    git: _Git, wt_path: str, commit_oid: str, commit_env: dict[str, str]
+) -> str | None:
+    proc = _run_git_raw(
+        git.exe, wt_path, ("rev-parse", "--verify", f"{commit_oid}^{{tree}}"), env=commit_env
+    )
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.decode("ascii", "replace").strip().lower()
+    return out if len(out) >= 40 else None
+
+
+def _current_index_tree(git: _Git, wt_path: str, commit_env: dict[str, str]) -> str | None:
+    proc = _run_git_raw(git.exe, wt_path, ("write-tree",), env=commit_env)
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.decode("ascii", "replace").strip().lower()
+    return out if len(out) >= 40 else None
+
+
+def _reconcile_aborted_worktree_transition(
+    git: _Git,
+    wt_path: str,
+    *,
+    ref_name: str,
+    from_oid: str,
+    to_oid: str,
+    commit_env: dict[str, str],
+) -> None:
+    """Reconcile a worktree after ``read-tree -m -u from_oid to_oid`` when CAS aborts.
+
+    Rechecks actual HEAD OID, symbolic HEAD, and index tree so a concurrent advance
+    to ``to_oid`` (or another commit) never stages old ``from_oid`` files against new HEAD.
+    """
+    hproc = _run_git_raw(git.exe, wt_path, ("rev-parse", "--verify", "HEAD"), env=commit_env)
+    if hproc.returncode != 0:
+        return
+    actual_head = hproc.stdout.decode("ascii", "replace").strip().lower()
+    idx_tree = _current_index_tree(git, wt_path, commit_env)
+    to_tree = _tree_oid_for_commit(git, wt_path, to_oid, commit_env)
+    if not idx_tree or not to_tree:
+        return
+
+    # If the index no longer holds our staged to_oid tree (a concurrent checkout/merge
+    # already rewrote the index), never touch it.
+    if idx_tree != to_tree:
+        return
+
+    # If HEAD already moved to to_oid (or shares its exact tree), index/worktree already
+    # match HEAD — rolling back to from_oid would stage old files against the new HEAD.
+    head_tree = _tree_oid_for_commit(git, wt_path, actual_head, commit_env)
+    if actual_head == to_oid or (head_tree and head_tree == idx_tree):
+        return
+
+    # If HEAD is still at from_oid, restore index/worktree cleanly back to from_oid.
+    if actual_head == from_oid:
+        _run_git_raw(git.exe, wt_path, ("read-tree", "-m", "-u", to_oid, from_oid), env=commit_env)
+        return
+
+    # If still on ref_name and an external ref move pointed HEAD to a third commit while
+    # our index still holds to_oid, non-destructively align index/worktree to actual_head.
+    if _worktree_symbolic_head(git, wt_path, commit_env) == ref_name:
+        _run_git_raw(git.exe, wt_path, ("read-tree", "-m", "-u", to_oid, actual_head), env=commit_env)
+
+
 def _apply_guarded_ref_transition(
     git: _Git,
     repo_real: str,
@@ -531,11 +596,9 @@ def _apply_guarded_ref_transition(
     # appeared in unrelated files before advancing the ref.
     sym_after = _worktree_symbolic_head(git, wt_path, commit_env)
     if sym_after != ref_name:
-        # HEAD switched away during read-tree; non-destructively restore index/tree
-        # only if HEAD is still at from_oid so we never clobber the new checkout.
-        h_check = _run_git_raw(git.exe, wt_path, ("rev-parse", "--verify", "HEAD"), env=commit_env)
-        if h_check.returncode == 0 and h_check.stdout.decode("ascii", "replace").strip().lower() == from_oid:
-            _run_git_raw(git.exe, wt_path, ("read-tree", "-m", "-u", to_oid, from_oid), env=commit_env)
+        _reconcile_aborted_worktree_transition(
+            git, wt_path, ref_name=ref_name, from_oid=from_oid, to_oid=to_oid, commit_env=commit_env
+        )
         return (
             "branch_moved",
             wt_path,
@@ -546,7 +609,9 @@ def _apply_guarded_ref_transition(
     # files unchanged between from_oid and to_oid without discarding them).
     diff_wt = _run_git_raw(git.exe, wt_path, ("diff", "--quiet"), env=commit_env)
     if diff_wt.returncode != 0:
-        _run_git_raw(git.exe, wt_path, ("read-tree", "-m", "-u", to_oid, from_oid), env=commit_env)
+        _reconcile_aborted_worktree_transition(
+            git, wt_path, ref_name=ref_name, from_oid=from_oid, to_oid=to_oid, commit_env=commit_env
+        )
         return (
             "worktree_dirty",
             wt_path,
@@ -561,8 +626,9 @@ def _apply_guarded_ref_transition(
         env=commit_env,
     )
     if uproc.returncode != 0:
-        if _worktree_symbolic_head(git, wt_path, commit_env) == ref_name:
-            _run_git_raw(git.exe, wt_path, ("read-tree", "-m", "-u", to_oid, from_oid), env=commit_env)
+        _reconcile_aborted_worktree_transition(
+            git, wt_path, ref_name=ref_name, from_oid=from_oid, to_oid=to_oid, commit_env=commit_env
+        )
         now_oid = _resolve_local_branch_oid(git, repo_real, target_branch) or ""
         return (
             "branch_moved",

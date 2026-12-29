@@ -4222,7 +4222,27 @@ class ChangesService:
         selected_items = [ready_by_key[k] for k in requested_keys]
         selected_items.sort(key=lambda item: order_idx.get(item["changeKey"], 999999))
 
+        # Capture exact pre-staging readiness and verdict revision signatures so a same-head
+        # stop + reapproval during staging is caught before any Git ref moves.
+        initial_verdicts = self.store.list_verdicts(project_id)
+        initial_freshness = {
+            item["changeKey"]: (
+                int(item.get("readyAt") or item.get("startedAt") or 0),
+                tuple(
+                    (
+                        str(v.id),
+                        int(v.revision),
+                        str(v.verdict),
+                        int(v.updated_ms),
+                    )
+                    for v in initial_verdicts.get(item["changeKey"], ())
+                ),
+            )
+            for item in selected_items
+        }
+
         # For PM agent approve-all, reject stale or already-consumed proof messages before staging.
+        proof_ms: int | None = None
         if mode == "agent_approve_all" or proof_message_id:
             if not proof_message_id:
                 raise ValueError("proofMessageId is required for PM approve-all")
@@ -4262,14 +4282,20 @@ class ChangesService:
                 )
             )
 
-        pending_holder: dict[str, Any] = {"batch": None, "not_ready": None}
+        pending_holder: dict[str, Any] = {
+            "batch": None,
+            "not_ready": None,
+            "stale_proof": None,
+            "reapproved": False,
+        }
         ordered_selected_keys = [c.change_key for c in candidates]
 
         def _revalidate_and_persist_intent(
             before_oid: str, after_oid: str, commit_map: dict[str, str]
         ) -> None:
-            # Revalidate live eligibility right before touching Git so a change stopped
-            # or modified during staging is refused before any ref moves.
+            # Revalidate live eligibility AND verdict/readiness freshness right before
+            # touching Git so a change stopped, modified, or stopped-and-reapproved at the
+            # same head during staging is refused before any ref moves.
             self.reader.invalidate(repo.real)
             fresh_config = self.store.read_config(project_id)
             fresh_gates = self.store.get_gates(project_id)
@@ -4310,6 +4336,47 @@ class ChangesService:
                 pending_holder["not_ready"] = lost
                 raise RuntimeError("eligibility_lost")
 
+            # Recheck proof freshness against post-staging readyAt for same-head stop/reapproval.
+            if proof_ms is not None:
+                fresh_latest_ready_ms = max(
+                    int(
+                        fresh_by_key[c.change_key].get("readyAt")
+                        or fresh_by_key[c.change_key].get("startedAt")
+                        or 0
+                    )
+                    for c in candidates
+                )
+                if fresh_latest_ready_ms > 0 and proof_ms < fresh_latest_ready_ms:
+                    pending_holder["stale_proof"] = (
+                        "Approval proof message predates the readiness of one or more selected changes"
+                    )
+                    raise RuntimeError("stale_proof")
+
+            # Reject any same-head verdict/readiness churn that occurred during staging.
+            churned: list[str] = []
+            for c in candidates:
+                init_ready_at, init_verdict_sig = initial_freshness[c.change_key]
+                fresh_ready_at = int(
+                    fresh_by_key[c.change_key].get("readyAt")
+                    or fresh_by_key[c.change_key].get("startedAt")
+                    or 0
+                )
+                fresh_verdict_sig = tuple(
+                    (
+                        str(v.id),
+                        int(v.revision),
+                        str(v.verdict),
+                        int(v.updated_ms),
+                    )
+                    for v in fresh_verdicts.get(c.change_key, ())
+                )
+                if fresh_ready_at != init_ready_at or fresh_verdict_sig != init_verdict_sig:
+                    churned.append(c.change_key)
+            if churned:
+                pending_holder["not_ready"] = churned
+                pending_holder["reapproved"] = True
+                raise RuntimeError("freshness_changed")
+
             pending_holder["batch"] = self.store.create_pending_merge_batch(
                 project_id,
                 repo_id=repo.id,
@@ -4349,12 +4416,19 @@ class ChangesService:
                 target_branch=queue["targetBranch"],
                 live_agents=live_agents,
             )
+            if pending_holder["stale_proof"]:
+                raise ValueError(str(pending_holder["stale_proof"]))
             if pending_holder["not_ready"]:
+                msg = (
+                    "One or more selected changes were updated or reapproved while staging. Refresh before merging."
+                    if pending_holder["reapproved"]
+                    else "One or more selected changes lost eligibility while staging. Nothing was merged."
+                )
                 return {
                     "status": "not_ready",
                     "targetBranch": queue["targetBranch"],
                     "notReadyChangeKeys": list(pending_holder["not_ready"]),
-                    "message": "One or more selected changes lost eligibility while staging. Nothing was merged.",
+                    "message": msg,
                     "queue": refreshed,
                 }
             failure_out: dict[str, Any] = {

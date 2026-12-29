@@ -2548,17 +2548,17 @@ class ChangesStore:
             raise ValueError(f"Approval proof message exceeds maximum length ({MAX_PROOF_TEXT_CHARS} characters)")
         return proof_text
 
-    def has_used_proof_message(self, project_id: str, proof_message_id: str) -> bool:
+    _CONSUMED_PROOF_STATES = frozenset({"pending", "committed", "undo_pending", "undone"})
+
+    def has_used_proof_message(self, project_id: str | None, proof_message_id: str) -> bool:
+        """Return True if ``proof_message_id`` was consumed by any merge batch (including undone or other projects)."""
         clean_id = (proof_message_id or "").strip()
         if not clean_id:
             return False
         rows = self._data.collection(ChangeMergeBatch).query(
-            filters=[Filter("project_id", "eq", project_id)]
+            filters=[Filter("proof_message_id", "eq", clean_id)]
         )
-        return any(
-            row.proof_message_id == clean_id and row.state in ("pending", "committed", "undo_pending")
-            for row in rows
-        )
+        return any(row.state in self._CONSUMED_PROOF_STATES for row in rows)
 
     def create_pending_merge_batch(
         self,
@@ -2599,12 +2599,10 @@ class ChangesStore:
         with self._data.transaction(store=CHANGES_STORE) as tx:
             batch_col = tx.collection(ChangeMergeBatch)
             if clean_proof_msg:
-                existing = batch_col.query(filters=[Filter("project_id", "eq", project_id)])
-                if any(
-                    row.proof_message_id == clean_proof_msg
-                    and row.state in ("pending", "committed", "undo_pending")
-                    for row in existing
-                ):
+                existing = batch_col.query(
+                    filters=[Filter("proof_message_id", "eq", clean_proof_msg)]
+                )
+                if any(row.state in self._CONSUMED_PROOF_STATES for row in existing):
                     raise ValueError("Approval proof message was already used for another merge batch")
             return batch_col.create(
                 ChangeMergeBatch(

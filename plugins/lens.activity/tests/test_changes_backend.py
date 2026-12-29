@@ -5558,8 +5558,9 @@ def test_every_agent_tool_answers_within_what_it_declares(world: ChangesWorld, t
                 "id": "m_proof_all",
                 "from": "operator-human",
                 "scope": "dm",
+                "projectId": project_id,
                 "thread": f"dm:{MAKER.agent_id}",
-                "body": "approve everything",
+                "body": "approve everything for main",
                 "createdAt": int(time.time() * 1000) + 60_000,
             }
         return None
@@ -10568,6 +10569,7 @@ def test_target_branch_merge_queue_walkthrough_conflict_moved_dirty_undo_and_pm_
             "id": "m_op_ok",
             "from": "operator-human",
             "scope": "dm",
+            "projectId": project_id,
             "thread": f"dm:{pm_agent.agent_id}",
             "body": "approve everything for main",
             "createdAt": proof_now_ms,
@@ -10576,16 +10578,18 @@ def test_target_branch_merge_queue_walkthrough_conflict_moved_dirty_undo_and_pm_
             "id": "m_from_agent",
             "from": MAKER.name,
             "scope": "dm",
+            "projectId": project_id,
             "thread": f"dm:{pm_agent.agent_id}",
-            "body": "approve everything",
+            "body": "approve everything for main",
             "createdAt": proof_now_ms + 1_000,
         },
         "m_wrong_recipient": {
             "id": "m_wrong_recipient",
             "from": "operator-human",
             "scope": "dm",
+            "projectId": project_id,
             "thread": f"dm:{REVIEWER.agent_id}",
-            "body": "approve everything",
+            "body": "approve everything for main",
             "createdAt": proof_now_ms + 2_000,
         },
     }
@@ -11059,15 +11063,21 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
     oversize_body = "Please approve all ready changes for main. " + ("x" * 1300)
 
     messages: dict[str, dict[str, Any]] = {
-        "m_neg": {"id": "m_neg", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "do not merge everything", "createdAt": future_ms},
-        "m_unrel": {"id": "m_unrel", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "looks good, thanks", "createdAt": future_ms},
-        "m_no_scope": {"id": "m_no_scope", "from": "operator-human", "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything", "createdAt": future_ms},
-        "m_no_recip": {"id": "m_no_recip", "from": "operator-human", "scope": "dm", "thread": "", "body": "approve everything", "createdAt": future_ms},
-        "m_bad_thread": {"id": "m_bad_thread", "from": "operator-human", "scope": "thread", "thread": "unlinked-thread-99", "body": "approve everything", "createdAt": future_ms},
-        "m_wrong_branch": {"id": "m_wrong_branch", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for nightly", "createdAt": future_ms},
-        "m_stale": {"id": "m_stale", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for main", "createdAt": 1_700_000_001_000},
-        "m_oversize": {"id": "m_oversize", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": oversize_body, "createdAt": future_ms},
+        "m_neg": {"id": "m_neg", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "do not merge everything for main", "createdAt": future_ms},
+        "m_question": {"id": "m_question", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "Should I merge all for main?", "createdAt": future_ms},
+        "m_except": {"id": "m_except", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "Merge all except X for main", "createdAt": future_ms},
+        "m_no_branch": {"id": "m_no_branch", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything", "createdAt": future_ms},
+        "m_no_proj": {"id": "m_no_proj", "from": "operator-human", "scope": "dm", "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for main", "createdAt": future_ms},
+        "m_wrong_proj": {"id": "m_wrong_proj", "from": "operator-human", "scope": "dm", "projectId": "other-project", "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for main", "createdAt": future_ms},
+        "m_unrel": {"id": "m_unrel", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "looks good, thanks", "createdAt": future_ms},
+        "m_no_scope": {"id": "m_no_scope", "from": "operator-human", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for main", "createdAt": future_ms},
+        "m_no_recip": {"id": "m_no_recip", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": "", "body": "approve everything for main", "createdAt": future_ms},
+        "m_bad_thread": {"id": "m_bad_thread", "from": "operator-human", "scope": "thread", "thread": "unlinked-thread-99", "body": "approve everything for main", "createdAt": future_ms},
+        "m_wrong_branch": {"id": "m_wrong_branch", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for nightly", "createdAt": future_ms},
+        "m_stale": {"id": "m_stale", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": "approve everything for main", "createdAt": 1_700_000_001_000},
+        "m_oversize": {"id": "m_oversize", "from": "operator-human", "scope": "dm", "projectId": project_id, "thread": f"dm:{pm_agent.agent_id}", "body": oversize_body, "createdAt": future_ms},
         "m_verbatim_ok": {"id": "m_verbatim_ok", "from": "operator-human", "scope": "thread", "thread": "proj-thread-1", "projectId": project_id, "body": long_verbatim, "createdAt": future_ms},
+        "m_reapprove_check": {"id": "m_reapprove_check", "from": "operator-human", "scope": "thread", "thread": "proj-thread-1", "projectId": project_id, "body": "approve all ready changes for main", "createdAt": int(time.time() * 1000) + 50},
     }
 
     async def _stub_members(body: Any = None, app_handle: Any = None) -> dict[str, Any]:
@@ -11087,6 +11097,11 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
     pinned_only_late = [{"changeKey": ck_late, "expectedHeadOid": late_oid}]
     for bad_id, pattern in (
         ("m_neg", "refusal or hold"),
+        ("m_question", "question"),
+        ("m_except", "exclusion or condition"),
+        ("m_no_branch", "explicitly name target branch"),
+        ("m_no_proj", "scoped to this project"),
+        ("m_wrong_proj", "different project"),
         ("m_unrel", "explicit approve-all"),
         ("m_no_scope", "verified 'dm' or 'thread' scope"),
         ("m_no_recip", "missing its verified recipient"),
@@ -11137,3 +11152,161 @@ def test_merge_safety_guards_recovery_proof_verification_and_queue_ordering(
             changes=[{"changeKey": ck_early, "expectedHeadOid": early_oid}],
             proofMessageId="m_verbatim_ok",
         )
+
+    # Consumed proof MUST remain consumed across projects AND after undo!
+    assert svc.store.has_used_proof_message("other-project-id", "m_verbatim_ok") is True
+    with pytest.raises(ValueError, match="already used"):
+        svc.store.create_pending_merge_batch(
+            "other-project-id",
+            repo_id=repo_id,
+            target_branch="main",
+            before_oid=base_oid,
+            after_oid=main_after_late,
+            mode="agent_approve_all",
+            actor_id=pm_agent.agent_id,
+            actor_name=pm_agent.name,
+            change_keys=[ck_early],
+            merge_commit_oids={ck_early: main_after_late},
+            proof_message_id="m_verbatim_ok",
+            proof_text=long_verbatim,
+            proof_sender="operator-human",
+            proof_recipient="proj-thread-1",
+            proof_at=future_ms,
+        )
+
+    undo_pm = world.run(
+        "activity.changes_merge_undo",
+        projectId=project_id,
+        batchId=pm_ok["batch"]["batchId"],
+    )
+    assert undo_pm["status"] == "undone"
+    assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+    assert svc.store.has_used_proof_message(project_id, "m_verbatim_ok") is True
+    with pytest.raises(PluginToolError, match="already used"):
+        world.tool(
+            "activity__change_approve_all",
+            pm_agent,
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="main",
+            expectedTargetOid=base_oid,
+            changes=pinned_only_late,
+            proofMessageId="m_verbatim_ok",
+        )
+
+    # 9. Same-head stop + reapproval during staging: recheck proof freshness & verdict revision before ref update.
+    def _stop_and_reapprove_during_staging(*args: Any, **kwargs: Any) -> Any:
+        orig_cb = kwargs.get("before_ref_update")
+
+        def _wrapped_cb(b_oid: str, a_oid: str, cmap: dict[str, str]) -> None:
+            world.tool(
+                "activity__change_verdict",
+                REVIEWER,
+                projectId=project_id,
+                changeKey=ck_early,
+                verdict="stop",
+                reason="Paused mid-stage",
+            )
+            time.sleep(0.01)
+            world.tool(
+                "activity__change_verdict",
+                REVIEWER,
+                projectId=project_id,
+                changeKey=ck_early,
+                verdict="pass",
+                reason="Reapproved mid-stage at same head",
+                expectedPlanRevision=plan_revs[ck_early],
+                checklist=_ALL_PASS_CHECKLIST,
+            )
+            if orig_cb is not None:
+                orig_cb(b_oid, a_oid, cmap)
+
+        kwargs["before_ref_update"] = _wrapped_cb
+        return real_exec(*args, **kwargs)
+
+    # Set proof timestamp slightly AFTER initial readyAt so pre-staging passes, then post-staging reapproval invalidates it.
+    initial_q = world.run("activity.changes_merge_queue", projectId=project_id, repoId=repo_id, targetBranch="main")
+    early_item = next(item for item in initial_q["ready"] if item["changeKey"] == ck_early)
+    messages["m_reapprove_check"]["createdAt"] = int(early_item["readyAt"]) + 1
+
+    with monkeypatch.context() as mp_reapprove:
+        mp_reapprove.setattr("lens_activity.changes_service.execute_branch_merges", _stop_and_reapprove_during_staging)
+        with pytest.raises(PluginToolError, match="predates the readiness"):
+            world.tool(
+                "activity__change_approve_all",
+                pm_agent,
+                projectId=project_id,
+                repoId=repo_id,
+                targetBranch="main",
+                expectedTargetOid=base_oid,
+                changes=[{"changeKey": ck_early, "expectedHeadOid": early_oid}],
+                proofMessageId="m_reapprove_check",
+            )
+    assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+
+    # Even with a walkthrough merge (no proof timestamp), same-head stop+reapproval during staging is rejected before moving Git.
+    with monkeypatch.context() as mp_reapprove2:
+        mp_reapprove2.setattr("lens_activity.changes_service.execute_branch_merges", _stop_and_reapprove_during_staging)
+        walk_stale = world.run(
+            "activity.changes_merge",
+            projectId=project_id,
+            repoId=repo_id,
+            targetBranch="main",
+            expectedTargetOid=base_oid,
+            changeKeys=[ck_early],
+            expectedHeadOids={ck_early: early_oid},
+            checkedKeys=[ck_early],
+            mode="walkthrough",
+        )
+    assert walk_stale["status"] == "not_ready"
+    assert ck_early in walk_stale["notReadyChangeKeys"]
+    assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+
+    # 10. Concurrent target advance to to_oid right before CAS (both merge and undo):
+    #     rollback MUST inspect actual HEAD & index and NEVER stage old files against the new HEAD.
+    git(repo_root, "checkout", "-q", "main")
+    orig_run_git_raw = git_merge._run_git_raw
+
+    def _race_advance_ref_before_cas(
+        exe: str, cwd: str, args: Any, *, env: dict[str, str] | None = None, **kwargs: Any
+    ):
+        if len(args) >= 6 and args[0] == "update-ref" and args[1] == "-m":
+            ref_arg, to_arg, from_arg = args[3], args[4], args[5]
+            # Simulate another actor advancing the target ref to to_arg right before our CAS.
+            orig_run_git_raw(exe, cwd, ("update-ref", ref_arg, to_arg, from_arg), env=env, **kwargs)
+        return orig_run_git_raw(exe, cwd, args, env=env, **kwargs)
+
+    with monkeypatch.context() as mp_race_merge:
+        mp_race_merge.setattr(git_merge, "_run_git_raw", _race_advance_ref_before_cas)
+        race_merge_res = git_merge.execute_branch_merges(
+            str(repo_root),
+            target_branch="main",
+            expected_target_oid=base_oid,
+            candidates=[
+                git_merge.MergeCandidate(
+                    change_key=ck_early,
+                    title="Early started change",
+                    branch="feat/early-started",
+                    expected_head_oid=early_oid,
+                )
+            ],
+        )
+    assert race_merge_res.status == "branch_moved"
+    merged_to_oid = git(repo_root, "rev-parse", "refs/heads/main")
+    assert merged_to_oid != base_oid
+    assert git(repo_root, "status", "--porcelain") == ""
+    assert (repo_root / "a.txt").read_text(encoding="utf-8") == "early-a\n"
+
+    # Now test the exact same concurrent advance to to_oid (base_oid) right before undo CAS!
+    with monkeypatch.context() as mp_race_undo:
+        mp_race_undo.setattr(git_merge, "_run_git_raw", _race_advance_ref_before_cas)
+        race_undo_res = git_merge.undo_branch_merge_batch(
+            str(repo_root),
+            target_branch="main",
+            before_oid=base_oid,
+            after_oid=merged_to_oid,
+        )
+    assert race_undo_res.status == "branch_moved"
+    assert git(repo_root, "rev-parse", "refs/heads/main") == base_oid
+    assert git(repo_root, "status", "--porcelain") == ""
+    assert (repo_root / "a.txt").read_text(encoding="utf-8") == "base-a\n"

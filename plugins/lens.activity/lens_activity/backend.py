@@ -481,6 +481,17 @@ _PROOF_NEGATION_RE = re.compile(
     r"\b(?:do\s+not|don['’]t|dont|never|stop|hold|wait|cancel|abort|refuse|no\s+merge|not\s+yet|not\s+ready)\b",
     re.IGNORECASE,
 )
+_PROOF_QUESTION_RE = re.compile(
+    r"\b(?:should\s+(?:i|we|you)|can\s+(?:i|we|you)|could\s+(?:i|we|you)|shall\s+(?:i|we)|"
+    r"would\s+you|do\s+you\s+want|may\s+(?:i|we)|is\s+it\s+ok(?:ay)?|are\s+we\s+ready)\b",
+    re.IGNORECASE,
+)
+_PROOF_EXCLUSION_OR_CONDITION_RE = re.compile(
+    r"\b(?:except|excluding|exclude|without|other\s+than|leave\s+out|skip|skipping|omit|omitting|"
+    r"but\s+not|not\s+including|only\s+if|unless|whether|maybe|might|perhaps|not\s+sure|"
+    r"later|after\s+you|once\s+you|before\s+you|if\s+(?:you|it|the|that|all))\b",
+    re.IGNORECASE,
+)
 _PROOF_APPROVAL_RE = re.compile(
     r"\b(?:approve\s+(?:all|everything|them|the\s+(?:queue|changes|merges|ready\s+changes))"
     r"|merge\s+(?:all|everything|them|the\s+(?:queue|changes|ready\s+changes))"
@@ -495,7 +506,44 @@ _PROOF_BRANCH_HINT_RE = re.compile(
 _PROOF_NON_BRANCH_WORDS = frozenset({
     "all", "everything", "now", "me", "us", "them", "today", "tonight", "review",
     "merge", "merging", "release", "changes", "ready", "queue", "this", "that", "it",
+    "project", "the", "our", "my",
 })
+
+
+def _project_scope_tokens(project_id: str) -> set[str]:
+    """Return case-folded identifiers (project_id and display name) that name ``project_id``."""
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    tokens: set[str] = set()
+    clean_pid = (project_id or "").strip()
+    if clean_pid:
+        tokens.add(clean_pid.lower())
+    if not clean_pid:
+        return tokens
+    try:
+        with _connect_ui_cache_db() as conn:
+            row = conn.execute(
+                "SELECT name FROM projects WHERE id = ? LIMIT 1",
+                (clean_pid,),
+            ).fetchone()
+            if row and row[0]:
+                name = str(row[0]).strip().lower()
+                if name:
+                    tokens.add(name)
+    except Exception:
+        pass
+    return tokens
+
+
+def _body_mentions_token(body: str, token: str) -> bool:
+    clean = (token or "").strip()
+    if not clean:
+        return False
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9._/-]){re.escape(clean)}(?![A-Za-z0-9._/-])",
+        re.IGNORECASE,
+    )
+    return bool(pattern.search(body))
 
 
 def _thread_belongs_to_project(project_id: str, thread_ref: str) -> bool:
@@ -568,23 +616,38 @@ async def _verify_operator_approval_proof(
             f"Approval proof message exceeds maximum length ({MAX_PROOF_TEXT_CHARS} characters)"
         )
 
-    # Require explicit affirmative approval wording and reject any negation or unrelated text.
+    # Require unambiguous affirmative consent: reject questions, negations, exclusions, or conditions.
+    if "?" in raw_body or _PROOF_QUESTION_RE.search(raw_body):
+        raise ToolInvalidInputError(
+            "Approval proof message is a question, not unambiguous merge consent"
+        )
     if _PROOF_NEGATION_RE.search(raw_body):
         raise ToolInvalidInputError("Approval proof message contains a refusal or hold instruction")
+    if _PROOF_EXCLUSION_OR_CONDITION_RE.search(raw_body):
+        raise ToolInvalidInputError(
+            "Approval proof message contains an exclusion or condition; approve-all requires unconditional consent"
+        )
     if not _PROOF_APPROVAL_RE.search(raw_body):
         raise ToolInvalidInputError(
             "Approval proof message does not contain an explicit approve-all or merge-all instruction"
         )
-    # If the message explicitly names a branch ("for main" / "into nightly"), it must match target_branch.
-    clean_target_l = (target_branch or "").strip().lower()
+
+    # Require explicit target-branch scoping and reject any conflicting branch target.
+    clean_target = (target_branch or "").strip()
+    clean_target_l = clean_target.lower()
+    project_tokens = _project_scope_tokens(project_id)
     for match in _PROOF_BRANCH_HINT_RE.finditer(raw_body):
         hint = match.group(1).strip().rstrip(".,;:!?").lower()
-        if hint in _PROOF_NON_BRANCH_WORDS:
+        if hint in _PROOF_NON_BRANCH_WORDS or hint in project_tokens:
             continue
         if clean_target_l and hint != clean_target_l:
             raise ToolInvalidInputError(
                 f"Approval proof message targets '{hint}', not '{target_branch}'"
             )
+    if not clean_target or not _body_mentions_token(raw_body, clean_target):
+        raise ToolInvalidInputError(
+            f"Approval proof message must explicitly name target branch '{target_branch}'"
+        )
 
     sender = str(raw_msg.get("from") or "").strip()
     if not sender:
@@ -637,6 +700,10 @@ async def _verify_operator_approval_proof(
                 if val:
                     caller_tokens.add(val)
 
+    msg_project_id = str(raw_msg.get("projectId") or raw_msg.get("project_id") or "").strip()
+    if msg_project_id and msg_project_id != project_id:
+        raise ToolInvalidInputError("Approval proof message belongs to a different project")
+
     recipient_label = caller_name or "PM"
     if scope == "dm":
         dm_hint = (target or thread).strip()
@@ -646,14 +713,14 @@ async def _verify_operator_approval_proof(
             raise ToolInvalidInputError("Approval proof DM is missing its verified recipient")
         if dm_hint.lower() not in caller_tokens:
             raise ToolInvalidInputError("Approval proof DM was addressed to a different recipient")
+        if not msg_project_id and not any(_body_mentions_token(raw_body, tok) for tok in project_tokens):
+            raise ToolInvalidInputError(
+                "Approval proof DM must be scoped to this project (matching projectId or explicit project name)"
+            )
     else:
         if not thread:
             raise ToolInvalidInputError("Approval proof thread message is missing its thread")
-        msg_project_id = str(raw_msg.get("projectId") or raw_msg.get("project_id") or "").strip()
-        if msg_project_id:
-            if msg_project_id != project_id:
-                raise ToolInvalidInputError("Approval proof thread belongs to a different project")
-        elif not _thread_belongs_to_project(project_id, thread):
+        if not msg_project_id and not _thread_belongs_to_project(project_id, thread):
             raise ToolInvalidInputError("Approval proof thread is not linked to this project")
         recipient_label = thread
 

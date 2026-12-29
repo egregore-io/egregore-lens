@@ -2583,6 +2583,12 @@ def _read_ticket_status_and_latest_author(item_id: str) -> tuple[str, str]:
     return (str(row[0]) if row else ""), (str(upd[0]) if upd else "")
 
 
+def _merge_for_review(repo_root: Path, branch: str) -> None:
+    """Land the branch before exercising pass-time closing and withdrawal."""
+    git(repo_root, "checkout", "-q", "main")
+    git(repo_root, "merge", "-q", "--no-edit", branch)
+
+
 def test_pass_closes_core_and_child_tickets_ignores_related_and_reopens_cleanly_on_withdraw(
     world: ChangesWorld, tmp_path: Path
 ):
@@ -2628,6 +2634,7 @@ def test_pass_closes_core_and_child_tickets_ignores_related_and_reopens_cleanly_
     git(repo_root, "add", "work.ts")
     git(repo_root, "commit", "-q", "-m", f"Implement feature ({commit_only.ref})", at=1_700_000_100)
 
+    _merge_for_review(repo_root, branch_name)
     change_key = f"{repo_id}:branch:{branch_name}"
     world.run("activity.change_link_ticket", projectId=project_id, changeKey=change_key, ticketRef=extra_ticket.ref)
 
@@ -2759,6 +2766,7 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
     assert _read_ticket_status_and_latest_author(core.id)[0] == "in_progress"
     assert _read_ticket_status_and_latest_author(child_plain.id)[0] == "todo"
 
+    _merge_for_review(repo_root, "plain-second-part")
     # Now branch 2 is the LAST unpassed change for core -> preview says it closes core and child_plain,
     # while child_own_branch stays open because of its own unpassed branch.
     detail_two = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch="plain-second-part")
@@ -2803,6 +2811,7 @@ def test_pass_waits_for_last_unpassed_change_and_agent_pass_respects_board_refus
     assert _read_ticket_status_and_latest_author(child_own_branch.id)[0] == "in_progress"
 
     # If Action Board refuses closing when child's own branch passes, the pass STILL counts and says what was not closed.
+    _merge_for_review(repo_root, branch_child)
     ck_child = f"{repo_id}:branch:{branch_child}"
 
     async def _refuse_close(*_args: Any, **_kwargs: Any) -> Any:
@@ -2991,6 +3000,7 @@ def test_in_progress_sibling_blocks_closing_while_older_and_stale_branches_do_no
     # Once the recent clock advances so br_wip is also older than 7 days, passing closes the ticket
     # while naming both stale branches (and still ignoring the pre-enabledAt older branch).
     monkeypatch.setattr(ChangesStore, "now_ms", lambda _self: (base_now_s + eight_days_s) * 1000)
+    _merge_for_review(repo_root, br_ready)
     detail_after = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_ready)
     assert detail_after["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
     assert detail_after["passPlan"]["keptOpen"] == []
@@ -3029,6 +3039,7 @@ def test_branch_name_overrides_reused_worktree_folder_ticket(
     git(reused_wt, "add", "work.ts")
     git(reused_wt, "commit", "-q", "-m", "New work", at=1_700_000_100)
 
+    _merge_for_review(repo_root, br_new)
     detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_new)
     assert detail["passPlan"]["coreStatus"] == "clear"
     assert detail["passPlan"]["coreTicket"]["ref"] == new_ticket.ref
@@ -3060,6 +3071,7 @@ def test_second_pass_and_pass_then_stop_preserve_and_restore_closed_tickets(
     (repo_root / "work.ts").write_text("export const x = 1;\n", encoding="utf-8")
     git(repo_root, "add", "work.ts")
     git(repo_root, "commit", "-q", "-m", "Work", at=1_700_000_100)
+    _merge_for_review(repo_root, br)
     ck = f"{repo_id}:branch:{br}"
 
     # 1. First pass closes core and child; second pass by same reviewer keeps both in closed list.
@@ -3122,6 +3134,7 @@ def test_two_reviewers_pass_transfer_on_withdraw_and_stop_blocks_pass_closing(
     (repo_root / "work.ts").write_text("export const ok = 1;\n", encoding="utf-8")
     git(repo_root, "add", "work.ts")
     git(repo_root, "commit", "-q", "-m", "Work", at=1_700_000_100)
+    _merge_for_review(repo_root, br)
     ck = f"{repo_id}:branch:{br}"
 
     world.tool(
@@ -3540,10 +3553,13 @@ def test_ticket_without_project_gets_review_message_link_and_shows_reviewer_on_c
     assert expected_link in rev_msgs[0]["body"]
     assert "activity__change_explain" in rev_msgs[0]["body"]
 
-    # The change itself shows the named reviewer (NOT "No reviewer yet") and closes the ticket on pass.
+    # Before merge the named reviewer can pass without closing the ticket.
     detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_name)
     assert detail["reviewerName"] == REVIEWER.name
     assert detail["gate"]["reason"] == f"Waiting for {REVIEWER.name}"
+    assert detail["passPlan"]["willClose"] == []
+    _merge_for_review(repo_root, branch_name)
+    detail = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=branch_name)
     assert detail["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
 
     world.run(
@@ -3836,6 +3852,7 @@ def test_ticket_closing_uses_same_review_pass_rule_on_reassigned_reviewer(
     world.run("activity.change_verdict", projectId=project_id, changeKey=ck_two, verdict="pass")
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "in_progress"
 
+    _merge_for_review(repo_root, br_one)
     # Once Reviewer B passes branch 1, the ticket closes cleanly.
     world.tool("activity__change_verdict", rev_b, projectId=project_id, changeKey=ck_one, verdict="pass")
     assert _read_ticket_status_and_latest_author(ticket.id)[0] == "done"
@@ -3913,6 +3930,7 @@ def test_other_unpassed_or_stopped_merge_keeps_ticket_open_in_preview_and_closin
     world.run("activity.change_verdict", projectId=project_id, changeKey=merge_ck, verdict="pass")
     world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=merge_ck, verdict="withdraw")
 
+    _merge_for_review(repo_root, br_open)
     detail_clear = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_open)
     assert detail_clear["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
     assert detail_clear["passPlan"]["keptOpen"] == []
@@ -4112,6 +4130,7 @@ def test_stopped_merge_beyond_100_merges_still_blocks_ticket_closing(
     world.tool("activity__change_verdict", REVIEWER, projectId=project_id, changeKey=oldest_ck, verdict="withdraw")
     world.run("activity.change_verdict", projectId=project_id, changeKey=oldest_ck, verdict="pass")
 
+    _merge_for_review(repo_root, br_open)
     detail_clear = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_open)
     assert detail_clear["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
     world.run("activity.change_verdict", projectId=project_id, changeKey=open_ck, verdict="pass")
@@ -5676,8 +5695,24 @@ def test_merge_autocloses_core_and_children_once_respecting_stops_cutoff_and_oth
     (repo_root / "core.txt").write_text("core\n", encoding="utf-8")
     git(repo_root, "add", "core.txt")
     git(repo_root, "commit", "-q", "-m", f"Work for {core.ref}", at=1_700_000_200)
-    core_tip = git(repo_root, "rev-parse", "HEAD")
-    _seed_reviewer_pass(world, project_id, f"{repo_id}:branch:{br_core}", core_tip)
+    world.tool(
+        "activity__change_explain", REVIEWER, projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_core}", title="Complete the core change",
+        summary="The core file is ready for merge.", before="Only the base file existed.",
+        now="The branch includes the core file.", importance="normal", tags=["Core"],
+    )
+    passed = world.tool(
+        "activity__change_verdict",
+        REVIEWER,
+        projectId=project_id,
+        changeKey=f"{repo_id}:branch:{br_core}",
+        verdict="pass",
+        reason="Approved",
+    )["verdict"]
+    assert passed["verdict"] == "pass"
+    assert _read_ticket_status_and_latest_author(core.id)[0] == "in_review"
+    assert _read_ticket_status_and_latest_author(child.id)[0] == "in_progress"
+    assert passed["ticketEffects"]["closed"] == []
     git(repo_root, "checkout", "-q", "main")
     git(repo_root, "merge", "-q", "--no-ff", "-m", f"Merge branch '{br_core}'", br_core, at=1_700_000_250)
     core_merge_oid = git(repo_root, "rev-parse", "HEAD")
@@ -6989,7 +7024,8 @@ def test_still_to_do_note_in_progress_merge_guard_and_manual_done(
 
     world.run("activity.change_verdict", projectId=project_id, changeKey=ck_rev, verdict="withdraw")
     detail_cleared = world.run("activity.change_detail", projectId=project_id, repoId=repo_id, branch=br_rev)
-    assert detail_cleared["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+    assert detail_cleared["passPlan"]["willClose"] == []
+    assert detail_cleared["passPlan"]["keptOpen"] == []
     assert br_stale in detail_cleared["passPlan"]["note"]
 
     # 5. A new "Still to do:" in comment_entries holds the ticket open on merge, too; manual Done still works.
@@ -7110,6 +7146,7 @@ def test_sibling_pass_tip_binding_and_deleted_merged_branch_pass_counting(
     assert "new commits" in raced["ticketEffects"]["note"].lower()
     assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "in_progress"
 
+    _merge_for_review(repo_root, br_a)
     # A fresh pass on A v3 (no race) closes the ticket cleanly.
     world.run("activity.change_verdict", projectId=project_id, changeKey=ck_a, verdict="pass")
     assert _read_ticket_status_and_latest_author(t_tip.id)[0] == "done"
@@ -7220,7 +7257,8 @@ def test_split_change_detail_and_files_endpoints_return_coherent_head_and_pass_p
     assert files_bundle["additions"] == 4
     assert files_bundle["deletions"] == 0
     assert files_bundle["passPlan"] is not None
-    assert files_bundle["passPlan"]["buttonLabel"] == f"Pass and close {ticket.ref}"
+    assert files_bundle["passPlan"]["willClose"] == []
+    assert files_bundle["passPlan"]["buttonLabel"] == "Pass it"
 
 
 def test_branch_merged_another_way_detected_by_patch_and_noop_merge_and_cached(

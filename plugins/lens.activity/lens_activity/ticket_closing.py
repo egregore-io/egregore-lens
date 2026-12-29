@@ -813,6 +813,7 @@ def plan_pass_ticket_closing(
     for_actor_id: str | None = None,
     live_agents: Mapping[str, tuple[str, str]] | None = None,
     auto_close: bool = False,
+    confirmed_merge: bool = False,
 ) -> dict[str, Any]:
     """Compute which tickets a pass would close, and the exact button label and plain-word notes."""
     from lens.domains.projects.action_column_rules import read_scope_columns
@@ -1029,6 +1030,22 @@ def plan_pass_ticket_closing(
                     "isChild": True,
                 }
             )
+
+    # The preview and the board write must agree. A verdict alone is not merge
+    # evidence, including when the branch detail could not be read.
+    if will_close and not (auto_close or confirmed_merge or raw_detail.get("merged")):
+        return {
+            "coreStatus": "clear",
+            "coreTicket": core_wire,
+            "ambiguousRefs": [],
+            "willClose": [],
+            "keptOpen": kept_open,
+            "buttonLabel": "Pass it",
+            "note": (
+                kept_open[0]["message"] if kept_open
+                else f"{core.ref} stays open until merge{_stale_branches_clause(core_stale)}."
+            ),
+        }
 
     closes_core = any(not entry["isChild"] for entry in will_close)
     closed_children = sum(1 for entry in will_close if entry["isChild"])
@@ -2886,6 +2903,7 @@ async def apply_resolution_ticket_effects(
                 notes=notes,
                 needs_you_by_change=needs_you_by_change,
                 for_actor_id=None,
+                confirmed_merge=True,
                 live_agents=live_agents,
             )
             return {"stopped": False, "plan": plan, "raw": raw_item}
@@ -3193,6 +3211,7 @@ async def apply_manual_gate_event(
                     notes=notes,
                     needs_you_by_change=needs_you_by_change,
                     for_actor_id="operator",
+                    confirmed_merge=True,
                     live_agents=live_agents,
                 )
 

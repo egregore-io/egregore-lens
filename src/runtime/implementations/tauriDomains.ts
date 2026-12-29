@@ -2588,9 +2588,81 @@ export interface JiraExternalReporter {
   displayName: string;
   avatarUrl?: string;
 }
+export interface JiraExternalAssignee {
+  source: "jira";
+  accountId: string;
+  displayName: string;
+  avatarUrl?: string;
+}
+export interface JiraAssignableUser {
+  accountId: string;
+  displayName: string;
+  avatarUrl?: string;
+}
+export interface JiraListUsersInput {
+  projectId?: string;
+  connectionId?: string;
+  jiraProjectKey?: string;
+  query?: string;
+}
+export interface JiraListUsersResult {
+  ok: boolean;
+  users: JiraAssignableUser[];
+  projectKey?: string;
+  tokenRejected?: boolean;
+  error?: string;
+}
+export interface ProjectPersonEntry {
+  personId: string;
+  name: string;
+  kind: "contact" | "member";
+  jiraLinked: boolean;
+  jiraAccountId: string;
+  jiraDisplayName: string;
+  jiraAvatarUrl: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+export interface JiraListPeopleResult {
+  ok: boolean;
+  projectId: string;
+  jiraConnected: boolean;
+  connectionId: string | null;
+  you: ProjectPersonEntry;
+  people: ProjectPersonEntry[];
+  error?: string;
+}
+export interface JiraUpsertPersonInput {
+  projectId: string;
+  personId?: string;
+  name: string;
+  kind?: "contact" | "member";
+}
+export interface JiraUpsertPersonResult extends Partial<JiraListPeopleResult> {
+  ok: boolean;
+  personId?: string;
+  error?: string;
+}
+export interface JiraLinkPersonInput {
+  projectId: string;
+  personId?: string;
+  jiraAccountId?: string | null;
+  jiraDisplayName?: string;
+  jiraAvatarUrl?: string;
+  personName?: string;
+  personKind?: "contact" | "member";
+}
+export interface JiraLinkPersonResult extends Partial<JiraListPeopleResult> {
+  ok: boolean;
+  personId?: string;
+  error?: string;
+}
 export interface JiraConflictField {
   local: string;
   remote: string;
+  localOwnerId?: string;
+  remoteOwnerId?: string;
+  remoteAccountId?: string;
 }
 export interface JiraSyncConflict {
   detectedAt: number;
@@ -2662,6 +2734,7 @@ export interface JiraIssueLink {
   conflict?: JiraSyncConflict;
   externalReporter?: JiraExternalReporter;
   externalReporterLabel?: string;
+  externalAssignee?: JiraExternalAssignee;
 }
 
 export function listJiraConnections() {
@@ -2738,6 +2811,41 @@ export function setJiraStatusMapping(input: JiraSetStatusMappingInput) {
   return invokeBackend<JiraSetStatusMappingResult>("board.jira_set_status_mapping", {
     projectId,
     statusMapping,
+  });
+}
+export function listJiraUsers(input: JiraListUsersInput) {
+  const { projectId, connectionId, jiraProjectKey, query } = input;
+  return invokeBackend<JiraListUsersResult>("board.jira_list_users", {
+    ...(projectId !== undefined ? { projectId } : {}),
+    ...(connectionId !== undefined ? { connectionId } : {}),
+    ...(jiraProjectKey !== undefined ? { jiraProjectKey } : {}),
+    ...(query !== undefined ? { query } : {}),
+  });
+}
+export function listJiraPeople(input: { projectId: string }) {
+  return invokeBackend<JiraListPeopleResult>("board.jira_list_people", {
+    projectId: input.projectId,
+  });
+}
+export function upsertJiraPerson(input: JiraUpsertPersonInput) {
+  const { projectId, personId, name, kind } = input;
+  return invokeBackend<JiraUpsertPersonResult>("board.jira_upsert_person", {
+    projectId,
+    ...(personId !== undefined ? { personId } : {}),
+    name,
+    ...(kind !== undefined ? { kind } : {}),
+  });
+}
+export function linkJiraPerson(input: JiraLinkPersonInput) {
+  const { projectId, personId, jiraAccountId, jiraDisplayName, jiraAvatarUrl, personName, personKind } = input;
+  return invokeBackend<JiraLinkPersonResult>("board.jira_link_person", {
+    projectId,
+    ...(personId !== undefined ? { personId } : {}),
+    ...(jiraAccountId !== undefined ? { jiraAccountId } : {}),
+    ...(jiraDisplayName !== undefined ? { jiraDisplayName } : {}),
+    ...(jiraAvatarUrl !== undefined ? { jiraAvatarUrl } : {}),
+    ...(personName !== undefined ? { personName } : {}),
+    ...(personKind !== undefined ? { personKind } : {}),
   });
 }
 export function getJiraDisconnectImpact(input: { connectionId: string }) {

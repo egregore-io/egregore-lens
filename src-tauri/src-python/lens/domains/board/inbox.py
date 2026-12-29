@@ -34,7 +34,14 @@ from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 SenderFn = Callable[..., str]
 DEFAULT_OVERFLOW_MAX_CHARS = 1800
-_NON_AGENT_RECIPIENTS = frozenset({"", "unassigned"})
+_NON_AGENT_RECIPIENTS = frozenset({"", "unassigned", "you", "me", "operator"})
+
+
+def _is_non_agent_recipient(recipient_id: str) -> bool:
+    clean = str(recipient_id or "").strip()
+    if clean.lower() in _NON_AGENT_RECIPIENTS:
+        return True
+    return len(clean) > 2 and clean.startswith("p_") and not any(ch.isspace() for ch in clean)
 # Good to know, nothing to do: these never start a turn. They go along with another notice, or
 # reach an agent while it is in a turn anyway.
 QUIET_RULES = frozenset({"closed_by_person", "reopened_by_person"})
@@ -416,7 +423,7 @@ def evaluate_inbox_digests(
         ]
         state_updates: list[tuple[str, int | None, int, int]] = []
         for recipient_id in recipients:
-            if recipient_id.strip().lower() in _NON_AGENT_RECIPIENTS:
+            if _is_non_agent_recipient(recipient_id):
                 continue
             unread = conn.execute(
                 """

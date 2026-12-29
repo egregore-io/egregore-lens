@@ -7,9 +7,14 @@
 
 const OPAQUE_AGENT_ID = /^(?:a_|agt_)[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const OPAQUE_SESSION_ID = /^s_[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const OPAQUE_PERSON_ID = /^p_[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 export function isOpaqueAgentId(value: string | null | undefined): boolean {
   return typeof value === "string" && OPAQUE_AGENT_ID.test(value.trim());
+}
+
+export function isOpaquePersonId(value: string | null | undefined): boolean {
+  return typeof value === "string" && OPAQUE_PERSON_ID.test(value.trim());
 }
 
 export function isOpaqueSessionId(value: string | null | undefined): boolean {

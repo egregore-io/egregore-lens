@@ -4,12 +4,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import type { LensRuntimeContract } from "@/runtime";
 import { LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
+import * as host from "@/ui/extensions/host";
 import { EMPTY_DRAFT, normalizeActionItem, type ActionItem } from "../actionBoardModel";
 import type { ListSignals } from "../actionBoardListModel";
+import { ActionDetail } from "../ActionBoardDetail";
 import { TicketPage } from "../TicketPage";
 import { BoardTicketCard } from "../ActionBoardTicketCard";
+import { TicketOwnerMenu } from "../TicketStanding";
+import { fakeJiraDoor } from "./jiraFakeDoor.testkit";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const URL_45 = "https://fake-demo.example.invalid/browse/DEMO-45";
 const base: ActionItem = {
@@ -108,6 +115,207 @@ describe("Ticket details: Jira row", () => {
       itemId: "board-1802",
       choices: { title: "remote" },
     });
+  });
+
+  it("renders Owner conflict with faces and resolves on Keep Lens", () => {
+    resolveConflictMock.mockClear();
+    const conflicted = withJira({
+      issueKey: "DEMO-45",
+      url: URL_45,
+      syncState: "error",
+      conflict: {
+        detectedAt: 4_000,
+        issueKey: "DEMO-45",
+        fields: {
+          assignee: { local: "Jordan Lee", remote: "Devon Brooks", localOwnerId: "p_1", remoteOwnerId: "p_2" },
+        },
+      },
+    });
+    const { container } = render(<LensRuntimeProvider runtime={runtime}>
+      <TicketPage item={conflicted} editing={false} story="Story" subtasks={null} comments={null} related={null} />
+    </LensRuntimeProvider>);
+    const panel = container.querySelector(".lens-jira-conflict") as HTMLElement;
+    expect(panel.textContent).toContain("Owner");
+    expect(panel.textContent).toContain("Jordan Lee");
+    expect(panel.textContent).toContain("Devon Brooks");
+    fireEvent.click(within(panel).getByRole("button", { name: "Keep Lens" }));
+    expect(resolveConflictMock).toHaveBeenCalledWith({
+      itemId: "board-1802",
+      choices: { assignee: "local" },
+    });
+  });
+
+  it("shows unknown Jira assignee with from Jira badge and Link menu, and You/People/Agents in owner menu", async () => {
+    const { door } = fakeJiraDoor();
+    const extItem = normalizeActionItem({
+      ...base,
+      egregoreProjectId: "a",
+      assignee: { type: "user", id: "" },
+      metadata: {
+        jira: {
+          issueKey: "DEMO-45",
+          url: URL_45,
+          syncState: "synced",
+          externalAssignee: { source: "jira", accountId: "acc-1", displayName: "Jordan Lee" },
+        },
+      },
+    })!;
+    const assign = vi.fn();
+    const { container } = render(
+      <LensRuntimeProvider runtime={runtime}>
+        <TicketOwnerMenu
+          item={extItem}
+          name=""
+          owner={{
+            candidates: [{ id: "a_s_builder", label: "Builder" }],
+            you: { id: "you", label: "You", jiraLinked: false },
+            people: [{ id: "p_2", label: "Avery Quinn", jiraLinked: false }],
+            jiraConnected: true,
+            busy: false,
+            assign,
+          }}
+          jiraDoor={door}
+        />
+      </LensRuntimeProvider>,
+    );
+    expect(container.textContent).toContain("Jordan Lee");
+    expect(container.textContent).toContain("from Jira");
+    const linkBtn = within(container).getByRole("button", { name: "Link Jordan Lee from Jira" });
+    expect(linkBtn).toBeTruthy();
+
+    // Open owner menu and verify You / People / Agents headings + "not in Jira" tag.
+    const trigger = within(container).getByRole("button", { name: "Change owner: Jordan Lee" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const search = await within(document.body).findByRole("searchbox", { name: "Search owner" });
+    expect(search).toBeTruthy();
+    expect(document.body.textContent).toContain("People");
+    expect(document.body.textContent).toContain("Agents");
+    expect(document.body.textContent).toContain("not in Jira");
+    fireEvent.change(search, { target: { value: "Avery" } });
+    fireEvent.click(await within(document.body).findByRole("menuitem", { name: /Avery Quinn/ }));
+    expect(assign).toHaveBeenCalledWith("p_2");
+  });
+
+  it("keeps the current person owner in the menu with a tick and matching face", async () => {
+    const ownedItem = normalizeActionItem({
+      ...base,
+      egregoreProjectId: "a",
+      assignee: { type: "user", id: "p_1" },
+    })!;
+    const assign = vi.fn();
+    const { container } = render(
+      <LensRuntimeProvider runtime={runtime}>
+        <TicketOwnerMenu
+          item={ownedItem}
+          name="Jordan Lee"
+          owner={{
+            candidates: [{ id: "a_s_builder", label: "Builder" }],
+            you: { id: "you", label: "Samira Patel", jiraLinked: true },
+            people: [
+              { id: "p_1", label: "Jordan Lee", jiraLinked: true },
+              { id: "p_2", label: "Avery Quinn", jiraLinked: false },
+            ],
+            jiraConnected: true,
+            busy: false,
+            assign,
+          }}
+        />
+      </LensRuntimeProvider>,
+    );
+    const trigger = within(container).getByRole("button", { name: "Change owner: Jordan Lee" });
+    const triggerFaceHtml = trigger.querySelector(".lens-task-owner-mark")?.innerHTML;
+    expect(triggerFaceHtml).toBeTruthy();
+
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const currentItem = await within(document.body).findByRole("menuitem", { name: /Jordan Lee/ });
+    expect(currentItem.getAttribute("data-selected")).toBe("");
+    expect(currentItem.querySelector(".lens-owner-menu-check")).toBeTruthy();
+    expect(currentItem.querySelector(".lens-task-owner-mark")?.innerHTML).toBe(triggerFaceHtml);
+  });
+
+  it("shows async Link failure outside the closed dropdown and ticks the current agent in ActionDetail", async () => {
+    const { door } = fakeJiraDoor();
+    door.jiraLinkPerson.mockRejectedValueOnce(new Error("HTTP 503 upstream timeout"));
+    const extItem = normalizeActionItem({
+      ...base,
+      egregoreProjectId: "a",
+      assignee: { type: "user", id: "" },
+      metadata: {
+        jira: {
+          issueKey: "DEMO-45",
+          url: URL_45,
+          syncState: "synced",
+          externalAssignee: { source: "jira", accountId: "acc-9", displayName: "Riley Chen" },
+        },
+      },
+    })!;
+    const { container } = render(
+      <LensRuntimeProvider runtime={runtime}>
+        <TicketOwnerMenu item={extItem} name="" owner={null} jiraDoor={door} />
+      </LensRuntimeProvider>,
+    );
+    const linkBtn = within(container).getByRole("button", { name: "Link Riley Chen from Jira" });
+    fireEvent.keyDown(linkBtn, { key: "Enter" });
+    fireEvent.click(await within(document.body).findByRole("menuitem", { name: /Add Riley Chen to project/ }));
+    const alert = await within(container).findByRole("alert");
+    expect(alert.textContent).toContain("Jira can't be reached right now.");
+    expect(alert.textContent).not.toContain("503");
+
+    // Real ActionDetail path must retain the currently assigned agent in ownerControl.candidates so the menu ticks it.
+    cleanup();
+    vi.spyOn(host, "useProjectCommentDelivery").mockReturnValue({
+      targets: [
+        { label: "Builder", recipient: { targetId: "a_s_builder" } },
+        { label: "Reviewer", recipient: { targetId: "a_s_reviewer" } },
+      ],
+      projectManagerLinkId: null,
+      ownerLinkId: null,
+      unavailableReason: null,
+      send: vi.fn(),
+    } as unknown as ReturnType<typeof host.useProjectCommentDelivery>);
+    const agentItem = normalizeActionItem({
+      ...base,
+      egregoreProjectId: "a",
+      project: "Atlas",
+      assignee: { type: "profile", id: "a_s_builder" },
+    })!;
+    const detailRuntime = {
+      ...runtime,
+      actionItems: {
+        ...runtime.actionItems,
+        listBoardLinks: async () => ({ links: [] }),
+        jiraListPeople: door.jiraListPeople,
+      },
+    } as unknown as LensRuntimeContract;
+    const { container: detailEl } = render(
+      <LensRuntimeProvider runtime={detailRuntime}>
+        <ActionDetail
+          selected={agentItem}
+          stored={agentItem}
+          draft={agentItem}
+          editing={false}
+          pendingSave={false}
+          changingStatus={false}
+          dirty={false}
+          projectNameById={new Map([["a", "Atlas"]])}
+          projects={[]}
+          onAssign={vi.fn()}
+          onChange={vi.fn()}
+          onSave={vi.fn()}
+          onCancel={vi.fn()}
+          onClose={vi.fn()}
+          onStatusChange={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          deleteState={{ phase: "idle", error: null }}
+        />
+      </LensRuntimeProvider>,
+    );
+    const ownerTrigger = within(detailEl).getByRole("button", { name: /^Change owner:/ });
+    fireEvent.keyDown(ownerTrigger, { key: "Enter" });
+    const builderMenuItem = await within(document.body).findByRole("menuitem", { name: /Builder/ });
+    expect(builderMenuItem.getAttribute("data-selected")).toBe("");
+    expect(builderMenuItem.querySelector(".lens-owner-menu-check")).toBeTruthy();
   });
 });
 

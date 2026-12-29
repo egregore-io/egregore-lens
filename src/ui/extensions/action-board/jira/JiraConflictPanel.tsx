@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
+import { Identicon, OperatorFace } from "@/ui/design/primitives";
+import { isPersonAssignee, useOperatorProfile } from "@/ui/extensions/host";
 import type { JiraSyncConflict } from "@/runtime/types/projects";
 import { resolveJiraDoor, type JiraBoardDoor } from "./jiraBoard";
 import "./jira.css";
@@ -8,7 +10,44 @@ const FIELD_LABELS: Record<string, string> = {
   title: "Title",
   description: "Description",
   priority: "Priority",
+  assignee: "Owner",
 };
+
+function ConflictOwnerValue({
+  label,
+  ownerId,
+}: {
+  label: string;
+  ownerId?: string;
+}) {
+  const { snapshot } = useOperatorProfile();
+  const profile = snapshot.connected ? snapshot.profile : null;
+  const fromJira = /\s*\(from Jira\)$/i.test(label);
+  const cleanLabel = label.replace(/\s*\(from Jira\)$/i, "").trim() || "Nobody";
+  const isYou = isPersonAssignee(ownerId) || cleanLabel.toLowerCase() === "you";
+  const shownName = isYou && profile?.name ? profile.name : cleanLabel;
+  const isNobody = !shownName || shownName.toLowerCase() === "nobody";
+
+  return (
+    <div className="lens-jira-conflict-owner">
+      {isNobody ? (
+        <span className="lens-task-owner-mark lens-task-owner-none" aria-hidden="true" />
+      ) : isYou && profile ? (
+        <OperatorFace
+          avatar={profile.avatar}
+          identityId={profile.id}
+          name={profile.name}
+          size={18}
+          className="lens-jira-person-avatar"
+        />
+      ) : (
+        <Identicon seed={shownName} className="lens-jira-person-avatar" />
+      )}
+      <span>{shownName}</span>
+      {fromJira && <small className="lens-jira-from-tag">from Jira</small>}
+    </div>
+  );
+}
 
 /**
  * Shown on a ticket when both Lens and Jira edited the same field(s) since the
@@ -109,11 +148,19 @@ export function JiraConflictPanel({
               <div className="lens-jira-conflict-compare">
                 <div>
                   <small>Lens</small>
-                  <pre>{values.local || "—"}</pre>
+                  {field === "assignee" ? (
+                    <ConflictOwnerValue label={values.local} ownerId={values.localOwnerId} />
+                  ) : (
+                    <pre>{values.local || "—"}</pre>
+                  )}
                 </div>
                 <div>
                   <small>Jira</small>
-                  <pre>{values.remote || "—"}</pre>
+                  {field === "assignee" ? (
+                    <ConflictOwnerValue label={values.remote} ownerId={values.remoteOwnerId} />
+                  ) : (
+                    <pre>{values.remote || "—"}</pre>
+                  )}
                 </div>
               </div>
             </div>

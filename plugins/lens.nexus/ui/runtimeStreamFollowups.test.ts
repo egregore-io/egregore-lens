@@ -207,4 +207,82 @@ describe("unique producer anchor occurrence mismatch fallback", () => {
     const rows = await createUi(saved, live);
     expect(rows.filter((r) => r.tool?.id === "tool_repeat")).toHaveLength(2);
   });
+
+  it("keeps identical tool calls with differing occurrenceIds separate across distinct turnIds", async () => {
+    const saved = [
+      hookRecord(
+        1,
+        "tool_call",
+        {
+          id: "tool_turn_reuse",
+          turnId: "turn_a",
+          occurrenceId: "occ_turn_a",
+          tool: "read",
+          status: "done",
+          input: { path: "a.ts" },
+          content: "contents",
+        },
+        10,
+      ),
+    ];
+    const live = [
+      {
+        id: "live-tool-turn-b",
+        turnId: "turn_b",
+        occurrenceId: "occ_turn_b",
+        role: "tool",
+        when: 20,
+        text: "",
+        sourceSeq: 20,
+        tool: {
+          id: "tool_turn_reuse",
+          name: "read",
+          status: "done",
+          args: JSON.stringify({ path: "a.ts" }),
+          result: "contents",
+        },
+      },
+    ];
+    const rows = await createUi(saved, live);
+    expect(rows.filter((r) => r.tool?.id === "tool_turn_reuse")).toHaveLength(2);
+  });
+
+  it("collapses identical tool calls with differing occurrenceIds within the same turnId", async () => {
+    const saved = [
+      hookRecord(
+        1,
+        "tool_call",
+        {
+          id: "tool_same_turn",
+          turnId: "turn_a",
+          occurrenceId: "occ_boot_1",
+          tool: "read",
+          status: "done",
+          input: { path: "a.ts" },
+          content: "contents",
+        },
+        10,
+      ),
+    ];
+    const live = [
+      {
+        id: "live-tool-same-turn",
+        turnId: "turn_a",
+        occurrenceId: "occ_boot_2",
+        role: "tool",
+        when: 12,
+        text: "",
+        sourceSeq: 12,
+        tool: {
+          id: "tool_same_turn",
+          name: "read",
+          status: "done",
+          args: JSON.stringify({ path: "a.ts" }),
+          result: "contents",
+        },
+      },
+    ];
+    const rows = await createUi(saved, live);
+    expect(rows.filter((r) => r.tool?.id === "tool_same_turn")).toHaveLength(1);
+  });
 });

@@ -9495,15 +9495,29 @@ export class NexusUi {
           args: input ?? previous?.args ?? "",
           result: typeof data.content === "string" ? data.content : previous?.result ?? "",
         };
+        const nativeToolTurnId =
+          (typeof data.turnId === "string" && data.turnId.trim()) ||
+          (typeof data.turn_id === "string" && data.turn_id.trim()) ||
+          (typeof event.turnId === "string" && event.turnId.trim()) ||
+          null;
         if (existing) {
           existing.tool = tool;
+          if (!existing.nativeTurnId && nativeToolTurnId) {
+            existing.nativeTurnId = nativeToolTurnId;
+          }
           updateSavedAnchor(existing, savedProducerOccurrenceId(event, data));
           continue;
         }
         // Only a brand-new tool call closes an open unkeyed text/thinking block;
         // updates/completions for an existing tool call never split it.
         openUnkeyed = null;
-        const row: HistoryRow = { ...base, ...agentFields, body: "", tool };
+        const row: HistoryRow = {
+          ...base,
+          ...agentFields,
+          ...(nativeToolTurnId ? { nativeTurnId: nativeToolTurnId } : {}),
+          body: "",
+          tool,
+        };
         tools.set(data.id, row);
         finalTool = row;
         const toolAnchorId = data.id.trim();

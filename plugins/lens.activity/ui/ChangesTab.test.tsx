@@ -809,3 +809,44 @@ it("shows Waits for your answer for open Needs you questions, build run summary,
   });
   expect(parseChangeUri("lens://project/proj-1/change/repo-1/branch/../escape")).toBeNull();
 });
+
+it("shows a quiet checking-if-merged status while a branch merge check is pending and clears it on refresh", async () => {
+  let pending = true;
+  const harness = createHarness((verb) => {
+    if (verb === "changes_list") {
+      return makeResponse({
+        branches: [
+          makeChange("8888", {
+            kind: "branch",
+            changeKey: "repo-1:branch:feat/check-status",
+            branch: "feat/check-status",
+            merged: false,
+            mergeCheckStatus: pending ? "pending" : null,
+            title: "Pending merge check",
+            gate: {
+              gateId: "review",
+              gateName: "Review",
+              stopped: false,
+              stoppedBy: null,
+              reason: "Nobody has reviewed it yet",
+              turn: "You",
+              passedGateIds: [],
+            },
+          }),
+        ],
+        totalBranches: 1,
+      });
+    }
+    return { ok: true };
+  });
+
+  render(<ChangesTab store={harness.store} projectId="proj-1" />);
+  await screen.findByText(/Branch feat\/check-status · checking if merged/);
+
+  pending = false;
+  harness.emit({ kind: "repo_refresh", projectId: "proj-1", repo: "/tmp/repo" });
+  await waitFor(() => {
+    expect(screen.queryByText(/checking if merged/)).toBeNull();
+  });
+  expect(screen.getByText("Branch feat/check-status")).toBeTruthy();
+});

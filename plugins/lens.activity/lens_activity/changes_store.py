@@ -157,7 +157,7 @@ class ChangeReminder(LensRecord):
 
 
 class BranchMergeCheck(LensRecord):
-    """Cached automatic merged-another-way check per (project, repo, branch) pinned to (tip_oid, line_oid)."""
+    """Cached automatic merged-another-way check per (project, repo, branch) pinned to (tip_oid, target_sig)."""
 
     __store__ = CHANGES_STORE
     __collection__ = "branch_merge_checks"
@@ -167,6 +167,8 @@ class BranchMergeCheck(LensRecord):
     branch: str
     tip_oid: str
     line_oid: str
+    target_sig: str = ""
+    proven_line_oid: str = ""
     status: str = "open"
     via_oid: str | None = None
     via_subject: str | None = None
@@ -963,8 +965,9 @@ class ChangesStore:
         *,
         ref: str | None = None,
         oid: str | None = None,
+        former_refs: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Set or clear the branch/commit line a project follows for a repository."""
+        """Set or clear the branch/commit line (and optional former main lines) a project follows for a repository."""
         clean_ref = _clean_line(ref, name="line ref", limit=256) if ref is not None else None
         clean_oid: str | None = None
         if oid is not None:
@@ -975,15 +978,61 @@ class ChangesStore:
         if clean_ref and clean_oid:
             raise ValueError("set either a branch or a commit for the line, not both")
 
+        clean_former: list[str] | None = None
+        if former_refs is not None:
+            if len(former_refs) > 16:
+                raise ValueError("at most 16 former main lines per repository")
+            seen_former: set[str] = set()
+            clean_former = []
+            for raw_item in former_refs:
+                item = _clean_line(raw_item, name="former line ref", limit=256)
+                if not item or item.startswith("-") or any(ch.isspace() for ch in item):
+                    raise ValueError("former line ref is not valid")
+                if item not in seen_former:
+                    seen_former.add(item)
+                    clean_former.append(item)
+
         now = self.now_ms()
         rec_id = _record_key("config", project_id)
         with self._data.transaction(store=CHANGES_STORE) as tx:
             col = tx.collection(ProjectConfig)
             stored = col.get(rec_id)
+            existing_entry = (
+                stored.lines.get(repo_id, {})
+                if stored is not None and isinstance(stored.lines, dict)
+                else {}
+            )
+            effective_former = (
+                clean_former
+                if clean_former is not None
+                else [
+                    str(x).strip()
+                    for x in (existing_entry.get("formerRefs") or ())
+                    if isinstance(x, str) and str(x).strip()
+                ]
+            )
+            # When only former_refs is updated, keep the existing active ref/oid unless explicitly passed.
+            if former_refs is not None and ref is None and oid is None:
+                effective_ref = existing_entry.get("ref")
+                effective_oid = existing_entry.get("oid")
+            else:
+                effective_ref = clean_ref
+                effective_oid = clean_oid
+
+            entry: dict[str, Any] | None = None
+            if effective_ref or effective_oid or effective_former:
+                entry = {
+                    "ref": effective_ref,
+                    "oid": effective_oid,
+                    "updatedAt": now,
+                }
+                if effective_former:
+                    entry["formerRefs"] = effective_former
+
             if stored is None:
                 lines: dict[str, dict[str, Any]] = {}
-                if clean_ref or clean_oid:
-                    lines[repo_id] = {"ref": clean_ref, "oid": clean_oid, "updatedAt": now}
+                if entry is not None:
+                    lines[repo_id] = entry
                 stored = col.create(
                     ProjectConfig(
                         id=rec_id,
@@ -995,8 +1044,8 @@ class ChangesStore:
                 )
             else:
                 lines = dict(stored.lines)
-                if clean_ref or clean_oid:
-                    lines[repo_id] = {"ref": clean_ref, "oid": clean_oid, "updatedAt": now}
+                if entry is not None:
+                    lines[repo_id] = entry
                 else:
                     lines.pop(repo_id, None)
                 stored = col.update(
@@ -1006,7 +1055,9 @@ class ChangesStore:
                     updated_ms=now,
                 )
         self.publish_repo_refresh(project_id, "")
-        return dict(stored.lines.get(repo_id, {"ref": None, "oid": None}))
+        out = dict(stored.lines.get(repo_id, {"ref": None, "oid": None}))
+        out.setdefault("formerRefs", [])
+        return out
 
     def set_merge_close_tips(
         self,
@@ -1816,11 +1867,14 @@ class ChangesStore:
         tip_oid: str,
         line_oid: str,
         status: str,
+        target_sig: str = "",
+        proven_line_oid: str = "",
         via_oid: str | None = None,
         via_subject: str | None = None,
     ) -> BranchMergeCheck:
         rec_id = _record_key("branch_merge_check", project_id, repo_id, branch)
         now = self.now_ms()
+        effective_sig = target_sig or line_oid
         with self._data.transaction(store=CHANGES_STORE) as tx:
             col = tx.collection(BranchMergeCheck)
             stored = col.get(rec_id)
@@ -1833,6 +1887,8 @@ class ChangesStore:
                         branch=branch,
                         tip_oid=tip_oid,
                         line_oid=line_oid,
+                        target_sig=effective_sig,
+                        proven_line_oid=proven_line_oid,
                         status=status,
                         via_oid=via_oid,
                         via_subject=via_subject,
@@ -1844,6 +1900,8 @@ class ChangesStore:
                 expected_revision=stored.revision,
                 tip_oid=tip_oid,
                 line_oid=line_oid,
+                target_sig=effective_sig,
+                proven_line_oid=proven_line_oid,
                 status=status,
                 via_oid=via_oid,
                 via_subject=via_subject,

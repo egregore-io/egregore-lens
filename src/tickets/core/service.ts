@@ -480,6 +480,82 @@ export function createTicketService({
 
   attachContributor();
 
+  async function promoteInternal(
+    taskId: string,
+    input: Parameters<TicketService["promoteTaskToTicket"]>[1] = {},
+    options: { isCreator: boolean },
+  ): Promise<TicketRecord> {
+    const existingTask = await tasks.getTask(taskId);
+    if (!existingTask) {
+      throw new LensStoreError("precondition_failed", `Task ${taskId} not found`);
+    }
+    const alreadyPromoted = await service.getTicket(taskId);
+    if (alreadyPromoted) {
+      return alreadyPromoted;
+    }
+    // External promoters claim the backing task via a revision bump before
+    // inserting into the tickets subject, so a concurrent createTicket rollback
+    // guarding on its initial (revision, updatedAt) can never delete the task.
+    const claimedTask = options.isCreator ? existingTask : await tasks.touchTask(taskId);
+    const now = Date.now();
+    const promoted = await commit("ticket.promote", `ticket:promote:${taskId}:${randomUUID()}`, (snap) => {
+      if (snap.ticketsByTaskId.has(taskId)) {
+        throw new LensStoreError("precondition_failed", `Ticket for task ${taskId} already exists`);
+      }
+      let refNumber: number | null;
+      if (input.refNumber !== undefined) {
+        if (input.refNumber !== null) {
+          validateExplicitRefNumber(input.refNumber, snap, taskId);
+        }
+        refNumber = input.refNumber;
+      } else {
+        refNumber = allocateNextRef(snap, "task");
+      }
+      const row: LensRow = {
+        task_id: taskId,
+        ref_number: refNumber,
+        kind: input.kind ?? (claimedTask.isIdea ? "idea" : "issue"),
+        track_id: input.trackId ?? null,
+        repo: input.repo ?? null,
+        acceptance_criteria: input.acceptanceCriteria ?? "",
+        reviewer: input.reviewer ?? null,
+        origin_json: input.originJson ?? null,
+        metadata_json: input.metadataJson ?? "{}",
+        created_at: now,
+        updated_at: now,
+        revision: 1,
+      };
+      const ops: LensWriteOp[] = [
+        {
+          table: "project_tickets",
+          op: "insert",
+          row,
+        },
+      ];
+      if (refNumber !== null && refNumber > (snap.counters.get("task") ?? 0)) {
+        ops.push({
+          table: "ticket_ref_counters",
+          op: "upsert",
+          conflictColumns: ["name"],
+          row: { name: "task", value: refNumber },
+        });
+      }
+      return { ops, result: toProjectTicket(row), taskId };
+    });
+    try {
+      const refreshed = await service.getTicket(taskId);
+      if (refreshed) return refreshed;
+    } catch (error) {
+      onError?.(error);
+    }
+    return {
+      task: claimedTask,
+      ticket: promoted,
+      links: [],
+      reviews: [],
+    };
+  }
+
   const service: TicketService = {
     start() {
       attachContributor();
@@ -562,7 +638,7 @@ export function createTicketService({
       }
       const task = await tasks.createTask(input);
       try {
-        return await service.promoteTaskToTicket(task.id, {
+        return await promoteInternal(task.id, {
           kind: input.kind ?? (input.isIdea ? "idea" : "issue"),
           refNumber: input.refNumber,
           trackId: input.trackId,
@@ -571,7 +647,7 @@ export function createTicketService({
           reviewer: input.reviewer,
           originJson: input.originJson,
           metadataJson: input.metadataJson,
-        });
+        }, { isCreator: true });
       } catch (error) {
         const alreadyExistsError =
           error instanceof LensStoreError &&
@@ -593,71 +669,7 @@ export function createTicketService({
       }
     },
     async promoteTaskToTicket(taskId, input = {}) {
-      const existingTask = await tasks.getTask(taskId);
-      if (!existingTask) {
-        throw new LensStoreError("precondition_failed", `Task ${taskId} not found`);
-      }
-      const alreadyPromoted = await service.getTicket(taskId);
-      if (alreadyPromoted) {
-        return alreadyPromoted;
-      }
-      const now = Date.now();
-      const promoted = await commit("ticket.promote", `ticket:promote:${taskId}:${randomUUID()}`, (snap) => {
-        if (snap.ticketsByTaskId.has(taskId)) {
-          throw new LensStoreError("precondition_failed", `Ticket for task ${taskId} already exists`);
-        }
-        let refNumber: number | null;
-        if (input.refNumber !== undefined) {
-          if (input.refNumber !== null) {
-            validateExplicitRefNumber(input.refNumber, snap, taskId);
-          }
-          refNumber = input.refNumber;
-        } else {
-          refNumber = allocateNextRef(snap, "task");
-        }
-        const row: LensRow = {
-          task_id: taskId,
-          ref_number: refNumber,
-          kind: input.kind ?? (existingTask.isIdea ? "idea" : "issue"),
-          track_id: input.trackId ?? null,
-          repo: input.repo ?? null,
-          acceptance_criteria: input.acceptanceCriteria ?? "",
-          reviewer: input.reviewer ?? null,
-          origin_json: input.originJson ?? null,
-          metadata_json: input.metadataJson ?? "{}",
-          created_at: now,
-          updated_at: now,
-          revision: 1,
-        };
-        const ops: LensWriteOp[] = [
-          {
-            table: "project_tickets",
-            op: "insert",
-            row,
-          },
-        ];
-        if (refNumber !== null && refNumber > (snap.counters.get("task") ?? 0)) {
-          ops.push({
-            table: "ticket_ref_counters",
-            op: "upsert",
-            conflictColumns: ["name"],
-            row: { name: "task", value: refNumber },
-          });
-        }
-        return { ops, result: toProjectTicket(row), taskId };
-      });
-      try {
-        const refreshed = await service.getTicket(taskId);
-        if (refreshed) return refreshed;
-      } catch (error) {
-        onError?.(error);
-      }
-      return {
-        task: existingTask,
-        ticket: promoted,
-        links: [],
-        reviews: [],
-      };
+      return promoteInternal(taskId, input, { isCreator: false });
     },
     async updateTicket(taskId, patch) {
       const preSnap = await loadSnapshot(true);
@@ -739,6 +751,9 @@ export function createTicketService({
             taskId,
           };
         });
+        if (!hasTaskFields) {
+          await tasks.touchTask(taskId, now);
+        }
       }
       try {
         const refreshed = await service.getTicket(taskId);

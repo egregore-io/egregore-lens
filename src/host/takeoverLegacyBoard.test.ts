@@ -1517,4 +1517,372 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     ticketService.stop();
     taskService.stop();
   });
+
+  it("keeps locally edited task and ticket after an intervening resync and subsequent legacy removal", async () => {
+    const dataHome = makeTempDataHome();
+    const legacyDbPath = path.join(dataHome, "cache", "ui-cache.sqlite3");
+    seedSyntheticLegacyDb(legacyDbPath);
+
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketTransport = ticketStore.client("lens-tickets");
+
+    const baseTime = 1_700_000_000_000;
+    const initial = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => baseTime,
+    });
+    expect(initial.tasksReport.status).toBe("imported");
+    expect(initial.ticketsReport.status).toBe("imported");
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    await taskService.updateTask("task-plain-1", { title: "Edited plain task" });
+    await ticketService.updateTicket("task-ticket-42", { reviewer: "edited-reviewer" });
+
+    // Intervening unrelated resync while both rows are STILL present in legacy.
+    const db1 = new DatabaseSync(legacyDbPath);
+    try {
+      db1.prepare("UPDATE action_items SET description = ?, updated_at = ? WHERE id = ?").run(
+        "Unrelated tweak",
+        baseTime + 5_000,
+        "idea-plain-1",
+      );
+      db1.prepare("UPDATE action_tracks SET summary = ?, updated_at = ? WHERE id = ?").run(
+        "Unrelated track tweak",
+        baseTime + 5_000,
+        "trk-1",
+      );
+    } finally {
+      db1.close();
+    }
+
+    const interveningAt = Date.now() + 10_000;
+    const intervening = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => interveningAt,
+    });
+    expect(intervening.tasksReport.status).toBe("resynced");
+    expect(intervening.ticketsReport.status).toBe("resynced");
+
+    // Now remove both rows from legacy WITHOUT a tombstone.
+    const db2 = new DatabaseSync(legacyDbPath);
+    try {
+      db2.prepare("DELETE FROM action_items WHERE id IN (?, ?)").run("task-plain-1", "task-ticket-42");
+    } finally {
+      db2.close();
+    }
+
+    const afterRemoval = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => interveningAt + 60_000,
+    });
+    expect(afterRemoval.tasksReport.status).toBe("resynced");
+    expect(afterRemoval.ticketsReport.status).toBe("resynced");
+
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    expect((await taskService.getTask("task-plain-1"))?.title).toBe("Edited plain task");
+    const survived = await ticketService.getTicket("task-ticket-42");
+    expect(survived).not.toBeNull();
+    expect(survived?.ticket.reviewer).toBe("edited-reviewer");
+
+    ticketService.stop();
+    taskService.stop();
+  });
+
+  it("does not delete a task when a concurrent promoter claims it between dup-ref failure and rollback", async () => {
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskBase = taskStore.client("lens-tasks");
+    const ticketBase = ticketStore.client("lens-tickets");
+
+    const taskService1 = createTaskService({ transport: taskBase });
+    const taskService2 = createTaskService({ transport: taskBase });
+    const ticketService2 = createTicketService({ transport: ticketBase, tasks: taskService2 });
+
+    let injectedRefSteal = false;
+    let injectedLatePromote = false;
+
+    const ticketTransport1: LensStoreTransport = {
+      ...ticketBase,
+      async batch(req) {
+        if (!injectedRefSteal && req.operation === "ticket.promote") {
+          injectedRefSteal = true;
+          // Another writer grabs ref 500 before Writer 1's promote commits.
+          await taskService2.createTask({ id: "task-steal-ref", title: "Ref owner", projectId: "proj-alpha" });
+          await ticketService2.promoteTaskToTicket("task-steal-ref", { refNumber: 500 });
+        }
+        return ticketBase.batch(req);
+      },
+    };
+
+    const taskTransport1: LensStoreTransport = {
+      ...taskBase,
+      async batch(req) {
+        if (!injectedLatePromote && req.operation === "task.delete") {
+          injectedLatePromote = true;
+          // Right between freshSnap check and task.delete, Writer 2 promotes
+          // the same task with a free ref number (501).
+          await ticketService2.promoteTaskToTicket("task-dup-race", {
+            refNumber: 501,
+            reviewer: "late-winner",
+          });
+        }
+        return taskBase.batch(req);
+      },
+    };
+
+    const taskServiceFor1 = createTaskService({ transport: taskTransport1 });
+    const ticketService1 = createTicketService({ transport: ticketTransport1, tasks: taskServiceFor1 });
+
+    await expect(
+      ticketService1.createTicket({
+        id: "task-dup-race",
+        title: "Contended task",
+        projectId: "proj-alpha",
+        refNumber: 500,
+      }),
+    ).rejects.toThrow("500");
+
+    expect(injectedRefSteal).toBe(true);
+    expect(injectedLatePromote).toBe(true);
+
+    taskService2.invalidate();
+    ticketService2.invalidate();
+
+    const winner = await ticketService2.getTicket("task-dup-race");
+    expect(winner).not.toBeNull();
+    expect(winner?.task.title).toBe("Contended task");
+    expect(winner?.ticket.refNumber).toBe(501);
+    expect(winner?.ticket.reviewer).toBe("late-winner");
+
+    ticketService1.stop();
+    ticketService2.stop();
+    taskServiceFor1.stop();
+    taskService1.stop();
+    taskService2.stop();
+  });
+
+  it("keeps both task and ticket halves after a reviewer-only update and legacy removal", async () => {
+    const dataHome = makeTempDataHome();
+    const legacyDbPath = path.join(dataHome, "cache", "ui-cache.sqlite3");
+    seedSyntheticLegacyDb(legacyDbPath);
+
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketTransport = ticketStore.client("lens-tickets");
+
+    const baseTime = 1_700_000_000_000;
+    await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => baseTime,
+    });
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    const beforeTask = await taskService.getTask("task-ticket-42");
+    expect(beforeTask).not.toBeNull();
+
+    await ticketService.updateTicket("task-ticket-42", { reviewer: "reviewer-only" });
+
+    taskService.invalidate();
+    const afterTask = await taskService.getTask("task-ticket-42");
+    expect(afterTask?.revision).toBe((beforeTask?.revision ?? 0) + 1);
+    expect(afterTask?.updatedAt).toBeGreaterThan(beforeTask?.updatedAt ?? 0);
+
+    // Also test defense-in-depth: ticket row updated directly without touching tasks row.
+    const directTicket = await ticketTransport.read({
+      subject: "tickets",
+      table: "project_tickets",
+      filter: [{ col: "task_id", op: "eq", value: "task-proj-noticket" }],
+      limit: 1,
+    });
+    const rev = Number(directTicket.rows[0].revision ?? 1);
+    await ticketTransport.batch({
+      subject: "tickets",
+      mutationId: "direct-reviewer-only",
+      expectedRevision: directTicket.revision,
+      operation: "ticket.update",
+      operations: [
+        {
+          table: "project_tickets",
+          op: "update",
+          set: { reviewer: "direct-reviewer", updated_at: Date.now() + 5_000, revision: rev + 1 },
+          filter: [{ col: "task_id", op: "eq", value: "task-proj-noticket" }],
+          expectChanges: { min: 1, max: 1 },
+        },
+      ],
+    });
+
+    // Remove both items from legacy without tombstones and resync.
+    const db = new DatabaseSync(legacyDbPath);
+    try {
+      db.prepare("DELETE FROM action_items WHERE id IN (?, ?)").run("task-ticket-42", "task-proj-noticket");
+    } finally {
+      db.close();
+    }
+
+    await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => baseTime + 60_000,
+    });
+
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    const survived1 = await ticketService.getTicket("task-ticket-42");
+    expect(survived1).not.toBeNull();
+    expect(survived1?.task.id).toBe("task-ticket-42");
+    expect(survived1?.ticket.reviewer).toBe("reviewer-only");
+
+    const survived2 = await ticketService.getTicket("task-proj-noticket");
+    expect(survived2).not.toBeNull();
+    expect(survived2?.task.id).toBe("task-proj-noticket");
+    expect(survived2?.ticket.reviewer).toBe("direct-reviewer");
+
+    ticketService.stop();
+    taskService.stop();
+  });
+
+  it("imports a pre-upgrade older legacy database missing newer columns and optional tables", async () => {
+    const dataHome = makeTempDataHome();
+    const legacyDbPath = path.join(dataHome, "cache", "ui-cache.sqlite3");
+    mkdirSync(path.dirname(legacyDbPath), { recursive: true });
+
+    // Simulate an older pre-upgrade ui-cache.sqlite3 with stale meta flags and
+    // missing newer columns/tables (similar to the Jira assignee migration gap).
+    const db = new DatabaseSync(legacyDbPath);
+    try {
+      db.exec(`
+        CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO schema_meta (key, value) VALUES ('board_jira_inbound_sync', '1');
+        CREATE TABLE action_items (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL,
+          priority TEXT NOT NULL,
+          project_id TEXT,
+          ref_number INTEGER,
+          item_json TEXT NOT NULL,
+          created_at REAL NOT NULL,
+          updated_at REAL NOT NULL
+        );
+        CREATE TABLE action_item_updates (
+          id TEXT PRIMARY KEY,
+          item_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          body TEXT NOT NULL,
+          author TEXT NOT NULL,
+          created_at REAL NOT NULL
+        );
+        CREATE TABLE action_item_links (
+          id TEXT PRIMARY KEY,
+          source_item_id TEXT NOT NULL,
+          target_item_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          created_at REAL NOT NULL
+        );
+      `);
+      db.prepare(
+        "INSERT INTO action_items (id, title, description, status, priority, project_id, ref_number, item_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        "old-task-1",
+        "Legacy plain task",
+        "Before newer columns existed",
+        "todo",
+        "medium",
+        null,
+        null,
+        JSON.stringify({ id: "old-task-1", title: "Legacy plain task" }),
+        1_690_000_000_000,
+        1_690_000_001_000,
+      );
+      db.prepare(
+        "INSERT INTO action_items (id, title, description, status, priority, project_id, ref_number, item_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        "old-ticket-7",
+        "Legacy project ticket",
+        "Kept intact on upgrade",
+        "in_progress",
+        "high",
+        "proj-old",
+        7,
+        JSON.stringify({ id: "old-ticket-7", title: "Legacy project ticket", refNumber: 7 }),
+        1_690_000_000_000,
+        1_690_000_002_000,
+      );
+      db.prepare(
+        "INSERT INTO action_item_updates (id, item_id, kind, body, author, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      ).run("old-upd-1", "old-ticket-7", "status_change", "todo -> in_progress", "operator", 1_690_000_002_000);
+      db.prepare(
+        "INSERT INTO action_item_links (id, source_item_id, target_item_id, kind, created_at) VALUES (?, ?, ?, ?, ?)",
+      ).run("old-lnk-1", "old-task-1", "old-ticket-7", "blocks", 1_690_000_002_000);
+    } finally {
+      db.close();
+    }
+
+    const beforeStat = statSync(legacyDbPath);
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketTransport = ticketStore.client("lens-tickets");
+
+    const report = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => 1_700_000_000_000,
+    });
+    expect(report.tasksReport.status).toBe("imported");
+    expect(report.ticketsReport.status).toBe("imported");
+    expect(report.tasksReport.unreadable).toEqual([]);
+    expect(report.ticketsReport.unreadable).toEqual([]);
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    const plain = await taskService.getTask("old-task-1");
+    expect(plain?.title).toBe("Legacy plain task");
+    expect(await ticketService.getTicket("old-task-1")).toBeNull();
+
+    const upgraded = await ticketService.getTicket("old-ticket-7");
+    expect(upgraded?.task.title).toBe("Legacy project ticket");
+    expect(upgraded?.ticket.refNumber).toBe(7);
+    expect(upgraded?.task.blockedBy).toEqual(["old-task-1"]);
+    expect((await taskService.listStageHistory({ taskId: "old-ticket-7" })).length).toBe(1);
+
+    // Legacy DB remains untouched (read-only).
+    const afterStat = statSync(legacyDbPath);
+    expect(afterStat.size).toBe(beforeStat.size);
+    expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
+
+    // Repeating takeover is a no-op.
+    const repeat = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => 1_700_000_010_000,
+    });
+    expect(repeat.skipped).toBe(true);
+
+    ticketService.stop();
+    taskService.stop();
+  });
 });

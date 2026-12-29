@@ -46,6 +46,7 @@ export interface TaskService {
   updateTask(id: string, patch: UpdateTaskInput): Promise<Task>;
   moveTask(id: string, status: string, options?: { position?: number; actor?: string; blockedReason?: string | null }): Promise<Task>;
   archiveTask(id: string, options?: { by?: string; reason?: string | null }): Promise<Task>;
+  touchTask(id: string, at?: number): Promise<Task>;
   deleteTask(id: string, options?: { ifUnchanged?: { revision: number; updatedAt: number } }): Promise<boolean>;
   addTaskUpdate(input: {
     id?: string;
@@ -689,6 +690,31 @@ export function createTaskService({
                 archived_by: options.by ?? "operator",
                 archive_reason: options.reason ?? null,
                 updated_at: now,
+                revision: rowNumber(existing, "revision", 1) + 1,
+              },
+              filter: [{ col: "id", op: "eq", value: id }],
+              expectChanges: { min: 1, max: 1 },
+            },
+          ],
+          result: undefined,
+          taskId: id,
+        };
+      });
+      return (await service.getTask(id))!;
+    },
+    async touchTask(id, at) {
+      const now = at ?? Date.now();
+      await commit("task.touch", `task:touch:${id}:${randomUUID()}`, (snap) => {
+        const existing = snap.tasks.get(id);
+        if (!existing) throw new LensStoreError("precondition_failed", `Task ${id} not found`);
+        const nextUpdatedAt = Math.max(now, rowNumber(existing, "updated_at", 0));
+        return {
+          ops: [
+            {
+              table: "tasks",
+              op: "update",
+              set: {
+                updated_at: nextUpdatedAt,
                 revision: rowNumber(existing, "revision", 1) + 1,
               },
               filter: [{ col: "id", op: "eq", value: id }],

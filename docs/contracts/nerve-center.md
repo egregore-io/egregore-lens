@@ -1426,3 +1426,54 @@ binds search, tag selection, count and empty-state attributes as described
 in the [authoring guide](../nerve-center/README.md#add-a-responsive-html-block).
 These controls affect visibility within the block and have no persistent
 state or plugin access. Use a registered component for project operations.
+
+### Project-level Git repository initialization and takeover
+
+Every project home (`<LENS_DATA_HOME>/projects/<project_id>/`) gets an
+ordinary `.git` repository on by default (`project_git.py`):
+
+- **Initialization**: new projects initialize `.git` on `main` automatically
+  when their internal workspace is created; existing projects without `.git`
+  are initialized once at startup with a baseline commit of eligible files,
+  leaving every working-tree file byte-for-byte untouched.
+- **Takeover**: an existing `.git` repository (hand-made or previously
+  enrolled) is taken over in place rather than refused. Existing branches,
+  commits, remotes, working-tree files, user `.git/info/exclude` lines, and
+  unrelated user-staged index entries are preserved.
+- **Tracking scope (default deny in Lens Python staging, never `/*` in
+  `.git/info/exclude`)**:
+  - Nerve Center pages: top-level `*.md` in `plans/`, `docs/`, `reports/`,
+    `templates/`, `notes/` (excluding generated `plans/index.md`).
+  - Roles: `skills/lens-projects/SKILL.md`, `skills/role-<slug>/SKILL.md`,
+    `roles.json`, `team-roles.json` (excluding `**/.versions/`).
+  - Onboarding: `onboarding.md` and `onboarding/**/*.md` (non-hidden `.md`).
+  - Mock-ups remain separate pending scope confirmation.
+- **Hard exclusions**: secrets and sign-in files (`.env*`, `*.pem`, `*.key`,
+  `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.netrc`, `*secret*`, `*token*`,
+  `*credential*`, `auth*.json`, `oauth*.json`, `id_rsa*`, `id_ed25519*`),
+  databases, WAL files, and locks (`*.db`, `*.sqlite*`, `*-wal`, `*-shm`,
+  `*.lock`, `*.pid`), caches, logs, runtime folders, and generated outputs
+  (`/logs/`, `/inbox/`, `/artifacts/`, `/scripts/`, `/assets/`, `/cache/`,
+  `/.cache/`, `**/.versions/`, `**/node_modules/`, `**/__pycache__/`,
+  `/plans/index.md`, `*.tmp`, `*.bak`, `*.swp`), large media, archives, and
+  binaries (`*.mp4`, `*.mov`, `*.mkv`, `*.webm`, `*.avi`, `*.m4v`, `*.gif`,
+  `*.wav`, `*.mp3`, `*.flac`, `*.zip`, `*.tar`, `*.gz`, `*.zst`, `*.7z`,
+  `*.iso`, `*.qcow2`, `*.pdf`, `*.exe`, `*.dll`, `*.so`, `*.dylib`, files
+  over 2 MiB, or binary/non-UTF-8 content), dotfiles, symlinks, and nested
+  `.git` directories.
+- **Exclude block migration**: `.git/info/exclude` holds only a denylist
+  block (`# lens-project-git:begin` ... `# lens-project-git:end`), never
+  `/*`, so unrelated user files in a taken-over repository remain visible in
+  `git status`. Any legacy `# lens-nerve-center:begin` ...
+  `# lens-nerve-center:end` block is migrated in place while preserving all
+  surrounding user rules. Lens never writes `.gitignore`.
+- **Staging isolation and deferral**: baseline/adoption commits build a
+  private temporary `GIT_INDEX_FILE` seeded from `HEAD`, skip git-ignored
+  pages (`git check-ignore`), defer same-path user-staged conflicts, advance
+  only the checked-out branch via compare-and-swap, and sync only the
+  committed paths into `.git/index`. Detached `HEAD`, unmerged index entries,
+  bare repositories, `index.lock`, and active git operations defer cleanly.
+- **Non-blocking failure**: a missing or failing `git` executable never
+  blocks project creation or opening. Plain-git history and diff readers
+  serve ordinary project `.git` repositories directly alongside legacy
+  enrolled repositories.

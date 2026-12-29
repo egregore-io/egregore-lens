@@ -179,14 +179,43 @@ def _rel(kind: str, slug: str) -> str:
 
 def project_page_history(body: ProjectPageHistoryArgs) -> ProjectPageHistoryResult:
     home = _home(body.project_id)
-    result = nh.history(home, _rel(body.kind, body.slug), runner=nh.GitRunner(home),
+    rel = _rel(body.kind, body.slug)
+    repo = nh._open_repo(home)
+    if repo is not None:
+        repo.close()
+        result = nh.history(home, rel, runner=nh.GitRunner(home),
+                            before=body.before, limit=body.limit)
+        return ProjectPageHistoryResult.model_validate(result, from_attributes=True)
+    if os.path.lexists(home / ".git"):
+        from lens.domains.projects import project_git
+
+        try:
+            plain = project_git.read_page_history(home, rel, limit=body.limit, before=body.before)
+        except ValueError as exc:
+            raise nh.HistoryRefused(str(exc)) from exc
+        return ProjectPageHistoryResult.model_validate(plain, from_attributes=True)
+    result = nh.history(home, rel, runner=nh.GitRunner(home),
                         before=body.before, limit=body.limit)
     return ProjectPageHistoryResult.model_validate(result, from_attributes=True)
 
 
 def project_page_diff(body: ProjectPageDiffArgs) -> ProjectPageDiffResult:
     home = _home(body.project_id)
-    result = nh.diff(home, _rel(body.kind, body.slug), body.commit, runner=nh.GitRunner(home))
+    rel = _rel(body.kind, body.slug)
+    repo = nh._open_repo(home)
+    if repo is not None:
+        repo.close()
+        result = nh.diff(home, rel, body.commit, runner=nh.GitRunner(home))
+        return ProjectPageDiffResult.model_validate(result, from_attributes=True)
+    if os.path.lexists(home / ".git"):
+        from lens.domains.projects import project_git
+
+        try:
+            plain = project_git.read_page_diff(home, rel, body.commit)
+        except (ValueError, RuntimeError) as exc:
+            raise nh.HistoryRefused(str(exc)) from exc
+        return ProjectPageDiffResult.model_validate(plain, from_attributes=True)
+    result = nh.diff(home, rel, body.commit, runner=nh.GitRunner(home))
     return ProjectPageDiffResult.model_validate(result, from_attributes=True)
 
 

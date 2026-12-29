@@ -116,6 +116,19 @@ def construct_services() -> None:
         import logging
 
         logging.getLogger(__name__).warning("could not seed default team-rules.md", exc_info=True)
+    try:
+        import threading
+        from lens.domains.projects.project_git import ensure_existing_project_repos
+
+        threading.Thread(
+            target=ensure_existing_project_repos,
+            name="lens-project-git-init",
+            daemon=True,
+        ).start()
+    except Exception:  # noqa: BLE001 - project git sweep must never crash boot
+        import logging
+
+        logging.getLogger(__name__).warning("could not start project git initialization sweep", exc_info=True)
     from lens.domains.projects.needs_badge import install_needs_badge_publisher
     from lens.domains.projects.phone_push import install_phone_push_notifier
 

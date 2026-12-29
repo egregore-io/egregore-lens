@@ -753,6 +753,12 @@ async def main() -> None:
             board_scheduler.start_board_scheduler()
         except Exception:  # noqa: BLE001
             logger.warning("[electron-bridge] board scheduler startup failed", exc_info=True)
+        try:
+            from lens.domains.projects.project_git import ensure_existing_project_repos
+
+            await asyncio.to_thread(ensure_existing_project_repos)
+        except Exception:  # noqa: BLE001 - best-effort one-time git init for existing projects
+            logger.warning("[electron-bridge] project git initialization sweep failed", exc_info=True)
         await _start_comment_reply_door(app_handle)
         await _start_mcp_hub_providers(app_handle)
         warmup_ms = round((time.monotonic() - warmup_started) * 1000.0, 1)

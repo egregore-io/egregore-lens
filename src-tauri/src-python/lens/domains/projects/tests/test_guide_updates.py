@@ -58,6 +58,11 @@ def test_guide_uses_approved_version_and_pinned_files(inputs, project):
     ready = plan_update(**inputs, policy="generated", verification_ref="checks:ok")
     assert ready["state"] == "ready" and ready["verified"] and ready["content"] == preview["content"]
     _write(project, "docs", ready["slug"], ready["content"])
+    import shutil
+    from lens.domains.projects._helpers import _project_internal_workspace_dir
+    dot_git = _project_internal_workspace_dir(project) / ".git"
+    if dot_git.exists():
+        shutil.rmtree(dot_git)
     inventory = _ok("projects.project_page_inventory", {"project_id": project})
     _ok("projects.project_page_enroll", {"project_id": project, "digest": inventory["digest"], "confirmed": True})
     history = _ok("projects.project_page_history", {"project_id": project, "kind": "docs", "slug": ready["slug"]})

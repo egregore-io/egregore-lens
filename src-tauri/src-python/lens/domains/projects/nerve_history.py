@@ -82,6 +82,7 @@ import re
 import secrets
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -118,7 +119,7 @@ _MAX_NAME = 128
 _FORMAT_LINE = re.compile(rb"^" + re.escape(FORMAT_MARKER.encode()) + rb" [0-9a-f]{32}\n?$")
 _HEAD_LINE = re.compile(rb"^(ref: refs/heads/[A-Za-z0-9._/-]{1,200}|[0-9a-f]{40}|[0-9a-f]{64})\n?$")
 _DISCOVERY_LIMIT = MAX_INVENTORY_ENTRIES + DISCOVERY_SLACK
-_DIGEST_SCHEMA = "lens.nerve_history.inventory.v3"
+_DIGEST_SCHEMA = "lens.nerve_history.inventory.v4"
 EXCLUDE_BEGIN = "# lens-nerve-center:begin"
 EXCLUDE_END = "# lens-nerve-center:end"
 _EXCLUDE_RULES = (
@@ -1031,7 +1032,7 @@ class _Reviewed:
     """What an inventory saw beyond its public record: page modes and the folder's own identity."""
 
     modes: dict[str, str]
-    home_identity: tuple[int, int, int | None] | None
+    home_identity: tuple[int, int, int | None, int | None] | None
     only_birth_time_missing: bool = False  # refused only because no birth time binds the folders
 
 
@@ -1081,10 +1082,36 @@ def _born_ns(fd: int) -> int | None:
     return seconds * 1_000_000_000 + nanoseconds
 
 
-def _folder_identity(fd: int) -> tuple[int, int, int | None]:
-    """Device, inode and birth time of an open folder (raises OSError)."""
+_FS_IOC_GETVERSION = (2 << 30) | (struct.calcsize("L") << 16) | (ord("v") << 8) | 1
+_GEN_UNSUPPORTED = frozenset({
+    errno.ENOTTY, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+})
+
+
+def _inode_generation(fd: int) -> int | None:
+    """The folder's inode generation from FS_IOC_GETVERSION; None where unsupported.
+
+    On pre-6.13 Linux ext4 kernels, statx birth time uses a coarse (~4 ms)
+    clock, so a folder deleted and rebuilt inside one tick can share device,
+    inode and birth time. ext4 assigns a fresh random inode generation on
+    every allocation, read-only via ioctl on the open descriptor.
+    """
+    if not sys.platform.startswith("linux") or fcntl is None:
+        return None
+    buf = bytearray(struct.calcsize("L"))
+    try:
+        fcntl.ioctl(fd, _FS_IOC_GETVERSION, buf, True)
+    except OSError as exc:
+        if exc.errno in _GEN_UNSUPPORTED:
+            return None
+        raise
+    return int.from_bytes(buf, sys.byteorder)
+
+
+def _folder_identity(fd: int) -> tuple[int, int, int | None, int | None]:
+    """Device, inode, birth time and optional inode generation of an open folder (raises OSError)."""
     st = os.fstat(fd)
-    return st.st_dev, st.st_ino, _born_ns(fd)
+    return st.st_dev, st.st_ino, _born_ns(fd), _inode_generation(fd)
 
 
 def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
@@ -1118,7 +1145,7 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
     home_dir: _Dir | None = None
     linked: list[str] = []
     problem: str | None = None
-    home_identity: tuple[int, int, int | None] | None = None
+    home_identity: tuple[int, int, int | None, int | None] | None = None
     try:
         enclosing = _enclosing_repository(home)
         home_dir, linked, problem = _open_home(home)
@@ -1133,7 +1160,7 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
         failure = exc
 
     modes: dict[str, str] = {}
-    folder_ids: list[tuple[str, int, int, int | None]] = []
+    folder_ids: list[tuple[str, int, int, int | None, int | None]] = []
     tracked: list[tuple[str, int, str]] = []
     excluded: list[tuple[str, str]] = []
     ignore_inputs: list[tuple[str, str]] = []
@@ -1273,7 +1300,8 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
         incomplete = f"the folder has more than {MAX_INVENTORY_ENTRIES} entries to review; the inventory is incomplete"
 
     no_birth_time = [
-        f"{name}/" for name, _dev, _ino, born in [(".", *(home_identity or (0, 0, 0))), *folder_ids] if born is None
+        f"{name}/" for name, _dev, _ino, born, _gen in [(".", *(home_identity or (0, 0, 0, None))), *folder_ids]
+        if born is None
     ]
     only_birth_time_missing = False
     state: InventoryState
@@ -1323,7 +1351,11 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
         {
             "schema": _DIGEST_SCHEMA,
             "home": None if home_identity is None else {
-                "path": str(home), "device": home_identity[0], "inode": home_identity[1], "born": home_identity[2],
+                "path": str(home),
+                "device": home_identity[0],
+                "inode": home_identity[1],
+                "born": home_identity[2],
+                "generation": home_identity[3],
             },
             "folders": sorted(folder_ids),
             "modes": sorted(modes.items()),

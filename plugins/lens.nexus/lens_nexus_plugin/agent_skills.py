@@ -103,6 +103,15 @@ def is_local_gateway_url(gateway_url: str | None) -> bool:
     return hostname.lower() in _LOOPBACK_HOSTS
 
 
+def _resolve_path(path: Path, *, strict: bool) -> Path:
+    try:
+        return path.resolve(strict=strict)
+    except RuntimeError as exc:
+        # Before Python 3.13 pathlib reports a symlink loop as RuntimeError.
+        # Let each scanner handle it like any other unreadable entry.
+        raise OSError(str(exc)) from exc
+
+
 def _valid_dir(path_str: str | None) -> Path | None:
     if not isinstance(path_str, str) or not path_str.strip():
         return None
@@ -110,7 +119,7 @@ def _valid_dir(path_str: str | None) -> Path | None:
         candidate = Path(path_str.strip()).expanduser()
         if not candidate.is_dir():
             return None
-        return candidate.resolve(strict=True)
+        return _resolve_path(candidate, strict=True)
     except OSError:
         return None
 
@@ -394,7 +403,7 @@ def _safe_read_bounded(
     seen_inodes: set[tuple[int, int]],
 ) -> str | None:
     try:
-        resolved = file_path.resolve(strict=True)
+        resolved = _resolve_path(file_path, strict=True)
         if not resolved.is_relative_to(root_real):
             return None
         st = os.stat(resolved)
@@ -498,7 +507,7 @@ def _scan_skill_dirs(
     try:
         if not skills_dir.is_dir():
             return
-        skills_real = skills_dir.resolve(strict=True)
+        skills_real = _resolve_path(skills_dir, strict=True)
         root_real = boundary_real or skills_real
         if not skills_real.is_relative_to(root_real):
             return
@@ -510,7 +519,7 @@ def _scan_skill_dirs(
         if len(out) >= MAX_SKILLS:
             return
         try:
-            entry_real = entry.resolve(strict=True)
+            entry_real = _resolve_path(entry, strict=True)
             if not entry_real.is_relative_to(root_real):
                 continue
             if not entry_real.is_dir():
@@ -540,7 +549,7 @@ def _scan_command_files(
     try:
         if not commands_dir.is_dir():
             return
-        root_real = commands_dir.resolve(strict=True)
+        root_real = _resolve_path(commands_dir, strict=True)
         entries = _bounded_sorted_entries(commands_dir)
     except OSError:
         return
@@ -572,7 +581,7 @@ def _scan_claude_plugins(
     try:
         if not plugins_dir.is_dir():
             return
-        plugins_real = plugins_dir.resolve(strict=True)
+        plugins_real = _resolve_path(plugins_dir, strict=True)
     except OSError:
         return
 
@@ -582,7 +591,7 @@ def _scan_claude_plugins(
     while queue and len(out) < MAX_SKILLS and len(visited_dirs) < MAX_PLUGIN_DIRS:
         current, depth = queue.popleft()
         try:
-            current_real = current.resolve(strict=True)
+            current_real = _resolve_path(current, strict=True)
             if not current_real.is_relative_to(plugins_real):
                 continue
             st = os.stat(current_real)
@@ -617,7 +626,7 @@ def _scan_claude_plugins(
             if child.name == "skills" or child.is_symlink():
                 continue
             try:
-                child_real = child.resolve(strict=True)
+                child_real = _resolve_path(child, strict=True)
                 if child_real.is_relative_to(plugins_real) and child_real.is_dir():
                     queue.append((child_real, depth + 1))
             except OSError:
@@ -645,7 +654,7 @@ def discover_agent_skills(
     project_dir = _valid_dir(cwd)
     home_dir = (home or Path.home()).expanduser()
     try:
-        home_real = home_dir.resolve(strict=False)
+        home_real = _resolve_path(home_dir, strict=False)
     except OSError:
         home_real = home_dir
     project_dirs = (

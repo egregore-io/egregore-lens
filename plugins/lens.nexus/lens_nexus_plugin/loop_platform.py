@@ -2,7 +2,8 @@
 from datetime import datetime, timezone
 import sys
 
-from .nexus_loops import LoopService
+from .loop_programs import program_name, program_path, write_program
+from .nexus_loops import ID, LoopService
 from .nexus_loops_fallback import FallbackLoopService
 from .nexus_loops_systemd import run_quietly
 from .loop_companion import companion_ready
@@ -57,6 +58,29 @@ class PlatformLoops:
             return self.linux
         raise ValueError("Only a loop created here can be changed.")
 
+    def program(self, loop_id):
+        """Where a loop's program lives, and its manifest."""
+        owner = self._owner(loop_id)
+        if owner is self.fallback:
+            return owner.state_dir, owner._record(loop_id)
+        record = owner._read(loop_id)
+        return owner.state_dir, {**record, "program_name": program_name(record)}
+
+    def write_missing_programs(self):
+        """Give loops from before this scheme their own program. Nothing is registered."""
+        written = []
+        for record in self.fallback.records():
+            if not program_path(self.fallback.state_dir, record["id"]).is_file():
+                write_program(self.fallback.state_dir, record)
+                written.append(record["id"])
+        if self.platform.startswith("linux") and self.linux.state_dir.is_dir():
+            for path in sorted(self.linux.state_dir.glob("*.json")):
+                if ID.fullmatch(path.stem) and not program_path(self.linux.state_dir, path.stem).is_file():
+                    # Saving unchanged also points the loop's unit at its own program.
+                    self.linux.save(self.linux._read(path.stem), path.stem)
+                    written.append(path.stem)
+        return written
+
     def save(self, draft, loop_id=None, *, actor=None):
         owner = self._owner(loop_id) if loop_id is not None else self.fallback
         return owner.save(draft, loop_id, actor=actor)
@@ -87,7 +111,12 @@ class PlatformLoops:
                 raise ValueError("You can't adopt this job for that owner") from None
         # Keep the new SDK job disabled until the old systemd unit/cron entry is
         # retired so always-on services never collide on TCP ports and timers never double-fire.
-        created = self.fallback.save(plan["draft"], actor=actor, initial_enabled=False)
+        created = self.fallback.save(
+            plan["draft"],
+            actor=actor,
+            initial_enabled=False,
+            creator={"kind": "unknown", "id": "unknown", "name": "Unknown"},
+        )
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         safe_stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(plan.get("stem") or "unit"))[:80]
         backup_dir = self.fallback.state_dir / "retired-units" / f"{stamp}-{safe_stem}-{created['id'][:8]}"

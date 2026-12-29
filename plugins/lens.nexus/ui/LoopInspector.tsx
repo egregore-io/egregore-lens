@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { AlarmClock, Bell, Check, CircleCheck, CodeXml, Hash, Inbox, Pause, Pencil, Play, Radio, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { AlarmClock, Bell, Check, CircleCheck, CodeXml, Hash, Inbox, Pause, Pencil, Play, Radio, RefreshCw, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
 import { Button } from "@lens/plugin";
 import { DetailPage, KeyValueRow, ListRow, PageHeader, Panel, StatePanel, StatusPill } from "./components/kit";
 import { Identicon, identiconMark } from "./identicon";
@@ -7,9 +7,11 @@ import { BackLink, JobPill, RelatedLinks, dayStamp, machineTimeZone, schedulePar
 import { IdentityCard, IdentityRecord } from "./ScriptIdentity";
 import type { SystemIdentity } from "./systemIdentities";
 import {
+  AUTHORITY_WORDS,
   humanEntryMessage,
   humanJobName,
   humanKind,
+  humanMadeBy,
   humanOwner,
   humanResult,
   humanTarget,
@@ -154,9 +156,29 @@ function RunHistory({ item, backend, version, back }: { item: Item; backend: Loo
   </DetailPage>;
 }
 
-export function LoopInspector({ item, projectLabel, targetLabels, backend, busy, runUnavailable, close, edit, run, toggle, remove, adopt, schedule, openAgent, logFocus, version, notice, identity, changeIdentity }: {
+export function AuthorityMark({ row }: { row: LoopRow }) {
+  if (!row.authority) return null;
+  const words = AUTHORITY_WORDS[row.authority];
+  return <span title={row.authority_reason ?? words.meaning}>
+    <StatusPill tone={row.authority === "registered" ? "good" : "default"}>{words.label}</StatusPill>
+  </span>;
+}
+
+/** Who made a loop, whether it acts for the operator, and the one step that lets it. */
+export function LoopAuthorityRows({ row, busy, register }: { row: LoopRow; busy: boolean; register?: () => void }) {
+  const words = AUTHORITY_WORDS[row.authority ?? "unknown"];
+  return <>
+    <KeyValueRow label="In Nexus"><AuthorityMark row={row} /></KeyValueRow>
+    <KeyValueRow label="Made by">{humanMadeBy(row.made_by)}</KeyValueRow>
+    <p className="nxj-muted">{words.meaning}{row.authority_reason && row.authority !== "unknown" ? ` ${row.authority_reason}.` : ""}</p>
+    {row.authority === "plain" && register && <Button variant="outline" disabled={busy} onClick={register}>
+      <ShieldCheck size={15} aria-hidden="true" />Register with my authority</Button>}
+  </>;
+}
+
+export function LoopInspector({ item, projectLabel, targetLabels, backend, busy, runUnavailable, close, edit, run, toggle, remove, register, adopt, schedule, openAgent, logFocus, version, notice, identity, changeIdentity }: {
   item: Item; projectLabel?: string; targetLabels?: ReadonlyMap<string, string>; backend: LoopsBackend; busy: boolean; runUnavailable: boolean; close(): void;
-  edit(): void; run(): void; toggle(): void; remove(): void; adopt?: () => void; schedule?: () => void; openAgent?: (target: string) => void;
+  edit(): void; run(): void; toggle(): void; remove(): void; register?: () => void; adopt?: () => void; schedule?: () => void; openAgent?: (target: string) => void;
   logFocus: number; version: number; notice?: string;
   /** The script's system identity, with Revoke or Restore of the whole script. */
   identity?: SystemIdentity; changeIdentity?: (identity: SystemIdentity) => void;
@@ -220,6 +242,9 @@ export function LoopInspector({ item, projectLabel, targetLabels, backend, busy,
       </div>
       <div className="nx-stack">
         {identity && <IdentityRecord identity={identity} />}
+        {item.origin === "managed" && item.authority && <Panel title="Authority">
+          <LoopAuthorityRows row={item} busy={busy} register={register} />
+        </Panel>}
         <Panel title="Run log">
           {error ? <StatePanel tone="error" title="Could not read the log." />
             : entries === null ? <StatePanel tone="loading" title="Reading history…" />

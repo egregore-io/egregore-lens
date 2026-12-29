@@ -36,7 +36,8 @@ describe("Jobs and scheduled loops humanization", () => {
     expect(humanScheduler("systemd")).toBe("Background service");
     expect(humanScheduler("cron")).toBe("Scheduled task");
     expect(humanScheduler("managed", "in-process")).toBe("Runs while Nexus is running");
-    expect(humanMadeBy("Unknown")).toBe("You");
+    expect(humanMadeBy("Unknown")).toBe("Not recorded");
+    expect(humanMadeBy("builder")).toBe("builder");
   });
 
   it("translates cron, systemd OnCalendar, and OnUnitActiveSec directives into natural cadence", () => {

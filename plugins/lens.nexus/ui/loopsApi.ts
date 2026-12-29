@@ -53,7 +53,22 @@ export type LoopRow = LoopDraft & {
   attention: string | null;
   changed_at: string | null;
   can_manage?: boolean;
+  /** Who really made it. Null for a loop from before Lens recorded this. */
+  created_by?: { kind: LoopOwnerKind | "unknown"; id: string; name?: string | null } | null;
+  program_name?: string;
+  /** Registered loops act with the operator's authority; plain ones only as themselves. */
+  authority?: LoopAuthority;
+  authority_reason?: string | null;
 } & Partial<RunningFacts>;
+
+export type LoopAuthority = "registered" | "plain" | "unknown";
+export type LoopReceipt = { id: string; authority?: LoopAuthority; authority_reason?: string | null };
+
+export const AUTHORITY_WORDS: Record<LoopAuthority, { label: string; meaning: string }> = {
+  registered: { label: "Registered", meaning: "Runs with your authority." },
+  plain: { label: "Plain system", meaning: "Runs as itself, without your authority." },
+  unknown: { label: "Not known", meaning: "Nexus is not available." },
+};
 
 /** Whether a program runs, since when, and whether it watches and tells. */
 export type RunningFacts = {
@@ -487,8 +502,7 @@ export function humanOwner(
 
 export function humanMadeBy(madeBy: string | null | undefined): string {
   const value = (madeBy ?? "").trim();
-  if (!value || value.toLowerCase() === "unknown") return "You";
-  return value;
+  return value && value.toLowerCase() !== "unknown" ? value : "Not recorded";
 }
 
 /** Words in the name of a service that are written in their own way. */

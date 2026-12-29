@@ -8,11 +8,15 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from lens.plugin import PluginCommandError
+from . import loop_registration
+from .daemon_ipc import DaemonIpcUnavailable
 from .job_facts import attach_messages
 from .loop_platform import PlatformLoops
+from .loop_programs import fingerprint, unit_name
 from .nexus_loops_systemd import adopted_program_listens
-from .nexus_sdk_jobs import is_durable_agent_id
+from .nexus_sdk_jobs import is_durable_agent_id, require_manage_job
 from .pending_installs import ensure_pending_installs_job
+from .program_authority import OperatorKeyLocked, ProgramUnavailable
 from .review_reminder_job import ensure_review_reminder_job, is_review_reminder_job_enabled
 
 logger = logging.getLogger(__name__)
@@ -68,10 +72,20 @@ class RunState(LoopModel):
     listens: bool | None = None
 
 
+class LoopCreator(LoopModel):
+    kind: Literal["person", "agent", "system", "unknown"]
+    id: str
+    name: str | None = None
+
+
 class ManagedLoop(LoopDraft, RunState):
     origin: Literal["managed"]
     scheduler: Scheduler
     made_by: str
+    created_by: LoopCreator | None = None
+    program_name: str
+    authority: Literal["registered", "plain", "unknown"] = "unknown"
+    authority_reason: str | None = None
     changed_at: str | None
     allowed_actors: list[str] = Field(default_factory=list)
     can_manage: bool = True
@@ -150,6 +164,8 @@ class AdoptLoop(LoopModel):
 
 class LoopReceipt(LoopModel):
     id: str
+    authority: Literal["registered", "plain", "unknown"] = "unknown"
+    authority_reason: str | None = None
 
 
 class AdoptReceipt(LoopModel):
@@ -215,6 +231,10 @@ class LoopCommands:
         with self._seed_lock:
             if self._builtin_seeded:
                 return
+            try:
+                self.service.write_missing_programs()
+            except Exception as exc:
+                logger.warning("Failed to write missing loop programs: %s", exc)
             if not self._pending_installs_seeded:
                 try:
                     ensure_pending_installs_job(self.service)
@@ -240,13 +260,47 @@ class LoopCommands:
                 targets = body.targets
         actor = _actor_dict(body.actor)
         kwargs = {"actor": actor} if actor is not None else {}
-        data, notifications = await asyncio.gather(
+        data, notifications, known = await asyncio.gather(
             _call(self.service.snapshot, body.project, targets, **kwargs),
             self._read_notifications(),
+            loop_registration.authorities(),
         )
+        for row in data["loops"]:
+            row.update(self._authority(known, row["id"]).fields())
         await asyncio.to_thread(self._read_adopted_programs, data["loops"])
         self._message_sources = attach_messages(data["candidates"], notifications)
         return LoopList.model_validate(data)
+
+    @staticmethod
+    def _authority(known, loop_id):
+        """A loop Nexus has not met yet runs as a plain system program on first contact."""
+        if known is None:
+            return loop_registration.UNKNOWN
+        return known.get(unit_name(loop_id), loop_registration.Authority("plain"))
+
+    @staticmethod
+    def _is_operator(actor: LoopActor | None) -> bool:
+        """Lens's own window sends no actor."""
+        return actor is None or actor.kind == "person"
+
+    async def _register(self, loop_id: str) -> loop_registration.Authority:
+        state_dir, record = await _call(self.service.program, loop_id)
+        try:
+            await loop_registration.register(state_dir, record)
+        except (OperatorKeyLocked, ProgramUnavailable, DaemonIpcUnavailable) as error:
+            return loop_registration.Authority("plain", f"Not registered: {error}")
+        return loop_registration.Authority("registered")
+
+    async def _drop(self, loop_id: str) -> None:
+        state_dir, record = await _call(self.service.program, loop_id)
+        try:
+            await loop_registration.drop(state_dir, record)
+        except DaemonIpcUnavailable:
+            # Nexus compares the program itself, so the edit still ends its authority.
+            logger.warning("Could not tell Nexus that loop %s was edited", loop_id)
+
+    async def _state(self, loop_id: str) -> str:
+        return self._authority(await loop_registration.authorities(), loop_id).state
 
     @staticmethod
     def _read_adopted_programs(rows: list[dict[str, Any]]) -> None:
@@ -276,11 +330,39 @@ class LoopCommands:
     async def loops_save(self, body: SaveLoop, app_handle: Any = None) -> LoopReceipt:
         actor = _actor_dict(body.actor)
         kwargs = {"actor": actor} if actor is not None else {}
-        receipt = LoopReceipt.model_validate(
-            await _call(self.service.save, body.draft.model_dump(exclude_unset=True), body.loop_id, **kwargs)
-        )
-        self._emit_changed(app_handle, receipt.id)
-        return receipt
+        operator = self._is_operator(body.actor)
+        before = await self._program_hash(body.loop_id) if body.loop_id is not None else None
+        state = await self._state(body.loop_id) if body.loop_id is not None else "plain"
+        saved = await _call(self.service.save, body.draft.model_dump(exclude_unset=True), body.loop_id, **kwargs)
+        authority = loop_registration.Authority("plain")
+        if body.loop_id is None:
+            if operator:
+                authority = await self._register(saved["id"])
+        elif await self._program_hash(saved["id"]) == before:
+            authority = loop_registration.UNKNOWN if state == "unknown" else loop_registration.Authority(state)
+        elif state != "plain":
+            await self._drop(saved["id"])
+            # Editing never adds authority: it only comes back where Nexus had
+            # confirmed it and the operator made this edit.
+            if operator and state == "registered":
+                authority = await self._register(saved["id"])
+        self._emit_changed(app_handle, saved["id"])
+        return LoopReceipt(id=saved["id"], **authority.fields())
+
+    async def _program_hash(self, loop_id: str) -> str | None:
+        state_dir, record = await _call(self.service.program, loop_id)
+        try:
+            return (await asyncio.to_thread(fingerprint, state_dir, record["id"]))["sha256"]
+        except OSError:
+            return None
+
+    async def loops_register(self, body: LoopId, app_handle: Any = None) -> LoopReceipt:
+        """The operator gives one loop, exactly as it is now, their authority."""
+        if not self._is_operator(body.actor):
+            raise PluginCommandError("Only the operator can register a loop.")
+        authority = await self._register(body.loop_id)
+        self._emit_changed(app_handle, body.loop_id)
+        return LoopReceipt(id=body.loop_id, **authority.fields())
 
     async def loops_set_enabled(self, body: ToggleLoop, app_handle: Any = None) -> LoopReceipt:
         actor = _actor_dict(body.actor)
@@ -299,7 +381,21 @@ class LoopCommands:
     async def loops_delete(self, body: LoopId, app_handle: Any = None) -> LoopReceipt:
         actor = _actor_dict(body.actor)
         kwargs = {"actor": actor} if actor is not None else {}
+        _state_dir, record = await _call(self.service.program, body.loop_id)
+        # Before anything changes in Nexus: a refused delete must leave no trace there.
+        await _call(require_manage_job, record, actor)
+        registered = await self._state(body.loop_id) != "plain"
+        if registered:
+            await self._drop(body.loop_id)
         receipt = LoopReceipt.model_validate(await _call(self.service.delete, body.loop_id, **kwargs))
+        # Only the operator's own delete may use their login key. After an agent's delete
+        # the loop has no authority and no program, and only its name stays listed.
+        if registered and self._is_operator(body.actor):
+            try:
+                await loop_registration.revoke(record)
+            except (OperatorKeyLocked, ProgramUnavailable, DaemonIpcUnavailable):
+                # It has no authority left and no program. Only its name stays listed.
+                logger.info("Loop %s was deleted; its Nexus entry stays until the next sign-in", body.loop_id)
         self._emit_changed(app_handle, receipt.id)
         return receipt
 

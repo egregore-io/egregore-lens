@@ -23,7 +23,7 @@ from .job_facts import (
     serves_web_page,
     shell_value,
 )
-from .nexus_loops_runner import bus_context, operator_environment
+from .nexus_loops_runner import bus_context, loop_environment
 from .nexus_sdk_jobs import (
     canonical_target,
     format_plain_schedule,
@@ -77,7 +77,7 @@ def change_source(record, op, runner=run_quietly):
     cli = bus_context(record)["nexus_cli"]
     argv = [cli, "source", op, record["source"]]
     if runner is run_quietly:
-        result = runner(argv, env=operator_environment(record))
+        result = runner(argv, env=loop_environment(record))
     else:
         result = runner(argv)
     if result.returncode:

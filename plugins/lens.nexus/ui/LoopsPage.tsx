@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Circle, Ellipsis, HardDrive, History, Pencil, Play, Plus, RotateCcw, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, Circle, Ellipsis, HardDrive, History, Pencil, Play, Plus, RotateCcw, ShieldCheck, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
 import { FormField } from "@lens/plugin";
 import { Button, Select } from "@lens/plugin";
 import { DetailPage, KeyValueRow, ListRow, PageHeader, Panel, SegmentedTabs, StatePanel, StatusPill } from "./components/kit";
-import { KindMark, LoopInspector, Toggle } from "./LoopInspector";
+import { AuthorityMark, KindMark, LoopInspector, Toggle } from "./LoopInspector";
 import { LoopEditor } from "./LoopDialog";
 import { JobFilterBar, JobTable, MachinePanels, filterJobs, filtersActive, jobNeedsAttention, noFilters, type Job, type JobFilters } from "./JobParts";
 import { JobAside } from "./JobAside";
@@ -19,7 +19,7 @@ function filterIdentities(identities: readonly SystemIdentity[], filters: JobFil
   return identities.filter(identity => (!filters.attention || identityNeedsAttention(identity))
     && terms.every(term => identity.name.toLowerCase().includes(term)));
 }
-import { canonicalTargetKey, jobErrorText, humanJobName, humanOwner, humanKind, loopSchedule, loopTime, useLoopsList, type LoopCandidate, type LoopKind, type LoopRow, type LoopsBackend } from "./loopsApi";
+import { canonicalTargetKey, jobErrorText, humanJobName, humanOwner, humanKind, loopSchedule, loopTime, useLoopsList, type LoopCandidate, type LoopKind, type LoopReceipt, type LoopRow, type LoopsBackend } from "./loopsApi";
 import { AgentFilter, ProjectJobSummary, ScheduleDial } from "./ProjectJobs";
 import { LoopKindStrip } from "./LoopKindStrip";
 import { projectJob } from "./projectJobModel";
@@ -140,7 +140,7 @@ export type LoopsPageProps = {
 };
 
 type Inspect = (log?: boolean) => void;
-type ManagedActions = { edit(): void; remove(): void; toggle(): void; run(): void };
+type ManagedActions = { edit(): void; remove(): void; toggle(): void; run(): void; register(): void };
 
 function ManagedRow({ row, targetLabels, selected, inspect, busy, runUnavailable, actions }: {
   row: LoopRow; targetLabels?: ReadonlyMap<string, string>; selected: boolean; inspect: Inspect; busy: boolean; runUnavailable: boolean; actions: ManagedActions;
@@ -150,6 +150,7 @@ function ManagedRow({ row, targetLabels, selected, inspect, busy, runUnavailable
   const title = humanJobName(row);
   const controls = (
     <div className="nxl-row-controls">
+      <AuthorityMark row={row} />
       <Toggle row={row} toggle={actions.toggle} busy={busy} />
       <DropdownMenu.Root><DropdownMenu.Trigger asChild>
         <button className="nxl-icon" disabled={busy} aria-label={`Actions for ${row.name}`}><Ellipsis size={16} /></button>
@@ -157,6 +158,7 @@ function ManagedRow({ row, targetLabels, selected, inspect, busy, runUnavailable
         <DropdownMenu.Item disabled={!canRun} onSelect={actions.run}><Play />Run now</DropdownMenu.Item>
         <DropdownMenu.Item disabled={!canManage} onSelect={actions.edit}><Pencil />Edit</DropdownMenu.Item>
         <DropdownMenu.Item onSelect={() => inspect(true)}><History />Open log</DropdownMenu.Item>
+        {row.authority === "plain" && <DropdownMenu.Item onSelect={actions.register}><ShieldCheck />Register</DropdownMenu.Item>}
         <DropdownMenu.Separator className="nxl-menu-sep" />
         <DropdownMenu.Item disabled={!canManage} onSelect={actions.remove}><Trash2 />Delete</DropdownMenu.Item>
       </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
@@ -192,6 +194,7 @@ function RowControls({ row, identity, busy, runUnavailable, actions, openLog, ch
   const canManage = row.can_manage !== false;
   const canRun = !busy && canManage && !runUnavailable && (row.kind !== "watcher" || row.enabled === true);
   return <>
+    <AuthorityMark row={row} />
     <Toggle row={row} toggle={actions.toggle} busy={busy} />
     <DropdownMenu.Root><DropdownMenu.Trigger asChild>
       <button type="button" className="nxl-icon" disabled={busy} aria-label={`Actions for ${row.name}`}><Ellipsis size={16} /></button>
@@ -199,6 +202,7 @@ function RowControls({ row, identity, busy, runUnavailable, actions, openLog, ch
       <DropdownMenu.Item disabled={!canRun} onSelect={actions.run}><Play />Run now</DropdownMenu.Item>
       <DropdownMenu.Item disabled={!canManage} onSelect={actions.edit}><Pencil />Edit</DropdownMenu.Item>
       <DropdownMenu.Item onSelect={openLog}><History />Open log</DropdownMenu.Item>
+      {row.authority === "plain" && <DropdownMenu.Item onSelect={actions.register}><ShieldCheck />Register</DropdownMenu.Item>}
       <DropdownMenu.Separator className="nxl-menu-sep" />
       <DropdownMenu.Item className="nxj-menu-danger" disabled={!canManage} onSelect={actions.remove}><Trash2 />Delete</DropdownMenu.Item>
       {identity && <DropdownMenu.Item className={identity.state === "revoked" ? undefined : "nxj-menu-danger"} onSelect={() => changeIdentity(identity)}>
@@ -338,7 +342,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
     setInspector(null);
     returnTo.current?.focus();
   };
-  const mutate = async (action: "run" | "set_enabled" | "delete", row: LoopRow) => {
+  const mutate = async (action: "run" | "set_enabled" | "delete" | "register", row: LoopRow) => {
     if (writing.current) return;
     if (!currentManagedIdsRef.current.has(row.id)) {
       if (action === "delete") setDeletion(null);
@@ -348,12 +352,18 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
     setBusy(true);
     setFeedback({ text: "", failed: false });
     try {
-      await backend.invoke(`loops_${action}`, { loopId: row.id, ...(action === "set_enabled" ? { enabled: !row.enabled } : {}) });
+      const receipt = await backend.invoke<LoopReceipt>(`loops_${action}`, { loopId: row.id, ...(action === "set_enabled" ? { enabled: !row.enabled } : {}) });
       if (action === "delete") {
         setDeletion(null);
         if (inspector?.id === row.id) closeInspector();
       }
-      setFeedback({ text: action === "run" ? `Run requested for ${row.name}.` : "", failed: false });
+      const refused = action === "register" && receipt?.authority !== "registered";
+      setFeedback({
+        text: action === "run" ? `Run requested for ${row.name}.`
+          : refused ? `${receipt?.authority_reason ?? "Not registered"}.`
+          : action === "register" ? `${row.name} now runs with your authority.` : "",
+        failed: refused,
+      });
       setVersion(n => n + 1);
       await refresh();
     } catch {
@@ -390,7 +400,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
     }
   };
   const actions = (row: LoopRow): ManagedActions => ({
-    run: () => { void mutate("run", row); }, toggle: () => { void mutate("set_enabled", row); },
+    run: () => { void mutate("run", row); }, register: () => { void mutate("register", row); }, toggle: () => { void mutate("set_enabled", row); },
     edit: () => setEditor(row), remove: () => { setFeedback({ text: "", failed: false }); setDeletion(row); },
   });
   const groups = [
@@ -462,6 +472,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
       edit={() => managed && actions(inspected).edit()}
       schedule={managed ? () => openEditor(inspected, true) : undefined}
       run={() => managed && actions(inspected).run()}
+      register={managed ? () => actions(inspected).register() : undefined}
       toggle={() => managed && actions(inspected).toggle()}
       remove={() => managed && actions(inspected).remove()} />;
   } else if (!projectId || library) {
@@ -493,6 +504,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
         run={() => inspected.origin === "managed" && actions(inspected).run()}
         edit={() => inspected.origin === "managed" && actions(inspected).edit()}
         remove={() => inspected.origin === "managed" && actions(inspected).remove()}
+        register={() => inspected.origin === "managed" && actions(inspected).register()}
         adopt={inspected.origin === "managed" ? undefined : () => { setFeedback({ text: "", failed: false }); setAdoption(inspected.id); }}
         changeIdentity={askIdentityChange} /> : null;
       const rowControls = (job: Job) => job.origin === "managed"

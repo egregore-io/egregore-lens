@@ -19,7 +19,12 @@ import sys
 import time
 import uuid
 
-from .nexus_loops import ID, _validate, atomic_write, belongs_to_project, merge_preserved_fields, now
+from .nexus_loops import (
+    ID, _validate, atomic_write, authorship, belongs_to_project, creator_from, merge_preserved_fields, now,
+)
+from .loop_programs import (
+    program_name, program_path, remove_program, unit_command, unit_name, user_units_available, write_program,
+)
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import change_source, run_quietly
 from .nexus_sdk_jobs import (
@@ -52,8 +57,12 @@ def _stamp(value):
     return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else None
 
 
-def _stop_process(proc):
+def _stop_process(proc, unit=None):
     # Child scripts may start grandchildren. Stop the run's entire process tree.
+    if unit is not None:
+        # The work runs in its own unit; the process here only waits for it.
+        subprocess.run(["systemctl", "--user", "stop", "--", unit], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -142,9 +151,10 @@ class FallbackLoopService:
             raise ValueError("Loop identity mismatch.")
         return {**_validate(record), "id": loop_id, "source": record["source"], "bus": bus_context(record),
                 "scheduler": "in-process", "changed_at": record.get("changed_at"),
-                "made_by": record.get("made_by") or "Unknown"}
+                "made_by": record.get("made_by") or "Unknown",
+                "created_by": record.get("created_by"), "program_name": program_name(record)}
 
-    def save(self, draft, loop_id=None, *, actor=None, initial_enabled=True):
+    def save(self, draft, loop_id=None, *, actor=None, initial_enabled=True, creator=None):
         data = _validate(draft)
         if data["schedule"] is not None:
             data["schedule"] = format_plain_schedule(data["schedule"])
@@ -163,7 +173,8 @@ class FallbackLoopService:
             if new and path.exists():
                 raise ValueError("Loop ID already exists.")
             record = dict(**data, id=key, source=f"lens-loop-{key}", bus=bus_context(old), changed_at=now(),
-                          made_by=old["made_by"] if old else "You", scheduler="in-process")
+                          scheduler="in-process", **authorship(old, creator or creator_from(actor)))
+            record["program_name"] = program_name({**record, "program_name": (old or {}).get("program_name")})
             if new:
                 change_source(record, "register", self.runner)
             try:
@@ -171,13 +182,16 @@ class FallbackLoopService:
                     ON CONFLICT(id) DO UPDATE SET next_run=excluded.next_run,
                     requested=0, revision=revision+1""", (key, int(bool(initial_enabled)), following))
                 atomic_write(path, json.dumps(record).encode())
+                write_program(self.state_dir, record)
                 db.commit()
             except BaseException:
                 if new:
                     path.unlink(missing_ok=True)
+                    remove_program(self.state_dir, key)
                     change_source(record, "rm", self.runner)
                 else:
                     atomic_write(path, json.dumps(old).encode())
+                    write_program(self.state_dir, old)
                 raise
         return {"id": key}
 
@@ -242,7 +256,15 @@ class FallbackLoopService:
             db.execute("DELETE FROM history WHERE job=?", (loop_id,))
             db.execute("DELETE FROM jobs WHERE id=?", (loop_id,))
             self._path(loop_id).unlink()
+            remove_program(self.state_dir, loop_id)
         return {"id": loop_id}
+
+    def records(self):
+        """Every loop kept here, for registration and migration."""
+        if not self.db.is_file():
+            return []
+        with self._transaction() as db:
+            return [self._record(row["id"]) for row in db.execute("SELECT id FROM jobs ORDER BY id")]
 
     @staticmethod
     def _event(db, key, at, result, message):
@@ -253,13 +275,31 @@ class FallbackLoopService:
                    (SELECT id FROM history WHERE job=? ORDER BY id DESC LIMIT 20)""", (key, key))
 
     def _launch(self, key):
-        # The companion and runner also run standalone, without the Lens host.
+        """Run the loop's own program, in its own unit where the system has units.
+
+        An older loop has no program yet and gets one here. A program that exists is
+        never rewritten: a change must stay visible to Nexus."""
         if os.name != "nt" and not (hasattr(os, "killpg") and hasattr(os, "getpgrp") and hasattr(signal, "SIGKILL")):
             raise ValueError("This computer cannot manage background loop processes.")
+        program = program_path(self.state_dir, key)
+        if not program.is_file():
+            write_program(self.state_dir, self._record(key))
+        argv = [sys.executable, "-I", str(program), "--parent-pipe"]
+        if self.uses_units():
+            # Nothing of this loop runs now. A copy left by a crash would hold the unit name.
+            subprocess.run(["systemctl", "--user", "stop", "--", unit_name(key)], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            argv = unit_command(key, argv)
         kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-        return subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("nexus_loops_runner.py")),
-                                 str(self._path(key)), "--parent-pipe"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, **kwargs)
+
+    @staticmethod
+    def uses_units():
+        return user_units_available()
+
+    def _stop(self, key, proc):
+        _stop_process(proc, unit_name(key) if self.uses_units() else None)
 
     def _tick(self, running):
         at = self.clock()
@@ -269,7 +309,7 @@ class FallbackLoopService:
                 job = jobs.get(key)
                 changed = job is None or job["revision"] != revision
                 if changed:
-                    _stop_process(proc)
+                    self._stop(key, proc)
                 elif proc.poll() is None:
                     continue
                 elif os.name != "nt":
@@ -339,8 +379,8 @@ class FallbackLoopService:
                     self._tick(running)
                     stop_event.wait(poll_interval)
             finally:
-                for proc, _ in running.values():
-                    _stop_process(proc)
+                for key, (proc, _) in running.items():
+                    self._stop(key, proc)
                 with self._transaction() as db:
                     for key in running:
                         row = db.execute("SELECT result FROM jobs WHERE id=?", (key,)).fetchone()

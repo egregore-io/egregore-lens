@@ -11,6 +11,9 @@ import subprocess
 import sys
 import threading
 
+# Replaced in each loop's own copy with the job it runs (loop_programs.py).
+EMBEDDED_JOB = None
+
 _DURABLE_AGENT_ID_RE = re.compile(r"^(?:a_s_|a_|agt_)[A-Za-z0-9_-]{4,}$")
 _NEXUS_CLI_MODULE = None
 
@@ -31,14 +34,17 @@ def _load_nexus_cli_module():
         return module
     except ImportError:
         pass
-    sibling = Path(__file__).with_name("nexus_cli.py")
-    if sibling.is_file():
-        spec = importlib.util.spec_from_file_location("nexus_cli", sibling)
-        if spec is not None and spec.loader is not None:
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            _NEXUS_CLI_MODULE = module
-            return module
+    for sibling in (
+        Path(__file__).with_name("nexus_cli.py"),
+        Path(__file__).resolve().parent.parent / "nexus_cli.py",
+    ):
+        if sibling.is_file():
+            spec = importlib.util.spec_from_file_location("nexus_cli", sibling)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                _NEXUS_CLI_MODULE = module
+                return module
     raise RuntimeError(
         f"Nexus CLI resolver module is missing beside {Path(__file__).name}; cannot select a safe nexus binary."
     )
@@ -58,8 +64,9 @@ def bus_context(manifest=None):
     return {"nexus_home": home_abs, "nexus_cli": cli}
 
 
-def operator_environment(manifest=None):
-    # Only the selected Nexus home crosses into the local operator's context.
+def loop_environment(manifest=None):
+    # Only the selected Nexus home crosses into the loop's own context. The nexus
+    # command identifies itself as this loop, from the unit it runs in.
     # Harness credentials and remote connection overrides are session-scoped.
     os_keys = {
         "HOME", "PATH", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR", "TEMP", "TMP",
@@ -115,7 +122,7 @@ def deliver(manifest, message):
     if _deliver_via_sdk(manifest, message):
         return
     source = manifest["source"]
-    # A local CLI push uses the operator's Nexus socket. The webhook signing
+    # A local CLI push speaks to the daemon as this loop. The webhook signing
     # token is only for remote sources and never belongs in a unit or manifest.
     payload = json.dumps({"body": message, "summary": manifest["name"]})
     _nexus(manifest, ["push", source, "--json"], payload)
@@ -125,7 +132,7 @@ def deliver(manifest, message):
 
 def _nexus(manifest, args, data):
     subprocess.run([bus_context(manifest)["nexus_cli"], *args], input=data.encode(), check=True,
-                   env=operator_environment(manifest),
+                   env=loop_environment(manifest),
                    timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -147,7 +154,7 @@ def execute(manifest):
     if manifest["kind"] == "script":
         result = subprocess.run([*shell, manifest["command"]], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-                                cwd=cwd, env=operator_environment(manifest))
+                                cwd=cwd, env=loop_environment(manifest))
         outcome = "completed" if result.returncode == 0 else "failed"
         try:
             deliver(manifest, f"{manifest['name']} {outcome}.")
@@ -160,7 +167,7 @@ def execute(manifest):
     if manifest.get("adopted_from") and manifest.get("delivery") == "quiet":
         with subprocess.Popen([*shell, manifest["command"]], stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              cwd=cwd, env=operator_environment(manifest)) as child:
+                              cwd=cwd, env=loop_environment(manifest)) as child:
             try:
                 return child.wait()
             except BaseException:
@@ -169,7 +176,7 @@ def execute(manifest):
     # Stdout marks an event boundary. The contents may be sensitive.
     with subprocess.Popen([*shell, manifest["command"]], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          cwd=cwd, env=operator_environment(manifest)) as child:
+                          cwd=cwd, env=loop_environment(manifest)) as child:
         try:
             while chunk := child.stdout.readline(8192):
                 if chunk.endswith(b"\n"):
@@ -196,10 +203,13 @@ def stop_on_parent_exit():
 
 if __name__ == "__main__":
     try:
-        if sys.argv[2:] == ["--parent-pipe"]:
+        if sys.argv[-1] == "--parent-pipe":
             threading.Thread(target=stop_on_parent_exit, daemon=True).start()
-        with open(sys.argv[1], encoding="utf-8") as handle:
-            manifest = json.load(handle)
+        if EMBEDDED_JOB is not None:
+            manifest = json.loads(EMBEDDED_JOB)
+        else:
+            with open(sys.argv[1], encoding="utf-8") as handle:
+                manifest = json.load(handle)
         os.chdir(_resolve_working_dir(manifest))
         code = execute(manifest)
     except Exception as exc:

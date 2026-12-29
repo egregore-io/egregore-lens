@@ -13,6 +13,7 @@ import sys
 import tempfile
 import uuid
 
+from .loop_programs import program_name, program_path, program_source
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import SystemdAdapter, change_source, status
 from .nexus_sdk_jobs import (
@@ -156,6 +157,23 @@ def merge_preserved_fields(data, draft, old):
     return merged
 
 
+def creator_from(actor):
+    """Who is saving this loop. Lens's own window sends no actor: that is the operator."""
+    if not actor or actor.get("kind") == "person":
+        return {"kind": "person", "id": "operator", "name": None}
+    return {"kind": actor["kind"], "id": actor["id"], "name": actor.get("name")}
+
+
+def authorship(old, creator):
+    """The real creator, kept for the life of the loop.
+
+    A loop from before Lens recorded this stays without one; guessing would be wrong."""
+    if old is not None:
+        return {"created_by": old.get("created_by"), "made_by": old.get("made_by") or "Unknown"}
+    label = "You" if creator["kind"] == "person" else creator.get("name") or creator["id"]
+    return {"created_by": creator, "made_by": label}
+
+
 def belongs_to_project(row, project, targets=()):
     """Machine-wide jobs (project=None) belong only to All jobs, never to a single project."""
     if not project:
@@ -236,7 +254,8 @@ class LoopService:
                 "working_dir": record.get("working_dir"),
                 "adopted_from": record.get("adopted_from"),
                 "can_manage": can_manage_job(record, actor),
-                "id": record["id"], "made_by": record["made_by"], "origin": "managed",
+                "id": record["id"], "made_by": record["made_by"], "created_by": record.get("created_by"),
+                "program_name": program_name(record), "origin": "managed",
                 "scheduler": "systemd", "unit": activation, "changed_at": record["changed_at"], "_service": service}
 
     def snapshot(self, project=None, targets=(), *, actor=None):
@@ -285,10 +304,10 @@ class LoopService:
     def _unit_files(self, record):
         service, activation = self._units(record)
         marker = self._marker(record["id"])
-        program = self.state_dir / "loop-runner.py"
+        program = program_path(self.state_dir, record["id"])
         # The runner and CLI must remain reachable outside Lens's process.
         python = shutil.which("python3", path=os.defpath) or os.path.realpath(sys.executable)
-        argv = (python, "-I", str(program), str(self._manifest(record["id"])))
+        argv = (python, "-I", str(program))
         path = os.environ.get("PATH") or os.defpath
         body = (marker + "[Unit]\nDescription=Lens Nexus loop " + record["id"] + "\n"
                 "[Service]\nUMask=0077\nStandardOutput=null\nStandardError=null\n"
@@ -298,7 +317,7 @@ class LoopService:
             body += "Type=simple\nRestart=always\nRestartSec=15s\n[Install]\nWantedBy=default.target\n"
         else:
             body += "Type=oneshot\n"
-        files = {self.adapter.unit_dir / service: body.encode()}
+        files = {self.adapter.unit_dir / service: body.encode(), program: program_source(record)}
         if activation != service:
             on_cal = format_systemd_on_calendar(record["schedule"], record.get("time_zone"))
             files[self.adapter.unit_dir / activation] = (
@@ -316,6 +335,11 @@ class LoopService:
         service_file = self.adapter.unit_dir / service
         paths = [service_file, service_file.with_suffix(".timer")]
         prior = {}
+        program = program_path(self.state_dir, record["id"])
+        if program.is_symlink():
+            raise ValueError("Loop unit ownership could not be verified.")
+        if program.is_file():
+            prior[program] = program.read_bytes()
         for path in paths:
             if path.is_symlink():
                 raise ValueError("Loop unit ownership could not be verified.")
@@ -324,7 +348,8 @@ class LoopService:
                 if not body.startswith(self._marker(record["id"]).encode()):
                     raise ValueError("Loop unit ownership could not be verified.")
                 prior[path] = body
-        if require and not set(self._unit_files(record)) <= prior.keys():
+        # An older loop has no program file yet; saving it writes one.
+        if require and not set(self._unit_files(record)) - {program} <= prior.keys():
             raise ValueError("A managed loop unit is missing.")
         return prior
 
@@ -361,9 +386,11 @@ class LoopService:
                 data = merge_preserved_fields(data, draft, old)
             loop_id = loop_id or uuid.uuid4().hex
             record = dict(**data, id=loop_id, bus=bus_context(old), scheduler="systemd", source=self._source(loop_id), changed_at=now(),
-                          made_by=old["made_by"] if old else "You")
+                          **authorship(old, creator_from(actor)))
+            record["program_name"] = program_name({**record, "program_name": (old or {}).get("program_name")})
             manifest = self._manifest(loop_id)
             self.adapter.unit_dir.mkdir(parents=True, exist_ok=True)
+            program_path(self.state_dir, loop_id).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             before = self._owned_files(old or record, require=bool(old))
             if not old and (before or manifest.exists()):
                 raise ValueError("Loop ID is already in use.")
@@ -372,15 +399,13 @@ class LoopService:
             if old:
                 before[manifest] = manifest.read_bytes()
             after[manifest] = json.dumps(record, ensure_ascii=False, indent=2).encode()
-            # Deploy beside the manifests so moving the checkout does not break existing units.
-            for target_name, source_name in (
-                ("loop-runner.py", "nexus_loops_runner.py"),
-                ("nexus_cli.py", "nexus_cli.py"),
-            ):
-                target = self.state_dir / target_name
-                code = Path(__file__).with_name(source_name).read_bytes()
-                if not target.exists() or target.read_bytes() != code:
-                    atomic_write(target, code)
+            # Keep nexus_cli.py reachable beside the state dir and per-loop programs.
+            cli_src = Path(__file__).with_name("nexus_cli.py")
+            if cli_src.is_file():
+                cli_code = cli_src.read_bytes()
+                for target in (self.state_dir / "nexus_cli.py", program_path(self.state_dir, loop_id).parent / "nexus_cli.py"):
+                    if not target.exists() or target.read_bytes() != cli_code:
+                        atomic_write(target, cli_code)
             registered = False
             try:
                 if old and enabled:

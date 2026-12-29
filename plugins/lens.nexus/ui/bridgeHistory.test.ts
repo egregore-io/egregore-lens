@@ -5360,4 +5360,191 @@ describe("bridgeHistory", () => {
       });
     }
   });
+
+  it("protects an overlapping WAL and openTurn streaming turn even when older than the newest saved turn and accepts the next live piece", async () => {
+    const BASE_TS = 1_798_500_000_000;
+    const TEN_HOURS_MS = 10 * 60 * 60 * 1000;
+    const runningFrames = [
+      {
+        event: "live.piece",
+        bootId: "boot_ov",
+        liveSeq: 50,
+        bridgeSeq: 50,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 42,
+        occurredAt: BASE_TS - 121_000,
+        data: {
+          pieceKind: "turn_start",
+          turnId: "turn_running_now",
+          payload: {},
+        },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_ov",
+        liveSeq: 51,
+        bridgeSeq: 51,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 42,
+        occurredAt: BASE_TS - 120_000,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_running_now",
+          pieceSeq: 1,
+          stepId: "st_running",
+          payload: { text: "Currently streaming answer" },
+        },
+      },
+    ];
+    const leftoverFinishedFrames = [
+      {
+        event: "live.piece",
+        bootId: "boot_old",
+        liveSeq: 1,
+        bridgeSeq: 1,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 1_000_009_258,
+        occurredAt: BASE_TS - TEN_HOURS_MS,
+        data: {
+          pieceKind: "text",
+          turnId: "turn_leftover_finished",
+          pieceSeq: 1,
+          stepId: "st_leftover_1",
+          payload: { text: "Old leftover WAL" },
+        },
+      },
+      {
+        event: "live.piece",
+        bootId: "boot_old",
+        liveSeq: 2,
+        bridgeSeq: 2,
+        agentId: "a_worker",
+        sessionId: "s_worker",
+        step: 1_000_009_258,
+        occurredAt: BASE_TS - TEN_HOURS_MS + 1_000,
+        data: {
+          pieceKind: "turn_end",
+          turnId: "turn_leftover_finished",
+          pieceSeq: 2,
+          pieceCount: 2,
+          payload: { status: "completed" },
+        },
+      },
+    ];
+
+    const savedTurns = Array.from({ length: 20 }, (_, i) => {
+      const idx = 20 - i;
+      const ts = BASE_TS - (20 - idx) * 60_000;
+      return {
+        turnId: `turn_saved_${idx}`,
+        status: "finalized",
+        complete: true,
+        firstStep: idx,
+        lastStep: idx,
+        startedAt: ts,
+        finalizedAt: ts + 5_000,
+        messages: [
+          {
+            id: `msg_saved_${idx}`,
+            ordinal: 0,
+            role: "assistant",
+            author: "worker",
+            createdAt: ts,
+            finalizedAt: ts + 5_000,
+            blocks: [
+              {
+                blockId: `blk_saved_${idx}`,
+                type: "text",
+                stepNumber: idx,
+                stepId: `st_saved_${idx}`,
+                pieceSeq: 1,
+                helperId: null,
+                callId: null,
+                finished: true,
+                truncated: false,
+                text: `Saved reply ${idx}`,
+                createdAt: ts,
+              },
+            ],
+          },
+        ],
+      };
+    });
+
+    const mock = createMockTransport({
+      capabilities: ["history", "live_wal", "live_wal_read"],
+      onRequest: async (method) => {
+        if (method === "live.wal.read") {
+          return {
+            turns: [
+              { walKey: "wal_old_finished", frames: leftoverFinishedFrames },
+              { walKey: "wal_running", frames: runningFrames },
+            ],
+          };
+        }
+        return {
+          sessionId: "s_worker",
+          agentId: "a_worker",
+          recordingSource: "pact",
+          livePosition: { bootId: "boot_ov", liveSeq: 51 },
+          contiguousFinishedStep: 20,
+          turns: savedTurns,
+          openTurn: {
+            turnId: "turn_running_now",
+            startedAt: BASE_TS - 121_000,
+            ended: false,
+            frames: runningFrames,
+          },
+          hasMore: true,
+          nextBefore: "cursor_earlier",
+        };
+      },
+    });
+
+    const hub = new BridgeLiveHub(mock.transport);
+    const history = new BridgeHistoryController(hub);
+    history.start();
+    hub.start();
+    mock.connect("boot_ov");
+
+    const close = history.openSession("a_worker", "s_worker");
+    try {
+      await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.status).toBe("ready"));
+      const beforeNext = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
+      expect(beforeNext.map((r) => r.body)).not.toContain("Old leftover WAL");
+      expect(beforeNext.at(-1)?.body).toBe("Currently streaming answer");
+
+      // Next live piece on the overlapping open turn must NOT be blocked by a tombstone.
+      mock.emitRef.current?.({
+        type: "event",
+        event: "live.piece",
+        data: {
+          event: "live.piece",
+          bootId: "boot_ov",
+          liveSeq: 52,
+          bridgeSeq: 52,
+          agentId: "a_worker",
+          sessionId: "s_worker",
+          step: 42,
+          occurredAt: BASE_TS + 10_000,
+          data: {
+            pieceKind: "text",
+            turnId: "turn_running_now",
+            pieceSeq: 2,
+            stepId: "st_running",
+            payload: { text: " + next live piece" },
+          },
+        },
+      });
+      const afterNext = history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" }) ?? [];
+      expect(afterNext.at(-1)?.body).toBe("Currently streaming answer + next live piece");
+    } finally {
+      close();
+      history.stop();
+      hub.stop();
+    }
+  });
 });

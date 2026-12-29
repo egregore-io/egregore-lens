@@ -719,9 +719,25 @@ function isSavedFinalizedHistoryTurn(turn: BridgeHistoryTurn): boolean {
   return status.length > 0 && !IN_PROGRESS_TURN_STATUSES.has(status);
 }
 
+function collectActiveOpenTurnIds(openTurn: BridgeOpenTurn | null | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!openTurn || openTurn.ended) return ids;
+  if (openTurn.turnId) ids.add(openTurn.turnId);
+  for (const frame of openTurn.frames) {
+    const outer = asRecord(frame);
+    if (!outer) continue;
+    const inner = asRecord(outer.data) ?? outer;
+    const payload = asRecord(inner.payload) ?? inner;
+    const tid = asNullableString(inner.turnId ?? outer.turnId ?? payload.turnId);
+    if (tid) ids.add(tid);
+  }
+  return ids;
+}
+
 function buildSavedTurnsWatermark(
   turns: readonly BridgeHistoryTurn[],
   hasMore: boolean,
+  protectedOpenTurnIds?: ReadonlySet<string>,
 ): SavedTurnsWatermark {
   const completeTurnIds = new Set<string>();
   const savedTurnIds = new Set<string>();
@@ -769,6 +785,7 @@ function buildSavedTurnsWatermark(
     oldestSavedAt,
     newestSavedAt,
     newestSavedStartedAt,
+    ...(protectedOpenTurnIds && protectedOpenTurnIds.size > 0 ? { protectedOpenTurnIds } : {}),
   };
 }
 
@@ -789,6 +806,7 @@ type OpenHistorySession = {
   pactSourceUnavailable: boolean;
   turns: BridgeHistoryTurn[];
   preservedPactTurns: BridgeHistoryTurn[];
+  activeOpenTurnIds: Set<string>;
   loadedOlderPages: boolean;
   walRehydrated: boolean;
   hasMore: boolean;
@@ -1092,6 +1110,7 @@ export class BridgeHistoryController {
         pactSourceUnavailable: false,
         turns: [],
         preservedPactTurns: [],
+        activeOpenTurnIds: new Set<string>(),
         loadedOlderPages: false,
         walRehydrated: false,
         hasMore: false,
@@ -1264,7 +1283,7 @@ export class BridgeHistoryController {
         this.hub.pruneStaleLiveTurns(
           currentAfter.agentId,
           currentAfter.sessionId,
-          buildSavedTurnsWatermark(currentAfter.turns, hasMore),
+          buildSavedTurnsWatermark(currentAfter.turns, hasMore, currentAfter.activeOpenTurnIds),
         );
         const knownIds = new Set(currentAfter.turns.map((t) => t.turnId));
         const minHistoryStep = currentAfter.turns.reduce<number | null>((min, t) => {
@@ -1471,6 +1490,7 @@ export class BridgeHistoryController {
     session.pactSourceUnavailable = false;
     session.recordingSource = null;
     session.preservedPactTurns = [];
+    session.activeOpenTurnIds = new Set<string>();
     session.error = null;
     session.olderError = null;
     session.loadingOlder = false;
@@ -1523,7 +1543,7 @@ export class BridgeHistoryController {
       this.hub.pruneStaleLiveTurns(
         current.agentId,
         current.sessionId,
-        buildSavedTurnsWatermark(current.turns, current.hasMore),
+        buildSavedTurnsWatermark(current.turns, current.hasMore, current.activeOpenTurnIds),
       );
       const knownIds = new Set(current.turns.map((t) => t.turnId));
       const minHistoryStep = current.turns.reduce<number | null>((min, t) => {
@@ -1694,13 +1714,30 @@ export class BridgeHistoryController {
         currentAfterWal.status = "ready";
         currentAfterWal.error = null;
 
-        // Apply fetched WAL before reconciling and pruning against authoritative PACT turns.
+        // Apply fetched WAL and openTurn snapshot BEFORE pruning so active open turns
+        // attested by `session.history.openTurn` are promoted from WAL-only and protected
+        // against age/pre-page pruning and tombstoning.
+        const activeOpenTurnIds = collectActiveOpenTurnIds(parsed.openTurn);
+        currentAfterWal.activeOpenTurnIds = activeOpenTurnIds;
         this.applySessionWalResult(currentAfterWal, walResult, { notify: false, reconcile: false });
+        if (parsed.openTurn?.frames.length) {
+          const reader = this.hub.openSessionReader(currentAfterWal.agentId, currentAfterWal.sessionId);
+          for (const frame of parsed.openTurn.frames) {
+            reader.ingest(frame, "snapshot");
+          }
+          if (parsed.openTurn.ended) {
+            reader.markTurnEnded();
+          }
+        }
 
         // Add all identified/sequenced history turns directly into the additive BridgeTurnTable,
         // prune stale live/WAL turns, reconcile preserved ambiguous WAL frames, and enforce the window.
         this.syncHistoryTurnsIntoTable(currentAfterWal, currentAfterWal.turns, { evict: true });
-        const watermark = buildSavedTurnsWatermark(currentAfterWal.turns, currentAfterWal.hasMore);
+        const watermark = buildSavedTurnsWatermark(
+          currentAfterWal.turns,
+          currentAfterWal.hasMore,
+          activeOpenTurnIds,
+        );
         this.hub.pruneStaleLiveTurns(currentAfterWal.agentId, currentAfterWal.sessionId, watermark);
 
         const knownIds = new Set(currentAfterWal.turns.map((t) => t.turnId));
@@ -1736,19 +1773,6 @@ export class BridgeHistoryController {
           me: "operator",
         });
         this.hub.pruneFinishedSteps(currentAfterWal.agentId, currentAfterWal.sessionId, savedRows);
-
-        if (parsed.openTurn?.frames.length) {
-          const reader = this.hub.openSessionReader(currentAfterWal.agentId, currentAfterWal.sessionId);
-          for (const frame of parsed.openTurn.frames) {
-            reader.ingest(frame, "snapshot");
-          }
-          if (parsed.openTurn.ended) {
-            reader.markTurnEnded();
-          }
-          // Re-prune in case openTurn contained any already-saved or older finished turns.
-          this.hub.pruneStaleLiveTurns(currentAfterWal.agentId, currentAfterWal.sessionId, watermark);
-          this.hub.pruneFinishedSteps(currentAfterWal.agentId, currentAfterWal.sessionId, savedRows);
-        }
         this.hub.notifySessionExternal(currentAfterWal.agentId, currentAfterWal.sessionId);
       } catch (error) {
         const current = this.sessions.get(key);

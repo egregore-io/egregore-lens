@@ -259,6 +259,8 @@ export type SavedTurnsWatermark = Readonly<{
   newestSavedAt: number;
   /** Max `startedAt` among saved finalized turns (safe floor for unended replay-only turns). */
   newestSavedStartedAt: number;
+  /** Open non-ended turn IDs attested by `session.history.openTurn` (never pruned or tombstoned). */
+  protectedOpenTurnIds?: ReadonlySet<string>;
 }>;
 
 const STALE_WAL_AGE_MS = 60_000;
@@ -1170,6 +1172,7 @@ export class BridgeTurnTable {
     const pruned: string[] = [];
     for (const [turnId, turn] of [...this.turns.entries()]) {
       if (turn.saved) continue;
+      if (watermark.protectedOpenTurnIds?.has(turnId)) continue;
       // Preserve incomplete PACT turns (`complete: false`) merged with live/WAL pieces.
       if (this.hasPactPiece(turn)) continue;
 
@@ -1213,6 +1216,7 @@ export class BridgeTurnTable {
     // Also drop stale pending ambiguous WAL buckets that match saved IDs or predate saved history.
     if (this.pendingAmbiguousWalFrames.size > 0) {
       for (const [turnId, bucket] of [...this.pendingAmbiguousWalFrames.entries()]) {
+        if (watermark.protectedOpenTurnIds?.has(turnId)) continue;
         if (watermark.savedTurnIds.has(turnId)) {
           this.pendingAmbiguousWalFrames.delete(turnId);
           this.ambiguousReplayTurnIds.delete(turnId);

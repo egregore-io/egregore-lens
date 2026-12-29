@@ -738,6 +738,12 @@ export class BridgeChatReader {
     if (this.steps.size > 0) {
       let clearedActive = false;
       for (const [key, entry] of [...this.steps.entries()]) {
+        if (
+          (entry.explicitTurnId && watermark.protectedOpenTurnIds?.has(entry.explicitTurnId)) ||
+          watermark.protectedOpenTurnIds?.has(entry.turnId)
+        ) {
+          continue;
+        }
         let stale = false;
         if (entry.explicitTurnId && watermark.completeTurnIds.has(entry.explicitTurnId)) {
           stale = true;

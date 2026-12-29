@@ -1830,11 +1830,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if is_plugin_msg:
             from lens.command_registry import translate_plugin_first_argv
-            try:
-                words = translate_plugin_first_argv(words)
-            except ValueError as exc:
-                print(f"lens-cmd: {exc} Try lens-cmd msg send --help.", file=sys.stderr)
-                return 2
+            words = translate_plugin_first_argv(words)
             argv = words
     if words[:2] == ["proj", "tickets"]:
         from lens.command_registry import default_registry, translate_plugin_first_argv

@@ -111,11 +111,7 @@ class CommandRegistryTests(unittest.TestCase):
             ["projects", "ticket", "review", "T-1", "pass", "--note", "ok"],
         )
         self.assertEqual(
-            translate_plugin_first_argv(["msg", "send", "scout", "--topic", "review", "--urgency", "now", "-m", "Hi"]),
-            ["msg", "scout", "--topic", "review", "--priority", "urgent", "-m", "Hi"],
-        )
-        self.assertEqual(
-            translate_plugin_first_argv(["msg", "send", "scout", "--topic", "review", "--urgency", "next", "-m", "Hi"]),
+            translate_plugin_first_argv(["msg", "send", "scout", "--topic", "review", "--priority", "normal", "-m", "Hi"]),
             ["msg", "scout", "--topic", "review", "--priority", "normal", "-m", "Hi"],
         )
         self.assertEqual(
@@ -164,7 +160,7 @@ class CommandRegistryTests(unittest.TestCase):
                     rc = cli.main(argv)
                 self.assertEqual(rc, 0, f"{spec.name} ({spec.example}) failed: stderr={err.getvalue()}")
 
-        # Verify msg send translated recipient + urgency flags and tickets/inbox routed properly.
+        # Verify msg send translated recipient + priority flags and tickets/inbox routed properly.
         self.assertIn(("msg", "", "", "scout"), dispatched)
         self.assertIn(("inbox", "", "list", None), dispatched)
         self.assertIn(("inbox", "", "read", None), dispatched)
@@ -177,7 +173,7 @@ class CommandRegistryTests(unittest.TestCase):
         ap = cli.parser()
         urgent_args = ap.parse_args(
             translate_plugin_first_argv(
-                ["msg", "send", "scout", "--topic", "release", "--urgency", "now", "-m", "Ping"]
+                ["msg", "send", "scout", "--topic", "release", "--priority", "urgent", "-m", "Ping"]
             )
         )
         self.assertEqual(urgent_args.plugin, "msg")
@@ -186,41 +182,12 @@ class CommandRegistryTests(unittest.TestCase):
         self.assertEqual(urgent_args.priority, "urgent")
         self.assertEqual(urgent_args.message, "Ping")
 
-        next_args = ap.parse_args(
+        normal_args = ap.parse_args(
             translate_plugin_first_argv(
-                ["msg", "send", "scout", "--topic", "release", "--urgency", "next", "-m", "Later"]
+                ["msg", "send", "scout", "--topic", "release", "--priority", "normal", "-m", "Later"]
             )
         )
-        self.assertEqual(next_args.priority, "normal")
-
-        later_args = ap.parse_args(
-            translate_plugin_first_argv(
-                ["msg", "send", "scout", "--topic", "release", "--urgency=later", "-m", "Later"]
-            )
-        )
-        self.assertEqual(later_args.priority, "normal")
-
-    def test_invalid_urgency_rejected_before_dispatch(self) -> None:
-        called = []
-
-        async def fake_execute(args, _client, _stdin):
-            called.append(args)
-
-        with (
-            mock.patch.object(cli, "resolve_caller"),
-            mock.patch.object(cli, "execute", side_effect=fake_execute),
-        ):
-            for bad in (
-                ["msg", "send", "scout", "--topic", "release", "--urgency", "urgent", "-m", "Hi"],
-                ["msg", "send", "scout", "--topic", "release", "--urgency=typo", "-m", "Hi"],
-                ["msg", "send", "scout", "--topic", "release", "-m", "Hi", "--urgency"],
-            ):
-                err = io.StringIO()
-                with self.subTest(argv=bad), redirect_stderr(err):
-                    rc = cli.main(bad)
-                self.assertEqual(rc, 2)
-                self.assertIn("--urgency", err.getvalue())
-        self.assertEqual(called, [])
+        self.assertEqual(normal_args.priority, "normal")
 
     def test_legacy_msg_recipient_named_send_ask_or_inbox_preserved(self) -> None:
         caller = cli.Caller(id="a_test", name="tester", session_id="s_test", kind="agent")

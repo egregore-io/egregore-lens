@@ -254,15 +254,15 @@ def _register_core(registry: CommandRegistry) -> None:
             plugin="msg",
             thing="",
             verb="send",
-            summary="Send a message to another participant with explicit urgency.",
+            summary="Send a message to another participant.",
             params=(
                 ParamSpec("to", "string", "Recipient name or agent id.", required=True),
                 ParamSpec("--topic", "string", "Short topic label.", required=True),
-                ParamSpec("--urgency", "string", "Delivery urgency.", choices=("later", "next", "now")),
+                ParamSpec("--priority", "string", "Message priority.", choices=("urgent", "normal")),
                 ParamSpec("-m", "string", "Message body."),
             ),
             roles=ALL_ROLES,
-            example='lens-cmd msg send scout --topic review --urgency next -m "Ready."',
+            example='lens-cmd msg send scout --topic review --priority normal -m "Ready."',
             aliases=("msg",),
             legacy_prefix=("msg",),
         ),
@@ -732,17 +732,6 @@ def default_registry() -> CommandRegistry:
     return _DEFAULT_REGISTRY
 
 
-_URGENCY_CHOICES = ("later", "next", "now")
-
-
-def _urgency_to_priority(value: str) -> str:
-    if value not in _URGENCY_CHOICES:
-        raise ValueError(
-            f"Invalid --urgency value {value!r}. Choose one of: later, next, now."
-        )
-    return "urgent" if value == "now" else "normal"
-
-
 def translate_plugin_first_argv(argv: list[str]) -> list[str]:
     """Translate plugin-first CLI forms to existing handler argv.
 
@@ -758,23 +747,7 @@ def translate_plugin_first_argv(argv: list[str]) -> list[str]:
         if sub == "inbox":
             return ["inbox", *rest]
         if sub == "send":
-            out: list[str] = ["msg"]
-            idx = 0
-            while idx < len(rest):
-                token = rest[idx]
-                if token == "--urgency":
-                    if idx + 1 >= len(rest):
-                        raise ValueError("Missing value for --urgency. Choose one of: later, next, now.")
-                    out.extend(["--priority", _urgency_to_priority(rest[idx + 1])])
-                    idx += 2
-                    continue
-                if token.startswith("--urgency="):
-                    out.extend(["--priority", _urgency_to_priority(token.split("=", 1)[1])])
-                    idx += 1
-                    continue
-                out.append(token)
-                idx += 1
-            return out
+            return ["msg", *rest]
         return argv
     if len(argv) < 2 or argv[0] != "proj" or argv[1] != "tickets":
         return argv

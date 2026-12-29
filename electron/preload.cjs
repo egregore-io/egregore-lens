@@ -334,6 +334,26 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:graphics-status", wrapped);
     return () => ipcRenderer.removeListener("lens:graphics-status", wrapped);
   },
+  updateGetStatus() {
+    return ipcRenderer.invoke("lens:update-get-status");
+  },
+  updateCheck() {
+    return ipcRenderer.invoke("lens:update-check");
+  },
+  updateDownload() {
+    return ipcRenderer.invoke("lens:update-download");
+  },
+  updateInstall(options) {
+    return ipcRenderer.invoke("lens:update-install", options || {});
+  },
+  updateDismissOutcome() {
+    return ipcRenderer.invoke("lens:update-dismiss-outcome");
+  },
+  onUpdateStatus(callback) {
+    const wrapped = (_event, status) => callback(status);
+    ipcRenderer.on("lens:update-status", wrapped);
+    return () => ipcRenderer.removeListener("lens:update-status", wrapped);
+  },
   restartApp() {
     return ipcRenderer.invoke("lens:restart-app");
   },

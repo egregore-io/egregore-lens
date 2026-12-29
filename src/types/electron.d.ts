@@ -80,6 +80,60 @@ export type LensGraphicsCardOption = {
   vramBytes: number | null;
 };
 
+export type LensUpdateAvailableInfo = {
+  version: string;
+  tag: string;
+  name: string;
+  prerelease: boolean;
+  publishedAt: string | null;
+  notes: string;
+  assetName: string;
+  assetSize: number | null;
+};
+
+export type LensUpdateStatus = {
+  supported: boolean;
+  manualOnly?: boolean;
+  installKind: "windows_nsis" | "linux_appimage" | "linux_deb" | "unpackaged" | "unsupported";
+  currentVersion: string;
+  status:
+    | "idle"
+    | "checking"
+    | "available"
+    | "downloading"
+    | "verifying"
+    | "ready"
+    | "installing"
+    | "up_to_date"
+    | "failed";
+  available: LensUpdateAvailableInfo | null;
+  progress: {
+    bytesDownloaded: number;
+    totalBytes: number | null;
+    percent: number | null;
+  } | null;
+  ready: boolean;
+  signatureStatus: "verified" | "unsigned_canary" | null;
+  error: string | null;
+  lastCheckedAt: number | null;
+  lastOutcome: {
+    kind: "updated" | "failed";
+    fromVersion?: string | null;
+    toVersion?: string | null;
+    targetVersion?: string | null;
+    message: string;
+  } | null;
+};
+
+export type LensUpdateInstallResult = {
+  ok: boolean;
+  needsConfirmation?: boolean;
+  reason?: "agents_working" | "agents_unknown";
+  activeAgents?: Array<{ name?: string; agentId?: string; turnActive?: boolean; backgroundTasks?: number }>;
+  error?: string;
+  status: LensUpdateStatus;
+};
+
 export type LensGraphicsStatus = {
   supported: boolean;
   canSelfRestart?: boolean;
@@ -396,6 +450,12 @@ declare global {
       graphicsNotifyPainted?(info?: { renderer?: string | null }): Promise<boolean>;
       graphicsAckFallback?(): Promise<boolean>;
       onGraphicsStatus?(callback: (status: LensGraphicsStatus) => void): () => void;
+      updateGetStatus?(): Promise<LensUpdateStatus>;
+      updateCheck?(): Promise<LensUpdateStatus>;
+      updateDownload?(): Promise<LensUpdateStatus>;
+      updateInstall?(options?: { force?: boolean }): Promise<LensUpdateInstallResult>;
+      updateDismissOutcome?(): Promise<boolean>;
+      onUpdateStatus?(callback: (status: LensUpdateStatus) => void): () => void;
       onNexusStatus?(callback: (status: LensNexusSupervisorStatus) => void): () => void;
       /** Fires when the local Python Electron bridge exits unexpectedly so desktop renderers can resubscribe. */
       onBridgeRestarted?(

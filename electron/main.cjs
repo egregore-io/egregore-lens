@@ -105,6 +105,7 @@ const { createMockupPicking } = require("./mockupPicker.cjs");
 const { readChoices, saveChoice } = require("./mockupChoices.cjs");
 const { createWorkbenchWindows } = require("./workbenchWindows.cjs");
 const { createNexusSupervisor } = require("./nexusSupervisor.cjs");
+const { createAppUpdater } = require("./appUpdater.cjs");
 const {
   parseOpenTargetFromArgv,
   recordLensInstallPath,
@@ -811,6 +812,29 @@ const graphicsController = createGraphicsController({
     }
   },
 });
+const appUpdater = createAppUpdater({
+  currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.0.0",
+  userDataDir: app.getPath("userData"),
+  nexusHome: nexusSupervisor.getStatus().nexusHome,
+  platform: process.platform,
+  arch: process.arch,
+  isPackaged: Boolean(app?.isPackaged),
+  execPath: process.execPath,
+  env: process.env,
+  flushStorage: flushAllRendererStorage,
+  markClosing: () => {
+    profile?.markClosing?.();
+  },
+  quitApp: () => {
+    profile?.markClosing?.();
+    app.quit();
+  },
+  onStatusChange: (status) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      sendToWindow(win, "lens:update-status", status);
+    }
+  },
+});
 const gpuRecovery = createGpuRecovery({
   log: logDeath,
   flushStorage: flushAllRendererStorage,
@@ -1483,12 +1507,48 @@ ipcMain.handle("lens:graphics-painted", async (event, info) => {
       ? info.renderer.trim().slice(0, 512)
       : null;
   const verifyRes = await handleGraphicsPainted(graphicsController, { renderer, tellLogs });
+  const confirmedUpdate = appUpdater.confirmUpdateStartup();
+  if (confirmedUpdate) {
+    tellLogs({
+      event: confirmedUpdate.kind === "updated" ? "lens.update.completed" : "lens.update.failed",
+      summary: confirmedUpdate.message,
+      level: confirmedUpdate.kind === "updated" ? "info" : "warn",
+      component: "lens.electron",
+      outcome: confirmedUpdate.kind,
+      data: confirmedUpdate,
+    });
+  }
   return !verifyRes.reverted;
 });
 
 ipcMain.handle("lens:graphics-ack-fallback", async (event) => {
   assertWorkbenchMainFrame(event, "acknowledge graphics fallback notice");
   return graphicsController.acknowledgeFallbackNotice();
+});
+
+ipcMain.handle("lens:update-get-status", async (event) => {
+  assertWorkbenchMainFrame(event, "read app update status");
+  return appUpdater.getStatus();
+});
+
+ipcMain.handle("lens:update-check", async (event) => {
+  assertWorkbenchMainFrame(event, "check for app updates");
+  return appUpdater.checkForUpdates();
+});
+
+ipcMain.handle("lens:update-download", async (event) => {
+  assertWorkbenchMainFrame(event, "download app update");
+  return appUpdater.downloadAndVerifyUpdate();
+});
+
+ipcMain.handle("lens:update-install", async (event, options) => {
+  assertWorkbenchMainFrame(event, "install app update");
+  return appUpdater.installReadyUpdate({ force: options?.force === true });
+});
+
+ipcMain.handle("lens:update-dismiss-outcome", async (event) => {
+  assertWorkbenchMainFrame(event, "dismiss app update outcome");
+  return appUpdater.dismissOutcome();
 });
 
 ipcMain.handle("lens:restart-app", async (event) => {
@@ -1882,6 +1942,31 @@ app.whenReady().then(() => {
 
 function startLens() {
   const readyAt = Date.now();
+  const updateOutcome = appUpdater.reconcilePendingUpdateOnStartup();
+  if (updateOutcome) {
+    tellLogs({
+      event: updateOutcome.kind === "updated" ? "lens.update.completed" : "lens.update.failed",
+      summary: updateOutcome.message,
+      level: updateOutcome.kind === "updated" ? "info" : "warn",
+      component: "lens.electron",
+      outcome: updateOutcome.kind,
+      data: updateOutcome,
+    });
+  }
+  if (app?.isPackaged && process.env.LENS_DISABLE_AUTO_UPDATE !== "1" && process.env.NODE_ENV !== "test") {
+    const initialUpdateTimer = setTimeout(() => {
+      void appUpdater.checkForUpdates().catch(() => {});
+    }, 30_000);
+    if (typeof initialUpdateTimer.unref === "function") initialUpdateTimer.unref();
+    const periodicUpdateTimer = setInterval(() => {
+      void appUpdater.checkForUpdates().catch(() => {});
+    }, 6 * 60 * 60 * 1000);
+    if (typeof periodicUpdateTimer.unref === "function") periodicUpdateTimer.unref();
+    app.once("before-quit", () => {
+      clearTimeout(initialUpdateTimer);
+      clearInterval(periodicUpdateTimer);
+    });
+  }
   let dataHomeNotice = null;
   try {
     const { dir, named } = dataHomeOf(process.env);

@@ -723,6 +723,53 @@ async def set_agent_metadata(
     )
 
 
+async def send_message_post(
+    to: dict,
+    body: str,
+    *,
+    idempotency_key: str | None = None,
+    expected_thread_id: str | None = None,
+    caller_name: str | None = None,
+    metadata: dict | None = None,
+    nexus_home: Path | None = None,
+    timeout: float = DEFAULT_IPC_TIMEOUT_S,
+) -> str:
+    """Send a `message.post.send` command (DM or thread post) over local daemon IPC."""
+    if not isinstance(to, dict) or not to:
+        raise DaemonIpcCommandRefused("Message recipient is invalid")
+    if not isinstance(body, str) or not body:
+        raise DaemonIpcCommandRefused("Message body is empty")
+    idem_key = _non_empty_text(idempotency_key, max_len=512) or f"msg:{uuid.uuid4().hex}"
+    params: dict[str, object] = {
+        "to": to,
+        "body": body,
+        "mention": [],
+        "idempotencyKey": idem_key,
+    }
+    if expected_thread_id is not None:
+        clean_thread_id = _non_empty_text(expected_thread_id, max_len=256)
+        if not clean_thread_id:
+            raise DaemonIpcCommandRefused("Expected thread ID is invalid")
+        params["expectedThreadId"] = clean_thread_id
+    if isinstance(metadata, dict) and metadata:
+        params["metadata"] = metadata
+    endpoint = read_daemon_ipc_endpoint(nexus_home)
+    result = await send_daemon_ipc_command(
+        endpoint,
+        kind="message.post.send",
+        params=params,
+        idempotency_key=idem_key,
+        caller_name=caller_name,
+        timeout=timeout,
+    )
+    message_id = _non_empty_text(result.get("messageId"), max_len=512)
+    if not message_id:
+        raise DaemonIpcCommandUncertain(
+            "Local Nexus daemon accepted message without returning a messageId"
+        )
+    return message_id
+
+
 async def send_dm_agent(
     agent_id: str,
     body: str,

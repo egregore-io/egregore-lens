@@ -166,24 +166,13 @@ def _run(
     except ImportError:
         raise ProgramIdentityError("sdk_missing") from None
     except Exception as exc:
-        code = str(getattr(exc, "code", getattr(exc, "reason", ""))).lower()
-        msg = str(exc).lower()
+        raw_code = getattr(exc, "code", getattr(exc, "reason", ""))
+        code = str(raw_code).lower()
+        msg = str(exc).strip().lower()
         if (
-            code in ("-32601", "method_not_found", "unsupported")
-            or any(
-                marker in msg
-                for marker in (
-                    "method not found",
-                    "unknown daemon ipc query method",
-                    "unknown query method",
-                    "unknown method",
-                    "unsupported query method",
-                    "unsupported method",
-                    "-32601",
-                    "missing field `caller`",
-                    "caller is required",
-                )
-            )
+            (type(raw_code) is int and raw_code == -32601)
+            or code == "method_not_found"
+            or msg == "method not found: local.system.mint"
         ):
             raise ProgramIdentityError("unsupported") from None
         if code in (

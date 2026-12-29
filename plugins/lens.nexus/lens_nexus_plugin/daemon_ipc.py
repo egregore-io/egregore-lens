@@ -81,17 +81,6 @@ _LEGACY_LOCAL_OPERATOR_CALLER: dict[str, str] = {
     "locality": "local",
     "tier": "admin",
 }
-_UNSUPPORTED_METHOD_MARKERS = (
-    "method not found",
-    "unknown daemon ipc query method",
-    "unknown query method",
-    "unknown method",
-    "unsupported query method",
-    "unsupported method",
-    "-32601",
-    "missing field `caller`",
-    "caller is required",
-)
 _TOKEN_CACHE: dict[str, DaemonOperatorToken] = {}
 _CALLER_MODE_LOCK = threading.Lock()
 _CALLER_MODE_CACHE: dict[tuple[str, str], str] = {}
@@ -114,14 +103,27 @@ def invalidate_daemon_caller_mode(nexus_home: Path | None = None) -> None:
             _CALLER_MODE_CACHE.pop(key, None)
 
 
-def _is_unsupported_method_error(err: object) -> bool:
+def _is_verified_legacy_method_not_found(err: object, *, method: str) -> bool:
+    """True only for an unambiguous JSON-RPC -32601 method-not-found reply for `method`.
+
+    Request/schema/caller/auth refusals (such as missing caller or invalid params)
+    never qualify and must fail closed.
+    """
     if not isinstance(err, dict):
         return False
-    code = str(err.get("code", "")).strip().lower()
-    msg = str(err.get("message", "")).strip().lower()
-    if code in ("-32601", "method_not_found", "unsupported"):
+    if type(err.get("code")) is not int or err["code"] != -32601:
+        return False
+    msg = err.get("message")
+    if msg is None:
         return True
-    return any(marker in msg for marker in _UNSUPPORTED_METHOD_MARKERS)
+    if not isinstance(msg, str):
+        return False
+    normalized = msg.strip().lower()
+    return normalized in (
+        "method not found",
+        f"method not found: {method.lower()}",
+        f"unknown method: {method.lower()}",
+    )
 
 
 async def query_local_policy(
@@ -190,11 +192,11 @@ async def query_local_policy(
 
     err = response.get("error")
     if err is not None:
-        if _is_unsupported_method_error(err):
+        if _is_verified_legacy_method_not_found(err, method="local.operator.session.status"):
             return LocalPolicyProbe(
                 enforced=False,
                 daemon_boot_id=boot_before,
-                reason="unsupported",
+                reason="legacy_method_not_found",
             )
         raise DaemonIpcUnavailable("Local Nexus daemon IPC refused local.operator.session.status")
 

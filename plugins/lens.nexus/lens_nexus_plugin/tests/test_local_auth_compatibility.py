@@ -255,8 +255,8 @@ async def test_legacy_daemon_without_system_mint_falls_back_cleanly(monkeypatch,
     _write_endpoint(tmp_path, sock, "boot-legacy")
 
     def unsupported_mint(**_kw):
-        err = RuntimeError("unknown daemon IPC query method: local.system.mint")
-        err.code = "unavailable"
+        err = RuntimeError("method not found: local.system.mint")
+        err.code = -32601
         raise err
 
     monkeypatch.setattr(identity_api, "_connect", unsupported_mint)
@@ -269,7 +269,7 @@ async def test_legacy_daemon_without_system_mint_falls_back_cleanly(monkeypatch,
         ipc_requests.append(req)
         method = req["call"]["method"]
         if method == "local.operator.session.status":
-            return {"error": {"code": -32601, "message": "unknown daemon IPC query method: local.operator.session.status"}}
+            return {"error": {"code": -32601, "message": "method not found: local.operator.session.status"}}
         if method == "local.operator.token":
             return {"result": {"token": "nx_op_from_socket", "daemonBootId": "boot-legacy", "name": "operator", "project": "default"}}
         return {"result": {"name": "operator", "project": "default", "tier": "admin"}}
@@ -598,6 +598,58 @@ async def test_daemon_restart_re_evaluates_auth_mode_and_upgrades_to_program_tok
     await ctrl.acquire(_scope("g1"), _always_current)
     assert headers_seen[-1].get("x-nexus-program-token") == "nx_sys_test_lens"
     assert "x-nexus-operator-token" not in headers_seen[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "policy_reply,expected_exc",
+    [
+        ({"error": {"code": -32602, "message": "caller is required"}}, LocalOperatorUnavailable),
+        ({"error": {"code": -32600, "message": "missing field `caller`"}}, LocalOperatorUnavailable),
+        ({"error": {"code": -32001, "message": "unauthorized: unknown method"}}, LocalOperatorUnavailable),
+        ({"error": {"code": -32004, "message": "forbidden: method not found"}}, LocalOperatorUnavailable),
+        ({"error": {"code": -32601, "message": "caller is required"}}, LocalOperatorUnavailable),
+        ({"result": {}}, TransientAuthError),
+        ({"result": {"enforceOperatorLoginProof": "false"}}, TransientAuthError),
+    ],
+)
+async def test_ambiguous_policy_refusals_fail_closed_with_no_fallback(
+    monkeypatch, tmp_path, policy_reply, expected_exc
+):
+    """Request/caller/auth errors or non-boolean policy fields never establish pass-through
+    and must fail closed without falling back to x-nexus-operator-token or legacy IPC."""
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    sock = tmp_path / "ambiguous.sock"
+    _write_endpoint(tmp_path, sock, "boot-ambig")
+    monkeypatch.setitem(sys.modules, "egregore.nexus.program", None)
+    monkeypatch.setattr(identity_api, "_connect", lambda **_kw: (_ for _ in ()).throw(ImportError("missing")))
+    monkeypatch.setattr(program_authority, "probe_program_auth", REAL_PROBE_PROGRAM_AUTH)
+    monkeypatch.setattr(program_authority, "daemon_caller", REAL_DAEMON_CALLER)
+
+    def responder(req):
+        assert req["call"]["method"] == "local.operator.session.status"
+        return policy_reply
+
+    server = await _start_ipc_server(sock, responder)
+    try:
+        async def forbidden_fetch_op(**_kw):
+            raise AssertionError("fetch_operator_token must never run on ambiguous policy reply")
+
+        monkeypatch.setattr(daemon_ipc, "fetch_operator_token", forbidden_fetch_op)
+
+        cache = LocalAuthModeCache()
+        rec, _ctrl, _link = _auth_owners(
+            lambda _req: (_ for _ in ()).throw(AssertionError("no HTTP token exchange on ambiguous reply")),
+            cache,
+        )
+        with pytest.raises(expected_exc):
+            await rec.acquire(_scope(), _always_current)
+
+        with pytest.raises(daemon_ipc.DaemonIpcUnavailable):
+            await daemon_ipc.query_whoami(nexus_home=tmp_path)
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 @pytest.mark.asyncio

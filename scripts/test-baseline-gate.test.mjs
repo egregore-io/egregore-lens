@@ -5,6 +5,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  assertBaselineSubset,
   evaluateBaselineGate,
   extractPytestResults,
   extractVitestResults,
@@ -301,4 +302,11 @@ test("rejects interrupted and empty pytest shards even with known collection err
     });
     assert.equal(verdict.ok, false);
   }
+});
+
+test("baseline changes may remove failures but cannot swap or add IDs", () => {
+  const original = { vitest: ["a", "b"], pytest: ["c"] };
+  assertBaselineSubset(original, { vitest: ["b"], pytest: [] });
+  assert.throws(() => assertBaselineSubset(original, { vitest: ["d"], pytest: [] }), /vitest.*d/);
+  assert.throws(() => assertBaselineSubset(original, { vitest: [], pytest: ["a"] }), /pytest.*a/);
 });

@@ -849,6 +849,42 @@ function isSuppressedByNewStoreDeletion(
   return incomingUpdated <= deletedAt;
 }
 
+function collectLocalChildTaskIds(
+  taskTables: Record<string, LensRow[]>,
+  taskImportedIds: ReadonlySet<string>,
+  ticketTables: Record<string, LensRow[]>,
+  ticketImportedIds: ReadonlySet<string>,
+): Set<string> {
+  const local = new Set<string>();
+  for (const row of taskTables.task_documents ?? []) {
+    const id = nullableString(row.id);
+    const tid = nullableString(row.task_id);
+    if (id && tid && !taskImportedIds.has(importKey("task_document", id))) local.add(tid);
+  }
+  for (const row of taskTables.task_updates ?? []) {
+    const id = nullableString(row.id);
+    const tid = nullableString(row.task_id);
+    if (id && tid && !taskImportedIds.has(importKey("task_update", id))) local.add(tid);
+  }
+  for (const row of taskTables.task_dependencies ?? []) {
+    const tid = nullableString(row.task_id);
+    const depId = nullableString(row.depends_on_task_id);
+    if (tid && depId && !taskImportedIds.has(importKey("task_dependency", importKey(tid, depId)))) {
+      local.add(tid);
+    }
+  }
+  for (const row of ticketTables.ticket_reviews ?? []) {
+    const tid = nullableString(row.task_id);
+    if (tid) local.add(tid);
+  }
+  for (const row of ticketTables.ticket_links ?? []) {
+    const id = nullableString(row.id);
+    const srcId = nullableString(row.source_task_id);
+    if (id && srcId && !ticketImportedIds.has(importKey("ticket_link", id))) local.add(srcId);
+  }
+  return local;
+}
+
 async function buildTaskResyncOps(
   data: ParsedLegacyBoard,
   taskTransport: LensStoreTransport,
@@ -869,6 +905,8 @@ async function buildTaskResyncOps(
     ]),
     readTablesConsistent(ticketTransport, TICKETS_SUBJECT, [
       "project_tickets",
+      "ticket_links",
+      "ticket_reviews",
       "deleted_ticket_refs",
       LEGACY_BOARD_IMPORTS_TABLE,
     ]),
@@ -920,6 +958,12 @@ async function buildTaskResyncOps(
     if (id) legacyDeletedAtById.set(id, toEpochMs(row.deleted_at, 0));
   }
 
+  const localChildTaskIds = collectLocalChildTaskIds(
+    existingTaskTables,
+    importedIds,
+    existingTicketTables,
+    ticketImportedIds,
+  );
   const incomingTaskIds = new Set<string>();
   const suppressedTaskIds = new Set<string>();
   const protectedTaskIds = new Set<string>();
@@ -937,7 +981,7 @@ async function buildTaskResyncOps(
     const existingTicket = existingTicketsById.get(id);
     const incomingTicket = incomingTicketsById.get(id);
     const ticketIsNewer = Boolean(existingTicket && incomingTicket && isExistingNewer(existingTicket, incomingTicket));
-    if (existing && (isExistingNewer(existing, incoming) || ticketIsNewer)) {
+    if (existing && (isExistingNewer(existing, incoming) || ticketIsNewer || localChildTaskIds.has(id))) {
       protectedTaskIds.add(id);
       detachedTaskIds.add(id);
       removeImport("task", id);
@@ -967,6 +1011,7 @@ async function buildTaskResyncOps(
     );
     if (
       !ticketProtected &&
+      !localChildTaskIds.has(id) &&
       shouldDeleteMissing("task", id, existing, importedIds, prevCompletedAt, legacyDeletedAtById.get(id))
     ) {
       deletedTaskIds.push(id);
@@ -1203,10 +1248,12 @@ async function buildTaskResyncOps(
 
 async function buildTicketResyncOps(
   data: ParsedLegacyBoard,
+  taskTransport: LensStoreTransport,
   ticketTransport: LensStoreTransport,
 ): Promise<{ ops: LensWriteOp[]; importedCount: number }> {
-  const [{ mark: prevMark }, existingTables] = await Promise.all([
+  const [{ mark: prevMark }, { mark: prevTaskMark }, existingTables, existingTaskTables] = await Promise.all([
     readTakeoverMark(ticketTransport, TICKETS_SUBJECT, "tickets"),
+    readTakeoverMark(taskTransport, TASKS_SUBJECT, "tasks"),
     readTablesConsistent(ticketTransport, TICKETS_SUBJECT, [
       "project_tickets",
       "ticket_links",
@@ -1216,8 +1263,27 @@ async function buildTicketResyncOps(
       "deleted_ticket_refs",
       LEGACY_BOARD_IMPORTS_TABLE,
     ]),
+    readTablesConsistent(taskTransport, TASKS_SUBJECT, [
+      "tasks",
+      "task_dependencies",
+      "task_updates",
+      "task_documents",
+      LEGACY_BOARD_IMPORTS_TABLE,
+    ]),
   ]);
   const prevCompletedAt = prevMark?.completedAt ?? 0;
+  const prevTaskCompletedAt = prevTaskMark?.completedAt ?? 0;
+  const taskImportedIds = buildImportSet(existingTaskTables[LEGACY_BOARD_IMPORTS_TABLE]);
+  const existingTasksById = new Map<string, LensRow>();
+  for (const row of existingTaskTables.tasks) {
+    const id = nullableString(row.id);
+    if (id) existingTasksById.set(id, row);
+  }
+  const incomingTasksById = new Map<string, LensRow>();
+  for (const row of data.taskRows) {
+    const id = nullableString(row.id);
+    if (id) incomingTasksById.set(id, row);
+  }
   const importedIds = buildImportSet(existingTables[LEGACY_BOARD_IMPORTS_TABLE]);
   const importsToAdd: LensRow[] = [];
   const importsToDelete: ImportEntry[] = [];
@@ -1252,6 +1318,12 @@ async function buildTicketResyncOps(
     if (tid) legacyDeletedAtById.set(tid, toEpochMs(row.deleted_at, 0));
   }
 
+  const localChildTaskIds = collectLocalChildTaskIds(
+    existingTaskTables,
+    taskImportedIds,
+    existingTables,
+    importedIds,
+  );
   const incomingTicketIds = new Set<string>();
   const suppressedTicketIds = new Set<string>();
   const protectedTicketIds = new Set<string>();
@@ -1266,7 +1338,10 @@ async function buildTicketResyncOps(
       suppressedTicketIds.add(tid);
       continue;
     }
-    if (existing && isExistingNewer(existing, incoming)) {
+    const existingTask = existingTasksById.get(tid);
+    const incomingTask = incomingTasksById.get(tid);
+    const taskIsNewer = Boolean(existingTask && incomingTask && isExistingNewer(existingTask, incomingTask));
+    if (existing && (isExistingNewer(existing, incoming) || taskIsNewer || localChildTaskIds.has(tid))) {
       protectedTicketIds.add(tid);
       detachedTicketIds.add(tid);
       removeImport("ticket", tid);
@@ -1279,7 +1354,26 @@ async function buildTicketResyncOps(
   const deletedTicketIds: string[] = [];
   for (const [tid, existing] of existingTickets) {
     if (incomingTicketIds.has(tid)) continue;
-    if (shouldDeleteMissing("ticket", tid, existing, importedIds, prevCompletedAt, legacyDeletedAtById.get(tid))) {
+    const existingTask = existingTasksById.get(tid);
+    const incomingTask = incomingTasksById.get(tid);
+    const taskProtected = Boolean(
+      existingTask &&
+        (incomingTask
+          ? isExistingNewer(existingTask, incomingTask)
+          : !shouldDeleteMissing(
+              "task",
+              tid,
+              existingTask,
+              taskImportedIds,
+              prevTaskCompletedAt,
+              legacyDeletedAtById.get(tid),
+            )),
+    );
+    if (
+      !taskProtected &&
+      !localChildTaskIds.has(tid) &&
+      shouldDeleteMissing("ticket", tid, existing, importedIds, prevCompletedAt, legacyDeletedAtById.get(tid))
+    ) {
       deletedTicketIds.push(tid);
       removeImport("ticket", tid);
     } else {
@@ -1546,7 +1640,7 @@ export async function takeoverLegacyBoard(
       async toOps(data, ctx) {
         if (!data) return { ops: [], importedCount: 0 };
         if (ctx.isResync) {
-          return buildTicketResyncOps(data, ticketTransport);
+          return buildTicketResyncOps(data, taskTransport, ticketTransport);
         }
         const ops = [
           buildUpsertOp("project_tickets", ["task_id"], data.ticketRows),

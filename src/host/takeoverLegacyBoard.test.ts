@@ -1885,4 +1885,149 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     ticketService.stop();
     taskService.stop();
   });
+
+  it("protects both task and ticket halves after title-only, review, link, or document edits across intervening resync and removal", async () => {
+    const dataHome = makeTempDataHome();
+    const legacyDbPath = path.join(dataHome, "cache", "ui-cache.sqlite3");
+    seedSyntheticLegacyDb(legacyDbPath);
+
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketTransport = ticketStore.client("lens-tickets");
+
+    const baseTime = 1_700_000_000_000;
+    await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => baseTime,
+    });
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    // Seed three extra imported tickets so each mutation kind is isolated on its own row.
+    const dbSeed = new DatabaseSync(legacyDbPath);
+    try {
+      const insertItem = dbSeed.prepare(`
+        INSERT INTO action_items (
+          id, title, description, status, priority, assignee_json,
+          acceptance_criteria, origin_json, parent_id, project_id, repo,
+          metadata_json, item_json, created_at, updated_at, ref_number
+        ) VALUES (?, ?, '', 'todo', 'medium', '{}', '', '{}', NULL, 'proj-alpha', '', '{}', ?, ?, ?, ?)
+      `);
+      for (const [id, ref] of [
+        ["task-doc-edit", 101],
+        ["task-rev-edit", 102],
+        ["task-lnk-edit", 103],
+      ] as const) {
+        insertItem.run(id, `Ticket ${ref}`, JSON.stringify({ id, title: `Ticket ${ref}`, refNumber: ref }), baseTime, baseTime, ref);
+      }
+    } finally {
+      dbSeed.close();
+    }
+    await takeoverLegacyBoard({ dataHome, taskTransport, ticketTransport, now: () => baseTime + 1_000 });
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    // 1. updateTicket({ title }) only (task-side field only)
+    await ticketService.updateTicket("task-ticket-42", { title: "Title-only edit" });
+    // 2. addTaskDocument only
+    await taskService.addTaskDocument({
+      id: "doc-local-1",
+      taskId: "task-doc-edit",
+      kind: "file",
+      target: "notes/local.md",
+      label: "Local note",
+      createdBy: "operator",
+    });
+    // 3. recordReview only
+    await ticketService.recordReview({
+      id: "rev-local-1",
+      taskId: "task-rev-edit",
+      round: 1,
+      reviewer: "rev-agent",
+      verdict: "pass",
+      summary: "Looks good",
+    });
+    // 4. addTicketLink only
+    await ticketService.addTicketLink({
+      id: "lnk-local-1",
+      sourceTaskId: "task-lnk-edit",
+      kind: "relates_to",
+      toType: "url",
+      toRef: "https://example.com/spec",
+      createdBy: "operator",
+    });
+
+    // Intervening unrelated resync while all four rows are STILL present in legacy.
+    const dbIntervening = new DatabaseSync(legacyDbPath);
+    try {
+      dbIntervening.prepare("UPDATE action_items SET description = ?, updated_at = ? WHERE id = ?").run(
+        "Unrelated edit",
+        baseTime + 2_000,
+        "idea-plain-1",
+      );
+      dbIntervening.prepare("UPDATE action_tracks SET summary = ?, updated_at = ? WHERE id = ?").run(
+        "Unrelated track edit",
+        baseTime + 2_000,
+        "trk-1",
+      );
+    } finally {
+      dbIntervening.close();
+    }
+
+    const interveningAt = Date.now() + 10_000;
+    const intervening = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => interveningAt,
+    });
+    expect(intervening.tasksReport.status).toBe("resynced");
+    expect(intervening.ticketsReport.status).toBe("resynced");
+
+    // Now remove all four items from legacy WITHOUT tombstones and run another resync.
+    const dbRemove = new DatabaseSync(legacyDbPath);
+    try {
+      dbRemove
+        .prepare("DELETE FROM action_items WHERE id IN (?, ?, ?, ?)")
+        .run("task-ticket-42", "task-doc-edit", "task-rev-edit", "task-lnk-edit");
+    } finally {
+      dbRemove.close();
+    }
+
+    const afterRemoval = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => interveningAt + 60_000,
+    });
+    expect(afterRemoval.tasksReport.status).toBe("resynced");
+    expect(afterRemoval.ticketsReport.status).toBe("resynced");
+
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    // All four tickets, backing tasks, and local child rows survive intact.
+    const t42 = await ticketService.getTicket("task-ticket-42");
+    expect(t42?.task.title).toBe("Title-only edit");
+    expect(t42?.ticket.refNumber).toBe(42);
+
+    const tDoc = await ticketService.getTicket("task-doc-edit");
+    expect(tDoc?.ticket.refNumber).toBe(101);
+    expect((await taskService.listTaskDocuments("task-doc-edit")).map((d) => d.id)).toContain("doc-local-1");
+
+    const tRev = await ticketService.getTicket("task-rev-edit");
+    expect(tRev?.ticket.refNumber).toBe(102);
+    expect(tRev?.reviews.map((r) => r.id)).toContain("rev-local-1");
+
+    const tLnk = await ticketService.getTicket("task-lnk-edit");
+    expect(tLnk?.ticket.refNumber).toBe(103);
+    expect(tLnk?.links.map((l) => l.id)).toContain("lnk-local-1");
+
+    ticketService.stop();
+    taskService.stop();
+  });
 });

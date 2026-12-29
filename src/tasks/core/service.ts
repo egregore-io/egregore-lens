@@ -834,7 +834,19 @@ export function createTaskService({
           throw new LensStoreError("precondition_failed", `Task ${input.taskId} not found`);
         }
         return {
-          ops: [{ table: "task_documents", op: "upsert", conflictColumns: ["task_id", "target"], row }],
+          ops: [
+            { table: "task_documents", op: "upsert", conflictColumns: ["task_id", "target"], row },
+            {
+              table: "tasks",
+              op: "update",
+              set: {
+                updated_at: Math.max(now, rowNumber(snap.tasks.get(input.taskId)!, "updated_at", 0)),
+                revision: rowNumber(snap.tasks.get(input.taskId)!, "revision", 1) + 1,
+              },
+              filter: [{ col: "id", op: "eq", value: input.taskId }],
+              expectChanges: { min: 1, max: 1 },
+            },
+          ],
           result: undefined,
           taskId: input.taskId,
         };
@@ -842,10 +854,33 @@ export function createTaskService({
       return toDocument(row);
     },
     async removeTaskDocument(id) {
-      return commit("task.document.remove", `task:doc:rm:${id}:${randomUUID()}`, () => ({
-        ops: [{ table: "task_documents", op: "delete", filter: [{ col: "id", op: "eq", value: id }] }],
-        result: true,
-      }));
+      const now = Date.now();
+      return commit("task.document.remove", `task:doc:rm:${id}:${randomUUID()}`, (snap) => {
+        let ownerTaskId: string | null = null;
+        for (const [taskId, docs] of snap.documentsByTask) {
+          if (docs.some((d) => d.id === id)) {
+            ownerTaskId = taskId;
+            break;
+          }
+        }
+        const ops: LensWriteOp[] = [
+          { table: "task_documents", op: "delete", filter: [{ col: "id", op: "eq", value: id }] },
+        ];
+        const ownerRow = ownerTaskId ? snap.tasks.get(ownerTaskId) : undefined;
+        if (ownerTaskId && ownerRow) {
+          ops.push({
+            table: "tasks",
+            op: "update",
+            set: {
+              updated_at: Math.max(now, rowNumber(ownerRow, "updated_at", 0)),
+              revision: rowNumber(ownerRow, "revision", 1) + 1,
+            },
+            filter: [{ col: "id", op: "eq", value: ownerTaskId }],
+            expectChanges: { min: 1, max: 1 },
+          });
+        }
+        return { ops, result: true, ...(ownerTaskId ? { taskId: ownerTaskId } : {}) };
+      });
     },
     async listTaskDocuments(taskId) {
       const snap = await loadSnapshot();
@@ -855,7 +890,8 @@ export function createTaskService({
       const now = Date.now();
       const deps = Array.from(new Set(dependsOnTaskIds.filter((d) => d && d !== taskId)));
       await commit("task.dependencies.set", `task:deps:${taskId}:${randomUUID()}`, (snap) => {
-        if (!snap.tasks.has(taskId)) {
+        const existingTask = snap.tasks.get(taskId);
+        if (!existingTask) {
           throw new LensStoreError("precondition_failed", `Task ${taskId} not found`);
         }
         const ops: LensWriteOp[] = [
@@ -868,6 +904,16 @@ export function createTaskService({
             rows: deps.map((depId) => ({ task_id: taskId, depends_on_task_id: depId, created_at: now })),
           });
         }
+        ops.push({
+          table: "tasks",
+          op: "update",
+          set: {
+            updated_at: Math.max(now, rowNumber(existingTask, "updated_at", 0)),
+            revision: rowNumber(existingTask, "revision", 1) + 1,
+          },
+          filter: [{ col: "id", op: "eq", value: taskId }],
+          expectChanges: { min: 1, max: 1 },
+        });
         return { ops, result: undefined, taskId };
       });
       return deps;

@@ -754,6 +754,35 @@ export function createTicketService({
         if (!hasTaskFields) {
           await tasks.touchTask(taskId, now);
         }
+      } else if (hasTaskFields) {
+        const now = updatedTask?.updatedAt ?? Date.now();
+        updatedTicket = await commit("ticket.touch", `ticket:touch:${taskId}:${randomUUID()}`, (snap) => {
+          const existing = snap.ticketsByTaskId.get(taskId);
+          if (!existing) {
+            throw new LensStoreError("precondition_failed", `Ticket for task ${taskId} not found`);
+          }
+          const nextTicket: ProjectTicket = {
+            ...existing,
+            updatedAt: Math.max(now, existing.updatedAt),
+            revision: existing.revision + 1,
+          };
+          return {
+            ops: [
+              {
+                table: "project_tickets",
+                op: "update",
+                set: {
+                  updated_at: nextTicket.updatedAt,
+                  revision: nextTicket.revision,
+                },
+                filter: [{ col: "task_id", op: "eq", value: taskId }],
+                expectChanges: { min: 1, max: 1 },
+              },
+            ],
+            result: nextTicket,
+            taskId,
+          };
+        });
       }
       try {
         const refreshed = await service.getTicket(taskId);
@@ -784,18 +813,58 @@ export function createTicketService({
         created_by: input.createdBy,
         created_at: now,
       };
-      await commit("ticket.link.add", `ticket:link:${id}`, () => ({
-        ops: [{ table: "ticket_links", op: "insert", row }],
-        result: undefined,
-        taskId: input.sourceTaskId,
-      }));
+      await commit("ticket.link.add", `ticket:link:${id}`, (snap) => {
+        const ops: LensWriteOp[] = [{ table: "ticket_links", op: "insert", row }];
+        const existingTicket = snap.ticketsByTaskId.get(input.sourceTaskId);
+        if (existingTicket) {
+          ops.push({
+            table: "project_tickets",
+            op: "update",
+            set: {
+              updated_at: Math.max(now, existingTicket.updatedAt),
+              revision: existingTicket.revision + 1,
+            },
+            filter: [{ col: "task_id", op: "eq", value: input.sourceTaskId }],
+            expectChanges: { min: 1, max: 1 },
+          });
+        }
+        return { ops, result: undefined, taskId: input.sourceTaskId };
+      });
+      await tasks.touchTask(input.sourceTaskId, now).catch(() => {});
       return toLink(row);
     },
     async removeTicketLink(id) {
-      return commit("ticket.link.remove", `ticket:link:rm:${id}:${randomUUID()}`, () => ({
-        ops: [{ table: "ticket_links", op: "delete", filter: [{ col: "id", op: "eq", value: id }] }],
-        result: true,
-      }));
+      const now = Date.now();
+      const sourceTaskId = await commit("ticket.link.remove", `ticket:link:rm:${id}:${randomUUID()}`, (snap) => {
+        let owner: string | null = null;
+        for (const [taskId, links] of snap.linksByTask) {
+          if (links.some((l) => l.id === id)) {
+            owner = taskId;
+            break;
+          }
+        }
+        const ops: LensWriteOp[] = [
+          { table: "ticket_links", op: "delete", filter: [{ col: "id", op: "eq", value: id }] },
+        ];
+        const existingTicket = owner ? snap.ticketsByTaskId.get(owner) : undefined;
+        if (owner && existingTicket) {
+          ops.push({
+            table: "project_tickets",
+            op: "update",
+            set: {
+              updated_at: Math.max(now, existingTicket.updatedAt),
+              revision: existingTicket.revision + 1,
+            },
+            filter: [{ col: "task_id", op: "eq", value: owner }],
+            expectChanges: { min: 1, max: 1 },
+          });
+        }
+        return { ops, result: owner, ...(owner ? { taskId: owner } : {}) };
+      });
+      if (sourceTaskId) {
+        await tasks.touchTask(sourceTaskId, now).catch(() => {});
+      }
+      return true;
     },
     async recordReview(input) {
       const now = Date.now();
@@ -810,11 +879,26 @@ export function createTicketService({
         created_at: now,
         updated_at: now,
       };
-      await commit("ticket.review.record", `ticket:rev:${id}`, () => ({
-        ops: [{ table: "ticket_reviews", op: "upsert", conflictColumns: ["id"], row }],
-        result: undefined,
-        taskId: input.taskId,
-      }));
+      await commit("ticket.review.record", `ticket:rev:${id}`, (snap) => {
+        const ops: LensWriteOp[] = [
+          { table: "ticket_reviews", op: "upsert", conflictColumns: ["id"], row },
+        ];
+        const existingTicket = snap.ticketsByTaskId.get(input.taskId);
+        if (existingTicket) {
+          ops.push({
+            table: "project_tickets",
+            op: "update",
+            set: {
+              updated_at: Math.max(now, existingTicket.updatedAt),
+              revision: existingTicket.revision + 1,
+            },
+            filter: [{ col: "task_id", op: "eq", value: input.taskId }],
+            expectChanges: { min: 1, max: 1 },
+          });
+        }
+        return { ops, result: undefined, taskId: input.taskId };
+      });
+      await tasks.touchTask(input.taskId, now).catch(() => {});
       return toReview(row);
     },
     async listTracks(projectId) {

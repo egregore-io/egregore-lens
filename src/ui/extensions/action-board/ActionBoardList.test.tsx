@@ -86,6 +86,17 @@ it("offers decision tickets via Type without showing them by default", () => {
   expect(screen.getByRole("button", {name:"Open T-1 Question"})).toBeTruthy();
 });
 
+it("stays open while a ticket gets its owner, changes it and loses it again", () => {
+  const free = ticket("todo");
+  const show = (id: string) => <ActionBoardList items={[{ ...free, assignee: { ...free.assignee, id } }]} scope="p1" openId={null} onOpen={vi.fn()} />;
+  const list = render(show(""));
+  expect(screen.getByTitle("No owner")).toBeTruthy();
+  list.rerender(show("navigator"));
+  expect(screen.getByTitle("Owner: navigator")).toBeTruthy();
+  list.rerender(show(""));
+  expect(screen.getByTitle("No owner")).toBeTruthy();
+});
+
 describe("a click on a row", () => {
   it("opens a phone double tap exactly once, without the desktop double-click dialog", () => {
     document.documentElement.dataset.lensMobile = "true";

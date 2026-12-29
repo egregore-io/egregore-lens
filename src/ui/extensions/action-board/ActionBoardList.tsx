@@ -1226,6 +1226,8 @@ export function Talk({ taskId, discussion }: { taskId: string; discussion: Discu
 
 export function Owner({ item, reviewing, library }: { item: ActionItem; reviewing: boolean; library?: boolean }) {
   const ownerDisplay = useTicketOwnerDisplay();
+  // Before every return: a ticket can get its owner while the list is open.
+  const { snapshot: operatorProfileSnap } = useOperatorProfile();
   const id = item.assignee.id;
   const linkedReviewer = item.activeReview?.reviewerId?.trim() || "";
   const externalAssignee = !id ? readExternalAssignee(item) : null;
@@ -1259,7 +1261,6 @@ export function Owner({ item, reviewing, library }: { item: ActionItem; reviewin
   const reviewerBadge = linkedReviewer ? <LinkedReviewer reviewer={linkedReviewer} /> : null;
   if (!id && reviewerBadge) return reviewerBadge;
   const you = isPersonAssignee(id);
-  const { snapshot: operatorProfileSnap } = useOperatorProfile();
   const operatorProfile = operatorProfileSnap.connected ? operatorProfileSnap.profile : null;
   // an agent owner reads by name; an unknown agent shows its id only on hover.
   const shown = you ? null : ownerDisplay(item.egregoreProjectId, id);

@@ -3,6 +3,7 @@ import type { LensRow } from "@/threads/storage/transport";
 export const TASKS_SUBJECT = "tasks";
 export const TASKS_SCHEMA_SUBJECT = "tasks.schema";
 export const TASKS_SCHEMA_MUTATION_ID = "tasks.schema.v1";
+export const LEGACY_BOARD_IMPORTS_TABLE = "legacy_board_imports";
 
 export const taskTables = [
   {
@@ -110,6 +111,14 @@ export const taskTables = [
       { name: "updated_at", type: "INTEGER", notNull: true },
     ],
     unique: [["scope"]],
+  },
+  {
+    name: LEGACY_BOARD_IMPORTS_TABLE,
+    columns: [
+      { name: "entity_type", type: "TEXT", notNull: true },
+      { name: "entity_id", type: "TEXT", notNull: true },
+    ],
+    unique: [["entity_type", "entity_id"]],
   },
 ] as const;
 

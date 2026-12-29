@@ -414,6 +414,7 @@ export function createTicketService({
     mutationId: string,
     build: (snap: TicketSnapshot) => { ops: LensWriteOp[]; result: T; taskId?: string },
   ): Promise<T> {
+    let committed: { seq: number; result: T; taskId?: string } | null = null;
     for (let attempt = 0; attempt < WRITE_TRIES; attempt++) {
       const snap = await loadSnapshot(attempt > 0);
       const { ops, result, taskId } = build(snap);
@@ -425,10 +426,8 @@ export function createTicketService({
           operation,
           operations: ops,
         });
-        snapshot = null;
-        await loadSnapshot(true);
-        emit({ seq: res.seq, operation, taskId });
-        return result;
+        committed = { seq: res.seq, result, taskId };
+        break;
       } catch (error) {
         if (error instanceof LensStoreError && error.kind === "stale_revision" && attempt + 1 < WRITE_TRIES) {
           snapshot = null;
@@ -438,7 +437,17 @@ export function createTicketService({
         throw error;
       }
     }
-    throw new LensStoreError("stale_revision", "Ticket write retried too many times");
+    if (!committed) {
+      throw new LensStoreError("stale_revision", "Ticket write retried too many times");
+    }
+    snapshot = null;
+    try {
+      await loadSnapshot(true);
+    } catch (error) {
+      onError?.(error);
+    }
+    emit({ seq: committed.seq, operation, taskId: committed.taskId });
+    return committed.result;
   }
 
   async function followChanges(signal: AbortSignal): Promise<void> {
@@ -552,16 +561,25 @@ export function createTicketService({
         validateExplicitRefNumber(input.refNumber, snap, "");
       }
       const task = await tasks.createTask(input);
-      return service.promoteTaskToTicket(task.id, {
-        kind: input.kind ?? (input.isIdea ? "idea" : "issue"),
-        refNumber: input.refNumber,
-        trackId: input.trackId,
-        repo: input.repo,
-        acceptanceCriteria: input.acceptanceCriteria,
-        reviewer: input.reviewer,
-        originJson: input.originJson,
-        metadataJson: input.metadataJson,
-      });
+      try {
+        return await service.promoteTaskToTicket(task.id, {
+          kind: input.kind ?? (input.isIdea ? "idea" : "issue"),
+          refNumber: input.refNumber,
+          trackId: input.trackId,
+          repo: input.repo,
+          acceptanceCriteria: input.acceptanceCriteria,
+          reviewer: input.reviewer,
+          originJson: input.originJson,
+          metadataJson: input.metadataJson,
+        });
+      } catch (error) {
+        try {
+          await tasks.deleteTask(task.id);
+        } catch {
+          // preserve the original ticket creation error
+        }
+        throw error;
+      }
     },
     async promoteTaskToTicket(taskId, input = {}) {
       const existingTask = await tasks.getTask(taskId);
@@ -573,7 +591,7 @@ export function createTicketService({
         return alreadyPromoted;
       }
       const now = Date.now();
-      await commit("ticket.promote", `ticket:promote:${taskId}:${randomUUID()}`, (snap) => {
+      const promoted = await commit("ticket.promote", `ticket:promote:${taskId}:${randomUUID()}`, (snap) => {
         if (snap.ticketsByTaskId.has(taskId)) {
           throw new LensStoreError("precondition_failed", `Ticket for task ${taskId} already exists`);
         }
@@ -586,24 +604,25 @@ export function createTicketService({
         } else {
           refNumber = allocateNextRef(snap, "task");
         }
+        const row: LensRow = {
+          task_id: taskId,
+          ref_number: refNumber,
+          kind: input.kind ?? (existingTask.isIdea ? "idea" : "issue"),
+          track_id: input.trackId ?? null,
+          repo: input.repo ?? null,
+          acceptance_criteria: input.acceptanceCriteria ?? "",
+          reviewer: input.reviewer ?? null,
+          origin_json: input.originJson ?? null,
+          metadata_json: input.metadataJson ?? "{}",
+          created_at: now,
+          updated_at: now,
+          revision: 1,
+        };
         const ops: LensWriteOp[] = [
           {
             table: "project_tickets",
             op: "insert",
-            row: {
-              task_id: taskId,
-              ref_number: refNumber,
-              kind: input.kind ?? (existingTask.isIdea ? "idea" : "issue"),
-              track_id: input.trackId ?? null,
-              repo: input.repo ?? null,
-              acceptance_criteria: input.acceptanceCriteria ?? "",
-              reviewer: input.reviewer ?? null,
-              origin_json: input.originJson ?? null,
-              metadata_json: input.metadataJson ?? "{}",
-              created_at: now,
-              updated_at: now,
-              revision: 1,
-            },
+            row,
           },
         ];
         if (refNumber !== null && refNumber > (snap.counters.get("task") ?? 0)) {
@@ -614,13 +633,25 @@ export function createTicketService({
             row: { name: "task", value: refNumber },
           });
         }
-        return { ops, result: undefined, taskId };
+        return { ops, result: toProjectTicket(row), taskId };
       });
-      return (await service.getTicket(taskId))!;
+      try {
+        const refreshed = await service.getTicket(taskId);
+        if (refreshed) return refreshed;
+      } catch (error) {
+        onError?.(error);
+      }
+      return {
+        task: existingTask,
+        ticket: promoted,
+        links: [],
+        reviews: [],
+      };
     },
     async updateTicket(taskId, patch) {
       const preSnap = await loadSnapshot(true);
-      if (!preSnap.ticketsByTaskId.has(taskId)) {
+      const preTicket = preSnap.ticketsByTaskId.get(taskId);
+      if (!preTicket) {
         throw new LensStoreError("precondition_failed", `Ticket for task ${taskId} not found`);
       }
 
@@ -642,9 +673,7 @@ export function createTicketService({
         patch.estimateMinutes !== undefined ||
         patch.dueAt !== undefined ||
         patch.note !== undefined;
-      if (hasTaskFields) {
-        await tasks.updateTask(taskId, patch);
-      }
+      const updatedTask = hasTaskFields ? await tasks.updateTask(taskId, patch) : null;
 
       const hasTicketFields =
         patch.kind !== undefined ||
@@ -653,42 +682,65 @@ export function createTicketService({
         patch.acceptanceCriteria !== undefined ||
         patch.reviewer !== undefined ||
         patch.metadataJson !== undefined;
+      let updatedTicket: ProjectTicket = preTicket;
       if (hasTicketFields) {
         const now = Date.now();
-        await commit("ticket.update", `ticket:update:${taskId}:${randomUUID()}`, (snap) => {
+        updatedTicket = await commit("ticket.update", `ticket:update:${taskId}:${randomUUID()}`, (snap) => {
           const existing = snap.ticketsByTaskId.get(taskId);
           if (!existing) {
             throw new LensStoreError("precondition_failed", `Ticket for task ${taskId} not found`);
           }
+          const nextTicket: ProjectTicket = {
+            ...existing,
+            kind: patch.kind !== undefined ? patch.kind : existing.kind,
+            trackId: patch.trackId !== undefined ? patch.trackId : existing.trackId,
+            repo: patch.repo !== undefined ? patch.repo : existing.repo,
+            acceptanceCriteria:
+              patch.acceptanceCriteria !== undefined
+                ? patch.acceptanceCriteria
+                : existing.acceptanceCriteria,
+            reviewer: patch.reviewer !== undefined ? patch.reviewer : existing.reviewer,
+            metadataJson:
+              patch.metadataJson !== undefined ? patch.metadataJson : existing.metadataJson,
+            updatedAt: now,
+            revision: existing.revision + 1,
+          };
           return {
             ops: [
               {
                 table: "project_tickets",
                 op: "update",
                 set: {
-                  kind: patch.kind !== undefined ? patch.kind : existing.kind,
-                  track_id: patch.trackId !== undefined ? patch.trackId : existing.trackId,
-                  repo: patch.repo !== undefined ? patch.repo : existing.repo,
-                  acceptance_criteria:
-                    patch.acceptanceCriteria !== undefined
-                      ? patch.acceptanceCriteria
-                      : existing.acceptanceCriteria,
-                  reviewer: patch.reviewer !== undefined ? patch.reviewer : existing.reviewer,
-                  metadata_json:
-                    patch.metadataJson !== undefined ? patch.metadataJson : existing.metadataJson,
-                  updated_at: now,
-                  revision: existing.revision + 1,
+                  kind: nextTicket.kind,
+                  track_id: nextTicket.trackId,
+                  repo: nextTicket.repo,
+                  acceptance_criteria: nextTicket.acceptanceCriteria,
+                  reviewer: nextTicket.reviewer,
+                  metadata_json: nextTicket.metadataJson,
+                  updated_at: nextTicket.updatedAt,
+                  revision: nextTicket.revision,
                 },
                 filter: [{ col: "task_id", op: "eq", value: taskId }],
                 expectChanges: { min: 1, max: 1 },
               },
             ],
-            result: undefined,
+            result: nextTicket,
             taskId,
           };
         });
       }
-      return (await service.getTicket(taskId))!;
+      try {
+        const refreshed = await service.getTicket(taskId);
+        if (refreshed) return refreshed;
+      } catch (error) {
+        onError?.(error);
+      }
+      return {
+        task: updatedTask ?? (await tasks.getTask(taskId))!,
+        ticket: updatedTicket,
+        links: preSnap.linksByTask.get(taskId) ?? [],
+        reviews: preSnap.reviewsByTask.get(taskId) ?? [],
+      };
     },
     async addTicketLink(input) {
       const now = Date.now();

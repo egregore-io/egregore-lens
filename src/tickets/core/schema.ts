@@ -1,4 +1,4 @@
-import type { Task } from "@/tasks/core/schema";
+import { LEGACY_BOARD_IMPORTS_TABLE, type Task } from "@/tasks/core/schema";
 
 export const TICKETS_SUBJECT = "tickets";
 export const TICKETS_SCHEMA_SUBJECT = "tickets.schema";
@@ -102,6 +102,14 @@ export const ticketTables = [
       { name: "updated_at", type: "INTEGER", notNull: true },
     ],
     unique: [["id"]],
+  },
+  {
+    name: LEGACY_BOARD_IMPORTS_TABLE,
+    columns: [
+      { name: "entity_type", type: "TEXT", notNull: true },
+      { name: "entity_id", type: "TEXT", notNull: true },
+    ],
+    unique: [["entity_type", "entity_id"]],
   },
 ] as const;
 

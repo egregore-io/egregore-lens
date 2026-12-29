@@ -940,13 +940,49 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     await taskService.updateTask("task-plain-1", { title: "New store plain edit" });
     await ticketService.updateTicket("task-ticket-42", { reviewer: "new-store-reviewer" });
 
-    // 2. Create a brand-new ticket in the new store (advances counter to 44).
+    // 2. Create a brand-new ticket in the new store (advances counter to 44) plus related rows
+    //    (update, document, dependency, ticket link, track, column) that must survive multiple resyncs.
     const createdInNewStore = await ticketService.createTicket({
       id: "task-created-new",
       title: "Created in new store",
       projectId: "proj-alpha",
     });
     expect(createdInNewStore.ticket.refNumber).toBe(44);
+    const newStoreUpdate = await taskService.addTaskUpdate({
+      id: "upd-new-store-only",
+      taskId: "task-created-new",
+      kind: "note",
+      body: "Note added in new store",
+      author: "operator",
+    });
+    const newStoreDoc = await taskService.addTaskDocument({
+      id: "doc-new-store-only",
+      taskId: "task-created-new",
+      kind: "url",
+      target: "https://example.invalid/new-doc",
+      label: "New store doc",
+      createdBy: "operator",
+    });
+    await taskService.setTaskDependencies("task-created-new", ["task-plain-1"]);
+    const newStoreLink = await ticketService.addTicketLink({
+      id: "lnk-new-store-only",
+      sourceTaskId: "task-created-new",
+      targetTaskId: "task-ticket-42",
+      kind: "relates_to",
+      createdBy: "operator",
+    });
+    const newStoreTrack = await ticketService.saveTrack({
+      id: "trk-new-store-only",
+      projectId: "proj-alpha",
+      name: "New store track",
+    });
+    await taskService.saveColumn({
+      scope: "proj-alpha",
+      id: "col-new-store-only",
+      name: "Custom stage",
+      kind: "active",
+      position: 5,
+    });
 
     // 3. Delete a legacy-imported item in the new store and record its tombstone (must not resurrect).
     const tombstoneRes = await ticketTransport.read({
@@ -1038,12 +1074,13 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
       db.close();
     }
 
-    // 5. Resync from legacy DB.
+    // 5. First resync from legacy DB with completedAt strictly AFTER the new-store creations.
+    const firstResyncAt = Date.now() + 60_000;
     const resynced = await takeoverLegacyBoard({
       dataHome,
       taskTransport,
       ticketTransport,
-      now: () => 1_700_000_200_000,
+      now: () => firstResyncAt,
     });
     expect(resynced.tasksReport.status).toBe("resynced");
     expect(resynced.ticketsReport.status).toBe("resynced");
@@ -1064,14 +1101,212 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     expect((await taskService.getTask("task-plain-1"))?.title).toBe("New store plain edit");
     expect((await ticketService.getTicket("task-ticket-42"))?.ticket.reviewer).toBe("new-store-reviewer");
 
-    // Brand-new new-store ticket survives and counter did not regress below 44.
+    // Brand-new new-store ticket and its related rows survive first resync.
     expect((await taskService.getTask("task-created-new"))?.title).toBe("Created in new store");
-    expect((await ticketService.getTicket("task-created-new"))?.ticket.refNumber).toBe(44);
+    expect((await taskService.getTask("task-created-new"))?.blockedBy).toEqual(["task-plain-1"]);
+    expect((await taskService.listTaskUpdates("task-created-new")).map((u) => u.id)).toContain(newStoreUpdate.id);
+    expect((await taskService.listTaskDocuments("task-created-new")).map((d) => d.id)).toContain(newStoreDoc.id);
+    const createdAfterFirstResync = await ticketService.getTicket("task-created-new");
+    expect(createdAfterFirstResync?.ticket.refNumber).toBe(44);
+    expect(createdAfterFirstResync?.links.map((l) => l.id)).toContain(newStoreLink.id);
+    expect((await ticketService.listTracks("proj-alpha")).map((tr) => tr.id)).toContain(newStoreTrack.id);
+    expect((await taskService.listColumns("proj-alpha")).map((c) => c.id)).toContain("col-new-store-only");
+
+    // 6. Trigger an unrelated second legacy change and run a SECOND resync (completedAt is now
+    //    well past the new-store-only rows' created_at/updated_at).
+    const secondLegacyDb = new DatabaseSync(legacyDbPath);
+    try {
+      secondLegacyDb.prepare("UPDATE action_items SET description = ?, updated_at = ? WHERE id = ?").run(
+        "Unrelated legacy update",
+        1_700_000_010_000,
+        "task-ticket-42",
+      );
+      secondLegacyDb.prepare("UPDATE action_tracks SET summary = ?, updated_at = ? WHERE id = ?").run(
+        "Updated legacy track summary",
+        1_700_000_010_000,
+        "trk-1",
+      );
+    } finally {
+      secondLegacyDb.close();
+    }
+
+    const secondResync = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => firstResyncAt + 60_000,
+    });
+    expect(secondResync.tasksReport.status).toBe("resynced");
+    expect(secondResync.ticketsReport.status).toBe("resynced");
+
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    // New-store-only task, ticket, and every related row MUST still survive the second resync.
+    expect((await taskService.getTask("task-created-new"))?.title).toBe("Created in new store");
+    expect((await taskService.getTask("task-created-new"))?.blockedBy).toEqual(["task-plain-1"]);
+    expect((await taskService.listTaskUpdates("task-created-new")).map((u) => u.id)).toContain(newStoreUpdate.id);
+    expect((await taskService.listTaskDocuments("task-created-new")).map((d) => d.id)).toContain(newStoreDoc.id);
+    const createdAfterSecondResync = await ticketService.getTicket("task-created-new");
+    expect(createdAfterSecondResync?.ticket.refNumber).toBe(44);
+    expect(createdAfterSecondResync?.links.map((l) => l.id)).toContain(newStoreLink.id);
+    expect((await ticketService.listTracks("proj-alpha")).map((tr) => tr.id)).toContain(newStoreTrack.id);
+    expect((await taskService.listColumns("proj-alpha")).map((c) => c.id)).toContain("col-new-store-only");
+
+    // Counter did not regress below 44 across either resync.
     const nextTicket = await ticketService.createTicket({
       title: "After resync ticket",
       projectId: "proj-alpha",
     });
     expect(nextTicket.ticket.refNumber).toBe(45);
+
+    ticketService.stop();
+    taskService.stop();
+  });
+
+  it("rolls back the losing task when concurrent createTicket calls race on the same explicit refNumber", async () => {
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketBase = ticketStore.client("lens-tickets");
+
+    const taskServiceFirst = createTaskService({ transport: taskTransport });
+    const taskServiceSecond = createTaskService({ transport: taskTransport });
+
+    // Hold both preflight reads until both calls have read revision 0.
+    let preflightReads = 0;
+    let releasePreflight!: () => void;
+    const preflightBarrier = new Promise<void>((resolve) => {
+      releasePreflight = resolve;
+    });
+    const makeGatedTicketTransport = (): LensStoreTransport => ({
+      ...ticketBase,
+      async read(req) {
+        const res = await ticketBase.read(req);
+        if (req.table === "project_tickets" && preflightReads < 2) {
+          preflightReads += 1;
+          if (preflightReads === 2) {
+            releasePreflight();
+          }
+          await preflightBarrier;
+        }
+        return res;
+      },
+    });
+
+    const ticketServiceFirst = createTicketService({
+      transport: makeGatedTicketTransport(),
+      tasks: taskServiceFirst,
+    });
+    const ticketServiceSecond = createTicketService({
+      transport: makeGatedTicketTransport(),
+      tasks: taskServiceSecond,
+    });
+
+    const results = await Promise.allSettled([
+      ticketServiceFirst.createTicket({
+        title: "Competing ticket one",
+        projectId: "proj-alpha",
+        refNumber: 77,
+      }),
+      ticketServiceSecond.createTicket({
+        title: "Competing ticket two",
+        projectId: "proj-alpha",
+        refNumber: 77,
+      }),
+    ]);
+
+    const fulfilled = results.filter(
+      (r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof ticketServiceFirst.createTicket>>> =>
+        r.status === "fulfilled",
+    );
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String(rejected[0].reason)).toMatch(/already in use|constraint/i);
+
+    taskServiceFirst.invalidate();
+    ticketServiceFirst.invalidate();
+    const remainingTasks = await taskServiceFirst.listTasks();
+    const remainingTickets = await ticketServiceFirst.listTickets();
+
+    expect(remainingTasks).toHaveLength(1);
+    expect(remainingTickets).toHaveLength(1);
+    expect(remainingTasks[0].id).toBe(fulfilled[0].value.task.id);
+    expect(remainingTickets[0].ticket.refNumber).toBe(77);
+
+    ticketServiceFirst.stop();
+    ticketServiceSecond.stop();
+    taskServiceFirst.stop();
+    taskServiceSecond.stop();
+  });
+
+  it("does not re-run promoteTaskToTicket batch when post-commit snapshot refresh is exhausted", async () => {
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketBase = ticketStore.client("lens-tickets");
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const createdTask = await taskService.createTask({
+      id: "task-post-commit-refresh",
+      title: "Promote with failing post-commit refresh",
+      projectId: "proj-alpha",
+    });
+
+    let batchCalls = 0;
+    let committed = false;
+    let mixedReads = 0;
+    const errors: unknown[] = [];
+    const ticketTransport: LensStoreTransport = {
+      ...ticketBase,
+      async batch(req) {
+        batchCalls += 1;
+        const res = await ticketBase.batch(req);
+        committed = true;
+        return res;
+      },
+      async read(req) {
+        const res = await ticketBase.read(req);
+        if (committed && req.table === "ticket_links") {
+          mixedReads += 1;
+          return { ...res, revision: res.revision + 1 };
+        }
+        return res;
+      },
+    };
+
+    const ticketService = createTicketService({
+      transport: ticketTransport,
+      tasks: taskService,
+      onError: (err) => errors.push(err),
+    });
+
+    const promoted = await ticketService.promoteTaskToTicket(createdTask.id, {
+      refNumber: 91,
+      kind: "feature",
+      originJson: JSON.stringify({ source: "api" }),
+      metadataJson: JSON.stringify({ verified: true }),
+    });
+
+    expect(batchCalls).toBe(1);
+    expect(mixedReads).toBeGreaterThanOrEqual(8);
+    expect(errors.length).toBeGreaterThanOrEqual(1);
+    expect(promoted.task.id).toBe(createdTask.id);
+    expect(promoted.ticket.refNumber).toBe(91);
+    expect(promoted.ticket.kind).toBe("feature");
+    expect(promoted.ticket.originJson).toBe(JSON.stringify({ source: "api" }));
+    expect(promoted.ticket.metadataJson).toBe(JSON.stringify({ verified: true }));
+
+    const stored = await ticketBase.read({
+      subject: "tickets",
+      table: "project_tickets",
+      filter: [{ col: "task_id", op: "eq", value: createdTask.id }],
+      limit: 5,
+    });
+    expect(stored.rows).toHaveLength(1);
+    expect(stored.rows[0].ref_number).toBe(91);
 
     ticketService.stop();
     taskService.stop();

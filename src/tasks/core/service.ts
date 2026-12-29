@@ -46,7 +46,7 @@ export interface TaskService {
   updateTask(id: string, patch: UpdateTaskInput): Promise<Task>;
   moveTask(id: string, status: string, options?: { position?: number; actor?: string; blockedReason?: string | null }): Promise<Task>;
   archiveTask(id: string, options?: { by?: string; reason?: string | null }): Promise<Task>;
-  deleteTask(id: string): Promise<boolean>;
+  deleteTask(id: string, options?: { ifUnchanged?: { revision: number; updatedAt: number } }): Promise<boolean>;
   addTaskUpdate(input: {
     id?: string;
     taskId: string;
@@ -701,26 +701,56 @@ export function createTaskService({
       });
       return (await service.getTask(id))!;
     },
-    async deleteTask(id) {
+    async deleteTask(id, options) {
       const existing = await service.getTask(id);
       if (!existing) return false;
-      return commit("task.delete", `task:delete:${id}:${randomUUID()}`, (snap) => {
-        if (!snap.tasks.has(id)) {
-          return { ops: [{ table: "tasks", op: "delete", filter: [{ col: "id", op: "eq", value: id }] }], result: false, taskId: id };
-        }
-        return {
-          ops: [
-            { table: "task_dependencies", op: "delete", filter: [{ col: "task_id", op: "eq", value: id }] },
-            { table: "task_dependencies", op: "delete", filter: [{ col: "depends_on_task_id", op: "eq", value: id }] },
-            { table: "task_updates", op: "delete", filter: [{ col: "task_id", op: "eq", value: id }] },
-            { table: "task_stage_history", op: "delete", filter: [{ col: "task_id", op: "eq", value: id }] },
-            { table: "task_documents", op: "delete", filter: [{ col: "task_id", op: "eq", value: id }] },
-            { table: "tasks", op: "delete", filter: [{ col: "id", op: "eq", value: id }] },
-          ],
-          result: true,
-          taskId: id,
-        };
-      });
+      const expected = options?.ifUnchanged;
+      if (expected && (existing.revision !== expected.revision || existing.updatedAt !== expected.updatedAt)) {
+        return false;
+      }
+      class RollbackSkippedError extends Error {}
+      try {
+        return await commit("task.delete", `task:delete:${id}:${randomUUID()}`, (snap) => {
+          const current = snap.tasks.get(id);
+          if (!current) {
+            throw new RollbackSkippedError();
+          }
+          if (
+            expected &&
+            (rowNumber(current, "revision", 1) !== expected.revision ||
+              rowNumber(current, "updated_at") !== expected.updatedAt)
+          ) {
+            throw new RollbackSkippedError();
+          }
+          const taskFilter: LensWriteOp = expected
+            ? {
+                table: "tasks",
+                op: "delete",
+                filter: [
+                  { col: "id", op: "eq", value: id },
+                  { col: "revision", op: "eq", value: expected.revision },
+                  { col: "updated_at", op: "eq", value: expected.updatedAt },
+                ],
+                expectChanges: { min: 1, max: 1 },
+              }
+            : { table: "tasks", op: "delete", filter: [{ col: "id", op: "eq", value: id }] };
+          return {
+            ops: [
+              { table: "task_dependencies", op: "delete", filter: [{ col: "task_id", op: "eq", value: id }] },
+              { table: "task_dependencies", op: "delete", filter: [{ col: "depends_on_task_id", op: "eq", value: id }] },
+              { table: "task_updates", op: "delete", filter: [{ col: "task_id", op: "eq", value: id }] },
+              { table: "task_stage_history", op: "delete", filter: [{ col: "task_id", op: "eq", value: id }] },
+              { table: "task_documents", op: "delete", filter: [{ col: "task_id", op: "eq", value: id }] },
+              taskFilter,
+            ],
+            result: true,
+            taskId: id,
+          };
+        });
+      } catch (error) {
+        if (error instanceof RollbackSkippedError) return false;
+        throw error;
+      }
     },
     async addTaskUpdate(input) {
       const now = Date.now();

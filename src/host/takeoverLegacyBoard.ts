@@ -925,6 +925,7 @@ async function buildTaskResyncOps(
   }
 
   const deletedTaskIds: string[] = [];
+  const detachedMissingTaskIds = new Set<string>();
   for (const [id, existing] of existingTasks) {
     if (incomingTaskIds.has(id)) continue;
     if (shouldDeleteMissing("task", id, existing, importedIds, prevCompletedAt, legacyDeletedAtById.get(id))) {
@@ -932,6 +933,8 @@ async function buildTaskResyncOps(
       removeImport("task", id);
     } else {
       protectedTaskIds.add(id);
+      detachedMissingTaskIds.add(id);
+      removeImport("task", id);
     }
   }
   const deletedTaskIdSet = new Set(deletedTaskIds);
@@ -972,7 +975,10 @@ async function buildTaskResyncOps(
       removeImport("task_dependency", depKey);
       continue;
     }
-    if (protectedTaskIds.has(tid)) continue;
+    if (protectedTaskIds.has(tid)) {
+      if (detachedMissingTaskIds.has(tid)) removeImport("task_dependency", depKey);
+      continue;
+    }
     if (legacyDepKeys.has(depKey)) continue;
     if (importedIds.has(importKey("task_dependency", depKey)) && toEpochMs(existing.created_at, 0) <= prevCompletedAt) {
       removeImport("task_dependency", depKey);
@@ -1007,7 +1013,11 @@ async function buildTaskResyncOps(
       removeImport("task_update", id);
       continue;
     }
-    if (protectedTaskIds.has(tid) || legacyUpdateIds.has(id)) continue;
+    if (protectedTaskIds.has(tid)) {
+      if (detachedMissingTaskIds.has(tid)) removeImport("task_update", id);
+      continue;
+    }
+    if (legacyUpdateIds.has(id)) continue;
     if (importedIds.has(importKey("task_update", id)) && toEpochMs(existing.created_at, 0) <= prevCompletedAt) {
       removeImport("task_update", id);
       updateIdsToDelete.push(id);
@@ -1035,7 +1045,11 @@ async function buildTaskResyncOps(
       removeImport("task_stage_history", id);
       continue;
     }
-    if (protectedTaskIds.has(tid) || legacyHistoryIds.has(id)) continue;
+    if (protectedTaskIds.has(tid)) {
+      if (detachedMissingTaskIds.has(tid)) removeImport("task_stage_history", id);
+      continue;
+    }
+    if (legacyHistoryIds.has(id)) continue;
     if (importedIds.has(importKey("task_stage_history", id)) && toEpochMs(existing.at, 0) <= prevCompletedAt) {
       removeImport("task_stage_history", id);
       historyIdsToDelete.push(id);
@@ -1063,7 +1077,11 @@ async function buildTaskResyncOps(
       removeImport("task_document", id);
       continue;
     }
-    if (protectedTaskIds.has(tid) || legacyDocIds.has(id)) continue;
+    if (protectedTaskIds.has(tid)) {
+      if (detachedMissingTaskIds.has(tid)) removeImport("task_document", id);
+      continue;
+    }
+    if (legacyDocIds.has(id)) continue;
     if (importedIds.has(importKey("task_document", id)) && toEpochMs(existing.created_at, 0) <= prevCompletedAt) {
       removeImport("task_document", id);
       docIdsToDelete.push(id);
@@ -1099,6 +1117,8 @@ async function buildTaskResyncOps(
           { col: "id", op: "eq", value: String(existing.id) },
         ],
       });
+    } else {
+      removeImport("board_column", key);
     }
   }
 
@@ -1121,8 +1141,9 @@ async function buildTaskResyncOps(
   const scopesToDelete: string[] = [];
   for (const [scope, existing] of existingScopes) {
     if (legacyScopeKeys.has(scope)) continue;
-    if (importedIds.has(importKey("board_column_scope", scope)) && toEpochMs(existing.updated_at, 0) <= prevCompletedAt) {
-      removeImport("board_column_scope", scope);
+    if (!importedIds.has(importKey("board_column_scope", scope))) continue;
+    removeImport("board_column_scope", scope);
+    if (toEpochMs(existing.updated_at, 0) <= prevCompletedAt) {
       scopesToDelete.push(scope);
     }
   }
@@ -1207,6 +1228,7 @@ async function buildTicketResyncOps(
   }
 
   const deletedTicketIds: string[] = [];
+  const detachedMissingTicketIds = new Set<string>();
   for (const [tid, existing] of existingTickets) {
     if (incomingTicketIds.has(tid)) continue;
     if (shouldDeleteMissing("ticket", tid, existing, importedIds, prevCompletedAt, legacyDeletedAtById.get(tid))) {
@@ -1214,6 +1236,8 @@ async function buildTicketResyncOps(
       removeImport("ticket", tid);
     } else {
       protectedTicketIds.add(tid);
+      detachedMissingTicketIds.add(tid);
+      removeImport("ticket", tid);
     }
   }
   const deletedTicketIdSet = new Set(deletedTicketIds);
@@ -1258,7 +1282,11 @@ async function buildTicketResyncOps(
       removeImport("ticket_link", id);
       continue;
     }
-    if (protectedTicketIds.has(srcId) || legacyLinkIds.has(id)) {
+    if (protectedTicketIds.has(srcId)) {
+      if (detachedMissingTicketIds.has(srcId)) removeImport("ticket_link", id);
+      continue;
+    }
+    if (legacyLinkIds.has(id)) {
       continue;
     }
     if (importedIds.has(importKey("ticket_link", id)) && toEpochMs(existing.created_at, 0) <= prevCompletedAt) {
@@ -1291,6 +1319,8 @@ async function buildTicketResyncOps(
     if (shouldDeleteMissing("project_track", id, existing, importedIds, prevCompletedAt, undefined)) {
       removeImport("project_track", id);
       trackIdsToDelete.push(id);
+    } else {
+      removeImport("project_track", id);
     }
   }
   ops.push(...buildDeleteInOps("project_tracks", "id", trackIdsToDelete));

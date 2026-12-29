@@ -573,10 +573,21 @@ export function createTicketService({
           metadataJson: input.metadataJson,
         });
       } catch (error) {
-        try {
-          await tasks.deleteTask(task.id);
-        } catch {
-          // preserve the original ticket creation error
+        const alreadyExistsError =
+          error instanceof LensStoreError &&
+          error.kind === "precondition_failed" &&
+          error.message === `Ticket for task ${task.id} already exists`;
+        if (!alreadyExistsError) {
+          try {
+            const freshSnap = await loadSnapshot(true);
+            if (!freshSnap.ticketsByTaskId.has(task.id)) {
+              await tasks.deleteTask(task.id, {
+                ifUnchanged: { revision: task.revision, updatedAt: task.updatedAt },
+              });
+            }
+          } catch {
+            // preserve the original ticket creation error
+          }
         }
         throw error;
       }

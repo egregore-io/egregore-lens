@@ -1311,4 +1311,210 @@ describe("tasks and tickets split storage + unified coreTakeover", () => {
     ticketService.stop();
     taskService.stop();
   });
+
+  it("detaches locally edited legacy rows missing without a tombstone so they survive two consecutive resyncs", async () => {
+    const dataHome = makeTempDataHome();
+    const legacyDbPath = path.join(dataHome, "cache", "ui-cache.sqlite3");
+    seedSyntheticLegacyDb(legacyDbPath);
+
+    const taskTransport = guardedStore(taskSchemaSql).client("lens-tasks");
+    const ticketTransport = guardedStore(ticketSchemaSql).client("lens-tickets");
+
+    await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => 1_700_000_100_000,
+    });
+
+    const taskService = createTaskService({ transport: taskTransport });
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    // Edit an imported task and an imported ticket locally.
+    await taskService.updateTask("task-plain-1", { title: "Locally edited plain" });
+    await ticketService.updateTicket("task-ticket-42", { reviewer: "local-reviewer" });
+
+    // Remove both from legacy WITHOUT writing board_deleted_tickets tombstones,
+    // and tombstone task-proj-noticket so we can also confirm clean import-marker removal.
+    const firstEditDb = new DatabaseSync(legacyDbPath);
+    try {
+      firstEditDb.prepare("DELETE FROM action_items WHERE id = ?").run("task-plain-1");
+      firstEditDb.prepare("DELETE FROM action_items WHERE id = ?").run("task-ticket-42");
+      firstEditDb.prepare("DELETE FROM action_items WHERE id = ?").run("task-proj-noticket");
+      firstEditDb.prepare("INSERT INTO board_deleted_tickets (id, deletion, records) VALUES (?, ?, ?)").run(
+        "task-proj-noticket",
+        "del-proj-noticket",
+        JSON.stringify({
+          board_items: [],
+          board_aliases: [],
+          jira_issue_links: [],
+          action_items: [
+            {
+              id: "task-proj-noticket",
+              title: "Draft release notes",
+              ref_number: null,
+              updated_at: 1_700_000_004_000,
+            },
+          ],
+          action_item_updates: [],
+          action_item_documents: [],
+          action_item_links: [],
+          pruned: [],
+          refs: {},
+        }),
+      );
+    } finally {
+      firstEditDb.close();
+    }
+
+    const firstResyncAt = Date.now() + 60_000;
+    const firstResync = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => firstResyncAt,
+    });
+    expect(firstResync.tasksReport.status).toBe("resynced");
+    expect(firstResync.ticketsReport.status).toBe("resynced");
+
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    expect((await taskService.getTask("task-plain-1"))?.title).toBe("Locally edited plain");
+    expect((await ticketService.getTicket("task-ticket-42"))?.ticket.reviewer).toBe("local-reviewer");
+    expect(await taskService.getTask("task-proj-noticket")).toBeNull();
+    expect(await ticketService.getTicket("task-proj-noticket")).toBeNull();
+
+    // Verify legacy_board_imports markers were detached/removed for both kept local edits and tombstoned deletion.
+    const taskImports = await taskTransport.read({
+      subject: "tasks",
+      table: "legacy_board_imports",
+      filter: [{ col: "entity_type", op: "eq", value: "task" }],
+      limit: 50,
+    });
+    const remainingTaskImportIds = taskImports.rows.map((r) => String(r.entity_id));
+    expect(remainingTaskImportIds).not.toContain("task-plain-1");
+    expect(remainingTaskImportIds).not.toContain("task-ticket-42");
+    expect(remainingTaskImportIds).not.toContain("task-proj-noticket");
+
+    const ticketImports = await ticketTransport.read({
+      subject: "tickets",
+      table: "legacy_board_imports",
+      filter: [{ col: "entity_type", op: "eq", value: "ticket" }],
+      limit: 50,
+    });
+    const remainingTicketImportIds = ticketImports.rows.map((r) => String(r.entity_id));
+    expect(remainingTicketImportIds).not.toContain("task-ticket-42");
+    expect(remainingTicketImportIds).not.toContain("task-proj-noticket");
+
+    // Unrelated legacy change triggers a second resync past firstResyncAt.
+    const secondEditDb = new DatabaseSync(legacyDbPath);
+    try {
+      secondEditDb.prepare("UPDATE action_items SET description = ?, updated_at = ? WHERE id = ?").run(
+        "Unrelated idea update",
+        1_700_000_010_000,
+        "idea-plain-1",
+      );
+      secondEditDb.prepare("UPDATE action_tracks SET summary = ?, updated_at = ? WHERE id = ?").run(
+        "Unrelated track update",
+        1_700_000_010_000,
+        "trk-1",
+      );
+    } finally {
+      secondEditDb.close();
+    }
+
+    const secondResync = await takeoverLegacyBoard({
+      dataHome,
+      taskTransport,
+      ticketTransport,
+      now: () => firstResyncAt + 60_000,
+    });
+    expect(secondResync.tasksReport.status).toBe("resynced");
+    expect(secondResync.ticketsReport.status).toBe("resynced");
+
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    // Both locally edited rows (and the ticket's link) survive the second resync.
+    expect((await taskService.getTask("task-plain-1"))?.title).toBe("Locally edited plain");
+    const survivedTicket = await ticketService.getTicket("task-ticket-42");
+    expect(survivedTicket?.ticket.reviewer).toBe("local-reviewer");
+    expect(survivedTicket?.links.map((l) => l.id)).toContain("blnk-1");
+
+    ticketService.stop();
+    taskService.stop();
+  });
+
+  it("does not delete the winner's task when another writer promotes the same taskId concurrently", async () => {
+    const taskStore = guardedStore(taskSchemaSql);
+    const ticketStore = guardedStore(ticketSchemaSql);
+    const taskTransport = taskStore.client("lens-tasks");
+    const ticketBase = ticketStore.client("lens-tickets");
+
+    const taskService = createTaskService({ transport: taskTransport });
+
+    let injectedConcurrentPromote = false;
+    const ticketTransport: LensStoreTransport = {
+      ...ticketBase,
+      async batch(req) {
+        if (!injectedConcurrentPromote && req.operation === "ticket.promote") {
+          injectedConcurrentPromote = true;
+          await ticketBase.batch({
+            subject: "tickets",
+            mutationId: "external-promote-winner",
+            expectedRevision: 0,
+            operation: "ticket.promote",
+            operations: [
+              {
+                table: "project_tickets",
+                op: "insert",
+                row: {
+                  task_id: "task-promote-race",
+                  ref_number: 88,
+                  kind: "issue",
+                  track_id: null,
+                  repo: null,
+                  acceptance_criteria: "",
+                  reviewer: "other-writer",
+                  origin_json: null,
+                  metadata_json: "{}",
+                  created_at: 1_700_000_000_000,
+                  updated_at: 1_700_000_000_000,
+                  revision: 1,
+                },
+              },
+            ],
+          });
+        }
+        return ticketBase.batch(req);
+      },
+    };
+
+    const ticketService = createTicketService({ transport: ticketTransport, tasks: taskService });
+
+    await expect(
+      ticketService.createTicket({
+        id: "task-promote-race",
+        title: "Winning ticket",
+        projectId: "proj-alpha",
+      }),
+    ).rejects.toThrow("already exists");
+
+    expect(injectedConcurrentPromote).toBe(true);
+    taskService.invalidate();
+    ticketService.invalidate();
+
+    const survivingTask = await taskService.getTask("task-promote-race");
+    expect(survivingTask).not.toBeNull();
+    expect(survivingTask?.title).toBe("Winning ticket");
+
+    const survivingTicket = await ticketService.getTicket("task-promote-race");
+    expect(survivingTicket).not.toBeNull();
+    expect(survivingTicket?.ticket.refNumber).toBe(88);
+    expect(survivingTicket?.ticket.reviewer).toBe("other-writer");
+
+    ticketService.stop();
+    taskService.stop();
+  });
 });

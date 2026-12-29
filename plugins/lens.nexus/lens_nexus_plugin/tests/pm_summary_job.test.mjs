@@ -264,4 +264,93 @@ describe('pm_summary_job', () => {
     });
     assert.equal(repeat.body, null);
   });
+
+  it('skips replayed slot when JobRunner fails to persist completion after send, then delivers B next slot', async (t) => {
+    let sdk;
+    try {
+      sdk = await loadSdkJobRunner();
+    } catch {
+      t.skip('NEXUS_SDK_JOB_RUNNER_PATH / @egregore/nexus-sdk not installed in this environment');
+      return;
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), 'pm-summary-runner-save-fail-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const stateFile = join(dir, 'pm-summary-state.json');
+    const runnerFile = join(dir, 'runner-state.json');
+    const realStore = new sdk.FileJobStateStore(runnerFile);
+
+    let nowMs = Date.UTC(2026, 11, 29, 12, 0, 0);
+    let sentCount = 0;
+    let failNextSaveAfterSend = true;
+    let items = [{ id: 'att-a', from: 'scout', reason: 'r1', line: 'Item A' }];
+    const sent = [];
+
+    const flakyStore = {
+      load: () => realStore.load(),
+      save: async (snapshot) => {
+        if (failNextSaveAfterSend && sentCount === 1) {
+          failNextSaveAfterSend = false;
+          throw new Error('disk full saving job runner completion');
+        }
+        return realStore.save(snapshot);
+      },
+    };
+
+    const client = {
+      messaging: {
+        dm: async () => ({ messageId: 'm_unused' }),
+        dmById: async () => ({ messageId: 'm_unused' }),
+      },
+      notifications: {
+        send: async (payload) => {
+          sentCount += 1;
+          sent.push(payload);
+          return { notificationId: `ntf_${sentCount}` };
+        },
+      },
+    };
+
+    const makeRunner = (store) => {
+      const r = sdk.createJobRunner({ client, stateStore: store, clock: () => nowMs });
+      r.register(
+        createPmSummaryJob({
+          target: { kind: 'name', name: 'pm' },
+          owner: { kind: 'name', name: 'operator' },
+          stateFile,
+          loadSnapshot: async () => ({ attention: items }),
+        }),
+      );
+      return r;
+    };
+
+    // Slot 1 sends A and commits stateFile (with lastCompletedKey), then JobRunner fails saving completion.
+    const runner1 = makeRunner(flakyStore);
+    await runner1.load();
+    nowMs += PM_SUMMARY_INTERVAL_MS;
+    await assert.rejects(() => runner1.tick(), /disk full saving job runner completion/);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].body, /Item A/);
+    const keyA = sent[0].idempotencyKey;
+
+    // Restart with a healthy runner store and snapshot containing B.
+    // JobRunner retries slot 1 with A's key, which must be skipped without sending B under A's key.
+    items = [
+      { id: 'att-a', from: 'scout', reason: 'r1', line: 'Item A' },
+      { id: 'att-b', from: 'scout', reason: 'r2', line: 'Item B' },
+    ];
+    const runner2 = makeRunner(new sdk.FileJobStateStore(runnerFile));
+    await runner2.load();
+    nowMs += 30_000;
+    await runner2.tick();
+    assert.equal(sent.length, 1);
+
+    // Next scheduled slot delivers B cleanly under a new key.
+    nowMs += PM_SUMMARY_INTERVAL_MS;
+    await runner2.tick();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].body, /Item B/);
+    assert.doesNotMatch(sent[1].body, /Item A/);
+    assert.notEqual(sent[1].idempotencyKey, keyA);
+  });
 });

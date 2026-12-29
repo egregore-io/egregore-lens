@@ -349,6 +349,14 @@ export function createPmSummaryJob({
     owner,
     async run(ctx) {
       const stored = await readState();
+      const slotKey = typeof ctx.idempotencyKey === 'string' && ctx.idempotencyKey ? ctx.idempotencyKey : null;
+
+      // If this slot already committed after ctx.send() succeeded but JobRunner failed
+      // to persist its own completion marker, skip replay so new items wait for the next slot.
+      if (slotKey && stored && typeof stored === 'object' && stored.lastCompletedKey === slotKey) {
+        return { skip: true };
+      }
+
       const pending = stored && typeof stored === 'object' && stored.pending && typeof stored.pending === 'object'
         ? stored.pending
         : null;
@@ -357,11 +365,13 @@ export function createPmSummaryJob({
       // plus a changed snapshot can never dedupe-drop unseen items.
       if (pending && typeof pending.body === 'string' && pending.nextState && typeof pending.nextState === 'object') {
         await ctx.send(target, pending.body);
-        await writeState({ ...pending.nextState, pending: null });
+        await writeState({ ...pending.nextState, pending: null, lastCompletedKey: slotKey ?? pending.slotKey ?? null });
         return { skip: true };
       }
 
-      const previousState = stored && typeof stored === 'object' ? { ...stored, pending: null } : null;
+      const previousState = stored && typeof stored === 'object'
+        ? { ...stored, pending: null }
+        : null;
       const snapshot = (await loadSnapshot({ nowMs: ctx.nowMs, previousState })) ?? {};
       const { body, nextState } = buildPmSummary({
         tickets: snapshot.tickets ?? [],
@@ -375,11 +385,15 @@ export function createPmSummaryJob({
       });
 
       if (body) {
-        await writeState({ ...(previousState ?? {}), pending: { body, nextState } });
+        await writeState({ ...(previousState ?? {}), pending: { body, nextState, slotKey } });
         await ctx.send(target, body);
-        await writeState({ ...nextState, pending: null });
+        await writeState({ ...nextState, pending: null, lastCompletedKey: slotKey });
       } else {
-        await writeState({ ...nextState, pending: null });
+        await writeState({
+          ...nextState,
+          pending: null,
+          lastCompletedKey: stored && typeof stored === 'object' ? (stored.lastCompletedKey ?? null) : null,
+        });
       }
       return { skip: true };
     },

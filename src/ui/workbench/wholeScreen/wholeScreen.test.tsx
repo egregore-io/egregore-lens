@@ -1193,9 +1193,10 @@ describe("folded left rail and whole-screen tab title", () => {
       expect(tab.getAttribute("title")).toBe("Final cut · 02:10");
 
       fireEvent.click(screen.getByRole("button", { name: "Restore" }));
-      expect(tab.textContent).toContain("Video");
-      expect(tab.textContent).not.toContain("Final cut");
-      expect(tab.getAttribute("data-whole-screen-tab")).toBeNull();
+      const restoredTab = screen.getByRole("tab");
+      expect(restoredTab.textContent).toContain("Video");
+      expect(restoredTab.textContent).not.toContain("Final cut");
+      expect(restoredTab.getAttribute("data-whole-screen-tab")).toBeNull();
     } finally {
       unregisterExtension(extensionId);
     }

@@ -190,4 +190,50 @@ describe("persisted page review drafts", () => {
     expect(reloadedAfterRemove.review(keyA)).toBeUndefined();
     expect(reloadedAfterRemove.review(keyB)).toEqual({ notes: [noteB], busy: false });
   });
+
+  it("retains in-memory edits and removals when storage setItem or removeItem fails", () => {
+    const backing = new Map<string, string>();
+    let failSet = false;
+    let failRemove = false;
+    const flakyStorage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (failSet) throw new DOMException("Quota exceeded", "QuotaExceededError");
+        backing.set(key, value);
+      },
+      removeItem: (key: string) => {
+        if (failRemove) throw new Error("Storage unavailable");
+        backing.delete(key);
+      },
+    };
+    const firstNote = {
+      body: "first",
+      source: "# Page\n\nBody",
+      placement: { startLine: 3, endLine: 3, block: "paragraph" as const, anchor: "Body" },
+      recipient: "local",
+      recipients: [],
+    };
+    const editedNote = { ...firstNote, body: "edited" };
+
+    const store = createPageDraftStore({ storage: flakyStorage });
+    store.setReview(KEY, { notes: [firstNote], busy: false });
+    expect(store.review(KEY)).toEqual({ notes: [firstNote], busy: false });
+
+    // Overwrite failure: must keep the newer in-memory edit instead of reverting to stale storage.
+    failSet = true;
+    store.setReview(KEY, { notes: [editedNote], busy: false });
+    expect(store.review(KEY)).toEqual({ notes: [editedNote], busy: false });
+
+    // Removal failure: must keep the removal in memory instead of resurrecting stale storage.
+    failSet = false;
+    failRemove = true;
+    store.setReview(KEY, { notes: [], busy: false });
+    expect(store.review(KEY)).toBeUndefined();
+
+    // Even when a fresh store had never read the page before a failed write, in-memory state holds.
+    const freshStore = createPageDraftStore({ storage: flakyStorage });
+    failSet = true;
+    freshStore.setReview(KEY, { notes: [editedNote], busy: false });
+    expect(freshStore.review(KEY)).toEqual({ notes: [editedNote], busy: false });
+  });
 });

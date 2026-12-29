@@ -133,16 +133,19 @@ function parsePersistedReview(raw: string | null): NoteReview | undefined {
   }
 }
 
+type ReadRawResult = { ok: true; raw: string | null } | { ok: false };
+type PersistResult = { ok: true; raw: string | null } | { ok: false };
+
 function readRawPersistedReview(
   storage: ReviewDraftStorage | null | undefined,
   storagePrefix: string,
   pageKey: string,
-): string | null {
-  if (!storage) return null;
+): ReadRawResult {
+  if (!storage) return { ok: true, raw: null };
   try {
-    return storage.getItem(reviewStorageKey(storagePrefix, pageKey));
+    return { ok: true, raw: storage.getItem(reviewStorageKey(storagePrefix, pageKey)) };
   } catch {
-    return null;
+    return { ok: false };
   }
 }
 
@@ -151,20 +154,20 @@ function persistPageReview(
   storagePrefix: string,
   pageKey: string,
   next: NoteReview,
-): string | null {
-  if (!storage) return null;
+): PersistResult {
+  if (!storage) return { ok: true, raw: null };
   const itemKey = reviewStorageKey(storagePrefix, pageKey);
   try {
     if (next.notes.length === 0) {
       storage.removeItem(itemKey);
-      return null;
+      return { ok: true, raw: null };
     }
     const serialized = JSON.stringify({ notes: next.notes });
     storage.setItem(itemKey, serialized);
-    return serialized;
+    return { ok: true, raw: serialized };
   } catch {
-    // Best-effort persistence: never block editing on storage quota errors.
-    return null;
+    // Best-effort persistence: never block editing or revert in-memory edits on storage I/O errors.
+    return { ok: false };
   }
 }
 
@@ -186,12 +189,13 @@ export function createPageDraftStore(options?: PageDraftStoreOptions): PageDraft
     get: (key) => drafts.get(key),
     review: (key) => {
       if (!storage) return reviews.get(key);
-      const raw = readRawPersistedReview(storage, storageKey, key);
-      if (persistedRawByPage.has(key) && persistedRawByPage.get(key) === raw) {
+      const read = readRawPersistedReview(storage, storageKey, key);
+      if (!read.ok) return reviews.get(key);
+      if (persistedRawByPage.has(key) && persistedRawByPage.get(key) === read.raw) {
         return reviews.get(key);
       }
-      persistedRawByPage.set(key, raw);
-      const loaded = parsePersistedReview(raw);
+      persistedRawByPage.set(key, read.raw);
+      const loaded = parsePersistedReview(read.raw);
       if (loaded) reviews.set(key, loaded);
       else reviews.delete(key);
       return loaded;
@@ -199,8 +203,15 @@ export function createPageDraftStore(options?: PageDraftStoreOptions): PageDraft
     setReview: (key, next) => {
       if (next.notes.length || next.busy) reviews.set(key, next);
       else reviews.delete(key);
-      const raw = persistPageReview(storage, storageKey, key, next);
-      if (storage) persistedRawByPage.set(key, raw);
+      if (storage) {
+        const result = persistPageReview(storage, storageKey, key, next);
+        if (result.ok) {
+          persistedRawByPage.set(key, result.raw);
+        } else {
+          const current = readRawPersistedReview(storage, storageKey, key);
+          if (current.ok) persistedRawByPage.set(key, current.raw);
+        }
+      }
       notify();
     },
     set: (key, next) => {

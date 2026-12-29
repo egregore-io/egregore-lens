@@ -1076,6 +1076,7 @@ export class NexusUi {
   private historySourceEpoch = {};
   private offlineRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private offlineRetryDelay = 2_000;
+  private offlineRetryIsLocal: boolean | null = null;
   private mountedGatewayRehydrateTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly transcriptDeadlines = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingTranscriptPushSeq = new Map<string, number>();
@@ -1940,22 +1941,31 @@ export class NexusUi {
       if (this.offlineRetryTimer !== null) clearTimeout(this.offlineRetryTimer);
       this.offlineRetryTimer = null;
       this.offlineRetryDelay = 2_000;
+      this.offlineRetryIsLocal = null;
       return;
     }
-    if (this.offlineRetryTimer !== null) return;
     const rawGateway =
       snapshot.status?.gatewayUrl ?? snapshot.status?.offlineGatewayUrl ?? "";
-    let isLocal = false;
-    try {
-      const host = rawGateway ? new URL(rawGateway).hostname.toLowerCase() : "";
-      isLocal = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
-    } catch {
-      isLocal = false;
+    let isLocal = isBridgeOnlyAuthority(rawGateway);
+    if (!isLocal) {
+      try {
+        const host = rawGateway ? new URL(rawGateway).hostname.toLowerCase() : "";
+        isLocal = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+      } catch {
+        isLocal = false;
+      }
+    }
+    if (this.offlineRetryTimer !== null) {
+      if (!isLocal || this.offlineRetryIsLocal !== false) return;
+      clearTimeout(this.offlineRetryTimer);
+      this.offlineRetryTimer = null;
     }
     const maxDelay = isLocal ? 2_000 : 30_000;
     const delay = Math.min(this.offlineRetryDelay, maxDelay);
+    this.offlineRetryIsLocal = isLocal;
     this.offlineRetryTimer = setTimeout(() => {
       this.offlineRetryTimer = null;
+      this.offlineRetryIsLocal = null;
       this.offlineRetryDelay = Math.min(this.offlineRetryDelay * 2, maxDelay);
       void this.store.refresh().finally(() => this.reconcileOfflineRetry());
     }, delay);

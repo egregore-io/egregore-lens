@@ -7141,7 +7141,8 @@ const rememberLive = (ui: NexusUi, gateway: string) => { liveHere.set(ui, (liveH
 const wasLive = (ui: NexusUi, gateway: string) => liveHere.get(ui)?.has(gateway) === true;
 const nexusIsHere = (reported: string | null | undefined) => reported === LOCAL_BRIDGE_AUTHORITY || isLocalGateway(reported);
 const hostOf = (gateway: string) => {
-  try { return new URL(gateway).hostname; } catch { return "another computer"; }
+  if (gateway === LOCAL_BRIDGE_AUTHORITY) return "this computer";
+  try { return new URL(gateway).hostname || "another computer"; } catch { return "another computer"; }
 };
 
 function KeptSessionPreview({ ui, target, authority, operator, traceChat, restoringDraft, restoreFailed, restarting, stood, until, still }: {

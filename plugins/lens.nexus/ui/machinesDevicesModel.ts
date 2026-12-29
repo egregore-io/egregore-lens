@@ -90,6 +90,7 @@ export type TheWayInModel = Readonly<{
   wayName: string;
   wayHint: string;
   usesEgregoreRelay: boolean;
+  needsRelayConsent: boolean;
   address: string;
   reachableHost: string | null;
   /** The whole address phones open; `address` is what the person typed. */
@@ -189,6 +190,9 @@ export type MachinesHeroModel =
 
 export type MachinesDevicesViewModel = Readonly<{
   connectedCount: number;
+  connectedDevicesCount: number;
+  connectedMachinesCount: number;
+  statusSummary: string;
   wayIn: TheWayInModel;
   thisComputer: ThisComputerModel;
   pendingRequests: readonly PendingDeviceRequestModel[];
@@ -296,6 +300,22 @@ export function buildMachinesDevicesViewModel(
     REACH_WAY_SPECS.find((s) => s.kind === way) ?? REACH_WAY_SPECS[0]!;
   const remoteOn = policy?.enabled === true;
   const effectiveAddr = reachableAddress(policy);
+  const targetRelayHost =
+    way === "egregore_relay"
+      ? displayHost(policy?.relayUrl || OPT_IN_EGREGORE_RELAY_URL).toLowerCase()
+      : way === "self_hosted_relay"
+        ? displayHost(policy?.relayUrl).toLowerCase()
+        : "";
+  const relayConsentValid = Boolean(
+    targetRelayHost &&
+      typeof policy?.relayConsentAt === "number" &&
+      Number.isFinite(policy.relayConsentAt) &&
+      policy.relayConsentAt > 0 &&
+      (policy.relayConsentHost?.trim().toLowerCase() ?? "") === targetRelayHost,
+  );
+  const needsRelayConsent =
+    (way === "egregore_relay" || way === "self_hosted_relay") &&
+    !relayConsentValid;
 
   const wayIn: TheWayInModel = {
     enabled: remoteOn,
@@ -303,6 +323,7 @@ export function buildMachinesDevicesViewModel(
     wayName: spec.name,
     wayHint: spec.hint,
     usesEgregoreRelay: way === "egregore_relay",
+    needsRelayConsent,
     address:
       way === "self_hosted_relay"
         ? (policy?.relayUrl?.trim() ?? "")
@@ -514,9 +535,20 @@ export function buildMachinesDevicesViewModel(
       )
     : machines;
 
-  const connectedCount =
-    devices.filter((d) => d.online).length +
-    machines.filter((m) => m.connected).length;
+  const connectedDevicesCount = devices.filter((d) => d.online).length;
+  const connectedMachinesCount = machines.filter((m) => m.connected).length;
+  const connectedCount = connectedDevicesCount + connectedMachinesCount;
+  const wayInStateWord = remoteOn ? "open" : "closed";
+  const statusSummary =
+    connectedMachinesCount > 0 && connectedDevicesCount > 0
+      ? `${plural(connectedMachinesCount, "linked computer")}, ${plural(connectedDevicesCount, "device")} connected`
+      : connectedMachinesCount > 0
+        ? `${plural(connectedMachinesCount, "linked computer")} · Phones and browsers ${wayInStateWord}`
+        : connectedDevicesCount > 0
+          ? `${plural(connectedDevicesCount, "device")} connected`
+          : machines.length > 0
+            ? `No linked computers reachable · Phones and browsers ${wayInStateWord}`
+            : `Only this computer · Phones and browsers ${wayInStateWord}`;
 
   const queuedOffline = machines.find((m) => !m.connected && m.queuedDmCount > 0);
   const hero: MachinesHeroModel = pendingRequests[0]
@@ -528,7 +560,7 @@ export function buildMachinesDevicesViewModel(
             kind: "connected",
             count: connectedCount,
             summary: remoteOn
-              ? `Your devices come in through ${wayIn.wayName}.`
+              ? `Phones and browsers come in through ${wayIn.wayName}.`
               : "The way in is closed for phones and browsers.",
           }
         : { kind: "only_this" };
@@ -539,6 +571,9 @@ export function buildMachinesDevicesViewModel(
 
   return {
     connectedCount,
+    connectedDevicesCount,
+    connectedMachinesCount,
+    statusSummary,
     wayIn,
     thisComputer,
     pendingRequests,

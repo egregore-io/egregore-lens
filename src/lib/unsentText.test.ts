@@ -12,6 +12,25 @@ async function page() {
 
 const rows = (left: Array<{ key: string; value: unknown }>) => left.map(({ key, value }) => [key, value]);
 
+it("drops a pending storage flush when its window closes", async () => {
+  const frame = document.createElement("iframe");
+  document.body.appendChild(frame);
+  const flushStorage = vi.fn(async () => true);
+  vi.stubGlobal("lensElectron", { flushStorage });
+  const lens = await page();
+  const original = window;
+  try {
+    vi.stubGlobal("window", frame.contentWindow);
+    lens.keepUnsent("comment:pending", "draft");
+    expect(frame.contentWindow!.localStorage.length).toBe(1);
+  } finally {
+    vi.stubGlobal("window", original);
+    frame.remove();
+  }
+  await new Promise(resolve => setTimeout(resolve, 350));
+  expect(flushStorage).not.toHaveBeenCalled();
+});
+
 it("hands on what a page that is gone has left until it is done with, and not its own", async () => {
   const first = await page();
   first.keepUnsent("ticket:a", { text: "Half a sentence" });

@@ -22,6 +22,37 @@ const profile = app?.isPackaged ? profileOf(app) : null;
 const place = profile?.take();
 if (place === "open") app.exit(0);
 
+// Apply any chosen graphics card BEFORE app.whenReady() so Chromium's GPU process
+// inherits the selection, recording a trial marker that falls back to Automatic if
+// the start never paints with hardware compositing.
+const {
+  GRAPHICS_STATE_FILE,
+  clearAppliedGraphicsEnv,
+  createGraphicsController,
+  createGraphicsStateStore,
+  detectCanSelfRestart,
+  detectGraphicsCards,
+  handleGraphicsPainted,
+  handleGraphicsSetCard,
+  prepareStartupGraphicsSelection,
+  stripManagedGraphicsEnv,
+} = require("./graphicsCard.cjs");
+const canSelfRestart = detectCanSelfRestart({
+  platform: process.platform,
+  isPackaged: Boolean(app?.isPackaged),
+  env: process.env,
+});
+const graphicsStateStore = createGraphicsStateStore(
+  path.join(app.getPath("userData"), GRAPHICS_STATE_FILE),
+);
+const graphicsStartup = prepareStartupGraphicsSelection({
+  stateStore: graphicsStateStore,
+  cards: detectGraphicsCards(),
+  platform: process.platform,
+  env: process.env,
+  appendSwitch: (sw) => app?.commandLine?.appendSwitch?.(sw),
+});
+
 if (app && app.commandLine && typeof app.commandLine.appendSwitch === "function") {
   const feature = "DocumentPolicyIncludeJSCallStacksInCrashReports";
   const existing = app.commandLine.getSwitchValue?.("enable-features") || "";
@@ -162,7 +193,7 @@ class PythonBridge {
     const usingBundledPython =
       python !== "python3" &&
       path.resolve(python).startsWith(path.resolve(bundledRoot) + path.sep);
-    const env = {
+    const env = stripManagedGraphicsEnv({
       ...dataHomeOf(process.env).env,
       MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX || "2",
       // Prevent multi-MB transcript/JSON buffers from raising glibc's dynamic
@@ -175,7 +206,7 @@ class PythonBridge {
         .filter(Boolean)
         .join(path.delimiter),
       ...(usingBundledPython ? { PYTHONNOUSERSITE: "1" } : {}),
-    };
+    });
     const nexusDir = process.env.LENS_BUNDLED_NEXUS_DIR || path.join(path.dirname(rootDir), "nexus");
     const bin = path.join(nexusDir, "bin");
     if (fs.existsSync(path.join(bin, process.platform === "win32" ? "nexus.exe" : "nexus"))) {
@@ -377,7 +408,10 @@ const bridge = new PythonBridge();
 const commentFiles = createCommentFileService({
   root: path.join(resolveLensDataHome(), "comment-files"),
   fork: () => utilityProcess.fork(path.join(__dirname, "commentFileWorker.cjs"),
-    [path.join(resolveLensDataHome(), "comment-files")], { serviceName: "Lens comment files" }),
+    [path.join(resolveLensDataHome(), "comment-files")], {
+      serviceName: "Lens comment files",
+      env: stripManagedGraphicsEnv(process.env),
+    }),
   onState(id, state) {
     for (const win of BrowserWindow.getAllWindows()) sendToWindow(win, "lens:comment-files-state", { id, state });
   },
@@ -488,7 +522,7 @@ const pluginRegistryHost = createCoreBridgeHost({
 const nexusSupervisor = createNexusSupervisor({
   rootDir,
   dataHome: resolveLensDataHome(),
-  env: dataHomeOf(process.env).env,
+  env: stripManagedGraphicsEnv(dataHomeOf(process.env).env),
   async confirmUpgradeWithActiveAgents({ workingAgents = [], unknownActivity = false }) {
     let message = "Update Nexus now?";
     let detail =
@@ -742,21 +776,60 @@ function flushAllRendererStorage() {
   return ok;
 }
 const gpuCrashStore = createCrashMarkerStore(path.join(app.getPath("userData"), "lens-gpu-crashes.json"));
+const graphicsController = createGraphicsController({
+  stateStore: graphicsStateStore,
+  startupResult: graphicsStartup,
+  platform: process.platform,
+  canSelfRestart,
+  getGPUFeatureStatus: () => (typeof app.getGPUFeatureStatus === "function" ? app.getGPUFeatureStatus() : {}),
+  getGPUInfo: (kind) => (typeof app.getGPUInfo === "function" ? app.getGPUInfo(kind) : Promise.resolve(null)),
+  getAppMetrics: () => (typeof app.getAppMetrics === "function" ? app.getAppMetrics() : []),
+  onStatusChange: (status) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      sendToWindow(win, "lens:graphics-status", status);
+    }
+  },
+});
 const gpuRecovery = createGpuRecovery({
   log: logDeath,
   flushStorage: flushAllRendererStorage,
-  canRelaunch: Boolean(app?.isPackaged),
+  canRelaunch: canSelfRestart,
   crashStore: gpuCrashStore,
   quitting: () => signalQuitRequested || quittingWorkbench || bridge.shuttingDown,
   relaunchApp: ({ disableGpu }) => {
-    const args = process.argv.slice(1);
-    if (disableGpu && !args.includes("--disable-gpu")) args.push("--disable-gpu");
+    clearAppliedGraphicsEnv(process.env);
+    const args = process.argv.slice(1).filter((arg) => arg !== "--disable-gpu");
+    if (graphicsController.didRevertOnCrash()) {
+      // Chosen card was reverted back to Automatic; give Automatic a clean hardware start.
+      gpuCrashStore.save([]);
+    } else if (disableGpu) {
+      args.push("--disable-gpu");
+    }
     profile?.markClosing?.();
     app.relaunch({ args });
     app.quit();
   },
 });
-watchHelpers(app, logDeath, { onGpuGone: (death) => gpuRecovery.onGpuGone(death) });
+watchHelpers(app, logDeath, {
+  onGpuGone: (death) => {
+    const crashRes = graphicsController.noteGpuCrash({
+      reason: death?.reason,
+      recentCrashTimestamps: gpuCrashStore.load(),
+    });
+    if (crashRes.reverted) {
+      const notice = graphicsController.getSyncSnapshot().fallbackNotice;
+      tellLogs({
+        event: "lens.graphics.fallback",
+        summary: notice?.message || "Reverted graphics card to Automatic after startup GPU crashes",
+        level: "warn",
+        component: "lens.electron",
+        outcome: "fallback",
+        data: { reason: "startup_gpu_crash" },
+      });
+    }
+    gpuRecovery.onGpuGone(death);
+  },
+});
 /** The system's file window: until it closes, its Lens window gets no press and no key. */
 async function whileFileWindowOpen(kind, ask) {
   const began = Date.now();
@@ -772,6 +845,7 @@ async function whileFileWindowOpen(kind, ask) {
   }
 }
 const workbenchWindows = new WeakSet();
+const mainWorkbenchWindows = new WeakSet();
 // The first main window owns one opening for the lifetime of this process.
 // A replacement renderer or window cannot acquire it again.
 let openingWindow;
@@ -830,6 +904,9 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
   keepSystemMenuAway(win);
 
   workbenchWindows.add(win.webContents);
+  if (!popout) {
+    mainWorkbenchWindows.add(win.webContents);
+  }
   win.webContents.once("did-finish-load", () => {
     while (pendingTakeoverNotices.length > 0) {
       const payload = pendingTakeoverNotices.shift();
@@ -1365,6 +1442,41 @@ ipcMain.handle("lens:set-window-appearance", async (event, input) => {
   if (win && !win.isDestroyed() && typeof win.setBackgroundColor === "function") {
     win.setBackgroundColor(bg);
   }
+});
+
+ipcMain.handle("lens:graphics-get-status", async (event) => {
+  assertWorkbenchMainFrame(event, "read graphics card status");
+  return graphicsController.getStatus();
+});
+
+ipcMain.handle("lens:graphics-set-card", async (event, cardId) => {
+  assertWorkbenchMainFrame(event, "choose graphics card");
+  return handleGraphicsSetCard(graphicsController, cardId);
+});
+
+ipcMain.handle("lens:graphics-painted", async (event) => {
+  assertWorkbenchMainFrame(event, "confirm graphics first paint");
+  if (!mainWorkbenchWindows.has(event.sender)) return false;
+  const verifyRes = await handleGraphicsPainted(graphicsController, { tellLogs });
+  return !verifyRes.reverted;
+});
+
+ipcMain.handle("lens:graphics-ack-fallback", async (event) => {
+  assertWorkbenchMainFrame(event, "acknowledge graphics fallback notice");
+  return graphicsController.acknowledgeFallbackNotice();
+});
+
+ipcMain.handle("lens:restart-app", async (event) => {
+  assertWorkbenchMainFrame(event, "restart Lens");
+  flushAllRendererStorage();
+  clearAppliedGraphicsEnv(process.env);
+  if (canSelfRestart) {
+    const args = process.argv.slice(1).filter((arg) => arg !== "--disable-gpu");
+    profile?.markClosing?.();
+    app.relaunch({ args });
+  }
+  app.quit();
+  return true;
 });
 
 ipcMain.handle("lens:read-workspace-image-data-url", async (_event, filePath) => {

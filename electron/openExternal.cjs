@@ -1,4 +1,5 @@
 const { spawn } = require("node:child_process");
+const { stripManagedGraphicsEnv } = require("./graphicsCard.cjs");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -126,7 +127,7 @@ function browserOpener(shell, platform = process.platform) {
   if (platform !== "linux") return shell;
   return {
     openExternal: (url) => new Promise((resolve, reject) => {
-      const opener = spawn("xdg-open", [url], { detached: true, stdio: "ignore", env: { ...process.env, MM_NOTTTY: "1" } });
+      const opener = spawn("xdg-open", [url], { detached: true, stdio: "ignore", env: { ...stripManagedGraphicsEnv(process.env), MM_NOTTTY: "1" } });
       opener.once("error", (error) => reject(new Error(`xdg-open: ${error.code ?? "could not start"}`)));
       opener.once("exit", (code, signal) => (code === 0 ? resolve() : reject(new Error(`xdg-open ended with ${code ?? signal}`))));
       opener.unref();

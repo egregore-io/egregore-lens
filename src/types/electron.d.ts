@@ -72,6 +72,37 @@ export type LensWindowInbox = {
   savedLayout?: string;
 };
 
+export type LensGraphicsCardOption = {
+  id: string;
+  label: string;
+  shortName: string;
+  integrated: boolean;
+  vramBytes: number | null;
+};
+
+export type LensGraphicsStatus = {
+  supported: boolean;
+  canSelfRestart?: boolean;
+  selectedCardId: string;
+  appliedCardId: string;
+  restartRequired: boolean;
+  softwareRendering: boolean;
+  activeCardId?: string | null;
+  activeCardName?: string | null;
+  vramUsedBytes?: number | null;
+  vramTotalBytes?: number | null;
+  vramLabel?: string | null;
+  cards: LensGraphicsCardOption[];
+  fallbackNotice: {
+    cardName: string;
+    message: string;
+    reason: string;
+    shown: boolean;
+  } | null;
+  ok?: boolean;
+  error?: string | null;
+};
+
 export type LensNexusSupervisorStatus = {
   state:
     | "idle"
@@ -359,6 +390,12 @@ declare global {
       checkNexusHealth?(): Promise<LensNexusSupervisorStatus>;
       restartNexus?(reason?: string): Promise<LensNexusSupervisorStatus>;
       quitApp?(): Promise<boolean>;
+      restartApp?(): Promise<boolean>;
+      graphicsGetStatus?(): Promise<LensGraphicsStatus>;
+      graphicsSetCard?(cardId: string): Promise<LensGraphicsStatus>;
+      graphicsNotifyPainted?(): Promise<boolean>;
+      graphicsAckFallback?(): Promise<boolean>;
+      onGraphicsStatus?(callback: (status: LensGraphicsStatus) => void): () => void;
       onNexusStatus?(callback: (status: LensNexusSupervisorStatus) => void): () => void;
       /** Fires when the local Python Electron bridge exits unexpectedly so desktop renderers can resubscribe. */
       onBridgeRestarted?(

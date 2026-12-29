@@ -53,6 +53,21 @@ class NexusTransportError(RuntimeError):
 class NexusTransportUnavailable(NexusTransportError):
     """Nexus daemon/gateway is temporarily unreachable or restarting."""
 
+    # Why Nexus does not take Lens for Lens. Empty when it just cannot be reached.
+    identity_reason: str = ""
+
+
+# Not among them: a Nexus that is away or still starting, and a person who is not signed in.
+_LASTING_IDENTITY_REASONS = frozenset(
+    {"sdk_missing", "unsupported", "not_registered", "revoked", "delegation_missing", "invalid_response", "refused"}
+)
+
+
+def _refused_identity(reason: str) -> NexusTransportUnavailable:
+    err = NexusTransportUnavailable(f"Nexus program identity: {reason}")
+    err.identity_reason = reason if reason in _LASTING_IDENTITY_REASONS else ""
+    return err
+
 
 class NexusTransportConflict(NexusTransportError):
     """Nexus reported a conflict (e.g. channel already exists or idempotency mismatch)."""
@@ -411,7 +426,7 @@ class NexusDaemonIpcTransport:
             try:
                 caller_obj = program_identity.ipc_auth(self._nexus_home)
             except program_identity.ProgramIdentityError as exc:
-                raise NexusTransportUnavailable(f"Nexus program identity: {exc.reason}") from None
+                raise _refused_identity(exc.reason) from None
             frame_obj = {
                 "version": 1,
                 "requestId": req_id,
@@ -450,7 +465,10 @@ class NexusDaemonIpcTransport:
                     raise NexusTransportConflict(msg)
                 if code == -32004 or _is_not_found_message(msg):
                     raise NexusTransportNotFound(msg)
-                if code in (-32001, -32000):
+                if code == -32001:
+                    # Said twice, the second time with a fresh token.
+                    raise _refused_identity("refused")
+                if code == -32000:
                     raise NexusTransportUnavailable(msg)
                 raise NexusTransportError(f"bus.{op} failed: {msg}")
             result = response.get("result")
@@ -636,7 +654,7 @@ class NexusGatewayHttpTransport:
                 self._gateway_url, nexus_home=self._nexus_home
             )
         except program_identity.ProgramIdentityError as exc:
-            raise NexusTransportUnavailable(f"Nexus program identity: {exc.reason}") from None
+            raise _refused_identity(exc.reason) from None
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with self._opener.open(req, timeout=self._timeout_s) as resp:

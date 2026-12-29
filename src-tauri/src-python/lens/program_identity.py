@@ -71,6 +71,46 @@ def _integrity_notice(name):
     )
 
 
+_IDENTITY_CARD = "nexus_refuses_lens"
+
+
+def tell_identity(reason: str | None) -> None:
+    """One card for the person while Nexus does not take Lens for Lens, and gone when it does again."""
+    from lens.domains.projects.needs_you import needs_you_request_sync, needs_you_resolve_sync
+    from lens.schemas import NeedsYouRequestArgs, NeedsYouResolveArgs
+
+    if reason is None:
+        needs_you_resolve_sync(
+            NeedsYouResolveArgs(
+                dedupe_key=_IDENTITY_CARD,
+                resolved_by="lens",
+                resolution_reason="Nexus accepts Lens again",
+                verify=False,
+                notify_agent=False,
+            )
+        )
+        return
+    cause = {
+        "sdk_missing": "A part that belongs to Lens is missing in this installation. Install Lens again.",
+        "unsupported": "This Nexus is too old for this Lens. Update Nexus.",
+    }.get(reason, "Nexus does not recognize this Lens. Restart Nexus, then Lens.")
+    needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="action",
+            agent_id="lens",
+            agent_name="Lens",
+            reason="Lens cannot connect to Nexus",
+            detail=(
+                f"{cause} Until then, agents are not told about tickets, "
+                "and changes from your other computers do not arrive. Lens itself keeps working."
+            ),
+            link="lens://settings",
+            dedupe_key=_IDENTITY_CARD,
+            metadata={"kind": _IDENTITY_CARD},
+        )
+    )
+
+
 def _boot(home):
     with (home / "daemon-ipc-endpoint.json").open("rb") as stream:
         data = json.loads(stream.read(8194))

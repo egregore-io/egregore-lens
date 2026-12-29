@@ -12,6 +12,8 @@
   durable Nexus consumer (``lens.req:<plugin>:<lane>``) and each node's live
   subscribers pull from ``lens.live:<device>`` with isolated per-subscriber
   delivery workers so a subscriber blocked for 30 s affects nothing else.
+* A live subscriber gets this computer's own events straight from the outbox,
+  with or without Nexus. Nexus only adds the events of other computers.
 * Refusals take no lock and emit both a warning log and a structured
   ``lens.bus.refused`` event.
 """
@@ -71,6 +73,10 @@ CONSUMER_POLL_INTERVAL_S = CONSUMER_IDLE_MIN_S
 NACK_BACKOFF_INITIAL_S = 0.05
 NACK_BACKOFF_MAX_S = 5.0
 NEXUS_UNAVAILABLE_LOG_INTERVAL_S = 10.0
+# The same reason once more in the log only after this time.
+NEXUS_SAME_REASON_LOG_INTERVAL_S = 600.0
+# So long a refused identity may still settle by itself, for example while Nexus starts.
+IDENTITY_REFUSED_GRACE_S = 60.0
 
 EventHandler = Callable[[Envelope], None]
 GapHandler = Callable[[str], None]
@@ -131,6 +137,8 @@ class _LiveSub:
     handler: EventHandler
     on_gap: GapHandler | None
     cursor: int
+    # The last own event handed to this subscriber. ``cursor`` follows once it is handled.
+    queued: int = 0
     alive: bool = True
     device_cursors: dict[str, int] = field(default_factory=dict)
     inbox: deque[tuple[Envelope, int]] = field(default_factory=deque)
@@ -171,6 +179,8 @@ class _LaneGate:
     forward_lock: threading.Lock = field(default_factory=threading.Lock)
     # Pairs live-subscriber head-seq snapshot + registration with sync delivery snapshot.
     sub_gate: threading.Lock = field(default_factory=threading.Lock)
+    # Hands the outbox to live subscribers in seq order, whichever thread does it.
+    local_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class LaneBus:
@@ -183,10 +193,13 @@ class LaneBus:
         deliver: str = "sync",
         transport: NexusBusTransport | None = None,
         lease_ms: int = DEFAULT_LEASE_MS,
+        on_identity: Callable[[str | None], None] | None = None,
     ) -> None:
         """``deliver``: ``"thread"`` in the app (after :meth:`start`), off the
         write path; ``"none"`` in other processes (CLI, MCP): keep events in the
-        local outbox and nudge the app; ``"sync"`` right after commit (tests)."""
+        local outbox and nudge the app; ``"sync"`` right after commit (tests).
+        ``on_identity`` hears once why Nexus lastingly refuses Lens, and None
+        as soon as it takes Lens again."""
         if deliver not in ("sync", "thread", "none"):
             raise ValueError(f"deliver must be sync, thread or none, not {deliver!r}")
         self._delivery = deliver
@@ -226,6 +239,10 @@ class LaneBus:
         self._ensured_subs: set[tuple[str, str]] = set()
         self._nexus_connected: bool = True
         self._last_nexus_warn_at: float = 0.0
+        self._last_nexus_warning: str = ""
+        self._on_identity = on_identity
+        self._identity_told: str | None = "unknown"
+        self._identity_refused_at: float | None = None
         self._last_unsub_warn_at: float = 0.0
         self._last_limits_at: float = 0.0
         self._started: bool = False
@@ -234,6 +251,7 @@ class LaneBus:
         self._stop = threading.Event()
         self._forward_wake = threading.Event()
         self._live_wake = threading.Event()
+        self._local_wake = threading.Event()
         self._threads: list[threading.Thread] = []
         from lens.bus.core_lanes import core_lane_declarations
 
@@ -351,9 +369,16 @@ class LaneBus:
         should_log = False
         with self._lock:
             self._nexus_connected = False
-            if (now - self._last_nexus_warn_at) >= NEXUS_UNAVAILABLE_LOG_INTERVAL_S:
+            pause = (
+                NEXUS_SAME_REASON_LOG_INTERVAL_S
+                if str(err) == self._last_nexus_warning
+                else NEXUS_UNAVAILABLE_LOG_INTERVAL_S
+            )
+            if not self._last_nexus_warning or (now - self._last_nexus_warn_at) >= pause:
                 self._last_nexus_warn_at = now
+                self._last_nexus_warning = str(err)
                 should_log = True
+        self._note_identity(getattr(err, "identity_reason", ""), now)
         if should_log:
             logger.warning("bus Nexus transport unavailable during %s (queuing locally): %s", context, err)
             _emit_bus_log(
@@ -364,11 +389,36 @@ class LaneBus:
                 data={"context": context, "transport": self._transport.kind},
             )
 
+    def _note_identity(self, reason: str | None, now: float) -> None:
+        """``reason``: why Nexus refuses Lens, empty when it cannot be reached, None when it takes Lens."""
+        if self._on_identity is None or self._delivery != "thread" or reason == "":
+            return
+        with self._lock:
+            if reason is None:
+                self._identity_refused_at = None
+            else:
+                since = self._identity_refused_at
+                if since is None:
+                    since = self._identity_refused_at = now
+                if reason not in ("sdk_missing", "unsupported") and now - since < IDENTITY_REFUSED_GRACE_S:
+                    return
+            if self._identity_told == reason:
+                return
+            told, self._identity_told = self._identity_told, reason
+        try:
+            self._on_identity(reason)
+        except Exception:
+            logger.exception("the notice about the identity of Lens could not be written")
+            with self._lock:
+                self._identity_told = told
+
     def _note_nexus_connected(self) -> None:
+        self._note_identity(None, time.monotonic())
         reconnected = False
         with self._lock:
             if not self._nexus_connected:
                 self._nexus_connected = True
+                self._last_nexus_warning = ""
                 reconnected = True
         if reconnected:
             logger.info("bus Nexus transport connected (%s); draining local outbox", self._transport.kind)
@@ -603,6 +653,7 @@ class LaneBus:
         if self._delivery == "sync":
             self.pump(lane)
         elif self._delivery == "thread":
+            self._local_wake.set()
             self._forward_wake.set()
         else:
             nudge(self.data_root)
@@ -866,6 +917,7 @@ class LaneBus:
                     handler=handler,
                     on_gap=on_gap,
                     cursor=head_seq,
+                    queued=head_seq,
                 )
                 sub.device_cursors[self.device] = head_seq
                 self._live.setdefault(decl.full_name, []).append(sub)
@@ -882,21 +934,24 @@ class LaneBus:
                     handler=handler,
                     on_gap=on_gap,
                     cursor=head_seq,
+                    queued=head_seq,
                 )
                 sub.device_cursors[self.device] = head_seq
                 with self._lock:
                     self._live.setdefault(decl.full_name, []).append(sub)
-            # Ensure Nexus channel + live node consumer subscription (best-effort if offline).
-            try:
-                self._ensure_channel(decl.full_name, "normal")
-                self._ensure_consumer_subscribed(
-                    self._live_consumer_name(), decl.full_name, ttl_ms=LIVE_CONSUMER_TTL_MS
-                )
-            except (NexusTransportUnavailable, NexusTransportError):
-                pass
             if self._delivery == "thread" and self._started:
+                # The puller signs this node up with Nexus. A window never waits for that:
+                # its own computer's events do not need it.
                 self._spawn_live_sub_thread(sub)
                 self._live_wake.set()
+            else:
+                try:
+                    self._ensure_channel(decl.full_name, "normal")
+                    self._ensure_consumer_subscribed(
+                        self._live_consumer_name(), decl.full_name, ttl_ms=LIVE_CONSUMER_TTL_MS
+                    )
+                except (NexusTransportUnavailable, NexusTransportError):
+                    pass
         resync = after_seq is not None and (
             after_seq != head_seq or (epoch is not None and epoch != head_epoch)
         )
@@ -1033,6 +1088,10 @@ class LaneBus:
                 # head() finishes attaching before we fan out on Nexus (H3 invariant).
                 with gate.sub_gate:
                     pass
+                # After the rows were read: none of them can come back from Nexus, or be
+                # pruned, before the window has it.
+                if self._delivery == "thread":
+                    self._deliver_local(lane)
                 failed_outbox = False
                 for attempt in range(2):
                     try:
@@ -1225,6 +1284,35 @@ class LaneBus:
             self._safe_maint_delete(store, lane, through)
 
     # --------------------------------------------------------- Nexus consumers
+    def _deliver_local(self, lane: str) -> None:
+        """Hand this computer's own new events to the live subscribers of ``lane``, with or without Nexus."""
+        decl = self.registry.lane(lane)
+        if decl is None or decl.kind != "event" or not self._has_live_subscribers(lane):
+            return
+        store = self._store_for(decl)
+        gate = self._get_lane_gate(lane)
+        # With threads a dispatch only fills an inbox and keeps its order under the lock.
+        # Without them it runs the handlers, and those never run under a lock.
+        threaded = self._delivery == "thread" and self._started
+        while True:
+            handed: list[tuple[_LiveSub, list[tuple[Envelope, int]]]] = []
+            with gate.local_lock:
+                with gate.sub_gate, self._lock:
+                    subs = [s for s in self._live.get(lane, ()) if s.alive]
+                rows = store.rows_after(lane, min(s.queued for s in subs), limit=256) if subs else []
+                if not rows:
+                    return
+                events = [(Envelope.from_wire(json.loads(body)), size) for _seq, body, size, _ms in rows]
+                for sub in subs:
+                    fresh = [(env, size) for env, size in events if env.seq > sub.queued]
+                    sub.queued = max(sub.queued, rows[-1][0])
+                    if fresh and threaded:
+                        self._dispatch_live_sub(sub, fresh)
+                    elif fresh:
+                        handed.append((sub, fresh))
+            for sub, fresh in handed:
+                self._dispatch_live_sub(sub, fresh)
+
     def _pull_live_once(self, lane: str | None = None) -> int:
         """Pull live deliveries from this node's Nexus consumer ONLY when live subscribers exist."""
         active_lanes = self._active_live_lanes(lane)
@@ -1290,12 +1378,16 @@ class LaneBus:
                 fresh = [
                     (e, sz)
                     for (e, sz) in batch
-                    if self._is_fresh_for_live(sub, e)
+                    if self._is_fresh_for_live(sub, e) and not self._came_from_outbox(sub, e)
                 ]
                 if fresh:
                     self._dispatch_live_sub(sub, fresh)
                     delivered_total += len(fresh)
         return delivered_total
+
+    def _came_from_outbox(self, sub: _LiveSub, env: Envelope) -> bool:
+        origin_dev = str(env.origin.get("device") or self.device)
+        return origin_dev == self.device and env.seq <= sub.queued
 
     def _is_fresh_for_live(self, sub: _LiveSub, env: Envelope) -> bool:
         origin_dev = str(env.origin.get("device") or self.device)
@@ -1519,6 +1611,7 @@ class LaneBus:
             decl = self.registry.lane(name)
             if decl is None or decl.kind != "event":
                 continue
+            self._deliver_local(name)
             self._forward_lane_outbox(decl)
             self._pull_live_once(name)
             for plugin_id in self.registry.required_subscribers(name):
@@ -1797,6 +1890,7 @@ class LaneBus:
             self._delivery = "thread"
             alive = {t.name: t for t in self._threads if t.is_alive()}
             specs = [
+                ("lens-bus-local", self._local_loop),
                 ("lens-bus-forwarder", self._forwarder_loop),
                 ("lens-bus-live-pull", self._live_pull_loop),
                 ("lens-bus-nudge", self._listen),
@@ -1823,6 +1917,7 @@ class LaneBus:
         for sub in live_subs:
             self._spawn_live_sub_thread(sub)
         # Immediately drain any outbox rows written before startup / across crash.
+        self._local_wake.set()
         self._forward_wake.set()
         self._live_wake.set()
 
@@ -1832,6 +1927,7 @@ class LaneBus:
             self._started = False
             self._delivery = "none"
             shared = list(self._threads)
+        self._local_wake.set()
         self._forward_wake.set()
         self._live_wake.set()
         with self._lock:
@@ -1861,6 +1957,19 @@ class LaneBus:
                     sub.thread = None
         with self._workers_lock:
             self._threads = [t for t in shared if t.is_alive()]
+
+    def _local_loop(self, run_gen: int) -> None:
+        """Woken by each write. A thread of its own: a slow or missing Nexus holds up the forwarder."""
+        while not self._stop.is_set() and self._run_gen == run_gen:
+            self._local_wake.wait()
+            self._local_wake.clear()
+            if self._stop.is_set() or self._run_gen != run_gen:
+                break
+            for lane in self._active_live_lanes():
+                try:
+                    self._deliver_local(lane)
+                except Exception:
+                    logger.exception("bus local delivery failed on %s", lane)
 
     def _forwarder_loop(self, run_gen: int) -> None:
         backoff = FORWARD_POLL_INTERVAL_S
@@ -2043,6 +2152,7 @@ class LaneBus:
                     continue
                 if self._stop.is_set() or (run_gen is not None and self._run_gen != run_gen):
                     break
+                self._local_wake.set()
                 self._forward_wake.set()
                 if self._active_live_lanes():
                     self._live_wake.set()
@@ -2064,6 +2174,7 @@ class LaneBus:
             if run_gen is not None and self._run_gen != run_gen:
                 break
             try:
+                self._local_wake.set()
                 self._forward_wake.set()
                 self._enforce_limits_unlocked()
             except Exception:

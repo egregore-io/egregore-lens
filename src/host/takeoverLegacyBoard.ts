@@ -1558,6 +1558,89 @@ const EMPTY_COUNTS: LegacyBoardCounts = {
   refCounters: 0,
 };
 
+export interface TakeoverLegacyTasksOptions {
+  readonly dataHome?: string;
+  readonly legacyDbPath?: string;
+  readonly taskTransport: LensStoreTransport;
+  readonly ticketTransport?: LensStoreTransport;
+  readonly now?: () => number;
+}
+
+function buildInitialTaskOps(data: ParsedLegacyBoard): { ops: LensWriteOp[]; importedCount: number } {
+  const ops = [
+    buildUpsertOp("tasks", ["id"], data.taskRows),
+    buildUpsertOp("task_dependencies", ["task_id", "depends_on_task_id"], data.dependencyRows),
+    buildUpsertOp("task_updates", ["id"], data.taskUpdateRows),
+    buildUpsertOp("task_stage_history", ["id"], data.stageHistoryRows),
+    buildUpsertOp("task_documents", ["id"], data.documentRows),
+    buildUpsertOp("board_columns", ["scope", "id"], data.columnRows),
+    buildUpsertOp("board_column_scopes", ["scope"], data.columnScopeRows),
+    buildUpsertOp(LEGACY_BOARD_IMPORTS_TABLE, ["entity_type", "entity_id"], collectTaskImportRows(data)),
+  ].filter((op): op is LensWriteOp => op !== null);
+  return { ops, importedCount: data.taskRows.length };
+}
+
+/**
+ * First-boot read-only takeover of legacy Action Board task tables without
+ * requiring the Project Management ticket store. If a previous tasks mark
+ * already exists and `ticketTransport` is absent, resync is deferred until
+ * full two-sided `takeoverLegacyBoard` runs so protected edits stay safe.
+ */
+export async function takeoverLegacyTasks(
+  options: TakeoverLegacyTasksOptions,
+): Promise<CoreTakeoverReport> {
+  const { dataHome, legacyDbPath, taskTransport, ticketTransport, now } = options;
+  const sourcePath = resolveLegacyDbPath(dataHome, legacyDbPath);
+  if (!sourcePath) {
+    return {
+      kind: "tasks",
+      status: "empty",
+      fingerprint: "",
+      importedCount: 0,
+      unreadable: [],
+      notice: null,
+    };
+  }
+  const parsed = readLegacyBoard(sourcePath);
+  if (!ticketTransport) {
+    const { mark: existingMark } = await readTakeoverMark(taskTransport, TASKS_SUBJECT, "tasks");
+    if (existingMark) {
+      return {
+        kind: "tasks",
+        status: "unchanged",
+        fingerprint: existingMark.fingerprint,
+        importedCount: 0,
+        unreadable: existingMark.unreadable,
+        notice: null,
+      };
+    }
+  }
+  return runCoreTakeover<ParsedLegacyBoard | null>(
+    taskTransport,
+    dataHome ?? "",
+    {
+      kind: "tasks",
+      subject: TASKS_SUBJECT,
+      readLegacy(): LegacyReadResult<ParsedLegacyBoard | null> {
+        return {
+          found: true,
+          fingerprint: parsed.taskFingerprint,
+          data: parsed,
+          unreadable: parsed.taskUnreadable,
+        };
+      },
+      async toOps(data, ctx) {
+        if (!data) return { ops: [], importedCount: 0 };
+        if (ctx.isResync && ticketTransport) {
+          return buildTaskResyncOps(data, taskTransport, ticketTransport);
+        }
+        return buildInitialTaskOps(data);
+      },
+    },
+    { now },
+  );
+}
+
 export interface TakeoverLegacyBoardOptions {
   readonly dataHome?: string;
   readonly legacyDbPath?: string;
@@ -1609,17 +1692,7 @@ export async function takeoverLegacyBoard(
         if (ctx.isResync) {
           return buildTaskResyncOps(data, taskTransport, ticketTransport);
         }
-        const ops = [
-          buildUpsertOp("tasks", ["id"], data.taskRows),
-          buildUpsertOp("task_dependencies", ["task_id", "depends_on_task_id"], data.dependencyRows),
-          buildUpsertOp("task_updates", ["id"], data.taskUpdateRows),
-          buildUpsertOp("task_stage_history", ["id"], data.stageHistoryRows),
-          buildUpsertOp("task_documents", ["id"], data.documentRows),
-          buildUpsertOp("board_columns", ["scope", "id"], data.columnRows),
-          buildUpsertOp("board_column_scopes", ["scope"], data.columnScopeRows),
-          buildUpsertOp(LEGACY_BOARD_IMPORTS_TABLE, ["entity_type", "entity_id"], collectTaskImportRows(data)),
-        ].filter((op): op is LensWriteOp => op !== null);
-        return { ops, importedCount: data.taskRows.length };
+        return buildInitialTaskOps(data);
       },
     },
     { now },

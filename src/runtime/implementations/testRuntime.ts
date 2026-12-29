@@ -98,7 +98,7 @@ export function createTestRuntime(
 }
 
 /** A runtime without these says so by not having them. */
-const OPTIONAL = new Set(["subscribeSubject", "subscribeChanges", "lookup"]);
+const OPTIONAL = new Set(["subscribeSubject", "subscribeChanges", "subscribeCapabilities", "lookup"]);
 
 function unsupportedDomain<T extends object>(domain: string): T {
   return new Proxy(
